@@ -10,6 +10,7 @@ import { SidePanelBody } from "../body"
 const rowRenderCounts = vi.hoisted(() => new Map<string, number>())
 const virtualWindow = vi.hoisted(() => ({
   indexes: null as number[] | null,
+  observeParent: vi.fn(),
   scrollToIndex: vi.fn()
 }))
 const sidepanelMessageState = vi.hoisted(() => ({
@@ -72,14 +73,16 @@ vi.mock("~/components/Common/Playground/Message", () => ({
 }))
 
 vi.mock("@tanstack/react-virtual", () => ({
-  useVirtualizer: ({ count }: { count: number }) => ({
+  useVirtualizer: ({ count, getScrollElement }: { count: number; getScrollElement: () => HTMLElement | null }) => ({
     getTotalSize: () => count * 120,
-    getVirtualItems: () =>
-      (virtualWindow.indexes ?? Array.from({ length: count }, (_, index) => index)).map((index) => ({
+    getVirtualItems: () => {
+      virtualWindow.observeParent(getScrollElement())
+      return (virtualWindow.indexes ?? Array.from({ length: count }, (_, index) => index)).map((index) => ({
         index,
         key: `row-${index}`,
         start: index * 120
-      })),
+      }))
+    },
     measureElement: vi.fn(),
     scrollToIndex: virtualWindow.scrollToIndex
   })
@@ -414,6 +417,7 @@ describe("SidePanelBody transcript log (AX-11)", () => {
 
 describe("SidePanelBody keyboard reading (N23)", () => {
   const renderTranscript = () => {
+    const parent = React.createRef<HTMLDivElement>()
     sidepanelMessageState.value = {
       ...sidepanelMessageState.value,
       serverChatId: "chat-1",
@@ -430,7 +434,9 @@ describe("SidePanelBody keyboard reading (N23)", () => {
     }
     const view = () => (
       <PageAssistContext.Provider value={context}>
-        <SidePanelBody onTranscriptNavigate={onTranscriptNavigate} />
+        <div ref={parent} data-testid="scroll-parent">
+          <SidePanelBody scrollParentRef={parent} onTranscriptNavigate={onTranscriptNavigate} />
+        </div>
         <textarea aria-label="Chat composer" />
       </PageAssistContext.Provider>
     )
@@ -445,6 +451,11 @@ describe("SidePanelBody keyboard reading (N23)", () => {
   afterEach(() => {
     virtualWindow.indexes = null
     sidepanelMessageState.value.serverChatId = null
+  })
+
+  it("subscribes to the scroll parent without a later message update", () => {
+    renderTranscript()
+    expect(virtualWindow.observeParent).toHaveBeenLastCalledWith(screen.getByTestId("scroll-parent"))
   })
 
   it("leaves Alt+Arrow available after clearing the transcript", () => {

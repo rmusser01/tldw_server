@@ -395,7 +395,8 @@ export const SidePanelBody = ({
     measureElement: (el) => el?.getBoundingClientRect().height || 120
   })
 
-  const transcriptRef = React.useRef<HTMLDivElement>(null)
+  // Mounting the log refreshes the virtualizer once its scroll ancestor is attached.
+  const [transcript, setTranscript] = React.useState<HTMLDivElement | null>(null)
   const pendingTranscriptFocus = React.useRef<{
     index: number
     messageKey: ReturnType<typeof transcriptMessageKey>
@@ -409,7 +410,6 @@ export const SidePanelBody = ({
 
   React.useLayoutEffect(() => {
     const request = pendingTranscriptFocus.current
-    const transcript = transcriptRef.current
     if (!request || !transcript) return
 
     const message = messages[request.index]
@@ -578,7 +578,7 @@ export const SidePanelBody = ({
         {messages.length === 0 && !(selectedCharacter && getAssistantSelectionMode(characterToAssistantSelection(selectedCharacter)) === "tracked" && !historyId && !serverChatId) && <EmptySidePanel inputRef={inputRef} />}
         {/* The side panel's one log: only the message rows, busy from send until the reply settles (AX-11). */}
         <div
-          ref={transcriptRef}
+          ref={setTranscript}
           role="log"
           aria-label={t("playground:aria.chatTranscript", "Chat messages")}
           aria-live="polite"

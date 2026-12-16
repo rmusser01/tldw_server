@@ -126,11 +126,6 @@ const renderTimeline = (count = MESSAGE_COUNT): Harness => {
     )
   }
   const page = render(<Case />)
-  // The scroll parent's ref belongs to an ancestor fiber: it attaches after
-  // the timeline's first layout effects, so the virtualizer observes the
-  // element only from the next render on (in the app, the parent re-renders
-  // on every store update; mirror that with one rerender).
-  page.rerender(<Case />)
   return {
     parent: page.getByTestId("timeline-parent"),
     renderedIndexes,
@@ -139,7 +134,7 @@ const renderTimeline = (count = MESSAGE_COUNT): Harness => {
 }
 
 describe("VirtualChatTimeline windowed rendering (Stage 3, WP-03)", () => {
-  it("mounts a bounded window for a 1,000-block transcript", async () => {
+  it("mounts a bounded window for a 1,000-block transcript without a parent update", async () => {
     const { parent, renderedIndexes } = renderTimeline()
 
     await vi.waitFor(() => {

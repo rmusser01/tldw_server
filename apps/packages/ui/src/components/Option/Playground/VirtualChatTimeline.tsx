@@ -47,7 +47,9 @@ export function VirtualChatTimeline<T>({
     onNavigate?: () => void
   }
 }) {
-  const container = React.useRef<HTMLDivElement>(null)
+  // The scroll ancestor attaches after the first child layout pass. Mounting
+  // the log gives the virtualizer another pass with that parent available.
+  const [container, setContainer] = React.useState<HTMLDivElement | null>(null)
   const pending = React.useRef<{
     index: number
     blockKey?: string
@@ -76,7 +78,7 @@ export function VirtualChatTimeline<T>({
     rangeExtractor: (range) => {
       const retainedKeys = new Set(
         Array.from(
-          container.current?.querySelectorAll("[data-chat-message-editor]") ??
+          container?.querySelectorAll("[data-chat-message-editor]") ??
             []
         ).map(
           (editor) =>
@@ -103,7 +105,7 @@ export function VirtualChatTimeline<T>({
   const rows = virtualizer.getVirtualItems()
   React.useLayoutEffect(() => {
     const parent = scrollParentRef?.current
-    const element = container.current
+    const element = container
     if (!parent || !element || !enabled) return
     const measure = () =>
       setScrollMargin(
@@ -116,7 +118,7 @@ export function VirtualChatTimeline<T>({
     observer.observe(parent)
     if (element.parentElement) observer.observe(element.parentElement)
     return () => observer.disconnect()
-  }, [enabled, scrollParentRef])
+  }, [container, enabled, scrollParentRef])
   const cancelPendingReveal = React.useCallback(() => {
     pending.current?.resolve(false)
     pending.current = null
@@ -129,7 +131,7 @@ export function VirtualChatTimeline<T>({
       request.index >= blocks.length || getKey(request.index) !== request.blockKey
     )) {
       cancelPendingReveal()
-    } else if (container.current?.querySelector(blockSelector(request.index))) {
+    } else if (container?.querySelector(blockSelector(request.index))) {
       pending.current = null
       request.resolve(true)
     }
@@ -139,7 +141,7 @@ export function VirtualChatTimeline<T>({
     if (!enabled) return true
     const offset = virtualizer.getOffsetForIndex(index, "center")
     if (!offset) return false
-    if (container.current?.querySelector(blockSelector(index))) {
+    if (container?.querySelector(blockSelector(index))) {
       // Coarse mounting only; the caller aligns the mounted message after
       // checking its view fence. No old index retry can undo a later scroll.
       virtualizer.scrollToOffset(offset[0], { align: "start" })
@@ -149,7 +151,7 @@ export function VirtualChatTimeline<T>({
       pending.current = { index, blockKey, resolve }
       virtualizer.scrollToOffset(offset[0], { align: "start" })
     })
-  }, [cancelPendingReveal, enabled, virtualizer])
+  }, [cancelPendingReveal, container, enabled, virtualizer])
   React.useLayoutEffect(() => {
     if (!navigationRef) return
     navigationRef.current = {
@@ -216,7 +218,7 @@ export function VirtualChatTimeline<T>({
 
   return (
     <div
-      ref={container}
+      ref={setContainer}
       className={log
         ? "relative w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
         : "relative w-full"}
