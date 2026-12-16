@@ -71,6 +71,7 @@ from tldw_Server_API.app.core.exceptions import (
     STTTranscriptionError,
     TranscriptionCancelled,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import whisper_model_cache as model_cache
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.model_utils import (
     is_qwen_vllm_prefixed_selector,
     qwen_vllm_batch_configured,
@@ -89,10 +90,6 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_con
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_contract import (
     is_transcription_error_message as _is_transcription_error_message,
-)
-from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.whisper_model_cache import (
-    ModelKey,
-    WhisperModelCache,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram, timeit
@@ -2833,7 +2830,7 @@ def unload_all_transcription_models():
     logging.info("Unloaded all transcription models from memory")
 
 WHISPER_MODEL_CACHE_SIZE = max(1, _coerce_int(os.getenv("STT_WHISPER_MODEL_CACHE_SIZE")) or 2)
-whisper_model_cache = WhisperModelCache()
+whisper_model_cache = model_cache.WhisperModelCache()
 
 
 def get_whisper_model(
@@ -2913,7 +2910,7 @@ def get_whisper_model(
             )
         allow_device_fallback = False
 
-    cache_key = ModelKey(
+    cache_key = model_cache.ModelKey(
         normalized_model_name,
         device,
         compute_type,
@@ -2931,7 +2928,7 @@ def get_whisper_model(
             "model": normalized_model_name,
         }
 
-    def load(key: ModelKey) -> Any:
+    def load(key: model_cache.ModelKey) -> Any:
         kwargs: dict[str, Any] = {
             "model_size_or_path": key.name,
             "device": key.device,

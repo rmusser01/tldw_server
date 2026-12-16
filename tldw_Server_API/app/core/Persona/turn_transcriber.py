@@ -170,6 +170,12 @@ class PersonaTurnTranscriber(BaseStreamingTranscriber):
             ).warning("Persona speech decoding failed (type={})", type(exc).__name__)
             if generation == self._generation and not self._closed:
                 self._error = exc
+        finally:
+            # Publish completion in the same loop turn as the result. A poll
+            # can run before the task's done callback and advance the clock.
+            if not cleanup_claimed.is_set():
+                cleanup_claimed.set()
+                self._finish_decode()
 
     async def process_audio_chunk(self, audio_data: bytes) -> dict[str, Any] | None:
         """Ingest audio and collect a completed revision without waiting for inference.

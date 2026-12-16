@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib as audio
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.whisper_model_cache import WhisperModelCache
 
 pytestmark = pytest.mark.unit
 
@@ -378,7 +379,7 @@ def test_stream_closes_lazy_segments_on_processing_error_before_retirement(monke
 
 
 def test_unexpected_close_failure_does_not_strand_other_idle_slots(monkeypatch):
-    monkeypatch.setattr(audio, "whisper_model_cache", audio.WhisperModelCache())
+    monkeypatch.setattr(audio, "whisper_model_cache", WhisperModelCache())
     first = audio.get_whisper_model("tiny", "cpu")
     second = audio.get_whisper_model("base", "cpu")
 
