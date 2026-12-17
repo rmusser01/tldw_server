@@ -22,7 +22,7 @@ from tldw_Server_API.app.api.v1.API_Deps.media_processing_deps import (
     media_analysis_provider,
     media_analysis_requested,
 )
-from tldw_Server_API.app.api.v1.schemas.media_collections import positive_quick_ingest_media_id
+from tldw_Server_API.app.core.Utils.media_ids import positive_quick_ingest_media_id
 from tldw_Server_API.app.api.v1.schemas.media_request_models import AddMediaForm
 from tldw_Server_API.app.core.Chunking.templates import TemplateClassifier
 from tldw_Server_API.app.core.config import settings

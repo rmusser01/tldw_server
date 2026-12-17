@@ -218,7 +218,7 @@ class TestListSkills:
 
     def test_cached_service_does_not_outlive_database_owner(self, tmp_path, monkeypatch):
         """Service reuse must not keep an evicted ChaCha database alive globally."""
-        from tldw_Server_API.app.api.v1.endpoints import skills as skills_endpoint
+        from tldw_Server_API.app.api.v1.API_Deps import skills_deps
 
         class StubDatabase:
             pass
@@ -229,13 +229,13 @@ class TestListSkills:
                 self.base_path = base_path
                 self.db = db
 
-        clear_cache = getattr(skills_endpoint._get_cached_skills_service, "cache_clear", None)
+        clear_cache = getattr(skills_deps._get_cached_skills_service, "cache_clear", None)
         if clear_cache is not None:
             clear_cache()
         monkeypatch.setattr("tldw_Server_API.app.core.Skills.skills_service.SkillsService", StubService)
         db = StubDatabase()
-        service = skills_endpoint._get_cached_skills_service(42, tmp_path, db)
-        assert skills_endpoint._get_cached_skills_service(42, tmp_path, db) is service
+        service = skills_deps._get_cached_skills_service(42, tmp_path, db)
+        assert skills_deps._get_cached_skills_service(42, tmp_path, db) is service
         db_ref = weakref.ref(db)
         service_ref = weakref.ref(service)
 
