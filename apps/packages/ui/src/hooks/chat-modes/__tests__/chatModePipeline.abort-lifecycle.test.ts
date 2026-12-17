@@ -28,7 +28,7 @@ const tableIO = vi.hoisted(() => {
       where: (field: string) => ({ equals: (value: unknown) => collection(row => row[field] === value) })
     }
   }
-  for (const name of ["chatHistories", "messages", "userSettings", "sessionFiles", "compareStates", "historySelections", "historyProjections", "forkOperations", "modelNickname", "prompts"]) tables[name] = table(name)
+  for (const name of ["chatHistories", "messages", "userSettings", "sessionFiles", "compareStates", "chatToolStates", "historySelections", "historyProjections", "forkOperations", "modelNickname", "prompts"]) tables[name] = table(name)
   let tail = Promise.resolve()
   return { tables, db: { ...tables,
     transaction: (_mode: unknown, _tables: unknown, operation: (tx: { abort: () => void }) => Promise<unknown>) => {

@@ -150,7 +150,6 @@ class PrivilegeMapService:
                 users_signature,
                 self._route_signature,
                 self.catalog.version,
-                str(self._summary_cache.generation),
             ]
         )
 
@@ -176,9 +175,9 @@ class PrivilegeMapService:
                 base_payload["generated_at"] = self._normalize_timestamp(datetime.now(timezone.utc))
         return base_payload
 
-    def _read_summary(self, **filters: Any) -> tuple[str, dict[str, Any] | None]:
-        """Poll the generation and read the matching payload in one worker."""
-        key = self._summary_cache_key(**filters)
+    def _read_summary(self, cache_key: str) -> tuple[str, dict[str, Any] | None]:
+        """Append the live generation to the scoped key and read it in the same worker."""
+        key = f"{cache_key}::{self._summary_cache.generation}"
         return key, self._summary_cache.get(key)
 
     async def get_org_summary(
@@ -193,14 +192,14 @@ class PrivilegeMapService:
         if org_id:
             users = await self._filter_users_for_org(users, org_id=org_id)
         users_signature = self._compute_user_signature(users)
-        cache_key, cached = await run_in_threadpool(
-            self._read_summary,
+        cache_key = self._summary_cache_key(
             scope="org",
             group_by=group_by,
             team_id=None,
             org_id=org_id,
             users_signature=users_signature,
         )
+        cache_key, cached = await run_in_threadpool(self._read_summary, cache_key)
         if cached:
             base_payload = self._coerce_summary_payload(cached)
         else:
@@ -288,14 +287,14 @@ class PrivilegeMapService:
         users = await self._fetch_users()
         team_users = await self._filter_users_for_team(users, team_id=team_id)
         users_signature = self._compute_user_signature(team_users)
-        cache_key, cached = await run_in_threadpool(
-            self._read_summary,
+        cache_key = self._summary_cache_key(
             scope="team",
             group_by=group_by,
             team_id=team_id,
             org_id=None,
             users_signature=users_signature,
         )
+        cache_key, cached = await run_in_threadpool(self._read_summary, cache_key)
         if cached:
             base_payload = self._coerce_summary_payload(cached)
         else:

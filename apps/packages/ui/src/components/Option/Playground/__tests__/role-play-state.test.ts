@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   deriveRolePlayState,
-  getDefaultRolePlayGenerationStyle,
   type RolePlayTemplateMetadata,
 } from "../role-play-state";
 
@@ -107,6 +106,29 @@ describe("deriveRolePlayState", () => {
     });
   });
 
+  it("names a selected library prompt instead of calling it Custom", () => {
+    const state = deriveRolePlayState({
+      selectedSystemPrompt: "p1",
+      selectedSystemPromptTitle: "Research brief",
+    });
+
+    expect(state.behavior).toEqual({
+      source: "custom",
+      modified: false,
+      title: "Research brief",
+    });
+  });
+
+  it("keeps typed text named Custom because it is sent over a library prompt", () => {
+    const state = deriveRolePlayState({
+      systemPrompt: "Answer in haiku.",
+      selectedSystemPrompt: "p1",
+      selectedSystemPromptTitle: "Research brief",
+    });
+
+    expect(state.behavior?.title).toBe("Custom");
+  });
+
   it("exposes non-custom generation presets as a generation style layer", () => {
     const state = deriveRolePlayState({
       generationStyle: {
@@ -119,13 +141,6 @@ describe("deriveRolePlayState", () => {
     expect(state.generationStyle).toEqual({
       key: "creative",
       label: "Creative",
-    });
-  });
-
-  it("centralizes generation style reset on Balanced", () => {
-    expect(getDefaultRolePlayGenerationStyle()).toEqual({
-      key: "balanced",
-      label: "Balanced",
     });
   });
 

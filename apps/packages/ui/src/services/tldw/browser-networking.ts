@@ -202,6 +202,56 @@ export const resolveWebUiQuickstartServerUrl = (
   return resolved.pageOrigin || null
 }
 
+export const getCurrentBrowserSurface = (): BrowserSurface => {
+  if (typeof window === "undefined") {
+    return "extension"
+  }
+
+  try {
+    const protocol = String(window.location?.protocol || "").trim().toLowerCase()
+    if (protocol === "chrome-extension:" || protocol === "moz-extension:") {
+      return "extension"
+    }
+    if (protocol === "http:" || protocol === "https:") {
+      return "webui-page"
+    }
+  } catch {
+    // Fall through to the browser-app default.
+  }
+
+  return "browser-app"
+}
+
+export const getQuickstartWebUiServerUrl = (): string | null => {
+  try {
+    return resolveWebUiQuickstartServerUrl({
+      surface: getCurrentBrowserSurface(),
+      deploymentMode: process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE,
+      pageOrigin:
+        typeof window === "undefined" ? null : String(window.location?.origin || "").trim(),
+      apiOrigin: process.env.NEXT_PUBLIC_API_URL
+    })
+  } catch {
+    return null
+  }
+}
+
+export const isActiveCookieSessionConfig = (
+  config: CookieSessionConfigInput | null | undefined,
+  quickstartWebUiServerUrl = getQuickstartWebUiServerUrl()
+): boolean =>
+  Boolean(
+    quickstartWebUiServerUrl &&
+      config?.serverUrl === quickstartWebUiServerUrl &&
+      isCookieSessionBrowserTransport({
+        authMode: config?.authMode,
+        authSource: config?.authSource,
+        transportMode: "quickstart",
+        transportKind: "same-origin",
+        pageOrigin: quickstartWebUiServerUrl
+      })
+  )
+
 export const detectBrowserNetworkingIssue = (
   input: ResolveBrowserTransportInput
 ): BrowserNetworkingIssue | undefined => {

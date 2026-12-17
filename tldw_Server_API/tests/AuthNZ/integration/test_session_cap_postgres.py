@@ -49,9 +49,10 @@ async def _row(repo, uid, tag, *, access_in, refresh_in) -> int:
 
 async def _revoke(pool, repo, sid, reason, minutes_ago=0) -> None:
     await repo.revoke_session_record(session_id=sid, revoked_by=None, reason=reason)
+    # Backdate the local wall time produced by the repository.
     await pool.execute(
-        "UPDATE sessions SET revoked_at = $1 WHERE id = $2",
-        (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).replace(tzinfo=None),
+        "UPDATE sessions SET revoked_at = revoked_at - $1::interval WHERE id = $2",
+        timedelta(minutes=minutes_ago),
         sid,
     )
 

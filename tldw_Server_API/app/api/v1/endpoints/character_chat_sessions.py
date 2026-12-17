@@ -303,6 +303,13 @@ from tldw_Server_API.app.core.Research.service import ResearchService
 
 # Completion schemas centralized in schemas/chat_session_schemas.py
 from tldw_Server_API.app.core.Streaming.streams import SSEStream
+from tldw_Server_API.app.core.Sync.v2.chat_first_link import conversation_payload as _conversation_sync_payload
+from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
+    conversation_tombstone_payload,
+)
+from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
+    message_tombstone_payload as _message_tombstone_payload,
+)
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
     AppliedServerOriginObject,
@@ -312,9 +319,11 @@ from tldw_Server_API.app.core.Sync.v2.server_origin import (
     capture_applied_server_origin_write,
     capture_server_origin_mutation,
     delete_unenrolled_server_origin_objects,
-    get_active_server_origin_sync_service_for_user,
     server_origin_object_id,
     server_origin_stable_key,
+)
+from tldw_Server_API.app.core.Sync.v2.server_origin import (
+    get_active_chat_server_origin_sync_service_for_user as get_active_server_origin_sync_service_for_user,
 )
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.testing import is_test_context, is_truthy
@@ -980,26 +989,6 @@ def _chat_hard_delete_sync_unsupported_error() -> HTTPException:
             "message": "Sync v2 M1 does not support permanently deleting chat conversations through this endpoint.",
         },
     )
-
-
-def _conversation_sync_payload(row: Mapping[str, Any]) -> dict[str, object]:
-    return {
-        "title": row.get("title"),
-        "root_id": row.get("root_id") or row.get("id"),
-        "assistant_kind": row.get("assistant_kind"),
-        "assistant_id": row.get("assistant_id"),
-        "character_id": row.get("character_id"),
-        "persona_memory_mode": row.get("persona_memory_mode"),
-        "state": row.get("state"),
-        "topic_label": row.get("topic_label"),
-        "cluster_id": row.get("cluster_id"),
-        "source": row.get("source"),
-        "external_ref": row.get("external_ref"),
-        "rating": row.get("rating"),
-        "client_id": row.get("client_id"),
-        "scope_type": row.get("scope_type") or "global",
-        "workspace_id": row.get("workspace_id"),
-    }
 
 
 def _extract_character_latest_user_turn_text(
@@ -6790,6 +6779,7 @@ async def _complete_roleplay_resume(
     db: CharactersRAGDB,
     current_user: User,
     http_request: Request | None,
+    http_response: Response | None,
 ) -> CharacterChatCompletionV2Response:
     """Dispatch saved behavior, then retain the reply even when its commit is refused."""
     from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
@@ -6812,6 +6802,8 @@ async def _complete_roleplay_resume(
             owner_client_id=str(current_user.id),
         )
         if "completed" in prepared:
+            if http_response is not None:
+                http_response.headers["Idempotency-Replayed"] = "true"
             return CharacterChatCompletionV2Response.model_validate(prepared["completed"])
         if _active_chat_sync_service(current_user, ConversationScopeParams()) is not None:
             raise RoleplayResumeConflictError("resume_sync_unsupported")
@@ -6905,8 +6897,9 @@ async def _complete_roleplay_resume(
         )
         if _is_character_lazy_stream(result):
             await _close_character_provider_stream(result, owned_cleanup=True)
-        content = _roleplay_nonstream_text(result)
-        if content is None:
+        completion = resolve_character_emote_completion(_roleplay_nonstream_text(result) or "")
+        content = completion.clean_text
+        if not content.strip():
             raise HTTPException(
                 status_code=502,
                 detail="The provider returned no usable assistant text.",
@@ -6927,7 +6920,7 @@ async def _complete_roleplay_resume(
         unsaved_reason = "reply_too_large" if len(content) > MAX_PERSIST_CONTENT_LENGTH else None
         if unsaved_reason is None:
             try:
-                receipt = await await_owned_worker(
+                receipt, replayed = await await_owned_worker(
                     run_in_threadpool(
                         db.conversation_resume_store.commit_roleplay_resume_generation,
                         chat_id,
@@ -6935,6 +6928,7 @@ async def _complete_roleplay_resume(
                         content,
                         owner_client_id=str(current_user.id),
                         validate_message_count=validate_persist,
+                        emote_events=completion.emote_events,
                     )
                 )
             except RoleplayResumeConflictError as exc:
@@ -6952,6 +6946,8 @@ async def _complete_roleplay_resume(
                 )
                 unsaved_reason = "persistence_unavailable"
             else:
+                if http_response is not None:
+                    http_response.headers["Idempotency-Replayed"] = "true" if replayed else "false"
                 return CharacterChatCompletionV2Response.model_validate(receipt)
         context = prepared["context"]
         return CharacterChatCompletionV2Response.model_validate(
@@ -6964,6 +6960,7 @@ async def _complete_roleplay_resume(
                 "user_message_id": contract["input_message_id"],
                 "assistant_message_id": None,
                 "assistant_content": content,
+                "mood_label": completion.mood_label,
                 "speaker_character_id": context["character_id"],
                 "speaker_character_name": context["card"]["name"],
                 "lorebook_diagnostics": context.get("lorebook_diagnostics"),
@@ -7004,6 +7001,7 @@ async def character_chat_completion(
     current_user: User = Depends(get_request_user),
     background_tasks: BackgroundTasks = None,
     http_request: Request = None,
+    http_response: Response = None,
 ):
     """Perform a character chat completion using configured providers and persist results optionally.
 
@@ -7034,6 +7032,7 @@ async def character_chat_completion(
                 db,
                 current_user,
                 http_request,
+                http_response,
             )
 
         # Validate and ownership
@@ -8756,33 +8755,43 @@ async def delete_chat_session(
                 owner = str(current_user.id)
 
                 def message_tombstone_payload(message_id: str) -> dict[str, object]:
-                    return {
-                        "id": message_id,
-                        "deleted": True,
-                        "conversation_id": chat_id,
-                        "client_id": owner,
-                        "owner_user_id": owner,
-                    }
+                    return _message_tombstone_payload(message_id, chat_id, owner)
 
-                chat_tombstone_payload: dict[str, object] = {
-                    "id": chat_id,
-                    "deleted": True,
-                    "client_id": owner,
-                    "owner_user_id": owner,
-                }
+                chat_tombstone_payload = conversation_tombstone_payload(chat_id, owner)
 
+                # Each direct delete records its id-only tombstones in its own transaction
+                # (owner decision 35). Whether Sync takes them is known only after it commits:
+                # if the dataset is blocked or Sync fails, the outbox drain publishes them
+                # later, messages before the chat; if they are published at once, the drain
+                # finds them and drops the records.
                 def delete_messages_directly(unpublished: Sequence[tuple[str, str]]) -> None:
                     # The chat is in the list when it is unpublished too. It goes last, below.
                     with db.transaction() as conn:
                         for domain, message_id in unpublished:
                             if domain == "chat.message":
                                 db.soft_delete_message(message_id, message_versions[message_id], conn=conn)
+                                db.sync_outbox.enqueue(
+                                    conn,
+                                    owner_id=owner,
+                                    domain="chat.message",
+                                    object_id=message_id,
+                                    conversation_id=chat_id,
+                                    tombstone_payload=message_tombstone_payload(message_id),
+                                )
 
                 def delete_chat_directly(_unpublished: Sequence[tuple[str, str]]) -> None:
-                    db.soft_delete_conversation(
-                        chat_id,
-                        expected_version if expected_version is not None else conversation.get('version', 1),
-                    )
+                    with db.transaction() as conn:
+                        db.soft_delete_conversation(
+                            chat_id,
+                            expected_version if expected_version is not None else conversation.get('version', 1),
+                        )
+                        db.sync_outbox.enqueue(
+                            conn,
+                            owner_id=owner,
+                            domain="chat.conversation",
+                            object_id=chat_id,
+                            tombstone_payload=chat_tombstone_payload,
+                        )
 
                 # One check covers the whole chat, so a dataset that cannot take a needed
                 # tombstone refuses the request before anything is deleted.
@@ -8850,8 +8859,9 @@ async def delete_chat_session(
                         payload=chat_tombstone_payload,
                         source="server_api",
                     )
-            except (ConflictError, CharactersRAGDBError):
-                # A refused direct delete is the owner database's answer, not a Sync failure.
+            except (ConflictError, CharactersRAGDBError, InputError):
+                # A refused direct delete, or its outbox record, is the owner database's answer,
+                # not a Sync failure. ChaChaNotes' InputError is a ValueError, not a CharactersRAGDBError.
                 raise
             except Exception as sync_exc:
                 raise _chat_sync_http_error(sync_exc) from sync_exc
@@ -8871,9 +8881,15 @@ async def delete_chat_session(
     except ConflictError as e:
         logger.warning(f"Conflict deleting chat session {chat_id}: {e}")
         raise map_db_error_to_http(e) from e
-    except CharactersRAGDBError as e:
+    except (CharactersRAGDBError, InputError) as e:
         logger.error(f"DB error deleting chat session {chat_id}: {e}", exc_info=True)
-        raise map_db_error_to_http(e, default_detail="Failed to delete chat session") from e
+        # An InputError here comes from the server's own outbox write, not from the request.
+        raise map_db_error_to_http(
+            e,
+            default_detail="Failed to delete chat session",
+            input_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            input_detail="Failed to delete chat session",
+        ) from e
     except HTTPException:
         raise
     except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as e:

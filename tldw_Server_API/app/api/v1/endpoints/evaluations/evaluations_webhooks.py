@@ -39,18 +39,6 @@ _WEBHOOK_TESTMODE_EXCEPTIONS = (
     TypeError,
     ValueError,
 )
-_WEBHOOK_AWAIT_FALLBACK_EXCEPTIONS = (RuntimeError, TypeError, ValueError)
-_WEBHOOK_ENDPOINT_EXCEPTIONS = (
-    AttributeError,
-    ConnectionError,
-    HTTPException,
-    KeyError,
-    LookupError,
-    OSError,
-    RuntimeError,
-    TypeError,
-    ValueError,
-)
 _WEBHOOK_PROXY_METHOD_NAMES = {
     "register_webhook",
     "get_webhook_status",
@@ -89,24 +77,17 @@ def _get_webhook_manager_for_user(user_id: int | str) -> WebhookManager:
     return manager
 
 
+async def _manager_result(result: Any) -> Any:
+    """Resolve a synchronous or awaitable manager result exactly once."""
+    return await result if inspect.isawaitable(result) else result
+
+
 def _normalize_webhook_status_record(record: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(record)
-    status = normalized.get("status")
-    if "active" not in normalized:
-        normalized["active"] = True if status is None else status == "active"
-
     stats = normalized.get("statistics")
-    if not isinstance(stats, dict):
-        stats = {}
-
-    total = stats.get("total_deliveries", normalized.pop("total_deliveries", 0)) or 0
-    failed = stats.get("failed_deliveries", normalized.pop("failure_count", 0)) or 0
-    success = stats.get("successful_deliveries", total - failed)
-    stats.setdefault("total_deliveries", total)
-    stats.setdefault("failed_deliveries", failed)
-    stats.setdefault("successful_deliveries", success)
-    stats.setdefault("success_rate", (success / total) if total else 0.0)
-    normalized["statistics"] = stats
+    if isinstance(stats, dict) and "failed_deliveries" in stats:
+        normalized["failure_count"] = stats["failed_deliveries"]
+    normalized.setdefault("last_triggered", normalized.get("last_delivery_at"))
 
     if "created_at" not in normalized or normalized["created_at"] is None:
         normalized["created_at"] = datetime.now(timezone.utc)
@@ -126,20 +107,16 @@ async def register_webhook(
         webhook_user_id = identity.webhook_user_id
         url = str(request.url)
         events = [WebhookEvent(e.value) if not isinstance(e, WebhookEvent) else e for e in request.events]
-        _res = wm.register_webhook(
+        result = await _manager_result(wm.register_webhook(
             user_id=webhook_user_id,
             url=url,
             secret=request.secret,
             events=events,
-            retry_count=request.retry_count or 3,
-            timeout_seconds=request.timeout_seconds or 30,
-        )
-        try:
-            result = await _res if inspect.isawaitable(_res) else _res
-        except _WEBHOOK_AWAIT_FALLBACK_EXCEPTIONS:
-            result = _res
+            retry_count=3 if request.retry_count is None else request.retry_count,
+            timeout_seconds=30 if request.timeout_seconds is None else request.timeout_seconds,
+        ))
         return WebhookRegistrationResponse(**result)
-    except _WEBHOOK_ENDPOINT_EXCEPTIONS as e:
+    except Exception as e:
         logger.error("Failed to register webhook")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -156,14 +133,10 @@ async def list_webhooks(
         identity = get_evaluation_identity(current_user)
         wm = _get_webhook_manager_for_user(identity.user_scope)
         webhook_user_id = identity.webhook_user_id
-        _res = wm.get_webhook_status(user_id=webhook_user_id)
-        try:
-            records = await _res if inspect.isawaitable(_res) else _res
-        except _WEBHOOK_AWAIT_FALLBACK_EXCEPTIONS:
-            records = _res
+        records = await _manager_result(wm.get_webhook_status(user_id=webhook_user_id))
         normalized = [_normalize_webhook_status_record(w) for w in records]
         return [WebhookStatusResponse(**w) for w in normalized]
-    except _WEBHOOK_ENDPOINT_EXCEPTIONS as e:
+    except Exception as e:
         logger.error("Failed to list webhooks")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -181,14 +154,10 @@ async def unregister_webhook(
         identity = get_evaluation_identity(current_user)
         wm = _get_webhook_manager_for_user(identity.user_scope)
         webhook_user_id = identity.webhook_user_id
-        _res = wm.unregister_webhook(webhook_user_id, url)
-        try:
-            if inspect.isawaitable(_res):
-                await _res
-        except _WEBHOOK_AWAIT_FALLBACK_EXCEPTIONS:
-            pass
+        # An already absent registration has the same public removal outcome.
+        await _manager_result(wm.unregister_webhook(webhook_user_id, url))
         return {"status": "unregistered", "url": url}
-    except _WEBHOOK_ENDPOINT_EXCEPTIONS as e:
+    except Exception as e:
         logger.error("Failed to unregister webhook")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -206,17 +175,15 @@ async def test_webhook(
         identity = get_evaluation_identity(current_user)
         wm = _get_webhook_manager_for_user(identity.user_scope)
         webhook_user_id = identity.webhook_user_id
-        _res = wm.test_webhook(user_id=webhook_user_id, url=str(payload.url))
-        try:
-            result = await _res if inspect.isawaitable(_res) else _res
-        except _WEBHOOK_AWAIT_FALLBACK_EXCEPTIONS:
-            result = _res
+        result = await _manager_result(wm.test_webhook(user_id=webhook_user_id, url=str(payload.url)))
         if isinstance(result, WebhookTestResponse):
             return result
         if isinstance(result, dict):
             return WebhookTestResponse(**result)
-        return WebhookTestResponse(success=bool(result))
-    except _WEBHOOK_ENDPOINT_EXCEPTIONS as e:
+        if isinstance(result, bool):
+            return WebhookTestResponse(success=result)
+        raise TypeError("Unexpected webhook test result")
+    except Exception as e:
         logger.error("Failed to test webhook")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

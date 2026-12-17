@@ -6,6 +6,9 @@ import { render } from "@/components/Option/Watchlists/shared/__tests__/render-w
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
+  alertSeed: null as { title: string; sourceId: number } | null,
+  setAlertSeed: vi.fn(),
+  preview: vi.fn(),
   createRule: vi.fn(),
   deleteRule: vi.fn(),
   fetchAlerts: vi.fn(),
@@ -95,6 +98,8 @@ vi.mock("antd", async () => {
     onChange,
     mode,
     allowClear: _allowClear,
+    optionRender: _optionRender,
+    virtual: _virtual,
     onClear: _onClear,
     loading: _loading,
     "aria-label": ariaLabel,
@@ -154,6 +159,8 @@ vi.mock("antd", async () => {
 vi.mock("@/store/watchlists", () => ({
   useWatchlistsStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
+      alertSeed: mocks.alertSeed,
+      setAlertSeed: mocks.setAlertSeed,
       selectedWatchlistId: mocks.selectedWatchlistId,
       alertsItemFilter: mocks.alertsItemFilter,
       alertsRuleFilter: mocks.alertsRuleFilter,
@@ -170,6 +177,8 @@ vi.mock("@/store/watchlists", () => ({
     })
 }))
 
+vi.mock("@/services/background-proxy", () => ({ bgRequest: mocks.preview }))
+
 vi.mock("@/services/watchlists", () => ({
   createWatchlistContentAlertRule: (...args: unknown[]) => mocks.createRule(...args),
   deleteWatchlistContentAlertRule: (...args: unknown[]) => mocks.deleteRule(...args),
@@ -185,7 +194,7 @@ vi.mock("@/services/watchlists", () => ({
   updateWatchlistContentAlertRule: (...args: unknown[]) => mocks.updateRule(...args)
 }))
 
-import { AlertsTab } from "../AlertsTab"
+import { AlertsTab, testRulePatternMatch } from "../AlertsTab"
 
 const rule = {
   id: 7,
@@ -247,6 +256,7 @@ const openTopicsSubView = () => {
 describe("AlertsTab", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.alertSeed = null
     mocks.selectedWatchlistId = 42
     mocks.alertsItemFilter = null
     mocks.alertsRuleFilter = null
@@ -491,6 +501,130 @@ describe("AlertsTab", () => {
     }
   )
 
+  it("trials the actual scope and preserves all other constraints when changing tags", async () => {
+    const scope = { source_ids: [101], source_types: ["rss"], url_contains: ["blog"], other: ["abc"] }
+    mocks.fetchRules.mockResolvedValue({ items: [{ ...rule, source_constraints: { ...scope, source_tags: ["news"] } }], total: 1 })
+    mocks.preview.mockResolvedValue({ checked: 5, eligible: 3, matched: 1, examples: [{ item_id: 1, title: "Article", snippet: "Trial evidence" }] })
+    render(<AlertsTab />)
+    openRulesSubView()
+    fireEvent.click(await screen.findByRole("button", { name: /Edit rule Active/ }))
+    fireEvent.click(screen.getByRole("button", { name: "Test on recent items" }))
+    expect(await screen.findByText("Trial evidence")).toBeInTheDocument()
+    expect(mocks.preview).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/v1/watchlists/42/content-alert-rules/preview",
+      body: expect.objectContaining({ source_constraints: { ...scope, source_tags: ["news"] } })
+    }))
+    expect(mocks.updateRule).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText("Source tags"), { target: { value: "blog" } })
+    expect(screen.queryByText("Trial evidence")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }))
+    expect(mocks.updateRule).toHaveBeenCalledWith(42, 7, expect.objectContaining({
+      source_constraints: { ...scope, source_tags: ["blog"] }
+    }))
+  })
+
+  it("omits untouched constraints when renaming and snoozing", async () => {
+    render(<AlertsTab />)
+    openRulesSubView()
+    fireEvent.click(await screen.findByRole("button", { name: /Edit rule Active/ }))
+    fireEvent.change(screen.getByLabelText("Rule name"), { target: { value: "Changed" } })
+    fireEvent.click(screen.getByRole("button", { name: "Snooze for 24 hours" }))
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }))
+    const patch = mocks.updateRule.mock.calls[0][2]
+    expect(patch).not.toHaveProperty("source_constraints")
+    expect(patch.metadata.notification_snooze_until).toBeTruthy()
+  })
+
+  it("opens an editable draft for an article and keeps its feed when saved", async () => {
+    mocks.alertSeed = { sourceId: 101, title: "Cedar release notes" }
+    render(<AlertsTab />)
+    expect(await screen.findByLabelText("Pattern")).toHaveValue("Cedar release notes")
+    expect(screen.getByLabelText("Rule name")).toHaveFocus()
+    expect(mocks.setAlertSeed).toHaveBeenCalledWith(null)
+    expect(mocks.createRule).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText("Pattern"), { target: { value: "Cedar" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }))
+    expect(mocks.createRule).toHaveBeenCalledWith(42, expect.objectContaining({
+      pattern: "Cedar", source_constraints: { source_ids: [101] }
+    }))
+    expect(await screen.findByText("Rule saved · Cedar release notes")).toHaveFocus()
+  })
+
+  it("saves UTC expiry, snooze and unrelated metadata together", async () => {
+    mocks.fetchRules.mockResolvedValue({ items: [{ ...rule, metadata: { retained: 1 } }], total: 1 })
+    render(<AlertsTab />)
+    openRulesSubView()
+    fireEvent.click(await screen.findByRole("button", { name: /Edit rule Active/ }))
+    fireEvent.change(screen.getByLabelText("Stop matching (UTC)"), { target: { value: "2099-03-12T06:30" } })
+    fireEvent.click(screen.getByRole("button", { name: "Snooze for 24 hours" }))
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }))
+    expect(mocks.updateRule.mock.calls[0][2].metadata).toEqual({
+      retained: 1, notification_snooze_until: expect.any(String), alert_expires_at: "2099-03-12T06:30:00.000Z"
+    })
+  })
+
+  it("displays an expired rule in UTC and allows clearing the limit", async () => {
+    mocks.fetchRules.mockResolvedValue({
+      items: [{ ...rule, metadata: { alert_expires_at: "2000-01-01T12:00:00-08:00" } }], total: 1
+    })
+    render(<AlertsTab />)
+    openRulesSubView()
+    expect(await screen.findByText(/Expired ·/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /Edit rule Active/ }))
+    const expiry = screen.getByLabelText("Stop matching (UTC)")
+    expect(expiry).toHaveValue("2000-01-01T20:00")
+    fireEvent.change(expiry, { target: { value: "" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }))
+    expect(mocks.updateRule.mock.calls[0][2].metadata.alert_expires_at).toBeNull()
+  })
+
+  it.each([
+    ["logged", "Logged locally"],
+    ["batched", "Queued for digest"],
+    ["failed", "Local logging failed"],
+    ["skipped", "Skipped by severity threshold"],
+    ["error", "Notification service error"],
+    ["snoozed", "Snoozed at match time"],
+    ["private error details", "Outcome unknown"]
+  ])("explains notifier result %s without claiming delivery", async (outcome, label) => {
+    mocks.fetchAlerts.mockResolvedValue({
+      items: [{ ...alert, evidence: { notification: { outcome, recorded_at: alert.created_at } } }], total: 1
+    })
+    render(<AlertsTab />)
+    expect(await screen.findByText(label)).toBeInTheDocument()
+    expect(screen.queryByText(/private error details/)).toBeNull()
+    expect(screen.queryByText(/delivered/i)).toBeNull()
+  })
+
+  it("prioritizes creation and keeps the exact matching qualifier visible", async () => {
+    render(<AlertsTab />)
+    const create = await screen.findByRole("button", { name: "Create rule" })
+    expect(screen.getAllByRole("button")[0]).toBe(create)
+    fireEvent.click(create)
+    const mode = screen.getByLabelText("Match mode")
+    fireEvent.change(mode, { target: { value: "exact" } })
+    expect(mode).toHaveAccessibleDescription(/case-sensitive/)
+    expect(screen.getByTestId("watchlists-alert-rule-form")).toHaveClass("text-text")
+  })
+
+  it("uses the full case-sensitive sample for exact matches", () => {
+    expect(testRulePatternMatch("keyword", "exact", "Cedar", "cedar").matched).toBe(false)
+    expect(testRulePatternMatch("keyword", "exact", "Cedar", "Cedar\nURL").matched).toBe(false)
+    expect(testRulePatternMatch("keyword", "exact", "Cedar", "Cedar").matched).toBe(true)
+  })
+
+  it("opens rule history in the inbox with all statuses", async () => {
+    render(<AlertsTab />)
+    openRulesSubView()
+    fireEvent.click(await screen.findByRole("button", { name: "Match history" }))
+    expect(screen.getByTestId("watchlists-alerts-inbox-section")).toBeInTheDocument()
+    expect(mocks.setAlertsItemFilter).toHaveBeenCalledWith(null)
+    expect(mocks.setAlertsRuleFilter).toHaveBeenCalledWith(null)
+    await waitFor(() => expect(mocks.fetchAlerts).toHaveBeenCalledWith(
+      42, expect.objectContaining({ rule_id: 7, status: undefined }), expect.any(AbortSignal)
+    ))
+  })
+
   it("filters by feed name", async () => {
     mocks.fetchSources.mockResolvedValue({ items: [{ id: 11, name: "Advisory feed" }], total: 1 })
     render(<AlertsTab />)
@@ -582,6 +716,7 @@ describe("AlertsTab", () => {
     // Empty name & pattern blocked
     fireEvent.click(screen.getByRole("button", { name: "Save rule" }))
     expect(screen.getByText("Name and pattern are required")).toBeInTheDocument()
+    expect(screen.getByLabelText("Pattern")).toHaveAttribute("aria-invalid", "true")
     expect(mocks.createRule).not.toHaveBeenCalled()
 
     // Switch kind to regex -> auto-sets match_mode to regex and disables non-regex modes
@@ -613,6 +748,7 @@ describe("AlertsTab", () => {
       "Matches: CVE-2026-4242"
     )
   })
+
 
   it("keeps the current Watchlist inbox when an earlier Watchlist request resolves last", async () => {
     let resolvePrevious!: (value: { items: Array<typeof alert>; total: number }) => void
@@ -678,4 +814,28 @@ describe("AlertsTab", () => {
       expect(retryingButton).toBeDisabled()
     })
   })
+})
+
+vi.mock("@/services/recipe-persistence-uncertainty", () => ({
+  resolveRecipePersistenceOwnerView: async () => ({ ownerId: "alert-draft-test" })
+}))
+
+it("resumes a rule only by request and clears it after saving", async () => {
+  mocks.selectedWatchlistId = 42
+  mocks.alertSeed = null
+  mocks.createRule.mockResolvedValue(rule)
+  render(<AlertsTab />)
+  fireEvent.click(await screen.findByText("Create rule"))
+  fireEvent.change(screen.getByLabelText("Rule name"), { target: { value: "Saved topic" } })
+  fireEvent.change(screen.getByLabelText("Pattern"), { target: { value: "Orchard" } })
+  fireEvent.click(await screen.findByText("Save draft in this tab"))
+  fireEvent.click(screen.getByText("Cancel"))
+  fireEvent.click(screen.getByText("Create rule"))
+  expect(screen.getByLabelText("Pattern")).toHaveValue("")
+  fireEvent.click(await screen.findByText("Resume draft"))
+  expect(screen.getByLabelText("Pattern")).toHaveValue("Orchard")
+  fireEvent.click(screen.getByText("Save rule"))
+  await screen.findByText("Rule saved · Saved topic")
+  expect(JSON.stringify(sessionStorage)).not.toContain("Orchard")
+  cleanup()
 })

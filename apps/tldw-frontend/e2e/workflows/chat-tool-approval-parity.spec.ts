@@ -310,6 +310,14 @@ const openToolRunPanel = async (page: Page) => {
     if (await toolRunRow.isVisible({ timeout: 3_000 }).catch(() => false)) return
   }
 
+  // Model tools sits in the Tools tray (Stage 4); open the tray before looking for it.
+  const toolsTray = page.getByTestId("composer-options-toggle").first()
+  if (
+    (await toolsTray.isVisible({ timeout: 3_000 }).catch(() => false)) &&
+    (await toolsTray.getAttribute("aria-expanded")) !== "true"
+  ) {
+    await toolsTray.click()
+  }
   const mcpToggle = page.getByTestId("mcp-tools-toggle").first()
   const mcpToggleVisible = await mcpToggle
     .isVisible({ timeout: 3_000 })

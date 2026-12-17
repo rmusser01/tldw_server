@@ -81,3 +81,9 @@ export const DEFAULT_PROMPT_QUERY_STATE: PromptListQueryState = {
   pageSize: 20,
   savedView: "all"
 }
+
+export const PROMPT_SEGMENTS = ["custom", "home", "copilot", "studio", "trash"] as const
+export type PromptSegment = (typeof PROMPT_SEGMENTS)[number]
+
+export const normalizePromptSegment = (value: string | null | undefined): PromptSegment =>
+  PROMPT_SEGMENTS.includes(value as PromptSegment) ? value as PromptSegment : "custom"

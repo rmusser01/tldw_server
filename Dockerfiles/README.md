@@ -45,7 +45,14 @@ overlay.
 - `app-data` backs `/app/Databases`, which includes the default SQLite AuthNZ DB, per-user databases, first-run marker files, vector stores, and filesystem-backed uploads such as `Databases/user_files`.
 - No nested named volume is mounted under /app/Databases/user_databases.
 - `postgres_data` and `redis_data` back the bundled Postgres and Redis services.
-- Startup configuration is also persisted in `tldw_Server_API/Config_Files/.env`; keep that file with your volume backups.
+- In the single-user profiles, the container keeps its private bootstrap configuration in `/app/Databases/.single-user.env` on the application data volume. Retain that volume across restarts and container recreation to keep the generated API key. The host-storage profile keeps the same file at `docker-data/app/.single-user.env`. Protect backups as credentials.
+- An explicit valid `SINGLE_USER_API_KEY` passed by Compose rotates the stored key. With an unset key or the default `change-me`, the entrypoint reuses the stored key. An explicitly configured in-container `TLDW_ENV_FILE` selects the authoritative bootstrap file, including subsequent operator edits. Mount its containing directory writable so the entrypoint can publish owner-only updates by rename. The host `--env-file` used for Compose interpolation is separate.
+- Before replacing an older container whose generated key exists only in its writable layer, copy its bootstrap file into the mounted data directory. Run the following against that container before `up --force-recreate` or `down`. The new entrypoint also adopts the old file when it is available on first start.
+
+  ```sh
+  docker compose -f Dockerfiles/docker-compose.single-user.yml exec app sh -c \
+    'test -e /app/Databases/.single-user.env || install -m 600 /app/tldw_Server_API/Config_Files/.env /app/Databases/.single-user.env'
+  ```
 - `docker compose down` keeps named volumes. `docker compose down -v` deletes them and will remove the persisted databases, user files, and vector stores.
 - If you want host-visible storage for easier inspection or external backups, use `Dockerfiles/docker-compose.host-storage.yml` instead of the default compose file:
   - `docker compose --env-file tldw_Server_API/Config_Files/.env -f Dockerfiles/docker-compose.host-storage.yml up -d --build`
