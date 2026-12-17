@@ -35,15 +35,18 @@ async def prepare_phase(
     """Prepare an actual pending linked receipt or a side-effect failure for release."""
     if phase == "recovery":
         original = vn_assets._record_idempotency_response
+        lost = True
 
         def lost_response(*args: Any, **kwargs: Any) -> None:
             """Retain the supported lost-ack seam before receipt completion."""
-            raise RuntimeError("receipt acknowledgement lost")
+            if lost:
+                raise RuntimeError("receipt acknowledgement lost")
+            return original(*args, **kwargs)
 
         monkeypatch.setattr(vn_assets, "_record_idempotency_response", lost_response)
         with pytest.raises(RuntimeError, match="receipt acknowledgement lost"):
             await client.post(case.route(operation), json=PAYLOAD)
-        monkeypatch.setattr(vn_assets, "_record_idempotency_response", original)
+        lost = False
         assert case.receipt(operation)["status"] == "in_progress"
         assert case.receipt(operation)["batch_id"] is not None
     elif phase == "release":
