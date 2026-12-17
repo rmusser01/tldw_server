@@ -1383,7 +1383,7 @@ async def lifespan(app: FastAPI):
 # --- OpenAPI / Docs configuration ---
 # Curated tag metadata to improve /docs grouping and clarity
 
-from fastapi.openapi.utils import get_openapi
+from tldw_Server_API.app.services.openapi_generation import get_openapi
 
 
 # Build absolute externalDocs URLs for OpenAPI (Pydantic v2 requires absolute URLs)
