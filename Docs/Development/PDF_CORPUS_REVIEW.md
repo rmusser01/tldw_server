@@ -1,40 +1,60 @@
-# PDF corpus review checkpoint
+# Review citations across multiple PDFs
 
-Work in progress for TASK-15505.39 and TASK-15505.40. ADR required: no. Shared checks retain the provenance boundary in ADR-138 and the cited evidence model in proposed ADR-152 without changing ownership or persistence.
+Run one source-scoped question set per document. Use a macOS or Linux checkout with the project Python 3.12 environment, PyMuPDF and server dependencies installed. Run the commands from the repository root. Keep PDFs and output in a private directory outside the checkout. Record the checkout revision, server revision, embedding model and PyMuPDF version with the results.
 
-## Current workflow
+## Choose a panel
 
 Use the project Python environment on macOS or Linux. The bank at `Helper_Scripts/Evals/configs/political_pdf_holdout.v1.json` records the source URL, file digest and question references for five public PDFs. Put copies named dnc.pdf, rnc.pdf, law.pdf, policy.pdf and report.pdf in one directory. Keep all run data outside git. The held-out questions have only been preflighted. They have no model scores.
 
 ```bash
 source .venv/bin/activate
+umask 077
+export PYTHONPATH="$PWD:$PWD/packages/tldw_profile_core/src:$PWD/apps/mcp-unified/src"
+WORK=$(mktemp -d)
+PDF_DIR="$WORK/pdfs"
+mkdir "$PDF_DIR"
+# Place the source PDFs there before continuing.
 BANK=Helper_Scripts/Evals/configs/political_pdf_holdout.v1.json
 python -m Helper_Scripts.Evals.pdf_corpus plan --bank "$BANK" --pdf-dir "$PDF_DIR"
 ```
 
-To add PDFs, create a spec like the following. Use one-based physical page numbers and name the PDF after the document ID, such as example.pdf. The expected facts are for reviewers.
+For a new panel, save a spec like this in `$WORK/questions.json`. Add one document per PDF and at least one case per document. Use short alphanumeric IDs with optional underscores and hyphens. A case ID may recur across documents. Use one-based physical page numbers and name the PDF after the document ID, such as example.pdf. The expected facts are for reviewers.
 
 ```json
 {"documents":[{"id":"example","cases":[{"id":"Q1","question":"What is the deadline?","pages":[1],"expected_source_facts":["Identify the date and any conditions."]}]}]}
 ```
 
 ```bash
-python -m Helper_Scripts.Evals.pdf_corpus freeze --bank questions.json --pdf-dir "$PDF_DIR" --out bank.json
+python -m Helper_Scripts.Evals.pdf_corpus freeze --bank "$WORK/questions.json" --pdf-dir "$PDF_DIR" --out "$WORK/bank.json"
+BANK="$WORK/bank.json"
 ```
 
-The live command currently requires each PDF to be uploaded, fully indexed and enrolled in a workspace. Copy `Helper_Scripts/Evals/configs/pdf_corpus_local.v1.json` to a private settings file and configure the model and local API origin. Use the named environment variable for server authentication. Map every bank document ID in a private bindings file, for example `{"example":{"media_id":1,"workspace_id":"your-workspace-id"}}`.
+Freeze before seeing model output. Keep the original bank with the run. A changed file or changed page extraction fails the plan. Check the source version and PyMuPDF version before creating a different bank. Scanned pages need a text layer.
+
+## Bind and run
+
+For each PDF, use the local server to upload the original with retention, chunking and embeddings enabled. Enroll the resulting media item once in a research workspace. Wait for text, FTS, vector and citation readiness in workspace source status. Record the numeric media ID and workspace UUID. Copy `Helper_Scripts/Evals/configs/pdf_corpus_local.v1.json` to a private settings file and configure the model and local API origin. Set TLDW_API_KEY privately for local server authentication. Configure provider credentials on the server only. The verifier defaults to the answer model. Map every bank document ID in a private bindings file, for example `{"example":{"media_id":1,"workspace_id":"your-workspace-id"}}`.
 
 ```bash
-python -m Helper_Scripts.Evals.pdf_corpus plan --bank "$BANK" --pdf-dir "$PDF_DIR" --settings settings.json --bindings bindings.json
+# Save settings.json and bindings.json in $WORK. Plan is offline.
+python -m Helper_Scripts.Evals.pdf_corpus plan --bank "$BANK" --pdf-dir "$PDF_DIR" --settings "$WORK/settings.json" --bindings "$WORK/bindings.json"
 # This command sends model requests. Use a new private output directory.
-python -m Helper_Scripts.Evals.pdf_corpus run --bank "$BANK" --pdf-dir "$PDF_DIR" --settings settings.json --bindings bindings.json --out trial --execute
-cp trial/review.json grades.json
+python -m Helper_Scripts.Evals.pdf_corpus run --bank "$BANK" --pdf-dir "$PDF_DIR" --settings "$WORK/settings.json" --bindings "$WORK/bindings.json" --out "$WORK/trial" --execute
+cp "$WORK/trial/review.json" "$WORK/grades.json"
 # Fill in the grades on the copy before scoring.
-python -m Helper_Scripts.Evals.pdf_corpus score --out trial --grades grades.json
+python -m Helper_Scripts.Evals.pdf_corpus score --out "$WORK/trial" --grades "$WORK/grades.json" > "$WORK/scores.json"
 ```
 
 Use the [Mandate rubric](MANDATE_15_REVIEW.md). Enter one five-digit score per original answer in the grades section. Keep the fingerprints. The digits cover factual accuracy, answer completeness, citation completeness, citation correctness and usability. Missing answers receive 00000. The last digit may be 1 only if all four preceding checks pass and explicit constraints are met.
 
-## Resume
+## Audit the first attempt
 
-The application checkpoint is `40597f71b41` on PR 3480. The new Mandate run stopped before upload and has no results. After restart, verify the new runner with real multi-document journals, complete the coworker instructions, run the combined local checks, perform a clean Luna pilot following the [runbook](MANDATE_15_REVIEW.md), then update PR 3480 and monitor CI. Keep the [preceding Luna trial](https://github.com/rmusser01/tldw_server/pull/3480#issuecomment-7818316077) separate from the frozen NotebookLM baseline. Do not count the prior results as a new run.
+A live run checks every document before generation. An incorrect original, missing navigation, failed hybrid vector check or invalid enrollment blocks the entire panel. Look at stderr and each document’s report. Exit 1 can also mean a missed page or failed verification after generation. Exit 2 signals invalid inputs or an interrupted operation. Do not automatically retry paid work. Rebuild a review from intact journals with the following command.
+
+```bash
+python -m Helper_Scripts.Evals.pdf_corpus review --out "$WORK/trial" > "$WORK/rebuilt.json"
+```
+
+Keep the original trial directory intact. A missing or corrupt journal needs investigation. Within a journal, questions without answers remain in the denominator. For each document, model and question, compare the answer with the expected facts, the actual passages under each cited ID and the original pages. Record a reason for each failed axis. Check dates, attribution, conditions, omissions and explicit constraints independently of automatic findings.
+
+The summary counts questions per model. `pages_found` counts questions with every reference page retrieved. `clear_placement` counts answers with no placement warning. `all_supported` counts complete positive verification receipts. `unchecked` includes missing and incomplete decisions. The five reviewer totals stay null until scoring. Preserve the ungraded review separately for independent reviewers. Share only authorized PDFs, bank, review and scores through an approved private channel. The full trial can include local paths, original files, workspace IDs and provider responses.

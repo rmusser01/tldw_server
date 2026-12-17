@@ -49,7 +49,7 @@ def freeze(spec: dict, root: Path) -> dict:
             cases: list[dict] = []
             for case in entry["cases"]:
                 name = _id(case["id"])
-                if not str(case["question"]).strip() or any(c["id"] == name for c in cases):
+                if not isinstance(case["question"], str) or not case["question"].strip() or any(c["id"] == name for c in cases):
                     raise ValueError("Missing question or duplicate case ID")
                 facts = case["expected_source_facts"]
                 if not isinstance(facts, list) or not facts or not all(isinstance(f, str) and f.strip() for f in facts):
@@ -114,14 +114,32 @@ def run_all(prepared: dict, out: Path) -> int:
     from Helper_Scripts.Evals.political_pdf_eval_report import write_report
 
     configure_local_egress(next(iter(prepared.values()))["config"]["api"]["base_url"])
+    # Journal every document before spending on any of them. Resume reuses
+    # these GET receipts and keeps skipped cases in the first-attempt review.
     failed = False
     for key, plan in prepared.items():
+        with pilot.Runner(plan, out / key) as trial:
+            checks = trial.source()
+            if plan["config"]["qa"]["retrieval_mode"] != "text":
+                checks.append(trial.vector_readiness())
+            if any(row["outcome"] != "completed" for row in checks):
+                print(f"Source checks failed for {key}", file=sys.stderr)
+                failed = True
+                continue
+            try:
+                trial.canonical_source()
+            except ValueError as exc:
+                print(f"Source checks failed for {key}: {exc}", file=sys.stderr)
+                failed = True
+    ready = not failed
+    for key, plan in prepared.items():
         directory = out / key
-        print(f"Running {key}", file=sys.stderr, flush=True)
-        with pilot.Runner(plan, directory) as trial:
-            results = trial.execute(["source", "qa"])
+        if ready:
+            print(f"Running {key}", file=sys.stderr, flush=True)
+            with pilot.Runner(plan, directory, resume=True) as trial:
+                results = trial.execute(["qa"])
+            failed |= any(row["outcome"] != "completed" for row in results)
         write_report(directory)
-        failed |= any(row["outcome"] != "completed" for row in results)
     review = packet(out)
     _write(out / "review.json", review)
     print(json.dumps(review["summary"], indent=2))

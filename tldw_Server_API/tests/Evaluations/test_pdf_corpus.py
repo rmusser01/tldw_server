@@ -78,3 +78,41 @@ def test_live_work_is_opt_in(tmp_path, bank):
     path.write_text(json.dumps(corpus.freeze(bank, tmp_path)))
     assert corpus.main(["run", "--bank", str(path), "--pdf-dir", str(tmp_path), "--out", str(tmp_path / "r")]) == 2
     assert not (tmp_path / "r").exists()
+
+
+def test_bad_second_binding_blocks_entire_panel_and_preserves_denominator(tmp_path, bank, monkeypatch):
+    import httpx
+    from tldw_Server_API.app.core import http_client
+
+    requests = []
+
+    def fetch(method, url, **kwargs):
+        requests.append(method)
+        if url.endswith("/file"):
+            return httpx.Response(200, content=(tmp_path / "north.pdf").read_bytes())
+        if url.endswith("/navigation"):
+            return httpx.Response(200, json={"media_id": 1, "available": True, "navigation_version": "1"})
+        if url.endswith("/status"):
+            return httpx.Response(200, json={"workspace_id": "offline", "sources": [
+                {"media_id": 1, "readiness": {"vector_ready": True}}]})
+        return httpx.Response(400, json={})
+
+    monkeypatch.setattr(http_client, "fetch", fetch)
+    monkeypatch.setattr(corpus.pilot.Runner, "canonical_source", lambda self: {})
+    monkeypatch.setenv("TLDW_API_KEY", "local-fixture")
+    settings = json.loads(corpus.DEFAULT_SETTINGS.read_text())
+    prepared = corpus.plans(corpus.freeze(bank, tmp_path), tmp_path, settings, {}, tmp_path / "config")
+    corpus._write(tmp_path / "panel.json", {"documents": {k: p["config_sha256"] for k, p in prepared.items()}})
+    assert corpus.run_all(prepared, tmp_path) == 1
+    assert set(requests) == {"GET"}
+    result = review.packet(tmp_path)
+    assert result["summary"]["luna"]["unchecked"] == 2
+    assert set(result["rows"]) == {"north:luna:Q1", "south:luna:Q1"}
+
+    grades = result["grades"]
+    for row in grades.values():
+        row["score"] = "00000"
+    assert review.packet(tmp_path, grades)["summary"]["luna"]["usable"] == 0
+    grades["south:luna:Q1"]["score"] = "11111"
+    with pytest.raises(ValueError, match="missing first answer"):
+        review.packet(tmp_path, grades)
