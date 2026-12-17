@@ -4,6 +4,7 @@ import asyncio
 import io
 import threading
 import zipfile
+import zlib
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -166,6 +167,39 @@ async def test_broken_staging_aborts_before_processing(staged_app, tmp_path, mon
     assert not list(svc.import_dir.iterdir())  # nosec B101
     assert not list(svc.temp_dir.iterdir())  # nosec B101
     svc.db.add_note.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["preview", "import", "queued", "standalone"])
+@pytest.mark.parametrize("failure", [zlib.error, EOFError])
+async def test_member_decode_failure_rejects_archive_before_processing(
+    staged_app, tmp_path, monkeypatch, route, failure
+):
+    """A compressed stream can fail before zipfile reaches its CRC check."""
+    app, svc = staged_app
+    archive = _write_v1_1_note_chatbook(tmp_path / "broken.chatbook")
+    original_read = zipfile.ZipExtFile.read
+
+    def fail_payload(stream: zipfile.ZipExtFile, *args, **kwargs) -> bytes:
+        if stream.name != "manifest.json":
+            raise failure("incomplete compressed member")
+        return original_read(stream, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", fail_payload)
+    parse = Mock(side_effect=AssertionError("staging must finish before manifest parsing"))
+    monkeypatch.setattr(ChatbookManifest, "from_dict", parse)
+    if route == "standalone":
+        valid, error = ChatbookValidator.validate_zip_file(str(archive))
+        assert not valid and error == "Invalid or corrupted ZIP file"  # nosec B101 -- Standalone result contract.
+    else:
+        queued = route == "queued"
+        response = await _request(app, "import" if queued else route, archive.read_bytes(), queued=queued)
+        assert response.status_code == 400, response.text  # nosec B101 -- Upload rejects corrupt content.
+        assert "Invalid or corrupted ZIP file" in response.json()["detail"]  # nosec B101 -- No decoder details in the response.
+    parse.assert_not_called()
+    svc.db.add_note.assert_not_called()
+    assert not list(svc.import_dir.iterdir())  # nosec B101 -- Upload cleanup.
+    assert not list(svc.temp_dir.iterdir())  # nosec B101 -- Extraction cleanup.
 
 
 @pytest.mark.asyncio

@@ -13,6 +13,7 @@ import os
 import re
 import stat
 import zipfile
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Optional
@@ -302,7 +303,7 @@ class ChatbookValidator:
 
             return True, None
 
-        except zipfile.BadZipFile:
+        except (zipfile.BadZipFile, EOFError, zlib.error):
             return False, "Invalid or corrupted ZIP file"
         except (RuntimeError, NotImplementedError) as e:
             # Encrypted entries or unsupported compression raise these
