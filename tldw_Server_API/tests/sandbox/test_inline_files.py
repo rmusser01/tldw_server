@@ -55,10 +55,22 @@ def test_aggregate_boundary(service, tail):
     assert sum(len(data) for _, data in service.parse_inline_files(files)) == 4 * MIB - tail
 
 
-@pytest.mark.parametrize("bad_path", ["", ".", "..", "a/../b", "/abs", "C:\\test", "a\x00b", "x" * 4097])
+@pytest.mark.parametrize("bad_path", ["", ".", "./", "..", "a/../b", "/abs", "C:\\test", "a\x00b", "x" * 4097])
 def test_invalid_path_is_rejected(service, bad_path):
     with pytest.raises(ValueError):
         service.parse_inline_files([{**entry(1), "path": bad_path}])
+
+
+@pytest.mark.parametrize(("given", "written"), [("./main.py", "main.py"), ("src//a.py", "src/a.py"), ("dir/./x", "dir/x")])
+def test_harmless_path_forms_are_normalized(service, given, written):
+    assert service.parse_inline_files([{**entry(1), "path": given}]) == [(written, b"x")]
+
+
+@pytest.mark.parametrize("limit", ["workspace_cap_mb", "max_upload_mb"])
+@pytest.mark.parametrize("cap", [0, -1])
+def test_non_positive_policy_cap_means_unset(service, monkeypatch, limit, cap):
+    monkeypatch.setattr(service.policy.cfg, limit, cap)
+    assert service.parse_inline_files([entry(MIB)]) == [("dir/test.bin", b"x" * MIB)]
 
 
 @pytest.mark.parametrize("bad", ["a", "!@#$", "a===", "YQ==Zg==", "Y Q=", "é==="])

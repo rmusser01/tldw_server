@@ -11,7 +11,6 @@ except ImportError:  # pragma: no cover - pydantic v1 fallback
     from pydantic import root_validator as model_validator  # type: ignore
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
-from tldw_Server_API.app.core.Sandbox.inline_files import MAX_ENCODED_LENGTH, MAX_FILES, MAX_PATH_LENGTH
 from tldw_Server_API.app.core.Sandbox.run_status_taxonomy import (
     RunStatusOperatorAction,
     RunStatusReasonCategory,
@@ -274,8 +273,10 @@ class RunResources(BaseModel):
 
 
 class RunFile(BaseModel):
-    path: str = Field(max_length=MAX_PATH_LENGTH)
-    content_b64: str = Field(max_length=MAX_ENCODED_LENGTH)
+    # Limits are checked in core.Sandbox.inline_files: a pydantic max_length would echo the
+    # oversized input back in a second 422 format.
+    path: str
+    content_b64: str
 
 
 class SandboxRunCreateRequest(BaseModel):
@@ -290,7 +291,7 @@ class SandboxRunCreateRequest(BaseModel):
     resources: RunResources | None = None
     network_policy: Literal["deny_all", "allowlist"] | None = Field(default=None)
     files: list[RunFile] | None = Field(
-        default=None, max_length=MAX_FILES, description="Inline files up to 1 MiB each and 4 MiB total"
+        default=None, description="Up to 32 inline files, 1 MiB each and 4 MiB total"
     )
     capture_patterns: list[str] | None = Field(default=None, description="Glob patterns for artifact capture")
     # Spec 1.1: interactive stdin over WS (backward compatible; ignored when runtime does not support it)

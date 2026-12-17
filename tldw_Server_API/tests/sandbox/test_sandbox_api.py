@@ -585,9 +585,11 @@ def test_inline_files_rejected_before_run_admission(monkeypatch):
         monkeypatch.setattr(default_service.sandbox_service.policy.cfg, "workspace_cap_mb", 1)
         response = client.post("/api/v1/sandbox/runs", json={**payload, "files": pair})
         assert response.status_code == 422
-        assert response.json()["detail"]["error"]["message"] == "inline files exceed the byte limit"
-        for files in ([{**file, "content_b64": "!"}], [file] * 33, [{**file, "path": "../bad"}]):
+        assert response.json()["detail"]["error"]["message"].startswith("inline files exceed the byte limit at index 1")
+        oversized = {**file, "content_b64": "YWFh" * (512 * 1024)}
+        for files in ([{**file, "content_b64": "!"}], [file] * 33, [{**file, "path": "../bad"}], [oversized]):
             response = client.post("/api/v1/sandbox/runs", json={**payload, "files": files})
             assert response.status_code == 422
-            if len(files) == 1:
-                assert response.json()["detail"]["error"]["code"] == "invalid_inline_file"
+            assert response.json()["detail"]["error"]["code"] == "invalid_inline_file"
+            # The rejection never echoes the submitted payload back.
+            assert len(response.content) < 1024
