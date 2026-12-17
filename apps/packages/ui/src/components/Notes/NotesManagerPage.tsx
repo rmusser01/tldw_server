@@ -1103,7 +1103,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     preparingDraftRef.current = transition
     setPreparingDraft(true)
     try {
-      const ok = await ed.confirmDiscardIfDirty()
+      const ok = await ed.confirmDiscardIfDirty(undefined, { onStay: listKeyboard.focusEditorBody })
       if (!ok || preparingDraftRef.current !== transition || !transition.isOwnerCurrent()) return false
       if (list.listMode !== 'active') list.setListMode('active')
       if (list.listViewMode === 'graph' || list.listViewMode === 'tasks') list.setListViewMode('list')
@@ -1127,6 +1127,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   }, [
     ed.captureNoteMutation,
     retireDraftTransition,
+    listKeyboard.focusEditorBody,
     ed.confirmDiscardIfDirty,
     ed.setContent,
     ed.setIsDirty,

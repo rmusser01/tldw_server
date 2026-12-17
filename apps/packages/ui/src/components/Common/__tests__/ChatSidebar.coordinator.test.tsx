@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import React from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { createEvent, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter, useLocation } from "react-router-dom"
 
+import { useSidebarDrawerKind } from "../../Layouts/useSidebarDrawerKind"
 import { ChatSidebar } from "../ChatSidebar"
 import { useChatSurfaceCoordinatorStore } from "@/store/chat-surface-coordinator"
 
@@ -169,13 +170,33 @@ describe("ChatSidebar coordinator integration", () => {
     expect(trial.clear).not.toHaveBeenCalled()
   })
 
+  it("starts a note once after drawer dismissal and drops a request on route change", () => {
+    const setOpen = vi.fn()
+    const start = vi.fn()
+    const { result, rerender } = renderHook(
+      (path: string) => useSidebarDrawerKind(path, true, true, setOpen),
+      { initialProps: "/notes" }
+    )
+    result.current.requestNewNote(start)
+    expect(setOpen).toHaveBeenCalledWith(false)
+    expect(start).not.toHaveBeenCalled()
+    result.current.afterOpenChange(false)
+    result.current.afterOpenChange(false)
+    expect(start).toHaveBeenCalledOnce()
+    result.current.requestNewNote(start)
+    rerender("/chat")
+    result.current.afterOpenChange(false)
+    expect(start).toHaveBeenCalledOnce()
+  })
+
   it("offers Chat first and keeps the drawer open on cancel", async () => {
     trial.enabled = true
     const close = vi.fn()
+    const dismiss = vi.fn()
     trial.clear.mockReturnValueOnce(false)
     render(
       <MemoryRouter initialEntries={["/chat"]}>
-        <ChatSidebar onConversationSelected={close} />
+        <ChatSidebar onConversationSelected={close} onToggleCollapse={dismiss} onNewNoteRequest={vi.fn()} />
       </MemoryRouter>
     )
     const trigger = screen.getByRole("button", { name: "New…" })
@@ -186,6 +207,10 @@ describe("ChatSidebar coordinator integration", () => {
     await waitFor(() => expect(chat).toHaveFocus())
     fireEvent.click(chat)
     expect(close).not.toHaveBeenCalled()
+    fireEvent.keyDown(trigger, { key: "Escape", isComposing: true })
+    expect(dismiss).not.toHaveBeenCalled()
+    fireEvent.keyDown(trigger, { key: "Escape" })
+    expect(dismiss).toHaveBeenCalledOnce()
     fireEvent.click(trigger)
     fireEvent.click(await screen.findByRole("menuitem", { name: "New Chat" }))
     expect(trial.clear).toHaveBeenCalledTimes(2)

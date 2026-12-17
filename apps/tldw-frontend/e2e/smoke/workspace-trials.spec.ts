@@ -129,6 +129,78 @@ test('Notes preview keeps long lines inside the highlighted code block', async (
 });
 
 for (const width of [1440, 390]) {
+  test(`cancelling New Chat preserves a temporary draft at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await setup(page);
+    await page.goto('/chat', { waitUntil: 'domcontentloaded' });
+    const composer = page.getByTestId('chat-input');
+    await expect(composer).toBeEditable({ timeout: 60_000 });
+    await page.evaluate(() => {
+      const store = (window as unknown as { __tldw_useStoreMessageOption: typeof useStoreMessageOption }).__tldw_useStoreMessageOption;
+      store.getState().setTemporaryChat(true);
+      store.getState().setMessages([
+        { id: 'first', role: 'user', isBot: false, name: 'You', message: 'Review this passage', sources: [] },
+      ]);
+    });
+    const turn = page.getByText('Review this passage', { exact: true });
+    await expect(turn).toBeVisible();
+    await composer.fill('Keep my follow-up');
+    if (width === 390) await page.getByRole('button', { name: 'Expand sidebar' }).click();
+    const trigger = page.getByRole('button', { name: 'New…', exact: true });
+    await trigger.press('ArrowDown');
+    await expect(page.getByRole('menuitem', { name: 'New Chat', exact: true })).toBeFocused();
+    let confirmation = '';
+    page.once('dialog', async dialog => {
+      confirmation = dialog.message();
+      await dialog.dismiss();
+    });
+    await page.keyboard.press('Enter');
+    expect(confirmation).toContain('Discard this Temporary chat?');
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    if (width === 390) {
+      await expect(page.getByRole('dialog').getByRole('button', { name: 'New…' })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeFocused();
+    }
+    await expect(turn).toBeVisible();
+    await expect(composer).toHaveValue('Keep my follow-up');
+    await expect(page.getByTestId('chat-header-persistence-badge')).toHaveAttribute('data-persistence-kind', 'temporary');
+  });
+
+  test(`cancelling New note preserves the open note after a failed save at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await setup(page);
+    const writes: string[] = [];
+    await page.route('**/api/v1/notes/test-note**', route => {
+      if (!['PUT', 'PATCH'].includes(route.request().method())) return route.fallback();
+      writes.push(route.request().postDataJSON().content);
+      return route.fulfill({ status: 403, json: { detail: 'Read only' } });
+    });
+    await page.goto('/notes', { waitUntil: 'domcontentloaded' });
+    if (width === 390) await page.getByRole('button', { name: 'Browse notes' }).click();
+    await page.getByRole('button', { name: 'Open note Workbench note' }).press('Enter');
+    const editor = page.getByRole('textbox', { name: 'Note content' });
+    await expect(editor).toHaveValue('Recall the evidence');
+    await expect(page).toHaveURL(/note=test-note/);
+    await editor.fill('Keep this edit');
+    if (width === 390) await page.getByRole('button', { name: 'Expand sidebar' }).click();
+    await page.getByRole('button', { name: 'New…', exact: true }).press('ArrowDown');
+    await expect(page.getByRole('menuitem', { name: 'New note', exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Your latest edits are not saved' });
+    await expect(dialog).toBeVisible();
+    expect(writes).toContain('Keep this edit');
+    await dialog.getByRole('button', { name: 'Stay on this note' }).press('Enter');
+    await expect(dialog).toBeHidden();
+    await expect(page).toHaveURL(/note=test-note/);
+    await expect(editor).toHaveValue('Keep this edit');
+    await expect(editor).toBeFocused();
+    await page.keyboard.press('End');
+    await page.keyboard.type('!');
+    await expect(editor).toHaveValue('Keep this edit!');
+  });
+
   test(`saved Chat keeps the current result through filter and density changes at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await setup(page);

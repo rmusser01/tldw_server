@@ -778,10 +778,21 @@ describe.each([
     // The save fails, so the page asks; the user stays on the note. The ask
     // comes about 2 s after the click locally (the page's renders are slow in
     // jsdom), past the 1 s default on slower CI runners.
-    fireEvent.click(await screen.findByRole("button", { name: "Stay on this note" }, { timeout: 5000 }))
+    const stay = await screen.findByRole("button", { name: "Stay on this note" }, { timeout: 5000 })
+    const dialog = stay.closest('[role="dialog"]')!
+    fireEvent.click(stay)
+    // jsdom does not run the close animation that releases the dialog's focus trap.
+    await waitFor(() => {
+      if (dialog.isConnected) expect(dialog.className).toMatch(/leave-active/)
+    })
+    if (dialog.isConnected) {
+      fireEvent(dialog, new Event("webkitAnimationEnd", { bubbles: true }))
+      fireEvent.animationEnd(dialog)
+    }
 
     await waitFor(() => expect(address()).toBe("/notes?note=11"))
     await settle()
+    await waitFor(() => expect(editor()).toHaveFocus())
     expect(editor()).toHaveValue("Alpha body, edited")
     expect(address()).toBe("/notes?note=11")
     expect(writes().every((request) => String(request.path).startsWith("/api/v1/notes/11"))).toBe(true)

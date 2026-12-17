@@ -1203,7 +1203,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
 
   /** Ask what to do with edits that could not be saved (cause-specific, NS-02/NS-03). */
   const askAboutUnsavedEdits = React.useCallback(
-    (trigger: 'switch' | 'leave') =>
+    (trigger: 'switch' | 'leave', onStay?: () => void) =>
       new Promise<'saved' | 'continue' | 'discard' | 'stay'>((resolve) => {
         const operation = captureNoteMutation()
         const state = saveStateRef.current
@@ -1211,6 +1211,16 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         const title = t('option:notesSearch.unsavedEditsTitle', {
           defaultValue: 'Your latest edits are not saved'
         })
+        let stayed = false
+        const stayHandlers = {
+          onCancel: () => {
+            stayed = true
+            resolve('stay')
+          },
+          afterClose: () => {
+            if (stayed && operation.isSelectionCurrent()) onStay?.()
+          }
+        }
         const stayText = t('option:notesSearch.stayOnNote', { defaultValue: 'Stay on this note' })
         if (state.status === 'conflict') {
           Modal.confirm({
@@ -1220,7 +1230,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             okButtonProps: { danger: true },
             cancelText: stayText,
             onOk: () => resolve('discard'),
-            onCancel: () => resolve('stay')
+            ...stayHandlers
           })
           return
         }
@@ -1231,7 +1241,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             okText: t('option:notesSearch.continueSyncLater', { defaultValue: 'Continue, sync later' }),
             cancelText: stayText,
             onOk: () => resolve('continue'),
-            onCancel: () => resolve('stay')
+            ...stayHandlers
           })
           return
         }
@@ -1247,7 +1257,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
               .catch(() => false)
             resolve(operation.isOwnerCurrent() && saved ? 'saved' : 'stay')
           },
-          onCancel: () => resolve('stay'),
+          ...stayHandlers,
           footer: (_, { OkBtn, CancelBtn }) => (
             <>
               <CancelBtn />
@@ -1273,7 +1283,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
    * and only ask when they could not be saved (NS-01).
    */
   const confirmDiscardIfDirty = React.useCallback(
-    async (onSaved?: () => void, options?: { trigger?: 'switch' | 'leave' }) => {
+    async (onSaved?: () => void, options?: { trigger?: 'switch' | 'leave'; onStay?: () => void }) => {
       const trigger = options?.trigger ?? 'switch'
       const operation = captureNoteMutation()
       if (!isDirtyRef.current && !activeSavePromiseRef.current) return true
@@ -1298,7 +1308,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         if (ok) markEditsDiscarded()
         return ok
       }
-      const choice = await askAboutUnsavedEdits(trigger)
+      const choice = await askAboutUnsavedEdits(trigger, options?.onStay)
       if (!operation.isOwnerCurrent()) return false
       if (choice === 'saved') {
         onSaved?.()

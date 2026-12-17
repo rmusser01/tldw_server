@@ -6,11 +6,12 @@ import { MenuButton } from "@/components/a11y/MenuButton"
 type Props = {
   collapsed: boolean
   notesFirst: boolean
+  onDismissDrawer?: () => void
   onNewNote: () => void
   onNewChat: () => void
 }
 
-export function WorkspaceNewMenu({ collapsed, notesFirst, onNewNote, onNewChat }: Props) {
+export function WorkspaceNewMenu({ collapsed, notesFirst, onDismissDrawer, onNewNote, onNewChat }: Props) {
   const { t } = useTranslation("common")
   const label = t("common:chatSidebar.newMenu", "New…")
   const note = {
@@ -33,6 +34,14 @@ export function WorkspaceNewMenu({ collapsed, notesFirst, onNewNote, onNewChat }
       {trigger => (
         <button
           {...trigger}
+          onKeyDown={event => {
+            trigger.onKeyDown(event)
+            if (event.key !== "Escape" || trigger["aria-expanded"] || !onDismissDrawer ||
+                event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
+            event.preventDefault()
+            event.stopPropagation()
+            onDismissDrawer()
+          }}
           type="button"
           title={collapsed ? label : undefined}
           aria-label={label}
