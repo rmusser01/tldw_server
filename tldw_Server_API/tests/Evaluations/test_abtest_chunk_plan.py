@@ -78,7 +78,7 @@ async def test_partition_once_and_score_identical_chunks(experiment, monkeypatch
     arms = await service.build_collections_vector_only(*args)
     assert len(sources) == len(set(sources)) == 100
     assert reads == config.media_ids
-    assert calls[0][2] < 100
+    assert calls[0][2] == len(config.media_ids)
     assert max(size for _, size, _ in calls) <= provider_limit
     assert max(writes) <= chroma_limit
 
@@ -98,13 +98,20 @@ async def test_partition_once_and_score_identical_chunks(experiment, monkeypatch
         assert stats == {"doc_count": 100, "chunk_count": len(plans[0][0]), "embedding_dim": 2}
 
 
-async def test_reuse_skips_sources_and_only_rebuilds_missing_arms(experiment):
+async def test_reuse_checks_snapshot_and_only_rebuilds_missing_arms(experiment, monkeypatch):
     args, manager, calls, reads = experiment
     arms = await service.build_collections_vector_only(*args)
     reads.clear()
     calls.clear()
-    assert await service.build_collections_vector_only(*args) == arms
-    assert not reads and not calls
+    with monkeypatch.context() as patch:
+        def unexpected_partition(*_args, **_kwargs):
+            pytest.fail("A matching snapshot must reuse its partition")
+
+        patch.setattr(service.Chunker, "chunk_text_with_metadata", unexpected_partition)
+        assert await service.build_collections_vector_only(*args) == arms
+    assert reads == args[1].media_ids
+    assert not calls
+    reads.clear()
     manager.delete_collection(arms[1]["collection_name"])
     rebuilt = await service.build_collections_vector_only(*args)
     assert rebuilt[0] == arms[0] and rebuilt[2] == arms[2]
@@ -197,11 +204,16 @@ async def test_empty_selection_cannot_publish_ready_arms(experiment, monkeypatch
         media.get_media_by_id = lambda mid: None
     else:
         monkeypatch.setattr(service.Chunker, "chunk_text_with_metadata", lambda self, **kwargs: [])
-    with pytest.raises(service.EmbeddingsABTestRunError, match="No indexable chunks") as error:
+    reason = "No usable sources" if missing else "No indexable chunks"
+    with pytest.raises(service.EmbeddingsABTestRunError, match=reason) as error:
         await service.build_collections_vector_only(*args)
     assert not error.value.retryable
     assert not calls
-    assert {arm["status"] for arm in db.get_abtest_arms(test_id)} == {"failed"}
+    # A missing selection is rejected before reservation. Empty chunks fail after it.
+    if missing:
+        assert not db.get_abtest_arms(test_id)
+    else:
+        assert {arm["status"] for arm in db.get_abtest_arms(test_id)} == {"failed"}
     assert not manager.list_collections()
 
 
@@ -209,6 +221,7 @@ async def test_requested_dimensions_gate_publication_and_retry(experiment):
     args, manager, _, reads = experiment
     db, config, test_id, _, _ = args
     config.media_ids = [1]
+    config.arms[1].model = "text-embedding-3-small"
     config.arms[1].dimensions = 3
     with pytest.raises(service.EmbeddingsABTestRunError, match="dimensions"):
         await service.build_collections_vector_only(*args)
@@ -220,14 +233,17 @@ async def test_requested_dimensions_gate_publication_and_retry(experiment):
     assert {row["dimensions"] for row in db.get_abtest_arms(test_id)} == {2}
     reads.clear()
     assert await service.build_collections_vector_only(*args) == rebuilt
-    assert not reads
+    assert reads == [1]
 
 
 async def test_wrong_query_dimensions_fail_before_scoring(experiment, monkeypatch):
     args, _, _, _ = experiment
     db, config, test_id, user, _ = args
     config.media_ids = [1]
+    config.arms[0].model = "text-embedding-3-small"
     config.arms[0].dimensions = 2
+    prefix = service.abtest_result_prefix("wrong-width")
+    assert db.set_abtest_status(test_id, "running", score_run=prefix, admit_run=True)
     arms = await service.build_collections_vector_only(*args)
 
     async def wrong_width(provider, model, texts, **kwargs):
@@ -236,7 +252,7 @@ async def test_wrong_query_dimensions_fail_before_scoring(experiment, monkeypatc
     monkeypatch.setattr(service, "_embed_texts", wrong_width)
     with pytest.raises(service.EmbeddingsABTestRunError, match="dimensions"):
         await service.run_vector_search_and_score(db, config, test_id, user, arms, execution_id="wrong-width")
-    assert not db.get_abtest_run_scores(test_id, service.abtest_result_prefix("wrong-width"))
+    assert not db.get_abtest_run_scores(test_id, prefix)
 
 
 async def test_query_batches_respect_adapter_limit_and_keep_query_alignment(experiment, monkeypatch):
@@ -250,11 +266,13 @@ async def test_query_batches_respect_adapter_limit_and_keep_query_alignment(expe
     ]
     adapter = get_embeddings_registry().get_adapter("openai")
     monkeypatch.setattr(adapter, "capabilities", lambda: {"max_batch_size": 2})
+    prefix = service.abtest_result_prefix("bounded")
+    assert db.set_abtest_status(test_id, "running", score_run=prefix, admit_run=True)
     arms = await service.build_collections_vector_only(*args)
     calls.clear()
     scores = await service.run_vector_search_and_score(db, config, test_id, user, arms, execution_id="bounded")
     assert [(model, size) for model, size, _ in calls] == [
         (arm.model, n) for arm in config.arms for n in (2, 2, 1)
     ]
-    assert len(db.get_abtest_run_scores(test_id, service.abtest_result_prefix("bounded"))) == 15
+    assert len(db.get_abtest_run_scores(test_id, prefix)) == 15
     assert [metrics["ndcg"] for metrics in scores.values()] == [1.0] * 3

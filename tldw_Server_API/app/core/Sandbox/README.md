@@ -37,6 +37,12 @@ after expiry or on a different worker may return no history.
 - `docker`: general-purpose default runtime with existing interactive support.
 - `firecracker`: VM-oriented Linux scaffold; real execution is blocked until host containment is implemented.
 - `lima`: VM path with strict networking unavailable; empty additional networks do not disable Lima’s default network.
+  For real Lima sessions and runs, omit `base_image` or request `ubuntu:24.04`,
+  `ubuntu-24.04`, or the native Ubuntu 24.04 cloud image URL returned by Lima
+  admission. Other sources return HTTP 422 with `unsupported_lima_image`.
+  The reported `base_image` is the selected architecture-specific URL.
+  `image_digest` stays unset because this mutable source has no verified digest.
+  Explicit fake execution still accepts arbitrary image labels.
 - `vz_linux`: Apple `Virtualization.framework` Linux guest runtime on prepared Apple silicon macOS hosts, with real helper-backed boot, guest command execution, and session VM reuse when helper/template readiness passes.
 - `vz_macos`: Apple `Virtualization.framework` macOS guest scaffold on Apple silicon macOS hosts.
 - `seatbelt`: host-local process isolation runtime for conservative trusted macOS workflows, compatibility-gated by deprecated `sandbox-exec`.
@@ -49,6 +55,18 @@ Trust-level rules:
 - `seatbelt` defaults to `trusted` only; `standard` requires `TLDW_SANDBOX_SEATBELT_STANDARD_ENABLED=1`.
 - `worktree` supports `trusted` and `standard`, not `untrusted`.
 - `vz_linux` can admit `untrusted` when its effective preflight passes; `vz_macos` is not eligible.
+
+## Redis stream fan-out
+
+Set `SANDBOX_WS_REDIS_FANOUT=true` to relay run frames between workers.
+When enabled, `/api/v1/sandbox/health` and `/api/v1/sandbox/health/public`
+require a confirmed channel subscription and a successful Redis ping.
+The `redis.connected` field reflects the listener. The `redis.ping_ok` and
+`redis.ping_ms` fields report the separate probe when connected.
+
+Local delivery continues during a Redis outage. The worker retries with
+backoff up to ten seconds between attempts. Redis Pub/Sub does not replay
+frames missed while disconnected.
 
 ## Technical Notes
 
@@ -312,9 +330,11 @@ recommended, or unavailable.
 the same startup records and returns full current-process warning items plus
 grouped counts.
 `POST /api/v1/sandbox/admin/macos-reconciliation/repair` is the separate
-admin-only repair surface. Repair defaults to dry-run, skips active sessions,
-can delete stale or unhealthy inactive persisted session-control rows when
-requested, and can terminate orphan helper VMs only when
+admin-only repair surface. Repair defaults to dry-run. It reads persisted
+controls and counts of queued, starting, and running work in a single snapshot.
+Before deleting a stale or unhealthy control, the store checks that the session
+is still idle and the control still identifies the same VM.
+Repair can terminate orphan helper VMs only when
 `terminate_orphaned_vms=true` is explicitly requested and the reconciliation item
 is ownership-eligible. Ownership-eligible means helper metadata proves
 `owner=tldw`, `runtime=vz_linux`, a non-empty `run_id`, a non-empty
