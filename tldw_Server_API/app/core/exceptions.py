@@ -204,6 +204,13 @@ class TransactionPassthroughError(Exception):
     """Sanitized domain failure that may cross a rolled-back DB transaction."""
 
 
+class FederatedIdentityConflict(ValueError, TransactionPassthroughError):
+    """The provider subject already belongs to another local account."""
+
+    def __init__(self) -> None:
+        super().__init__("Federated subject is already linked to a different local user")
+
+
 class APIKeyRotationRejected(ValueError, TransactionPassthroughError):
     """Source-key validation failed without distinguishing absence from ownership."""
 
@@ -1719,6 +1726,14 @@ class AudioProtocolError(StreamingProtocolError):
 
 class DownloadError(Exception):
     """Raised when a download fails or post-download validation fails (checksum, size)."""
+
+
+class DownloadChecksumError(DownloadError):
+    """Raised when the complete staged download fails its digest check."""
+
+
+class DownloadQuotaError(DownloadError):
+    """A partial or complete download exceeds the permitted destination size."""
 
 
 class TranscriptionCancelled(RuntimeError):
