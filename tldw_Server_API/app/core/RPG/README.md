@@ -108,6 +108,13 @@ through the existing roleplay input route. Supply `rpg_session_id` inside
 include committed session data in that turn. This shares gameplay state with
 the character's selected provider. Ordinary turns omit it.
 
+For linked WebUI GM turns, the server keeps each distinct instruction block
+once in the provider prompt and places the latest game state and one reply
+example after the action. The model can reuse the unchanged beginning of the
+conversation. Actions, recorded rolls, rule excerpts and replies stay in order.
+Saved messages and world-book matching still use the full inputs. Other input
+formats keep their original prompt layout. Cache reuse depends on the provider.
+
 On llama.cpp, an explicit RPG turn requests `enable_thinking=false` in
 `chat_template_kwargs` to avoid waiting for hidden reasoning. Support depends
 on the model template. This request leaves server defaults and ordinary chat

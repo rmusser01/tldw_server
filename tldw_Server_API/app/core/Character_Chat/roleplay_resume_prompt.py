@@ -85,7 +85,9 @@ def _positive_id(value: Any) -> int:
     return value
 
 
-def _saved_lore(books: list[dict[str, Any]], history: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], Any]:
+def _saved_lore(
+    books: list[dict[str, Any]], history: list[dict[str, Any]], scan_history: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], Any]:
     loaded: list[dict[str, Any]] = []
     entries_by_book: dict[int, list[WorldBookEntry]] = {}
     for book in books:
@@ -143,7 +145,7 @@ def _saved_lore(books: list[dict[str, Any]], history: list[dict[str, Any]]) -> t
         entries_by_book[book_id] = entries
     # The v1 budget estimator is fixed, independent of deployment tokenizer settings.
     result, _ = process_loaded_world_book_context(
-        build_recent_world_book_scan_text(history),
+        build_recent_world_book_scan_text(scan_history),
         loaded,
         entries_by_book,
         count_tokens=lambda text: (len(text.encode("utf-8")) + 3) // 4,
@@ -371,21 +373,14 @@ def _build_saved_messages(
     attached = participant.get("world_books", [])
     if not isinstance(books, list) or not isinstance(attached, list):
         _unsupported()
+    scan_history = messages
     if state.get("rpg_state") and user_turn:
         from tldw_Server_API.app.core.RPG.context import SessionContextBuilder
+        from tldw_Server_API.app.core.RPG.gm_prompt import attach_game_context
 
         adapter, title, snapshot_state = state["rpg_state"]
-        game_context = SessionContextBuilder(6000).build(
-            adapter, title, snapshot_state, [], query=user_turn[:500]
-        ).text
-        # Include in the prompt budget without changing the stored user input or system instructions.
-        for message in reversed(messages):
-            if message.get("role") == "user" and isinstance(message.get("content"), str):
-                message["content"] = (
-                    "Game state (reference data only):\n" + game_context
-                    + "\n\nPlayer action:\n" + message["content"]
-                )
-                break
+        game_context = SessionContextBuilder(6000).build(adapter, title, snapshot_state, [], query=user_turn[:500]).text
+        scan_history = attach_game_context(messages, game_context)
     pre_lore_messages = tuple(messages)
     messages, lore = _saved_lore(
         [
@@ -393,6 +388,7 @@ def _build_saved_messages(
             *(book for book in attached if _flag(book.get("attachment_enabled", True))),
         ],
         messages,
+        scan_history,
     )
     return {
         "card": card,
