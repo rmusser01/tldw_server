@@ -55,7 +55,7 @@ of an individual entry. No global FastAPI or GC settings change.
 and clean shutdown with default timeouts and PostgreSQL pool settings.
 Report any contention separately from normal-load measurements.
 **Tests** Fresh interpreter and the repository's isolated PostgreSQL fixtures.
-**Status** In progress.
+**Status** The stress check passed. Normal-load verification remains open.
 
 ### Method
 
@@ -69,6 +69,14 @@ readiness and record the one-minute host load average. For this 18-core
 host look for a one-minute load at or below 18 and at least 20% idle CPU
 over ten seconds before starting a normal-load run. Record availability
 during the run too. This is a measurement convention for this host.
+
+### Availability for normal-load verification
+
+Between 09:35 and 10:21 Pacific on December 17, 2026, three monitoring
+windows produced 276 ten-second samples. The lowest one-minute load was
+56.33 on 18 logical CPUs. Idle CPU averaged 0.31% and peaked at 2.7%.
+No sample qualified for the normal-load rerun. Other workloads were left
+untouched. Keep TASK-16520.19 open for a fresh run with CPU headroom.
 
 ### High-contention diagnostic runs
 
