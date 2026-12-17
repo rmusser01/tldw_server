@@ -93,8 +93,8 @@ Operations routes:
 ### Batch activity on each worker
 
 `POST /api/v1/rag/batch` and `POST /api/v1/rag/batch/resume/{checkpoint_id}` return
-`X-RAG-Batch-ID` for each executed attempt. A resume that has no remaining work creates
-no attempt. A resumed attempt has a new ID and counts only its outstanding queries.
+`X-RAG-Batch-ID` for each executed attempt, including provider failures. Rejections before
+dispatch and resumes with no remaining work have no execution ID. A resumed attempt has a new ID and counts only its outstanding queries.
 
 `GET /api/v1/rag/batch/jobs` requires `system.logs`. It lists all active IDs, the 20 newest
 retained attempts by creation time, and the lifetime attempt count for this worker.

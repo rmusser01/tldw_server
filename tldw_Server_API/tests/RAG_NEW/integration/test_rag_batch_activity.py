@@ -241,3 +241,35 @@ async def test_ordinary_query_exception_counts_before_the_batch_finishes(
     assert finished["status"] == "partial"
     assert finished["completed_queries"] == 2
     assert finished["success_rate"] == 0.5
+
+
+@pytest.mark.parametrize("resume", [False, True])
+async def test_provider_abort_identifies_only_the_failed_attempt(
+    client: httpx.AsyncClient, gate: tuple[asyncio.Event, asyncio.Event], resume: bool
+) -> None:
+    """Two simultaneous failures must be distinguishable without exposing query text."""
+    requests = []
+    for _ in range(2):
+        if resume:
+            checkpoint = CheckpointManager().create(
+                "rag_batch", total_items=1, config={"queries": ["abort"], "max_concurrent": 1}
+            )
+            requests.append(client.post(f"{_BATCH}/resume/{checkpoint.checkpoint_id}"))
+        else:
+            requests.append(client.post(_BATCH, json={"queries": ["abort"], "enable_checkpoint": False}))
+
+    responses = await asyncio.gather(*requests)
+    snapshot = await _snapshot(client)
+    assert all(response.is_error and "private provider detail" not in response.text for response in responses)
+    assert [job["status"] for job in snapshot["jobs"]] == ["failed", "failed"]
+    assert {response.headers.get("X-RAG-Batch-ID") for response in responses} == {
+        job["id"] for job in snapshot["jobs"]
+    }
+
+
+async def test_missing_checkpoint_has_no_execution_id(client: httpx.AsyncClient) -> None:
+    """A resume that fails before dispatch does not create an execution."""
+    response = await client.post(f"{_BATCH}/resume/unknown")
+    assert response.is_error
+    assert "X-RAG-Batch-ID" not in response.headers
+    assert (await _snapshot(client))["total_jobs"] == 0

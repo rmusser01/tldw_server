@@ -162,8 +162,13 @@ def get_batch_activity() -> BatchActivity:
         return services.rag_batch_activity
 
 
-async def run_observed_batch(pipeline: Callable[..., Awaitable[list[Any]]], **kwargs: Any) -> tuple[str, list[Any]]:
-    """Assign each new or resumed execution a unique ID in the current worker."""
+async def run_observed_batch(
+    pipeline: Callable[..., Awaitable[list[Any]]],
+    *,
+    on_started: Callable[[str], None],
+    **kwargs: Any,
+) -> list[Any]:
+    """Expose a new execution ID before awaiting a batch that may fail."""
     job_id = uuid.uuid4().hex
-    results = await get_batch_activity().run(pipeline, job_id=job_id, **kwargs)
-    return job_id, results
+    on_started(job_id)
+    return await get_batch_activity().run(pipeline, job_id=job_id, **kwargs)
