@@ -130,6 +130,7 @@ _GUARDED_SEAMS = {
     "ENABLE_ADMIN_E2E_TEST_MODE": "true",
     "EVALUATIONS_TEST_DB_PATH": "/tmp/evals.db",
     "JOBS_TEST_NOW_EPOCH": "1700000000",
+    "TLDW_ADMIN_WEBHOOKS_E2E_LOOPBACK": "true",
 }
 
 
@@ -304,7 +305,13 @@ def test_spoofed_marker_outside_production_is_left_to_the_test_mode_rule(no_seam
 
 @pytest.mark.parametrize(
     "seam",
-    ["SINGLE_USER_TEST_API_KEY", "E2E_TEST_BASE_URL", "MINIMAL_TEST_APP", "RG_TEST_FORCE_STUB_RATE"],
+    [
+        "SINGLE_USER_TEST_API_KEY",
+        "E2E_TEST_BASE_URL",
+        "MINIMAL_TEST_APP",
+        "RG_TEST_FORCE_STUB_RATE",
+        "TLDW_ADMIN_WEBHOOKS_E2E_LOOPBACK",
+    ],
 )
 def test_guard_allows_e2e_seams_outside_production_without_pytest(no_seams: pytest.MonkeyPatch, seam: str) -> None:
     """The e2e gates start uvicorn outside pytest with these set (e2e-required, frontend-required)."""
