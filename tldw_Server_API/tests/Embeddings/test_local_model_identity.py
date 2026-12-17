@@ -30,6 +30,8 @@ def local(monkeypatch, tmp_path):
         return SimpleNamespace(revision=revision, trusted=trust_remote_code)
 
     def weights(source, *, revision, **kwargs):
+        if Path(source).is_dir():
+            source = f"org/{Path(source).resolve().name}"
         value = {"org/a": 10, "org/b": 20}[source] + int(revision[1:])
 
         def save(path):
@@ -102,6 +104,41 @@ def test_equivalent_effective_settings_share_one_runtime(local, provider):
     first = local.run(provider)
     assert local.run(provider, alias="second", revision="v1", max_length=512) == first
     assert len(local.tokenizers) == 1
+
+
+@pytest.mark.parametrize("provider", ["huggingface", "onnx"])
+def test_local_source_stays_bound_when_symlink_changes_during_load(local, provider, tmp_path, monkeypatch):
+    first, second, current = tmp_path / "a", tmp_path / "b", tmp_path / "current"
+    first.mkdir()
+    second.mkdir()
+    current.symlink_to(first, target_is_directory=True)
+    model, tokenizer = engine._import_transformers()
+    load_tokenizer = tokenizer.from_pretrained
+
+    def retarget_after_tokenizer_load(source, **kwargs):
+        result = load_tokenizer(source, **kwargs)
+        if current.resolve() == first.resolve():
+            current.unlink()
+            current.symlink_to(second, target_is_directory=True)
+        return result
+
+    monkeypatch.setattr(tokenizer, "from_pretrained", retarget_after_tokenizer_load)
+    monkeypatch.setattr(engine, "_import_transformers", lambda: (model, tokenizer))
+    assert local.run(provider, model_name_or_path=str(current), revision="v1")[0] == 11
+    assert local.run(provider, model_name_or_path=str(current), revision="v1")[0] == 21
+    local.restart()
+    assert local.run(provider, model_name_or_path=str(first), revision="v1")[0] == 11
+
+
+def test_qwen_formatting_alias_shares_weights_but_keeps_its_own_runtime(local, tmp_path):
+    source = tmp_path / "a"
+    source.mkdir()
+    qwen = tmp_path / "Qwen3-Embedding"
+    qwen.symlink_to(source, target_is_directory=True)
+    for path in (source, qwen):
+        local.run("huggingface", model_name_or_path=str(path), revision="v1")
+    assert len(engine.embedding_models) == 2
+    assert len(set(local.tokenizers)) == 1
 
 
 def test_onnx_restart_reuses_only_the_requested_revision(local):
