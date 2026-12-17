@@ -595,9 +595,10 @@ class ACPSessionStore:
                 total_tokens=usage_dict["total_tokens"],
             )
 
-    async def get_session(self, session_id: str) -> SessionRecord | None:
+    async def get_session(self, session_id: str, *, user_id: int | None = None) -> SessionRecord | None:
+        """When scoped to a user, check durable ownership before loading the transcript."""
         d = self._db.get_session(session_id)
-        if d is None:
+        if d is None or (user_id is not None and d["user_id"] != user_id):
             return None
         db_messages = self._db.get_messages(session_id)
         messages = self._db_messages_to_record_messages(db_messages)

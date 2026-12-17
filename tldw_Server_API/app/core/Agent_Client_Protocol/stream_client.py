@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,11 +22,12 @@ class ACPStreamClient(ACPProtocolClient):
     max_concurrent_requests: int = 32
     _request_handler: RequestHandler | None = None
     _notification_handler: NotificationHandler | None = None
+    request_ids: Iterator[int] | None = None
 
     def __post_init__(self) -> None:
         if self.rpc_timeout_sec is None:
             self.rpc_timeout_sec = ACP_DEFAULT_RPC_TIMEOUT_SECONDS
-        self._init_protocol()
+        self._init_protocol(self.request_ids)
         self._buffer = bytearray()
 
     async def start(self) -> None:

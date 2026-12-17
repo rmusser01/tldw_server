@@ -1283,7 +1283,7 @@ async def _require_session_access(
 async def _require_persisted_session_access(*, session_id: str, user_id: int) -> tuple[ACPSessionStore, SessionRecord]:
     """Authorize stored reads from the durable owner, without restoring execution."""
     store = await get_acp_session_store()
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, user_id=int(user_id))
     if record is None or record.user_id != int(user_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
     return store, record
@@ -1294,6 +1294,9 @@ async def _session_runtime_presence(*, session_id: str, user_id: int) -> tuple[b
     try:
         client = _runner_client.get_existing_runner_client()
         if client is None or not await client.verify_session_access(session_id, user_id):
+            return False, False
+        has_live_session = getattr(client, "has_live_session", None)
+        if callable(has_live_session) and not has_live_session(session_id):
             return False, False
         return True, client.has_websocket_connections(session_id)
     except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
