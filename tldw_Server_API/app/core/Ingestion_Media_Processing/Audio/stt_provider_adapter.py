@@ -224,6 +224,28 @@ def _segment_text_value(segment: dict[str, Any]) -> str:
     return str(segment.get("text") or segment.get("Text") or "").strip()
 
 
+def _batch_segment_artifact(segments: object, *, provider: str, model: str, language: str | None) -> dict[str, Any]:
+    """Keep silence valid, but never present a partial provider result as complete."""
+    if not isinstance(segments, list):
+        raise STTTranscriptionError(f"{provider} did not return a segment list")
+    parts: list[str] = []
+    for segment in segments:
+        text = segment.get("text") if isinstance(segment, dict) else None
+        if text is None and isinstance(segment, dict):
+            text = segment.get("Text")
+        if not isinstance(text, str):
+            raise STTTranscriptionError(f"{provider} returned a malformed segment")
+        parts.append(text.strip())
+    return {
+        "text": " ".join(parts),
+        "language": language,
+        "segments": segments,
+        "diarization": {"enabled": False, "speakers": None},
+        "usage": {"duration_ms": None, "tokens": None},
+        "metadata": {"provider": provider, "model": model},
+    }
+
+
 def _safe_requested_model_label(model: str) -> str:
     normalized = model.strip()
     if (
@@ -1262,24 +1284,7 @@ class ParakeetAdapter(SttProviderAdapter):
             allow_variant_fallback=False,
         )
         _raise_if_cancelled(cancel_check)
-        if not isinstance(segments_list, list):
-            raise STTTranscriptionError("Parakeet did not return a segment list")
-        text = " ".join(
-            _segment_text_value(seg)
-            for seg in segments_list
-            if isinstance(seg, dict)
-        )
-        return {
-            "text": text,
-            "language": language,
-            "segments": segments_list,
-            "diarization": {"enabled": False, "speakers": None},
-            "usage": {"duration_ms": None, "tokens": None},
-            "metadata": {
-                "provider": self.name.value,
-                "model": model_name,
-            },
-        }
+        return _batch_segment_artifact(segments_list, provider=self.name.value, model=model_name, language=language)
 
 
 class CanaryAdapter(SttProviderAdapter):
@@ -1611,24 +1616,7 @@ class Qwen2AudioAdapter(SttProviderAdapter):
             base_dir=base_dir,
         )
         _raise_if_cancelled(cancel_check)
-        if not isinstance(segments_list, list):
-            raise STTTranscriptionError("Qwen2Audio did not return a segment list")
-        text = " ".join(
-            _segment_text_value(seg)
-            for seg in segments_list
-            if isinstance(seg, dict)
-        )
-        return {
-            "text": text,
-            "language": language,
-            "segments": segments_list,
-            "diarization": {"enabled": False, "speakers": None},
-            "usage": {"duration_ms": None, "tokens": None},
-            "metadata": {
-                "provider": self.name.value,
-                "model": model_name,
-            },
-        }
+        return _batch_segment_artifact(segments_list, provider=self.name.value, model=model_name, language=language)
 
 
 class Qwen3ASRAdapter(SttProviderAdapter):

@@ -128,15 +128,22 @@ async def _request(client: AsyncClient, route: str, model: str) -> Response:
 @pytest.mark.parametrize(
     ("model", "provider"), [("parakeet-standard", "parakeet"), ("qwen2audio", "qwen2audio"), ("qwen", "qwen2audio")]
 )
+@pytest.mark.parametrize("invalid_segment", [None, "malformed", {}, {"text": 7}])
 async def test_explicit_failure_never_loads_whisper(
-    monkeypatch: pytest.MonkeyPatch, batch_client: AsyncClient, model: str, provider: str
+    monkeypatch: pytest.MonkeyPatch,
+    batch_client: AsyncClient,
+    model: str,
+    provider: str,
+    invalid_segment: Any,
 ) -> None:
-    """A selected adapter cannot substitute Whisper after a provider failure."""
+    """Provider errors and corrupt segments must fail without a partial transcript or fallback."""
     attempted: list[str] = []
 
-    def offline(audio_file_path: str, **kwargs: Any) -> None:
+    def offline(audio_file_path: str, **kwargs: Any) -> list[Any]:
         attempted.append(audio_file_path)
-        raise RuntimeError("offline provider")
+        if invalid_segment is None:
+            raise RuntimeError("offline provider")
+        return [{"Text": "partial"}, invalid_segment]
 
     def unexpected_whisper(*args: Any, **kwargs: Any) -> None:
         pytest.fail("Explicit provider failure triggered secondary Whisper inference")
