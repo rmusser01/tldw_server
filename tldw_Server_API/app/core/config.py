@@ -27,7 +27,7 @@ from dotenv import load_dotenv
 # 3rd-party Libraries
 from loguru import logger
 
-from tldw_Server_API.app.core.config_paths import resolve_config_file
+from tldw_Server_API.app.core.config_paths import resolve_config_file, resolve_module_yaml
 from tldw_Server_API.app.core.config_sections.auth import (
     api_key_env,
     load_auth_config,
@@ -46,6 +46,7 @@ from tldw_Server_API.app.core.config_sections.rag import (
     resolve_rag_llm_settings,
 )
 from tldw_Server_API.app.core.config_sections.redis import resolve_redis_url
+from tldw_Server_API.app.core.config_sections.search_engines import load_deepseek_search_config
 from tldw_Server_API.app.core.config_sections.types import ConfigParserLike
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_api_key_env_keys,
@@ -834,29 +835,18 @@ def load_tts_config() -> dict[str, Any]:
     Returns:
         Dictionary containing TTS configuration
     """
-    current_file_path = Path(__file__).resolve()
-    candidate_paths = [
-        current_file_path.parent / 'TTS' / 'tts_providers_config.yaml',
-        current_file_path.parent.parent / 'Config_Files' / 'tts_providers_config.yaml',
-        Path.cwd() / 'tldw_Server_API' / 'Config_Files' / 'tts_providers_config.yaml',
-    ]
-    tts_config_path = None
-    for p in candidate_paths:
-        if p.exists():
-            tts_config_path = p
-            break
-    if tts_config_path is None:
-        tts_config_path = candidate_paths[0]
-
+    tts_config_path = resolve_module_yaml("tts")
     _log_info(f"Loading TTS configuration from: {tts_config_path}")
 
-    if not tts_config_path.exists():
+    if tts_config_path is None or not tts_config_path.is_file():
         _log_warning(f"TTS config file not found at {tts_config_path}, using defaults")
         return _get_default_tts_config()
 
     try:
         with open(tts_config_path, encoding='utf-8') as f:
             tts_config = yaml.safe_load(f)
+        if not isinstance(tts_config, dict):
+            raise ValueError("Expected a mapping in the TTS configuration")
 
         # Validate and process the configuration
         processed_config = _process_tts_config(tts_config)
@@ -864,7 +854,7 @@ def load_tts_config() -> dict[str, Any]:
         return processed_config
 
     except _CONFIG_NONCRITICAL_EXCEPTIONS as e:
-        _log_error(f"Error loading TTS configuration: {e}")
+        _log_error(f"Error loading TTS configuration at {tts_config_path}: {type(e).__name__}")
         _log_info("Falling back to default TTS configuration")
         return _get_default_tts_config()
 
@@ -935,6 +925,7 @@ def _get_default_tts_config() -> dict[str, Any]:
     }
 
 def load_openai_mappings() -> dict:
+    """Read the packaged TTS aliases on request, falling back to the minimal mapping."""
     # Determine path relative to this file.
     # config.py is in project_root/tldw_server_api/app/core/config.py
     # Config_Files is assumed to be in project_root/tldw_server_api/Config_Files/
@@ -954,8 +945,8 @@ def load_openai_mappings() -> dict:
             "voices": {"alloy": "alloy"}
         }
 
-_openai_mappings = load_openai_mappings()
 
+# Public compatibility aliases are fixed. Explicit JSON reads never override them.
 openai_tts_mappings = {
     "models": {
         "tts-1": "openai_official_tts-1",
@@ -4817,6 +4808,11 @@ def _build_and_log_configs(
         # Firecrawl Search Settings
         firecrawl_api_key = config_parser_object.get('Search-Engines', 'search_engine_api_key_firecrawl', fallback='')
         firecrawl_search_api_url = config_parser_object.get('Search-Engines', 'search_engine_api_url_firecrawl', fallback='https://api.firecrawl.dev/v2/search')
+        # DeepSeek Search Settings
+        deepseek_search_cfg = load_deepseek_search_config(config_parser_object, env=env)
+        deepseek_search_api_key = deepseek_search_cfg.api_key
+        deepseek_search_api_url = deepseek_search_cfg.api_url
+        deepseek_search_need_content = deepseek_search_cfg.need_content
         # Yandex Search Settings
         yandex_search_api_key = config_parser_object.get('Search-Engines', 'search_engine_api_key_yandex', fallback='')
         yandex_search_engine_id = config_parser_object.get('Search-Engines', 'search_engine_id_yandex', fallback='')
@@ -5613,6 +5609,9 @@ def _build_and_log_configs(
                 'exa_search_api_url': exa_search_api_url,
                 'firecrawl_api_key': firecrawl_api_key,
                 'firecrawl_search_api_url': firecrawl_search_api_url,
+                'deepseek_search_api_key': deepseek_search_api_key,
+                'deepseek_search_api_url': deepseek_search_api_url,
+                'deepseek_search_need_content': deepseek_search_need_content,
                 'yandex_search_api_key': yandex_search_api_key,
                 'yandex_search_engine_id': yandex_search_engine_id
             },

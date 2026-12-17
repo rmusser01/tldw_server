@@ -986,6 +986,7 @@ def test_hidden_pipeline_kwargs_reads_are_explicitly_reviewed_absent() -> None:
         "claims_budget_usd",
         "claims_budget_tokens",
         "claims_budget_strict",
+        "answer_override",
         "faithfulness_llm",
     }
 

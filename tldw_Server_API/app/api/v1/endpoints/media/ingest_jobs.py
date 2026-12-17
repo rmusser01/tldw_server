@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -1182,8 +1183,9 @@ async def stream_media_ingest_job_events(
     async def _gen() -> AsyncIterator[str]:
         producer = asyncio.create_task(_producer())
         try:
-            async for line in stream.iter_sse():
-                yield line
+            async with contextlib.aclosing(stream.iter_sse()) as lines:
+                async for line in lines:
+                    yield line
         finally:
             producer.cancel()
             await asyncio.gather(producer, return_exceptions=True)

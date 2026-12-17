@@ -1153,3 +1153,32 @@ def mock_llm_for_requires_llm(request, monkeypatch):
             "tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib.analyze",
             mock_analyze
         )
+
+
+@pytest.fixture(
+    params=[
+        "sqlite-repo",
+        "sqlite-legacy",
+        pytest.param("postgres-repo", marks=pytest.mark.postgres),
+        pytest.param("postgres-legacy", marks=pytest.mark.postgres),
+    ]
+)
+def abtest_database(request, tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+    from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+
+    engine, mode = request.param.split("-")
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setenv("EVALS_ABTEST_PERSISTENCE", mode)
+    backend = None
+    if engine == "postgres":
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    db = EvaluationsDatabase(str(tmp_path / "evals.db"), backend=backend)
+    assert (db._abtest_store is not None) == (mode == "repo")  # nosec B101
+    try:
+        yield db
+    finally:
+        if db._abtest_store:
+            db._abtest_store._repo._engine.dispose()
+        if backend:
+            backend.get_pool().close_all()

@@ -182,6 +182,9 @@ def test_pg_ensure_ignores_optional_index_psycopg_error_after_required_indexes(
             }
             if query in responses:
                 self.rows = [responses[query]]
+            elif query.startswith("SELECT attname FROM pg_attribute WHERE attrelid='jobs'::regclass"):
+                # Already-migrated claim_count: no prior-claim seeding reads follow.
+                self.rows = [("claim_count",), ("failure_timeline",)]
             elif query.startswith("SELECT set_config(") and params is not None:
                 self.rows = [(params[0],)]
             elif query.startswith("SELECT CASE WHEN i.indexrelid IS NULL") and (
@@ -203,6 +206,13 @@ def test_pg_ensure_ignores_optional_index_psycopg_error_after_required_indexes(
             if not self.rows:
                 pytest.fail("No pending result in optional-index migration probe")
             return self.rows.pop(0)
+
+        def fetchall(self) -> list[tuple[object, ...] | None]:
+            """Consume every pending row of a known read."""
+            if not self.rows:
+                pytest.fail("No pending result in optional-index migration probe")
+            rows, self.rows = self.rows, []
+            return rows
 
     class _Connection:
         """Keep connection ownership at the external PostgreSQL I/O boundary."""
@@ -1840,8 +1850,8 @@ def test_rotate_encryption_keys_respects_filters_sqlite(jobs_db, monkeypatch):
     from tldw_Server_API.app.core.Security.crypto import encrypt_json_blob
 
     monkeypatch.setenv("JOBS_ENCRYPT", "true")
-    old_key = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkwMTIzNDU2Nzg5MDEy"[:44]
-    new_key = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwQUJDREVGR0hJSktMTU5PUFFSU1RVVldY"[:44]
+    old_key = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
+    new_key = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="
     monkeypatch.setenv("WORKFLOWS_ARTIFACT_ENC_KEY", old_key)
     if encrypt_json_blob({"probe": True}) is None:
         pytest.skip("Crypto backend unavailable; skipping encryption test")

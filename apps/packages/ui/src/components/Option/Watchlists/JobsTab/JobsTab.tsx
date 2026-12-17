@@ -45,7 +45,7 @@ import {
   summarizeScopeCounts
 } from "./job-summaries"
 import { JobPreviewModal } from "./JobPreviewModal"
-import { mapWatchlistsError } from "../shared/watchlists-error"
+import { createWatchlistsUndoScopeChangedError, mapWatchlistsError, toWatchlistsUndoError } from "../shared/watchlists-error"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
 import { buildClonedWatchlistJobPayload } from "./clone-utils"
 
@@ -204,20 +204,11 @@ export const JobsTab: React.FC = () => {
         ),
         duration: undoWindowSeconds,
         onUndo: async () => {
-          if (!isCurrentAccount()) throw new DOMException("Watchlists account changed", "AbortError")
+          if (!isCurrentAccount()) throw createWatchlistsUndoScopeChangedError()
           try {
             await restoreWatchlistJob(toJobRestoreId(deletedJob))
-          } catch (restoreErr) {
-            const restoreError = mapWatchlistsError(restoreErr, {
-              t,
-              context: t("watchlists:jobs.title", "Monitors"),
-              operationLabel: t("watchlists:errors.operation.retry", "retry"),
-              fallbackMessage: t(
-                "watchlists:jobs.undoRestoreError",
-                "Could not restore this monitor. Refresh Monitors and retry while the undo timer is active."
-              )
-            })
-            throw new Error(restoreError.description)
+          } catch (error) {
+            throw toWatchlistsUndoError(error, t, t("watchlists:jobs.title", "Monitors"))
           } finally {
             await invalidateWatchlists("jobs", "job-preview", "overview")
           }
@@ -362,8 +353,8 @@ export const JobsTab: React.FC = () => {
       await createWatchlistJob(buildClonedWatchlistJobPayload(job))
       message.success(
         t(
-          "watchlists:jobs.cloneSuccess",
-          "Monitor cloned as a paused copy. Review and enable it when ready."
+          "watchlists:jobs.cloneReview",
+          "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
         )
       )
       void invalidateWatchlists("jobs", "overview")

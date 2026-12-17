@@ -5,11 +5,24 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from tldw_Server_API.app.core.Personalization.personal_context_service import (
     ProfileConflictError,
 )
+from tldw_Server_API.app.core.Sync_Contracts.manual_products import PRODUCT_SELECTIONS
+from tldw_Server_API.app.core.Sync_Contracts.owned_workspaces import FEATURE as OWNED_WORKSPACES
+from tldw_Server_API.app.core.Sync_Contracts.personal_collections import FEATURE as PERSONAL_COLLECTIONS
+from tldw_Server_API.app.core.Sync_Contracts.prompt_artifacts import FEATURE as PROMPT_ARTIFACTS
+from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import FEATURE as READING_BOOKMARKS
+from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import READING_ONLY_DATASET
+from tldw_Server_API.app.core.Sync_Contracts.research_chat import DETAILS_FEATURE as RESEARCH_CHAT_DETAILS
+from tldw_Server_API.app.core.Sync_Contracts.research_chat import FEATURE as RESEARCH_CHAT
+from tldw_Server_API.app.core.Sync_Contracts.research_quick_notes import FEATURE as RESEARCH_QUICK_NOTES
+from tldw_Server_API.app.core.Sync_Contracts.research_sources import FEATURE as RESEARCH_SOURCES
+from tldw_Server_API.app.core.Sync_Contracts.research_studio import FEATURE as RESEARCH_STUDIO
+from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import FEATURE as RESEARCH_STUDIO_FILES
 
 from .errors import SyncIdempotencyConflictError, SyncStoreError
 from .models import (
@@ -28,6 +41,7 @@ from .models import (
     SyncKeyRecordCreate,
     client_private_server_frontend_limitation_warning,
     normalize_supported_adapter_versions,
+    normalize_sync_timestamp,
     server_frontend_mutation_blockers_for_policy,
     server_frontend_mutation_enabled_for_policy,
 )
@@ -297,6 +311,40 @@ class SyncV2ProfileManager:
             raise SyncStoreError("Sync profile bootstrap mode is invalid")
         if client_family != DEFAULT_CLIENT_FAMILY:
             raise SyncStoreError("Sync v2 M1 profile bootstrap requires chatbook client_family")
+        reservation_features = {
+            "manual_profile_reservation_v1",
+            READING_BOOKMARKS,
+            PERSONAL_COLLECTIONS,
+            PROMPT_ARTIFACTS,
+            OWNED_WORKSPACES,
+            RESEARCH_SOURCES,
+            RESEARCH_QUICK_NOTES,
+            RESEARCH_CHAT,
+            RESEARCH_CHAT_DETAILS,
+            RESEARCH_STUDIO,
+            RESEARCH_STUDIO_FILES,
+        }
+        instance = client_instance or {}
+        requested_reservations = reservation_features.intersection(instance)
+        if requested_reservations:
+            feature = next(iter(requested_reservations))
+            if (
+                instance[feature] is not True or requested_domains is None or len(requested_domains)
+                or set(instance) - {feature, "supported_adapter_versions"}
+                or instance.get("supported_adapter_versions") or not device_id or self.service is None
+            ):
+                raise SyncStoreError("reading_bookmarks_bootstrap_invalid")
+            device = self.service._require_registered_device(user_id, device_id)
+            capabilities = self.capabilities_factory()
+            if device.client_type != DEFAULT_CLIENT_FAMILY or not capabilities.compatibility_flags.get(feature):
+                raise SyncStoreError("reading_bookmarks_bootstrap_unavailable")
+            existing = self._default_personal_dataset(user_id)
+            dataset = self.store.get_or_create_default_personal_dataset(user_id, reading_only=True)
+            if dataset.encryption_policy != DEFAULT_M1_ENCRYPTION_POLICY:
+                raise SyncStoreError("reading_bookmarks_bootstrap_unavailable")
+            return self._build_profile(user_id=user_id, dataset=dataset, device_id=device_id, created=existing is None)
+        if requested_domains is not None and not requested_domains:
+            raise SyncStoreError("Empty profile enrollment requires a metadata-only reservation")
         requested = list(requested_domains or M1_SYNC_DOMAINS)
         capabilities = self.capabilities_factory()
         requested_task_domains = set(requested).intersection(NOTES_TASK_SYNC_DOMAINS)
@@ -332,7 +380,10 @@ class SyncV2ProfileManager:
             device_id=device_id,
             client_profile_id=client_profile_id,
         )
-        canonical_client_instance = dict(client_instance or {})
+        canonical_client_instance = dict(instance)
+        expected_dataset_id = canonical_client_instance.pop("manual_product_dataset_id", None)
+        if expected_dataset_id is not None and (existing is None or existing.dataset_id != expected_dataset_id):
+            raise SyncStoreError("sync_product_selection_home_changed")
         supported_adapter_versions = normalize_supported_adapter_versions(
             canonical_client_instance.pop("supported_adapter_versions", None),
             requested_domains=requested,
@@ -351,13 +402,21 @@ class SyncV2ProfileManager:
                     "sync_mode": normalized_mode,
                     "client_family": client_family,
                     "client_instance": canonical_client_instance,
+                    **({"features": canonical_client_instance["features"]} if "features" in canonical_client_instance else {}),
                     "requested_domains": requested,
                     "supported_adapter_versions": supported_adapter_versions,
                 },
-            )
+            ),
+            additive_negotiation=bool(existing and (
+                existing.metadata.get(READING_ONLY_DATASET) or PRODUCT_SELECTIONS in existing.metadata
+            )),
         )
-        dataset = self.store.get_or_create_default_personal_dataset(user_id)
-        self.service.prepare_notes_suggestion_authority(user_id=user_id, dataset=dataset)
+        dataset = self.store.get_or_create_default_personal_dataset(
+            user_id, device_id=resolved_device_id, requested_domains=requested,
+            chat_files=2 in supported_adapter_versions.get("chat.message", ()), expected_dataset_id=expected_dataset_id,
+        )
+        if "notes.note" in requested or PRODUCT_SELECTIONS not in dataset.metadata:
+            self.service.prepare_notes_suggestion_authority(user_id=user_id, dataset=dataset)
         if organization_requested:
             dataset = self.store.begin_notes_organization_bootstrap(
                 dataset.dataset_id,
@@ -896,6 +955,12 @@ class SyncV2ProfileManager:
             )
         return stored
 
+    def _profile_dataset(self, user_id: str, dataset_id: str) -> SyncDataset | None:
+        dataset = self.store.get_dataset(dataset_id, owner_user_id=user_id)
+        if dataset is not None and self.service is not None and self.service.notes_deletion_home is not None:
+            self.service.notes_deletion_home.require_ready(user_id, dataset_id)
+        return dataset
+
     def profile_status(
         self,
         *,
@@ -905,7 +970,7 @@ class SyncV2ProfileManager:
     ) -> SyncProfileStatus:
         """Return status for an existing profile dataset."""
 
-        dataset = self.store.get_dataset(dataset_id, owner_user_id=user_id)
+        dataset = self._profile_dataset(user_id, dataset_id)
         if dataset is None:
             raise SyncStoreError("Sync dataset was not found or is not accessible")
         return self._build_profile(
@@ -923,7 +988,7 @@ class SyncV2ProfileManager:
     ) -> SyncDormantTaskReadinessDiagnostics:
         """Return owner-only, payload-free readiness for dormant task domains."""
 
-        dataset = self.store.get_dataset(dataset_id, owner_user_id=user_id)
+        dataset = self._profile_dataset(user_id, dataset_id)
         if dataset is None:
             raise SyncStoreError("Sync dataset was not found or is not accessible")
         return SyncDormantTaskReadinessDiagnostics(
@@ -954,7 +1019,7 @@ class SyncV2ProfileManager:
     ) -> SyncDormantMoodboardStudioReadinessDiagnostics:
         """Return owner-only, payload-free readiness for dormant domains."""
 
-        dataset = self.store.get_dataset(dataset_id, owner_user_id=user_id)
+        dataset = self._profile_dataset(user_id, dataset_id)
         if dataset is None:
             raise SyncStoreError("Sync dataset was not found or is not accessible")
         return SyncDormantMoodboardStudioReadinessDiagnostics(
@@ -1001,7 +1066,7 @@ class SyncV2ProfileManager:
         if dataset_id is None:
             dataset = self._default_personal_dataset(user_id)
         else:
-            dataset = self.store.get_dataset(dataset_id, owner_user_id=user_id)
+            dataset = self._profile_dataset(user_id, dataset_id)
             if dataset is None:
                 raise SyncStoreError(
                     "Sync dataset was not found or is not accessible"
@@ -1141,14 +1206,18 @@ class SyncV2ProfileManager:
             created=created,
         )
 
-    def _default_personal_dataset(self, user_id: str) -> SyncDataset | None:
+    def _default_personal_dataset(self, user_id: str, *, check_notes: bool = True) -> SyncDataset | None:
         for dataset in self.store.list_datasets_for_user(user_id):
             if (
                 dataset.scope_type == "personal"
                 and dataset.metadata.get("default_personal") is True
                 and dataset.metadata.get("client_family") == DEFAULT_CLIENT_FAMILY
             ):
+                if check_notes and self.service is not None and self.service.notes_deletion_home is not None:
+                    self.service.notes_deletion_home.require_default_selection(user_id, dataset.dataset_id)
                 return dataset
+        if check_notes and self.service is not None and self.service.notes_deletion_home is not None:
+            self.service.notes_deletion_home.require_default_selection(user_id, None)
         return None
 
     def _resolve_bootstrap_device_id(
@@ -1255,6 +1324,11 @@ def _device_status(device: SyncDevice) -> SyncProfileDeviceStatus:
     )
 
 
+def _profile_timestamp(value: str | datetime | None) -> str | None:
+    """Serialize native PostgreSQL timestamps and preserve stored timestamp strings."""
+    return normalize_sync_timestamp(value) if isinstance(value, datetime) else value
+
+
 def _dataset_status(dataset: SyncDataset) -> SyncProfileDatasetStatus:
     return SyncProfileDatasetStatus(
         dataset_id=dataset.dataset_id,
@@ -1262,8 +1336,8 @@ def _dataset_status(dataset: SyncDataset) -> SyncProfileDatasetStatus:
         default_personal=dataset.metadata.get("default_personal") is True,
         client_family=_optional_str(dataset.metadata.get("client_family")),
         domains=list(dataset.domains),
-        created_at=dataset.created_at,
-        updated_at=dataset.updated_at,
+        created_at=_profile_timestamp(dataset.created_at),
+        updated_at=_profile_timestamp(dataset.updated_at),
         encryption_policy=dataset.encryption_policy,
         server_frontend_mutation_enabled=server_frontend_mutation_enabled_for_policy(
             dataset.encryption_policy

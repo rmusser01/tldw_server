@@ -65,7 +65,7 @@ def provide_primary_jobs_worker_specs(
             worker_service=_run_chatbooks_core_jobs_worker_service,
             category="jobs",
             phase=ShutdownPhase.JOB_POLLER_QUIESCE,
-            enabled=_core_jobs_worker_enabled,
+            enabled=lambda context: _core_jobs_worker_enabled(sidecar_mode=context.sidecar_mode),
         ),
         stop_event_worker_spec(
             name="files_jobs_task",
@@ -124,18 +124,11 @@ def provide_primary_jobs_worker_specs(
     )
 
 
-def _core_jobs_worker_enabled(context: WorkerLifecycleContext) -> bool:
-    backend = (
-        os.getenv("CHATBOOKS_JOBS_BACKEND")
-        or os.getenv("TLDW_JOBS_BACKEND")
-        or ""
-    ).lower()
-    is_core = backend == "core" or not backend
-    core_worker_enabled = (
+def _core_jobs_worker_enabled(*, sidecar_mode: bool) -> bool:
+    return not sidecar_mode and (
         os.getenv("CHATBOOKS_CORE_WORKER_ENABLED", "true").lower()
         in _TRUTHY_ENV_VALUES
     )
-    return is_core and core_worker_enabled and not context.sidecar_mode
 
 
 def _shared_workspace_clone_jobs_worker_enabled(
@@ -240,13 +233,8 @@ async def _start_core_jobs_worker(
     worker_inventory: WorkerRegistry | None = None,
 ) -> tuple[Any | None, Any | None]:
     try:
-        backend = (os.getenv("CHATBOOKS_JOBS_BACKEND") or os.getenv("TLDW_JOBS_BACKEND") or "").lower()
-        is_core = (backend == "core") or (not backend)
-        core_worker_enabled = os.getenv("CHATBOOKS_CORE_WORKER_ENABLED", "true").lower() in _TRUTHY_ENV_VALUES
-        if sidecar_mode:
-            core_worker_enabled = False
-        if not is_core or not core_worker_enabled:
-            logger.info("Core Jobs worker (Chatbooks) disabled by backend selection or flag")
+        if not _core_jobs_worker_enabled(sidecar_mode=sidecar_mode):
+            logger.info("Core Jobs worker (Chatbooks) disabled by worker flag or sidecar mode")
             return None, None
 
         if worker_inventory is not None:

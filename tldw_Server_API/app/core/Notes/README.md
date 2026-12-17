@@ -83,6 +83,9 @@ Related Schemas
 - Patterns & tips
   - Always fetch the per-user DB via `get_chacha_db_for_user` (never instantiate `CharactersRAGDB` directly in endpoints).
   - Use `rbac_rate_limit("scope")` + `RateLimiter` for any new endpoints and maintain consistent scope naming.
+  - Creating a note with an existing ID returns HTTP 409, including for a soft-deleted note. Bulk creation reports the conflict on that item and continues with its siblings. For retries, send the same idempotency key and request fields to retrieve the original acknowledgement.
+  - A bulk request binds the key to each item's original position. Older plain bulk writes recorded no request identity, so a retry of a pre-upgrade batch cannot recover those acknowledgements.
+  - Older plain single-note receipts contain the saved title and content. They cannot distinguish title-generation options that produced the same saved fields. For an older POST that overwrote a note, a retry returns the stored modification time while that revision is available. After a later edit, the Sync event time is the fallback for that overwrite. If the product row has been physically removed, that event time is the only timestamp available.
   - For updates and deletes, require and honor `expected-version` to preserve optimistic locking semantics.
   - When adding list/search endpoints, keep pagination parameters (`limit`, `offset`) and consider an `include_keywords` toggle for performance.
 - Cross‑module interactions

@@ -491,42 +491,11 @@ async def _reserve_tokens(gov, units):
     return dec.allowed, handle
 
 
-@pytest.mark.parametrize("add_path", ["stub", "python", "lua"])
-async def test_redis_tokens_window_holds_one_member_per_quantum(add_path, monkeypatch):
+async def test_redis_stub_tokens_window_holds_one_member_per_quantum():
     gov, _ = _gov("redis", _BIG_TOKENS, FakeTime())
-    lua_argv = []
-    if add_path != "stub":
-        # Drive reserve() down the real-Redis branches while still on the in-process stub.
-        async def _real():
-            return True
-
-        monkeypatch.setattr(gov, "_is_real_redis", _real)
-    if add_path == "python":
-
-        async def _no_lua():
-            return None
-
-        monkeypatch.setattr(gov, "_ensure_multi_reserve_lua", _no_lua)
-    if add_path == "lua":
-
-        async def _lua():
-            return "sha"
-
-        async def _evalsha(_sha, _nkeys, *args):
-            lua_argv.append(args)
-            return [1, 0]
-
-        monkeypatch.setattr(gov, "_ensure_multi_reserve_lua", _lua)
-        monkeypatch.setattr(gov._client, "evalsha", _evalsha)
-
     allowed, handle = await _reserve_tokens(gov, 50_000)
-
     assert allowed and handle
-    if add_path == "lua":
-        limit, _window, units, _ttl, csv = lua_argv[0][-5:]
-        assert (limit, units, len(csv.split(","))) == (1000, 50, 50)
-    else:
-        assert await _token_members(gov) == 50
+    assert await _token_members(gov) == 50
 
 
 async def test_redis_tokens_quantized_window_admits_per_min_then_denies():

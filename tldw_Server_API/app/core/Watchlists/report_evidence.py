@@ -161,6 +161,8 @@ def _item_to_payload(
     alert_payloads = [_alert_to_payload(alert) for alert in alerts.get(item_id, [])]
     return {
         "id": item_id,
+        "run_id": _as_int(_get_value(item, "run_id")),
+        "job_id": _as_int(_get_value(item, "job_id")),
         "title": _as_text(_get_value(item, "title")),
         "url": _as_text(_get_value(item, "url")),
         "source_id": source_id,

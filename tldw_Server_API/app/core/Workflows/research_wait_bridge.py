@@ -1,4 +1,4 @@
-"""Best-effort bridge for resuming workflows paused on research checkpoints."""
+"""Deliver durable Workflow continuations for approved research checkpoints."""
 
 from __future__ import annotations
 
@@ -9,18 +9,13 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.DB_Manager import create_workflows_database
+from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
-from tldw_Server_API.app.core.Workflows.engine import WorkflowEngine
+from tldw_Server_API.app.core.Workflows.engine import ReservedResearchStep, WorkflowEngine
 
 
 def _build_workflows_db() -> WorkflowsDatabase:
-    """Return the default workflows database instance for resume handling."""
     return create_workflows_database()
-
-
-def _build_workflow_engine(db: WorkflowsDatabase) -> WorkflowEngine:
-    """Return a workflow engine bound to the provided database."""
-    return WorkflowEngine(db)
 
 
 def _coerce_wait_payload(raw_payload: Any) -> dict[str, Any]:
@@ -35,121 +30,115 @@ def _coerce_wait_payload(raw_payload: Any) -> dict[str, Any]:
     return {}
 
 
-def _is_wait_link_still_eligible(db: WorkflowsDatabase, link: dict[str, Any]) -> bool:
-    run = db.get_run(str(link.get("workflow_run_id") or ""))
-    if run is None or str(run.status) != "waiting_human":
-        return False
-    step_id = str(link.get("step_id") or "")
-    if not step_id:
-        return False
-    step_run = db.get_latest_step_run(run_id=str(run.run_id), step_id=step_id)
-    if not step_run:
-        return False
-    return str(step_run.get("status") or "") == "waiting_human"
-
-
-def _schedule_resume(
-    *,
-    engine: WorkflowEngine,
-    workflow_run_id: str,
-    step_id: str,
-    wait_payload: dict[str, Any],
-) -> asyncio.Task[Any]:
-    return asyncio.create_task(
-        engine.continue_run(
-            workflow_run_id,
-            after_step_id=step_id,
-            last_outputs=wait_payload,
-            next_step_id=step_id,
-        )
+async def _schedule_resume(*, engine: WorkflowEngine, link: dict, step_run_id: str) -> bool:
+    """Only the consumer of this exact queued step may continue the workflow."""
+    reserved = ReservedResearchStep(link, step_run_id)
+    await engine.continue_run(
+        link["workflow_run_id"],
+        after_step_id=link["step_id"],
+        next_step_id=link["step_id"],
+        last_outputs=_coerce_wait_payload(link["wait_payload_json"]),
+        reserved_step=reserved,
     )
+    return reserved.attempt_id is not None
+
+
+def _approved_checkpoint(link: dict) -> bool:
+    """Historical intents predate owner-scoped notifications. Verify recovery against the source."""
+    owner = str(link["owner_user_id"])
+    source = ResearchSessionsDB.for_user(owner)
+    session = source.get_session(link["research_run_id"])
+    if session is None or session.owner_user_id != owner:
+        return False
+    checkpoint = source.get_checkpoint(link["checkpoint_id"])
+    return bool(
+        checkpoint
+        and checkpoint.session_id == session.id
+        and (not link["checkpoint_type"] or checkpoint.checkpoint_type == link["checkpoint_type"])
+        and checkpoint.status == "resolved"
+        and checkpoint.resolution in ("approved", "patched")
+    )
+
+
+_background_deliveries: set[asyncio.Task] = set()
+
+
+def _close_workflows_db(db: WorkflowsDatabase) -> None:
+    # The factory borrows the shared PostgreSQL content backend; SQLite handles are per call.
+    if db.backend is None:
+        db.close()
+
+
+async def _deliver(link: dict, *, verify_source: bool, db: WorkflowsDatabase | None = None) -> bool:
+    owns_db = db is None
+    try:
+        if verify_source and not await asyncio.to_thread(_approved_checkpoint, link):
+            return False
+        db = db or await asyncio.to_thread(_build_workflows_db)
+        step_run_id = await asyncio.to_thread(db.reserve_research_wait_step, link, source_approved=verify_source)
+        if step_run_id:
+            return await _schedule_resume(engine=WorkflowEngine(db), link=link, step_run_id=step_run_id)
+    except Exception:
+        logger.exception("Research wait delivery failed for wait {}", link["wait_id"])
+    finally:
+        if owns_db and db is not None:
+            await asyncio.to_thread(_close_workflows_db, db)
+    return False
+
+
+def _dispatch(pending: list[dict], *, verify_source: bool) -> None:
+    for link in pending:
+        task = asyncio.create_task(_deliver(link, verify_source=verify_source))
+        _background_deliveries.add(task)
+        task.add_done_callback(_background_deliveries.discard)
+
+
+def _read_pending(*, db=None, notification=None, after_wait_id=None):
+    owns_db = db is None
+    db = db or _build_workflows_db()
+    try:
+        if notification is not None:
+            db.claim_research_waits_for_resume(**notification)
+            return db.list_pending_research_waits(**notification)
+        return db.list_pending_research_waits(after_wait_id=after_wait_id, include_waiting=True)
+    finally:
+        if owns_db:
+            _close_workflows_db(db)
+
+
+async def schedule_research_wait_recovery(after_wait_id: str | None = None) -> str | None:
+    """Inspect one page on the recurring owner's rescan, rotating past unresolved checkpoints."""
+    pending = await asyncio.to_thread(_read_pending, after_wait_id=after_wait_id)
+    _dispatch(pending, verify_source=True)
+    return pending[-1]["wait_id"] if len(pending) == 50 else None
 
 
 async def resume_workflows_waiting_on_research_checkpoint(
     *,
     research_run_id: str,
     checkpoint_id: str,
+    owner_user_id: str,
+    tenant_id: str = "default",
+    db: WorkflowsDatabase | None = None,
 ) -> int:
-    """Resume workflows linked to a resolved research checkpoint."""
-    if not str(research_run_id).strip() or not str(checkpoint_id).strip():
+    """Commit the owner's notification before dispatching. Recovery can redeliver an unstarted step."""
+    if not research_run_id or not checkpoint_id or not owner_user_id:
         return 0
-
+    scope = {
+        "research_run_id": research_run_id,
+        "checkpoint_id": checkpoint_id,
+        "owner_user_id": owner_user_id,
+        "tenant_id": tenant_id,
+    }
     try:
-        db = _build_workflows_db()
-        claimed = db.claim_research_waits_for_resume(
-            research_run_id=research_run_id,
-            checkpoint_id=checkpoint_id,
-        )
-        if not claimed:
-            return 0
-
-        engine = _build_workflow_engine(db)
-        resumed = 0
-        for item in claimed:
-            wait_id = str(item.get("wait_id") or "")
-            workflow_run_id = str(item.get("workflow_run_id") or "")
-            step_id = str(item.get("step_id") or "")
-            wait_payload = _coerce_wait_payload(item.get("wait_payload_json"))
-            should_mark_resumed = False
-
-            try:
-                if not workflow_run_id or not step_id:
-                    logger.warning(
-                        "Skipping research-wait resume with missing linkage identifiers "
-                        "research_run_id={} checkpoint_id={} wait_id={}",
-                        research_run_id,
-                        checkpoint_id,
-                        wait_id,
-                    )
-                    continue
-                if not _is_wait_link_still_eligible(db, item):
-                    logger.debug(
-                        "Skipping stale research-wait resume "
-                        "research_run_id={} checkpoint_id={} workflow_run_id={} step_id={}",
-                        research_run_id,
-                        checkpoint_id,
-                        workflow_run_id,
-                        step_id,
-                    )
-                    continue
-                _schedule_resume(
-                    engine=engine,
-                    workflow_run_id=workflow_run_id,
-                    step_id=step_id,
-                    wait_payload=wait_payload,
-                )
-                resumed += 1
-                should_mark_resumed = True
-            except Exception:
-                logger.exception(
-                    "Failed to schedule workflow resume for research checkpoint "
-                    "research_run_id={} checkpoint_id={} workflow_run_id={} step_id={}",
-                    research_run_id,
-                    checkpoint_id,
-                    workflow_run_id,
-                    step_id,
-                )
-            finally:
-                if wait_id:
-                    try:
-                        if should_mark_resumed:
-                            db.mark_research_wait_resumed(wait_id=wait_id)
-                        else:
-                            db.reset_research_wait_for_retry(wait_id=wait_id)
-                    except Exception:
-                        logger.exception(
-                            "Failed to update research wait status "
-                            "research_run_id={} checkpoint_id={} wait_id={}",
-                            research_run_id,
-                            checkpoint_id,
-                            wait_id,
-                        )
-        return resumed
+        pending = await asyncio.to_thread(_read_pending, db=db, notification=scope)
+        if db is None:
+            _dispatch(pending, verify_source=False)
+            return len(pending)
+        delivered = 0
+        for link in pending:
+            delivered += await _deliver(link, verify_source=False, db=db)
+        return delivered
     except Exception:
-        logger.exception(
-            "Failed to resume workflows waiting on research checkpoint "
-            "research_run_id={} checkpoint_id={}",
-            research_run_id,
-            checkpoint_id,
-        )
+        logger.exception("Failed to deliver research checkpoint {}", checkpoint_id)
         return 0

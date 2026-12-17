@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { Badge } from '@web/components/ui/Badge';
 import type { VNPlayEvent, VNPlaySceneAsset, VNPlaySceneState } from '@web/types/vn-play';
+import DepthParallax from './DepthParallax';
 import styles from './SceneStage.module.css';
 
 export interface SceneStageProps {
@@ -94,7 +95,10 @@ function markSceneAssetLoaded(layer: HTMLElement | null) {
 export default function SceneStage({ events, sceneState, showDialogue = true }: SceneStageProps) {
   const backgroundUrl = assetUrl(sceneState.background);
   const backgroundKey = sceneState.background?.item_id ?? backgroundUrl;
-  const depthUrl = assetUrl(sceneState.depth);
+  const depth = sceneState.depth;
+  const matchesBackground = depth?.parent_item_id != null && depth.parent_item_id === sceneState.background?.item_id;
+  const depthUrl = depth?.parent_item_id == null || matchesBackground ? assetUrl(depth) : null;
+  const parallax = matchesBackground && (depth?.depth_kind === 'uploaded' || depth?.depth_kind === 'estimated');
   const sprites = sceneState.active_sprites ?? sceneState.active_sprite_items ?? [];
   const spriteUrls = sprites
     .map((sprite) => ({ sprite, url: assetUrl(sprite) }))
@@ -128,7 +132,10 @@ export default function SceneStage({ events, sceneState, showDialogue = true }: 
             </div>
           )}
 
-          {depthUrl && (
+          {parallax && backgroundUrl && depthUrl && (
+            <DepthParallax key={depthUrl} background={backgroundUrl} depth={depthUrl} />
+          )}
+          {depthUrl && !depth?.depth_kind && (
             <img
               alt="Scene depth layer"
               className="absolute inset-0 h-full w-full object-cover opacity-20 mix-blend-multiply"

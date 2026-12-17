@@ -233,6 +233,17 @@ export type NotesGraphResponse = {
   suggestions_authorized?: boolean
   manual_link_authorized: boolean
   semantic_status?: NotesSemanticGraphStatus
+  /**
+   * The time window the server applied (#3558). Sent only for a request with
+   * timeStart or timeEnd; an older server ignores those and leaves it out.
+   */
+  time_filter?: NotesGraphTimeFilter
+}
+
+export type NotesGraphTimeFilter = {
+  field: "created_at" | "updated_at"
+  start: string | null
+  end: string | null
 }
 
 export type FetchNotesGraphInput = {
@@ -241,6 +252,13 @@ export type FetchNotesGraphInput = {
   radius?: 1 | 2
   /** Seeds a graph with no focus note from the notes with this tag (NL-11). */
   tag?: string
+  /**
+   * Keeps notes updated at or after this ISO time (#3558). With no focus note
+   * or tag, the newest notes in the window seed the graph.
+   */
+  timeStart?: string
+  /** Keeps notes updated at or before this ISO time (#3558). */
+  timeEnd?: string
   /** Asks for each note's has_note_links; older servers ignore it. */
   includeLinkStatus?: boolean
   /** Cancels the request when its query is superseded (NL-11 review). */
@@ -801,7 +819,14 @@ const graphResponseSchema = z
     all_notes_eligible: z.boolean(),
     suggestions_authorized: z.boolean().optional(),
     manual_link_authorized: z.boolean().optional().default(false),
-    semantic_status: semanticGraphStatusSchema.optional()
+    semantic_status: semanticGraphStatusSchema.optional(),
+    time_filter: z
+      .strictObject({
+        field: z.enum(["created_at", "updated_at"]),
+        start: z.string().nullable(),
+        end: z.string().nullable()
+      })
+      .optional()
   })
   .superRefine((value, context) => {
     if (value.nodes.length > value.limits.max_nodes) {
@@ -821,6 +846,8 @@ const graphInputSchema = z
       .optional()
       .default(1),
     tag: z.string().trim().min(1).max(255).optional(),
+    timeStart: z.iso.datetime({ offset: true }).optional(),
+    timeEnd: z.iso.datetime({ offset: true }).optional(),
     includeLinkStatus: z.boolean().optional(),
     edgeTypes: z.array(edgeTypeSchema).optional().default([]),
     maxNodes: z.number().int().min(1).optional().default(120),
@@ -880,6 +907,8 @@ export const fetchNotesGraph = async (
       ["dataset_id", parsed.datasetId],
       ["radius", parsed.radius],
       ["tag", parsed.tag],
+      ["time_start", parsed.timeStart],
+      ["time_end", parsed.timeEnd],
       [
         "edge_types",
         parsed.edgeTypes.length ? parsed.edgeTypes.join(",") : undefined

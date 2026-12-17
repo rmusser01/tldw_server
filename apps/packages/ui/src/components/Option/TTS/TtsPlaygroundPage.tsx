@@ -1,4 +1,5 @@
 import React from "react"
+import { speakBrowserUtterance } from "@/services/browser-speech"
 import {
   Button,
   Input,
@@ -206,7 +207,7 @@ const TtsPlaygroundPage: React.FC = () => {
         setBrowserActiveIndex(null)
       }
       browserUtteranceRef.current = utterance
-      window.speechSynthesis.speak(utterance)
+      speakBrowserUtterance(window.speechSynthesis, utterance)
     },
     [resolveBrowserVoice, ttsSettings?.playbackSpeed]
   )

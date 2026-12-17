@@ -61,3 +61,11 @@ def test_resolve_provider_config_supplies_defaults_when_overrides_missing():
     assert resolved["academic"]["providers"] == ["arxiv", "pubmed", "crossref"]
     assert resolved["academic"]["max_results"] == 5
     assert resolved["synthesis"]["temperature"] == 0.2
+
+
+def test_resolve_provider_config_accepts_deepseek_web_engine():
+    from tldw_Server_API.app.core.Research.providers.config import resolve_provider_config
+
+    resolved = resolve_provider_config({"web": {"engine": "deepseek", "result_count": 4}})
+    assert resolved["web"]["engine"] == "deepseek"
+    assert resolved["web"]["result_count"] == 4
