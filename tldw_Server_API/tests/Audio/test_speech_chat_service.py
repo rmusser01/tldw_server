@@ -3,6 +3,7 @@ import base64
 import io
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Dict
 
@@ -68,7 +69,10 @@ class _StubChatDB:
     def get_conversation_by_id(self, conversation_id: str) -> Dict[str, Any] | None:
         return self._conversations.get(conversation_id)
 
-    def add_message(self, msg_data: Dict[str, Any]) -> str:
+    def transaction(self) -> nullcontext:
+        return nullcontext()
+
+    def add_message(self, msg_data: dict[str, Any], *, conn: Any = None) -> str:
         mid = msg_data.get("id") or f"msg-{len(self._messages) + 1}"
         self._messages[mid] = msg_data
         return mid
@@ -95,7 +99,7 @@ class _StubChatDB:
 
 
 class _FailingAddMessageChatDB(_StubChatDB):
-    def add_message(self, _msg_data: Dict[str, Any]) -> str:
+    def add_message(self, _msg_data: dict[str, Any], *, conn: Any = None) -> str:
         raise RuntimeError("persist exploded at /private/tmp/speech-chat.db")
 
 
@@ -336,7 +340,7 @@ def test_load_audio_to_mono_np_sanitizes_decode_warning(monkeypatch):
     def _failing_sf_read(*_args, **_kwargs):
         raise RuntimeError("soundfile exploded at /private/tmp/input-audio-secret.wav")
 
-    monkeypatch.setattr(speech_chat_service.sf, "read", _failing_sf_read)
+    monkeypatch.setattr(speech_chat_service.sf, "SoundFile", _failing_sf_read)
 
     with pytest.raises(HTTPException) as exc_info:
         speech_chat_service._load_audio_to_mono_np(b"corrupt-audio")
@@ -361,10 +365,8 @@ def test_validate_audio_constraints_sanitizes_max_bytes_parse_fallback_log(monke
     monkeypatch.delenv("AUDIO_CHAT_MAX_DURATION_SEC", raising=False)
 
     with pytest.raises(HTTPException) as exc_info:
-        speech_chat_service._validate_audio_constraints(
-            audio_bytes=b"x" * (20 * 1024 * 1024 + 1),
-            duration_sec=0.1,
-            input_format="wav",
+        speech_chat_service._validate_audio_size(
+            20 * 1024 * 1024 + 1, speech_chat_service._audio_chat_max_bytes()
         )
 
     assert exc_info.value.status_code == status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
@@ -387,11 +389,7 @@ def test_validate_audio_constraints_sanitizes_max_duration_parse_fallback_log(mo
     )
 
     with pytest.raises(HTTPException) as exc_info:
-        speech_chat_service._validate_audio_constraints(
-            audio_bytes=b"x",
-            duration_sec=121.0,
-            input_format="wav",
-        )
+        speech_chat_service._decode_input_audio(_encode_silence_base64(121.0, 8000), "wav")
 
     assert exc_info.value.status_code == status.HTTP_400_BAD_REQUEST
     assert exc_info.value.detail == "input_audio duration exceeds allowed limit for speech chat"
@@ -2522,13 +2520,15 @@ async def test_run_speech_chat_turn_sanitizes_action_result_serialization_warnin
         llm_config=SpeechChatLLMConfig(model="gpt-4o-mini", api_provider="openai"),
     )
 
+    db = _StubChatDB()
     resp = await run_speech_chat_turn(
         request_data=req,
         current_user=_StubUser(),
-        chat_db=_StubChatDB(),
+        chat_db=db,
         tts_service=_StubTTSService(),
     )
 
+    assert db.get_messages_for_conversation(resp.session_id) == []
     assert resp.action_result == {"action": "leaky_action", "status": "ok"}
     _assert_log_sanitized(
         logger_stub.warning_calls,
