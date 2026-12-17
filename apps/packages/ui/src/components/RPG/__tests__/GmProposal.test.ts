@@ -1,4 +1,4 @@
-import { parseGmReply } from "../gm-turn"
+import { gmInput, parseGmReply } from "../gm-turn"
 import { expect, it, vi } from "vitest"
 import { rpg, type RpgSession } from "@/services/tldw/rpg"
 
@@ -35,6 +35,22 @@ it("accepts a large pool target only for a custom system", () => {
   })
   expect(parseGmReply(payload, "custom", false)).toBeTruthy()
   expect(parseGmReply(payload, "dnd5e_srd", false)).toBeNull()
+})
+
+it.each([undefined, { total: 3 }])(
+  "shows a complete, parseable no-change outcome after the proposal examples with recorded check %j",
+  (roll) => {
+    const prompt = gmInput("Listen at the buoy", "fate", [], roll)
+    const example = prompt.split("\n").at(-1)!
+    const outcome = parseGmReply(example, "fate", Boolean(roll))
+    expect(outcome).toEqual({ narration: expect.any(String), events: [] })
+  }
+)
+
+it("requires an explicit empty array even when there are no proposals", () => {
+  expect(
+    parseGmReply('{"narration":"A bell rings."}', "fate", false)
+  ).toBeNull()
 })
 
 const reply = { narration: "The tide brings a bottle.", events: [] }

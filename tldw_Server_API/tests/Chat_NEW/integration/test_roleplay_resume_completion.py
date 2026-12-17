@@ -998,6 +998,63 @@ def test_completed_resume_replay_ignores_new_llm_quota(resume_api, monkeypatch, 
     assert db.conversation_resume_store.get_roleplay_resume_state(cid) == before
 
 
+@pytest.mark.parametrize("with_game", [True, False])
+def test_only_explicit_rpg_turns_skip_llama_cpp_thinking(resume_api, monkeypatch, with_game: bool) -> None:
+    """An ordinary turn in the same linked chat retains its normal template."""
+    import httpx
+
+    from tldw_Server_API.app.core.AuthNZ import provider_credential_runtime
+    from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
+    from tldw_Server_API.app.core.LLM_Calls import gateway
+    from tldw_Server_API.app.core.RPG.service import RPGService
+
+    client, db, _, headers = resume_api
+    card = db.add_character_card({"name": "Table Narrator"})
+    cid = create_character_conversation(
+        db,
+        conversation_data={"character_id": card, "title": "Fog", "client_id": "1"},
+        provider="llama.cpp",
+        model="local-game",
+    )
+    service = RPGService(repo=RPGRepository.initialized(db), owner_user_id=1)
+    campaign = service.create_campaign("Sea", None, "fate", "create-campaign")
+    session = service.create_session(campaign.id, "Gull Rock", "fate", "create-session")
+    linked = client.patch(
+        f"/api/v1/rpg/sessions/{session.id}",
+        headers={**headers, "Idempotency-Key": "link-chat"},
+        json={"linked_chat_id": cid, "expected_version": session.version},
+    )
+    assert linked.status_code == 200, linked.text  # nosec B101
+    body = generation_request(client, db, cid, headers)
+    if with_game:
+        body["tldw_roleplay_resume_v1"]["rpg_session_id"] = session.id
+    config = {"llama_api": {"api_ip": "https://example.com/v1/chat/completions"}}
+    monkeypatch.setattr(provider_credential_runtime, "load_server_config_snapshot", lambda: config)
+    sent = []
+
+    def fetch(**kwargs):
+        sent.append(kwargs["json"])
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "The bell rings."}}]},
+            request=httpx.Request("POST", kwargs["url"]),
+        )
+
+    adapter = gateway._get_llm_registry().get_adapter("llama.cpp")
+    monkeypatch.setattr(adapter, "http_fetcher", fetch)
+    path = f"/api/v1/chats/{cid}/complete-v2"
+    response = client.post(path, headers=headers, json=body)
+    assert response.status_code == 200, response.text  # nosec B101
+    assert response.json()["saved"] is True  # nosec B101
+    assert client.post(path, headers=headers, json=body).json() == response.json()  # nosec B101
+    assert len(sent) == 1  # nosec B101
+    assert ("Gull Rock" in str(sent[0]["messages"])) is with_game  # nosec B101
+    if with_game:
+        assert sent[0].get("chat_template_kwargs") == {"enable_thinking": False}  # nosec B101
+    else:
+        assert "chat_template_kwargs" not in sent[0]  # nosec B101
+
+
 def test_rpg_linked_turn_uses_current_state_and_proposes_changes(resume_api, monkeypatch) -> None:
     """Only an explicitly linked turn gets state, and suggested changes wait for review."""
     from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
@@ -1022,6 +1079,7 @@ def test_rpg_linked_turn_uses_current_state_and_proposes_changes(resume_api, mon
     calls = []
 
     def provider(**kwargs):
+        assert "extra_body" not in kwargs  # nosec B101
         calls.append(kwargs["messages_payload"])
         return {"choices": [{"message": {"role": "assistant", "content": "The boat arrives."}}]}
 

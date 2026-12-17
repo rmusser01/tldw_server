@@ -427,6 +427,10 @@ def build_roleplay_resume_messages(
         raise RoleplayResumeConflictError("resume_context_too_large")
     provider = state["effective_completion"]["provider"]
     arguments = {**context.pop("sampling_arguments"), "messages_payload": messages}
+    if provider == "llama.cpp" and state.get("rpg_state"):
+        # A textual /no_think can still generate hundreds of hidden tokens.
+        # Only an explicitly requested game turn selects the direct template.
+        arguments["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
     if provider == "anthropic" and any(
         (message.get("role") == "tool" and not isinstance(message.get("content"), str))
         or any(
