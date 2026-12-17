@@ -63,6 +63,27 @@ describe("Horizon 1.2: 3-View Conversation Inspector (Context | Usage & Cost | E
     }
   ]
 
+  it.each([
+    [false, "Chat failed.\nTry again."],
+    [true, "Could not complete the chat request."]
+  ] as const)("copies only public Chat error text and hides diagnostics (clipped=%s)", async (clipped, expected) => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal("navigator", { clipboard: { writeText } })
+    const message = "__tldw_error__:" + JSON.stringify({
+      summary: "Chat failed.", hint: "Try again.", detail: "<think>private_trace</think>"
+    })
+    render(<PlaygroundConversationInspector
+      messages={[{ id: "failed", isBot: true, message: clipped ? message.slice(0, -2) : message }]}
+      contextCapacity={{ maxTokens: 1000, source: "model_metadata", estimatedConversationTokens: 10 }}
+    />)
+    fireEvent.click(screen.getByRole("button", { name: /Exchange History/i }))
+    const row = screen.getByTestId("inspector-exchange-item")
+    expect(row).toHaveTextContent(expected.replace("\n", " "))
+    expect(row).not.toHaveTextContent(/private_trace|tldw_error|Thinking/)
+    fireEvent.click(within(row).getByRole("button", { name: "Copy turn content" }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expected))
+  })
+
   it("switches cleanly between Context, Usage & Cost, and Exchange History views", async () => {
     render(
       <PlaygroundConversationInspector

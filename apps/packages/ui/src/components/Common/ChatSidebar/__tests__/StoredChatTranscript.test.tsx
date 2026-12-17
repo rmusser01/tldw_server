@@ -49,3 +49,22 @@ it("applies reading sizes to stored user and assistant Markdown only", async () 
     if (size !== "prose-sm") expect(body).not.toHaveClass("prose-sm")
   }
 })
+
+it("shows stored assistant failures as plain recovery text without rendering diagnostic Markdown", async () => {
+  const content = "__tldw_error__:" + JSON.stringify({
+    summary: "Chat failed.", hint: "Try again.", detail: "private_trace [log](https://example.org)"
+  })
+  const base = { history_id: "chat", createdAt: 1, role: "assistant", name: "Cedar" }
+  const messages = [
+    { ...base, id: "failed", content },
+    { ...base, id: "clipped", content: content.slice(0, -3) }
+  ]
+  const { container } = render(
+    <I18nextProvider i18n={i18n}><StoredChatTranscript messages={messages} /></I18nextProvider>
+  )
+  expect(container).not.toHaveTextContent(/private_trace|tldw_error/)
+  expect(await screen.findByText("Chat failed. Try again.")).toHaveClass("text-body")
+  expect(screen.getByText("Could not complete the chat request.")).toBeVisible()
+  expect(screen.queryByRole("link")).toBeNull()
+  expect(messages[0].content).toBe(content)
+})

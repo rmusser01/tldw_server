@@ -1,4 +1,4 @@
-import type { ChatErrorPayload } from "@/utils/chat-error-message"
+import { publicChatErrorText, type ChatErrorPayload } from "./chat-error-payload"
 import { reportsScopeChange, scopeChangedCode } from "./request-scope-copy"
 
 export const getChatRequestScopeChangedCopy = (
@@ -16,7 +16,7 @@ export const getChatRequestScopeChangedCopy = (
 
 // Reply, clipboard and speech actions must never include the diagnostics.
 export const formatChatErrorActionText = (
-  { summary, hint }: ChatErrorPayload,
+  payload: ChatErrorPayload | null,
   t: (key: string, fallback: string) => string
-) => [summary, hint].filter(Boolean).join("\n").trim() ||
+) => (payload && publicChatErrorText(payload)) ||
   t("common:requestError.chatRequestFailed", "Could not complete the chat request.")

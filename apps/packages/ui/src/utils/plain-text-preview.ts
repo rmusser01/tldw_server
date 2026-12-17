@@ -11,6 +11,7 @@
  * long the line is.
  */
 
+import { decodeChatErrorPayload, isChatErrorRecord, publicChatErrorText } from './chat-error-payload'
 import { removeReasoning } from '@/libs/reasoning'
 
 const DEFAULT_MAX_LENGTH = 140
@@ -231,9 +232,13 @@ export const toPlainPreview = (markdown: string, options: PlainPreviewOptions = 
   return parts.length ? clip(parts.join(' '), maxLength, input.length > scanLimit) : ''
 }
 
-/** The inspector and history chooser display excerpts. The original turn stays available for copying. */
+/** Only assistant turns use the stored error format. User examples stay literal. */
 export const toChatTurnPreview = (value: string | null | undefined, role?: string, maxLength = 280): string => {
   const text = value ?? ''
+  if (role === 'assistant' && isChatErrorRecord(text)) {
+    const error = decodeChatErrorPayload(text)
+    return error ? toPlainPreview(publicChatErrorText(error), { maxLength, multiline: true }) : ''
+  }
   return toPlainPreview(role === 'assistant' ? removeReasoning(text) : text, {
     maxLength,
     multiline: true

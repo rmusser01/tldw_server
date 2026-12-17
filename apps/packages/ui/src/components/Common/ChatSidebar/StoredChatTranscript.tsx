@@ -5,6 +5,8 @@ import { useTranslation } from "react-i18next";
 import type { Message } from "@/db/dexie/types";
 import { formatChatMessageAuthorName, resolveStoredReplyModel } from "@/utils/chat-model-label";
 import { ChatTranscriptLog, ChatTranscriptTurn } from "@/components/Common/ChatTranscriptLog";
+import { decodeChatErrorPayload, isChatErrorRecord } from "@/utils/chat-error-payload";
+import { formatChatErrorActionText } from "@/utils/chat-error-copy";
 import { MarkdownPreview } from "@/components/Common/MarkdownPreview";
 
 export function StoredChatTranscript({ messages }: { messages: readonly Message[] }) {
@@ -107,12 +109,18 @@ export function StoredChatTranscript({ messages }: { messages: readonly Message[
                     })}
               </p>
             )}
-            <MarkdownPreview
-              content={row.content}
-              nestHeadings
-              size={textSize ? "base" : "sm"}
-              className={textSize}
-            />
+            {row.role === "assistant" && isChatErrorRecord(row.content) ? (
+              <p className={textSize}>
+                {formatChatErrorActionText(decodeChatErrorPayload(row.content), t)}
+              </p>
+            ) : (
+              <MarkdownPreview
+                content={row.content}
+                nestHeadings
+                size={textSize ? "base" : "sm"}
+                className={textSize}
+              />
+            )}
             {images.map((src, index) => (
               <Image
                 preview={false}

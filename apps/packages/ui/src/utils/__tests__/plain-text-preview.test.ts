@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest"
-import { markdownLineToPlainText, toChatMatchPreview, toPlainPreview, toSearchResultPreview } from "../plain-text-preview"
+import { markdownLineToPlainText, toChatMatchPreview, toChatTurnPreview, toPlainPreview, toSearchResultPreview } from "../plain-text-preview"
 
 // NL-04 (#3101): list previews show one line of plain text, not raw Markdown.
+
+it("previews assistant errors without interpreting user examples or exposing clipped records", () => {
+  const encoded = "__tldw_error__:" + JSON.stringify({
+    summary: "Chat failed.", hint: "Try again.", detail: "private_trace"
+  })
+  expect(toChatTurnPreview(encoded, "assistant")).toBe("Chat failed. Try again.")
+  expect(toChatTurnPreview(encoded, "assistant", 10)).toBe(toPlainPreview("Chat failed. Try again.", { maxLength: 10 }))
+  expect(toChatTurnPreview(encoded.slice(0, -3), "assistant")).toBe("")
+  expect(toChatTurnPreview(encoded, "user")).toContain("private_trace")
+})
 
 describe("markdownLineToPlainText", () => {
   it("keeps adjacent code spans distinct and bounds work on long excerpts", () => {

@@ -102,6 +102,20 @@ const fixture = () => {
   return { props, messages, answer }
 }
 
+it.each([1, 2])("does not compare or promote an encoded error in slot %i", index => {
+  const { props, messages } = fixture()
+  messages[index].message = "__tldw_error__:" + JSON.stringify({
+    summary: "Chat failed.", hint: "Try again.", detail: "private_trace /api/v1/files"
+  })
+  const { container } = render(<PlaygroundCompareCluster {...props} />)
+  fireEvent.click(screen.getByRole("button", { name: "Diff highlights" }))
+  fireEvent.click(screen.getByRole("button", { name: "Normalized previews" }))
+  expect(container).not.toHaveTextContent(/private_trace|tldw_error|api\/v1/)
+  expect(screen.queryByTestId("compare-diff-preview-c-Other")).toBeNull()
+  expect(screen.getAllByRole("button", { name: /^(Chosen|Choose as answer)$/ })).toHaveLength(1)
+  if (index === 1) expect(screen.queryByRole("article", { name: /Chosen answer/ })).toBeNull()
+})
+
 it("keeps the chosen response complete and nests its Markdown below the turn", async () => {
   const { props, messages, answer } = fixture()
   const { container, rerender } = render(<PlaygroundCompareCluster {...props} />)

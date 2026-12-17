@@ -1,4 +1,6 @@
 import React from "react"
+import { decodeChatErrorPayload, isChatErrorRecord } from "@/utils/chat-error-payload"
+import { formatChatErrorActionText } from "@/utils/chat-error-copy"
 import { toChatTurnPreview } from "@/utils/plain-text-preview"
 import { useChatCopy } from "@/hooks/useChatCopy"
 import { useTranslation } from "react-i18next"
@@ -661,9 +663,14 @@ export const PlaygroundConversationInspector: React.FC<
                       msg.isBot || msg.role === "assistant"
                     )
                     const toolCalls = msg.toolCalls || msg.tool_calls || []
-                    const thinkingText = extractThinkingText(msg)
+                    const content = String(msg.message || "")
+                    const isError = isAssistant && isChatErrorRecord(content)
+                    const turnText = isError
+                      ? formatChatErrorActionText(decodeChatErrorPayload(content), t)
+                      : content
+                    const thinkingText = isError ? null : extractThinkingText(msg)
                     const previewText = toChatTurnPreview(
-                      msg.message, isAssistant ? "assistant" : "user"
+                      turnText, isAssistant ? "assistant" : "user"
                     )
                     const timestamp = formatTimestamp(msg.createdAt)
                     const isExpanded = Boolean(expandedExchangeIds[messageId])
@@ -707,10 +714,7 @@ export const PlaygroundConversationInspector: React.FC<
                                 "Copy turn content"
                               )}
                               onClick={() =>
-                                void handleCopy(
-                                  messageId,
-                                  String(msg.message || "")
-                                )
+                                void handleCopy(messageId, turnText)
                               }
                               className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                             >

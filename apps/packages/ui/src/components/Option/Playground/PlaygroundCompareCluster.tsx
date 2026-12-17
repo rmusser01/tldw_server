@@ -12,7 +12,7 @@ import { describeChatBranchFailure } from "@/utils/server-error-message"
 import { removeReasoning } from "@/libs/reasoning"
 import { formatChatMessageAuthorName } from "@/utils/chat-model-label"
 import { toChatTurnPreview } from "@/utils/plain-text-preview"
-import { decodeChatErrorPayload } from "@/utils/chat-error-message"
+import { isChatErrorRecord } from "@/utils/chat-error-payload"
 import { humanizeMilliseconds } from "@/utils/humanize-milliseconds"
 import { resolveMessageCostUsd } from "@/components/Common/Playground/message-usage"
 import { formatCost } from "@/utils/model-pricing"
@@ -720,10 +720,9 @@ export const PlaygroundCompareCluster = ({
         ) : null}
         {visibleReplyItems.map(({ index, message, modelKey }) => {
           const isSelected = clusterSelection.includes(modelKey)
-          const errorPayload = decodeChatErrorPayload(message.message)
-          const hasError = Boolean(errorPayload)
+          const hasError = isChatErrorRecord(message.message ?? "")
           const isSelectable = compareFeatureEnabled && !hasError
-          const isChosenCard = isChosenState && selectedModelKey === modelKey
+          const isChosenCard = !hasError && isChosenState && selectedModelKey === modelKey
           const latencyLabel =
             typeof message?.reasoning_time_taken === "number" &&
             message.reasoning_time_taken > 0
@@ -751,7 +750,7 @@ export const PlaygroundCompareCluster = ({
           const isDiffBaselineCard =
             Boolean(diffBaselineModelKey) && modelKey === diffBaselineModelKey
           const diffPreview =
-            diffPreviewEnabled && diffBaselineItem
+            diffPreviewEnabled && diffBaselineItem && !hasError && !isChatErrorRecord(diffBaselineText)
               ? computeResponseDiffPreview({
                   baseline: diffBaselineText,
                   candidate:
@@ -1216,7 +1215,7 @@ export const PlaygroundCompareCluster = ({
                       {t("playground:composer.compareSpawnedChat", "Open split chat")}
                     </button>
                   ) : null}
-                  {message.id ? (
+                  {message.id && !hasError ? (
                     <button
                       type="button"
                       aria-pressed={compareCanonicalByCluster[block.clusterId] === message.id}
@@ -1356,6 +1355,7 @@ export const PlaygroundCompareCluster = ({
           const item = replyItems.find(({ message }) => message.id === canonicalId)
           if (!item) return null
           const canonical = item.message
+          if (isChatErrorRecord(canonical.message ?? "")) return null
           const answer = typeof canonical.message === "string" ? removeReasoning(canonical.message) : ""
           if (!answer) {
             return null
