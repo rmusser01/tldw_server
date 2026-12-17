@@ -100,6 +100,12 @@ The primary M2 upload path is resumable:
 
 Upload creation requires the dataset, parent domain/object, attachment ID,
 content type, size, full `sha256:<hex>` payload hash, chunk size, and chunk count.
+Set `chunk_size` between 1 and `max_chunk_bytes` and `chunk_count` to
+`ceil(size_bytes / chunk_size)`, up to 65,536. Where empty product files
+are supported, send one zero-byte chunk. A successful chunk PUT returns
+the remaining indexes in ascending order. GET returns both uploaded
+and missing indexes in that order.
+
 Both `device_id` and `idempotency_key` are optional. A supplied device must be
 registered to the uploader. Retrying the same key for the same uploader, dataset,
 and device (including an omitted device) returns the original upload ID and
@@ -160,8 +166,15 @@ Clients restore uploaded blobs through:
 2. `GET /api/v1/sync/attachments/{attachment_id}?dataset_id=...`
 
 The manifest reports attachment ID, blob ID, size, content type, full hash,
-availability, server chunk size, and chunk hashes. Whole-blob download is
-available for small blobs in M2.
+availability, and each chunk’s offset, size, hash and download URL. The
+optional `chunk_size` query parameter defaults to `max_chunk_bytes`. Choose
+a positive size up to that maximum yielding at most 65,536 chunks. For
+example, a 1 MiB file needs chunks of at least 16 bytes. An empty file
+returns no chunks. Range downloads can still use `offset` and `size`.
+
+Each worker can reuse the last 16 verified layouts across requests. File
+replacement or changes to size, modification time or change time require
+fresh verification. Access checks and URL generation run on every request.
 
 Canonical Notes content is also available at
 `GET /api/v1/notes/{note_id}/attachments/by-id/{attachment_id}/content`.

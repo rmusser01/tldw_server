@@ -56,7 +56,7 @@ from .adapters import (
     extract_attachment_ref_metadata,
 )
 from .attachment_refs_v2 import parse_attachment_ref_v2_payload
-from .blob_store import LocalSyncBlobStore, SyncBlobStoreError
+from .blob_store import LocalSyncBlobStore, SyncBlobIntegrityError, SyncBlobStoreError
 from .errors import (
     PersonalContextStorageEncryptionUnavailableError,
     SyncHeadConflictError,
@@ -82,6 +82,7 @@ from .models import (
     NOTES_TASK_SYNC_DOMAINS,
     NOTES_TASK_SYNC_OPERATIONS,
     PERSONAL_CONTEXT_SYNC_DOMAINS,
+    SYNC_BLOB_MAX_CHUNKS,
     SYNC_REBASE_REQUIRED_AFTER_CONFLICT_RESOLUTION,
     SYNC_V2_ENCRYPTION_POLICIES,
     SYNC_V2_KNOWN_DOMAINS,
@@ -134,6 +135,7 @@ from .models import (
     SyncRestoreDomainCompleteness,
     _sync_v2_internal_domain_schemas,
     blob_upload_expires_at,
+    blob_upload_layout_error,
     blob_upload_session_is_expired,
     client_private_server_frontend_limitation_warning,
     normalize_supported_adapter_versions,
@@ -225,7 +227,6 @@ SYNC_PULL_TOKEN_MAX_STREAMS = 800
 SYNC_PULL_TOKEN_VERSION = 1
 SYNC_PULL_TOKEN_CLOCK_SKEW_SECONDS = 300
 SYNC_RETENTION_BINDING_PAGE_SIZE = 1000
-SYNC_BLOB_MAX_CHUNKS = 65_536
 
 SYNC_DATASET_RECOVERY_KEY_PURPOSE = "dataset_recovery"
 SYNC_KEY_RECOVERY_MAX_WRAPPED_KEY_BYTES = 64 * 1024
@@ -6710,26 +6711,19 @@ class SyncV2Service:
         """Verify, store, and record one resumable upload chunk."""
 
         blob_store = self._require_blob_transfer()
-        session = self.get_blob_upload_session(
-            user_id=user_id,
-            dataset_id=dataset_id,
-            upload_id=upload_id,
-        )
+        self._require_blob_dataset(user_id=user_id, dataset_id=dataset_id)
+        session = self.store.get_blob_upload_admission(upload_id, dataset_id=dataset_id)
+        if session.owner_user_id != user_id:
+            raise SyncStoreError(f"Sync blob upload session not found: {upload_id}")
+        if session.device_id is not None:
+            self._require_registered_device(user_id, session.device_id)
         if session.status not in {"created", "uploading"}:
             raise SyncStoreError("Sync blob upload session is not accepting chunks")
         self._validate_sha256_hash(chunk_hash, field_name="chunk_hash")
         if len(chunk_payload) > self.settings.max_chunk_bytes:
             raise SyncStoreError("Sync blob chunk exceeds the server size limit")
-        if chunk_index < 0 or chunk_index >= session.chunk_count:
-            raise SyncStoreError("Sync blob chunk index is outside the upload session")
-        if offset_bytes < 0:
-            raise SyncStoreError("Sync blob chunk offset is invalid")
-        expected_offset = session.chunk_size * chunk_index
-        if offset_bytes != expected_offset:
-            raise SyncStoreError("Sync blob chunk offset does not match the upload session")
-        expected_size = min(session.chunk_size, max(session.size_bytes - offset_bytes, 0))
-        if len(chunk_payload) != expected_size:
-            raise SyncStoreError("Sync blob chunk size does not match the upload session")
+        if error := session.chunk_layout_error(chunk_index, offset_bytes, len(chunk_payload)):
+            raise SyncStoreError(error)
         existing_chunk = self.store.get_blob_chunk(
             upload_id,
             chunk_index,
@@ -6773,10 +6767,10 @@ class SyncV2Service:
             # The deadline can pass between the check above and the store's own check.
             # The session is then dead, so discard its staged chunks rather than leave
             # them on disk until an explicit cancel that will never come.
-            current = self.store.get_blob_upload_session(upload_id, dataset_id=dataset_id)
-            if (
-                current is not None and current.status not in {"created", "uploading"}
-            ) or blob_upload_session_is_expired(session.expires_at, now=self.clock()):
+            current = self.store.get_blob_upload_admission(upload_id, dataset_id=dataset_id)
+            if current.status not in {"created", "uploading"} or blob_upload_session_is_expired(
+                current.expires_at, now=self.clock()
+            ):
                 self._discard_upload_staging(blob_store, upload_id)
             raise
 
@@ -6941,39 +6935,36 @@ class SyncV2Service:
                 dataset_id=dataset_id,
                 attachment_id=attachment_id,
             )
-        self._validate_blob_storage_metadata(blob_store=blob_store, blob=blob)
         normalized_chunk_size = self._normalize_download_chunk_size(chunk_size)
         if blob.size_bytes > normalized_chunk_size * SYNC_BLOB_MAX_CHUNKS:
             raise SyncStoreError("Sync blob chunk count exceeds the server limit")
-        hasher = hashlib.sha256()
         chunks: list[SyncBlobDownloadChunk] = []
-        offset = 0
         try:
-            for index, payload in enumerate(
-                blob_store.iter_blob(
-                    blob.storage_key,
-                    chunk_size=normalized_chunk_size,
-                )
-            ):
-                hasher.update(payload)
+            hashes = blob_store.manifest_chunk_hashes(
+                blob.storage_key,
+                payload_hash=blob.payload_hash,
+                expected_size=blob.size_bytes,
+                chunk_size=normalized_chunk_size,
+            )
+            for index, chunk_hash in enumerate(hashes):
+                offset = index * normalized_chunk_size
+                size = min(normalized_chunk_size, blob.size_bytes - offset)
                 chunks.append(
                     SyncBlobDownloadChunk(
                         chunk_index=index,
                         offset_bytes=offset,
-                        size_bytes=len(payload),
-                        chunk_hash=_sha256_bytes(payload),
+                        size_bytes=size,
+                        chunk_hash=chunk_hash,
                         download_url=(
                             f"/api/v1/sync/attachments/{attachment_id}"
-                            f"?dataset_id={dataset_id}&offset={offset}"
-                            f"&size={len(payload)}"
+                            f"?dataset_id={dataset_id}&offset={offset}&size={size}"
                         ),
                     )
                 )
-                offset += len(payload)
+        except SyncBlobIntegrityError as exc:
+            raise SyncStoreError("Sync blob storage integrity check failed") from exc
         except (OSError, SyncBlobStoreError) as exc:
             raise SyncStoreError("Sync blob was not found or is not accessible") from exc
-        if offset != blob.size_bytes or "sha256:" + hasher.hexdigest() != blob.payload_hash:
-            raise SyncStoreError("Sync blob storage integrity check failed")
         return SyncBlobDownloadManifest(
             dataset_id=dataset_id,
             attachment_id=attachment_id,
@@ -11556,10 +11547,8 @@ class SyncV2Service:
             raise SyncStoreError("Sync attachment payload exceeds the server size limit")
         if chunk_size <= 0 or chunk_size > self.settings.max_chunk_bytes:
             raise SyncStoreError("Sync blob chunk exceeds the server size limit")
-        if chunk_count > SYNC_BLOB_MAX_CHUNKS:
-            raise SyncStoreError("Sync blob chunk count exceeds the server limit")
-        if chunk_count != max(1, (size_bytes + chunk_size - 1) // chunk_size):
-            raise SyncStoreError("Sync blob chunk shape is invalid")
+        if error := blob_upload_layout_error(size_bytes, chunk_size, chunk_count):
+            raise SyncStoreError(error)
 
     def _validate_sha256_hash(self, value: str, *, field_name: str) -> None:
         prefix = "sha256:"

@@ -36,6 +36,7 @@ from .models import (
     SyncBlobObject,
     SyncBlobObjectCreate,
     SyncBlobQuotaUsage,
+    SyncBlobUploadAdmission,
     SyncBlobUploadSession,
     SyncBlobUploadSessionCreate,
     SyncConflict,
@@ -2303,6 +2304,10 @@ class SyncV2Store:
         dataset_id: str | None = None,
     ) -> SyncBlobUploadSession | None:
         return self.db.get_blob_upload_session(upload_id, dataset_id=dataset_id)
+
+    def get_blob_upload_admission(self, upload_id: str, *, dataset_id: str) -> SyncBlobUploadAdmission:
+        """Load only the session fields used by chunk admission."""
+        return self.db.get_blob_upload_admission(upload_id, dataset_id=dataset_id, connection=self._connection)
 
     def blob_upload_key_metadata(
         self, dataset_id: str, owner_user_id: str, device_id: str | None, key: str

@@ -57,6 +57,7 @@ from tldw_Server_API.app.core.Sync_Contracts.models import (
     SyncBlobObject,
     SyncBlobObjectCreate,
     SyncBlobQuotaUsage,
+    SyncBlobUploadAdmission,
     SyncBlobUploadSession,
     SyncBlobUploadSessionCreate,
     SyncConflict,
@@ -87,6 +88,7 @@ from tldw_Server_API.app.core.Sync_Contracts.models import (
     SyncNotesAttachmentSourceMap,
     SyncObjectState,
     SyncRestoreManifestStats,
+    blob_upload_layout_error,
     blob_upload_session_is_expired,
     is_server_chat_snapshot,
     is_server_note_create,
@@ -1951,14 +1953,22 @@ def _attachment_from_row(row: dict[str, Any], *, stored: bool = True) -> SyncAtt
     )
 
 
+def _check_blob_upload_layout(row: dict[str, Any]) -> None:
+    """Refuse an invalid stored layout before loading any chunk indexes."""
+    error = blob_upload_layout_error(int(row["size_bytes"]), int(row["chunk_size"]), int(row["chunk_count"]))
+    if error:
+        raise SyncStoreError(error)
+
+
 def _blob_upload_session_from_row(
     row: dict[str, Any],
     *,
-    uploaded_chunks: Sequence[int] | None = None,
+    uploaded_chunks: list[int],
 ) -> SyncBlobUploadSession:
-    uploaded = sorted(int(index) for index in uploaded_chunks or [])
+    # The index query already orders the uploaded chunks.
+    uploaded = set(uploaded_chunks)
     chunk_count = int(row["chunk_count"])
-    missing = [index for index in range(chunk_count) if index not in set(uploaded)]
+    missing = [index for index in range(chunk_count) if index not in uploaded]
     return SyncBlobUploadSession(
         upload_id=row["upload_id"],
         dataset_id=row["dataset_id"],
@@ -1973,7 +1983,7 @@ def _blob_upload_session_from_row(
         payload_hash=row["payload_hash"],
         content_type=row["content_type"],
         device_id=row.get("device_id"),
-        uploaded_chunks=uploaded,
+        uploaded_chunks=uploaded_chunks,
         missing_chunks=missing,
         quota={"reserved_blob_bytes": int(row["reserved_quota_bytes"])},
         expires_at=_timestamp_to_string(row.get("expires_at")),
@@ -12843,7 +12853,7 @@ class SyncDatabase:
                         existing["status"] in {"created", "uploading"}
                         and not blob_upload_session_is_expired(existing["expires_at"], now=now)
                     ):
-                        return self._blob_upload_session_with_chunks(existing["upload_id"], connection=conn)
+                        return self._blob_upload_session_with_chunks(existing, connection=conn)
                     # Release the retry key while keeping the old attempt and its expiry for cleanup.
                     self.execute("UPDATE sync_blob_upload_sessions SET idempotency_key=NULL WHERE upload_id=?",
                                  (existing["upload_id"],), connection=conn)
@@ -12905,10 +12915,8 @@ class SyncDatabase:
                 ),
                 connection=conn,
             )
-            return self._blob_upload_session_with_chunks(
-                session.upload_id,
-                connection=conn,
-            )
+            row = self._require_blob_upload_session(session.upload_id, connection=conn)
+            return self._blob_upload_session_with_chunks(row, connection=conn)
 
     def _blob_upload_key_row(
         self,
@@ -12968,7 +12976,35 @@ class SyncDatabase:
             )
         if row is None:
             return None
-        return self._blob_upload_session_with_chunks(row["upload_id"])
+        return self._blob_upload_session_with_chunks(row)
+
+    def get_blob_upload_admission(
+        self, upload_id: str, *, dataset_id: str, connection: Any | None = None
+    ) -> SyncBlobUploadAdmission:
+        """Fetch only the fields needed for a single chunk, scoped to its dataset."""
+        row = _first(
+            self.execute(
+                """
+                SELECT owner_user_id, device_id, status, expires_at, size_bytes, chunk_size, chunk_count
+                  FROM sync_blob_upload_sessions
+                 WHERE upload_id = ? AND dataset_id = ?
+                """,
+                (upload_id, dataset_id),
+                connection=connection,
+            )
+        )
+        if row is None:
+            raise SyncStoreError(f"Sync blob upload session not found: {upload_id}")
+        _check_blob_upload_layout(row)
+        return SyncBlobUploadAdmission(
+            owner_user_id=row["owner_user_id"],
+            device_id=row["device_id"],
+            status=row["status"],
+            expires_at=_timestamp_to_string(row["expires_at"]),
+            size_bytes=int(row["size_bytes"]),
+            chunk_size=int(row["chunk_size"]),
+            chunk_count=int(row["chunk_count"]),
+        )
 
     def completed_upload_blob(
         self, upload_id: str, dataset_id: str, owner_user_id: str, *, connection: Any | None = None
@@ -13023,10 +13059,8 @@ class SyncDatabase:
                 ("cancelled", now, upload_id),
                 connection=conn,
             )
-            return self._blob_upload_session_with_chunks(
-                upload_id,
-                connection=conn,
-            )
+            updated = self._require_blob_upload_session(upload_id, connection=conn)
+            return self._blob_upload_session_with_chunks(updated, connection=conn)
 
     def expire_blob_upload_sessions(
         self,
@@ -13143,24 +13177,21 @@ class SyncDatabase:
 
         now = utcnow_iso()
         with self.backend.transaction() as conn:
-            session = self._require_blob_upload_session(
+            session = self.get_blob_upload_admission(
                 chunk.upload_id,
                 dataset_id=chunk.dataset_id,
                 connection=conn,
             )
-            if session["status"] not in {"created", "uploading"}:
+            if session.status not in {"created", "uploading"}:
                 raise SyncStoreError("Sync blob upload session is not accepting chunks")
-            if blob_upload_session_is_expired(session["expires_at"], now=now):
+            if blob_upload_session_is_expired(session.expires_at, now=now):
                 # Releasing the reservation at read time is only sound if the session is
                 # also closed to writes. Otherwise a client could let a session expire --
                 # freeing its budget for another upload -- then resume it and exceed the
                 # quota. See TASK-13321.
                 raise SyncStoreError("Sync blob upload session has expired")
-            if chunk.chunk_index < 0 or chunk.chunk_index >= int(session["chunk_count"]):
-                raise SyncStoreError("Sync blob chunk index is outside the upload session")
-            expected_offset = int(session["chunk_size"]) * chunk.chunk_index
-            if chunk.offset_bytes != expected_offset:
-                raise SyncStoreError("Sync blob chunk offset does not match the upload session")
+            if error := session.chunk_layout_error(chunk.chunk_index, chunk.offset_bytes, chunk.size_bytes):
+                raise SyncStoreError(error)
             existing = _first(
                 self.execute(
                     """
@@ -13317,6 +13348,7 @@ class SyncDatabase:
                     # quota -- completion must honour the deadline exactly as chunk
                     # writes do. See TASK-13321.
                     raise SyncStoreError("Sync blob upload session has expired")
+                _check_blob_upload_layout(session)
                 uploaded_chunks = self._blob_chunk_indexes(
                     session["upload_id"],
                     connection=conn,
@@ -13976,22 +14008,14 @@ class SyncDatabase:
 
     def _blob_upload_session_with_chunks(
         self,
-        upload_id: str,
+        row: dict[str, Any],
         *,
         connection: Any | None = None,
     ) -> SyncBlobUploadSession:
-        row = _first(
-            self.execute(
-                "SELECT * FROM sync_blob_upload_sessions WHERE upload_id = ?",
-                (upload_id,),
-                connection=connection,
-            )
-        )
-        if row is None:
-            raise SyncStoreError(f"Sync blob upload session not found: {upload_id}")
+        _check_blob_upload_layout(row)
         return _blob_upload_session_from_row(
             row,
-            uploaded_chunks=self._blob_chunk_indexes(upload_id, connection=connection),
+            uploaded_chunks=self._blob_chunk_indexes(row["upload_id"], connection=connection),
         )
 
     def _find_active_blob_session_for_blob(
