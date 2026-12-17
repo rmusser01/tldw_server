@@ -1890,3 +1890,20 @@ async def test_rebuttal_clause_map_keeps_both_source_assertions_and_never_votes(
         assert ('"explanation": "the policy does not add jobs"' in prompt) is qualifies
         assert ('"alternative": "it shifts them."' in prompt) is qualifies
     assert compatible_finding("propositions-v28", claim, evidence) is not qualifies
+
+
+@pytest.mark.parametrize("offset,other,joined", [(0, False, True), (1, False, False), (0, True, False)])
+def test_split_list_shows_exact_boundary_text_only_for_adjacent_same_speaker(offset, other, joined):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import compatible_finding, passage_guidance
+
+    a, b = "The tools, records and other\n\n", "- office equipment are present."
+    common = {"source_id": "s", "navigation_version": "n", "contributor_heading": "A"}
+    evidence = {
+        "P2": {**common, "text": b, "start_char": len(a) + offset, "end_char": len(a + b) + offset,
+               "contributor_heading": "B" if other else "A"},
+        "P1": {**common, "text": a, "start_char": 0, "end_char": len(a)},
+    }
+    claim = "The tools are present. [P2][P1]"
+    assert (json.dumps(a + b) in passage_guidance(evidence)) is joined
+    assert compatible_finding("propositions-v29", claim, evidence) is not joined
+    assert compatible_finding("propositions-v29", claim, {"P1": evidence["P1"]})

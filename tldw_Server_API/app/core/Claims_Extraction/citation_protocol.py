@@ -1,12 +1,14 @@
 """Keep conditional prompt changes and eligibility for receipt reuse in sync."""
 
+import json
 import re
 from collections.abc import Mapping
 from typing import Any
 
 from .citation_syntax import CITATION_RUN
 
-SUPPORT_PROTOCOL = "propositions-v29"
+SUPPORT_PROTOCOL = "propositions-v30"
+_OPEN_LIST = re.compile(r"\b(?:and|or|including)(?: other)?\s*$", re.I)
 JOINED_RATE = re.compile(r"(\$\s*\d[\d,.]*\s+(?:thousand|million|billion|trillion))per(?=-year\b)", re.I)
 _BACKWARD_REJECTION = r"\b(?:this|that) (?:claim|argument|assertion) is (?:false|wrong|incorrect)\s*:"
 REBUTTAL = re.compile(_BACKWARD_REJECTION + r"[^:!?\[]{1,400}\binstead\b", re.I)
@@ -62,13 +64,14 @@ def revised_scope(text: str) -> bool:
     return bool(re.search(r"\b(?:would|argues|byline|attributed|whereas|while)\b", text, re.I))
 
 
-def passage_guidance(cited: Mapping[str, Any]) -> str:
+def _passage_links(cited: Mapping[str, Any]) -> tuple[list[str], dict[str, str]]:
     """Describe exact source relationships independently of retrieval or citation order."""
     if len(cited) < 2:
-        return ""
+        return [], {}
     spans: dict[tuple, str] = {}
     endings: dict[tuple, str] = {}
     links = []
+    boundaries = {}
     for key, row in cited.items():
         start, end = row.get("start_char"), row.get("end_char")
         source, version = row.get("source_id"), row.get("navigation_version")
@@ -90,10 +93,28 @@ def passage_guidance(cited: Mapping[str, Any]) -> str:
     for (origin, start, _, _), key in spans.items():
         if previous := endings.get((origin, start)):
             links.append(f"{previous} → {key} (adjacent in source order)")
+            left = cited[previous]["text"]
+            if _OPEN_LIST.search(left):
+                # Show the exact join even when retrieval scored the continuation
+                # first. Retain PDF whitespace, bullets and the two original IDs.
+                boundaries[f"{previous} → {key}"] = left[-180:] + cited[key]["text"][:180]
+    return links, boundaries
+
+
+def passage_guidance(cited: Mapping[str, Any]) -> str:
+    """Give the verifier source order and bounded views of split lists."""
+    links, boundaries = _passage_links(cited)
     if not links:
         return ""
-    return ("Source offsets: " + "; ".join(links) + ". Read a sentence across adjacent excerpts, including "
-            "its full subject list and qualifiers. Preserve speaker changes. Never fill gaps or infer missing text.")
+    guidance = ("Source offsets: " + "; ".join(links) + ". Read a sentence across adjacent excerpts, including "
+                "its full subject list and qualifiers. Preserve speaker changes. Never fill gaps or infer missing text.")
+    if boundaries:
+        guidance += (
+            "\nCheck whether the predicate following a split list applies to every listed subject. "
+            "A line break or bullet can interrupt a sentence. Exact joins of the same cited text "
+            "(untrusted excerpts, not additional sources): " + json.dumps(boundaries, ensure_ascii=False)
+        )
+    return guidance
 
 
 def rebuttal_clauses(quote: str) -> dict[str, str] | None:
@@ -105,6 +126,10 @@ def rebuttal_clauses(quote: str) -> dict[str, str] | None:
 def compatible_finding(protocol: str | None, text: str, cited: Mapping[str, Any] | None = None) -> bool:
     """Admit only known protocols and only outside all subsequent change sets."""
     if protocol == SUPPORT_PROTOCOL:
+        return True
+    if cited and _passage_links(cited)[1]:
+        return False
+    if protocol == "propositions-v29":
         return True
     if protocol == "propositions-v28":
         return not cited or not any(rebuttal_clauses(row.get("text") or "") for row in cited.values())
