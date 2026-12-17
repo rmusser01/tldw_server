@@ -5044,26 +5044,23 @@ export const PlaygroundForm = ({
       return;
     }
 
+    if (!handleChatInputKeyDown({ e, sendWhenEnter, typing, isSending: false })) return;
+    e.preventDefault();
     if (!isConnectionReady) {
-      if (handleChatInputKeyDown({ e, sendWhenEnter, typing, isSending: false })) {
-        e.preventDefault();
-        if (composerDraftSendable) notifySendNeedsConnection(notificationApi, t, connectionPending);
+      if (composerDraftSendable) notifySendNeedsConnection(notificationApi, t, connectionPending);
+      return;
+    }
+    if (historySelectionPending) {
+      if (composerDraftSendable) {
+        notificationApi.info({
+          key: "playground-send-needs-history",
+          message: t("playground:composer.historyPendingSend", "Your message wasn’t sent. Try again when chat history finishes loading."),
+        });
       }
       return;
     }
-
-    if (
-      handleChatInputKeyDown({
-        e,
-        sendWhenEnter,
-        typing,
-        isSending: false,
-      })
-    ) {
-      e.preventDefault();
-      stopListening();
-      handleComposerSend();
-    }
+    stopListening();
+    handleComposerSend();
   };
 
   const handleCollapsedKeyDown = React.useCallback(

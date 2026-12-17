@@ -916,6 +916,7 @@
     "providerStatusConnecting": "Connecting…",
     "providerStatusOffline": "Offline",
     "serverStatusConnected": "Server connected",
+    "historyPendingSend": "Your message wasn’t sent. Try again when chat history finishes loading.",
     "connectionPendingSend": "Still connecting to your tldw server. Your draft has not been sent.",
     "modelCatalogSearchPlaceholder": "Search all models",
     "modelScopeLabel": "Models to show",

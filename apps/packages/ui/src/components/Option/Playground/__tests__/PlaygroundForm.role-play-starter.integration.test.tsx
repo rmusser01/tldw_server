@@ -74,6 +74,7 @@ import { dispatchOpenInstructions } from "@/utils/instructions-events"
 import { PROMPT_TEMPLATES } from "../SystemPromptTemplates"
 
 const queuedDocumentPreparation = vi.hoisted(() => vi.fn())
+const notificationInfo = vi.hoisted(() => vi.fn())
 const notificationWarning = vi.hoisted(() => vi.fn())
 vi.mock("@/services/chat-document-processing", async original => ({
   ...await original<typeof import("@/services/chat-document-processing")>(),
@@ -1232,15 +1233,18 @@ vi.mock("../ComposerTextarea", () => ({
   ComposerTextarea: ({
     value,
     onChange,
+    onKeyDown,
     placeholder
   }: {
     value: string
     onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => void
+    onKeyDown: React.KeyboardEventHandler<HTMLTextAreaElement>
     placeholder?: string
   }) => (
     <textarea
       value={value}
       onChange={onChange}
+      onKeyDown={onKeyDown}
       placeholder={placeholder}
       data-testid="composer-textarea"
     />
@@ -1673,7 +1677,7 @@ vi.mock("@/hooks/useAntdNotification", () => ({
     success: vi.fn(),
     error: nativeSetupFixture.error,
     warning: notificationWarning,
-    info: vi.fn()
+    info: notificationInfo
   })
 }))
 
@@ -7758,6 +7762,27 @@ it("names only the server connection when selected-model readiness is unknown", 
     "title",
     "Status"
   )
+})
+
+it("explains a blocked keyboard send while history loads and keeps the exact draft", async () => {
+  prepareNativeSource()
+  Object.assign(nativeSetupFixture.controller!, { status: "loading" })
+  const user = userEvent.setup()
+  render(<PlaygroundForm droppedFiles={[]} />)
+  const input = screen.getByTestId("composer-textarea")
+  notificationInfo.mockClear()
+  await user.click(input)
+  await user.keyboard("{Enter}Keep this{Shift>}{Enter}{/Shift}draft  ")
+  expect(notificationInfo).not.toHaveBeenCalled()
+  await user.keyboard("{Enter}")
+  expect(notificationInfo).toHaveBeenCalledTimes(1)
+  expect(notificationInfo).toHaveBeenCalledWith({
+    key: "playground-send-needs-history",
+    message: "Your message wasn’t sent. Try again when chat history finishes loading."
+  })
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue("Keep this\ndraft  ")
+  expect(onSubmitMock).not.toHaveBeenCalled()
 })
 
 it("keeps offline connection guidance with a selected model", () => {
