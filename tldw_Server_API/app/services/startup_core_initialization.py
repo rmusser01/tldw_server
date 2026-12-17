@@ -4,10 +4,13 @@ Startup core initialization helper extracted from the application lifespan.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
 import os
 import platform
+from dataclasses import dataclass
 from typing import Any, Callable
+
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 
 
 @dataclass
@@ -43,17 +46,23 @@ async def initialize_startup_core_components(
         startup_guard_exceptions=startup_guard_exceptions,
     )
 
-    _validate_startup_privilege_metadata(
-        app=app,
-        logger=logger,
-        startup_guard_exceptions=startup_guard_exceptions,
+    await await_owned_worker(
+        asyncio.to_thread(
+            _validate_startup_privilege_metadata,
+            app=app,
+            logger=logger,
+            startup_guard_exceptions=startup_guard_exceptions,
+        )
     )
 
-    _load_startup_catalogs(
-        module_file=module_file,
-        logger=logger,
-        startup_guard_exceptions=startup_guard_exceptions,
-        import_exceptions=import_exceptions,
+    await await_owned_worker(
+        asyncio.to_thread(
+            _load_startup_catalogs,
+            module_file=module_file,
+            logger=logger,
+            startup_guard_exceptions=startup_guard_exceptions,
+            import_exceptions=import_exceptions,
+        )
     )
 
     _register_moderation_hooks(app)

@@ -4,11 +4,13 @@ ResourceGovernor startup initialization extracted from the application lifespan.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.testing import is_truthy as _shared_is_truthy
 
 _STARTUP_GUARD_EXCEPTIONS = (
@@ -123,7 +125,7 @@ async def init_resource_governor(app: Any) -> None:
         _update_policy_snapshot_state(app, rg_loader)
         _register_policy_snapshot_callback(app, rg_loader)
         log_undefined_policy_references(rg_loader)
-        _audit_route_map_coverage(app, rg_loader)
+        await await_owned_worker(asyncio.to_thread(_audit_route_map_coverage, app, rg_loader))
     except _IMPORT_EXCEPTIONS as _rg_err:
         logger.warning(f"ResourceGovernor policy loader initialization skipped: {_rg_err}")
         _governance_enabled = True  # unknown state; let the warning below decide

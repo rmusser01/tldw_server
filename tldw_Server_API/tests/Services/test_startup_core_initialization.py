@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +16,8 @@ async def test_initialize_startup_core_components_runs_helpers_in_order_and_retu
 
     calls: list[tuple[str, dict[str, object]]] = []
     log_messages: list[str] = []
+    loop_thread = threading.get_ident()
+    preparation_threads = []
 
     async def _record_validations() -> None:
         calls.append(("validations", {}))
@@ -26,9 +29,11 @@ async def test_initialize_startup_core_components_runs_helpers_in_order_and_retu
         calls.append(("chacha", kwargs))
 
     def _record_privilege_validation(**kwargs):
+        preparation_threads.append(threading.get_ident())
         calls.append(("privilege", kwargs))
 
     def _record_catalog_loading(**kwargs):
+        preparation_threads.append(threading.get_ident())
         calls.append(("catalogs", kwargs))
 
     def _record_moderation_hooks(app_arg):
@@ -66,6 +71,7 @@ async def test_initialize_startup_core_components_runs_helpers_in_order_and_retu
         import_exceptions=(ImportError,),
     )
 
+    assert loop_thread not in preparation_threads  # nosec B101 -- No synchronous catalog reads on the loop.
     assert [name for name, _ in calls] == [
         "validations",
         "auth_runtime",

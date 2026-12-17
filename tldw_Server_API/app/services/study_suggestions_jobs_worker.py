@@ -131,6 +131,7 @@ async def run_study_suggestions_jobs_worker(stop_event: asyncio.Event | None = N
     logger.info("Study-suggestions Jobs worker starting: queue={} worker_id={}", cfg.queue, worker_id)
     try:
         await sdk.run(
+            offload_acquire=True,
             handler=handle_study_suggestions_job,
             cancel_check=lambda job_row: _should_cancel(job_row, job_manager=jm),
         )

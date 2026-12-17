@@ -140,6 +140,7 @@ async def run_study_pack_jobs_worker(stop_event: asyncio.Event | None = None) ->
     )
     try:
         await sdk.run(
+            offload_acquire=True,
             handler=handle_study_pack_job,
             cancel_check=lambda job_row: _should_cancel(job_row, job_manager=jm),
         )

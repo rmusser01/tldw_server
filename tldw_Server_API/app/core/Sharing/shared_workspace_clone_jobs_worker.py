@@ -1566,6 +1566,7 @@ async def run_shared_workspace_clone_jobs_worker(
     )
     worker_task = asyncio.create_task(
         sdk.run(
+            offload_acquire=True,
             handler=_handler,
             progress_cb=runtime.progress.snapshot,
             job_type=CLONE_JOB_TYPE,

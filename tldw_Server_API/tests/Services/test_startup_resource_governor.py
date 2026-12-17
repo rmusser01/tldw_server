@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import importlib
 import sys
+import threading
 from types import ModuleType, SimpleNamespace
 
 import pytest
-
 
 pytestmark = pytest.mark.unit
 
@@ -98,8 +98,18 @@ async def test_init_resource_governor_configures_file_loader_and_memory_backend(
 
     startup_rg = _import_startup_resource_governor()
 
+    audits = []
+    loop_thread = threading.get_ident()
+    audit = startup_rg._audit_route_map_coverage
+
+    def observe_audit(app, loader):
+        audits.append(threading.get_ident())
+        audit(app, loader)
+
+    monkeypatch.setattr(startup_rg, "_audit_route_map_coverage", observe_audit)
     await startup_rg.init_resource_governor(app)
 
+    assert audits and loop_thread not in audits  # nosec B101 -- Route scans must yield to startup I/O.
     assert len(created_loaders) == 1
     loader = created_loaders[0]
     assert loader.path == "/tmp/rg-policies.yaml"
