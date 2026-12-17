@@ -320,5 +320,6 @@ async def test_postgres_deactivation_captures_user_and_delivery_atomically(
         "actor_id": actor_id,
         "target_user_id": target_id,
         "reason": "Support case 123",
+        "request_id": "postgres-delete-request",
     }
     assert len(emitted) == 1
