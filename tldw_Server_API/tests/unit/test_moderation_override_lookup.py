@@ -196,3 +196,19 @@ def test_replacing_lazy_rules_does_not_modify_the_template(service):
     policy.block_patterns = []
     assert policy.block_patterns == []
     assert service.get_effective_policy("7", surface=None).to_dict()["block_patterns"] == ["base", "personal"]
+
+
+@pytest.mark.unit
+def test_cached_user_override_survives_peer_edits_without_stale_rules(service, compiled):
+    """Refreshing another user's settings must also observe remote changes to a cached user."""
+    assert service.set_user_override("1", _override("old"))["ok"]
+    held = service.get_effective_policy("1", surface=None)
+    peer = moderation_service.ModerationService()
+    assert peer.set_user_override("1", _override("peer"))["ok"]
+    assert service.set_user_override("2", _override("second"))["ok"]
+    assert service.get_effective_policy("1", surface=None).block_patterns[-1].regex.pattern == "peer"
+    assert held.block_patterns[-1].regex.pattern == "old"
+    assert peer.set_user_override("1", _override("latest"))["ok"]
+    assert service.get_effective_policy("1", surface=None).block_patterns[-1].regex.pattern == "latest"
+    assert service.get_effective_policy("1", surface=None).block_patterns[-1].regex.pattern == "latest"
+    assert compiled.call_count == 3
