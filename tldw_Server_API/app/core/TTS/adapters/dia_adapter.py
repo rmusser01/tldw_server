@@ -360,13 +360,14 @@ class DiaAdapter(TTSAdapter):
             f"format={request.format.value}"
         )
 
+        sample_rate = self.sample_rate
         try:
             if request.stream:
                 # Return streaming response
                 return TTSResponse(
                     audio_stream=self._stream_audio_dia(dialogue_parts, request),
                     format=request.format,
-                    sample_rate=self.sample_rate,
+                    sample_rate=sample_rate,
                     channels=1,
                     provider=self.provider_name,
                     voice_used=request.voice,
@@ -378,7 +379,7 @@ class DiaAdapter(TTSAdapter):
                 return TTSResponse(
                     audio_data=audio_data,
                     format=request.format,
-                    sample_rate=self.sample_rate,
+                    sample_rate=sample_rate,
                     channels=1,
                     provider=self.provider_name,
                     voice_used=request.voice,
@@ -392,13 +393,24 @@ class DiaAdapter(TTSAdapter):
             )
             raise
 
-    async def _stream_audio_dia(
+    def _stream_audio_dia(
         self,
         dialogue_parts: list[dict[str, Any]],
         request: TTSRequest
     ) -> AsyncGenerator[bytes, None]:
-        """Stream audio from Dia model"""
-        if not self.model or not self.processor:
+        """Capture the active model and codec before the first stream read."""
+        return self._stream_from_model(dialogue_parts, request, self.model, self.processor, self.sample_rate)
+
+    async def _stream_from_model(
+        self,
+        dialogue_parts: list[dict[str, Any]],
+        request: TTSRequest,
+        model: Any,
+        processor: Any,
+        sample_rate: int,
+    ) -> AsyncGenerator[bytes, None]:
+        """Use one model, decoder and sample rate throughout generation."""
+        if model is None or processor is None:
             raise ValueError("Dia model not initialized")
 
         # Import StreamingAudioWriter for format conversion
@@ -407,16 +419,18 @@ class DiaAdapter(TTSAdapter):
         normalizer = AudioNormalizer()
         writer = StreamingAudioWriter(
             format=request.format.value,
-            sample_rate=self.sample_rate,
+            sample_rate=sample_rate,
             channels=1
         )
 
         try:
             input_text = self._format_dia_input(dialogue_parts, request)
-            audio_array = await run_tts_blocking_call(self._synthesize, input_text, request)
+            audio_array = await run_tts_blocking_call(
+                self._synthesize, input_text, request, model, processor, sample_rate
+            )
 
             # Process audio in chunks for streaming
-            chunk_size = int(self.sample_rate * 0.5)  # 0.5 second chunks
+            chunk_size = int(sample_rate * 0.5)  # 0.5 second chunks
             for i in range(0, len(audio_array), chunk_size):
                 chunk = audio_array[i:i + chunk_size]
 
@@ -574,7 +588,7 @@ class DiaAdapter(TTSAdapter):
 
         return full_text
 
-    def _read_prompt(self, data: bytes) -> np.ndarray:
+    def _read_prompt(self, data: bytes, sample_rate: int) -> np.ndarray:
         """Decode a bounded mono or stereo prompt at the codec's native rate."""
         import soundfile as sf
 
@@ -592,18 +606,16 @@ class DiaAdapter(TTSAdapter):
                 "Dia requires readable mono or stereo reference audio up to 30 seconds", provider=self.provider_name
             ) from exc
 
-        if rate != self.sample_rate:
+        if rate != sample_rate:
             from scipy.signal import resample_poly
 
-            samples = resample_poly(samples, self.sample_rate, rate)
+            samples = resample_poly(samples, sample_rate, rate)
         return samples
 
-    def _synthesize(self, text: str, request: TTSRequest) -> np.ndarray:
+    def _synthesize(
+        self, text: str, request: TTSRequest, model: Any, processor: Any, sample_rate: int
+    ) -> np.ndarray:
         """Keep prompt processing, inference and waveform decoding off the event loop."""
-        # Keep the same codec alive through decoding even if the adapter is released.
-        processor, model = self.processor, self.model
-        if processor is None or model is None:
-            raise TTSProviderNotConfiguredError("Dia model not initialized", provider=self.provider_name)
         torch_mod = _get_torch(allow_import=True)
         if torch_mod is None:
             raise TTSProviderNotConfiguredError("Dia generation requires torch", provider=self.provider_name)
@@ -622,7 +634,7 @@ class DiaAdapter(TTSAdapter):
 
         prompt = {}
         if request.voice_reference is not None:
-            prompt = {"audio": self._read_prompt(request.voice_reference), "sampling_rate": self.sample_rate}
+            prompt = {"audio": self._read_prompt(request.voice_reference, sample_rate), "sampling_rate": sample_rate}
 
         with torch_mod.no_grad():
             inputs = processor(text=text, return_tensors="pt", padding=True, **prompt).to(self.device)

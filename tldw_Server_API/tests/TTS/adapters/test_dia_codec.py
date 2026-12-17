@@ -276,8 +276,9 @@ async def test_decode_uses_the_processor_that_encoded_the_request(runtime):
         return tokens
 
     model.generate.side_effect = release_during_generation
-    request = TTSRequest(text="Speaker1: Hello!", voice="speaker1", format=AudioFormat.PCM)
-    audio = adapter._synthesize(request.text, request)
+    request = TTSRequest(text="Speaker1: Hello!", voice="speaker1", format=AudioFormat.PCM, stream=False)
+    response = await adapter.generate(request)
+    audio = np.frombuffer(response.audio_data, dtype="<i2")
     assert audio.size == tokens.size * 8000
     assert processor.output_shapes == [tokens.shape]
 
@@ -308,3 +309,21 @@ async def test_incomplete_conditioning_is_rejected_before_generation(runtime, mo
     with pytest.raises(TTSInvalidVoiceReferenceError):
         await adapter.generate(request)
     model.generate.assert_not_called()
+
+
+async def test_pending_stream_retains_original_codec_and_model(runtime):
+    """Replacing the adapter before first read must not change a pending request."""
+    adapter, processor, model = await initialized(runtime)
+    request = TTSRequest(text="Hello!", format=AudioFormat.WAV, stream=True)
+    result = await adapter.generate(request)
+    replacement = Mock()
+    replacement.generate.return_value = np.array([[[2, 2], [2, 2]]])
+    adapter.processor, adapter.model = Processor(), replacement
+    adapter.sample_rate = 24000
+    data = b"".join([chunk async for chunk in result.audio_stream])
+    with wave.open(io.BytesIO(data), "rb") as wav:
+        assert wav.getframerate() == result.sample_rate == 44100
+    model.generate.assert_called_once()
+    replacement.generate.assert_not_called()
+    assert processor.output_shapes == [(1, 2, 2)]
+    assert adapter.processor.output_shapes == []
