@@ -212,10 +212,6 @@ def test_geval_capacity_exhaustion_returns_detached_503_and_closes_runtime(
         async def check_rate_limit(self, *_args, **_kwargs):
             return True, {}
 
-    class _WebhookManager:
-        async def send_webhook(self, **_kwargs) -> None:
-            return None
-
     def _hold_capacity() -> None:
         holder_entered.set()
         assert holder_release.wait(timeout=3.0)
@@ -246,7 +242,7 @@ def test_geval_capacity_exhaustion_returns_detached_503_and_closes_runtime(
     monkeypatch.setattr(ms_g_eval, "run_geval", _forbidden_geval)
     monkeypatch.setattr(eval_unified, "_build_eval_credential_runtime", lambda **_kwargs: runtime)
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.user_rate_limiter.get_user_rate_limiter_for_user", lambda _uid: _AllowLimiter())
-    monkeypatch.setattr(eval_unified, "_get_webhook_manager_for_user", lambda _uid: _WebhookManager())
+    monkeypatch.setenv("EVALUATIONS_TEST_DB_PATH", str(tmp_path / "webhooks.db"))
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user",
         lambda _uid: service,

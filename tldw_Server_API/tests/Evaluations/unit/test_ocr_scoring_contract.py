@@ -69,6 +69,7 @@ def test_edit_distance_keeps_only_short_axis(memory_worker, reverse, by_word):
 def evaluation_app(monkeypatch, tmp_path):
     from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_unified as routes
     from tldw_Server_API.app.core.Evaluations import unified_evaluation_service as services
+    from tldw_Server_API.app.core.Evaluations import user_rate_limiter
 
     app = FastAPI()
     app.include_router(routes.router, prefix="/api/v1")
@@ -78,7 +79,7 @@ def evaluation_app(monkeypatch, tmp_path):
     service = services.UnifiedEvaluationService(str(tmp_path / "ocr.db"), enable_webhooks=False)
     monkeypatch.setattr(services, "get_unified_evaluation_service_for_user", lambda uid: service)
     monkeypatch.setattr(
-        routes._user_rate_limiter,
+        user_rate_limiter,
         "get_user_rate_limiter_for_user",
         lambda uid: SimpleNamespace(
             check_rate_limit=AsyncMock(return_value=(True, {})),

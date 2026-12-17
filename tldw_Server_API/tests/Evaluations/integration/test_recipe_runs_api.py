@@ -442,7 +442,7 @@ async def test_recipe_run_create_metadata_and_report_endpoints(async_api_client,
 
 @pytest.fixture
 def embeddings_launch_store(tmp_path, monkeypatch, request):
-    from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_recipes
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_service
     from tldw_Server_API.app.main import app
 
     if getattr(request, "param", "sqlite") == "postgres":
@@ -467,7 +467,7 @@ def embeddings_launch_store(tmp_path, monkeypatch, request):
     owner = get_single_user_instance().id_str
     service = RecipeRunsService(db=db, user_id=owner)
     jobs = []
-    monkeypatch.setattr(evaluations_recipes, "_service_for_user", lambda _: service)
+    monkeypatch.setattr(recipe_runs_service, "get_recipe_runs_service_for_user", lambda _: service)
 
     def enqueue(record, *, owner_user_id, **_):
         jobs.append((record.run_id, owner_user_id))

@@ -39,12 +39,7 @@ class _AllowingLimiter:
         return True, {"retry_after": 0}
 
 
-class _NoopWebhookManager:
-    async def send_webhook(self, **_kwargs) -> None:
-        return None
-
-
-def _install_cancellation_endpoint_dependencies(monkeypatch, runtime, service) -> None:
+def _install_cancellation_endpoint_dependencies(monkeypatch, tmp_path, runtime, service) -> None:
     """Install deterministic direct-call dependencies for evaluation endpoints."""
 
     async def _resolve(*_args, **_kwargs):
@@ -54,7 +49,7 @@ def _install_cancellation_endpoint_dependencies(monkeypatch, runtime, service) -
     monkeypatch.setattr(eval_unified, "_build_eval_credential_runtime", lambda **_kwargs: runtime)
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.user_rate_limiter.get_user_rate_limiter_for_user", lambda _uid: _AllowingLimiter())
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user", lambda _uid: service)
-    monkeypatch.setattr(eval_unified, "_get_webhook_manager_for_user", lambda _uid: _NoopWebhookManager())
+    monkeypatch.setenv("EVALUATIONS_TEST_DB_PATH", str(tmp_path / "webhooks.db"))
 
 
 async def _await_cancelled(task: asyncio.Task) -> None:
@@ -65,7 +60,7 @@ async def _await_cancelled(task: asyncio.Task) -> None:
 
 
 @pytest.mark.asyncio
-async def test_geval_cancellation_drains_provider_and_marks_before_runtime_close(monkeypatch):
+async def test_geval_cancellation_drains_provider_and_marks_before_runtime_close(monkeypatch, tmp_path):
     events: list[str] = []
     provider_started = asyncio.Event()
     release_provider = asyncio.Event()
@@ -85,7 +80,7 @@ async def test_geval_cancellation_drains_provider_and_marks_before_runtime_close
 
             return await asyncio.shield(asyncio.create_task(_provider_call()))
 
-    _install_cancellation_endpoint_dependencies(monkeypatch, runtime, _Service())
+    _install_cancellation_endpoint_dependencies(monkeypatch, tmp_path, runtime, _Service())
     endpoint_task = asyncio.create_task(
         eval_unified.evaluate_geval(
             request=eval_unified.GEvalRequest(
@@ -118,7 +113,7 @@ async def test_geval_cancellation_drains_provider_and_marks_before_runtime_close
 
 
 @pytest.mark.asyncio
-async def test_sequential_batch_cancellation_drains_provider_and_marks_before_close(monkeypatch):
+async def test_sequential_batch_cancellation_drains_provider_and_marks_before_close(monkeypatch, tmp_path):
     events: list[str] = []
     provider_started = asyncio.Event()
     release_provider = asyncio.Event()
@@ -134,7 +129,7 @@ async def test_sequential_batch_cancellation_drains_provider_and_marks_before_cl
 
             return await asyncio.shield(asyncio.create_task(_provider_call()))
 
-    _install_cancellation_endpoint_dependencies(monkeypatch, runtime, _Service())
+    _install_cancellation_endpoint_dependencies(monkeypatch, tmp_path, runtime, _Service())
     endpoint_task = asyncio.create_task(
         eval_unified.batch_evaluate(
             request=eval_unified.BatchEvaluationRequest(
@@ -167,7 +162,7 @@ async def test_sequential_batch_cancellation_drains_provider_and_marks_before_cl
 
 
 @pytest.mark.asyncio
-async def test_parallel_batch_cancellation_drains_all_children_before_runtime_close(monkeypatch):
+async def test_parallel_batch_cancellation_drains_all_children_before_runtime_close(monkeypatch, tmp_path):
     events: list[str] = []
     both_started = asyncio.Event()
     release_provider = asyncio.Event()
@@ -188,7 +183,7 @@ async def test_parallel_batch_cancellation_drains_all_children_before_runtime_cl
 
             return await asyncio.shield(asyncio.create_task(_provider_call()))
 
-    _install_cancellation_endpoint_dependencies(monkeypatch, runtime, _Service())
+    _install_cancellation_endpoint_dependencies(monkeypatch, tmp_path, runtime, _Service())
     endpoint_task = asyncio.create_task(
         eval_unified.batch_evaluate(
             request=eval_unified.BatchEvaluationRequest(

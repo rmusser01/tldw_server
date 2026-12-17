@@ -8,6 +8,7 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
+from tldw_Server_API.app.api.v1.API_Deps import prompt_studio_deps
 from tldw_Server_API.app.api.v1.endpoints.prompt_studio import prompt_studio_optimization as api
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_optimization import AblationCreateRequest, AblationPreviewRequest
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.jobs_adapter import PromptStudioJobsAdapter
@@ -176,7 +177,7 @@ async def test_lost_dispatch_concurrent_replay_and_access(prompt_studio_dual_bac
     async def deny(*args, **kwargs):
         raise HTTPException(403, "denied")
 
-    monkeypatch.setattr(api._prompt_studio_deps, "require_project_write_access", deny)
+    monkeypatch.setattr(prompt_studio_deps, "require_project_write_access", deny)
     with pytest.raises(HTTPException) as denied:
         await launch(db, data, p)
     assert denied.value.status_code == 403

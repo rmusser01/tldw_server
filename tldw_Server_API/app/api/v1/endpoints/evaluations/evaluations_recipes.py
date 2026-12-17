@@ -41,8 +41,8 @@ from tldw_Server_API.app.core.Evaluations.recipe_runs_service import (
     RecipeDefinitionNotLaunchableError,
     RecipeRunNotFoundError,
     RecipeRunsService,
-    get_recipe_runs_service_for_user,
 )
+from tldw_Server_API.app.core.Evaluations import recipe_runs_service as _recipe_runs_service
 from tldw_Server_API.app.core.Evaluations.recipes.embeddings_recipe_hints import (
     ConfigUpdater,
     apply_embedding_recipe_recommendation,
@@ -58,7 +58,7 @@ recipes_router = APIRouter()
 
 def _service_for_user(current_user: User) -> RecipeRunsService:
     stable_user_id = getattr(current_user, "id_str", None) or str(current_user.id)
-    return get_recipe_runs_service_for_user(stable_user_id)
+    return _recipe_runs_service.get_recipe_runs_service_for_user(stable_user_id)
 
 
 def _get_manifest_or_404(service: RecipeRunsService, recipe_id: str) -> RecipeManifest:
