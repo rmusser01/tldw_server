@@ -57,9 +57,10 @@ class ACPProtocolClient:
         self._write_lock = asyncio.Lock()
         self._pending: dict[str, asyncio.Future[ACPMessage]] = {}
         self._response_observers: dict[str, Callable[[], None]] = {}
+        self._session_starts: dict[str, asyncio.Future[None]] = {}
         self._writes: set[asyncio.Task[None]] = set()
         self._callback_tasks: set[asyncio.Task[None]] = set()
-        self._tails: dict[tuple[str, str], asyncio.Task[None]] = {}
+        self._tails: dict[tuple[str, str], asyncio.Future[None]] = {}
         self._permission_sessions: set[str] | None = None
         self._active_requests: int = 0
 
@@ -97,6 +98,8 @@ class ACPProtocolClient:
         loop = asyncio.get_running_loop()
         reply: asyncio.Future[ACPMessage] = loop.create_future()
         self._pending[key] = reply
+        if method == "session/new":
+            self._session_starts[key] = loop.create_future()
         if on_response_received is not None:
             self._response_observers[key] = on_response_received
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
@@ -122,7 +125,13 @@ class ACPProtocolClient:
                 reply.cancel()
             if not write.done():
                 write.cancel()
-            await asyncio.gather(write, return_exceptions=True)
+            try:
+                await asyncio.gather(write, return_exceptions=True)
+            finally:
+                ready = self._session_starts.pop(key, None)
+                if ready is not None:
+                    # The caller installs its session synchronously on return.
+                    ready.set_result(None)
         if response.error:
             raise ACPResponseError(response.error.get("message", "ACP error"),
                                    code=response.error.get("code"), error=response.error)
@@ -162,6 +171,13 @@ class ACPProtocolClient:
                 observer = self._response_observers.pop(key, None)
                 if observer is not None:
                     observer()
+                ready = self._session_starts.get(key)
+                if ready is not None and not msg.error and isinstance(msg.result, dict):
+                    session_id = msg.result.get("sessionId")
+                    if isinstance(session_id, str) and session_id:
+                        # Same-read updates must not overtake runner registration.
+                        # Order only this session's callbacks, never the reader.
+                        self._set_tail(("messages", session_id), ready)
                 reply.set_result(msg)
             return
 
@@ -219,14 +235,18 @@ class ACPProtocolClient:
             task.result()
             return
         self._callback_tasks.add(task)
-        self._tails[key] = task
+        task.add_done_callback(self._callback_tasks.discard)
+        self._set_tail(key, task)
 
-        def finished(done: asyncio.Task[None]) -> None:
-            self._callback_tasks.discard(done)
+    def _set_tail(self, key: tuple[str, str], tail: asyncio.Future[None]) -> None:
+        """Serialize continuations without consuming callback slots for replies."""
+        self._tails[key] = tail
+
+        def finished(done: asyncio.Future[None]) -> None:
             if self._tails.get(key) is done:
                 del self._tails[key]
 
-        task.add_done_callback(finished)
+        tail.add_done_callback(finished)
 
     async def _end_connection(self, reason: str) -> None:
         """Reject new work, settle waiters, and join owned callback tasks."""

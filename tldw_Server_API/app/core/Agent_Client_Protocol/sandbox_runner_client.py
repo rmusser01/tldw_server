@@ -693,7 +693,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                 self._sessions[session_id] = handle
 
             self._store_control_record(handle, required=True)
-            self._start_notifications(session_id, handle.user_id)
+            self._start_notifications(session_id, handle.user_id, handle.reader_task)
             session_registered = True
             return session_id
         except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
@@ -1516,7 +1516,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                     existing = self._sessions.get(session_id)
                     if existing is None:
                         self._sessions[session_id] = restored
-                        self._start_notifications(session_id, restored.user_id)
+                        self._start_notifications(session_id, restored.user_id, restored.reader_task)
                         existing = restored
                 if existing is not restored:
                     with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):

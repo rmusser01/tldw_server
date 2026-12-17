@@ -478,18 +478,27 @@ class ACPRuntimePolicySupportMixin:
         registry.exact_approved_hashes.clear()
         return {"revoked_tiers": tiers, "revoked_exact_grants": exacts}
 
-    def _start_notifications(self, session_id: str, owner_id: int | None) -> None:
+    def _start_notifications(
+        self, session_id: str, owner_id: int | None, reader: asyncio.Task[None] | None = None,
+    ) -> None:
         """Keep publication and teardown tied to this runner's session generation."""
         bus = SessionEventBus(session_id, owner_id=owner_id)
         self._event_buses[session_id] = bus
         self._updates[session_id] = make_session_update_queue()
 
+        def reader_ended(_task: asyncio.Task[None]) -> None:
+            retire_session_event_bus(session_id, expected=bus)
+
         def retire() -> None:
+            if reader is not None:
+                reader.remove_done_callback(reader_ended)
             if self._event_buses.get(session_id) is bus:
                 del self._event_buses[session_id]
                 self._updates.pop(session_id, None)
 
         start_session_event_bus(bus, retire)
+        if reader is not None:
+            reader.add_done_callback(reader_ended)
 
     def _stop_notifications(self, session_id: str) -> None:
         """An old runner closing late must not retire a replacement's subscriptions."""
@@ -1043,7 +1052,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         if user_id is not None:
             self._session_owners[str(session_id)] = int(user_id)
             self._client._register_permission_session(str(session_id))
-        self._start_notifications(str(session_id), user_id)
+        self._start_notifications(str(session_id), user_id, getattr(self._client, "_reader_task", None))
         return session_id
 
     async def list_agents(self) -> dict[str, Any]:
@@ -1572,6 +1581,11 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             if isinstance(content, dict) and content.get("type") == "text" and isinstance(content.get("text"), str):
                 operation.capture_native_text(content["text"])
 
+        # An expired session must not publish a plan or rewrite the live plan snapshot.
+        queue = self._updates.get(str(session_id))
+        if queue is None:
+            return
+
         if kind in {"plan", "plan_update"}:
             try:
                 from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
@@ -1591,10 +1605,6 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             except Exception:
                 pass
 
-        # A late notification after close or TTL must not recreate a polling queue.
-        queue = self._updates.get(str(session_id))
-        if queue is None:
-            return
         queue.append(bounded_session_update_payload(params))
 
         # Broadcast to WebSocket clients
