@@ -289,6 +289,12 @@ describe("actual Flashcards generation private handoff", () => {
     expect(screen.getByRole("tab", { name: "Create" })).toHaveAttribute("aria-selected", "true")
     expect(screen.getByTestId("flashcards-generate-text")).toBeVisible()
     expect(screen.getByTestId("location")).not.toHaveTextContent("Alice")
+    expect(screen.getByRole("tab", { name: "Create" })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByTestId("flashcards-generate-source-context")).toHaveTextContent(privateIntent.sourceTitle)
+    const count = screen.getByTestId("flashcards-generate-count")
+    expect(count).toBeVisible()
+    fireEvent.change(count, { target: { value: "5" } })
+    expect(count).toHaveValue(5)
   })
 
   it("consumes once under StrictMode, removes the token, and preserves later editor changes", async () => {
@@ -296,7 +302,7 @@ describe("actual Flashcards generation private handoff", () => {
     mount(route, true)
     await waitFor(() => expect(screen.getByTestId("flashcards-generate-text")).toHaveValue(privateIntent.text))
     const input = screen.getByTestId("flashcards-generate-text")
-    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/flashcards?tab=create"))
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/flashcards?tab=create&tool=generate"))
     expect(screen.getByTestId("location")).not.toHaveTextContent("generate_handoff")
     fireEvent.change(input, { target: { value: "My later edit" } })
     await act(async () => {})

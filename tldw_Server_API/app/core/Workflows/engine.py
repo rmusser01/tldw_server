@@ -726,10 +726,10 @@ class WorkflowEngine:
             inputs = {}
 
         # Identity and inputs come from the same persisted run snapshot.
+        _user_id = run.user_id
         context: dict[str, Any] = {
             "inputs": inputs,
             "tenant_id": run.tenant_id or self.config.tenant_id,
-            "user_id": run.user_id,
         }
         try:
             meta = definition.get("metadata") if isinstance(definition, dict) else None
@@ -752,6 +752,8 @@ class WorkflowEngine:
                 e,
                 exc_info=True,
             )
+        if _user_id is not None:
+            context["user_id"] = _user_id
         # Attach and retain secrets for the lifetime of the run
         secrets_entry = self._RUN_SECRETS.get(run_id) or {}
         try:
