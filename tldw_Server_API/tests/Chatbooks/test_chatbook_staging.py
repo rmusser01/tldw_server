@@ -14,7 +14,7 @@ import pytest
 from tldw_Server_API.app.api.v1.endpoints import chatbooks
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import ChatbookManifest
 from tldw_Server_API.app.core.Chatbooks.chatbook_validators import ChatbookValidator
-from tldw_Server_API.tests.Chatbooks.test_chatbook_service import mock_db, service  # noqa: F401
+from tldw_Server_API.tests.Chatbooks.test_chatbook_service import mock_db, service  # noqa: F401 -- pytest fixtures
 from tldw_Server_API.tests.Chatbooks.test_chatbooks_api_error_and_preview_mapping import _make_app, _make_chatbook_bytes
 from tldw_Server_API.tests.Chatbooks.test_chatbooks_import_validation import _write_v1_1_note_chatbook
 
