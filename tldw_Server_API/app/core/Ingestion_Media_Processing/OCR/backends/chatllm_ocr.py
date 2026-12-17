@@ -14,6 +14,15 @@ from urllib.parse import urlparse
 from tldw_Server_API.app.core.config_sections.ocr import ocr_cli_timeout
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.base import OCRBackend
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.cli import run_ocr_command, timed_out_page
+from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.output_decoders import (
+    extract_message_content as _extract_message_content,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.output_decoders import (
+    extract_text_from_json as _extract_text_from_json,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.output_decoders import (
+    parse_cli_json as _parse_cli_json,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.runtime_support import (
     cleanup_managed_process,
     get_managed_process_record,
@@ -22,11 +31,6 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.runtime_support imp
     render_argv_template,
     start_managed_process,
     wait_for_managed_http_ready,
-)
-from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.output_decoders import (
-    extract_message_content as _extract_message_content,
-    extract_text_from_json as _extract_text_from_json,
-    parse_cli_json as _parse_cli_json,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import (
     OCRResult,
