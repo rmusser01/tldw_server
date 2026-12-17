@@ -97,7 +97,7 @@ vi.mock("@/store/workspace", () => ({
     setItem: vi.fn().mockResolvedValue(undefined),
     removeItem: vi.fn().mockResolvedValue(undefined)
   }),
-  useWorkspaceStore: (
+  useWorkspaceStore: Object.assign((
     selector: (state: {
       storeHydrated?: boolean
       workspaceId: string | null
@@ -164,7 +164,7 @@ vi.mock("@/store/workspace", () => ({
       focusChatMessageById: testState.focusChatMessageById,
       focusWorkspaceNote: testState.focusWorkspaceNote,
       setSourceStatusByMediaId: testState.setSourceStatusByMediaId
-    })
+    }), { subscribe: vi.fn(() => () => {}) })
 }))
 
 vi.mock("@/utils/use-research-workspace-prefill", () => ({
@@ -281,7 +281,7 @@ describe("ResearchWorkspace desktop layout guardrails", () => {
 
     expect(container.querySelectorAll("aside")).toHaveLength(2)
 
-    const main = container.querySelector("main")
+    const main = container.querySelector("#workspace-main-content")
     expect(main).not.toBeNull()
     expect(
       main?.querySelector("[data-testid='workspace-chat-pane']")

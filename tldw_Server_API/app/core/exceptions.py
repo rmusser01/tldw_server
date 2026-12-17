@@ -1550,6 +1550,20 @@ class ValidationError(BadRequestError):
     """Raised when validation of input parameters fails."""
 
 
+class WatchlistFeedValidationError(ValidationError):
+    """A user-facing reason a URL could not be verified as a feed."""
+
+
+class WatchlistSourceConflictError(ValidationError):
+    """A saved source's URL or type conflicts with the requested write."""
+
+    def __init__(
+        self,
+        message: str = "This URL is already saved with a different source type. Edit the existing source to change its type.",
+    ) -> None:
+        super().__init__(message)
+
+
 class RPGError(Exception):
     """Base exception for RPG runtime errors."""
 
@@ -1705,6 +1719,14 @@ class AudioProtocolError(StreamingProtocolError):
 
 class DownloadError(Exception):
     """Raised when a download fails or post-download validation fails (checksum, size)."""
+
+
+class DownloadChecksumError(DownloadError):
+    """Raised when the complete staged download fails its digest check."""
+
+
+class DownloadQuotaError(DownloadError):
+    """A partial or complete download exceeds the permitted destination size."""
 
 
 class TranscriptionCancelled(RuntimeError):
@@ -1937,6 +1959,10 @@ class InvalidStorageUserIdError(StoragePathValidationError):
 
 class UnsafeUserPathError(StoragePathValidationError):
     """Raised when a user-derived path escapes an allowed base directory."""
+
+
+class FirstRunStateReadError(OSError):
+    """The setup state could not be read from storage."""
 
 
 class InvalidFirstRunTransition(ValueError):

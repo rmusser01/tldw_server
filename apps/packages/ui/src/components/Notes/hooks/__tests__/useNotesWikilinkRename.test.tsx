@@ -25,7 +25,8 @@ vi.mock("@/services/tldw/TldwAuth", () => ({
 }))
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: unknown) => (typeof fallback === "string" ? fallback : key)
+    t: (key: string, fallback?: string | { defaultValue: string }) =>
+      (typeof fallback === "string" ? fallback : fallback?.defaultValue) ?? key
   })
 }))
 
@@ -435,7 +436,7 @@ describe("useNotesWikilinkRename", { timeout: 30_000 }, () => {
 
       await confirmUpdate()
 
-      expect(await screen.findByText(/Could not update links\. Server unavailable/)).toBeInTheDocument()
+      expect(await screen.findByText("Could not confirm the link update. Check the renamed note and its links before trying again.")).toBeInTheDocument()
       expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument()
       // The failure did not use up the offer.
       await waitFor(() => expect(requestsTo(REFERRERS)).toHaveLength(2))
@@ -543,8 +544,9 @@ describe("useNotesWikilinkRename", { timeout: 30_000 }, () => {
 
       fireEvent.click(await screen.findByRole("button", { name: "Undo" }))
 
-      expect(await screen.findByText("Restored successfully")).toBeInTheDocument()
+      expect(await screen.findByText("Undo partly complete")).toBeInTheDocument()
       expect(await screen.findByText(/Links were not restored in: Linker B \(edited since\)/)).toBeInTheDocument()
+      expect(screen.queryByText("Restored successfully")).not.toBeInTheDocument()
       const [request] = requestsTo(UNDO)
       expect(request.body).toEqual({
         old_title: "Old title",
@@ -585,6 +587,116 @@ describe("useNotesWikilinkRename", { timeout: 30_000 }, () => {
       ).toBeInTheDocument()
       expect(screen.queryByText("Restored successfully")).not.toBeInTheDocument()
     })
+
+    it("explains an Undo refused after the account changes", async () => {
+      useServer({
+        [REFERRERS]: () => twoReferrers,
+        [REWRITE]: () => rewriteResponse([updatedResult("linker-a", "Linker A", 5)])
+      })
+      const view = renderHarness()
+      await rename()
+      await confirmUpdate()
+      const undo = await screen.findByRole("button", { name: "Undo" })
+
+      view.rerender(tree({ authorityScope: OTHER_SCOPE }))
+      fireEvent.click(undo)
+
+      expect(await screen.findByText("Could not confirm the undo. The active server or account changed. Reopen the page and try again.")).toBeInTheDocument()
+      expect(requestsTo(UNDO)).toHaveLength(0)
+    })
+
+    it("requires confirmation for the notes being restored", async () => {
+      useServer({
+        [REFERRERS]: () => twoReferrers,
+        [REWRITE]: () => rewriteResponse([updatedResult("linker-a", "Linker A", 5)]),
+        [UNDO]: () => ({ results: [{ id: "unrelated", status: "restored" }] })
+      })
+      renderHarness()
+      await rename()
+      await confirmUpdate()
+      fireEvent.click(await screen.findByRole("button", { name: "Undo" }))
+
+      expect(await screen.findByText("Could not confirm the undo. Check what was restored before trying again.")).toBeInTheDocument()
+      expect(screen.queryByText("Restored successfully")).not.toBeInTheDocument()
+      expect(onLinksChanged).toHaveBeenCalledTimes(1)
+    })
+
+    it("reports acknowledged restorations when a later group is unconfirmed", async () => {
+      const linkerC = { id: "linker-c", title: "Linker C", version: 1 }
+      useServer({
+        [REFERRERS]: inTurn(referrers([linkerA, linkerB], { count: 3, next_after_note_id: linkerB.id }), referrers([linkerC])),
+        [REWRITE]: inTurn(
+          rewriteResponse([updatedResult("linker-a", "Linker A", 5), updatedResult("linker-b", "Linker B", 3)]),
+          rewriteResponse([updatedResult("linker-c", "Linker C", 2)], { replacement: "[[id:note-a]]" })
+        ),
+        [UNDO]: inTurn(
+          { results: [{ id: "linker-a", status: "restored" }, { id: "linker-b", status: "skipped_conflict" }] },
+          new Error("Private restore failure")
+        )
+      })
+      renderHarness()
+      await rename()
+      await confirmUpdate()
+      fireEvent.click(await screen.findByRole("button", { name: "Undo" }))
+
+      expect(await screen.findByText("Undo partly complete")).toBeInTheDocument()
+      expect(screen.getByText(/Some links were restored\. Could not confirm the remaining changes\. Check what was restored before trying again\./)).toBeInTheDocument()
+      expect(screen.getByText(/Linker B \(edited since\)/)).toBeInTheDocument()
+      expect(screen.queryByText(/Private restore failure/)).not.toBeInTheDocument()
+      expect(onLinksChanged).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it("shows shared recovery when the link update request is rejected", async () => {
+    useServer({
+      [REFERRERS]: inTurn(twoReferrers, noReferrers),
+      [REWRITE]: inTurn(Object.assign(new Error("Private link update failure"), { status: 403 }))
+    })
+    renderHarness()
+    await rename()
+    await confirmUpdate()
+
+    expect(await screen.findByText("Could not update links. Your account does not have permission for this action.")).toBeInTheDocument()
+    expect(screen.queryByText(/Private link update failure/)).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument()
+  })
+
+  it("offers Undo only for requested notes whose updates were confirmed", async () => {
+    useServer({
+      [REFERRERS]: inTurn(twoReferrers, noReferrers),
+      [REWRITE]: () => rewriteResponse([updatedResult("linker-a", "Linker A", 5), updatedResult("unrelated", "Unrelated", 2)]),
+      [UNDO]: () => ({ results: [{ id: "linker-a", status: "restored" }] })
+    })
+    renderHarness()
+    await rename()
+    await confirmUpdate()
+
+    expect(await screen.findByText("Updated links in 1 note")).toBeInTheDocument()
+    expect(screen.getByText(/Could not confirm the remaining link updates/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }))
+    expect(await screen.findByText("Restored successfully")).toBeInTheDocument()
+    expect(sentNotes(requestsTo(UNDO)[0]).map(note => note.id)).toEqual(["linker-a"])
+  })
+
+  it("keeps Undo available for a confirmed rewrite after leaving Notes", async () => {
+    let finishRewrite!: (response: unknown) => void
+    useServer({
+      [REFERRERS]: () => referrers([linkerA]),
+      [REWRITE]: () => new Promise(resolve => { finishRewrite = resolve }),
+      [UNDO]: () => ({ results: [{ id: "linker-a", status: "restored" }] })
+    })
+    const view = renderHarness()
+    await rename()
+    await confirmUpdate("Update link")
+    await waitFor(() => expect(requestsTo(REWRITE)).toHaveLength(1))
+
+    view.rerender(anotherPage)
+    await act(async () => finishRewrite(rewriteResponse([updatedResult("linker-a", "Linker A", 5)])))
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }))
+
+    expect(await screen.findByText("Restored successfully")).toBeInTheDocument()
+    expect(requestsTo(UNDO)).toHaveLength(1)
+    expect(onLinksChanged).not.toHaveBeenCalled()
   })
 
   describe("dismissing and repeating", () => {

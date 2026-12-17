@@ -42,7 +42,7 @@ const storage = vi.hoisted(() => {
     beforeHistoryAdd: undefined as (() => Promise<void>) | undefined,
     beforeMessageAdd: undefined as (() => Promise<void>) | undefined
   }
-  for (const name of ["chatHistories", "messages", "userSettings", "sessionFiles", "compareStates", "historySelections", "historyProjections", "forkOperations", "modelNickname", "prompts", "searchTokens"]) {
+  for (const name of ["chatHistories", "messages", "userSettings", "sessionFiles", "compareStates", "chatToolStates", "historySelections", "historyProjections", "forkOperations", "modelNickname", "prompts", "searchTokens"]) {
     const rows = new Map<string, Row>()
     const key = (row: Row) => JSON.stringify(name === "historySelections"
       ? [row.profile_id, row.client_session_id, row.owner_key, row.conversation_id]
@@ -1254,6 +1254,7 @@ describe("normal Chat owned history creation and H1 admission", () => {
   })
 
   it("continues a verified linked document through ragMode", async () => {
+    const persist = vi.fn(saveMessageOnSuccess)
     const target = { mediaId: 77, mediaUuid: "b679f16d-b053-4f9d-9f39-a6153d2d3cab" }
     const citation = { media_uuid: target.mediaUuid, title: "Sample PDF", excerpt: "A quoted passage.", page: 2 }
     const definitions = Object.fromEntries(["chat.rag.answer", "chat.rag.question_rewrite"].map(id => [id, {
@@ -1279,13 +1280,14 @@ describe("normal Chat owned history creation and H1 admission", () => {
     })
     await act(async () => {
       await expect(send(mounted.result.current, {
-        serverChatId: newServerId, documentRag: true, snapshot: { ...snapshot(), definitions }
+        serverChatId: newServerId, documentRag: true, saveOnSuccess: persist, snapshot: { ...snapshot(), definitions }
       })).resolves.toEqual({ status: "submitted" })
     })
     expect(capture.mock.calls[0][2]).toMatchObject({ documentTarget: target })
     expect(retrieve.mock.calls[0][1]).toMatchObject({ include_media_ids: [target.mediaId], sources: ["media_db"] })
     expect(write.mock.calls[0][1]).toMatchObject({ tldw_history_branch: false })
     expect(write.mock.calls[0][2]).toMatchObject({ documentTarget: target })
+    expect(persist.mock.calls[0][0].assistantMetadataExtra).toEqual({ document_chat_sources_v1: [citation] })
     expect(write.mock.calls[1][1]).toMatchObject({ document_chat_sources_v1: [citation] })
     mounted.unmount()
   })
@@ -3480,6 +3482,7 @@ describe("real full and compact Scene consumers across persistence and steering"
       draftAccount,
       receipts,
       acceptedLoads,
+      notification,
       get selection() {
         return selection
       },
@@ -3780,6 +3783,81 @@ describe("real full and compact Scene consumers across persistence and steering"
     }
   })
 
+  // W8-4: a Stop the user asked for is not a scope change; an account switch still is.
+  const stopDuringRead = async (
+    boundary: "selection read" | "branch read",
+    check: (consumer: ReturnType<typeof mountConsumer>, outcome: ChatSubmitResult | void) => void,
+    accountSwitch?: AbortController
+  ) => {
+    const scoped = accountSwitch
+      ? { ...answerSnapshot(), scopeInvalidatedSignal: accountSwitch.signal }
+      : answerSnapshot()
+    vi.spyOn(servicePrompts, "loadServicePromptSnapshot").mockImplementation(async (_ids, options) =>
+      ({ ...scoped, scopeSignal: options!.signal! }))
+    declareNativeMirrorTransport(false)
+    const initialConnection = useConnectionStore.getState().state
+    useConnectionStore.setState({ state: { ...initialConnection, isConnected: true,
+      phase: ConnectionPhase.CONNECTED, mode: "normal", offlineBypass: false } })
+    const consumer = mountConsumer("full", scoped)
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    try {
+      await act(async () => {
+        const first = await consumer.mounted.result.current.onSubmit({ message: "First question", image: "" })
+        expect(normalizeChatSubmitResult(first)).toEqual({ status: "submitted" })
+      })
+      let entered!: () => void
+      const reading = new Promise<void>(resolve => { entered = resolve })
+      if (boundary === "selection read") {
+        const read = vi.mocked(tldwClient.captureHistorySelection).getMockImplementation()!
+        vi.mocked(tldwClient.captureHistorySelection).mockImplementation(async (...args) => {
+          entered()
+          await held
+          return read(...args)
+        })
+      } else {
+        vi.spyOn(tldwClient, "getOpenAPISpec").mockImplementation(async () => {
+          entered()
+          await held
+          return null as never
+        })
+      }
+      vi.mocked(tldwChat.streamMessage).mockClear()
+      let pending!: Promise<ChatSubmitResult | void>
+      act(() => { pending = consumer.mounted.result.current.onSubmit({ message: "Second question", image: "" }) })
+      await Promise.race([reading, pending.then(result => {
+        throw new Error("Send settled before its read: " + JSON.stringify(result))
+      })])
+      let outcome: ChatSubmitResult | void
+      await act(async () => {
+        accountSwitch?.abort()
+        consumer.mounted.result.current.stopStreamingRequest()
+        release()
+        outcome = await pending
+      })
+      check(consumer, outcome!)
+      expect(tldwChat.streamMessage).not.toHaveBeenCalled()
+    } finally {
+      release()
+      consumer.unmount()
+      useConnectionStore.setState({ state: initialConnection })
+    }
+  }
+
+  it.each(["selection read", "branch read"] as const)("a Stop during the turn's %s is quiet", async boundary => {
+    await stopDuringRead(boundary, (consumer, outcome) => {
+      expect(consumer.notification.error).not.toHaveBeenCalled()
+      // Skipped, so the composer gets the unsent question back.
+      expect(normalizeChatSubmitResult(outcome).status).toBe("skipped")
+    })
+  })
+
+  it("an account switch during the selection read still reports, Stop or not", async () => {
+    await stopDuringRead("selection read", consumer => {
+      expect(consumer.notification.error).toHaveBeenCalled()
+    }, new AbortController())
+  })
+
   it.each((["full", "compact"] as const).flatMap(surface =>
     (["complete", "duplicate", "provider partial", "drop after saved", "missing admission", "missing final", "foreign CID", "foreign user", "conflicting admission", "conflicting final", "final before admission", "Stop before admission", "Stop after admission"] as const)
       .map(boundary => ({ surface, boundary }))))(
@@ -3866,7 +3944,15 @@ describe("real full and compact Scene consumers across persistence and steering"
           expect(recovery).toMatchObject({ persistence: "server" })
           expect(recovery?.settled_message_id).toBeUndefined()
           // An uncertain server outcome must remain visible in guarded recovery.
-          if (stopped) expect(recovery?.stopped_before_reply).toBeUndefined()
+          if (stopped) {
+            expect(recovery?.stopped_before_reply).toBeUndefined()
+            // The saved input and the unconfirmed reply are separate decisions.
+            const stoppedResult = normalizeChatSubmitResult(result!)
+            if (boundary === "Stop after admission")
+              expect(stoppedResult).toMatchObject({ status: "skipped", questionKept: true })
+            else
+              expect(stoppedResult).not.toHaveProperty("questionKept")
+          }
           expect(getServerChatSaveStatus(newServerId)).toBe("unconfirmed")
         }
       } finally { consumer.unmount(); useConnectionStore.setState({ state: initialConnection }) }

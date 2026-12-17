@@ -495,13 +495,19 @@ def _recognize(
     prompt_preset: str | None,
 ) -> dict[str, Any]:
     """Pass through structured results or wrap the plain-text result for workflow consumers."""
-    if output_format != "text" or prompt_preset:
-        return backend.ocr_image_structured(
+    if callable(getattr(backend, "ocr_image_structured", None)):
+        output = backend.ocr_image_structured(
             image_bytes,
             lang=language,
             output_format=output_format,
             prompt_preset=prompt_preset,
         ).as_dict()
+        if output_format == "text" and not prompt_preset:
+            meta = dict(output.get("meta") or {})
+            meta.setdefault("backend", getattr(backend, "name", "unknown"))
+            meta.setdefault("language", language)
+            output["meta"] = meta
+        return output
     text = backend.ocr_image(image_bytes, lang=language)
     return {
         "text": text or "",

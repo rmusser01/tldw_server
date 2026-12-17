@@ -111,7 +111,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   setSelectedQuickPrompt: vi.fn(),
   setSelectedSystemPrompt: vi.fn(),
-  setSystemPrompt: vi.fn(),
+  setChatDraftPrompt: vi.fn(),
   resolveRecipePersistenceOwnerView: vi.fn()
 }))
 
@@ -291,9 +291,9 @@ vi.mock("@/hooks/useMessageOption", () => ({
 vi.mock("@/store/model", () => ({
   useStoreChatModelSettings: (
     selector: (state: {
-      setSystemPrompt: typeof mocks.setSystemPrompt
+      setChatDraftPrompt: typeof mocks.setChatDraftPrompt
     }) => unknown
-  ) => selector({ setSystemPrompt: mocks.setSystemPrompt })
+  ) => selector({ setChatDraftPrompt: mocks.setChatDraftPrompt })
 }))
 
 vi.mock("@/components/Common/confirm-danger", () => ({
@@ -575,7 +575,16 @@ describe("PromptBody inventory search and pagination", () => {
     expect(screen.getByTestId("prompt-location-search")).toHaveTextContent("?tab=trash")
   })
 
-  it.each(["studio", "copilot"])(
+  it("opens the home library from the desktop workspace navigation", async () => {
+    state.isOnline = false
+    setViewportWidth(1300)
+    renderPromptBody()
+    fireEvent.click(screen.getByTestId("sidebar-ws-home"))
+    await waitFor(() => expect(screen.getByTestId("prompt-location-search")).toHaveTextContent("?tab=home"))
+    expect(screen.getByText(/Connect to your server and sign in/)).toBeInTheDocument()
+  })
+
+  it.each(["studio", "copilot", "home"])(
     "preserves the requested %s tab while connection verification is pending",
     async (tab) => {
       state.isOnline = false
@@ -608,7 +617,7 @@ describe("PromptBody inventory search and pagination", () => {
     mocks.navigate.mockReset()
     mocks.setSelectedQuickPrompt.mockReset()
     mocks.setSelectedSystemPrompt.mockReset()
-    mocks.setSystemPrompt.mockReset()
+    mocks.setChatDraftPrompt.mockReset()
     state.realStudio = false
     state.privateMode = false
     state.isOnline = true
@@ -1186,7 +1195,7 @@ describe("PromptBody inventory search and pagination", () => {
       screen.getByRole("button", { name: "Apply to system prompt" })
     )
 
-    expect(mocks.setSystemPrompt).toHaveBeenCalledWith(systemPreview)
+    expect(mocks.setChatDraftPrompt).toHaveBeenCalledWith(systemPreview)
     expect(mocks.setSelectedSystemPrompt).not.toHaveBeenCalled()
     expect(mocks.setSelectedQuickPrompt).not.toHaveBeenCalled()
     expect(mocks.navigate).toHaveBeenCalledWith("/chat")
@@ -1209,7 +1218,7 @@ describe("PromptBody inventory search and pagination", () => {
 
     expect(mocks.setSelectedQuickPrompt).toHaveBeenCalledWith(userPreview)
     expect(mocks.setSelectedSystemPrompt).not.toHaveBeenCalled()
-    expect(mocks.setSystemPrompt).toHaveBeenCalledTimes(1)
+    expect(mocks.setChatDraftPrompt).toHaveBeenCalledTimes(1)
     expect(mocks.navigate).toHaveBeenLastCalledWith("/chat")
   })
 
@@ -2192,7 +2201,7 @@ describe("PromptBody inventory search and pagination", () => {
       expect(mocks.incrementPromptUsage).toHaveBeenCalledWith("local-quick")
     })
     expect(mocks.setSelectedQuickPrompt).toHaveBeenCalledWith("Quick insert content")
-    expect(mocks.setSelectedSystemPrompt).toHaveBeenCalledWith(undefined)
+    expect(mocks.setSelectedSystemPrompt).not.toHaveBeenCalled()
     expect(mocks.navigate).toHaveBeenCalledWith("/chat")
   })
 

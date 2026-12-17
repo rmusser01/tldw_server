@@ -124,7 +124,7 @@ class MediaSourceDetail(BaseModel):
     """Details about the original source of the media."""
     url: Optional[str] = Field(None, description="Original URL of the media source (if applicable).", json_schema_extra={"example": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"})
     title: str = Field(..., description="Title of the media item.", json_schema_extra={"example": "Understanding AI"})
-    duration: Optional[Union[float, str]] = Field(None, description="Duration of the media (e.g., seconds or HH:MM:SS string).", json_schema_extra={"example": 3600.5})
+    duration: float | str | None = Field(None, description="Duration of the media (e.g., seconds or HH:MM:SS string).", json_schema_extra={"example": 3600.5})
     type: str = Field(..., description="Type of the media (e.g., 'video', 'audio', 'pdf').", json_schema_extra={"example": "video"})
 
 class MediaProcessingDetail(BaseModel):
@@ -170,6 +170,8 @@ class MediaDetailResponse(BaseModel):
     """Response model for retrieving a single media item's details (GET /{media_id})."""
     media_id: int = Field(..., description="Unique identifier for the media item.", json_schema_extra={"example": 123})
     uuid: str | None = Field(default=None, exclude_if=lambda value: value is None, description="Stable Media identity.")
+    author: Optional[str] = Field(None, description="Author recorded on the media item, if any.", json_schema_extra={"example": "Ada Lovelace"})
+    safe_metadata: Optional[dict[str, Any]] = Field(None, description="Bibliographic metadata of the latest version (doi, journal, year, license, ...); same value as processing.safe_metadata.")
     source: MediaSourceDetail = Field(..., description="Details about the original source.")
     processing: MediaProcessingDetail = Field(..., description="Details about the processing applied.")
     content: MediaContentDetail = Field(..., description="Details about the extracted content.")

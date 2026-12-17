@@ -70,12 +70,12 @@ async def test_registered_results_and_artifact_run_after_inference(step, monkeyp
     result = await adapter(config, {"step_run_id": "scan", "add_artifact": lambda **data: artifacts.append(data)})
     assert result["text"] == "résumé"
     assert result["format"] == ("json" if structured else "text")
+    assert result["warnings"] == ["provider warning"]
     if structured:
         assert result["blocks"][0]["text"] == "first"
-        assert result["warnings"] == ["provider warning"]
         assert result["meta"]["preset"] == "layout"
     else:
-        assert result["meta"] == {"backend": "scanner", "language": "fra"}
+        assert result["meta"] == {"backend": "scanner", "language": "fra", "preset": None}
     path = tmp_path / "artifacts" / "ocr_result.txt"
     assert path.read_text(encoding="utf-8") == "résumé"
     assert artifacts == [

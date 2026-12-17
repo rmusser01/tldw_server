@@ -1,7 +1,6 @@
 import React, { useCallback, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
-  Alert,
   Button,
   Card,
   Collapse,
@@ -20,6 +19,7 @@ import {
 } from "antd"
 import { useQuery } from "@tanstack/react-query"
 
+import { Alert } from "@/components/ui/primitives/Alert"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import {
   applyChunkingTemplate,
@@ -679,8 +679,7 @@ export const ChunkingTemplatesPanel: React.FC = () => {
 
                 {templateError && (
                   <Alert
-                    type="warning"
-                    showIcon
+                    variant="warning"
                     title={(templateError as Error)?.message}
                   />
                 )}

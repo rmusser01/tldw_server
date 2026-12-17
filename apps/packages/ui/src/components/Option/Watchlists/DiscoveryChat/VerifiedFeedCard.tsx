@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Button, Input, Tag } from "antd"
 import { Check, ExternalLink, Plus, Rss } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { Badge } from "@/components/ui/primitives/Badge"
 import type { SourceType } from "@/types/watchlists"
 import type { VerifiedFeedCandidate } from "./types"
 import {
@@ -94,16 +95,16 @@ export const VerifiedFeedCard: React.FC<VerifiedFeedCardProps> = ({
             <span>{sourceTypeLabel}</span>
           </Tag>
           {isAdded ? (
-            <Tag color="success" className="m-0">
+            <Badge variant="success">
               {t("watchlists:discoveryChat.added", "Added")}
-            </Tag>
+            </Badge>
           ) : candidate.alreadyTracked ? (
-            <Tag color="default" className="m-0">
+            <Badge variant="secondary">
               {t(
                 "watchlists:discoveryChat.alreadyInWatchlist",
                 "Already in watchlist"
               )}
-            </Tag>
+            </Badge>
           ) : null}
           <span className="text-xs text-text-muted">
             {t("watchlists:discoveryChat.itemCount", "{{count}} recent updates", {

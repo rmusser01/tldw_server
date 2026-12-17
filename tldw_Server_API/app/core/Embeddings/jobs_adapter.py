@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import os
 from datetime import datetime, timezone
 from typing import Any
@@ -198,6 +197,9 @@ class EmbeddingsJobsAdapter:
             trace_id=trace_id,
         )
 
+        root_job = redis_pipeline.recover_dispatch_root(self._jm, root_job)
+        if root_job.get("status") in {"completed", "cancelled", "failed", "quarantined"}:
+            return root_job
         stage_payload = admitted_media_payload(root_job, payload)
         stage_payload["root_job_uuid"] = root_job.get("uuid")
         stage_payload["parent_job_uuid"] = root_job.get("uuid")
@@ -220,17 +222,13 @@ class EmbeddingsJobsAdapter:
             else:
                 redis_pipeline.enqueue_stage(
                     stage=stage_name,
+                    root_job_uuid=str(root_job["uuid"]),
+                    force_regenerate=force_regenerate,
                     payload=stage_payload,
                     require_redis=not redis_pipeline.allow_stub(),
                 )
         except Exception:
-            with contextlib.suppress(Exception):
-                self._jm.fail_job(
-                    int(root_job["id"]),
-                    error="Failed to enqueue embeddings job to Redis",
-                    retryable=False,
-                    enforce=False,
-                )
+            redis_pipeline.fail_dispatch_root(self._jm, root_job, "Failed to enqueue embeddings job to Redis")
             raise
         return root_job
 

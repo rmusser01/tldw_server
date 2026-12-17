@@ -228,7 +228,8 @@ async function prepareChat(
     }),
     runtimeError,
   ])
-  await expect(page.getByRole("button", { name: "Improve prompt" }).first()).toBeVisible()
+  // Improve sits beside Send only while there is a draft.
+  await expect(page.getByRole("button", { name: "Improve prompt" })).toBeHidden()
   return requests
 }
 
@@ -382,9 +383,13 @@ test.describe("WebUI prompt improvement parity", () => {
       })
       await page.reload({ waitUntil: "domcontentloaded" })
 
+      // Improve has its own slot just before the send cluster, shown once there is a draft.
+      const improveSlot = page.getByTestId("composer-improve-action")
       const cluster = page.getByTestId("composer-inline-send-control")
-      const trigger = cluster.getByRole("button", { name: "Improve prompt" })
+      const trigger = improveSlot.getByRole("button", { name: "Improve prompt" })
       const send = cluster.getByRole("button", { name: "Send message" })
+      await expect(trigger).toBeHidden()
+      await page.getByTestId("chat-input").first().fill(USER_DRAFT)
       await expect(trigger).toHaveCount(1)
       await expect(send).toBeVisible()
       const triggerBox = await trigger.boundingBox()
@@ -392,21 +397,10 @@ test.describe("WebUI prompt improvement parity", () => {
       expect(triggerBox?.width).toBe(triggerSize)
       expect(triggerBox?.height).toBe(triggerSize)
       expect(
-        await cluster.evaluate((element) => {
-          const improve = element.querySelector('[aria-label="Improve prompt"]')
-          const sendButton = element.querySelector('[aria-label="Send message"]')
-          return Boolean(
-            improve &&
-              sendButton &&
-              (improve.compareDocumentPosition(sendButton) &
-                Node.DOCUMENT_POSITION_FOLLOWING) !==
-                0,
-          )
-        }),
-      ).toBe(true)
+        await improveSlot.evaluate((element) => element.nextElementSibling?.getAttribute("data-testid")),
+      ).toBe("composer-inline-send-control")
 
       const clusterHeight = await cluster.evaluate((element) => (element as HTMLElement).offsetHeight)
-      await page.getByTestId("chat-input").first().fill(USER_DRAFT)
       await trigger.click()
       const menu = page.getByRole("group", {
         name: "Prompt improvement actions",
@@ -449,25 +443,26 @@ test.describe("WebUI prompt improvement parity", () => {
     await page.getByTestId("chat-input").first().fill(SENTINELS.userCounterpart)
     await seedExcludedContext(page)
 
-    const promptTrigger = page.getByTestId("chat-prompt-select").first()
-    await expect(promptTrigger).toContainText(SYSTEM_TEMPLATE_TITLE)
-    await promptTrigger.click()
-    await page.getByRole("menuitem", { name: /Edit system prompt/i }).last().click()
-
-    const editor = page.getByPlaceholder("Enter system prompt")
+    await page.getByTestId("composer-instructions-button").first().click()
+    const sheet = page.getByRole("dialog", { name: "Instructions" })
+    const source = sheet.getByTestId("instructions-source")
+    const editor = sheet.getByRole("textbox", { name: "Instructions text" })
+    await expect(source).toContainText(`Library · ${SYSTEM_TEMPLATE_TITLE}`)
     await expect(editor).toHaveValue(SYSTEM_DRAFT)
-    const editorDialog = page.getByRole("dialog", { name: "Edit system prompt" })
-    await openPromptActions(page, editorDialog)
+    await sheet.getByRole("button", { name: "Improve instructions" }).click()
+    await expect(
+      page.getByRole("group", { name: "Prompt improvement actions" }).first(),
+    ).toBeVisible()
     await expect(page.getByText("Build from recipe", { exact: true })).toBeVisible()
     await page.getByRole("button", { name: /Improve now/ }).click()
 
     await expect(editor).toHaveValue(SYSTEM_CANDIDATE)
-    await expect(page.getByText(/Override active:/)).toBeVisible()
-    await expect(promptTrigger).toContainText(SYSTEM_TEMPLATE_TITLE)
-    await page.getByRole("button", { name: "Undo improvement" }).click()
+    await expect(source).toContainText("(edited)")
+    await expect(source).toContainText(SYSTEM_TEMPLATE_TITLE)
+    await sheet.getByRole("button", { name: "Undo improvement" }).click()
     await expect(editor).toHaveValue(SYSTEM_DRAFT)
-    await expect(page.getByText(/Override active:/)).toHaveCount(0)
-    await expect(promptTrigger).toContainText(SYSTEM_TEMPLATE_TITLE)
+    await expect(source).not.toContainText("(edited)")
+    await expect(source).toContainText(SYSTEM_TEMPLATE_TITLE)
 
     expect(requests).toHaveLength(1)
     expectIsolatedRequest(requests[0], { target: "system", text: SYSTEM_DRAFT })

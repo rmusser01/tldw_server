@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, Da
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.media_class import (
     load_media_database_cls,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.schema.features.postgres_rls import postgres_policy_sets
 
 BackendLoader = Callable[[], DatabaseBackend | None]
 ContentBackendResolver = Callable[[], DatabaseBackend | None]
@@ -197,29 +198,12 @@ def validate_postgres_content_backend(
                     "or apply the SQL under app/core/DB_Management/migrations/."
                 )
 
-            required_policies = {
-                "media": [
-                    "media_visibility_access",
-                    "media_tombstone_update",
-                ],
-                "sync_log": [
-                    "sync_scope_admin",
-                    "sync_scope_personal",
-                    "sync_scope_org",
-                    "sync_scope_team",
-                ],
-                "operationownedclonekeywords": [
-                    "owned_clone_pending_keyword_access",
-                ],
-            }
-
-            for table, policies in required_policies.items():
-                for policy in policies:
-                    policy_exists = validator._postgres_policy_exists(conn, table, policy)
-                    if not policy_exists:
+            for table, definitions in postgres_policy_sets(backend).items():
+                for policy in definitions:
+                    if not validator._postgres_policy_exists(conn, table, policy.name):
                         raise RuntimeError(
                             "PostgreSQL content RLS validation failed: policy "
-                            f"'{policy}' on table '{table}' is missing or could not be inspected. "
+                            f"'{policy.name}' on table '{table}' is missing or could not be inspected. "
                             "Apply policies via pg_rls_policies.ensure_* helpers or run: "
                             "python -m tldw_Server_API.app.core.DB_Management.migration_tools --apply-rls"
                         )
