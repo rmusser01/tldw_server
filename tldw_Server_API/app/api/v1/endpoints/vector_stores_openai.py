@@ -44,6 +44,10 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_import_s
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import (
     MediaDbSession,
 )
+from tldw_Server_API.app.core.DB_Management.vector_store_dimensions import (
+    InvalidVectorDimension,
+    parse_vector_dimension,
+)
 from tldw_Server_API.app.core.Embeddings.chroma_results import vector_page_items
 from tldw_Server_API.app.core.Embeddings.vector_validation import validated_embedding_vectors
 from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import (
@@ -154,13 +158,6 @@ except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as _e:
 # In-memory store dimension registry (authoritative if present)
 _STORE_DIMENSIONS: dict[str, int] = {}
 _CREATED_NAMES_BY_USER: dict[str, set[str]] = {}
-
-
-def _as_int(val: Any | None) -> int | None:
-    try:
-        return int(val) if val is not None else None
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-        return None
 
 
 # ==========================
@@ -649,8 +646,10 @@ async def _store_dimension(adapter: VectorStoreAdapter, store_id: str) -> int | 
         else:
             # Adapters without a native width probe expose declarations in metadata.
             stats = await adapter.get_collection_stats(store_id)
-            declared = _as_int((stats.get("metadata") or {}).get("embedding_dimension"))
-            observed = _as_int(stats.get("dimension")) if stats.get("count") else None
+            declared = parse_vector_dimension((stats.get("metadata") or {}).get("embedding_dimension"))
+            observed = parse_vector_dimension(stats.get("dimension")) if stats.get("count") else None
+    except InvalidVectorDimension as exc:
+        raise _StoreDimensionError(409, detail="Invalid vector store dimensions") from exc
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
         raise _StoreDimensionError(503, detail="Could not verify vector store dimensions") from exc
 
@@ -743,7 +742,7 @@ async def _upsert_vectors(store_id: str, payload: UpsertVectorsRequest, current_
         provider, model_id = _upsert_embedding_target(inputs)
 
     # Resolve known store dimension from in-memory registry first
-    registry_dim = _as_int(_STORE_DIMENSIONS.get(store_id))
+    registry_dim = _STORE_DIMENSIONS.get(store_id)
 
     # Initialize adapter preferring the known/store dimension when available
     adapter = await vector_store_deps.get_adapter_for_user(current_user, (registry_dim or first_values_len or 1536))

@@ -253,3 +253,21 @@ def test_nonfinite_query_is_rejected_before_search(store, invalid):
     assert response.status_code == 400, response.text
     store.adapter.search.assert_not_awaited()
     store.provider.assert_not_awaited()
+
+
+@pytest.mark.parametrize("width", [True, 2.5, "not-a-width"])
+def test_stats_only_adapter_rejects_inexact_width_before_io(store, width):
+    """An invalid declaration cannot silently become an inferred or cached width."""
+    store.adapter.get_collection_stats.return_value = {
+        "metadata": {"embedding_dimension": width}, "count": 0
+    }
+    values = [1.0] if width is True else [1.0, 2.0]
+    for path, payload in (
+        (VECTORS + "/batches", {"records": [{"values": values}]}),
+        ("/vector_stores/store/query", {"vector": values}),
+    ):
+        response = store.client.post(path, json=payload)
+        assert response.status_code == 409, response.text
+    assert _batch()["status"] == "failed"
+    store.adapter.search.assert_not_awaited()
+    store.adapter.upsert_vectors.assert_not_awaited()

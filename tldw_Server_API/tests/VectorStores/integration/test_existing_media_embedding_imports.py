@@ -566,3 +566,17 @@ def test_copy_checks_every_vector_before_writing_the_page(library, monkeypatch):
     batch = client.get(f"{PREFIX}/{dest}/vectors/batches/{detail['batch_id']}").json()
     assert (batch["status"], batch["upserted"]) == ("failed", 2)
     assert len(rows(manager, dest)) == 2
+
+
+@pytest.mark.parametrize(("width", "status"), [(2.5, 409), (True, 409), ("2", 200), (2.0, 200)])
+def test_cold_chroma_legacy_dimension_requires_an_exact_integer(library, width, status):
+    """Legacy integral metadata works, but a lossy declaration cannot admit a first write."""
+    client, manager, _, store_id = library
+    collection = manager.get_collection(store_id)
+    collection.modify(metadata={**collection.metadata, "embedding_dimension": width})
+    routes._STORE_DIMENSIONS.pop(store_id, None)
+    values = [1.0] if width is True else [1.0, 2.0]
+    response = client.post(f"{PREFIX}/{store_id}/vectors", json={"records": [{"values": values}]})
+    assert response.status_code == status, response.text
+    assert collection.count() == int(status == 200)
+    assert manager.get_collection(store_id).metadata["embedding_dimension"] == width
