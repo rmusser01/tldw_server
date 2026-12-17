@@ -83,7 +83,7 @@ class _AttributeValues:
 
 
 def _form_values(form_data: Any) -> Any:
-    """Snapshot serialized fields once, including aliases and model serializers."""
+    """Snapshot model_dump() once (field names, not aliases; model serializers applied)."""
     if isinstance(form_data, (Mapping, _AttributeValues)) or not hasattr(form_data, "model_dump"):
         return form_data
     try:
