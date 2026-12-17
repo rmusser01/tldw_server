@@ -5,12 +5,14 @@ This module includes the STT adapter for audio transcription.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
-from tldw_Server_API.app.core.exceptions import AdapterError
+from tldw_Server_API.app.core.exceptions import AdapterError, TranscriptionCancelled
 from tldw_Server_API.app.core.Workflows.adapters._common import resolve_workflow_file_uri
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.audio._config import STTConfig
+from tldw_Server_API.app.core.Workflows.adapters.audio._inference import run_inference
 
 
 def _speech_to_text(*args: Any, **kwargs: Any) -> Any:
@@ -53,7 +55,8 @@ async def run_stt_transcribe_adapter(config: dict[str, Any], context: dict[str, 
     hotwords = config.get("hotwords") or None
     diarize = bool(config.get("diarize", False))
     word_ts = bool(config.get("word_timestamps", False))
-    try:
+
+    def transcribe(cancel_check: Callable[[], bool]) -> dict[str, Any]:
         # When language is None, allow the STT backend to auto-detect.
         segs_or_pair = _speech_to_text(
             str(resolved_path),
@@ -64,6 +67,7 @@ async def run_stt_transcribe_adapter(config: dict[str, Any], context: dict[str, 
             word_timestamps=word_ts,
             return_language=True,
             hotwords=hotwords,
+            cancel_check=cancel_check,
         )
         if isinstance(segs_or_pair, tuple) and len(segs_or_pair) == 2:
             segments, lang = segs_or_pair
@@ -71,5 +75,12 @@ async def run_stt_transcribe_adapter(config: dict[str, Any], context: dict[str, 
             segments, lang = segs_or_pair, None
         text = " ".join([s.get("Text", "").strip() for s in (segments or []) if isinstance(s, dict)])
         return {"text": text, "segments": segments, "language": lang}
+
+    try:
+        return await run_inference(config, context, transcribe)
+    except TranscriptionCancelled:
+        return {"__status__": "cancelled"}
+    except TimeoutError:
+        raise
     except Exception:
         return {"error": "stt_error"}
