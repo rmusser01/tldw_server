@@ -38,9 +38,9 @@ async def session(monkeypatch):
         closes.append([task.done() for task in tasks])
 
     state = SimpleNamespace(build=summary, tasks=tasks, closes=closes, acquired=acquired, started=started)
-    monkeypatch.setattr(endpoint._requests, "_get_redis_client", acquire)
-    monkeypatch.setattr(endpoint._requests, "_build_orchestrator_snapshot", snapshot)
-    monkeypatch.setattr(endpoint._redis_factory, "ensure_async_client_closed", release)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.embeddings_requests._get_redis_client", acquire)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.embeddings_requests._build_orchestrator_snapshot", snapshot)
+    monkeypatch.setattr("tldw_Server_API.app.core.Infrastructure.redis_factory.ensure_async_client_closed", release)
     try:
         yield state
     finally:
@@ -85,7 +85,7 @@ async def test_redis_acquisition_failure_precedes_response(monkeypatch, session)
     async def unavailable():
         raise OSError("fixture Redis unavailable")
 
-    monkeypatch.setattr(endpoint._requests, "_get_redis_client", unavailable)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.embeddings_requests._get_redis_client", unavailable)
     with pytest.raises(OSError, match="fixture Redis unavailable"):
         await _response()
     assert not session.tasks and not session.closes
@@ -238,7 +238,7 @@ def finite_stream(monkeypatch):
                 if line.startswith("data: "):
                     return
 
-    monkeypatch.setattr(endpoint._streams, "SSEStream", FiniteStream)
+    monkeypatch.setattr("tldw_Server_API.app.core.Streaming.streams.SSEStream", FiniteStream)
 
 
 @pytest.mark.asyncio

@@ -529,7 +529,7 @@ def test_embeddings_search_scoped_by_collection_id(collections_db, monkeypatch):
         def __init__(self, *args, **kwargs):
             self.client = SimpleNamespace(get_collection=lambda name: FakeCollection())
 
-    monkeypatch.setattr(embeddings_ep._ChromaDB_Library, "ChromaDBManager", FakeChromaManager)
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.ChromaDB_Library.ChromaDBManager", FakeChromaManager)
 
     app = FastAPI()
     app.include_router(embeddings_ep.router, prefix="/api/v1")
