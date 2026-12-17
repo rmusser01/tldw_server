@@ -29,39 +29,21 @@ export const TRANSITIONAL_DOMAIN_OVERLAPS = {
     "streamCharacterMessage"
   ],
   "collections": [
-    "generateReadingItemTts",
     "listNotes",
-    "listReadingSavedSearches",
-    "searchNotes",
-    "summarizeReadingItem",
-    "updateHighlight",
-    "updateOutputTemplate",
-    "updateReadingItem"
+    "searchNotes"
   ],
   "media": [
     "createAnnotation",
     "createImageArtifact",
     "deleteAnnotation",
-    "deleteReadingProgress",
-    "generateDocumentInsights",
-    "getDocumentFigures",
-    "getDocumentOutline",
-    "getDocumentReferences",
     "getMediaDetails",
-    "getMediaIngestJob",
-    "getReadingProgress",
     "listAnnotations",
     "listMedia",
     "listMediaIngestJobs",
-    "reprocessMedia",
-    "saveDataTableContent",
     "searchMedia",
     "syncAnnotations",
     "translate",
-    "updateAnnotation",
-    "updateDataTable",
-    "updateMediaKeywords",
-    "updateReadingProgress"
+    "updateAnnotation"
   ],
   "chat-rag": [
     "addChatMessage",
