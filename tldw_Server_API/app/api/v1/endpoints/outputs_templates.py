@@ -31,6 +31,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import search_media
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.services.outputs_service import (
+    OutputTemplateError,
     build_items_context_from_content_items,
     render_output_template,
 )
@@ -339,6 +340,9 @@ async def preview_output_template(
             "tags": sorted({t for it in items for t in it.get("tags", []) if isinstance(it.get("tags", []), list)}),
         }
 
-    rendered = render_output_template(row.body, context)
+    try:
+        rendered = render_output_template(row.body, context)
+    except OutputTemplateError as exc:
+        raise HTTPException(status_code=422, detail="render_failed") from exc
     fmt = row.format if row.format in ("md", "html") else "md"
     return TemplatePreviewResponse(rendered=rendered, format=fmt)

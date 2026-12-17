@@ -288,6 +288,9 @@ class _DirectoryFailure:
     message: str
 
 
+_DIRECTORY_UNAVAILABLE = _DirectoryFailure("workspace_project_root_unavailable", "Workspace project root is unavailable.")
+
+
 def _check_existing_directory(path: Path) -> Path | _DirectoryFailure:
     if not path.exists():
         return _DirectoryFailure("workspace_project_root_missing", "Workspace project root does not exist.")
@@ -297,6 +300,16 @@ def _check_existing_directory(path: Path) -> Path | _DirectoryFailure:
 
 
 def _check_host_directory(
+    absolute_root: str | None, allowed_roots: Sequence[Path | str] | None
+) -> Path | _DirectoryFailure:
+    try:
+        return _resolve_host_directory(absolute_root, allowed_roots)
+    except (OSError, RuntimeError, ValueError):
+        # Path expansion or lookup can fail before an inventory scan starts.
+        return _DIRECTORY_UNAVAILABLE
+
+
+def _resolve_host_directory(
     absolute_root: str | None, allowed_roots: Sequence[Path | str] | None
 ) -> Path | _DirectoryFailure:
     """Require lexical and resolved containment within the same configured root."""
@@ -423,6 +436,8 @@ def _resolve_sandbox_root_for_inventory_scan(
             sandbox_volume_id=sandbox_volume_id,
         )
     except Exception:
+        mount = None
+    if mount is None or mount.sandbox_volume_id != sandbox_volume_id:
         return _inventory_root_failure(
             backend="sandbox_volume",
             code="sandbox_mount_resolution_failed",
@@ -434,18 +449,18 @@ def _resolve_sandbox_root_for_inventory_scan(
             code=mount.reason_code or "sandbox_mount_not_ready",
             message="Workspace sandbox volume is not ready.",
         )
-    candidate = Path(mount.local_path).expanduser()
-    if candidate.is_symlink():
-        return _inventory_root_failure(
-            backend="sandbox_volume",
-            code="workspace_project_root_symlink",
-            message="Workspace sandbox mount root cannot be a symlink.",
-        )
-    return _inventory_directory_result(
-        backend="sandbox_volume",
-        root=root,
-        checked=_check_existing_directory(candidate.resolve(strict=False)),
-    )
+    try:
+        candidate = Path(mount.local_path).expanduser()
+        if candidate.is_symlink():
+            return _inventory_root_failure(
+                backend="sandbox_volume",
+                code="workspace_project_root_symlink",
+                message="Workspace sandbox mount root cannot be a symlink.",
+            )
+        checked = _check_existing_directory(candidate.resolve(strict=False))
+    except (OSError, RuntimeError, ValueError):
+        checked = _DIRECTORY_UNAVAILABLE
+    return _inventory_directory_result(backend="sandbox_volume", root=root, checked=checked)
 
 
 def _inventory_directory_result(

@@ -3,8 +3,8 @@
 **Status:** Proposed
 **Date:** 2026-12-10
 **Decision owner:** Prompt Studio maintainers, pending review
-**Related tasks:** [TASK-16161](<../../backlog/tasks/task-16161 - Capture-a-reviewed-Studio-output-as-a-prompt-family-regression-case.md>) and [TASK-16159](<../../backlog/tasks/task-16159 - Compare-outputs-from-two-saved-Prompt-Studio-versions-in-Chatbook.md>)
-**Related work:** [spec](../Design/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md) and [implementation plan](../superpowers/plans/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md)
+**Related tasks:** [TASK-16161](https://github.com/rmusser01/tldw_server/blob/dev/backlog/tasks/task-16161%20-%20Capture-a-reviewed-Studio-output-as-a-prompt-family-regression-case.md) and [TASK-16159](https://github.com/rmusser01/tldw_server/blob/dev/backlog/tasks/task-16159%20-%20Compare-outputs-from-two-saved-Prompt-Studio-versions-in-Chatbook.md)
+**Related work:** [spec](https://github.com/rmusser01/tldw_server/blob/dev/Docs/Design/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md) and [implementation plan](https://github.com/rmusser01/tldw_server/blob/dev/Docs/superpowers/plans/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md)
 
 ## Decision
 

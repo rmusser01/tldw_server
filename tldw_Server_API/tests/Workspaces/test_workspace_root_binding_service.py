@@ -790,11 +790,12 @@ def test_inventory_sandbox_mount_resolver_exception_returns_failure_result():
     assert result.message == "Workspace sandbox volume mount could not be resolved."
 
 
-def test_inventory_sandbox_mount_ready_resolver_still_returns_local_path(tmp_path):
+@pytest.mark.parametrize("returned_id", ["volume-1", "volume-2"])
+def test_inventory_sandbox_mount_requires_matching_volume(tmp_path, returned_id):
     class _ReadySandboxMountResolver:
         def resolve_workspace_volume_mount(self, *, workspace_id, root_id, sandbox_volume_id):
             return SandboxInventoryMount(
-                sandbox_volume_id=sandbox_volume_id,
+                sandbox_volume_id=returned_id,
                 state="ready",
                 local_path=str(tmp_path),
             )
@@ -810,6 +811,11 @@ def test_inventory_sandbox_mount_ready_resolver_still_returns_local_path(tmp_pat
         sandbox_mount_resolver=_ReadySandboxMountResolver(),
     )
 
+    if returned_id != "volume-1":
+        assert not result.ok
+        assert result.failure_code == "sandbox_mount_resolution_failed"
+        assert result.local_path is None and result.root_snapshot_token is None
+        return
     assert result.ok is True
     assert result.local_path == tmp_path.resolve()
     assert result.root_snapshot_token is not None
@@ -826,11 +832,12 @@ def test_inventory_sandbox_mount_ready_resolver_still_returns_local_path(tmp_pat
         ("symlink", 400, "workspace_project_root_symlink"),
         ("escape", 403, "workspace_project_root_outside_allowed_roots"),
         ("missing", 400, "workspace_project_root_missing"),
+        ("unresolvable", 400, "workspace_project_root_unavailable"),
         ("file", 400, "workspace_project_root_not_directory"),
         ("valid", 200, None),
     ],
 )
-def test_host_directory_validation_matches_attach_and_scan(db, tmp_path, case, status, code):
+def test_host_directory_validation_matches_attach_and_scan(db, tmp_path, monkeypatch, case, status, code):
     allowed = tmp_path / "allowed"
     project = allowed / "project"
     sibling = tmp_path / "allowed-other"
@@ -846,9 +853,19 @@ def test_host_directory_validation_matches_attach_and_scan(db, tmp_path, case, s
         "symlink": str(allowed / "link"),
         "escape": str(allowed / "link" / "outside"),
         "missing": str(allowed / "missing"),
+        "unresolvable": str(project),
         "file": str(allowed / "file"),
         "valid": f"  {allowed}/project/../project  ",
     }[case]
+    if case == "unresolvable":
+        original_resolve = root_binding_service.Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            if path == project:
+                raise OSError("Directory became inaccessible")
+            return original_resolve(path, *args, **kwargs)
+
+        monkeypatch.setattr(root_binding_service.Path, "resolve", resolve)
     roots = [] if case == "unconfigured" else [allowed]
     if case == "escape":
         # A symlink crossing into a different allowed root still escapes the first.

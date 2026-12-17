@@ -296,7 +296,9 @@ def test_root_resolution_rejects_missing_and_symlink_roots_without_mutating_db(
     assert after_root["file_inventory_state"] == before_state
 
 
-@pytest.mark.parametrize("case", ["ready", "unknown", "owner", "workspace", "root", "unavailable", "unmounted"])
+@pytest.mark.parametrize(
+    "case", ["ready", "unknown", "owner", "workspace", "root", "unavailable", "unmounted", "offline"]
+)
 async def test_standard_worker_resolves_sandbox_registry(db, tmp_path, monkeypatch, case):
     from tldw_Server_API.app.core.Sandbox import store
     from tldw_Server_API.app.core.Sandbox.models import WorkspaceVolume, WorkspaceVolumeState
@@ -338,6 +340,15 @@ async def test_standard_worker_resolves_sandbox_registry(db, tmp_path, monkeypat
         async def run(self, *, handler, cancel_check):
             result.update(await handler(job))
 
+    if case == "offline":
+        original_resolve = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            if path == project:
+                raise OSError("Mount became inaccessible")
+            return original_resolve(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", resolve)
     monkeypatch.setattr(worker, "_jobs_manager", object)
     monkeypatch.setattr(worker, "WorkerSDK", DispatchOne)
     monkeypatch.setattr(worker, "get_chacha_db_for_user_id", open_owner_db)
@@ -353,3 +364,5 @@ async def test_standard_worker_resolves_sandbox_registry(db, tmp_path, monkeypat
         assert result["state"] == "failed"
         assert result["items_written"] == 0
         assert not page["items"]
+        if case == "offline":
+            assert result["diagnostics"][0]["code"] == "workspace_project_root_unavailable"

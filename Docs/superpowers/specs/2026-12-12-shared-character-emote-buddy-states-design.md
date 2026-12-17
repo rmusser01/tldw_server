@@ -1,6 +1,6 @@
 # Shared visual states for character emotes and Persona Buddy
 
-Status: First slice implemented in TASK-16415
+Status: First slice implemented in TASK-16415, shell and provider support in TASK-16459
 Date: 2026-12-12
 Backlog: TASK-15084
 
@@ -61,11 +61,13 @@ A fork uses its own conversation-bound snapshot address. The receipt’s histori
 
 TASK-16449 adds a [browser regression and recovery guide](../../Code_Documentation/Buddy_Legacy_Emote_Recovery.md) for the versioned edit and strict fork behavior from TASK-16432. The browser test covers WebUI and extension Options against saved Roleplay with a deterministic provider.
 
-## Deferred work
+## Optional reactions in TASK-16459
 
-- The [Persona shell adapter](../plans/2026-12-14-persona-shell-character-emotes.md) depends on a verified owner link between the Persona and the specific character conversation.
-- The [scoped provider tool](../plans/2026-12-14-scoped-set-visual-state.md) needs a decision on provider visibility, admission and transport before implementation.
+- The [Persona shell](../plans/2026-12-14-persona-shell-character-emotes.md) receives ephemeral reactions only after the owner links that Persona to the open character conversation. A fork requires its own link.
+- The [provider tool](../plans/2026-12-14-scoped-set-visual-state.md) requires both server enablement and a separate user choice to share the displayed expression names. Eligible Playground messages then use native streaming. The active turn keeps its negotiated mode through settlement.
 
 ## ADR check
 
-ADR required: no for this design. The proposed slice uses the existing owner-bound history and emote metadata contracts. [ADR-049](../../ADR/049-chat-history-selection-ownership.md) governs native settlement, [ADR-046](../../ADR/046-persona-live-conversation-and-voice-runtime.md) governs Live, and [ADR-149](../../ADR/149-persona-video-packs-require-reviewed-raster-fallback.md) governs media fallback. A change to native history ownership or a provider-facing tool requires a separate ADR assessment.
+The original slice reused existing contracts. ADR required: yes for the follow-up. [ADR-334](../../ADR/334-persona-shell-links.md) governs the temporary link and [ADR-333](../../ADR/333-visual-state-tool.md) governs provider negotiation.
+
+[ADR-049](../../ADR/049-chat-history-selection-ownership.md) governs native settlement, [ADR-046](../../ADR/046-persona-live-conversation-and-voice-runtime.md) governs Live, and [ADR-149](../../ADR/149-persona-video-packs-require-reviewed-raster-fallback.md) governs media fallback.
