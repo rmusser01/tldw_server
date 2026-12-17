@@ -27,7 +27,7 @@ async def get_process_code_form(
     legacy and modular endpoints share the same semantics.
     """
     try:
-        return ProcessCodeForm.model_validate(
+        form: ProcessCodeForm = ProcessCodeForm.model_validate(
             {
                 "urls": urls,
                 "perform_chunking": perform_chunking,
@@ -36,6 +36,7 @@ async def get_process_code_form(
                 **({"chunk_overlap": chunk_overlap} if chunk_overlap is not None else {}),
             }
         )
+        return form
     except ValidationError as exc:
         serializable_errors = []
         for error in exc.errors():
