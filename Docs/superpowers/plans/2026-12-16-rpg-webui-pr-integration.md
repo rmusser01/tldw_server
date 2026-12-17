@@ -36,5 +36,20 @@ files. Bandit found the same seven test assertion warnings as the PR base.
 **Goal** Include the reviewed changes in the existing draft PR against dev.
 **Success criteria** Both histories are reachable from the remote head.
 **Tests** Verify the pull request head, base and ancestry after the update.
-**Status** In progress. [Draft PR #5832](https://github.com/rmusser01/tldw_server/pull/5832)
-targets dev. Only a fast-forward push is permitted for this update.
+**Status** Complete for [draft PR #5832](https://github.com/rmusser01/tldw_server/pull/5832).
+The integration includes the WebUI tip 46c498b5e71 and the main gameplay
+branch's dev merge and property test through 36e0bf66eb1. The final combined
+checks passed all 174 frontend and 82 backend cases. This preserves the draft
+and leaves the human change summary and merge decision to the owner.
+
+### TASK-16520.10 · GM property check after startup
+
+With the full server imported, the property test's integer draws can trigger
+Hypothesis's first scan of local module constants. The failing seed passed on
+its own but exceeded the input generation health check twice after the startup
+tests. A probe after importing the application measured 4.345 seconds for
+the first scan of 6,590 modules and under a millisecond for the second.
+The test fixture now warms that cache where the installed version exposes it.
+The generated cases, example count, shrinking, health checks and timeouts are
+unchanged. The 82-case rerun used pytest-randomly seed 3402630318 and
+Hypothesis seed 26322918575868746464188901470944717690.

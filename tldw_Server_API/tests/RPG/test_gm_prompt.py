@@ -34,12 +34,27 @@ def test_first_action_uses_a_single_json_example_after_state() -> None:
     assert text.index("Fresh tide") < text.index("Describe the outcome here.")  # nosec B101
 
 
-# Draw directly from the escaping cases instead of searching the server's
-# loaded string constants for values that fit this small alphabet.
+@pytest.fixture
+def gm_input_constants() -> None:
+    """Pay the one-time module scan before Hypothesis times individual draws."""
+    # sampled_from draws integer indices. After a full server import the first
+    # such draw can spend seconds discovering constants in thousands of modules.
+    # Only versions with this lazy cache need the warmup.
+    try:
+        from hypothesis.internal.conjecture import providers
+    except ImportError:
+        return
+    discover = getattr(providers, "_get_local_constants", None)
+    if callable(discover):
+        discover()
+
+
+# Sample the escaping cases directly, including newlines and multibyte text.
 _ACTION_CHAR = st.sampled_from(tuple('abc 012{}[]":\\\n\r\t\u0000é潮🎲'))
 _ACTION_TEXT = st.lists(_ACTION_CHAR, max_size=40).map("".join)
 
 
+@pytest.mark.usefixtures("gm_input_constants")
 @given(st.lists(_ACTION_TEXT, min_size=2, max_size=12))
 @example(actions=['"潮"\n🎲', "\\\r\t\x00", ""])
 @settings(max_examples=30)
