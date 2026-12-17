@@ -15,9 +15,7 @@ import inspect
 import json
 import math
 import sqlite3
-import threading
 import time
-from collections import defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -52,6 +50,7 @@ from tldw_Server_API.app.api.v1.schemas.shared_workspace_recipient_schemas impor
     SharedWorkspaceSourcePage,
     SharedWorkspaceSourcePreview,
 )
+from tldw_Server_API.app.api.v1.utils.in_memory_limits import SlidingWindowLimiter
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.utils.shared_workspace_recipient_route import (
     SharedWorkspaceRecipientRoute,
@@ -339,26 +338,17 @@ async def _get_owned_prototype_workspace(
 
 _PUBLIC_RATE_LIMIT_WINDOW = 60  # seconds
 _PUBLIC_RATE_LIMIT_MAX = 10
-_public_rate_lock = threading.Lock()
-_public_rate_buckets: dict[str, list[float]] = defaultdict(list)
+_public_rate_buckets = SlidingWindowLimiter(_PUBLIC_RATE_LIMIT_WINDOW, clock=lambda: time.monotonic())
 
 
 def _check_public_rate_limit(request: Request) -> None:
     """Raise 429 if IP exceeds 10 req/min on public endpoints."""
-    ip = _client_ip(request)
-    now = time.monotonic()
-    with _public_rate_lock:
-        bucket = _public_rate_buckets[ip]
-        # Prune old entries
-        cutoff = now - _PUBLIC_RATE_LIMIT_WINDOW
-        _public_rate_buckets[ip] = [t for t in bucket if t > cutoff]
-        bucket = _public_rate_buckets[ip]
-        if len(bucket) >= _PUBLIC_RATE_LIMIT_MAX:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded. Try again later.",
-            )
-        bucket.append(now)
+    allowed, _ = _public_rate_buckets.allow(_client_ip(request), _PUBLIC_RATE_LIMIT_MAX)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Rate limit exceeded. Try again later.",
+        )
 
 
 # ── Scope membership validation helper ──
