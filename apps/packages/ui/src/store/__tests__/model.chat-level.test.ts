@@ -61,6 +61,52 @@ describe("chat-level model settings", () => {
     expect(store().temperature).toBeUndefined()
   })
 
+  it("leaves a model's own temperature alone when the chat sets one", () => {
+    store().setActiveSettingsScope("openai:a")
+    store().updateSettings({ temperature: 0.9 })
+    store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    store().updateSettings({ temperature: 0.3 })
+    expect(store().temperature).toBe(0.3)
+    store().setChatLevelKeys([])
+    expect(store().temperature).toBe(0.9)
+  })
+
+  it("gives other pages their own values back when /chat closes", () => {
+    store().updateSettings({ temperature: 0.5 })
+    store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    store().updateSettings({ temperature: 0.3, systemPrompt: "chat" })
+    store().setChatLevelKeys([])
+    expect(store().temperature).toBe(0.5)
+    expect(store().systemPrompt).toBeUndefined()
+  })
+
+  it("shows /chat the instructions another page handed it after an earlier visit", () => {
+    store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    store().updateSettings({ systemPrompt: "chat" })
+    store().setChatLevelKeys([])
+    store().setSystemPrompt("FROM PROMPTS PAGE")
+    store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    expect(store().systemPrompt).toBe("FROM PROMPTS PAGE")
+  })
+
+  it("brings nothing back after a reset", () => {
+    store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    store().updateSettings({ temperature: 0.3 })
+    store().setChatLevelKeys([])
+    store().reset()
+    store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    expect(store().temperature).toBeUndefined()
+  })
+
+  it.each(["reset", "account change"])("discards pending instructions on %s", (boundary) => {
+    store().setActiveSettingsScope("openai:a")
+    store().setChatDraftPrompt("Private instructions")
+    if (boundary === "reset") store().reset()
+    else window.dispatchEvent(new Event("tldw:auth-principal-changed"))
+    store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    expect(store().systemPrompt).toBeUndefined()
+  })
+
   it("keeps the chat-level keys across reset", () => {
     store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
     store().reset("openai")

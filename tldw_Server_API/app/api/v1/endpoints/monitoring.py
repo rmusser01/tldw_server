@@ -11,19 +11,18 @@ import json
 import os
 import sqlite3
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from loguru import logger
 
+import tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB as _TopicMonitoring_DB
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     RequireRole,
     get_auth_principal,
     require_api_key_scope,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.monitoring_schemas import (
     AlertItem,
     AlertsListResponse,
@@ -40,6 +39,7 @@ from tldw_Server_API.app.api.v1.schemas.monitoring_schemas import (
     WatchlistsReloadResponse,
     WatchlistUpsertResponse,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE, SYSTEM_LOGS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
@@ -48,13 +48,15 @@ from tldw_Server_API.app.core.AuthNZ.repos.admin_monitoring_repo import (
 )
 from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import TopicAlert, TopicMonitoringDB
 from tldw_Server_API.app.core.Monitoring.notification_service import get_notification_service
-from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
+from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import (
+    get_topic_monitoring_service,
+    resolve_monitoring_alerts_db_path,
+)
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
 from tldw_Server_API.app.services.admin_monitoring_alerts_service import (
     build_alert_identity,
     merge_runtime_alert_with_overlay,
 )
-import tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB as _TopicMonitoring_DB
 
 # Cached TopicMonitoringDB instance (initialized on first use).
 _TOPIC_MONITORING_DB: TopicMonitoringDB | None = None
@@ -94,20 +96,6 @@ async def get_metric_history(
     return MetricHistoryResponse(items=rows)
 
 
-def _find_project_root(start: Path) -> Path | None:
-    """Best-effort search for the repository root starting from a file/dir path."""
-    start_dir = start if start.is_dir() else start.parent
-
-    for candidate in (start_dir, *start_dir.parents):
-        if (candidate / "pyproject.toml").is_file():
-            return candidate
-        if (candidate / "AGENTS.md").is_file() and (candidate / "tldw_Server_API").is_dir():
-            return candidate
-        if (candidate / ".git").exists():
-            return candidate
-    return None
-
-
 def get_topic_monitoring_db() -> TopicMonitoringDB:
     """Return a TopicMonitoringDB instance for alert reads/updates."""
     global _TOPIC_MONITORING_DB
@@ -115,52 +103,7 @@ def get_topic_monitoring_db() -> TopicMonitoringDB:
     if _TOPIC_MONITORING_DB is not None and not test_mode:
         return _TOPIC_MONITORING_DB
 
-    raw_db_path = os.getenv("MONITORING_ALERTS_DB", "Databases/monitoring_alerts.db")
-    try:
-        db_path = Path(raw_db_path)
-    except (TypeError, ValueError) as exc:
-        msg = f"Invalid MONITORING_ALERTS_DB={raw_db_path!r}: {exc}"
-        logger.error(msg)
-        raise RuntimeError(msg) from exc
-    if not db_path.is_absolute() and db_path.parent == Path("."):
-        msg = (
-            "MONITORING_ALERTS_DB must include a directory when using a relative path "
-            f"(got {raw_db_path!r}). Use an absolute path or include a directory component."
-        )
-        logger.error(msg)
-        raise RuntimeError(msg)
-
-    if db_path.is_absolute():
-        db = _TopicMonitoring_DB.TopicMonitoringDB(db_path=str(db_path.resolve()))
-        if not test_mode:
-            _TOPIC_MONITORING_DB = db
-        return db
-
-    try:
-        from tldw_Server_API.app.core.Utils.Utils import get_project_root as _gpr
-    except ImportError as exc:
-        start = Path(__file__).resolve()
-        root = _find_project_root(start)
-        if root is None:
-            msg = (
-                "Unable to resolve monitoring alerts DB path: MONITORING_ALERTS_DB is relative "
-                f"({raw_db_path!r}), and importing get_project_root failed: {exc}. "
-                f"Searched parents of {start} for root markers (pyproject.toml, AGENTS.md, .git) "
-                "but none were found."
-            )
-            logger.error(msg)
-            raise RuntimeError(msg) from exc
-        logger.debug(
-            "monitoring: get_project_root unavailable ({}); using fallback root {}",
-            exc,
-            root,
-        )
-    else:
-        root = Path(_gpr()).resolve()
-
-    db_path = (root / db_path).resolve()
-
-    db = _TopicMonitoring_DB.TopicMonitoringDB(db_path=str(db_path))
+    db = _TopicMonitoring_DB.TopicMonitoringDB(db_path=resolve_monitoring_alerts_db_path())
     if not test_mode:
         _TOPIC_MONITORING_DB = db
     return db

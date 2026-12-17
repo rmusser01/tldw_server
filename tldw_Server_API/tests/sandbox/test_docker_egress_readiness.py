@@ -141,9 +141,11 @@ def test_network_creation_failure_cleans_staging_but_keeps_foreign_bridge(host, 
 
 @pytest.mark.parametrize("failure", [PermissionError, ValueError])
 def test_docker_create_error_reclaims_bridge(host, monkeypatch, failure):
-    monkeypatch.setattr(docker.subprocess, "check_output", Mock(side_effect=failure("cannot launch")))
+    launch = Mock(side_effect=failure("cannot launch"))
+    monkeypatch.setattr(docker.subprocess, "check_output", launch)
     with pytest.raises((OSError, ValueError), match="cannot launch"):
         start()
+    assert launch.call_args.kwargs["stderr"] == docker.subprocess.DEVNULL
     host.assert_clean()
 
 
