@@ -1860,39 +1860,12 @@ def rbac_rate_limit(resource: str, *, detail: Any | None = None, per_user: bool 
 #
 # Scoped Virtual-Key Enforcement
 
-_VK_USAGE: dict = {}
-_VK_USAGE_LOCK = threading.Lock()
+def _vk_usage_check_and_increment(key: tuple[str, str], limit: int) -> bool:
+    """Use the same local counter for explicit dependency failures and store outages."""
+    from tldw_Server_API.app.core.AuthNZ.quotas import consume_local_quota
 
-
-def _vk_usage_ttl_seconds() -> int:
-    try:
-        ttl = int(os.getenv("VK_USAGE_TTL_SECONDS", "3600"))
-    except (TypeError, ValueError):
-        ttl = 3600
-    return max(ttl, 60)
-
-
-def _vk_usage_check_and_increment(key: object, limit: int) -> bool:
-    """Process-local quota fallback with TTL to avoid unbounded growth."""
-    now = time.monotonic()
-    ttl = _vk_usage_ttl_seconds()
-    with _VK_USAGE_LOCK:
-        # Opportunistic pruning on each fallback use.
-        if _VK_USAGE:
-            expired = [k for k, (_cnt, exp) in _VK_USAGE.items() if exp <= now]
-            for k in expired:
-                _VK_USAGE.pop(k, None)
-        entry = _VK_USAGE.get(key)
-        if entry:
-            count, expires_at = entry
-            if expires_at <= now:
-                count = 0
-        else:
-            count = 0
-        if count >= int(limit):
-            return False
-        _VK_USAGE[key] = (count + 1, now + ttl)
-        return True
+    allowed, _ = consume_local_quota(key, limit)
+    return allowed
 
 
 async def _consume_token_quota_plan(
@@ -1924,7 +1897,6 @@ async def _consume_token_quota_plan(
                 counter_type=counter_type,
                 limit=limit,
             )
-            fallback_key = (f"jwt:{identifier}", counter_type)
         elif quota_kind == "api_key":
             from tldw_Server_API.app.core.AuthNZ.quotas import (
                 increment_and_check_api_key_quota,
@@ -1936,16 +1908,13 @@ async def _consume_token_quota_plan(
                 counter_type=counter_type,
                 limit=limit,
             )
-            fallback_key = (f"apikey:{identifier}", counter_type)
         else:
             raise ValueError("unsupported deferred quota kind")
     except HTTPException:
         raise
     except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as exc:
-        fallback_key = (
-            f"{quota_kind}:{identifier}",
-            counter_type,
-        )
+        prefix = "apikey" if quota_kind == "api_key" else quota_kind
+        fallback_key = (f"{prefix}:{identifier}", counter_type)
         if not _vk_usage_check_and_increment(fallback_key, limit):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
