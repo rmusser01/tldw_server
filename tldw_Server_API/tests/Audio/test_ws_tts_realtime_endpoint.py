@@ -75,6 +75,10 @@ class DummyWebSocket:
             raise RuntimeError("No more messages")  # noqa: TRY003
         return self._messages.pop(0)
 
+    async def receive(self):
+        # Keep the connection open while the server drains its final output.
+        await asyncio.Event().wait()
+
     async def send_bytes(self, data: bytes):
         self.sent_bytes.append(data)
         self.sent_events.append(("bytes", data))
@@ -806,6 +810,84 @@ async def test_vibevoice_relay_does_not_wait_for_dead_peers(vibevoice_service, f
     assert ws.sent_events[-1][1]["type"] == "error"
     assert sessions[0]._recv_task.done()
     assert peer.session_closes == peer.socket_closes == 1
+
+
+@pytest.mark.integration
+def test_vibevoice_interrupt_during_final_reopens_socket_session(vibevoice_service):
+    """A mounted client can stop a waiting drain and speak again without reconnecting."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    peers, _ = vibevoice_service
+    peers.extend([_VibeVoicePeer([b"first"], terminal="pending"), _VibeVoicePeer([b"second"])])
+    app = FastAPI()
+    app.include_router(audio_streaming_module.ws_router, prefix="/api/v1/audio")
+    with TestClient(app) as client, client.websocket_connect("/api/v1/audio/stream/tts/realtime") as ws:
+        ws.send_json({"type": "config"})
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json({"type": "final"})
+        assert ws.receive_bytes() == b"first"
+        ws.send_json({"type": "interrupt", "reason": "restart"})
+        ack = ws.receive_json()
+        assert (ack["type"], ack["reason"]) == ("interrupted", "restart")
+        ws.send_json({"type": "text", "delta": "speak again"})
+        ws.send_json({"type": "final"})
+        assert ws.receive_bytes() == b"second"
+        assert ws.receive_json()["type"] == "done"
+    assert all(peer.session_closes == peer.socket_closes == 1 for peer in peers)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["disconnect", "interrupt", "send"])
+async def test_vibevoice_final_drain_stops_on_client_abort(vibevoice_service, action):
+    """Abort even when the output client stalls and the provider queue fills."""
+    peers, sessions = vibevoice_service
+    writing = asyncio.Event()
+    stopped = asyncio.Event()
+
+    class ClosingPeer(_VibeVoicePeer):
+        async def close(self):
+            self.stopped_at_close = stopped.is_set()
+            await super().close()
+
+    peer = ClosingPeer([b"blocked"] * 3)
+    peers.append(peer)
+    if action == "interrupt":
+        peers.append(_VibeVoicePeer([b"new"]))
+
+    class LostClient(DummyWebSocket):
+        async def send_bytes(self, data):
+            if data == b"new":
+                await super().send_bytes(data)
+                return
+            writing.set()
+            try:
+                if action == "send":
+                    raise RuntimeError("client write failed")
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        async def receive(self):
+            await writing.wait()
+            if action == "disconnect":
+                return {"type": "websocket.disconnect", "code": 1001}
+            if action == "interrupt" and not stopped.is_set():
+                return {"type": "websocket.receive", "text": json.dumps({"type": "interrupt"})}
+            await asyncio.Event().wait()
+
+    messages = [{"type": "config"}, {"type": "final"}]
+    if action == "interrupt":
+        messages.extend([{"type": "text", "delta": "new"}, {"type": "final"}])
+    ws = LostClient(messages)
+    await asyncio.wait_for(audio.websocket_tts_realtime(ws, token=None), 1)
+    assert peer.stopped_at_close
+    assert all(session._recv_task.done() for session in sessions)
+    assert all(p.session_closes == p.socket_closes == 1 for p in peers)
+    assert ws.sent_bytes == ([b"new"] if action == "interrupt" else [])
+    terminal = [frame["type"] for frame in ws.sent_json if frame["type"] in {"done", "interrupted", "error"}]
+    assert terminal == {"interrupt": ["interrupted", "done"], "disconnect": [], "send": ["error"]}[action]
 
 
 @pytest.mark.unit

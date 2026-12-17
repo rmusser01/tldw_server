@@ -276,6 +276,43 @@ async def _finish_realtime_session(session: Any, sender: Optional[asyncio.Task])
             await sender
 
 
+async def _drain_realtime_websocket(
+    websocket: WebSocket, session: Any, sender: asyncio.Task,
+) -> Optional[dict[str, Any]]:
+    """Keep listening for a client abort while the provider drains final audio."""
+    async def wait_for_interrupt() -> dict[str, Any]:
+        # Final seals text input. Only an interrupt can reopen the session.
+        while True:
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                raise WebSocketDisconnect(message.get("code", 1000))
+            raw = message.get("text")
+            if raw:
+                try:
+                    frame = json.loads(raw)
+                except ValueError:
+                    frame = None
+                if isinstance(frame, dict) and str(frame.get("type")).lower() == "interrupt":
+                    return frame
+            # A backlog of ignored input must not starve the drain deadline.
+            await asyncio.sleep(0)
+
+    drain = asyncio.create_task(_finish_realtime_session(session, sender))
+    control = asyncio.create_task(wait_for_interrupt())
+    try:
+        done, _ = await asyncio.wait({drain, control}, return_when=asyncio.FIRST_COMPLETED)
+        if control in done:
+            # Cancelling the drain may await the backend close handshake.
+            sender.cancel()
+            return control.result()
+        await drain
+        return None
+    finally:
+        control.cancel()
+        drain.cancel()
+        await asyncio.gather(control, drain, return_exceptions=True)
+
+
 async def _abort_realtime_session(session: Any, sender: Optional[asyncio.Task]) -> None:
     """Stop delivery before aborting input. Older sessions only expose finish."""
     if sender is not None and not sender.done():
@@ -3784,6 +3821,7 @@ async def websocket_tts_realtime(
       - type=text:   text delta (fields: delta | text | input)
       - type=commit: flush buffered text to synthesis
       - type=final:  flush and close session
+      - type=interrupt: abort playback, including a pending final drain, and reset the session
 
     Server frames:
       - JSON status/warning/error frames
@@ -4104,6 +4142,12 @@ async def websocket_tts_realtime(
                 return
 
             msg_type = (data.get("type") or "").lower()
+            if msg_type == "final":
+                interrupt = await _drain_realtime_websocket(websocket, session, sender_task)
+                if interrupt is None:
+                    break
+                data = interrupt
+                msg_type = "interrupt"
             if msg_type in {"text", "input"}:
                 delta = data.get("delta") or data.get("text") or data.get("input")
                 if not isinstance(delta, str) or not delta:
@@ -4166,9 +4210,6 @@ async def websocket_tts_realtime(
                     )
                     await _send_error("internal_error", "Failed to recover realtime TTS session", close=True)
                     return
-            elif msg_type == "final":
-                await _finish_realtime_session(session, sender_task)
-                break
             elif msg_type == "config":
                 await _send_json({"type": "warning", "message": "Config updates are ignored after session start."})
             elif msg_type == "ping":
