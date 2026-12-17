@@ -324,6 +324,7 @@ async def run_gap_analysis(rcfg: RagRunConfig, state: "PipelineState") -> None:
             include_sibling_chunks=rcfg.processing.include_sibling_chunks,
             sibling_window=rcfg.processing.sibling_window,
             verify_locations=verify_vector_locations,
+            query=state.query,
             finish_pdf_sentences=verify_vector_locations and len(rcfg.scope.include_media_ids or []) == 1,
         )
         state.result.metadata.update(context_metadata)

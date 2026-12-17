@@ -272,6 +272,20 @@ The flag creates another immutable attempt and can incur another provider call. 
 
 CLI exit codes are `0` when requested operations are recorded as completed, `1` for returned non-completed outcomes such as failure, unknown or pending, and `2` for validation/unsafe-resume errors. An HTTP 200 alone is not a pass: strict QA/summary checks require supported complete reports, and fixed regressions require their explicit expected statuses. Structural validity, automated support and human acceptance remain separate; inspect all three. Negative regression controls can succeed while correctly reporting an unsupported claim. `report` returning `0` means report generation succeeded.
 
+### Recover unfinished answer and control checks
+
+Use the journal from a trusted local run. The offline command lists how many findings are eligible. Choose the new config for a workspace with the same PDF, source text and verifier. The paired pilot uses one configured model. Repeat `--previous` to include a separate controls journal.
+
+```bash
+python -m Helper_Scripts.Evals.recover_political_pdf_checks \
+  --config "$CONFIG" --previous "$PILOT/native/1" --previous "$PILOT/controls" \
+  --output "$PILOT/recovery"
+```
+
+Add `--execute` for a live run. The command verifies the source fingerprint and quote offsets before sending any claim. It submits only findings marked `error` or `not_checked`, with each statement and its own evidence in isolation. It stops on an incomplete result. After resolving the provider issue, add `--resume` to the same command with `--execute`. Completed verdicts are reused. Reconcile unknown HTTP outcomes in the original runner separately. Keep recovery results separate from first-attempt scores because the surrounding answer context differs.
+
+The eight [attribution and conditions controls](../../Helper_Scripts/Evals/configs/political_pdf_attribution_conditions.v1.json) cover contributor identity, what a trend indicates, the scope of a disagreement and limits on authority. They use the existing `verification_regressions` stage. Each positive and negative pair shares its exact source passage. The labels await human review.
+
 ## Validate a supplied research pack
 
 Add `pack.path` and its whole-file `pack.sha256` to the config before creating the run. Then explicitly select `--stages pack` with `run` or `resume` and `--execute`. This stage inspects a local supplied archive; it does not create, upload or restore one.

@@ -664,7 +664,7 @@ def _strict_receipt(text, evidence, status="supported"):
         "evidence": {row["id"]: {"text_sha256": hashlib.sha256(row["quote"].encode()).hexdigest()} for row in evidence}, "limits": {}, "context": {}}
 
 
-@pytest.mark.parametrize("name,count", [("consistency", 12), ("recovery", 16), ("paired_pilot", 8), ("comparison_evidence", 8)])
+@pytest.mark.parametrize("name,count", [("consistency", 12), ("recovery", 16), ("paired_pilot", 8), ("comparison_evidence", 8), ("attribution_conditions", 8)])
 def test_consistency_panel_has_distinct_paired_controls(name, count):
     from pathlib import Path
 
@@ -1104,3 +1104,52 @@ def test_focused_summary_prose_budget(runner_module, count):
     assert checked["structured_output_valid"]
     assert checked["passed"] is (120 <= count <= 180)
     assert "summary_word_count" not in runner_module.completion_checks(body, passages, "Discuss 120–180 pages.")
+
+
+def test_recovery_journal_only_rechecks_incomplete_findings(runner_module, strict_config, tmp_path, monkeypatch):
+    from argparse import Namespace
+    from Helper_Scripts.Evals import recover_political_pdf_checks as recovery
+
+    plan = runner_module.load_plan(strict_config)
+    old = tmp_path / "first"
+    target = tmp_path / "recovery"
+    text = "Only with approval."
+    quote = {"id": "P1", "quote": text, "start_char": 0, "end_char": len(text),
+             "source_id": "old", "navigation_version": "v1"}
+    with runner_module.Runner(plan, old) as run:
+        for status in ("supported", "unsupported", "error", "not_checked"):
+            claim = f"Condition {status} [P1]"
+            run.request(status, "qa_verification", "POST", "/verify", body={
+                "evidence": [quote], "text": claim, "api_provider": "openai", "model": "test-verifier",
+            }, local=lambda claim=claim, status=status: _strict_receipt(claim, [quote], status))
+    journal = (old / "attempts.jsonl").read_bytes()
+    args = Namespace(config=strict_config, previous=[old], output=target, execute=False, resume=False)
+    recovery.run(args)
+    assert not target.exists()
+    monkeypatch.setattr(runner_module.Runner, "source", lambda self: [{"outcome": "completed"}])
+    current = {"source_id": "new", "navigation_version": "v2", "content": text}
+    monkeypatch.setattr(runner_module.Runner, "canonical_source", lambda self: current)
+    calls = []
+    request = runner_module.Runner.request
+
+    def dispatch(self, *params, **kwargs):
+        body = kwargs["body"]
+        assert body["evidence"] == [dict(quote, source_id="new", navigation_version="v2")]
+
+        def reply():
+            calls.append(body["text"])
+            return _strict_receipt(body["text"], body["evidence"], "error" if len(calls) == 2 else "supported")
+
+        return request(self, *params, **kwargs, local=reply)
+
+    monkeypatch.setattr(runner_module.Runner, "request", dispatch)
+    args.execute = True
+    with pytest.raises(ValueError, match="incomplete check"):
+        recovery.run(args)
+    args.resume = True
+    recovery.run(args)
+    recovery.run(args)
+    assert calls == ["Condition not_checked [P1]", "Condition error [P1]", "Condition error [P1]"]
+    assert journal == (old / "attempts.jsonl").read_bytes()
+    with pytest.raises(ValueError, match="source text changed"):
+        recovery.rebind([quote], ["P1"], {**current, "content": "Something else"})

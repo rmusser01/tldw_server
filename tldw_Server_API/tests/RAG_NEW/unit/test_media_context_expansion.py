@@ -412,3 +412,28 @@ async def test_scoped_vector_excerpt_finishes_only_its_own_sentence(boundary):
     assert result[0].end_char == result[0].metadata["end_char"] == len(expected)
     assert result[0].metadata["page_spans"][0]["end_char"] == len(expected)
     assert result[0].id == doc.id and doc.content == prefix
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["match", "irrelevant", "heading", "section", "page", "ordinary"])
+async def test_comparison_follows_relevant_paragraphs_only_in_the_verified_section(stop):
+    lead = "The chair manages the two offices."
+    gap = "This is background." if stop != "heading" else "## Another contributor"
+    detail = "The chair must clarify cabinet responsibilities."
+    extra = "\n\n" + gap + "\n\n" + detail
+    text = lead + extra + "\n\nSeparate." + " " * 300
+    db = OwnedParentReader(text)
+    if stop == "page":
+        db.metadata["page_map"][0]["end_char"] = len(lead) + 6
+        db.metadata["page_map"][1]["start_char"] = len(lead) + 6
+    doc = seed(text, 0, len(lead), section_start=0, chunk_type="text",
+               section_end=len(lead) + 8 if stop == "section" else len(text))
+    query = {"irrelevant": "Compare food and vegetables.", "ordinary": "What are cabinet responsibilities?"}.get(
+        stop, "Compare the chair and cabinet responsibilities."
+    )
+    result, stats = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                                 finish_pdf_sentences=True, query=query)
+    expected = lead + extra if stop == "match" else lead
+    assert result[0].content == expected
+    assert result[0].metadata["page_spans"][0]["end_char"] == len(expected)
+    assert stats["context_expanded_count"] == int(stop == "match")

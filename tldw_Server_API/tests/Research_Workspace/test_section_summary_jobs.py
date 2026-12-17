@@ -2636,3 +2636,61 @@ def test_single_section_overview_distills_the_chapter_and_retains_requested_topi
     assert topic in mod.build_section_reduction_prompt(["Alpha [E1.1.1]"], focus=topic)
     qa, _ = mod.build_section_extraction_prompt("Delegates", "Compare the two bodies.", "Text.", focused_qa=True)
     assert "diagnosis" in qa and "whose position" in qa and "trigger for escalation" in qa
+
+
+@pytest.mark.asyncio
+async def test_brief_budget_compresses_once_before_verification_and_preserves_ids():
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+
+    calls = []
+    draft = "The board votes after review. [E1.1.1] " * 90
+
+    async def complete(prompt, **kwargs):
+        calls.append((prompt, kwargs))
+        return "The board votes after review. [E1.1.1]"
+
+    for overview, limit in ((False, 400), (True, 200)):
+        result = await mod._bound_single_brief(
+            draft, "Include who votes.", overview=overview, complete=complete, section_number=1,
+        )
+        assert result == "The board votes after review. [E1.1.1]"
+        prompt, args = calls[-1]
+        assert f"{limit} words" in prompt and "Include who votes." in prompt
+        assert args["supplied_parts"] == [draft]
+    for request in ("Write 450–550 words.", "Write 500 words."):
+        assert await mod._bound_single_brief(
+            draft, request, overview=True, complete=complete, section_number=None,
+        ) == draft
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["Uncited.", "Unknown. [E1.2.3]", "Extra. [E1.1.1] " * 201])
+async def test_brief_budget_never_truncates_or_approves_an_invalid_rewrite(bad):
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+
+    async def complete(prompt, **kwargs):
+        return bad
+
+    with pytest.raises(mod.SectionGenerationError):
+        await mod._bound_single_brief(
+            "Old. [E1.1.1] " * 201, "", overview=True, complete=complete, section_number=None,
+        )
+
+
+@pytest.mark.asyncio
+async def test_brief_budget_keeps_whole_cited_paragraphs_if_compression_still_runs_long():
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+
+    first = "The author says A briefs the officers. [E1.1.1]\n\nB coordinates notices only after review. [E1.1.2]"
+    optional = "A separate example. [E1.1.3] " * 70
+    draft = first + "\n\n" + optional
+
+    async def complete(prompt, **kwargs):
+        return draft
+
+    result = await mod._bound_single_brief(
+        draft, "Include who briefs the officers and who coordinates notices.",
+        overview=True, complete=complete, section_number=None,
+    )
+    assert result == first

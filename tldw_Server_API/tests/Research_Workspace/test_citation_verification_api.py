@@ -390,3 +390,15 @@ def test_answer_headings_bind_only_exact_owned_passages(client, monkeypatch):
     assert calls == []
     assert http.post(path, json={**body, "workspace_id": "missing"}).status_code == 404
     assert http.post(path, json={**body, "evidence": [locator, locator]}).status_code == 422
+
+
+def test_compact_byline_keeps_the_subheading_and_contributor_separate_from_body():
+    from tldw_Server_API.app.core.Claims_Extraction.workspace_citations import render_answer_headings
+
+    context = render_answer_headings({
+        "P1": {"attribution_context": "#### **In favor**\n\n###### **Ada Example**\n\nOther people's arguments."},
+        "P2": {"attribution_context": "#### **Opposed**\n\n###### **Bea Example**\n\nUnrelated text."},
+    })
+    assert "Ada Example" in context and "Bea Example" in context
+    assert "Other people's arguments" not in context and "Unrelated text" not in context
+    assert "different contributors" in context

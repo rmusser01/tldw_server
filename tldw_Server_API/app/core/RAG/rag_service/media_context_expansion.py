@@ -70,6 +70,35 @@ def _sentence_end(content: str, end: int, limit: int, page_map: list[dict[str, A
     return end + match.end()
 
 
+def _comparison_terms(query: str) -> set[str]:
+    if not re.search(r"\b(?:compare|contrast|agree|disagree|differ|versus|both)\b", query, re.I):
+        return set()
+    words = set(re.findall(r"\b[a-z]{4,}\b", query.casefold()))
+    return words.difference({"compare", "contrast", "agree", "disagree", "differ", "versus", "both",
+                             "that", "which", "their", "what", "does", "with", "they", "this", "from"})
+
+
+def _comparison_end(content: str, end: int, limit: int, page_map: list[dict[str, Any]], terms: set[str]) -> int:
+    """Include a nearby comparison detail only when its complete paragraph matches the question."""
+    page_end = next((row["end_char"] for row in page_map if row["start_char"] < end < row["end_char"]), end)
+    upper = min(page_end, limit, end + 1200)
+    cursor = result = end
+    for _ in range(2):
+        if not content.startswith("\n\n", cursor):
+            break
+        start = cursor + 2
+        boundary = content.find("\n\n", start, upper + 2)
+        if boundary < 0:
+            break
+        paragraph = content[start:boundary]
+        if not paragraph.strip() or re.search(r"(?m)^\s*(?:#|[-*]\s|\d+\.\s)", paragraph):
+            break
+        if len(terms.intersection(re.findall(r"\b[a-z]{4,}\b", paragraph.casefold()))) >= 2:
+            result = boundary
+        cursor = boundary
+    return result
+
+
 async def expand_media_context(
     documents: list[Document],
     *,
@@ -81,6 +110,7 @@ async def expand_media_context(
     sibling_window: int,
     verify_locations: bool = False,
     finish_pdf_sentences: bool = False,
+    query: str = "",
 ) -> tuple[list[Document], dict[str, int]]:
     """Expand exact media seeds in place in ranking, with a per-side character cap.
 
@@ -112,6 +142,8 @@ async def expand_media_context(
         output = []
         parents: dict[int, tuple[str | None, list[dict[str, Any]], dict[str, Any]] | None] = {}
         incorporated = set()
+        terms = _comparison_terms(query) if finish_pdf_sentences else set()
+        remaining = 3200
         session = (
             nullcontext(media_db)
             if media_db is not None
@@ -229,6 +261,13 @@ async def expand_media_context(
                         and metadata.get("retrieval_method") == "vector"):
                     limit = section_end if section_end is not None and section_end >= end else len(content)
                     expanded_end = _sentence_end(content, end, limit, page_map)
+                elif (terms and remaining and verify_locations and not enable_parent_expansion
+                      and not include_sibling_chunks and owner_metadata["type"] == "pdf"
+                      and metadata.get("chunk_type") == "text" and metadata.get("retrieval_method") != "vector"
+                      and section_start is not None and section_end is not None
+                      and 0 <= section_start <= start < end < section_end <= len(content)):
+                    expanded_end = _comparison_end(content, end, min(section_end, end + remaining), page_map, terms)
+                    remaining -= expanded_end - end
                 spans = page_spans_for_range(page_map, expanded_start, expanded_end)
                 cleaned.update(start_char=expanded_start, end_char=expanded_end)
                 if spans:

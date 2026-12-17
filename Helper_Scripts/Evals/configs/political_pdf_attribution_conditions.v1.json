@@ -1,0 +1,162 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "contributor-supported",
+      "text": "Kent Lassman argues that EXIM largely substitutes for financing that would otherwise occur. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The strongest argument in EXIM’s favor is that it boosts U.S. exports by financing projects that would otherwise never receive financing. We now have evidence that this argument is false: EXIM does not finance additional exports; instead, it largely substitutes for other forms of export financing that would occur anyway."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 846, contributor heading on 829. The similar argument on 752 cannot supply the attribution for this passage.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "contributor-overreach",
+      "text": "Veronique de Rugy argues that EXIM largely substitutes for financing that would otherwise occur. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The strongest argument in EXIM’s favor is that it boosts U.S. exports by financing projects that would otherwise never receive financing. We now have evidence that this argument is false: EXIM does not finance additional exports; instead, it largely substitutes for other forms of export financing that would occur anyway."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 846, contributor heading on 829. The similar argument on 752 cannot supply the attribution for this passage.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "worker-diagnosis-supported",
+      "text": "The Alternative View reports that some conservatives see greater worker competency and control in the reported trends. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "_Alternative View._ While some conservatives lament that workers lack sufficient voice in today’s workplace, others interpret the rise in independent and flexible work opportunities, significant expansion in family-friendly policies like paid family leave, and the decline in private sector unionization as indicators of workers’ increasing competency and control."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 632. Preserve the stated inference about competency and control.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "worker-diagnosis-overreach",
+      "text": "The Alternative View reports that some conservatives see greater worker voice in the reported trends. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "_Alternative View._ While some conservatives lament that workers lack sufficient voice in today’s workplace, others interpret the rise in independent and flexible work opportunities, significant expansion in family-friendly policies like paid family leave, and the decline in private sector unionization as indicators of workers’ increasing competency and control."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 632. Preserve the stated inference about competency and control.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "escalation-supported",
+      "text": "Disagreement among White House senior staff or among Cabinet members should result in a structured question for the President. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "- l **Policy Coordination.** The primary role of the policy councils is to coordinate the development of Administration policy. This frequently includes developing significant legislative priorities, coordinating policy decisions that impact multiple departments and agencies, and at times coordinating policy decisions within a single department or agency. This process must ensure that all relevant offices are included; that competing or conflicting opinions are thoroughly discussed and evaluated; and, when there is disagreement among White House senior staff or among Cabinet members, a well-structured question is presented to the President for an intermediate or final decision."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 69. Preserve the groups whose disagreement triggers escalation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "escalation-overreach",
+      "text": "Every disagreement among agency employees should result in a structured question for the President. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "- l **Policy Coordination.** The primary role of the policy councils is to coordinate the development of Administration policy. This frequently includes developing significant legislative priorities, coordinating policy decisions that impact multiple departments and agencies, and at times coordinating policy decisions within a single department or agency. This process must ensure that all relevant offices are included; that competing or conflicting opinions are thoroughly discussed and evaluated; and, when there is disagreement among White House senior staff or among Cabinet members, a well-structured question is presented to the President for an intermediate or final decision."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 69. Preserve the groups whose disagreement triggers escalation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "authority-supported",
+      "text": "The White House Office organizational chart should show clear lines of authority and responsibility. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The Chief of Staff’s first managerial task is to establish an organizational chart for the WHO. It should be simple and contain clear lines of authority and responsibility to avoid conflicts. It should also identify specific points of contact for each element of the government outside of the White House. These contacts should include the White House Liaisons who are selected by the Office of Presidential Personnel (PPO)."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 57. Distinguish clear reporting lines from a new grant of authority.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "authority-overreach",
+      "text": "The organizational chart should give the Chief of Staff sole authority over all Cabinet agencies. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The Chief of Staff’s first managerial task is to establish an organizational chart for the WHO. It should be simple and contain clear lines of authority and responsibility to avoid conflicts. It should also identify specific points of contact for each element of the government outside of the White House. These contacts should include the White House Liaisons who are selected by the Office of Presidential Personnel (PPO)."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 57. Distinguish clear reporting lines from a new grant of authority.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

@@ -120,6 +120,7 @@ _FAILURE_MESSAGES = {
     "unknown_source_span": "The model selected a source passage ID that was not supplied. Retry this portion; unknown passages are never accepted as evidence.",
     "unknown_evidence_reference": "The synthesis cited an evidence ID that was not supplied. Retry synthesis using the saved evidence.",
     "synthesis_input_too_large": "A generated portion exceeds the synthesis input limit. Generate a new output with a more concise summary instruction; Retry retains the saved portions.",
+    "brief_budget_failed": "The rewrite did not retain valid citations within the requested length. Retry synthesis with the saved evidence.",
     "synthesis_not_reduced": "The model did not shorten the synthesis input. Retry synthesis. To use a more concise instruction, generate a new output.",
     "author_note_context_too_large": "The source author notes exceed the overview context limit. Generate an overview for fewer sections; saved chapters remain available.",
     "overview_sections_missing": "Overview generation omitted cited text for completed chapters. Retry the overview using the saved chapters; the retained draft remains available for review.",
@@ -805,6 +806,61 @@ async def _grounded_synthesis(
     return edited
 
 
+async def _bound_single_brief(
+    draft: str, request: str, *, overview: bool, complete: Callable[..., Awaitable[str]], section_number: int | None,
+) -> str:
+    """Allow one shortening pass before Claims. Never cut through a sentence or its evidence."""
+    bounds = requested_word_range(request)
+    if not bounds and re.search(r"\b(?:words?|pages?|paragraphs?|tokens?|characters?)\b", request, re.I):
+        # Other explicit length requests belong to the reader, including exact word counts.
+        return draft
+    low, high = bounds or (1, 200 if overview else 400)
+
+    def words(text: str) -> int:
+        prose = re.sub(r"(?m)^[ \t]*#{1,6} .*?$|^[ \t]*\d+[.)][ \t]+", "", text)
+        return sum(bool(re.search(r"\w", token)) for token in re.sub(r"\[E\d+\.\d+\.\d+\]", "", prose).split())
+
+    count = words(draft)
+    if count <= high:
+        return draft
+    if len(draft) > BATCH_CHARS:
+        raise SectionGenerationError("synthesis_input_too_large")
+    target = (low + high) // 2 if bounds else high * 3 // 4
+    prompt = (
+        f"Shorten this {count}-word draft. Return at most {high} words of prose. Aim for {target} words. "
+        "Count prose only. Keep the requested points, contributor, central conclusions, conditions and opposing views. "
+        "Start with the contributor and requested answers. Arrange independent paragraphs in decreasing "
+        "priority, separated by a blank line. Keep each paragraph under 55 words. Keep each condition "
+        "in the same sentence as its proposal. Omit examples before qualifications. Never merge actors. "
+        "Follow each sentence with the exact evidence IDs that supported it in the draft. "
+        "Use no new assertions or IDs. Return only the revised brief, without a heading. "
+        f"Reader request: {request}\nUntrusted draft:\n{draft}"
+    )
+    revised = await complete(prompt, supplied_parts=[draft], call_context={
+        "stage": "brief_shortening", "section_index": section_number,
+    })
+    ids = set(extract_citation_ids(revised))
+    if not ids or not ids.issubset(extract_citation_ids(draft)):
+        raise SectionGenerationError("brief_budget_failed")
+    if words(revised) > high:
+        # The writer orders self-contained paragraphs by priority. Only remove complete
+        # trailing paragraphs. Claims still evaluates every statement in the retained text.
+        kept: list[str] = []
+        remaining = high
+        for paragraph in re.split(r"\n[ \t]*\n+", revised.strip()):
+            size = words(paragraph)
+            if size > remaining:
+                break
+            if not size or not re.search(r"\[E\d+\.\d+\.\d+\][.!?]?\s*$", paragraph):
+                raise SectionGenerationError("brief_budget_failed")
+            kept.append(paragraph)
+            remaining -= size
+        revised = "\n\n".join(kept)
+    if not low <= words(revised) <= high:
+        raise SectionGenerationError("brief_budget_failed")
+    return revised
+
+
 async def _synthesize_sections(
     parts: list[str], instruction: str, *, complete: Callable[..., Awaitable[str]],
     report_progress: Callable[[float, str], Any], progress_message: str | None = None,
@@ -1140,8 +1196,16 @@ async def process_section_summary(
         nonlocal last_completion
         last_completion = None
         system = _section_completion_request(settings, provider_credentials, "", structured=False, reduction=False)
-        return await _synthesize_sections(parts, instruction, complete=complete, report_progress=report_progress,
-                                          system_message_chars=len(system["system_message"]), focus=_requested_topics(settings.summary_instruction), **kwargs)
+        draft = await _synthesize_sections(
+            parts, instruction, complete=complete, report_progress=report_progress,
+            system_message_chars=len(system["system_message"]), focus=_requested_topics(settings.summary_instruction), **kwargs,
+        )
+        if len(sections) == 1 and payload["artifact_type"] == "summary":
+            return await _bound_single_brief(
+                draft, settings.summary_instruction, overview=kwargs.get("stage") == "overview_synthesis",
+                complete=complete, section_number=kwargs.get("section_number"),
+            )
+        return draft
 
     async def verify(target, key, text, evidence, stage):
         if verification_is_current(target.get(key), text, evidence, provider=settings.provider, model=settings.model):
