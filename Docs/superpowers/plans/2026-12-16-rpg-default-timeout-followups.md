@@ -8,12 +8,34 @@ Complete. The CPU profiles showed repeated whole-document role queries while Rea
 
 ## 2. First usage rollup · TASK-16500.2
 
-In progress. Trace the first transaction and synchronous work on the startup loop. Reproduce the cause, add regression coverage and verify aggregation with the PostgreSQL fixtures. Keep the pool and deadlines unchanged.
+Complete. The first LLM rollup opened a transaction before synchronous content schema setup ran on the startup event loop. A cold trace measured a gap of at least 41.8 seconds inside migrations and policy installation. A second connection holding the PostgreSQL installer lock for 65 seconds reproduced the incident with a 156.17-second loop gap, a transaction `TimeoutError` and a failed rollup tick.
+
+Run synchronous backend resolution, installation and verification in one owned worker thread. Startup still waits for the checks, and cancellation drains the worker before rollback. The scheduler, PostgreSQL pool and 60-second command deadline are unchanged.
+
+With the same lock holder the first LLM rollup completed 0.383 seconds after opening the transaction, before the installer acquired the lock. The later trace included a separate 101.6-second scheduling gap, so elapsed startup time is unsuitable for a speed comparison. The ordering and the database result are the checks here.
 
 ## 3. Split PostgreSQL configuration · TASK-16500.4
 
-In progress. The startup trace found the policy installer loading the AuthNZ URL when a different PostgreSQL content store was already configured. Verify the selection and reuse the content backend under [ADR-020](../../ADR/020-db-management-per-user-paths-and-content-backend.md). Keep opt-in policy setup for SQLite.
+Complete. The installer used the AuthNZ URL when a different PostgreSQL content store was configured. Mandatory installation now reuses the content backend under [ADR-020](../../ADR/020-db-management-per-user-paths-and-content-backend.md) and aborts when unavailable. SQLite retains opt-in setup for a future PostgreSQL target.
+
+On a fresh FastAPI lifespan with separate PostgreSQL fixtures, the first rollup completed in 0.307 seconds. The installer finished on the content database after 25.868 seconds and both policy checks succeeded before startup completed. A separate 2.3-second pause was sampled in media ingest polling after policy installation. Shutdown completed and the fixtures closed.
+
+The 39 backend tests passed, including startup, cancellation, unavailable storage, restricted PostgreSQL roles, user and daily usage totals and LLM aggregation. Ruff passed. Bandit reported the same four existing pytest assertion findings as the baseline and no production findings.
 
 ## 4. Verification · TASK-16500.3
 
-Planned. Run the nine RPG files and request-timeout tests together with default Vitest and Testing Library waits. Record the result and the targeted backend and lint checks.
+Complete. From `apps/tldw-frontend`, run the following command using the repository configuration.
+
+```sh
+./node_modules/.bin/vitest run ../packages/ui/src/components/RPG/__tests__ ../packages/ui/src/utils/__tests__/request-timeout.test.ts --maxWorkers=1 --reporter=verbose
+```
+
+All 149 tests in 10 files passed together in 50.49 seconds. No timeout overrides or retries were used. Targeted ESLint and Prettier passed.
+
+| Previously timed-out flow | Duration |
+| --- | ---: |
+| Open Solo and display the scene | 476 ms |
+| Archive and restore | 269 ms |
+| Link and unlink a character chat | 357 ms |
+| Create a map and place a hidden token | 478 ms |
+| Advance a Fate character | 200 ms |
