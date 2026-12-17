@@ -184,23 +184,27 @@ export function RpgTurnComposer({
 
   async function prepareTurn(
     current: Step | undefined,
-    scope: ServicePromptSnapshot
+    scope: ServicePromptSnapshot,
+    freshSession?: RpgSession
   ): Promise<Pending> {
     const { scopeKey: owner, scopeSignal: signal } = scope
     const continuation = current?.kind === "narrate" ? current : undefined
-    const session = await readSession(
-      signal,
-      continuation ? continuation.session.last_event_sequence + 1 : undefined
-    )
-    const evidence = gmMode
-      ? (continuation?.evidence ??
-        gmEvidence(
-          await rpg.lookup(sessionId, draft.trim().slice(0, 500), signal)
-        ))
-      : undefined
-    signal.throwIfAborted()
-    // The second input must immediately follow the saved check request.
-    const expected = continuation?.fence ?? (await readChatFence(chatId, scope))
+    const session =
+      freshSession ??
+      (await readSession(
+        signal,
+        continuation ? continuation.session.last_event_sequence + 1 : undefined
+      ))
+    // Only send draft text after validating the link. A continuation must
+    // reuse the saved check's evidence and exact history fence.
+    const [evidence, expected] = await Promise.all([
+      gmMode && !continuation
+        ? rpg
+            .lookup(sessionId, draft.trim().slice(0, 500), signal)
+            .then(gmEvidence)
+        : continuation?.evidence,
+      continuation?.fence ?? readChatFence(chatId, scope)
+    ])
     signal.throwIfAborted()
     return {
       owner,
@@ -344,7 +348,14 @@ export function RpgTurnComposer({
           return
         }
 
-        const capabilities = await getServerCapabilities(options)
+        // A fresh GM turn can check the link while negotiating capabilities.
+        // Retries and rolls have their own sequence checks below.
+        const [capabilities, freshSession] = await Promise.all([
+          getServerCapabilities(options),
+          gmMode && !current && !pending.current
+            ? readSession(signal)
+            : undefined
+        ])
         signal.throwIfAborted()
         if (!capabilities.hasRoleplayResumeV1)
           throw new Error("resume_unavailable")
@@ -380,7 +391,7 @@ export function RpgTurnComposer({
         }
 
         if (!pending.current) {
-          pending.current = await prepareTurn(current, scope)
+          pending.current = await prepareTurn(current, scope, freshSession)
           signal.throwIfAborted()
         } else if (!pending.current.append || pending.current.gm) {
           await readSession(

@@ -7,6 +7,7 @@ import { CharacterChat } from "../SessionJournal"
 import { gmInput } from "../gm-turn"
 
 const api = vi.hoisted(() => ({
+  capabilities: vi.fn(),
   session: vi.fn(),
   lookup: vi.fn(),
   roll: vi.fn(),
@@ -30,7 +31,7 @@ vi.mock("@/services/service-prompts", () => ({
   })
 }))
 vi.mock("@/services/tldw/server-capabilities", () => ({
-  getServerCapabilities: async () => ({ hasRoleplayResumeV1: true })
+  getServerCapabilities: api.capabilities
 }))
 
 const session = {
@@ -64,6 +65,7 @@ describe("linked RPG actions", () => {
     vi.resetAllMocks()
     owner = "owner"
     replies = []
+    api.capabilities.mockResolvedValue({ hasRoleplayResumeV1: true })
     api.session.mockResolvedValue(session)
     api.lookup.mockResolvedValue({
       results: [
@@ -291,6 +293,42 @@ describe("linked RPG actions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send action" }))
     return view
   }
+  it("checks the session alongside capabilities before sending any GM action text", async () => {
+    let finish!: () => void
+    api.capabilities.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve({ hasRoleplayResumeV1: false })
+      })
+    )
+    send(true)
+    await waitFor(() => expect(api.session).toHaveBeenCalledTimes(1))
+    expect(api.lookup).not.toHaveBeenCalled()
+    finish()
+    expect(await screen.findByRole("alert")).toBeTruthy()
+    expect(api.lookup).not.toHaveBeenCalled()
+    expect(api.appendRoleplayResumeInput).not.toHaveBeenCalled()
+  })
+
+  it("reads the chat fence during GM lookup and waits for evidence before saving", async () => {
+    let finish!: () => void
+    api.lookup.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve({ results: [] })
+      })
+    )
+    replies.push(JSON.stringify({ narration: "Dawn breaks.", events: [] }))
+    send(true)
+    await waitFor(() => expect(api.getChat).toHaveBeenCalledTimes(1))
+    expect(api.lookup).toHaveBeenCalledTimes(1)
+    expect(api.appendRoleplayResumeInput).not.toHaveBeenCalled()
+    expect(api.completeCharacterChatTurn).not.toHaveBeenCalled()
+    finish()
+    expect(await screen.findByText("Dawn breaks.")).toBeTruthy()
+    expect(api.session).toHaveBeenCalledTimes(1)
+    expect(api.appendRoleplayResumeInput).toHaveBeenCalledTimes(1)
+    expect(api.completeCharacterChatTurn).toHaveBeenCalledTimes(1)
+  })
+
   it("sends the explicit RPG session with the saved action and reuses the same turn on retry", async () => {
     api.completeCharacterChatTurn.mockRejectedValueOnce(new Error("offline"))
     send()
@@ -307,8 +345,9 @@ describe("linked RPG actions", () => {
   })
   it("does not append to a previously linked chat after another tab unlinks it", async () => {
     api.session.mockResolvedValue({ linked_chat_id: null, status: "active" })
-    send()
+    send(true)
     await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy())
+    expect(api.lookup).not.toHaveBeenCalled()
     expect(api.appendRoleplayResumeInput).not.toHaveBeenCalled()
   })
   it("stops before append when the saved conversation is unavailable", async () => {
