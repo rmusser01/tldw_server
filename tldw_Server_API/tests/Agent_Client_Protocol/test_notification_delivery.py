@@ -14,6 +14,7 @@ from tldw_Server_API.app.api.v1.endpoints import acp_multiplex as mux
 from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as api
 from tldw_Server_API.app.core.Agent_Client_Protocol import event_bus, hardening
 from tldw_Server_API.app.core.Agent_Client_Protocol.config import ACPRunnerConfig, ACPSandboxConfig
+from tldw_Server_API.app.core.Agent_Client_Protocol.rpc_client import ACPProtocolClient
 from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import ACPRunnerClient
 from tldw_Server_API.app.core.Agent_Client_Protocol.sandbox_runner_client import (
     ACPSandboxRunnerManager,
@@ -166,7 +167,10 @@ async def test_ttl_eviction_ends_waiting_sse_and_does_not_recreate_stream(runtim
     assert await runtime.store._evict_expired_sessions() == 2
     with pytest.raises(StopAsyncIteration):
         await asyncio.wait_for(pending, 1)
+    broadcast = runtime.runner._broadcast_to_session = AsyncMock()
     await runtime.update("one", 21)
+    await runtime.update("one", 22, "plan")
+    broadcast.assert_not_awaited()
     assert runtime.runner.pop_updates("one") == []
     assert event_bus.get_session_event_bus("one") is None
     with pytest.raises(HTTPException):
@@ -248,3 +252,152 @@ async def test_stream_retirement_cancels_only_the_blocked_multiplex_forwarder(ru
     finally:
         await manager.stop()
     assert released.get_nowait() == "two"
+
+
+@pytest.fixture(params=["native", "sandbox"])
+async def connected_runner(request, monkeypatch, tmp_path):
+    """Run the real reader and RPC client with a controlled, in-memory peer."""
+    monkeypatch.setattr(event_bus, "_SESSION_EVENT_BUSES", {})
+    reader = None
+    incoming: asyncio.Queue[dict[str, str]] = asyncio.Queue()
+    sent: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+    runner: ACPRunnerClient | ACPSandboxRunnerManager
+    process = None
+    if request.param == "native":
+        runner = ACPRunnerClient(ACPRunnerConfig(command="local-peer", allowed_session_cwd_roots=[str(tmp_path)]))
+        cwd = str(tmp_path)
+        stdout = asyncio.StreamReader()
+        client = runner._client
+        process = SimpleNamespace(stdout=stdout, returncode=None)
+        monkeypatch.setattr(client, "_proc", process)
+        monkeypatch.setattr(client, "_send", sent.put)
+        reader = client._reader_task = asyncio.create_task(client._read_loop())
+
+        def feed(data):
+            stdout.feed_data(data.encode())
+
+        def eof():
+            stdout.feed_eof()
+    else:
+        from tldw_Server_API.app.core.Agent_Client_Protocol import sandbox_runner_client as sandbox
+
+        runner = ACPSandboxRunnerManager(ACPSandboxConfig(enabled=True, agent_command="local-peer", ssh_enabled=False))
+        cwd = "/workspace"
+        monkeypatch.setenv("SANDBOX_BACKGROUND_EXECUTION", "1")
+        monkeypatch.setenv("SANDBOX_ENABLE_EXECUTION", "1")
+        monkeypatch.setattr(runner, "_validate_runtime_requirements", Mock())
+        monkeypatch.setattr(runner, "_store_control_record", Mock())
+        monkeypatch.setattr(runner, "_delete_control_record", Mock())
+        service = Mock()
+        service.create_session.return_value.id = "sandbox"
+        service.start_run_scaffold.return_value.id = "run"
+        monkeypatch.setattr(sandbox._sandbox_default, "sandbox_service", service)
+        hub = Mock()
+        hub.subscribe_with_buffer.return_value = incoming
+        hub.push_stdin.side_effect = lambda run, data, **kw: sent.put_nowait(json.loads(data))
+        monkeypatch.setattr(sandbox, "get_hub", lambda: hub)
+
+        def feed(data):
+            incoming.put_nowait({"type": "stdout", "data": data})
+
+        def eof():
+            incoming.put_nowait({"type": "event", "event": "end"})
+
+    async def start(*updates):
+        nonlocal reader
+        async with asyncio.timeout(2):
+            task = asyncio.create_task(runner.create_session(cwd, user_id=7))
+            call = await sent.get()
+            if call["method"] == "initialize":
+                feed(json.dumps({"id": call["id"], "result": {}}) + "\n")
+                call = await sent.get()
+            assert call["method"] == "session/new"
+            frames = [{"id": call["id"], "result": {"sessionId": "fresh"}}]
+            frames.extend({"method": "session/update", "params": {"sessionId": "fresh", "index": i}} for i in updates)
+            feed("".join(json.dumps(frame) + "\n" for frame in frames))
+            assert await task == "fresh"
+            transport: ACPProtocolClient
+            if isinstance(runner, ACPSandboxRunnerManager):
+                reader = runner._sessions["fresh"].reader_task
+                transport = runner._sessions["fresh"].client
+            else:
+                transport = runner._client
+            await asyncio.gather(*transport._callback_tasks)
+
+    async def disconnect():
+        if reader is None or reader.done():
+            return
+        eof()
+        await asyncio.wait_for(reader, 1)
+
+    try:
+        yield runner, start, disconnect
+    finally:
+        if process is not None:
+            process.returncode = 0
+        await disconnect()
+        await runner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_session_reply_and_first_updates_in_one_read(connected_runner):
+    runner, start, _ = connected_runner
+    await start(1, 2)
+    bus = event_bus.get_session_event_bus("fresh")
+    assert bus is not None
+    assert [event.payload["data"]["index"] for event in bus.snapshot()] == [1, 2]
+    assert [item["index"] for item in runner.pop_updates("fresh")] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_unexpected_reader_eof_retires_waiting_subscription(connected_runner):
+    runner, start, disconnect = connected_runner
+    await start()
+    bus = event_bus.get_session_event_bus("fresh")
+    assert bus is not None
+    pending = asyncio.create_task(bus.subscribe("waiting").get())
+    try:
+        await disconnect()
+        assert event_bus.get_session_event_bus("fresh") is None
+        assert "fresh" not in runner._updates
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(pending, 1)
+    finally:
+        pending.cancel()
+
+
+@pytest.mark.asyncio
+async def test_reconnected_socket_replays_once_then_receives_one_live_update(runtime, monkeypatch):
+    from tldw_Server_API.app.core.Agent_Client_Protocol.events import AgentEvent, AgentEventKind
+
+    await runtime.update("one", 1)
+    bus = event_bus.get_session_event_bus("one")
+    assert bus is not None
+    messages = []
+    delivered = asyncio.Event()
+
+    async def send(message):
+        messages.append(message)
+        if message.get("sequence") == 3:
+            delivered.set()
+
+    async def receive():
+        await runtime.update("one", 2)
+        await bus.publish(AgentEvent(session_id="one", kind=AgentEventKind.LIFECYCLE, payload={}))
+        await delivered.wait()
+        raise WebSocketDisconnect()
+
+    socket = SimpleNamespace(accept=AsyncMock(), close=AsyncMock())
+    stream = SimpleNamespace(start=AsyncMock(), stop=AsyncMock(), send_json=send, receive_json=receive)
+    monkeypatch.setattr(api._streams, "WebSocketStream", lambda *args, **kwargs: stream)
+    monkeypatch.setattr(api, "_authenticate_ws", AsyncMock(return_value=7))
+    monkeypatch.setattr(api, "_acp_ws_subprotocol", lambda _: None)
+    monkeypatch.setattr(api, "_resolve_acp_session_persona_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(api, "_acp_ws_try_acquire_quota", lambda **kw: ("quota", None))
+    monkeypatch.setattr(api, "_acp_ws_release_quota", Mock())
+    await asyncio.wait_for(api.acp_session_stream(socket, "one", 1), 2)
+    frames = [message for message in messages if "sequence" in message]
+    assert [message["sequence"] for message in frames] == [1, 2, 3]
+    assert frames[0]["payload"]["data"]["index"] == 1
+    assert frames[1]["type"] == "update" and frames[1]["data"]["index"] == 2
+    assert frames[2]["kind"] == "lifecycle"
