@@ -8,9 +8,9 @@
 
 All component paths below are relative to apps/packages/ui/src/components/RPG. Run the RPG tests from apps/tldw-frontend with `bunx vitest run ../packages/ui/src/components/RPG/__tests__`.
 
-- [x] **Stage 1 · TASK-16492** — Cover the mode selector and linked AI GM defaults in __tests__/RpgWorkspace.test.tsx and __tests__/RpgTurnComposer.test.tsx. Run red. Adapt RpgWorkspace.tsx, SessionJournal.tsx, SessionTools.tsx and RpgTurnComposer.tsx around the session snapshot. Verify continuation and proposal gates.
-- [x] **Stage 2 · TASK-16493** — Test the owner feed, public event payload, private notes and archived state. Reuse PartyManager from SharedCampaign.tsx, separate its composer from grants and use a dedicated public transcript for host and guests. Verify stale and unconfirmed writes still use existing recovery.
-- [x] **Stage 3 · TASK-16494** — Exercise the join-only layout and account reset. Reuse SharedCampaign.tsx for party polling, spectator gating and the tabletop action cursor. Verify public chat and loss of access.
+- [x] **Stage 1 · TASK-16520.1** — Cover the mode selector and linked AI GM defaults in __tests__/RpgWorkspace.test.tsx and __tests__/RpgTurnComposer.test.tsx. Run red. Adapt RpgWorkspace.tsx, SessionJournal.tsx, SessionTools.tsx and RpgTurnComposer.tsx around the session snapshot. Verify continuation and proposal gates.
+- [x] **Stage 2 · TASK-16520.2** — Test the owner feed, public event payload, private notes and archived state. Reuse PartyManager from SharedCampaign.tsx, separate its composer from grants and use a dedicated public transcript for host and guests. Verify stale and unconfirmed writes still use existing recovery.
+- [x] **Stage 3 · TASK-16520.3** — Exercise the join-only layout and account reset. Reuse SharedCampaign.tsx for party polling, spectator gating and the tabletop action cursor. Verify public chat and loss of access.
 - [x] **Stage 4 · Integration** — Run the focused suites, frontend checks and apps/tldw-frontend/e2e/workflows/rpg-workspace.spec.ts in Chromium. Review the responsive layout, record evidence on all three tasks and commit the work locally.
 
 ## Verification

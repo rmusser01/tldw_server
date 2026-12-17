@@ -1,13 +1,13 @@
 # Solo playthrough with default browser settings
 
-December 16, 2026 · TASK-16500 · [Plan](../../plans/2026-12-16-rpg-solo-continuity.md) · [Previous playthrough](../TASK-16495/README.md)
+December 16, 2026 · TASK-16520.9 · [Plan](../../plans/2026-12-16-rpg-solo-continuity.md) · [Previous playthrough](../TASK-16520.4/README.md)
 
 **Passed.** The AI GM completed a turn beyond the ordinary 10-second request deadline. A page reload restored the player action, narration, rules reference and session roll. An independent read of PostgreSQL matched the browser receipts.
 
 ## Setup
 
 - Playwright drove a fresh Chromium 159.0.8154.6 profile through the integrated Next.js `/rpg` page against a live multi-user FastAPI server. The browser checked that both `requestTimeoutMs` and `chatRequestTimeoutMs` were unset. The harness waited up to 125 seconds for the completion response without changing the client's deadlines.
-- The WebUI kept its ordinary 10-second default. TASK-16498 gives character completions the 120-second generation default. TASK-16499 reads the linked owner's most recent 50 messages on reopening a session.
+- The WebUI kept its ordinary 10-second default. TASK-16520.7 gives character completions the 120-second generation default. TASK-16520.8 reads the linked owner's most recent 50 messages on reopening a session.
 - The project fixtures provisioned two disposable PostgreSQL 18.6 databases for AuthNZ and content with default pool settings and a restricted content role. The content schema was initialized before creating a non-admin player and a Fate session with Lark and the harbor scene. The initial readiness wait expired during cold startup. Setup continued once the server was listening.
 - The existing llama.cpp service at `http://127.0.0.1:9931` served `RVN-Q8_0-multilingual-mtp.gguf`. No model responses, browser routes or persistence calls were mocked.
 

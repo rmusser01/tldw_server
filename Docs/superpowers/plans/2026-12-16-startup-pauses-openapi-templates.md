@@ -1,7 +1,7 @@
 # Startup pause investigation and PostgreSQL verification
 
-TASK-16500.10 through TASK-16500.13 follow the three event-loop intervals
-measured in TASK-16500.9. [ADR-021](../../ADR/021-services-lifecycle-startup-and-shutdown.md)
+TASK-16520.9.10 through TASK-16520.9.13 follow the three event-loop intervals
+measured in TASK-16520.9.9. [ADR-021](../../ADR/021-services-lifecycle-startup-and-shutdown.md)
 governs readiness, ordering and teardown. [ADR-020](../../ADR/020-db-management-per-user-paths-and-content-backend.md)
 governs the content database. No change to these rules is planned.
 
@@ -53,7 +53,7 @@ Neither approach ships. In a temporary freeze trial, the longest full collection
 during generation was 244 ms. The schema digest matched the baseline and the
 follow-up allocation probe showed no immediate full collection after thawing.
 
-TASK-16500.14 covers four existing tests that expected normal shutdown during
+TASK-16520.9.14 covers four existing tests that expected normal shutdown during
 failed startup. The December 13 rollback change (624d4be3d9b) instead releases
 resources acquired during admission. The fixture now registers the acquired pool
 and verifies exactly one release after the worker finishes, including repeated
@@ -77,10 +77,10 @@ including cancellation, deferred startup and lifecycle ordering.
 **Success criteria** Verify database setup, policies, rollups, media polling, schema
 readiness and clean shutdown. Record residual stalls and attribution limits.
 **Tests** Use separate AuthNZ and restricted content fixtures, recording 50 ms heartbeats.
-**Status** Complete. TASK-16500.13 used a new Python 3.12.13 interpreter and
+**Status** Complete. TASK-16520.9.13 used a new Python 3.12.13 interpreter and
 entered the real FastAPI lifespan after the test runs finished. The repository
 fixtures supplied separate PostgreSQL databases for multi-user AuthNZ and the
-restricted content role. As in TASK-16500.9, the jobs queue used its default
+restricted content role. As in TASK-16520.9.9, the jobs queue used its default
 SQLite backend and `DISABLE_HEAVY_STARTUP=1`. The running AuthNZ pool reported
 5 to 20 connections and a 60 s command timeout. No application timeout changed.
 

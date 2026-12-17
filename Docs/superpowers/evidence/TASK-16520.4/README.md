@@ -4,9 +4,9 @@ December 16, 2026 · `codex/rpg-webui-modes` · `af532c6decd`
 
 | Backlog | Mode | Browser result |
 | --- | --- | --- |
-| TASK-16495 | Play Solo | Passed on the loopback rerun. The live GM replied and PostgreSQL retained the turn and Fate roll. |
-| TASK-16496 | Host a Game | Passed. The DM assigned both characters, posted the human-authored opening and kept the private note and hidden token. |
-| TASK-16497 | Join a Game | Passed. Each player posted, moved immediately and saw the same shared state after rejoining. |
+| TASK-16520.4 | Play Solo | Passed on the loopback rerun. The live GM replied and PostgreSQL retained the turn and Fate roll. |
+| TASK-16520.5 | Host a Game | Passed. The DM assigned both characters, posted the human-authored opening and kept the private note and hidden token. |
+| TASK-16520.6 | Join a Game | Passed. Each player posted, moved immediately and saw the same shared state after rejoining. |
 
 ## Test conditions
 

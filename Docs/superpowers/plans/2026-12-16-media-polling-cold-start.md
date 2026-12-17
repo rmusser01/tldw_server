@@ -1,6 +1,6 @@
 # Media ingestion polling and PostgreSQL cold startup
 
-TASK-16500.5 and TASK-16500.6 follow the 2.3 s main-thread sample in TASK-16500.2.
+TASK-16520.9.5 and TASK-16520.9.6 follow the 2.3 s main-thread sample in TASK-16520.9.2.
 Keep the existing Jobs lease, retry, and shutdown contracts. No new ADR is needed.
 [ADR-021](../../ADR/021-services-lifecycle-startup-and-shutdown.md) governs lifespan
 ownership and [ADR-058](../../ADR/058-jobs-completion-row-identity.md) preserves
@@ -27,7 +27,7 @@ released only with the original worker and lease identifiers. Other workers reta
 existing execution model. All 286 tests passed with default deadlines, including the six
 new barrier cases. Ruff, changed-section formatting, Bandit and whitespace checks passed.
 
-## Stage 3. PostgreSQL worker test synchronization (TASK-16500.7)
+## Stage 3. PostgreSQL worker test synchronization (TASK-16520.9.7)
 
 **Goal** Avoid duplicate migration work and synchronous observer queries during the scope test.
 **Success criteria** Keep the restricted fixture, real Jobs operations, both owners, sentinel

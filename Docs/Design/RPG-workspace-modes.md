@@ -2,7 +2,7 @@
 
 The existing WebUI route `/rpg` should let someone start playing, run a game, or participate from a different account. The design follows the three-view interactive prototype while preserving the existing campaign and session model. Use shared WebUI controls, theme tokens and stacked columns at small widths. Keep the campaign and session choices within reach while playing.
 
-## Play Solo · TASK-16492
+## Play Solo · TASK-16520.1
 
 Open here by default. The owner can create, resume or continue a campaign, link a saved resumable character chat, and play with AI GM enabled initially. Keep the existing check confirmation, proposal review and roleplay recovery flow. A player can still play manually with notes, character sheets, rules, dice and the tabletop. Switching views never changes grants on an existing session.
 
@@ -10,11 +10,11 @@ Character completions use the 120-second generation default. A configured chat t
 
 Reopening a session loads up to 50 recent messages from the linked character chat. **Open chat** gives access to the full conversation. The inline view shows player actions, recorded checks, GM narration and matching rules. Reading it never rolls dice, submits model requests or queues proposals. Only saved messages survive a reload. Use **Retry** if history fails to load.
 
-## Host a Game · TASK-16493
+## Host a Game · TASK-16520.2
 
 Use the same owner session. Put the shared conversation in the center. Public messages are explicit table.message events with the displayed cursor. Give the DM separate access to party grants, private scene and journal entries, character and encounter tools and the editable map. Never post a scene, private note or AI response automatically. The DM chooses the exact narration to publish. Only active sessions accept writes.
 
-## Join a Game · TASK-16494
+## Join a Game · TASK-16520.3
 
 Mount only the shared workspace. Ask for the GM and session IDs from Manage party. The signed-in account needs a grant. Render the party projection, turn, public transcript, visible map and permitted actions. A spectator has no composer. Discard shared content on lost access and remount on account changes. No prototype seat links, sample messages or local host. Do not guess missing server data such as HP, whispers or linked chat history on another account.
 

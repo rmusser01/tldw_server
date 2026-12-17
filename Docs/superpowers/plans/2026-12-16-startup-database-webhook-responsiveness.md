@@ -1,6 +1,6 @@
 # Database validation and webhook startup responsiveness
 
-TASK-16500.8 and TASK-16500.9 follow the 3.620 s interval measured in TASK-16500.6.
+TASK-16520.9.8 and TASK-16520.9.9 follow the 3.620 s interval measured in TASK-16520.9.6.
 No new ADR is needed. [ADR-020](../../ADR/020-db-management-per-user-paths-and-content-backend.md)
 governs backend selection. [ADR-021](../../ADR/021-services-lifecycle-startup-and-shutdown.md)
 keeps startup ordering, ownership and rollback in Services. Both decisions remain in effect.
@@ -35,7 +35,7 @@ allowed 67 heartbeats with a maximum interval of 72.6 ms. The target was 50 ms.
 
 ## Stage 3. Verify PostgreSQL cold startup
 
-**Goal** Repeat the TASK-16500.6 profile using fresh AuthNZ and restricted content fixtures.
+**Goal** Repeat the TASK-16520.9.6 profile using fresh AuthNZ and restricted content fixtures.
 **Success criteria** Confirm setup timing, PostgreSQL policy target, pool bounds, first
 usage rollup, media polling, startup, shutdown and cleanup without altering any deadlines.
 **Tests** Compare live phase timings and heartbeat gaps, including any remaining delays.
