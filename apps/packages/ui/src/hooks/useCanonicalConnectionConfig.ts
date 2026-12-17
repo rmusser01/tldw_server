@@ -2,10 +2,7 @@ import React from "react"
 import { useStorage } from "@plasmohq/storage/hook"
 
 import { tldwClient, type TldwConfig } from "@/services/tldw/TldwApiClient"
-import {
-  resolveWebUiQuickstartServerUrl,
-  type BrowserSurface
-} from "@/services/tldw/browser-networking"
+import { getQuickstartWebUiServerUrl } from "@/services/tldw/browser-networking"
 import {
   applyRefreshRotation,
   REFRESH_ROTATION_KEY
@@ -14,41 +11,6 @@ import { connectionAuthoritiesMatch } from "@/services/chat-surface-scope"
 import { servicePromptTargetsMatch } from "@/services/tldw/service-prompt-scope-error"
 
 const DEFAULT_SERVER_URL = "http://127.0.0.1:8000"
-
-const getCurrentBrowserSurface = (): BrowserSurface => {
-  if (typeof window === "undefined") {
-    return "extension"
-  }
-
-  try {
-    const protocol = String(window.location?.protocol || "").trim().toLowerCase()
-    if (protocol === "chrome-extension:" || protocol === "moz-extension:") {
-      return "extension"
-    }
-    if (protocol === "http:" || protocol === "https:") {
-      return "webui-page"
-    }
-  } catch {
-    // Fall through to the browser-app default.
-  }
-
-  return "browser-app"
-}
-
-const getQuickstartWebUiServerUrl = (
-): string | null => {
-  try {
-    return resolveWebUiQuickstartServerUrl({
-      surface: getCurrentBrowserSurface(),
-      deploymentMode: process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE,
-      pageOrigin:
-        typeof window === "undefined" ? null : String(window.location?.origin || "").trim(),
-      apiOrigin: process.env.NEXT_PUBLIC_API_URL
-    })
-  } catch {
-    return null
-  }
-}
 
 const resolveCanonicalServerUrl = (
   configuredServerUrl: string | null | undefined,

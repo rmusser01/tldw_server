@@ -8,10 +8,9 @@ import { connectionAuthoritiesMatch } from "@/services/chat-surface-scope"
 import { REFRESH_SESSION_INVALIDATION_PREFIX } from "@/services/tldw/single-user-credential"
 import { createSafeStorage } from "@/utils/safe-storage"
 import {
-  resolveWebUiQuickstartServerUrl,
+  getQuickstartWebUiServerUrl,
   isExactOriginCookieSessionConfig,
-  COOKIE_SESSION_CONFIG_KEY,
-  type BrowserSurface
+  COOKIE_SESSION_CONFIG_KEY
 } from "@/services/tldw/browser-networking"
 import { getRuntimeSingleUserApiKeyOverride, isCookieSessionConfigInvalidated } from "@/services/tldw/runtime-auth-override"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
@@ -299,49 +298,6 @@ const deriveKnowledgeStatusFromHealth = (raw: unknown): KnowledgeStatus => {
     // ignore parse errors and fall back to ready
   }
   return "ready"
-}
-
-const getCurrentBrowserOrigin = (): string | null => {
-  if (typeof window === "undefined") return null
-  try {
-    return window.location?.origin ?? null
-  } catch {
-    return null
-  }
-}
-
-const getCurrentBrowserSurface = (): BrowserSurface => {
-  if (typeof window === "undefined") {
-    return "extension"
-  }
-
-  try {
-    const protocol = String(window.location?.protocol || "").trim().toLowerCase()
-    if (protocol === "chrome-extension:" || protocol === "moz-extension:") {
-      return "extension"
-    }
-    if (protocol === "http:" || protocol === "https:") {
-      return "webui-page"
-    }
-  } catch {
-    // Fall through to the browser-app default.
-  }
-
-  return "browser-app"
-}
-
-const getQuickstartWebUiServerUrl = (
-): string | null => {
-  try {
-    return resolveWebUiQuickstartServerUrl({
-      surface: getCurrentBrowserSurface(),
-      deploymentMode: process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE,
-      pageOrigin: getCurrentBrowserOrigin(),
-      apiOrigin: process.env.NEXT_PUBLIC_API_URL
-    })
-  } catch {
-    return null
-  }
 }
 
 const getCurrentBrowserHostname = (): string | null => {
