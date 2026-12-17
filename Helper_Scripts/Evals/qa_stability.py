@@ -9,7 +9,8 @@ from pathlib import Path
 
 from Helper_Scripts.Evals.political_pdf_eval_report import _attempt, _fingerprint, _load, _path, _read_json
 
-Observations = dict[str, tuple[str, str, bool | None]]
+Observation = tuple[str, str, bool | None]
+Observations = dict[str, Observation | tuple[str, str, bool | None, str | None]]
 
 
 def compare(first: Observations, repeat: Observations) -> dict:
@@ -17,9 +18,11 @@ def compare(first: Observations, repeat: Observations) -> dict:
     if not repeat or not repeat.keys() <= first.keys():
         raise ValueError("Require a nonempty subset of the first run")
     changed, incomplete, flips = [], [], []
+    changed_drafts, same_draft_flips = [], []
     pairs = 0
-    for key, (stamp, identity, current) in sorted(repeat.items()):
-        previous_stamp, original, before = first[key]
+    for key, observation in sorted(repeat.items()):
+        stamp, identity, current, *draft = observation
+        previous_stamp, original, before, *previous = first[key]
         if previous_stamp == stamp:
             raise ValueError("Use independent first attempts, not a copied or resumed ledger")
         if original != identity:
@@ -28,11 +31,17 @@ def compare(first: Observations, repeat: Observations) -> dict:
             incomplete.append(key)
         elif original == identity:
             pairs += 1
+            comparable = bool(draft and previous and draft[0] and previous[0])
+            if comparable and draft != previous:
+                changed_drafts.append(key)
             if current != before:
                 flips.append(key)
+                if comparable and draft == previous:
+                    same_draft_flips.append(key)
     return {
         "planned": len(repeat), "same_input_decisions": pairs, "different_input": changed,
         "incomplete": incomplete, "approval_changes": flips,
+        "changed_drafts": changed_drafts, "same_draft_approval_changes": same_draft_flips,
         "agreement": (pairs - len(flips)) / pairs if pairs else None,
     }
 
@@ -58,13 +67,17 @@ def observations(root: Path) -> Observations:
                                          answer.get("returned_model"), config["verification"]])
                 check = attempts.get("qa-verification:" + key)
                 decision = None
+                draft = None
                 if (check and check["stage"] == "qa_verification" and check.get("http_status") == 200
                         and qa.get("http_status") == 200 and answer["metrics"].get("citation_ids_valid")
                         and answer["metrics"].get("completion_not_truncated")):
                     metrics = _attempt(root, check, case, config)["metrics"]["strict_verification"]
                     if metrics.get("integrity_valid") and metrics.get("all_claims_evaluated"):
                         decision = metrics["all_claims_supported"]
-                results[key] = (datetime.fromisoformat(qa["utc_time"]).isoformat(), identity, decision)
+                        # Compare what Claims actually received, including cited evidence rows.
+                        submitted = _read_json(_path(root, check["request_path"]))["body"]
+                        draft = _fingerprint([submitted["text"], submitted["evidence"]])
+                results[key] = (datetime.fromisoformat(qa["utc_time"]).isoformat(), identity, decision, draft)
     return results
 
 

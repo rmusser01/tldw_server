@@ -881,6 +881,28 @@ def _independent_claims(text: str) -> list[str]:
     return parts
 
 
+def local_citation_gaps(text: str, allowed: set[str]) -> list[dict[str, Any]]:
+    """Check focused QA's local citation format independently of semantic support.
+
+    Claims can evaluate multiple assertions against one trailing citation. A
+    per-sentence QA contract also needs a review flag for that presentation.
+    """
+    gaps = []
+    for unit in _units(text, LIMITS["max_units"]):
+        if not unit["evidence_ids"]:
+            reason = "missing_citation"
+        elif not allowed.issuperset(unit["evidence_ids"]):
+            reason = "unknown_citation"
+        elif not any(c.isalnum() for c in _CITATIONS.sub("", unit["text"])):
+            reason = "citation_without_claim"
+        elif len(_independent_claims(unit["text"])) > 1:
+            reason = "shared_trailing_citation"
+        else:
+            continue
+        gaps.append({"start": unit["start"], "end": unit["end"], "reason": reason})
+    return gaps
+
+
 def _contributor_comparison(unit: dict[str, Any], evidence: Mapping[str, Any]) -> list[tuple[str, list[str]]]:
     """Partition a contrast only when two explicit bylines account for every citation."""
     ids = unit["evidence_ids"]

@@ -308,7 +308,7 @@ def retrieval_checks(body: dict, case: dict, media_id: int, page_count: int) -> 
             "returned_page_ranges": ranges, "source_scope_valid": scoped, "pipeline_errors": errors, "overbroad_ranges": overbroad}
 
 
-def completion_checks(body: dict, passages: list[dict], question: str = "") -> dict:
+def completion_checks(body: dict, passages: list[dict], question: str = "", *, strict: bool = False) -> dict:
     """Check the production extraction shape and IDs; never grade claim faithfulness."""
     choices = body.get("choices") or [] if isinstance(body, dict) else []
     choice = choices[0] if choices and isinstance(choices[0], dict) else {}
@@ -325,15 +325,20 @@ def completion_checks(body: dict, passages: list[dict], question: str = "") -> d
         valid = False
     from tldw_Server_API.app.core.Research_Workspace.answer_constraints import prose_words, requested_word_range
 
-    length_checks = {}
+    prose_checks: dict[str, Any] = {}
     budget = requested_word_range(question)
     if valid and budget:
         count = prose_words(parsed["summary"])
-        length_checks = {"summary_word_count": count, "summary_length_valid": budget[0] <= count <= budget[1]}
+        prose_checks = {"summary_word_count": count, "summary_length_valid": budget[0] <= count <= budget[1]}
+    if strict and valid:
+        from tldw_Server_API.app.core.Claims_Extraction.citation_support import local_citation_gaps
+
+        prose_checks["citation_review"] = local_citation_gaps(parsed["summary"], allowed)
     finish = choice.get("finish_reason")
-    return {**length_checks, "structured_output_valid": bool(valid), "citation_ids_valid": bool(ids_valid), "output_nonempty": isinstance(content, str) and bool(content.strip()),
+    return {**prose_checks, "structured_output_valid": bool(valid), "citation_ids_valid": bool(ids_valid), "output_nonempty": isinstance(content, str) and bool(content.strip()),
             "finish_reason": finish, "completion_not_truncated": finish == "stop", "usage_available": isinstance(body, dict) and isinstance(body.get("usage"), dict) and bool(body["usage"]),
-            "semantic_review": "pending", "passed": bool(valid) and finish == "stop" and length_checks.get("summary_length_valid", True)}
+            "semantic_review": "pending", "passed": bool(valid) and finish == "stop" and prose_checks.get("summary_length_valid", True)
+            and not prose_checks.get("citation_review")}
 
 
 def _offline_section_counts(archive: zipfile.ZipFile, paths: set[str]) -> tuple[int, int]:
@@ -833,7 +838,7 @@ class Runner:
             body["extra_body"] = {"reasoning_effort": model["reasoning_effort"]}
         return self.request(f"qa:{model['key']}:{case['id']}:{context}", "qa", "POST", "/api/v1/chat/completions", body=body,
             metadata={"model_key": model["key"], "case_id": case["id"], "context": context},
-            context_evidence={"passages": passages, "pages": pages, "media_id": self.config["source"]["media_id"], "context_origin": "canonical_media_version" if strict else "legacy_pdf_or_retrieval"}, checks=lambda payload: completion_checks(payload, passages, case["question"]))
+            context_evidence={"passages": passages, "pages": pages, "media_id": self.config["source"]["media_id"], "context_origin": "canonical_media_version" if strict else "legacy_pdf_or_retrieval"}, checks=lambda payload: completion_checks(payload, passages, case["question"], strict=strict))
 
     def summarize(self, model: dict) -> dict:
         """Poll a durable job; terminal failures retain portions and never trigger a new POST."""
@@ -949,7 +954,8 @@ class Runner:
                         results.append(answer)
                         checks = answer.get("checks", {})
                         reviewable = answer["outcome"] == "completed" or (
-                            checks.get("summary_length_valid") is False and checks.get("completion_not_truncated")
+                            checks.get("structured_output_valid") and checks.get("completion_not_truncated")
+                            and (checks.get("summary_length_valid") is False or checks.get("citation_review"))
                         )
                         if self.config.get("verification", {}).get("required") and reviewable:
                             results.append(self.verify_answer(answer, model))
