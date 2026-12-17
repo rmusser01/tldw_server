@@ -31,7 +31,8 @@ type SuggestionRequest = {
 
 const installNotesGraphMocks = async (
   context: BrowserContext,
-  authorized: boolean
+  authorized: boolean,
+  keywords: string[] = []
 ): Promise<Worker> => {
   const worker =
     context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'))
@@ -56,7 +57,7 @@ const installNotesGraphMocks = async (
           content:
             'Durable synchronization and grounded graph review evidence.',
           version: 2,
-          keywords: [],
+          keywords: constants.keywords,
           created_at: constants.now,
           updated_at: constants.now
         }
@@ -318,7 +319,7 @@ const installNotesGraphMocks = async (
             }
           })
         const staticPrefixResponses: Array<[string, unknown]> = [
-          ['/api/v1/notes/keywords', { keywords: [], total: 0 }],
+          ['/api/v1/notes/keywords', constants.keywords.map(keyword => ({ keyword, note_count: 1 }))],
           ['/api/v1/notes/collections', { collections: [], total: 0 }],
           ['/api/v1/notes/moodboards', { moodboards: [], total: 0 }],
           ['/api/v1/notes/trash', { notes: [], total: 0 }]
@@ -481,6 +482,7 @@ const installNotesGraphMocks = async (
     {
       authorized,
       constants: {
+        keywords,
         noteId: NOTE_ID,
         now: NOW,
         sourceFingerprint: SOURCE_FINGERPRINT,
@@ -644,6 +646,97 @@ test.describe('Notes workspace UX', () => {
     await expect(textarea).toHaveValue('')
 
     await context.close()
+  })
+
+  test('workspace trials keep keyboard focus across Notes and Chat', async () => {
+    const { context, page, optionsUrl } = await launchWithBuiltExtension(connectedLaunchOptions)
+    try {
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.goto(optionsUrl + '#/settings/tldw')
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      const worker = await installNotesGraphMocks(context, true, ['Research'])
+      await page.evaluate(() => { window.location.hash = '/notes' })
+      await dismissTourIfVisible(page)
+      await waitForConnectionStore(page, 'workspace-trials')
+      await forceConnected(page, { serverUrl: 'http://dummy-tldw' }, 'workspace-trials')
+
+      const button = (name: string) => page.getByRole('button', { name, exact: true })
+      const note = button('Open note Extension source note')
+      const density = button('Compact rows')
+      const trigger = button('New…')
+      await expect(note).toBeVisible()
+      await expect(density).toHaveCount(0)
+      await expect(trigger).toHaveCount(0)
+
+      await worker.evaluate(async () => {
+        // The extension harness redirects page sync reads to local storage.
+        const flags = {
+          ff_workspaceListDensity: true,
+          ff_workspaceTitle: true,
+          ff_workspaceNewMenu: true,
+          ff_workspaceSaveDetails: true,
+          ff_workspaceFilterChips: true
+        }
+        await chrome.storage.local.set(flags)
+        await chrome.storage.sync.set(flags)
+      })
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await waitForConnectionStore(page, 'workspace-trials-enabled')
+      await forceConnected(page, { serverUrl: 'http://dummy-tldw' }, 'workspace-trials-enabled')
+      await dismissTourIfVisible(page)
+      await expect(density).toHaveAttribute('aria-pressed', 'false')
+      await density.press('Space')
+      await expect(density).toHaveAttribute('aria-pressed', 'true')
+      await expect(density).toBeFocused()
+      const search = page.getByRole('textbox', { name: 'Search notes', exact: true })
+      await search.fill('source')
+      await search.press('Enter')
+      const tags = page.getByRole('combobox', { name: 'Filter by tag' })
+      await tags.pressSequentially('Research')
+      await expect(page.getByRole('option', { name: /Research/ })).toBeAttached()
+      await tags.press('Enter')
+      await tags.press('Escape')
+      await button('Filters').press('Enter')
+      const chip = button('Remove filter Research')
+      await chip.press('Enter')
+      await expect(chip).toHaveCount(0)
+      await expect(search).toBeFocused()
+      await expect(search).toHaveValue('source')
+      await note.press('Enter')
+      await expect(page.getByRole('textbox', { name: 'Note content' })).toBeFocused()
+      await page.getByRole('heading', { name: 'Extension source note' }).getByRole('button').press('Enter')
+      await expect(page.getByRole('textbox', { name: 'Note title' })).toBeFocused()
+
+      const menu = page.getByRole('menu', { name: 'New…' })
+      const items = menu.getByRole('menuitem')
+      for (const first of ['New note', 'New Chat']) {
+        if (first === 'New Chat') {
+          await page.setViewportSize({ width: 390, height: 900 })
+          await button('Expand sidebar').click()
+        }
+        await trigger.press('ArrowDown')
+        await expect(items.first()).toHaveAccessibleName(first)
+        await expect(items.first()).toBeFocused()
+        await page.keyboard.press('Escape')
+        await expect(trigger).toBeFocused()
+        await expect(menu).toBeHidden()
+        if (first === 'New note') {
+          await trigger.press('ArrowUp')
+          await expect(items.last()).toHaveAccessibleName('New Chat')
+          await expect(items.last()).toBeFocused()
+          await page.keyboard.press('Enter')
+          await expect(page.getByTestId('chat-input')).toBeVisible()
+          const status = button('History on')
+          await status.press('Enter')
+          await expect(status).toHaveAttribute('aria-expanded', 'true')
+          await status.press('Escape')
+          await expect(status).toHaveAttribute('aria-expanded', 'false')
+          await expect(status).toBeFocused()
+        }
+      }
+    } finally {
+      await context.close()
+    }
   })
 
   test('uses the shared grounded graph review workflow at desktop and 320px', async () => {
