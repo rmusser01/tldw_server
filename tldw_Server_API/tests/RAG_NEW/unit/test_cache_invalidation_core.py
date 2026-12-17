@@ -126,3 +126,19 @@ async def test_reprocess_generate_embeddings_passes_explicit_owner_user_id(monke
     assert invalidate_calls == [
         (None, {"namespaces": ["alice", "42"], "media_id": 77, "owner_user_id": "42"})
     ]
+
+
+def test_reprocess_cache_wrapper_forwards_owner_with_multiple_namespaces(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Background reprocessing has no request user and can have multiple cache aliases."""
+    from tldw_Server_API.app.api.v1.utils import rag_cache
+    from tldw_Server_API.app.core.RAG.rag_service import semantic_cache
+
+    owners: list[str] = []
+    aliases: list[str] = []
+    monkeypatch.setattr(semantic_cache, "clear_owner_caches", owners.append)
+    monkeypatch.setattr(semantic_cache, "clear_shared_caches", lambda namespace: aliases.append(namespace))
+
+    rag_cache.invalidate_rag_caches(None, namespaces=["alice", "42"], owner_user_id=42)
+
+    assert owners == ["42"]
+    assert sorted(aliases) == ["42", "alice"]
