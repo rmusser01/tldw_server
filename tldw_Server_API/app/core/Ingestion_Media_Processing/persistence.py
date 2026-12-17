@@ -5812,6 +5812,25 @@ def is_bodyless_parsed_email(result: dict[str, Any]) -> bool:
     )
 
 
+async def _prepare_document_chunk_rows(
+    content: str, opts: dict[str, Any], metadata: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Keep the event loop available for Jobs heartbeats during long document splits."""
+    def prepare() -> list[dict[str, Any]]:
+        from tldw_Server_API.app.core.Chunking.chunker import Chunker
+
+        chunker = Chunker()
+        flat_chunks = chunker.chunk_text_hierarchical_flat(
+            content,
+            method=opts.get("method") or "sentences",
+            max_size=opts.get("max_size") or 500,
+            overlap=opts.get("overlap") or 50,
+        )
+        return _build_document_chunk_rows(flat_chunks, chunker, metadata, content)
+
+    return await asyncio.to_thread(prepare)
+
+
 def _build_document_chunk_rows(
     flat_chunks: list[dict[str, Any]], chunker: Any, safe_metadata: dict[str, Any], content: str,
 ) -> list[dict[str, Any]]:
@@ -6056,18 +6075,7 @@ async def persist_doc_item_and_children(
             try:
                 opts = resolved_chunk_options or {}
                 if opts:
-                    from tldw_Server_API.app.core.Chunking.chunker import (  # type: ignore
-                        Chunker as _Chunker,
-                    )
-
-                    chunker = _Chunker()
-                    flat_chunks = chunker.chunk_text_hierarchical_flat(
-                        content_for_db,
-                        method=opts.get("method") or "sentences",
-                        max_size=opts.get("max_size") or 500,
-                        overlap=opts.get("overlap") or 50,
-                    )
-                    chunks_for_sql = _build_document_chunk_rows(flat_chunks, chunker, safe_meta, content_for_db)
+                    chunks_for_sql = await _prepare_document_chunk_rows(content_for_db, opts, safe_meta)
             except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
                 chunks_for_sql = None
 
@@ -6155,7 +6163,12 @@ async def persist_doc_item_and_children(
                 _db_worker,
             )
             if db_worker_result is _PDF_SAVE_CANCELLED:
-                _mark_document_processing_cancelled(final_result)
+                # No write started. The Jobs owner checks for actual cancellation or lease loss
+                # before treating a refused progress update as a retryable pre-save failure.
+                final_result.update(
+                    status="Error", error="Could not confirm the PDF save stage.", retryable=True,
+                    db_id=None, media_uuid=None, db_message="PDF save did not start.",
+                )
                 return
             if isinstance(db_worker_result, tuple) and len(db_worker_result) == 4:
                 (

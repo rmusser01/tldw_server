@@ -292,11 +292,12 @@ def test_v20_receipts_recheck_both_v21_rule_families(claim: str, current: bool) 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("version,expected", [
     ("propositions-v20", {2, 3, 4, 5}),
-    ("propositions-v21", {3, 4, 5}),
-    ("propositions-v22", {4, 5}),
-    ("propositions-v23", {4}),
-    ("propositions-v24", {4}),
-    ("propositions-v25", {4}),
+    ("propositions-v21", {2, 3, 4, 5}),
+    ("propositions-v22", {2, 4, 5}),
+    ("propositions-v23", {2, 4}),
+    ("propositions-v24", {2, 4}),
+    ("propositions-v25", {2, 4}),
+    ("propositions-v26", {4}),
     ("propositions-v19", {0, 1, 2, 3, 4, 5}),
 ])
 async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version, expected, monkeypatch):
@@ -324,7 +325,7 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
     rows = saved["findings"]
     assert len(rows) == 6
     identity = {"provider": "openai", "model": "test"}
-    assert checks.verification_is_current(saved, text, evidence, **identity) is (version in {"propositions-v23", "propositions-v24", "propositions-v25"})
+    assert checks.verification_is_current(saved, text, evidence, **identity) is (version == "propositions-v26")
     rows[4].update(status="error", reason="judge_timeout")
     saved["coverage"].update(evaluated=5, supported=4, uncovered=1, complete=False)
     calls.clear()
@@ -337,14 +338,18 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
         )
 
     result = await resume()
-    assert sorted(calls) == sorted(rows[i]["text"] for i in expected)
-    assert result["context"]["support_protocol"] == "propositions-v25"
+    # A stale priority decision needs two independent votes. Current ones are retained.
+    def expected_calls(indices):
+        return sorted(rows[i]["text"] for i in indices for _ in range(2 if i == 2 else 1))
+
+    assert sorted(calls) == expected_calls(expected)
+    assert result["context"]["support_protocol"] == "propositions-v26"
     for i in set(range(6)) - expected:
         assert result["findings"][i] == rows[i]
     calls.clear()
     saved["evidence"]["P1"]["text_sha256"] = "0" * 64
     await resume()
-    assert len(calls) == 6
+    assert sorted(calls) == expected_calls(range(6))
 
 
 @pytest.mark.asyncio

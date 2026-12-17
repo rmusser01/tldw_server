@@ -1677,3 +1677,59 @@ def test_conditional_model_outcomes_preserve_modal_scope():
     prompt = HybridClaimVerifier(None, strict_citation_support=True)._judge_prompt(
         "Under either model, the board would remain independent.", "With either model it should remain independent.")
     assert "part of the proposed design" in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("speaker", "status"), [("Harris", "unsupported"), ("Young", "supported")])
+async def test_writer_surname_requires_own_byline(speaker, status):
+    evidence = {"P1": {"text": "Reduce fees.", "contributor_heading": "## Dana Young"}}
+    result = await verify_cited_text(
+        f"{speaker} argues for lower fees [P1].", evidence, provider="openai", model="test",
+        analyze_fn=lambda *args, **kwargs: response(),
+    )
+    assert result["findings"][0]["status"] == status
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("last", "expected"), [("supported", "supported"), ("nei", "unsupported")])
+async def test_priority_paraphrase_needs_two_agreeing_checks(last, expected):
+    votes = iter(["nei", "supported", last])
+    prompts = []
+
+    def analyze(provider, text, prompt, *args, **kwargs):
+        prompts.append(prompt)
+        return response(next(votes))
+
+    result = await verify_cited_text(
+        "The agency prioritizes the repair of bridges [P1].",
+        {"P1": {"text": "Bridge repairs should be the agency's first priority."}},
+        provider="openai", model="test", analyze_fn=analyze,
+    )
+    assert result["findings"][0]["status"] == expected
+    assert len(set(prompts)) == 3
+
+
+def test_recheck_only_changed_writer_and_priority_claims():
+    from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import compatible_finding
+
+    assert compatible_finding("propositions-v25", "Keep the library open. [P1]")
+    assert not compatible_finding("propositions-v25", "Harris writes that fees should fall [P1].")
+    assert not compatible_finding("propositions-v25", "The agency prioritizes repairs [P1].")
+
+
+@pytest.mark.parametrize(("intro", "accepted"), [
+    ('Banks and de Cruz disagree. Banks writes, “Credit is available.”', True),
+    ('Banks and de Cruz disagree. Credit is available.', False),
+    ('Banks writes, “Credit is available.” De Cruz writes, “Credit is scarce.”', False),
+])
+def test_comparison_intro_requires_one_explicit_quoted_speaker(intro, accepted):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _contributor_comparison
+
+    groups = _contributor_comparison(
+        {"text": "Banks says credit is available, while de Cruz argues credit is scarce. [P1][P2][P3]",
+         "evidence_ids": ["P1", "P2", "P3"]},
+        {"P1": {"text": intro},
+         "P2": {"text": "Credit is available.", "contributor_heading": "Dana Banks"},
+         "P3": {"text": "Credit is scarce.", "contributor_heading": "James de Cruz"}},
+    )
+    assert [ids for _, ids in groups] == ([["P1", "P2"], ["P3"]] if accepted else [])

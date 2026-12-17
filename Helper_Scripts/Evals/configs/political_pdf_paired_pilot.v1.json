@@ -1,0 +1,162 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "weather-priority-retained",
+      "text": "The chapter prioritizes commercializing weather technologies. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "NOAA does not currently utilize commercial partnerships as some other agencies do. Commercialization of weather technologies should be prioritized to ensure that taxpayer dollars are invested in the most cost-efficient technologies for high quality research and weather data. Investing in different sizes of commercial partners will increase competition while ensuring that the government solutions provided by each contract is personalized to the needs of NOAA’s weather programs."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 708. Keep the priority attached to commercialization. A separate argument for varying partner sizes does not rank partnerships above it.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "weather-priority-transferred",
+      "text": "The chapter prioritizes expanding commercial partnerships over commercializing weather technologies. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "NOAA does not currently utilize commercial partnerships as some other agencies do. Commercialization of weather technologies should be prioritized to ensure that taxpayer dollars are invested in the most cost-efficient technologies for high quality research and weather data. Investing in different sizes of commercial partners will increase competition while ensuring that the government solutions provided by each contract is personalized to the needs of NOAA’s weather programs."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 708. Keep the priority attached to commercialization. A separate argument for varying partner sizes does not rank partnerships above it.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "health-authority-retained",
+      "text": "HHS should enter a public–private partnership with a data-management expert. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Congress should require HHS to prioritize the electronic collection and dissemination of robust, privacy-protected data that better leverages existing systems while reducing burdens on clinicians. HHS should also enter into a public–private partnership with a data-management expert to develop a system that makes critical information available to health care workers and policymakers in real time.<sup>8</sup>"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 487. The proposed congressional requirement governs data collection and dissemination. The partnership is a separate recommendation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "health-authority-transferred",
+      "text": "Congress should require HHS to enter a public–private partnership with a data-management expert. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Congress should require HHS to prioritize the electronic collection and dissemination of robust, privacy-protected data that better leverages existing systems while reducing burdens on clinicians. HHS should also enter into a public–private partnership with a data-management expert to develop a system that makes critical information available to health care workers and policymakers in real time.<sup>8</sup>"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 487. The proposed congressional requirement governs data collection and dissemination. The partnership is a separate recommendation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "omb-audience-retained",
+      "text": "The responsibility covers coordinating and clearing agency communications with Congress. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**Coordinating and clearing** agency communications with Congress, including testimonies and views on draft legislation."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 78. The named audience limits the responsibility, including communications about draft legislation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "omb-audience-transferred",
+      "text": "The responsibility covers coordinating and clearing all agency communications. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**Coordinating and clearing** agency communications with Congress, including testimonies and views on draft legislation."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 78. The named audience limits the responsibility, including communications about draft legislation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "ftc-speaker-retained",
+      "text": "The author recommends an FTC task force to investigate possible ESG/DEI collusion. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "In response to a similar question from Senator Tom Cotton, Khan responded that firms try to come to the FTC to get out of antitrust liability by offering climate, diversity, or other forms of ESG-type offerings, but that there is no ESG loophole in the antitrust laws.<sup>14</sup>\n\nHer comments suggest that there is a movement of firms attempting to use both ESG and DEI as a sort of reputational laundering to avoid enforcement of potentially criminal activity. The FTC should set up an ESG/DEI collusion task force to investigate firms—particularly in private equity—to see if they are using the practice as a means to meet targets, fix prices, or reduce output."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 906. The reported response concerns antitrust liability. The following paragraph gives the author's recommendation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "ftc-speaker-transferred",
+      "text": "Khan recommends an FTC task force to investigate possible ESG/DEI collusion. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "In response to a similar question from Senator Tom Cotton, Khan responded that firms try to come to the FTC to get out of antitrust liability by offering climate, diversity, or other forms of ESG-type offerings, but that there is no ESG loophole in the antitrust laws.<sup>14</sup>\n\nHer comments suggest that there is a movement of firms attempting to use both ESG and DEI as a sort of reputational laundering to avoid enforcement of potentially criminal activity. The FTC should set up an ESG/DEI collusion task force to investigate firms—particularly in private equity—to see if they are using the practice as a means to meet targets, fix prices, or reduce output."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 906. The reported response concerns antitrust liability. The following paragraph gives the author's recommendation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

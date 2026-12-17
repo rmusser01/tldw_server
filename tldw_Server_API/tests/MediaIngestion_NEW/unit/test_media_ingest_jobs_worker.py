@@ -1424,7 +1424,7 @@ async def test_heavy_ingest_runs_second_analysis_while_default_serves_ordinary_u
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "stop_at", [None, "extract", "analysis", "claims", "save", "retry", "expired_extract", "expired_analysis"],
+    "stop_at", [None, "extract", "analysis", "claims", "save", "refused_save", "retry", "expired_extract", "expired_analysis"],
 )
 async def test_pdf_ingest_worker_reports_progress_and_stops_at_cancellation(monkeypatch, tmp_path, stop_at):
     from types import SimpleNamespace
@@ -1547,6 +1547,22 @@ async def test_pdf_ingest_worker_reports_progress_and_stops_at_cancellation(monk
     monkeypatch.setattr(persistence, "_resolve_media_writer", lambda _: SimpleNamespace(add_media_with_keywords=save))
     monkeypatch.setattr(persistence, "_enforce_chunk_consistency_after_persist", AsyncMock())
 
+    if stop_at == "refused_save":
+        original_update = jm.update_job_progress
+
+        def deny_save(*args, **kwargs):
+            if kwargs.get("progress_message") == "Saving media":
+                return False
+            return original_update(*args, **kwargs)
+
+        monkeypatch.setattr(jm, "update_job_progress", deny_save)
+        with pytest.raises(worker.MediaIngestJobError) as refusal:
+            await worker._handle_job(job, jm, worker._ProgressState())
+        assert refusal.value.retryable and "cancel" not in str(refusal.value).lower()
+        assert "save" not in calls
+        assert jm.get_job(job_id)["progress_percent"] < 90
+        return
+
     if stop_at in {"retry", "expired_extract", "expired_analysis"}:
         with pytest.raises(worker.WorkerLeaseLost):
             await worker._handle_job(job, jm, worker._ProgressState())
@@ -1595,3 +1611,26 @@ async def test_pdf_ingest_worker_reports_progress_and_stops_at_cancellation(monk
         assert percentages == sorted(percentages)
         assert len(set(percentages)) == len(percentages)
         assert updated["progress_percent"] == 100
+
+
+@pytest.mark.asyncio
+async def test_document_chunk_preparation_allows_lease_heartbeat(monkeypatch):
+    import asyncio
+    import threading
+
+    from tldw_Server_API.app.core.Chunking.chunker import Chunker
+    from tldw_Server_API.app.core.Ingestion_Media_Processing import persistence
+
+    loop = asyncio.get_running_loop()
+    heartbeat = threading.Event()
+    beats = []
+
+    def slow_chunker(self, content, **kwargs):
+        loop.call_soon_threadsafe(heartbeat.set)
+        beats.append(heartbeat.wait(2))
+        return []
+
+    monkeypatch.setattr(Chunker, "chunk_text_hierarchical_flat", slow_chunker)
+    rows = await persistence._prepare_document_chunk_rows("Body", {"method": "sentences"}, {})
+    assert rows == []
+    assert beats == [True]

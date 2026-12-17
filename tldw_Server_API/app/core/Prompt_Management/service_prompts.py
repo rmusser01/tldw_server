@@ -67,6 +67,11 @@ class ResolvedServicePrompt:
 
 
 ANSWER_QUALIFICATIONS = (
+    "For each verb, identify its actual subject. Write a separate sentence for each group when the "
+    "participants change. If A and B do one task and B and C do another, never give all tasks to all "
+    "three. Keep collaborators on one task separate from those who direct or carry out another. "
+    "For numbered provisions, cite the complete provision including the end of the sentence. "
+    "If the continuation is missing, omit that detail. "
     "Keep prerequisites in the sentence describing the action, including any required review, "
     "permission or exception. Preserve 'similar' versus 'same'. When the speaker changes or is "
     "unclear, describe the point separately without guessing who said it. "
@@ -77,6 +82,15 @@ FOCUSED_QA_COVERAGE = (
     "Use one self-contained assertion per sentence and cite it locally. If a reference is "
     "unclear, also cite the passage that names the subject or narrow the claim. "
     "Separate speakers and proposals. Use each contributor's own passages for their position. "
+    "For comparisons, first group the IDs by chapter and byline. Draft one side at a time. "
+    "Check each ID against that speaker before returning. Do not borrow a similar idea from "
+    "a different essay. Include each requested role and explain the difference explicitly. "
+    "When comparing responsibilities, identify all groups each actor manages and the position "
+    "each represents before listing secondary examples. "
+    "Preserve who would require what of whom, the exact object of a priority, and any restriction "
+    "on the audience or subject. Keep separately recommended steps outside a mandate. "
+    "For a disputed premise state what the passage reports, then name the actual proposer. "
+    "If needed, say 'The cited passages do not show ...' rather than claim chapter-wide absence. "
     "Limit negative findings to the supplied excerpts. Silence in an excerpt cannot establish "
     "what an entire chapter or document omits. Omit unrelated background and speculation. "
 )

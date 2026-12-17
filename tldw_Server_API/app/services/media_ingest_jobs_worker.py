@@ -791,7 +791,7 @@ async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _P
                 saved_files_info=[{"path": source, "original_filename": input_ref}] if source_kind == "file" else [],
             )
 
-        if cancel_check() or (not publish_progress(90, "finalize") and is_pdf):
+        if cancel_check():
             raise _MediaIngestStopped()
 
         media_id = _require_saved_media(
@@ -799,6 +799,8 @@ async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _P
                 form_data.accept_archives or form_data.accept_mbox or form_data.accept_pst
             ),
         )
+        if not publish_progress(90, "finalize") and is_pdf:
+            raise _MediaIngestStopped()
         skipped = _is_skipped_existing_result(result_item)
 
         if media_id is not None and not skipped and form_data.generate_embeddings:

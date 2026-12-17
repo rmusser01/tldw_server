@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 from contextlib import nullcontext
 from dataclasses import replace
@@ -53,6 +54,22 @@ def _without_pages(metadata: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+def _sentence_end(content: str, end: int, limit: int, page_map: list[dict[str, Any]]) -> int:
+    """Complete a clipped vector tail only within its verified page and paragraph."""
+    if not re.search(r"[A-Za-z]\s*$", content[max(0, end - 16):end]):
+        return end
+    page_end = next((row["end_char"] for row in page_map if row["start_char"] < end < row["end_char"]), end)
+    upper = min(page_end, limit, end + 320)
+    tail = content[end:upper]
+    if not re.match(r"[ \t]*[a-z]", tail):
+        return end
+    # Require an actual boundary in the canonical source, not just the end of the window.
+    match = re.search(r"""[.!?]["'”’)]*(?=\s|$)""", content[end:upper + 1])
+    if not match or match.end() > len(tail) or "\n" in tail[:match.end()]:
+        return end
+    return end + match.end()
+
+
 async def expand_media_context(
     documents: list[Document],
     *,
@@ -63,14 +80,15 @@ async def expand_media_context(
     include_sibling_chunks: bool,
     sibling_window: int,
     verify_locations: bool = False,
+    finish_pdf_sentences: bool = False,
 ) -> tuple[list[Document], dict[str, int]]:
     """Expand exact media seeds in place in ranking, with a per-side character cap.
 
     Neighbor chunks extend the same seed rather than becoming separately ranked
     results. Hidden parents are removed; outdated excerpts remain unexpanded.
     Cancellation stops the worker before its next database read.
-    ``verify_locations`` validates vector locations without expanding text when
-    both context options are disabled.
+    Verification alone preserves the seed. Single-source search may additionally
+    finish a clipped vector sentence without opting into broader parent context.
     """
     stats = {
         "context_expanded_count": 0,
@@ -206,6 +224,11 @@ async def expand_media_context(
                             incorporated.add((media_id, neighbor_start, neighbor_end))
                 if cancelled.is_set():
                     break
+                if (finish_pdf_sentences and verify_locations and not enable_parent_expansion
+                        and not include_sibling_chunks and owner_metadata["type"] == "pdf"
+                        and metadata.get("retrieval_method") == "vector"):
+                    limit = section_end if section_end is not None and section_end >= end else len(content)
+                    expanded_end = _sentence_end(content, end, limit, page_map)
                 spans = page_spans_for_range(page_map, expanded_start, expanded_end)
                 cleaned.update(start_char=expanded_start, end_char=expanded_end)
                 if spans:

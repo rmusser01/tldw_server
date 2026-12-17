@@ -214,3 +214,31 @@ async def test_public_pipeline_retains_both_facets_and_exact_scoped_pages(media_
     assert response.errors == [
         "Vector search unavailable. Use text search while you check the embedding model and rebuild the source index."
     ]
+
+
+@pytest.mark.asyncio
+async def test_comparison_keeps_role_and_direct_agency_statement(media_database):
+    """A crowded first facet must not crowd the second out of hybrid search."""
+    role = "The service coordinator has a dual role managing both regional and local teams."
+    policy = "The steering group reviews operations. ACB should present one position for the Governor."
+    noise = [
+        f"Regional service coordinator staff briefing {index} concerns the Governor and departments. " * 3
+        for index in range(135)
+    ]
+    chunks = []
+    content = ""
+    for text in [*noise, role, policy]:
+        chunks.append({"text": text, "start_char": len(content), "end_char": len(content) + len(text),
+                       "chunk_type": "text", "metadata": {"section_title": "Service Coordinator" if text == role else ""}})
+        content += text + "\n\n"
+    media_id, _, _ = media_database.add_media_with_keywords(
+        title="Operations", media_type="document", content=content, keywords=[], chunks=chunks, owner_user_id=1,
+    )
+    retriever = MediaDBRetriever(str(media_database.db_path), media_db=media_database, config=RetrievalConfig(
+        max_results=8, min_score=.2, use_vector=False, fts_level="chunk",
+    ))
+    query = "Compare how the regional service coordinator and ACB align departments with the Governor."
+    docs = await retriever.retrieve(query, allowed_media_ids=[media_id])
+    assert {role, policy} <= {doc.content for doc in docs[:4]}
+    assert len({doc.id for doc in docs}) == len(docs) <= 8
+    assert all(content[doc.start_char:doc.end_char] == doc.content for doc in docs)

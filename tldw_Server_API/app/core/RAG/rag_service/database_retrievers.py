@@ -701,6 +701,46 @@ def _score_natural_media_chunk(content: str, metadata: dict[str, Any], terms: li
     return min(1.0, relevance + 0.08 * intact + 0.2 * counterpoint)
 
 
+def _comparison_agency(query: str, terms: list[str]) -> str | None:
+    """Recognize an explicit second subject in a natural comparison, not incidental uppercase text."""
+    if not re.search(r"\b(?:compare|contrast)\b", query, re.I):
+        return None
+    match = re.search(r"\b(?i:and|versus|vs\.?)\s+(?:the\s+)?([A-Z]{2,10})\b", query)
+    if match and match[1].lower() in terms:
+        return match[1]
+    return None
+
+
+def _rank_comparison_subjects(docs: list[Document], query: str, agency: str) -> list[Document]:
+    """Reserve one lexical hit per explicit subject before the usual hybrid fusion."""
+    subject = re.compile(rf"\b{re.escape(agency)}\s+(?:should|must|shall|is|would|will|can)\b", re.I)
+    role = re.compile(r"\b(?:roles?|responsible|responsibilities|duties|charged with)\b", re.I)
+    left = query.split(agency, 1)[0].lower()
+    words = left.split()
+    pairs = [f"{a} {b}" for a, b in zip(words, words[1:]) if len(a) > 3 and len(b) > 3]
+
+    def role_match(doc: Document) -> int:
+        body = doc.content.lower()
+        if not role.search(body):
+            return 0
+        heading = re.sub(r"[#*_]", "", str(doc.metadata.get("section_title") or "")).strip().lower()
+        if len(heading.split()) >= 2 and heading in left and heading in body:
+            return 2
+        return int(any(pair in body for pair in pairs))
+
+    named = [doc for doc in docs if subject.search(doc.content)]
+    duties = max(docs, key=role_match, default=None)
+    if not named or duties is None or not role_match(duties):
+        return docs
+    # Favor an explicit statement of duty over passing mentions in the background.
+    direct = max(named, key=lambda doc: (
+        bool(re.search(rf"\b{re.escape(agency)}\s+(?:should|must|shall)\b", doc.content, re.I)), doc.score
+    ))
+    chosen = [duties, direct]
+    by_id = {doc.id: doc for doc in chosen}
+    return [*by_id.values(), *(doc for doc in docs if doc.id not in by_id)]
+
+
 def _rank_media_fragments(docs: list[Document], terms: list[str]) -> list[Document]:
     """Keep an adjacent premise near a continuation without extending either citation."""
     compare = not _COMPARISON_TERMS.isdisjoint(terms)
@@ -1674,10 +1714,21 @@ class MediaDBRetriever(BaseRetriever):
                             if getattr(self.media_db, "backend_type", None) == BackendType.SQLITE
                             else term_query
                         )
+                        agency = _comparison_agency(query, fallback_terms) if kwargs.get("allowed_media_ids") else None
                         chunk_documents, chunk_raw_count = self._retrieve_chunk_fts_with_stats(
                             candidate_query, media_type,
-                            _fallback_query_terms=fallback_terms, **kwargs,
+                            _fallback_query_terms=fallback_terms, _comparison_pool=bool(agency), **kwargs,
                         )
+                        if agency and chunk_documents and not (cancelled and cancelled.is_set()):
+                            # The broad OR query can exhaust its candidate pool on just one actor.
+                            # Reuse the same visibility, media, date and minimum-score constraints.
+                            focused, _ = self._retrieve_chunk_fts_with_stats(
+                                agency.lower(), media_type, _fallback_query_terms=fallback_terms,
+                                _comparison_pool=True, **kwargs,
+                            )
+                            unique = {doc.id: doc for doc in [*focused, *chunk_documents]}
+                            pooled = sorted(unique.values(), key=lambda doc: doc.score, reverse=True)
+                            chunk_documents = _rank_comparison_subjects(pooled, query, agency)[:self.config.max_results]
                         if cancelled is not None and cancelled.is_set():
                             return []
                         if chunk_raw_count > 0:
@@ -1985,7 +2036,8 @@ class MediaDBRetriever(BaseRetriever):
         fallback_terms = kwargs.get("_fallback_query_terms")
         # Rerank only natural-question fallback. Explicit FTS expressions retain
         # their exact matching and scoring policy, including score thresholds.
-        candidate_limit = 128 if fallback_terms else self.config.max_results
+        comparison_pool = bool(kwargs.get("_comparison_pool") and fallback_terms)
+        candidate_limit = 256 if comparison_pool else 128 if fallback_terms else self.config.max_results
         backend_type = getattr(self.media_db, "backend_type", None)
         if backend_type == BackendType.SQLITE:
             # Ensure FTS virtual table exists; rebuild if empty to prime content
@@ -2207,7 +2259,7 @@ class MediaDBRetriever(BaseRetriever):
             docs.append(doc)
 
         if fallback_terms:
-            docs = _rank_media_fragments(docs, fallback_terms)[:self.config.max_results]
+            docs = _rank_media_fragments(docs, fallback_terms)[:candidate_limit if comparison_pool else self.config.max_results]
         return docs, len(rows)
 
     def _retrieve_via_backend(

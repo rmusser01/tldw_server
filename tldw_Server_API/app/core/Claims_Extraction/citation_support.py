@@ -16,7 +16,7 @@ from tldw_Server_API.app.core.RAG.rag_service.types import Document, Verificatio
 from tldw_Server_API.app.core.Sync_Contracts.citation_support_types import MAX_CLAIM_VERIFICATION_BYTES
 
 from .analyze_types import ClaimsAnalyzeCallable
-from .citation_protocol import ASSIGNED_ACTION, NAMED_BODY, NAMED_FUND, ORDERED_COUNTS, needs_confirmation
+from .citation_protocol import ASSIGNED_ACTION, NAMED_BODY, NAMED_FUND, ORDERED_COUNTS, WRITER_VERB, needs_confirmation
 from .citation_syntax import CITATION_RUN, extract_citation_ids
 from .claims_engine import (
     CITATION_CHECKS,
@@ -821,7 +821,14 @@ def _contributor_comparison(unit: dict[str, Any], evidence: Mapping[str, Any]) -
         own = [key for key in ids if person.search(evidence[key].get("contributor_heading") or "")]
         if not own:
             return []
-        grouped.append((part, own))
+        # Both speakers still require independent bylines. An unbylined introduction
+        # can supplement them only when it explicitly quotes one named speaker.
+        direct = re.compile(person.pattern + r'\s+(?:writes|says),?\s+["“][^"”\n]+["”]', re.I)
+        grouped.append((part, [
+            key for key in ids if key in own or (
+                not evidence[key].get("contributor_heading") and direct.search(evidence[key]["text"])
+            )
+        ]))
     left, right = (set(keys) for _, keys in grouped)
     return grouped if left.isdisjoint(right) and left | right == set(ids) else []
 
@@ -832,10 +839,11 @@ def _contributor_conflict(unit: dict[str, Any], evidence: Mapping[str, Any]) -> 
         name = match["name"]
         if name.split()[0] in {"The", "A", "An", "Chapter", "Section", "Congress", "President"}:
             continue
-        # Only enforce bare surnames when the source actually identifies one.
+        # Avoid treating an ordinary subject as a surname without a writer verb or a matching byline.
         cited = [(key, evidence[key]) for key in unit["evidence_ids"]]
         person = re.compile(r"(?<!\w)" + re.escape(name) + r"(?!\w)", re.IGNORECASE)
-        if " " not in name and not any(person.search(item.get("contributor_heading", "")) for _, item in cited):
+        if (" " not in name and not WRITER_VERB.match(unit["text"], match.end("name"))
+                and not any(person.search(item.get("contributor_heading") or "") for _, item in cited)):
             continue
         for key, item in cited:
             heading = item.get("contributor_heading")

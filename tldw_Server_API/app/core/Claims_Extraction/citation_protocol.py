@@ -4,7 +4,10 @@ import re
 
 from .citation_syntax import CITATION_RUN
 
-SUPPORT_PROTOCOL = "propositions-v25"
+SUPPORT_PROTOCOL = "propositions-v26"
+# Match the same personal reporting construction as the byline check.
+WRITER_VERB = re.compile(r"\s+(?:writes|argues|advocates)\b")
+_PRIORITY_ACTION = re.compile(r"\bprioriti[sz](?:e|es|ing)\b", re.I)
 NAMED_FUND = re.compile(r"\b(?:(?:The|Return|Transfer|Use) )?((?:[A-Z][\w-]+ ){2,5}Fund)\b")
 DESIGN_CONDITION = re.compile(r"\bunder (?:either|both|each|the proposed) (?:models?|plans?|options?)\b", re.I)
 _COUNT = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
@@ -37,6 +40,8 @@ def needs_confirmation(text: str) -> bool:
     if any(field in text for field in ("Attributed to:", "Interpretation:", "Limitations:")):
         return False
     prose = CITATION_RUN.sub("", text).strip()
+    if _PRIORITY_ACTION.search(prose):
+        return True
     return needs_scope_comparison(prose) and (len(prose) >= 120 or bool(re.search(r"\b(?:every|any)\b", prose)))
 
 
@@ -48,6 +53,10 @@ def revised_scope(text: str) -> bool:
 def compatible_finding(protocol: str | None, text: str) -> bool:
     """Admit only known protocols and only outside all subsequent change sets."""
     if protocol == SUPPORT_PROTOCOL:
+        return True
+    if WRITER_VERB.search(text) or _PRIORITY_ACTION.search(text) or re.search(r",\s+(?:while|whereas)\s+", text):
+        return False
+    if protocol == "propositions-v25":
         return True
     if DESIGN_CONDITION.search(text) or NAMED_FUND.search(text):
         return False

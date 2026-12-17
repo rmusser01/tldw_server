@@ -664,7 +664,7 @@ def _strict_receipt(text, evidence, status="supported"):
         "evidence": {row["id"]: {"text_sha256": hashlib.sha256(row["quote"].encode()).hexdigest()} for row in evidence}, "limits": {}, "context": {}}
 
 
-@pytest.mark.parametrize("name,count", [("consistency", 12), ("recovery", 16)])
+@pytest.mark.parametrize("name,count", [("consistency", 12), ("recovery", 16), ("paired_pilot", 8), ("comparison_evidence", 8)])
 def test_consistency_panel_has_distinct_paired_controls(name, count):
     from pathlib import Path
 
@@ -1087,3 +1087,20 @@ def test_retrieval_cannot_pass_on_lexical_hits_after_vector_failure(runner_modul
     checks = runner_module.retrieval_checks(body, case, 7, 22)
     assert checks["covered_pages"] == [7]
     assert checks["passed"] is False
+
+
+@pytest.mark.parametrize("count", [119, 120, 180, 181])
+def test_focused_summary_prose_budget(runner_module, count):
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import build_section_extraction_prompt
+
+    question = "Explain the proposal in 120–180 words."
+    prompt, passages = build_section_extraction_prompt("QA", question, "Example.", focused_qa=True)
+    assert "aim for 150" in prompt
+    summary = "1. " + "word " * count + "[P1]."
+    answer = {"summary": summary, "evidence": [{"claim": "word " * 70, "source_span_ids": ["P1"]}]}
+    body = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}
+    checked = runner_module.completion_checks(body, passages, question)
+    assert checked["summary_word_count"] == count
+    assert checked["structured_output_valid"]
+    assert checked["passed"] is (120 <= count <= 180)
+    assert "summary_word_count" not in runner_module.completion_checks(body, passages, "Discuss 120–180 pages.")

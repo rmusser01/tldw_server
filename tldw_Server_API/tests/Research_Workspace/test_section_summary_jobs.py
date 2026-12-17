@@ -2607,3 +2607,19 @@ async def test_unknown_chapter_id_retries_once_against_original_vocabulary(monke
         assert "E99" not in chapter["content"]
     else:
         assert chapter["error_code"] == "unknown_evidence_reference"
+
+
+def test_extraction_and_saved_synthesis_bind_each_verb_to_its_own_group():
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import (
+        build_section_extraction_prompt,
+        build_section_overview_instruction,
+        build_section_reduction_prompt,
+    )
+
+    source = "Officers brief the director. Coordinators schedule events with officers."
+    extraction, _ = build_section_extraction_prompt("Roles", "Explain the roles", source, focused_qa=True)
+    overview = build_section_overview_instruction("summary", "Explain the roles", {"completed": 1})
+    for prompt in (extraction, build_section_reduction_prompt([source]), overview):
+        assert "separate sentence for each group" in prompt
+        assert "collaborators" in prompt
+        assert "complete provision" in prompt
