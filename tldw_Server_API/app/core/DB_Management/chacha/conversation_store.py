@@ -2224,7 +2224,8 @@ class ConversationStore:
             raise
 
     def restore_conversation(
-        self, conversation_id: str, expected_version: int, *, require_already_active: bool = False
+        self, conversation_id: str, expected_version: int, *, require_already_active: bool = False,
+        validate_chat_count: Callable[[int], object] | None = None,
     ) -> bool | None:
         """Restore under current native and permanent receipt-association admission.
 
@@ -2243,6 +2244,8 @@ class ConversationStore:
         try:
             def restore(conn: Any) -> bool:
                 """Restore or acknowledge the current row under its admitted destination."""
+                if validate_chat_count is not None:
+                    self.lock_chat_owner(self._ctx.client_id, conn=conn)
                 restore_columns = (
                     "deleted, version, client_id, scope_type, workspace_id, "
                     "required_projection_version, native_bundle_json, "
@@ -2321,6 +2324,8 @@ class ConversationStore:
                         entity_id=conversation_id,
                     )
 
+                if validate_chat_count is not None:
+                    validate_chat_count(self.count_live_chats_for_owner(self._ctx.client_id, conn=conn))
                 cursor = conn.execute(query, params)
                 if cursor.rowcount == 0:
                     final_state = conn.execute(

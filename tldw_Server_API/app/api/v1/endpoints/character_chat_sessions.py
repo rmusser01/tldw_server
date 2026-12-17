@@ -9067,7 +9067,12 @@ async def restore_chat_session(
             raise _chat_restore_sync_unsupported_error()
 
         exp_ver = expected_version if expected_version is not None else conversation.get("version", 1)
-        db.restore_conversation(chat_id, exp_ver)
+        limits = get_character_rate_limiter()._limits
+        db.restore_conversation(
+            chat_id,
+            exp_ver,
+            validate_chat_count=lambda count: check_chat_limit(current_user.id, count, limits),
+        )
 
         restored = db.get_conversation_by_id(chat_id)
         _verify_chat_ownership(restored, current_user.id, chat_id, scope)
@@ -9570,14 +9575,17 @@ async def persist_streamed_assistant_message(
         # Enforce message cap (+1 assistant)
         validation_degraded: Exception | None = None
         limiter = get_character_rate_limiter()
-        try:
-            current_count = db.count_messages_for_conversation(chat_id)
-            await limiter.check_message_limit(chat_id, current_count + 1)
-        except HTTPException:
-            raise
-        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
-            validation_degraded = exc
-            logger.debug("Non-fatal: message cap check degraded in persist endpoint: {}", exc)
+        # A versioned settlement can replay at capacity. Its locked write below
+        # distinguishes new rows from retries before validating the payload.
+        if body.tldw_history_admission_v1 is None:
+            try:
+                current_count = db.count_messages_for_conversation(chat_id)
+                await limiter.check_message_limit(chat_id, current_count + 1)
+            except HTTPException:
+                raise
+            except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
+                validation_degraded = exc
+                logger.debug("Non-fatal: message cap check degraded in persist endpoint: {}", exc)
 
         metadata_extra = _build_stream_persist_metadata_extra(
             speaker_character_id=resolved_speaker_id,

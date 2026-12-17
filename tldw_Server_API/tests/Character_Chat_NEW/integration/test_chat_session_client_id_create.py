@@ -550,3 +550,26 @@ def test_two_message_completion_is_atomic(owners, monkeypatch, competing_write: 
     retry = client.post(f"{PATH}{CHAT_ID}/complete-v2", json=payload)
     assert retry.status_code == 200, retry.text
     assert owners.first.count_messages_for_conversation(CHAT_ID) == 2
+
+
+def test_restore_admits_only_newly_live_chats_at_owner_limit(owners, monkeypatch):
+    """A restore competes with new chats, but a repeat consumes no extra slot."""
+    db = owners.first
+    client = _client(db, monkeypatch, limiter=CharacterRateLimiter(enabled=False, max_chats_per_user=1))
+    created = _create(client)
+    _trash(client, created.json()["version"])
+    trashed = db.get_conversation_by_id(CHAT_ID, include_deleted=True)
+    other_id = str(uuid.uuid4())
+    other = _create(client, {**BODY, "id": other_id})
+    assert other.status_code == 201, other.text
+    assert client.post(f"{PATH}{other_id}/restore").status_code == 200
+    restore = f"{PATH}{CHAT_ID}/restore"
+    stale = client.post(restore, params={"expected_version": created.json()["version"]})
+    assert stale.status_code == 409, stale.text
+    refused = client.post(restore, params={"expected_version": trashed["version"]})
+    assert refused.status_code == 403, refused.text
+    assert db.get_conversation_by_id(CHAT_ID) is None
+    assert db.get_conversation_by_id(CHAT_ID, include_deleted=True)["version"] == trashed["version"]
+    assert client.delete(f"{PATH}{other_id}", params={"expected_version": other.json()["version"]}).status_code == 204
+    assert client.post(restore).status_code == 200
+    assert client.post(restore).status_code == 200
