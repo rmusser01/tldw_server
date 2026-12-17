@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -6,7 +6,8 @@ import { describe, expect, it, vi } from "vitest";
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens";
 import { OPEN_PROMPT_SELECT_EVENT } from "../playground-cockpit-actions";
 import { ComposerToolbar } from "../ComposerToolbar";
-
+import { useOpenToolsRow } from "../ComposerToolsPanel";
+import { RowsPanel } from "./harness/tools-rows-panel";
 const assistantSelectMock = vi.hoisted(() => vi.fn());
 const promptSelectMock = vi.hoisted(() => vi.fn());
 
@@ -19,6 +20,12 @@ vi.mock("react-i18next", () => ({
 
 vi.mock("antd", () => ({
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  Switch: ({ checked, onChange, disabled, "aria-label": ariaLabel, "data-testid": dataTestId }: {
+    checked?: boolean; onChange?: (value: boolean) => void; disabled?: boolean; "aria-label"?: string; "data-testid"?: string
+  }) => (
+    <button type="button" role="switch" aria-checked={Boolean(checked)} aria-label={ariaLabel}
+      data-testid={dataTestId} disabled={disabled} onClick={() => onChange?.(!checked)} />
+  ),
   Modal: ({ open, children }: { open?: boolean; children: React.ReactNode }) =>
     open ? <div data-testid="toolbar-modal">{children}</div> : null,
 }));
@@ -69,14 +76,9 @@ vi.mock("../playground-features", () => ({
   ParameterPresetsDropdown: () => (
     <div data-testid="parameter-presets-dropdown" />
   ),
-  SystemPromptTemplatesButton: () => <button type="button">Templates</button>,
-  SystemPromptTemplatesModal: () => null,
   SessionCostEstimation: () => <div data-testid="session-cost" />,
 }));
 
-vi.mock("../ComposerToolbarOverflow", () => ({
-  ComposerToolbarOverflow: () => <div data-testid="toolbar-overflow" />,
-}));
 
 const createProps = (
   overrides: Partial<React.ComponentProps<typeof ComposerToolbar>> = {},
@@ -87,32 +89,15 @@ const createProps = (
   isConnectionReady: true,
   isSending: false,
   modelSelectButton: <button type="button">Model selector</button>,
-  mcpControl: <button type="button">MCP</button>,
   sendControl: <button type="button">Send</button>,
   attachmentButton: <button type="button">Attach</button>,
   toolsButton: <button type="button">More tools</button>,
   voiceChatButton: null,
-  modelUsageBadge: null,
-  selectedSystemPrompt: undefined,
-  systemPrompt: "",
-  setSystemPrompt: vi.fn(),
-  setSelectedSystemPrompt: vi.fn(),
-  setSelectedQuickPrompt: vi.fn(),
   temporaryChat: false,
   onToggleTemporaryChat: vi.fn(),
   privateChatLocked: false,
   isFireFoxPrivateMode: false,
   persistenceTooltip: "Persist",
-  contextToolsOpen: false,
-  onToggleKnowledgePanel: vi.fn(),
-  onOpenKnowledgePanel: vi.fn(),
-  webSearch: false,
-  onToggleWebSearch: vi.fn(),
-  hasWebSearch: true,
-  onOpenModelSettings: vi.fn(),
-  modelSummaryLabel: "Model",
-  promptSummaryLabel: "Prompt",
-  researchLaunchButton: null,
   hasDictation: false,
   speechAvailable: false,
   speechUsesServer: false,
@@ -121,11 +106,6 @@ const createProps = (
   voiceChatEnabled: false,
   speechTooltip: "Dictation unavailable",
   onDictationToggle: vi.fn(),
-  onTemplateSelect: vi.fn(),
-  selectedModel: null,
-  currentProvider: "openai",
-  resolvedProviderKey: "openai",
-  messages: [],
   selectedDocumentsCount: 0,
   uploadedFilesCount: 0,
   serverChatId: null,
@@ -160,27 +140,6 @@ const ToolbarHarness = (
 };
 
 describe("calm composer", () => {
-  it("forwards settled tracked model discovery to the existing assistant control", () => {
-    const tracked = vi.fn();
-    const props = createProps({
-      isProMode: true,
-      onTrackedAssistantSelection: tracked,
-      trackedAssistantSelectionLoading: true,
-    });
-    const f = render(<ComposerToolbar {...props} />);
-    expect(assistantSelectMock.mock.lastCall?.[0]).toMatchObject({
-      onTrackedSelection: tracked,
-      trackedSelectionLoading: true,
-    });
-    f.rerender(
-      <ComposerToolbar {...props} trackedAssistantSelectionLoading={false} />,
-    );
-    expect(assistantSelectMock.mock.lastCall?.[0]).toMatchObject({
-      onTrackedSelection: tracked,
-      trackedSelectionLoading: false,
-    });
-  });
-
   it.each([
     { label: "desktop", isMobile: false, isProMode: false },
     { label: "pro", isMobile: false, isProMode: true },
@@ -219,11 +178,7 @@ describe("calm composer", () => {
   );
 
   it("reveals the tool groups with one labelled disclosure", () => {
-    render(
-      <ToolbarHarness
-        modeLauncherButton={<button type="button">Modes</button>}
-      />,
-    );
+    render(<ToolbarHarness toolsPanel={<RowsPanel />} />);
     const toggle = screen.getByRole("button", { name: "Tools" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(toggle);
@@ -231,16 +186,11 @@ describe("calm composer", () => {
     expect(
       screen.getByRole("region", { name: "Composer tools" }),
     ).toHaveAttribute("id", toggle.getAttribute("aria-controls"));
-    expect(screen.getByRole("button", { name: "Modes" })).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "Search & Context" }),
-    ).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "Formatting guide" }),
-    ).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: "Advanced controls" }),
-    ).toBeNull();
+    expect(screen.getByRole("group", { name: "This chat" })).toBeVisible();
+    expect(screen.getByRole("group", { name: "Next message only" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Search & Context" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Modes" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Formatting guide" })).toBeNull();
     fireEvent.click(toggle);
     expect(screen.queryByRole("region", { name: "Composer tools" })).toBeNull();
     expect(
@@ -340,19 +290,6 @@ describe("calm composer", () => {
     expect(onToggleTemporaryChat).not.toHaveBeenCalled();
   });
 
-  it("opens prompt assistance only from Tools", () => {
-    render(
-      <ToolbarHarness
-        promptAssistAction={<button type="button">Improve prompt</button>}
-      />,
-    );
-    expect(screen.queryByRole("button", { name: "Improve prompt" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Tools" }));
-    expect(
-      screen.getByRole("button", { name: "Improve prompt" }),
-    ).toBeVisible();
-  });
-
   it("keeps active dictation visible so it can be stopped with Tools closed", () => {
     const onDictationToggle = vi.fn();
     render(
@@ -376,7 +313,6 @@ describe("calm composer", () => {
       screen.getByTestId("composer-options-toggle"),
       screen.getByTestId("composer-persistence"),
       screen.getByTestId("dictation-button"),
-      screen.getByTestId("knowledge-search-toggle"),
     ]) {
       for (const className of COMPOSER_TOOLBAR_TOKENS.textControl.split(" ")) {
         expect(control).toHaveClass(className);
@@ -389,6 +325,27 @@ describe("calm composer", () => {
   // 400% zoom) the toolbar row collapses behind one "Composer options" button
   // first; the input and Send stay. The layout is measured in
   // e2e/smoke/composer-calm.spec.ts.
+  it("shows Improve just before Send", () => {
+    render(<ComposerToolbar {...createProps({ improveAction: <button type="button">Improve</button> })} />);
+    const slot = screen.getByRole("button", { name: "Improve" }).closest('[data-testid="composer-improve-action"]');
+    expect(slot?.nextElementSibling).toHaveAttribute("data-testid", "composer-inline-send-control");
+  });
+
+  it("shows the token meter beside the model picker", () => {
+    render(<ComposerToolbar {...createProps({ tokenMeter: <button type="button">Token meter</button> })} />);
+    const meter = screen.getByRole("button", { name: "Token meter" });
+    expect(meter.closest("#composer-options-panel")).toBeNull();
+    const slot = meter.closest('[data-testid="composer-token-meter"]');
+    expect(slot?.nextElementSibling).toContainElement(screen.getByRole("button", { name: "Model selector" }));
+  });
+
+  it("hides the token meter on short viewports", () => {
+    render(<ComposerToolbar {...createProps({ tokenMeter: <button type="button">Token meter</button> })} />);
+    expect(
+      screen.getByRole("button", { name: "Token meter" }).closest('[class*="[@media(max-height:500px)]:hidden"]'),
+    ).not.toBeNull();
+  });
+
   it("collapses the toolbar row in short viewports but keeps Send", () => {
     const shortHidden = "[@media(max-height:500px)]:hidden";
     render(<ToolbarHarness hasDictation speechAvailable isListening />);
@@ -434,6 +391,25 @@ describe("calm composer", () => {
     );
   });
 
+  it("keeps the paperclip reachable on short viewports", () => {
+    const onToggleOptions = vi.fn();
+    render(<ComposerToolbar {...createProps({ onToggleOptions })} />);
+    const toggle = screen.getByTestId("composer-short-options-toggle");
+
+    act(() => {
+      window.dispatchEvent(new Event(OPEN_PROMPT_SELECT_EVENT));
+    });
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen
+        .getByRole("button", { name: "Attach" })
+        .closest('[class*="[@media(max-height:500px)]:hidden"]'),
+    ).toBeNull();
+    // Saved prompts open from the paperclip, so Tools stays closed.
+    expect(onToggleOptions).not.toHaveBeenCalled();
+  });
+
   it("controls the whole toolbar it collapses", () => {
     render(<ToolbarHarness />);
     const toggle = screen.getByTestId("composer-short-options-toggle");
@@ -466,75 +442,24 @@ describe("calm composer", () => {
     expect(toggle).toHaveAccessibleDescription("Some hidden options are in use.");
   });
 
-  it("toggles the formatting guide inside Tools", () => {
-    render(<ToolbarHarness optionsExpanded />);
-    const toggle = screen.getByRole("button", { name: "Formatting guide" });
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-pressed", "true");
-  });
-
-  it("uses the active conversation route for prompt assistance", () => {
-    render(
-      <ToolbarHarness
-        optionsExpanded
-        selectedModel="gpt-5-mini"
-        currentProvider="custom-openai"
-        promptAssistContextKey="local:history-42"
-      />,
-    );
-    expect(promptSelectMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        selectedModel: "gpt-5-mini",
-        currentProvider: "custom-openai",
-        promptAssistContextKey: "local:history-42",
-      }),
-    );
-  });
-
-  it("reuses the model recovery event from prompt selection", () => {
-    const listener = vi.fn();
-    window.addEventListener("tldw:open-model-selector", listener);
-    render(<ToolbarHarness optionsExpanded />);
-    const props = promptSelectMock.mock.calls.at(-1)?.[0] as {
-      onSelectModel?: () => void;
-    };
-    props.onSelectModel?.();
-    expect(listener).toHaveBeenCalledOnce();
-    window.removeEventListener("tldw:open-model-selector", listener);
-  });
-
   it("keeps the existing web-search handler behind Tools", () => {
     const onToggleWebSearch = vi.fn();
     render(
-      <ToolbarHarness optionsExpanded onToggleWebSearch={onToggleWebSearch} />,
+      <ToolbarHarness optionsExpanded toolsPanel={<RowsPanel onToggleWebSearch={onToggleWebSearch} />} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Web search" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Web search" }));
     expect(onToggleWebSearch).toHaveBeenCalledOnce();
   });
 
-  it("does not offer web search without the server capability", () => {
-    render(<ToolbarHarness optionsExpanded hasWebSearch={false} />);
-    expect(screen.queryByRole("button", { name: "Web search" })).toBeNull();
+  it("can't turn web search on without the server capability, and says why", () => {
+    render(<ToolbarHarness optionsExpanded toolsPanel={<RowsPanel hasWebSearch={false} />} />);
+    const toggle = screen.getByRole("switch", { name: "Web search" });
+    expect(toggle).toBeDisabled();
+    expect(screen.getByText("This server doesn't offer web search")).toBeInTheDocument();
   });
 
   // CC-09: the Pro presets read as named styles, not four bare icons; on a
   // phone they stay compact (named for assistive tech) so Tools fits.
-  it("names the Pro generation-style presets inside Tools", () => {
-    const { unmount } = render(<ToolbarHarness isProMode optionsExpanded />);
-    expect(screen.getByTestId("parameter-presets")).toHaveAttribute(
-      "data-compact",
-      "false",
-    );
-    unmount();
-
-    render(<ToolbarHarness isProMode isMobile optionsExpanded />);
-    expect(screen.getByTestId("parameter-presets")).toHaveAttribute(
-      "data-compact",
-      "true",
-    );
-  });
-
   // CC-11: '@' mentions work only in the extension with tab mentions on.
   it("names '@' mentions in the shortcut hint only where they work", () => {
     const { unmount } = render(<ToolbarHarness />);
@@ -548,16 +473,16 @@ describe("calm composer", () => {
 });
 
 describe("composer starter events", () => {
-  it.each(["tldw:open-assistant-select", "tldw:open-prompt-select"])(
-    "reveals a hidden selector for %s",
-    (name) => {
-      render(<ToolbarHarness />);
-      fireEvent(window, new CustomEvent(name));
-      expect(
-        screen.getByRole("region", { name: "Composer tools" }),
-      ).toBeVisible();
-    },
-  );
+  // Modes is gone; its keyboard shortcut opens Tools. The assistant picker opens in Character & scene.
+  it("opens Tools for the old Modes shortcut", () => {
+    render(<ToolbarHarness toolsPanel={<RowsPanel />} />);
+    act(() => {
+      window.dispatchEvent(new CustomEvent("tldw:toggle-mode-launcher"));
+    });
+    expect(
+      screen.getByRole("region", { name: "Composer tools" }),
+    ).toBeVisible();
+  });
 });
 
 describe("composer keyboard disclosure", () => {
@@ -573,70 +498,43 @@ describe("composer keyboard disclosure", () => {
   });
 });
 
-describe("composer context review actions", () => {
-  it.each([
-    {
-      id: "rolePlayIdentity",
-      label: "Character",
-      value: "Mira",
-      opensSetup: true,
-    },
-    { id: "character", label: "Character", value: "Mira", opensSetup: true },
-    {
-      id: "rolePlayBehavior",
-      label: "System prompt",
-      value: "Story instructions",
-      opensSetup: false,
-    },
-    {
-      id: "rolePlayScene",
-      label: "Scene draft",
-      value: "A quiet library",
-      opensSetup: false,
-    },
-  ])(
-    "keeps neutral selected $id visible and actionable with Tools closed",
-    (selection) => {
-      const action = vi.fn();
-      const setup = vi.fn();
-      render(
-        <ToolbarHarness
-          rolePlayActions={{ onOpenRolePlaySetup: setup }}
-          contextItems={[
-            {
-              id: selection.id,
-              label: selection.label,
-              value: selection.value,
-              tone: "neutral",
-              onClick: action,
-            },
-          ]}
-        />,
-      );
-      const chip = screen.getByTitle(`${selection.label}: ${selection.value}`);
-      expect(chip).toBeVisible();
-      fireEvent.click(chip);
-      expect(selection.opensSetup ? setup : action).toHaveBeenCalledOnce();
-      fireEvent.click(screen.getByTestId("composer-options-toggle"));
-      expect(screen.getAllByText(selection.value)).toHaveLength(1);
-      if (selection.opensSetup) expect(action).not.toHaveBeenCalled();
-    },
+// PlaygroundForm wires every chip body through useOpenToolsRow (Stage 4, Task 19, finding 7).
+const ChipToRowHarness = () => {
+  const [expanded, setExpanded] = React.useState(false);
+  const openRow = useOpenToolsRow(expanded, setExpanded);
+  return (
+    <ComposerToolbar
+      {...createProps({})}
+      optionsExpanded={expanded}
+      onToggleOptions={() => setExpanded(!expanded)}
+      toolsPanel={<RowsPanel webSearch />}
+      contextItems={[
+        { id: "webSearch", label: "Web search", value: "On", tone: "active", onClick: () => openRow("webSearch") },
+      ]}
+    />
   );
+};
 
-  it("opens attached context instead of closing an already open search panel", () => {
-    const onOpenKnowledgePanel = vi.fn();
-    const onToggleKnowledgePanel = vi.fn();
+describe("composer context review actions", () => {
+  it("opens Tools and focuses the row when a chip is clicked", async () => {
+    render(<ChipToRowHarness />);
+    expect(screen.queryByRole("region", { name: "Composer tools" })).toBeNull();
+    fireEvent.click(screen.getByTitle("Web search: On"));
+    await waitFor(() => expect(screen.getByTestId("web-search-toggle")).toHaveFocus());
+    expect(document.getElementById("composer-options-panel")).toBeVisible();
+  });
+
+  it("drops neutral chips from the strip now that every selection chip is active", () => {
     render(
       <ToolbarHarness
-        contextToolsOpen
-        uploadedFilesCount={2}
-        onOpenKnowledgePanel={onOpenKnowledgePanel}
-        onToggleKnowledgePanel={onToggleKnowledgePanel}
+        contextItems={[
+          { id: "character", label: "Character", value: "Mira", tone: "neutral", onClick: vi.fn() },
+          { id: "instructions", label: "Instructions", value: "Typed", tone: "active", onClick: vi.fn() },
+        ]}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: /files/ }));
-    expect(onOpenKnowledgePanel).toHaveBeenCalledExactlyOnceWith("context");
-    expect(onToggleKnowledgePanel).not.toHaveBeenCalled();
+    expect(screen.queryByTitle("Character: Mira")).toBeNull();
+    expect(screen.getByTitle("Instructions: Typed")).toBeVisible();
   });
 
   it("keeps at-rest budget readouts out of Tools and surfaces them only as warnings", () => {
@@ -658,70 +556,24 @@ describe("composer context review actions", () => {
   it.each([false, true])(
     "keeps one Search & Context name and shows open state without renaming (open %s)",
     (open) => {
-      render(<ToolbarHarness optionsExpanded contextToolsOpen={open} />);
+      render(<ToolbarHarness optionsExpanded toolsPanel={<RowsPanel contextToolsOpen={open} />} />);
       const toggle = screen.getByTestId("knowledge-search-toggle");
       expect(toggle).toHaveAccessibleName("Search & Context");
       expect(toggle).toHaveAttribute("aria-expanded", String(open));
       expect(toggle).not.toHaveAttribute("aria-pressed");
-      expect(toggle.className.includes("bg-primary/10")).toBe(open);
     },
   );
 
   // The muted text class won over text-primaryStrong in the stylesheet, so an
   // "on" toggle showed only a faint tint (seen in the 2026-12-10 review).
-  it("gives every on toggle the primary text colour without the muted one", async () => {
-    const user = userEvent.setup();
-    render(
-      <ToolbarHarness
-        optionsExpanded
-        contextToolsOpen
-        webSearch
-        hasDictation
-        speechAvailable
-        isListening
-      />,
-    );
-    await user.click(screen.getByTestId("composer-formatting-guide-toggle"));
-    for (const id of [
-      "knowledge-search-toggle",
-      "web-search-toggle",
-      "composer-formatting-guide-toggle",
-      "dictation-button",
-    ]) {
-      const toggle = screen.getByTestId(id);
-      expect(toggle).toHaveClass("text-primaryStrong");
-      expect(toggle).not.toHaveClass("text-text-muted");
-    }
+  it("gives every on toggle the primary text colour without the muted one", () => {
+    render(<ToolbarHarness hasDictation speechAvailable isListening />);
+    // The Tools rows use switches, which show their state; the toolbar's own toggle keeps the colour rule.
+    const toggle = screen.getByTestId("dictation-button");
+    expect(toggle).toHaveClass("text-primaryStrong");
+    expect(toggle).not.toHaveClass("text-text-muted");
   });
 
-  it("names Chat settings in sentence case like its neighbours", () => {
-    render(<ToolbarHarness optionsExpanded />);
-    expect(
-      screen.getByRole("button", { name: "Chat settings" }),
-    ).toBeVisible();
-  });
-
-  it("keeps session insights actionable inside Tools", () => {
-    const onClick = vi.fn();
-    render(
-      <ToolbarHarness
-        optionsExpanded
-        contextItems={[
-          {
-            id: "sessionUsage",
-            label: "Session",
-            value: "120 tokens",
-            tone: "neutral",
-            onClick,
-          },
-        ]}
-      />,
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Session: 120 tokens" }),
-    );
-    expect(onClick).toHaveBeenCalledOnce();
-  });
 });
 
 const AudioHarness = ({ mode }: { mode: "dictation" | "voice" }) => {

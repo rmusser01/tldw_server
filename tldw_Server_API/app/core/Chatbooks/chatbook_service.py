@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from graphlib import TopologicalSorter
 from pathlib import Path, PurePosixPath
-from collections.abc import Callable
+from collections.abc import Callable, Set
 from typing import Any, TextIO
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -130,6 +130,7 @@ from .openwebui_hydration import (
     OpenWebUIHydrationScope,
     extract_openwebui_hydration_references,
     hydrate_image_reference,
+    iter_openwebui_import_metadata,
     register_non_image_reference,
     resolve_openwebui_file_path,
     validate_openwebui_data_root,
@@ -167,6 +168,8 @@ _CHATBOOK_SCOPE_COUNT_EXCEPTIONS: tuple[type[BaseException], ...] = (
 )
 
 _CHATBOOK_TEMPLATE_MODES = {"pass_through", "render_on_export", "render_on_import"}
+# Same-title local chats compared when looking for an earlier import of an archive chat.
+_REIMPORT_CANDIDATE_LIMIT = 20
 MAX_OPENWEBUI_HYDRATION_RESPONSE_ITEMS = 1000
 ManifestImportPathIndex = dict[tuple[str, str], tuple[str | None, str]]
 
@@ -224,6 +227,18 @@ class ChatbookJobLimits:
     exports_per_day: float | None = None
     imports_per_day: float | None = None
     concurrent_jobs: float | None = None
+
+
+@dataclass(frozen=True)
+class _LocalChatMatch:
+    """The local chat an archive chat matched on import: by id, or as an earlier import.
+
+    ``message_ids`` is set only for an earlier import: the local chat's message ids,
+    in the order the archive lists the messages they matched.
+    """
+
+    conversation_id: str
+    message_ids: tuple[str, ...] | None = None
 
 
 def record_failed_import_result(job: ImportJob, result: Any) -> None:
@@ -710,7 +725,8 @@ class ChatbookService:
             path.relative_to(base)
         except ValueError as exc:
             raise SecurityError("Chatbook export path escaped export directory") from exc
-        return path
+        from .leased_execution import export_target
+        return export_target(path)
 
     async def _new_work_dir(self, prefix: str, timestamp: str) -> Path:
         """Create a temporary work directory inside the user chatbook temp directory."""
@@ -2312,6 +2328,9 @@ class ChatbookService:
         """
         if async_mode:
             return False, "Async continuation exports are not yet supported", None
+        from ..DB_Management import notes_purge_exports
+
+        purge_epoch = await asyncio.to_thread(notes_purge_exports.epoch, self.db)
 
         work_dir: Path | None = None
         output_path: Path | None = None
@@ -2416,6 +2435,7 @@ class ChatbookService:
                 await f.write(json.dumps(manifest.to_dict(), indent=2, ensure_ascii=False))
             await self._create_zip_archive_async(work_dir, output_path)
 
+            await asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
             return True, "Continuation chatbook created successfully", str(output_path)
 
         except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, sqlite3.Error, BackendDatabaseError) as e:
@@ -2706,6 +2726,9 @@ class ChatbookService:
         Returns:
             Tuple of (success, message, file_path)
         """
+        from ..DB_Management import notes_purge_exports
+
+        purge_epoch = await asyncio.to_thread(notes_purge_exports.epoch, self.db)
         work_dir: Path | None = None
         output_path: Path | None = None
         try:
@@ -2895,6 +2918,7 @@ class ChatbookService:
             # Store file path in job record (will be retrieved by job_id)
             # No direct filename access for security
 
+            await asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
             return True, "Chatbook created successfully", str(output_path)
 
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
@@ -3096,6 +3120,7 @@ class ChatbookService:
         if async_mode:
             # Create job and run asynchronously
             job_id = str(uuid4())
+            source_uuid = uuid4()
             job = ImportJob(
                 job_id=job_id,
                 user_id=self.user_id,
@@ -3103,6 +3128,7 @@ class ChatbookService:
                 chatbook_path=file_token,
                 metadata={
                     "source_format": source_format_value,
+                    "jobs_source_uuid": str(source_uuid),
                     **(
                         {"source_filename": safe_source_filename}
                         if safe_source_filename
@@ -3142,6 +3168,7 @@ class ChatbookService:
                     "import_embeddings": effective_import_embeddings,
                 }
                 job_created = self._core_jobs.create_job(
+                    job_uuid=source_uuid,
                     domain="chatbooks",
                     queue="default",
                     job_type="import",
@@ -3397,6 +3424,8 @@ class ChatbookService:
                 *args: Any,
                 **kwargs: Any,
             ) -> None:
+                from .leased_execution import starting_import_writes
+                starting_import_writes()
                 before_successful = import_status.successful_items
                 import_fn(*args, **kwargs)
                 imported_count = import_status.successful_items - before_successful
@@ -3600,6 +3629,8 @@ class ChatbookService:
             result.setdefault("errors", []).append("Account restore payload was invalid.")
             return False, "Account profile and settings restore failed", result
 
+        from .leased_execution import starting_import_writes
+        starting_import_writes()
         try:
             restored = await self._restore_account_state_payloads(account_payloads)
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
@@ -4206,28 +4237,10 @@ class ChatbookService:
     def _count_openwebui_attachment_refs(self, conversation_id: str) -> int:
         """Count preserved OpenWebUI attachment references for one imported conversation."""
         count = 0
-        offset = 0
-        page_size = 500
-        while True:
-            messages = self.db.get_messages_for_conversation(
-                conversation_id,
-                limit=page_size,
-                offset=offset,
-            )
-            if not messages:
-                break
-            message_ids = [str(message["id"]) for message in messages if message.get("id") is not None]
-            metadata_by_message_id = self.db.get_message_metadata_map(message_ids)
-            for message_id in message_ids:
-                metadata = metadata_by_message_id.get(message_id)
-                extra = metadata.get("extra") if isinstance(metadata, dict) else None
-                openwebui_import = extra.get("openwebui_import") if isinstance(extra, dict) else None
-                refs = openwebui_import.get("attachment_refs") if isinstance(openwebui_import, dict) else None
-                if isinstance(refs, list):
-                    count += len(refs)
-            if len(messages) < page_size:
-                break
-            offset += page_size
+        for _, import_meta in iter_openwebui_import_metadata(self.db, conversation_id):
+            refs = import_meta.get("attachment_refs")
+            if isinstance(refs, list):
+                count += len(refs)
         return count
 
     @staticmethod
@@ -4619,7 +4632,10 @@ class ChatbookService:
                     chat_warnings.append(
                         f"OpenWebUI chat {chat.external_ref} skipped {skipped_for_role} unsupported or empty messages."
                     )
-                if not importable_messages:
+                if importable_messages:
+                    from .leased_execution import starting_import_writes
+                    starting_import_writes()
+                else:
                     result["failed_chats"] += 1
                     result["skipped_messages"] += chat_skipped_messages
                     result["warnings"].extend(chat_warnings)
@@ -4821,7 +4837,10 @@ class ChatbookService:
                     chat_warnings.append(
                         f"OpenWebUI chat {chat.external_ref} skipped {skipped_for_role} unsupported or empty messages."
                     )
-                if not importable_messages:
+                if importable_messages:
+                    from .leased_execution import starting_import_writes
+                    starting_import_writes()
+                else:
                     result["failed_chats"] += 1
                     result["skipped_messages"] += chat_skipped_messages
                     result["warnings"].extend(chat_warnings)
@@ -5569,7 +5588,7 @@ class ChatbookService:
             cutoff -= timedelta(hours=age_threshold_hours)
             cutoff_str = cutoff.strftime("%Y-%m-%d %H:%M:%S.%f")
             deleted_count = 0
-            no_progress_batches = 0
+            from .leased_execution import sweep_import
 
             # --- Phase 1: clean files for terminal-state jobs ---
             terminal_statuses = (
@@ -5590,14 +5609,8 @@ class ChatbookService:
                     if not results:
                         break
                     for row in results:
-                        if isinstance(row, dict):
-                            chatbook_path = row.get("chatbook_path")
-                        else:
-                            chatbook_path = row[1] if len(row) > 1 else None
-
-                        if chatbook_path:
-                            deleted_count += self._try_delete_import_file(chatbook_path)
-
+                        job_id = row["job_id"] if isinstance(row, dict) else row[0]
+                        deleted_count += sweep_import(self, job_id, status_val)
                     offset += len(results)
                     if len(results) < batch_size:
                         break
@@ -5606,40 +5619,22 @@ class ChatbookService:
             stale_statuses = (
                 ImportStatus.PENDING.value,
                 ImportStatus.VALIDATING.value,
+                ImportStatus.IN_PROGRESS.value,
             )
             for status_val in stale_statuses:
-                cursor = self.db.execute_query(
-                    "SELECT job_id, chatbook_path FROM import_jobs "
-                    "WHERE user_id = ? AND status = ? AND created_at < ? "
-                    "LIMIT ?",
-                    (self.user_id, status_val, cutoff_str, batch_size),
-                )
-                results = self._fetch_results(cursor)
-                for row in (results or []):
-                    if isinstance(row, dict):
-                        job_id = row.get("job_id")
-                        chatbook_path = row.get("chatbook_path")
-                    else:
-                        job_id = row[0] if row else None
-                        chatbook_path = row[1] if len(row) > 1 else None
-
-                    if chatbook_path:
-                        deleted_count += self._try_delete_import_file(chatbook_path)
-
-                    if job_id:
-                        try:
-                            self.db.execute_query(
-                                "UPDATE import_jobs SET status = ?, error_message = ? "
-                                "WHERE job_id = ?",
-                                (
-                                    ImportStatus.FAILED.value,
-                                    "Marked failed by orphan cleanup (stale job)",
-                                    job_id,
-                                ),
-                                commit=True,
-                            )
-                        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-                            logger.warning(f"Failed to mark stale import job {job_id} as failed: {e}")
+                after = ""
+                while True:
+                    cursor = self.db.execute_query(
+                        "SELECT job_id FROM import_jobs WHERE user_id = ? AND status = ? "
+                        "AND created_at < ? AND job_id > ? ORDER BY job_id LIMIT ?",
+                        (self.user_id, status_val, cutoff_str, after, batch_size),
+                    )
+                    results = self._fetch_results(cursor)
+                    for row in results:
+                        after = row["job_id"] if isinstance(row, dict) else row[0]
+                        deleted_count += sweep_import(self, after, status_val)
+                    if len(results) < batch_size:
+                        break
 
             # --- Phase 3: scan import_dir and temp_dir for untracked files ---
             for scan_dir in (self.import_dir, self.temp_dir):
@@ -5659,21 +5654,28 @@ class ChatbookService:
                         except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
                             continue
 
-                        # Check if any job references this file (by absolute path or token)
-                        token_ref = self._build_import_file_token(entry.resolve())
-                        cursor = self.db.execute_query(
-                            "SELECT 1 FROM import_jobs WHERE user_id = ? AND (chatbook_path = ? OR chatbook_path = ?) LIMIT 1",
-                            (self.user_id, str(entry), token_ref),
-                        )
-                        refs = self._fetch_results(cursor)
-                        if not refs:
-                            # No job references this file — orphan
-                            try:
-                                entry.unlink()
-                                deleted_count += 1
-                                logger.debug(f"Removed orphaned import file: {entry}")
-                            except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-                                logger.warning(f"Failed to remove orphaned import file {entry}: {e}")
+                        from .leased_execution import _reader_lock
+                        reader = _reader_lock(self, entry)
+                        if not reader.acquire():
+                            continue
+                        try:
+                            # Check if any job references this file (by absolute path or token)
+                            token_ref = self._build_import_file_token(entry.resolve())
+                            cursor = self.db.execute_query(
+                                "SELECT 1 FROM import_jobs WHERE user_id = ? AND (chatbook_path = ? OR chatbook_path = ?) LIMIT 1",
+                                (self.user_id, str(entry), token_ref),
+                            )
+                            refs = self._fetch_results(cursor)
+                            if not refs:
+                                # No job references this file — orphan
+                                try:
+                                    entry.unlink()
+                                    deleted_count += 1
+                                    logger.debug(f"Removed orphaned import file: {entry}")
+                                except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
+                                    logger.warning(f"Failed to remove orphaned import file {entry}: {e}")
+                        finally:
+                            reader.release()
                 except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
                     logger.warning(f"Error scanning {scan_dir} for orphaned imports: {e}")
 
@@ -6819,75 +6821,237 @@ class ChatbookService:
         conv_name: str,
         canonical_id: str,
         incoming_hash: str,
-        use_canonical_id_conflict: bool,
+        incoming_messages: list[dict[str, Any]],
+        base_path: Path,
+        max_img_bytes: int,
+        conflict_resolution: ConflictResolution,
+        status: ImportJob,
+        claimed_local_ids: Set[str] = frozenset(),
+        written_local_ids: Set[str] = frozenset(),
+    ) -> tuple[str, str | None, str, _LocalChatMatch | None]:
+        """Resolve id divergence and title conflicts before creating/updating a conversation.
+
+        A chat that carries an id conflicts with the local chat of that id (decision
+        42). Imported chats get new local ids, so when no local chat has the id, a live
+        local chat with the same title and the same messages is taken to be an earlier
+        import of it and conflicts too, unless it is in ``claimed_local_ids``: the
+        chats this import has already written or matched. A same-title chat with other
+        messages is a different chat and imports beside it. Title matching alone is
+        kept for chats without an id (``canonical_id`` empty), but a chat in
+        ``written_local_ids``, which this import wrote, is never their conflict.
+
+        Returns ``(disposition, overwrite_target_id, resolved_conv_name, match)`` where
+        ``disposition`` is ``"proceed"`` or ``"skip"`` and ``match`` is the local chat
+        matched by id or as an earlier import, if any.
+        """
+        if not canonical_id:
+            existing = self._other_conversation_titled(conv_name, written_local_ids)
+            return (*self._title_conflict_disposition(bool(existing), conv_name, conflict_resolution, status), None)
+
+        existing_by_id = None
+        try:
+            candidate = self.db.get_conversation_by_id(canonical_id)
+            if isinstance(candidate, dict):
+                existing_by_id = candidate
+        except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
+            existing_by_id = None
+
+        if existing_by_id is not None:
+            return (
+                *self._id_conflict_disposition(
+                    canonical_id, existing_by_id, conv_name, incoming_hash, conflict_resolution, status
+                ),
+                _LocalChatMatch(canonical_id),
+            )
+
+        # No local chat has this id. A same-title chat is a different chat unless it
+        # holds the same messages: then it is an earlier import of this one.
+        earlier_import = self._find_earlier_conversation_import(
+            conv_name, incoming_messages, claimed_local_ids, base_path=base_path, max_img_bytes=max_img_bytes, status=status
+        )
+        disposition, overwrite_target_id, conv_name = self._title_conflict_disposition(
+            earlier_import is not None, conv_name, conflict_resolution, status
+        )
+        if earlier_import is not None:
+            outcome = "skipped" if disposition == "skip" else f"imported as duplicate '{conv_name}'"
+            status.warnings.append(
+                f"Earlier import detected for canonical conversation ID {canonical_id} "
+                f"(local conversation {earlier_import.conversation_id}); {outcome}."
+            )
+        return disposition, overwrite_target_id, conv_name, earlier_import
+
+    def _id_conflict_disposition(
+        self,
+        canonical_id: str,
+        existing_by_id: dict[str, Any],
+        conv_name: str,
+        incoming_hash: str,
         conflict_resolution: ConflictResolution,
         status: ImportJob,
     ) -> tuple[str, str | None, str]:
-        """Resolve canonical-ID divergence and title conflicts before creating/updating a conversation.
-
-        Returns ``(disposition, overwrite_target_id, resolved_conv_name)`` where
-        ``disposition`` is ``"proceed"`` or ``"skip"``.
-        """
-        existing_by_id = None
-        if canonical_id and use_canonical_id_conflict:
-            try:
-                candidate = self.db.get_conversation_by_id(canonical_id)
-                if isinstance(candidate, dict):
-                    existing_by_id = candidate
-            except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                existing_by_id = None
-
-        if existing_by_id is not None:
-            existing_msgs, _, _ = self._get_conversation_messages_paged(canonical_id)
-            enriched_existing_msgs: list[dict[str, Any]] = []
-            for em in (existing_msgs or []):
-                item = dict(em)
-                mid = item.get("id")
-                if mid and hasattr(self.db, "get_message_metadata"):
-                    try:
-                        meta = self.db.get_message_metadata(mid) or {}
-                    except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                        meta = {}
-                    if meta.get("tool_calls"):
-                        item["tool_calls"] = meta["tool_calls"]
-                    if meta.get("extra"):
-                        item["extra_metadata"] = meta["extra"]
-                enriched_existing_msgs.append(item)
-            existing_hash = self._compute_conversation_content_hash(
-                existing_by_id.get("title") or "", enriched_existing_msgs
-            )
-            if existing_hash != incoming_hash:
-                if conflict_resolution == ConflictResolution.SKIP:
-                    status.skipped_items += 1
-                    status.warnings.append(
-                        f"Divergent content detected for canonical conversation ID {canonical_id}; skipped."
-                    )
-                    return "skip", None, conv_name
-                if conflict_resolution == ConflictResolution.RENAME:
-                    conv_name = self._generate_unique_name(conv_name, "conversation")
-                    status.warnings.append(
-                        f"Divergent content detected for canonical conversation ID {canonical_id}; imported as duplicate branch '{conv_name}'."
-                    )
-                    return "proceed", None, conv_name
-                status.warnings.append(
-                    f"Divergent content detected for canonical conversation ID {canonical_id}; overwriting existing conversation per overwrite policy."
-                )
-                return "proceed", canonical_id, conv_name
+        """Apply the conflict policy to a chat whose id a local chat has, warning on divergence."""
+        existing_msgs, _, _ = self._get_conversation_messages_paged(canonical_id)
+        enriched_existing_msgs: list[dict[str, Any]] = []
+        for em in (existing_msgs or []):
+            item = dict(em)
+            mid = item.get("id")
+            if mid and hasattr(self.db, "get_message_metadata"):
+                try:
+                    meta = self.db.get_message_metadata(mid) or {}
+                except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
+                    meta = {}
+                if meta.get("tool_calls"):
+                    item["tool_calls"] = meta["tool_calls"]
+                if meta.get("extra"):
+                    item["extra_metadata"] = meta["extra"]
+            enriched_existing_msgs.append(item)
+        existing_hash = self._compute_conversation_content_hash(
+            existing_by_id.get("title") or "", enriched_existing_msgs
+        )
+        if existing_hash != incoming_hash:
             if conflict_resolution == ConflictResolution.SKIP:
                 status.skipped_items += 1
+                status.warnings.append(
+                    f"Divergent content detected for canonical conversation ID {canonical_id}; skipped."
+                )
                 return "skip", None, conv_name
             if conflict_resolution == ConflictResolution.RENAME:
                 conv_name = self._generate_unique_name(conv_name, "conversation")
+                status.warnings.append(
+                    f"Divergent content detected for canonical conversation ID {canonical_id}; imported as duplicate branch '{conv_name}'."
+                )
                 return "proceed", None, conv_name
+            status.warnings.append(
+                f"Divergent content detected for canonical conversation ID {canonical_id}; overwriting existing conversation per overwrite policy."
+            )
             return "proceed", canonical_id, conv_name
-
-        existing = self._get_conversation_by_name(conv_name)
-        if existing and conflict_resolution == ConflictResolution.SKIP:
+        if conflict_resolution == ConflictResolution.SKIP:
             status.skipped_items += 1
             return "skip", None, conv_name
-        if existing and conflict_resolution == ConflictResolution.RENAME:
+        if conflict_resolution == ConflictResolution.RENAME:
+            conv_name = self._generate_unique_name(conv_name, "conversation")
+            return "proceed", None, conv_name
+        return "proceed", canonical_id, conv_name
+
+    def _other_conversation_titled(self, title: str, exclude_ids: Set[str]) -> str | None:
+        """Return a live chat of the owner with exactly ``title`` that is not in ``exclude_ids``."""
+        rows = self.db.conversation_store.recent_chats_with_title(title, limit=len(exclude_ids) + 1)
+        return next((str(row["id"]) for row in rows if str(row["id"]) not in exclude_ids), None)
+
+    def _title_conflict_disposition(
+        self,
+        conflicting: bool,
+        conv_name: str,
+        conflict_resolution: ConflictResolution,
+        status: ImportJob,
+    ) -> tuple[str, str | None, str]:
+        """Apply the conflict policy to a chat that matched a local chat other than by id."""
+        if conflicting and conflict_resolution == ConflictResolution.SKIP:
+            status.skipped_items += 1
+            return "skip", None, conv_name
+        if conflicting and conflict_resolution == ConflictResolution.RENAME:
             conv_name = self._generate_unique_name(conv_name, "conversation")
         return "proceed", None, conv_name
+
+    @staticmethod
+    def _message_turn(role: Any, content: Any) -> tuple[str, str]:
+        """One message as the re-import check compares it: role lowercased and trimmed, text right-trimmed."""
+        return str(role or "user").strip().lower(), str(content if content is not None else "").rstrip()
+
+    @staticmethod
+    def _turn_images(
+        primary: bytes | bytearray | memoryview | None, mime: str | None, images: list[dict[str, Any]]
+    ) -> tuple[tuple[str, bytes], ...]:
+        """Compare primary and ordered image contents without keeping the archive's blobs in memory."""
+        ordered = [(img["image_mime_type"], hashlib.sha256(img["image_data"]).digest()) for img in images]
+        if primary is not None:
+            ordered.insert(0, (mime or "application/octet-stream", hashlib.sha256(primary).digest()))
+        elif ordered:
+            # The message store also promotes the first extra image to the primary slot.
+            ordered.insert(0, ordered[0])
+        return tuple(ordered)
+
+    def _find_earlier_conversation_import(
+        self,
+        title: str,
+        messages: list[dict[str, Any]],
+        exclude_ids: Set[str],
+        *,
+        base_path: Path,
+        max_img_bytes: int,
+        status: ImportJob,
+    ) -> _LocalChatMatch | None:
+        """Return the owner's live chat that is an earlier import of an archive chat, if any.
+
+        A candidate has exactly ``title`` and, in stored order, the same messages as
+        the archive lists: the same normalized role, text and bundled images. Ids,
+        parents, timestamps and metadata are not compared, so chats in
+        ``exclude_ids`` are never candidates: the import passes the chats it has
+        written or matched, so it never takes a chat it just wrote for an earlier
+        import of another archive chat, and one local chat stands for one archive chat
+        at most. Only the ``_REIMPORT_CANDIDATE_LIMIT`` most recently modified other
+        candidates are read; an earlier import older than those is not found and the
+        chat imports as new. Among those, the oldest match wins (by ``created_at``,
+        then id): an import writes an archive's chats in archive order, so twin chats
+        that the fingerprint cannot tell apart each pair with the copy they made.
+        Copies written in the same millisecond tie and pair by id.
+        An archive chat with no messages never matches: it carries nothing to tell
+        it from another empty chat with the title.
+        """
+        turns = []
+        for message in messages:
+            role = message.get("role") or message.get("sender") or message.get("author") or message.get("from")
+            content = message.get("content")
+            if content is None:
+                content = message.get("message")
+            if content is None:
+                content = message.get("text")
+            turns.append(self._message_turn(role, content))
+        if not turns:
+            return None
+        try:
+            candidates = self.db.conversation_store.recent_chats_with_title(
+                title, limit=_REIMPORT_CANDIDATE_LIMIT + len(exclude_ids)
+            )
+            window = [row for row in candidates if str(row["id"]) not in exclude_ids][:_REIMPORT_CANDIDATE_LIMIT]
+            archive_images = None
+            for candidate_id in self._oldest_first(window):
+                # One message more than the archive has is enough to tell a longer chat apart.
+                rows = self.db.message_store.get_messages_for_conversation(candidate_id, limit=len(turns) + 1)
+                if [self._message_turn(row.get("sender"), row.get("content")) for row in rows] != turns:
+                    continue
+                if archive_images is None:
+                    archive_images = []
+                    for message in messages:
+                        primary, images = self._load_message_image_attachments(
+                            attachments=message.get("attachments") or [],
+                            base_path=base_path,
+                            max_img_bytes=max_img_bytes,
+                            status=status,
+                        )
+                        data, mime = primary or (None, None)
+                        archive_images.append(self._turn_images(data, mime, images))
+                if all(
+                    self._turn_images(row.get("image_data"), row.get("image_mime_type"), row.get("images") or []) == expected
+                    for row, expected in zip(rows, archive_images, strict=True)
+                ):
+                    return _LocalChatMatch(candidate_id, tuple(str(row["id"]) for row in rows))
+        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning(f"Earlier-import lookup for an archive chat failed; importing it as new: {exc}")
+        return None
+
+    def _oldest_first(self, rows: list[Any]) -> list[str]:
+        """Order conversation rows by creation, oldest first, then by id; return their ids.
+
+        ``created_at`` is parsed rather than compared as stored: SQLite keeps it as
+        text that is not always in one format. An unreadable one sorts last.
+        """
+
+        def age(row: Any) -> tuple[bool, datetime, str]:
+            created = self._normalize_timestamp_to_naive(self._parse_timestamp(row["created_at"]))
+            return created is None, created or datetime.min, str(row["id"])
+
+        return [str(row["id"]) for row in sorted(rows, key=age)]
 
     def _load_message_image_attachments(
         self,
@@ -6982,6 +7146,14 @@ class ChatbookService:
                         if (raw_parent and raw_fork_msg)
                         else None
                     )
+                    if not resolved_fork_msg and raw_fork_msg and resolved_parent and resolved_parent == raw_parent:
+                        # The parent was kept by its id (skipped as already local), so its
+                        # archive message ids are local ids too: keep the one in that chat.
+                        kept = tx_conn.execute(
+                            "SELECT id FROM messages WHERE id = ? AND conversation_id = ? AND deleted = FALSE",
+                            (raw_fork_msg, raw_parent),
+                        ).fetchone()
+                        resolved_fork_msg = raw_fork_msg if kept else None
                     tx_conn.execute(
                         "UPDATE conversations SET root_id = ?, parent_conversation_id = ?, "
                         "forked_from_message_id = ? WHERE id = ? AND client_id = ?",
@@ -7104,7 +7276,17 @@ class ChatbookService:
             manifest_path_index = self._build_manifest_import_path_index(manifest)
         local_conv_map: dict[str, str] = conversation_id_map if conversation_id_map is not None else {}
         local_msg_map: dict[tuple[str, str], str] = message_id_map if message_id_map is not None else {}
+        # Fork lineage only: archive ids of chats skipped as earlier imports, mapped to the
+        # local chats they matched. Kept out of the maps above, which other content links to.
+        lineage_conv_aliases: dict[str, str] = {}
+        lineage_msg_aliases: dict[tuple[str, str], str] = {}
         pending_lineage: list[dict[str, str | None]] = []
+        # Local chats this run has written or matched to an archive chat: none of them is
+        # an earlier import of another archive chat. Exports key each chat by its id, so a
+        # local chat whose id is an archive key belongs to that archive chat (decision 42).
+        claimed_local_ids: set[str] = set(local_conv_map.values()) | {str(key) for key in conversation_ids}
+        # The chats this run has written; none is a title conflict for a chat without an id.
+        written_local_ids: set[str] = set(local_conv_map.values())
         manifest_version = getattr(manifest, "version", None)
         use_canonical_id_conflict = manifest_version in (
             ChatbookVersion.V1_1,
@@ -7173,15 +7355,32 @@ class ChatbookService:
                     conv_name, messages
                 )
                 canonical_id = str(conv_data.get("id") or conv_id or "").strip()
-                disposition, overwrite_target_id, conv_name = self._resolve_conversation_import_conflict(
-                    conv_name=conv_name,
-                    canonical_id=canonical_id,
-                    incoming_hash=incoming_hash,
-                    use_canonical_id_conflict=use_canonical_id_conflict,
-                    conflict_resolution=conflict_resolution,
-                    status=status,
+                # The chat's own id decides conflicts. The manifest key stands in for it
+                # only from 1.1 on; a 1.0 key may be any archive-local name.
+                chat_id = str(conv_data.get("id") or "").strip() or (
+                    canonical_id if use_canonical_id_conflict else ""
                 )
+                disposition, overwrite_target_id, conv_name, match = (
+                    self._resolve_conversation_import_conflict(
+                        conv_name=conv_name,
+                        canonical_id=chat_id,
+                        incoming_hash=incoming_hash,
+                        incoming_messages=messages,
+                        base_path=extract_dir.resolve(),
+                        max_img_bytes=max_img_bytes,
+                        conflict_resolution=conflict_resolution,
+                        status=status,
+                        claimed_local_ids=claimed_local_ids,
+                        written_local_ids=written_local_ids,
+                    )
+                )
+                if match:
+                    claimed_local_ids.add(match.conversation_id)
                 if disposition == "skip":
+                    if match and match.message_ids is not None:
+                        self._alias_earlier_import_lineage(
+                            {str(conv_id), canonical_id} - {""}, match, messages, lineage_conv_aliases, lineage_msg_aliases
+                        )
                     continue
 
                 # Neutral fallback is restricted to explicit neutral_chat or v1.1+ character_id=None;
@@ -7310,6 +7509,8 @@ class ChatbookService:
 
                 if new_conv_id:
                     status.successful_items += 1
+                    claimed_local_ids.add(new_conv_id)
+                    written_local_ids.add(new_conv_id)
                     local_conv_map[str(conv_id)] = new_conv_id
                     if canonical_id and canonical_id != str(conv_id):
                         local_conv_map[canonical_id] = new_conv_id
@@ -7332,10 +7533,32 @@ class ChatbookService:
 
         self._reconcile_imported_fork_lineage(
             pending_lineage=pending_lineage,
-            local_conv_map=local_conv_map,
-            local_msg_map=local_msg_map,
+            local_conv_map={**lineage_conv_aliases, **local_conv_map},
+            local_msg_map={**lineage_msg_aliases, **local_msg_map},
             status=status,
         )
+
+    @staticmethod
+    def _alias_earlier_import_lineage(
+        archive_keys: set[str],
+        match: _LocalChatMatch,
+        messages: list[dict[str, Any]],
+        conv_aliases: dict[str, str],
+        msg_aliases: dict[tuple[str, str], str],
+    ) -> None:
+        """Point fork lineage at the local chat an archive chat was skipped as an earlier import of.
+
+        A chat skipped by id keeps its forks' links because its archive chat and
+        message ids are the local ids (``_reconcile_imported_fork_lineage`` falls back
+        to them). An earlier import has other ids, so its forks resolve through these
+        aliases instead. Its messages matched in order, so the archive's message ids
+        map to the local ones by position.
+        """
+        for key in archive_keys:
+            conv_aliases[key] = match.conversation_id
+            for message, local_message_id in zip(messages, match.message_ids or (), strict=True):
+                if isinstance(message, dict) and message.get("id") is not None:
+                    msg_aliases[(key, str(message["id"]))] = local_message_id
 
     def _import_notes(
         self,
@@ -7350,6 +7573,9 @@ class ChatbookService:
         message_id_map: dict[tuple[str, str], str] | None = None,
     ):
         """Import notes from chatbook."""
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_owner_notes_reads
+
+        protected_notes = require_owner_notes_reads(self.user_id)
         template_settings = self._resolve_template_settings(manifest)
         if manifest_path_index is None:
             manifest_path_index = self._build_manifest_import_path_index(manifest)
@@ -7382,6 +7608,16 @@ class ChatbookService:
             status.processed_items += 1
 
             try:
+                if protected_notes:
+                    require_owner_notes_reads(self.user_id)
+                    reserved = self.db.get_connection().execute(
+                        "SELECT 1 FROM notes_purged_identities WHERE owner_user_id=? AND note_id=?",
+                        (self.user_id, str(note_id)),
+                    ).fetchone()
+                    if reserved or self.db.get_note_by_id(str(note_id), include_deleted=True) is not None:
+                        status.skipped_items += 1
+                        status.warnings.append("A reserved or existing Notes identity was skipped.")
+                        continue
                 # Find note file
                 note_file, note_path = self._resolve_manifest_import_file(
                     extract_dir,
@@ -7465,7 +7701,7 @@ class ChatbookService:
                             "message_id": message_id,
                         },
                     )
-                    new_note_id = stable_note_id("chatbook-import", key)
+                    new_note_id = str(note_id) if protected_notes else stable_note_id("chatbook-import", key)
                     capture_note_upsert(
                         coordinator,
                         note_id=new_note_id,
@@ -7479,6 +7715,7 @@ class ChatbookService:
                 else:
                     new_note_id = self.db.add_note(
                         title=note_title, content=note_content, conversation_id=conversation_id, message_id=message_id,
+                        **({"note_id": str(note_id)} if protected_notes else {}),
                     )
 
                 if new_note_id:
@@ -8665,13 +8902,30 @@ class ChatbookService:
             self._check_chatbook_job_admission("import", limits)
             self._save_import_job(job, commit=False)
 
-    def _save_export_job(self, job: ExportJob, *, commit: bool = True):
+    def _save_active_job(self, job):
+        """Lock the existing owner row before replacing it, leaving terminal/deleted rows alone."""
+        if isinstance(job, ImportJob):
+            guard = "UPDATE import_jobs SET status=status WHERE job_id=? AND user_id=? AND status IN ('pending','validating','in_progress')"
+            save = self._save_import_job
+        else:
+            guard = "UPDATE export_jobs SET status=status WHERE job_id=? AND user_id=? AND status IN ('pending','in_progress')"
+            save = self._save_export_job
+        with self.db.transaction():
+            cursor = self.db.execute_query(guard, (job.job_id, self.user_id), commit=False)
+            if cursor.rowcount != 1:
+                return False
+            save(job, commit=False)
+            return True
+
+    def _save_export_job(self, job: ExportJob, *, commit: bool = True, active_only: bool = False) -> bool:
         """Save export job to database.
 
         Note: Uses execute_query with commit=True by default, which handles its own transaction.
         Previous _with_transaction wrapper was removed because it created a separate
         connection that didn't share the transaction with execute_query's connection.
         """
+        if active_only:
+            return self._save_active_job(job)
         try:
             if job.status == ExportStatus.COMPLETED:
                 job.progress_percentage = 100
@@ -8710,6 +8964,7 @@ class ChatbookService:
                 self._serialize_job_timestamp(job.expires_at),
                 json.dumps(job.metadata or {}, ensure_ascii=False)
             ), commit=commit)
+            return True
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error saving export job: {e}")
             raise
@@ -8857,13 +9112,15 @@ class ChatbookService:
             logger.error(f"Traceback: {traceback.format_exc()}")
             return None
 
-    def _save_import_job(self, job: ImportJob, *, commit: bool = True):
+    def _save_import_job(self, job: ImportJob, *, commit: bool = True, active_only: bool = False) -> bool:
         """Save import job to database.
 
         Note: Uses execute_query with commit=True by default, which handles its own transaction.
         Previous _with_transaction wrapper was removed because it created a separate
         connection that didn't share the transaction with execute_query's connection.
         """
+        if active_only:
+            return self._save_active_job(job)
         try:
             if job.status == ImportStatus.COMPLETED:
                 job.progress_percentage = 100
@@ -8903,6 +9160,7 @@ class ChatbookService:
                 job.skipped_items, json.dumps(job.conflicts), json.dumps(job.warnings),
                 json.dumps(job.metadata or {}, ensure_ascii=False)
             ), commit=commit)
+            return True
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error saving import job: {e}")
             raise
@@ -9116,7 +9374,8 @@ class ChatbookService:
             return False
 
         job.status = ExportStatus.CANCELLED
-        self._save_export_job(job)
+        if not self._save_export_job(job, active_only=True) and self._get_export_job(job_id).status != ExportStatus.CANCELLED:
+            return False
         # Best-effort cancel of in-process task
         task = self._tasks.pop(job_id, None)
         if task:
@@ -9152,7 +9411,8 @@ class ChatbookService:
         if job.status in [ImportStatus.COMPLETED, ImportStatus.FAILED]:
             return False
         job.status = ImportStatus.CANCELLED
-        self._save_import_job(job)
+        if not self._save_import_job(job, active_only=True) and self._get_import_job(job_id).status != ImportStatus.CANCELLED:
+            return False
         task = self._tasks.pop(job_id, None)
         if task:
             with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
@@ -9172,6 +9432,8 @@ class ChatbookService:
                         pass
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
             pass
+        from .leased_execution import retire_cancelled_import
+        retire_cancelled_import(self, job)
         return True
 
     def delete_export_job(self, job_id: str, delete_file: bool = True) -> bool:

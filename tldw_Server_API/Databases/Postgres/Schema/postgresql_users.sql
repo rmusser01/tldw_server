@@ -198,6 +198,13 @@ CREATE TABLE IF NOT EXISTS ingestion_source_state (
     FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS ingestion_source_schedule_occurrences (
+    source_id BIGINT PRIMARY KEY REFERENCES ingestion_sources(id) ON DELETE CASCADE,
+    due_at BIGINT NOT NULL,
+    queue TEXT NOT NULL,
+    dispatch_until BIGINT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS ingestion_source_attempts (
     source_id BIGINT NOT NULL REFERENCES ingestion_sources(id) ON DELETE CASCADE,
     job_uuid TEXT NOT NULL,

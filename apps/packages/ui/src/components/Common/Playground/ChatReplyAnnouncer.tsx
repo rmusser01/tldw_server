@@ -2,7 +2,7 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 
 type ChatReplyAnnouncer = {
-  /** Say a reply finished. `key` names the reply, so a repeat call is ignored. */
+  /** Say a generation finished. A repeated call for that completion is ignored. */
   announceComplete: (key: string) => void
 }
 
@@ -17,6 +17,52 @@ const ChatReplyAnnouncerContext = React.createContext<ChatReplyAnnouncer | null>
 /** The transcript's announcer, or null where a surface has none. */
 export const useChatReplyAnnouncer = () =>
   React.useContext(ChatReplyAnnouncerContext)
+
+export function useChatReplyCompletion({
+  replyId,
+  variant,
+  generating,
+  successful
+}: {
+  replyId: string | null
+  variant: number
+  generating: boolean
+  successful: boolean
+}) {
+  const instanceId = React.useId()
+  const startedReply = React.useRef<string | null>(null)
+  const sequence = React.useRef(0)
+  const [completion, setCompletion] = React.useState<{
+    replyId: string
+    variant: number
+    key: string
+  } | null>(null)
+
+  React.useEffect(() => {
+    if (replyId !== null && generating) {
+      // A view change while generation is active cannot give it a new owner.
+      startedReply.current ??= replyId
+      setCompletion(null)
+      return
+    }
+
+    const originalReply = startedReply.current
+    startedReply.current = null
+    if (replyId === null || originalReply !== replyId || !successful) {
+      setCompletion(null)
+      return
+    }
+
+    sequence.current += 1
+    setCompletion({ replyId, variant, key: `${instanceId}:${sequence.current}` })
+    const timer = setTimeout(() => setCompletion(null), ANNOUNCEMENT_CLEAR_MS)
+    return () => clearTimeout(timer)
+  }, [generating, instanceId, replyId, successful, variant])
+
+  return !generating && successful && completion && completion.replyId === replyId && completion.variant === variant
+    ? completion.key
+    : null
+}
 
 /**
  * The transcript's completion announcement (AX-11). The message log is a

@@ -42,6 +42,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.postgres_profile_version_schema import (
     ensure_postgres_profile_version_on_connection,
+    lock_postgres_profile_version_migration,
     validate_postgres_profile_version_on_connection,
 )
 from tldw_Server_API.app.core.AuthNZ.profile_candidate_schema import (
@@ -60,6 +61,7 @@ from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 from tldw_Server_API.app.core.AuthNZ.sqlite_profile_version_schema import (
     validate_sqlite_profile_version_database,
 )
+from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import USAGE_ROLLUP_RETENTION_DDL
 from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
     POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
 )
@@ -932,6 +934,42 @@ def _sqlite_parameters(args: tuple[Any, ...]) -> Any | None:
     )
     return parameters if isinstance(parameters, dict) else tuple(parameters)
 
+
+async def _repair_provider_usage_triggers(conn: aiosqlite.Connection) -> None:
+    """Narrow legacy timestamp triggers within the serialized SQLite bootstrap."""
+    async with conn.execute(
+        """
+        SELECT name, sql FROM sqlite_master WHERE type='trigger'
+        AND name IN ('update_user_provider_secrets_timestamp', 'update_org_provider_secrets_timestamp')
+        """
+    ) as cursor:
+        definitions = {name: " ".join(sql.lower().split()) for name, sql in await cursor.fetchall()}
+    if "after update on user_provider_secrets" in definitions.get("update_user_provider_secrets_timestamp", ""):
+        await conn.execute("DROP TRIGGER update_user_provider_secrets_timestamp")
+        await conn.execute(
+            """
+            CREATE TRIGGER update_user_provider_secrets_timestamp
+            AFTER UPDATE OF provider, encrypted_blob, key_hint, metadata, revoked_at ON user_provider_secrets
+            FOR EACH ROW WHEN NEW.updated_at IS OLD.updated_at
+            BEGIN
+                UPDATE user_provider_secrets SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;
+            END
+            """
+        )
+    if "after update on org_provider_secrets" in definitions.get("update_org_provider_secrets_timestamp", ""):
+        await conn.execute("DROP TRIGGER update_org_provider_secrets_timestamp")
+        await conn.execute(
+            """
+            CREATE TRIGGER update_org_provider_secrets_timestamp
+            AFTER UPDATE OF provider, encrypted_blob, key_hint, metadata, revoked_at ON org_provider_secrets
+            FOR EACH ROW WHEN NEW.updated_at IS OLD.updated_at
+            BEGIN
+                UPDATE org_provider_secrets SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;
+            END
+            """
+        )
+
+
 class DatabasePool:
     """Database connection pool manager supporting both PostgreSQL and SQLite"""
 
@@ -945,6 +983,7 @@ class DatabasePool:
         self._sqlite_uri: bool = False
         self._read_only = False
         self._sqlite_memory_anchor: sqlite3.Connection | None = None
+        self._repository_readiness = None
         self._initialized = False
         self._lock = asyncio.Lock()
         # Track the event loop this pool is attached to (Postgres only)
@@ -1214,6 +1253,8 @@ class DatabasePool:
                         await validate_postgres_profile_candidate_schema(conn)
                         return
 
+                    # Index DDL must not lock organizations before the migration lock.
+                    await lock_postgres_profile_version_migration(conn)
                     if schema_available:
                         logger.info("Ensuring PostgreSQL schema...")
                         schema_sql = schema_file.read_text()
@@ -1235,6 +1276,7 @@ class DatabasePool:
                     from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
                         native_quota_schema_statements,
                     )
+                    await conn.execute(USAGE_ROLLUP_RETENTION_DDL)
                     for statement in native_quota_schema_statements(postgres=True):
                         await conn.execute(statement)
                     await ensure_postgres_profile_version_on_connection(conn)
@@ -1291,7 +1333,9 @@ class DatabasePool:
 
                 # Serialize legacy column discovery and ALTER across concurrently starting pools.
                 await conn.execute("BEGIN IMMEDIATE")
+                await _repair_provider_usage_triggers(conn)
                 await migrate_sqlite_ingestion_sources(conn)
+                await conn.execute(USAGE_ROLLUP_RETENTION_DDL)
                 for statement in native_quota_schema_statements(postgres=False):
                     await conn.execute(statement)
                 await conn.commit()
@@ -1335,15 +1379,20 @@ class DatabasePool:
         *,
         acquire_timeout_seconds: float | None = None,
         read_only: bool = False,
+        repeatable_read: bool = False,
     ):
-        """Open a write transaction or a stable, read-only snapshot."""
+        """Open a transaction, optionally retaining one snapshot across reads and writes."""
         if not self._initialized:
             await self.initialize()
-        async with self._transaction_context(acquire_timeout_seconds, read_only=read_only) as conn:
+        async with self._transaction_context(
+            acquire_timeout_seconds, read_only=read_only, repeatable_read=repeatable_read,
+        ) as conn:
             yield conn
 
     @asynccontextmanager
-    async def _transaction_context(self, acquire_timeout_seconds: float | None, *, read_only: bool):
+    async def _transaction_context(
+        self, acquire_timeout_seconds: float | None, *, read_only: bool, repeatable_read: bool,
+    ):
         """Implement backend-specific transaction lifecycle and translation."""
         committed = False
         postgres_pool = self.pool
@@ -1369,7 +1418,8 @@ class DatabasePool:
             if acquired and primary_failure is None:
                 try:
                     transaction_context = (
-                        conn.transaction(isolation="repeatable_read", readonly=True) if read_only else conn.transaction()
+                        conn.transaction(isolation="repeatable_read", readonly=read_only)
+                        if read_only or repeatable_read else conn.transaction()
                     )
                     await transaction_context.__aenter__()
                     transaction_entered = True
@@ -1879,6 +1929,7 @@ class DatabasePool:
                 self._sqlite_memory_anchor.close()
                 self._sqlite_memory_anchor = None
             self._initialized = False
+            self._repository_readiness = None
         logger.info("Database pool closed")
         if cancelled:
             raise asyncio.CancelledError
@@ -2152,6 +2203,7 @@ async def execute_migration(migration_sql: str) -> bool:
     try:
         pool = await get_db_pool()
         await pool.execute(migration_sql)
+        pool._repository_readiness = None
         logger.info("Migration executed successfully")
         return True
     except _AUTHNZ_DB_NONCRITICAL_EXCEPTIONS as e:

@@ -149,6 +149,7 @@ export const AUDITED_ROOT_ROUTE_PATHS = [
   "/media-trash",
   "/items",
   "/collections",
+  "/personal-collections",
   "/reading",
   "/notes",
   "/shared",
@@ -369,7 +370,7 @@ export const ROUTE_METADATA = [
     availability: webAndExtension,
     nav: "hidden",
     requiresBackend: true,
-    rationale: "Consolidated into unified /chat workspace-bound workbench (ADR-151 / Horizon 3)."
+    rationale: "Compatibility redirect to the unified /chat workbench for workspace source staging and runtime status (ADR-151 / Horizon 3)."
   }),
   defineRoute({
     path: "/knowledge",
@@ -418,11 +419,13 @@ export const ROUTE_METADATA = [
     path: "/research-workspace",
     label: "Research Workspace",
     group: "workspace",
-    surface: "labs_beta",
+    surface: "default_self_hosted",
     availability: webAndExtension,
-    nav: "secondary",
+    nav: "primary",
+    commandPalette: "show",
     requiresBackend: true,
-    rationale: "Research workspace and source orchestration route."
+    rationale:
+      "Canonical first-slice research workbench (ADR-007, ADR-145) for source corpora, grounded chat, evidence inspection, and Studio outputs."
   }),
   defineRoute({
     path: "/explainer",
@@ -583,17 +586,29 @@ export const ROUTE_METADATA = [
     group: "media_library",
     surface: "advanced_self_hosted",
     requiresBackend: true,
-    rationale: "Compatibility redirect folded into Reading List (/reading)."
+    rationale: "Compatibility redirect folded into Reading Lists (/reading)."
   }),
   defineRoute({
     path: "/collections",
-    label: "Reading List",
+    label: "Reading Lists",
     group: "media_library",
     surface: "default_self_hosted",
     availability: webAndExtension,
     nav: "secondary",
     requiresBackend: true,
     rationale: "Reading list, highlights, templates, and digest workspace."
+  }),
+  defineRoute({
+    path: "/personal-collections",
+    label: "Personal collections",
+    group: "media_library",
+    surface: "default_self_hosted",
+    availability: webAndExtension,
+    nav: "secondary",
+    commandPalette: "show",
+    requiresAuth: true,
+    requiresBackend: true,
+    rationale: "Edit named collections of ordered references to personal library items."
   }),
   defineRoute({
     path: "/reading",
@@ -1737,16 +1752,6 @@ export const ROUTE_METADATA = [
     requiresH1: false,
     h1ExceptionReason: "Pre-governance page pending heading audit.",
     rationale: "Knowledge thread route addressed by thread id."
-  }),
-  defineRoute({
-    path: "/prototype-workspaces",
-    label: "Prototype Workspaces",
-    group: "workspace",
-    surface: "labs_beta",
-    smoke: "manual",
-    requiresH1: false,
-    h1ExceptionReason: "Pre-governance page pending heading audit.",
-    rationale: "Prototype workspace experiments route."
   }),
   defineRoute({
     path: "/scheduled-tasks/results",

@@ -299,7 +299,7 @@ Story choice selection appends `choice_selected` instead of `user_turn`. Its pay
 When a session has resolved visual state, scene responses also include render-ready asset payloads:
 
 - `background`: approved background asset payload for `current_background_item_id`, including `item_id`, `slot_key`, `content_url`, labels, dimensions, and storage metadata where available.
-- `depth`: approved depth companion payload for `current_depth_item_id`, when present.
+- `depth`: approved depth companion for the visible background. A background change resets the previous depth layer. If a saved depth ID belongs to a different background, the scene returns no depth image. Dialogue-only updates preserve the current pair.
 - `active_sprites`: approved sprite asset payloads for the current character staging.
 
 Visual directive event behavior:
@@ -307,6 +307,8 @@ Visual directive event behavior:
 - `visual_directive_requested`: appended for each model/runtime visual directive considered by the backend.
 - `visual_directive_applied`: appended when the directive resolves to an approved manifest item; replay uses this to restore background, depth, and sprite state.
 - `visual_directive_rejected`: appended when the directive cannot be resolved safely. The event payload includes `code=visual_directive_rejected`, `reason`, the original directive context, and `scene_version`.
+
+The WebUI adds pointer parallax only when an approved uploaded or estimated depth map names the visible background and both decoded images have matching dimensions. White pixels move furthest. Touch devices, reduced motion, missing WebGL 2 support, unreadable textures and images over 4096 pixels on either axis fall back to the static background. The effect never moves sprites, text or choices.
 
 Custom frontends should prefer `scene_state.background`, `scene_state.depth`, and `scene_state.active_sprites` from VN Play responses instead of calling VN asset-pack internals directly for runtime rendering.
 

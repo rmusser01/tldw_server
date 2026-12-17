@@ -283,6 +283,9 @@ async def test_discovery_cold_snapshot_store_leaves_asgi_responsive(tmp_path):
         return True
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as client:
+        # Warm the real rate-limit/auth dependencies, not the snapshot store.
+        assert (await client.get("/api/v1/research/sources")).status_code == 200
+        assert not entered.is_set()
         task = asyncio.create_task(
             client.post("/api/v1/research/discovery/search", json={"query": "papers", "source_ids": ["openalex"]})
         )

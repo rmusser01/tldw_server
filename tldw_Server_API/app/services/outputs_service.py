@@ -39,7 +39,8 @@ _OUTPUTS_DB_FALLBACK_EXCEPTIONS = (
     ValueError,
 )
 _OUTPUTS_TEMPLATE_EXCEPTIONS = (
-    KeyError,
+    ArithmeticError,
+    LookupError,
     TemplateError,
     TypeError,
     ValueError,
@@ -72,6 +73,10 @@ def _normalize_template_syntax(template_str: str) -> str:
     return out
 
 
+class OutputTemplateError(ValueError):
+    """The supplied output template could not be compiled or rendered."""
+
+
 def render_output_template(template_str: str, context: dict[str, Any]) -> str:
     """Render output templates with a shared sandbox and normalization."""
     try:
@@ -79,8 +84,7 @@ def render_output_template(template_str: str, context: dict[str, Any]) -> str:
         template = _OUTPUT_TEMPLATE_ENV.from_string(normalized)
         return template.render(**context)
     except _OUTPUTS_TEMPLATE_EXCEPTIONS as exc:
-        logger.error("outputs: template render failed: {}", exc)
-        return template_str
+        raise OutputTemplateError("Template rendering failed") from exc
 
 
 def build_items_context_from_content_items(rows: Iterable[Any]) -> list[dict[str, Any]]:
@@ -383,6 +387,7 @@ async def _write_tts_audio_file(
     tts_voice: str | None,
     tts_speed: float | None,
     template_row=None,
+    user_id: int | None = None,
 ) -> None:
     try:
         from tldw_Server_API.app.api.v1.schemas.audio_schemas import OpenAISpeechRequest
@@ -408,7 +413,7 @@ async def _write_tts_audio_file(
         req.speed = tpl_speed
     total = 0
     with open(path, "wb") as fh:
-        async for chunk in tts.generate_speech(req):
+        async for chunk in tts.generate_speech(req, user_id=user_id):
             if isinstance(chunk, (bytes, bytearray)):
                 fh.write(chunk)
                 total += len(chunk)
@@ -745,18 +750,27 @@ def group_items(
     return result
 
 
+def group_watchlist_items(
+    items: list[dict[str, Any]], options: dict[str, Any], *, source_name_map: dict[int, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Apply the same saved grouping settings during initial rendering and deferred enrichment."""
+    return group_items(
+        items,
+        group_by=options.get("group_by", "tag"),
+        multi_tag_mode=options.get("multi_tag_mode", "primary"),
+        custom_rules=options.get("custom_rules"),
+        ungrouped_label=options.get("ungrouped_label", "Uncategorized"),
+        sort_groups_by=options.get("sort_groups_by", "name"),
+        source_name_map=source_name_map,
+    )
+
+
 def build_source_name_map(db: Any, source_ids: list[int]) -> dict[int, str]:
-    """Resolve source IDs to names from the watchlists DB."""
-    name_map: dict[int, str] = {}
+    """Resolve source names in owner-scoped batches, retaining the default label for missing sources."""
     if not source_ids:
-        return name_map
-    for sid in source_ids:
-        try:
-            source = db.get_source(sid)
-            name_map[sid] = getattr(source, "name", None) or f"Source {sid}"
-        except Exception:
-            name_map[sid] = f"Source {sid}"
-    return name_map
+        return {}
+    sources = db.get_sources_by_ids(source_ids)
+    return {sid: getattr(sources.get(sid), "name", None) or f"Source {sid}" for sid in source_ids}
 
 
 # ---------------------------------------------------------------------------

@@ -353,6 +353,7 @@ const scripting = {
 const tts = {
   speak: (_utterance: string, _options?: Record<string, unknown>) => {},
   stop: () => {},
+  isSpeaking: async () => false,
   getVoices: async () => []
 }
 
