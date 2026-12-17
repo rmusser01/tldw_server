@@ -14,6 +14,18 @@ const report = { version: 1, text_sha256: claimTextHash(text), verdict: "needs_r
   findings: [{ id: "C1", text, start: 0, end: text.length, evidence_ids: ["E1.1.1"], status: "unsupported", reason: "The source attributes the proposal to the chapter, not this person." }],
   evidence: { "E1.1.1": { text_sha256: "a".repeat(64), media_id: 7, page_spans: [{ page_number: 352 }] } }, limits: {}, context: {} }
 describe("citation-support review", () => {
+  it("shows a placement warning independently of support in review and export", () => {
+    const answer = "The council acts. The mayor signs [E1.1.1]"
+    const checked = { ...report, text_sha256: claimTextHash(answer), verdict: "supported",
+      coverage: { ...report.coverage, supported: 1 },
+      findings: [{ ...report.findings[0], text: answer, end: answer.length, status: "supported", reason: "Both supported" }],
+      citation_review: [{ start: 0, end: answer.length, reason: "shared_trailing_citation" }] }
+    render(<MemoryRouter><ClaimVerificationPanel text={answer} report={checked} /></MemoryRouter>)
+    expect(screen.getByText("Needs review")).toBeTruthy()
+    expect(screen.getByText(/Independent statements share a citation/)).toBeTruthy()
+    expect(renderClaimVerification(checked, answer)).toContain("Independent statements share a citation")
+    expect(renderClaimVerification(checked, answer + "!")).not.toContain("share a citation")
+  })
   it.each([["text_or_unit_limit", false], ["report_size_limit", false], ["report_size_limit", true]] as const)("shows %s outside the collapsed list with context fallback=%s and retains the full unchecked text", (reason, contextFallback) => {
     const parts = reason === "text_or_unit_limit" ? Array.from({ length: 256 }, (_, index) => `Claim ${index} [1].`) : []
     const tail = "Unchecked remaining text [1]. 🌍"

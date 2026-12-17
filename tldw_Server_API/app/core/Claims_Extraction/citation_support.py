@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.RAG.rag_service.types import Document, Verificatio
 from tldw_Server_API.app.core.Sync_Contracts.citation_support_types import MAX_CLAIM_VERIFICATION_BYTES
 
 from .analyze_types import ClaimsAnalyzeCallable
+from .citation_audit import assessment, resolved_ids
 from .citation_protocol import (
     ASSIGNED_ACTION,
     NAMED_BODY,
@@ -822,6 +823,8 @@ def _bounded_report(report: dict[str, Any], text: str) -> dict[str, Any]:
         "coverage": {"total": 1, "evaluated": 0, "supported": 0, "uncovered": 1, "complete": False},
         "findings": [{"id": "claim-1", "text": text, "start": 0, "end": len(text),
                       "evidence_ids": [], "status": "not_checked", "reason": "report_size_limit"}]}
+    fallback.pop("quality", None)
+    fallback.pop("citation_review", None)
     if fits(fallback):
         return fallback
     fallback["context"] = {"unavailable_reason": "report_size_limit"}
@@ -892,8 +895,10 @@ def local_citation_gaps(text: str, allowed: set[str]) -> list[dict[str, Any]]:
     per-sentence QA contract also needs a review flag for that presentation.
     """
     gaps = []
-    for unit in _units(text, LIMITS["max_units"]):
-        if not unit["evidence_ids"]:
+    for index, unit in enumerate(_units(text, LIMITS["max_units"])):
+        if index >= LIMITS["max_units"]:
+            reason = "text_or_unit_limit"
+        elif not unit["evidence_ids"]:
             reason = "missing_citation"
         elif not allowed.issuperset(unit["evidence_ids"]):
             reason = "unknown_citation"
@@ -1047,4 +1052,5 @@ async def verify_cited_text(
             "uncovered": len(findings) - evaluated, "complete": complete},
         "findings": findings, "evidence": _receipt_evidence(evidence_by_id, findings),
         "limits": dict(LIMITS), "context": dict(context or {})}
+    report.update(assessment(text, resolved_ids(evidence_by_id), (row["status"] for row in findings)))
     return _bounded_report(report, text)

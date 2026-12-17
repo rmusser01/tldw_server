@@ -274,6 +274,16 @@ def render_claim_verification(report: Any) -> str:
     coverage = report.get("coverage") or {}
     lines = [f"**Citation support: {label}.** {coverage.get('evaluated', 0)} of {coverage.get('total', 0)} text units checked. "
              "Automated source-support assessment; separate from human review."]
+    descriptions = {
+        "shared_trailing_citation": "Independent statements share a citation. Cite each statement locally.",
+        "missing_citation": "Add a citation to this statement.",
+        "unknown_citation": "This citation could not be resolved.",
+        "citation_without_claim": "Attach this citation to its claim.",
+        "text_or_unit_limit": "Split the text to finish checking citations.",
+    }
+    for gap in report.get("citation_review", []):
+        if isinstance(gap, dict) and gap.get("reason") in descriptions:
+            lines.append(f"- Characters {gap.get('start')}–{gap.get('end')}. {descriptions[gap['reason']]}")
     for finding in report.get("findings", []):
         if finding.get("status") == "supported":
             continue

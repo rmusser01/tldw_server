@@ -2392,6 +2392,7 @@ class ClaimsEngine:
         job_context: ClaimsJobContext | None = None,
         doc_only_mode: bool = False,
         numeric_precision_mode: str = "standard",
+        citation_documents: list[Document] | None = None,
     ) -> dict[str, Any]:
         if not answer or not isinstance(answer, str):
             return {"claims": [], "summary": {}}
@@ -2406,32 +2407,51 @@ class ClaimsEngine:
                 _settings = {}
             budget = resolve_claims_job_budget(settings=_settings)
 
-        claims, extractor_mode = await self._extract_claims_by_mode(
-            answer=answer,
-            claim_extractor=claim_extractor,
-            claims_max=claims_max,
-            budget=budget,
-            job_context=job_context,
-        )
+        from .citation_audit import NumberedEvidence
+
+        prompt = NumberedEvidence(answer, citation_documents) if citation_documents is not None else None
+        bound = prompt if CITATION_RUN.search(answer) else None
+        if bound is not None:
+            claims = bound.claims(claims_max)
+        else:
+            claims, _ = await self._extract_claims_by_mode(
+                answer=answer, claim_extractor=claim_extractor, claims_max=claims_max,
+                budget=budget, job_context=job_context,
+            )
 
         # Initialize verifier once if a specific NLI model is requested
         if nli_model:
             self.verifier = HybridClaimVerifier(self._analyze, nli_model=nli_model)
 
         async def _verify_one(c: Claim) -> ClaimVerification:
-            return await self.verifier.verify(
+            selected = bound.selected(c.id) if bound is not None else documents
+            if bound is not None and (not selected or not any(ch.isalnum() for ch in c.text)):
+                return ClaimVerification(c, status=VerificationStatus.CITATION_NOT_FOUND,
+                                         rationale="A claim and its exact numbered sources are required.")
+            if bound is not None and len(selected) > 3:
+                # The native verifier checks at most three snippets per call.
+                return ClaimVerification(c, rationale="Split the claim to verify all cited sources.")
+            result = await self.verifier.verify(
                 claim=c,
                 query=query,
-                base_documents=documents,
-                retrieve_fn=retrieve_fn,
-                top_k=claims_top_k,
+                base_documents=selected,
+                retrieve_fn=None if bound is not None else retrieve_fn,
+                top_k=len(selected) if bound is not None else claims_top_k,
                 conf_threshold=claims_conf_threshold,
                 mode=(claim_verifier or "hybrid").strip().lower(),
                 budget=budget,
                 job_context=job_context,
-                doc_only_mode=doc_only_mode,
+                doc_only_mode=bound is not None or doc_only_mode,
                 numeric_precision_mode=numeric_precision_mode,
             )
+
+            if bound is not None and result.status == VerificationStatus.VERIFIED:
+                from .citation_support import _qualification_failures
+
+                if problems := _qualification_failures(c.text, selected):
+                    result.status = VerificationStatus.MISLEADING
+                    result.rationale = problems[0]
+            return result
 
         # Concurrency cap to avoid over-parallelization of verifications
         try:
@@ -2511,6 +2531,7 @@ class ClaimsEngine:
                 "misquoted": misquoted_count,
                 "unverified": unverified_count,
                 "verification_rate": verified_count / total if total else 0.0,
+                **(prompt.report(verifications if bound is not None else []) if prompt is not None else {}),
                 "budget": (budget.snapshot() if budget is not None else None),
             },
             # Raw ClaimVerification objects for full report generation

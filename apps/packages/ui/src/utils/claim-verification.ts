@@ -9,6 +9,7 @@ export type ClaimVerification = {
   provider: string | null; model: string | null
   coverage: { total: number; evaluated: number; supported: number; uncovered: number; complete: boolean }
   findings: Array<{ id: string; text: string; start: number; end: number; evidence_ids: string[]; status: ClaimStatus; reason: string }>
+  citation_review?: Array<{ start: number; end: number; reason: string }>
   evidence: Record<string, Record<string, unknown>>
   limits: Record<string, unknown>; context: Record<string, unknown>
 }
@@ -78,6 +79,18 @@ export function readClaimVerification(value: unknown, text?: string): ClaimVerif
     ? "needs_revision" : complete && supported === total ? "supported" : "unverified"
   if (coverage.total !== total || coverage.evaluated !== evaluated || coverage.supported !== supported ||
     coverage.uncovered !== total - evaluated || coverage.complete !== complete || value.verdict !== verdict) return null
+  const gaps = value.citation_review
+  if (gaps !== undefined) {
+    if (!Array.isArray(gaps) || gaps.length > total) return null
+    const findings = value.findings
+    const starts = new Set<number>()
+    for (const gap of gaps) {
+      if (!record(gap) || !count(gap.start) || !count(gap.end) || starts.has(gap.start) ||
+        typeof gap.reason !== "string" || !["missing_citation", "unknown_citation", "shared_trailing_citation", "text_or_unit_limit", "citation_without_claim"].includes(gap.reason) ||
+        !findings.some(row => row.start === gap.start && row.end === gap.end)) return null
+      starts.add(gap.start)
+    }
+  }
   try { JSON.stringify(value) } catch { return null }
   return value as ClaimVerification
 }
@@ -87,6 +100,10 @@ export function verificationPresentation(value: unknown, text: string) {
   if (!report) return { report: null, status: "unverified" as const, label: "Not checked", reason: value
     ? "The saved check is unavailable or its draft changed. Review the current text and evidence."
     : "No citation-support check is recorded for this text." }
+  const placement = report.citation_review?.find(gap => gap.reason === "shared_trailing_citation")
+  if (placement && report.verdict === "supported") {
+    return { report, status: "needs_revision" as const, label: "Needs review", reason: claimCheckReason(placement.reason) }
+  }
   const completeSupport = report.verdict === "supported" && report.coverage.complete && report.coverage.total > 0 &&
     report.coverage.evaluated === report.coverage.total && report.coverage.supported === report.coverage.total &&
     report.coverage.uncovered === 0 && report.findings.length === report.coverage.total && report.findings.every(item => item.status === "supported")
@@ -100,6 +117,8 @@ export function verificationPresentation(value: unknown, text: string) {
 export const CLAIM_VERIFICATION_LIMITATION = "These checks compare the draft with its cited evidence. They do not establish real-world truth or replace your review."
 
 export const CLAIM_CHECK_REASONS: Record<string, string> = {
+  shared_trailing_citation: "Independent statements share a citation. Cite each statement separately.",
+  unknown_citation: "This reference could not be matched to a passage.",
   missing_citation: "This claim has no citation. Review it and add supporting evidence.",
   citation_not_resolved: "The cited evidence could not be resolved.",
   citation_source_unavailable: "The cited source is unavailable in this workspace.",
@@ -144,6 +163,9 @@ export function renderClaimVerification(value: unknown, text: string, imported =
   if (imported) lines.push("Imported historical check; sources have not been checked again in this workspace. Use the restored source citations to open evidence.")
   if (view.report) {
     const { coverage } = view.report
+    for (const gap of view.report.citation_review ?? []) {
+      lines.push(`Characters ${gap.start}–${gap.end}. ${claimCheckReason(gap.reason)}`)
+    }
     lines.push(coverage.total ? `${coverage.evaluated} of ${coverage.total} claims checked; ${coverage.supported} supported; ${coverage.uncovered} uncovered.` : "Check coverage is unavailable.")
     for (const finding of view.report.findings) lines.push(`[${finding.id}] ${finding.status}: ${finding.text}\n${claimCheckReason(finding.reason)}\nCitations: ${finding.evidence_ids.join(", ") || "None"}`)
   }

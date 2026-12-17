@@ -24,11 +24,18 @@ export const ClaimVerificationPanel: React.FC<{ report?: unknown; text: string; 
       <p className="text-xs text-text-muted">{view.report.coverage.total
         ? t("claims.coverage", "{{evaluated}} of {{total}} claims checked; {{supported}} supported; {{uncovered}} uncovered.", view.report.coverage)
         : t("claims.coverageUnavailable", "Check coverage is unavailable.")}</p>
+      {view.report.citation_review && view.report.coverage.total > 0 && <p className="text-xs text-text-muted">
+        {t("claims.placement", "{{placed}} of {{total}} passages have clear citation placement. Check the original question for missing parts.", {
+          placed: view.report.coverage.total - view.report.citation_review.length, total: view.report.coverage.total
+        })}
+      </p>}
       {view.report.findings.length > 0 && <details>
         <summary className="min-h-10 cursor-pointer py-2 font-medium text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">{t("claims.findings", "Findings and cited evidence")} ({view.report.findings.length})</summary>
         <ol className="space-y-4">
           {view.report.findings.slice(0, 256).map((finding, index) => <li key={`${finding.id}:${index}`} className="space-y-1">
             <p className="font-medium">{finding.text}</p>
+            {view.report!.citation_review?.some(gap => gap.start === finding.start && gap.reason === "shared_trailing_citation") &&
+              <p className="text-warning">{t("claims.separate", "Give each independent statement its own citation.")}</p>}
             <p>{t(`claims.finding.${finding.status}`, finding.status.replaceAll("_", " "))}: {CLAIM_CHECK_REASONS[finding.reason]
               ? t(`claims.reason.${finding.reason}`, claimCheckReason(finding.reason)) : finding.reason}</p>
             <p className="flex flex-wrap gap-x-3 gap-y-1">{finding.evidence_ids.map(id => {

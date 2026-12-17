@@ -65,6 +65,8 @@ def test_verification_resolves_owned_exact_quote_and_keeps_stable_hash(client):
     http, snapshot, calls, loads, _ = client
     result = http.post("/api/v1/research-workspace/citations/verify", json=payload()).json()
     assert result["verdict"] == "supported"
+    assert result["quality"]["citation_correctness"] == {"passed": 1, "total": 1}
+    assert result["citation_review"] == []
     assert result["evidence"]["P1"] == {"source_id": "source", "media_id": 1, "start_char": 2, "end_char": 34,
         "navigation_version": snapshot["navigation_version"], "page_spans": [], "text_sha256": hashlib.sha256(snapshot["content"][2:34].encode()).hexdigest()}
     assert len(calls) == len(loads) == 1 and snapshot["content"][2:34] in calls[0]
