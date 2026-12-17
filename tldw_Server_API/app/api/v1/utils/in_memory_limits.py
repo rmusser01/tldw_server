@@ -7,7 +7,6 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
 
 
 class TTLReceiptStore:
@@ -85,21 +84,3 @@ class SlidingWindowLimiter:
                 return False, retry_after
             window.append(ts)
             return True, 0
-
-
-@dataclass(slots=True)
-class FallbackRateBucket:
-    """Token bucket retained until both fully replenished and idle for one window."""
-
-    tokens: float
-    last_refill: float
-    limit: int
-    burst: int
-    window_seconds: float
-
-    @property
-    def expires_at(self) -> float:
-        """A burst above the window allowance may take several windows to refill."""
-        refill_rate = self.limit / self.window_seconds
-        seconds_to_full = max(0.0, self.burst - self.tokens) / refill_rate
-        return self.last_refill + max(self.window_seconds, seconds_to_full)

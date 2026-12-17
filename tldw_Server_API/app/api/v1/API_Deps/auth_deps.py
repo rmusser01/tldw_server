@@ -2,23 +2,24 @@
 # Description: FastAPI dependency injection for authentication services
 #
 import asyncio
+import collections.abc
 import inspect
 import math
 import os
 import re
 import threading
 import time
-from collections.abc import AsyncGenerator, Awaitable, Mapping, MutableMapping
+from collections.abc import AsyncGenerator, Awaitable, Mapping
+from dataclasses import dataclass
 from typing import Annotated, Any, Callable, Optional
 
 #
 # 3rd-party imports
-from cachetools import TLRUCache  # type: ignore[import-untyped]  # Project dependencies omit cachetools stubs.
+from cachetools import TLRUCache  # type: ignore[import-untyped]  # cachetools 5 and 6 lack bundled types.
 from fastapi import Depends, Header, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.utils.in_memory_limits import FallbackRateBucket
 from tldw_Server_API.app.core.AuthNZ.api_key_manager import get_api_key_manager
 from tldw_Server_API.app.core.AuthNZ.auth_governor import get_auth_governor
 from tldw_Server_API.app.core.AuthNZ.auth_principal_resolver import (
@@ -120,9 +121,27 @@ _SENSITIVE_USER_KEY_PATTERN = re.compile(
 _AUTH_DEPS_RG_DIAGNOSTICS_ONLY_LOGGED: set[str] = set()
 
 
+@dataclass(slots=True)
+class _FallbackRateBucket:
+    """Token bucket retained until both fully replenished and idle for one window."""
+
+    tokens: float
+    last_refill: float
+    limit: int
+    burst: int
+    window_seconds: float
+
+    @property
+    def expires_at(self) -> float:
+        """A burst above the window allowance may take several windows to refill."""
+        refill_rate = self.limit / self.window_seconds
+        seconds_to_full = max(0.0, self.burst - self.tokens) / refill_rate
+        return self.last_refill + max(self.window_seconds, seconds_to_full)
+
+
 # Deadline ordering handles different refill rates. Admission below enforces capacity
 # explicitly so a new caller can never evict an active bucket.
-_AUTH_DEPS_FALLBACK_RATE_WINDOWS: MutableMapping[tuple[str, str], FallbackRateBucket] = TLRUCache(
+_AUTH_DEPS_FALLBACK_RATE_WINDOWS: collections.abc.MutableMapping[tuple[str, str], _FallbackRateBucket] = TLRUCache(
     maxsize=math.inf,
     ttu=lambda _key, bucket, _now: bucket.expires_at,
     timer=lambda: time.monotonic(),
@@ -824,7 +843,7 @@ def _build_auth_context_from_principal(
     principal: AuthPrincipal,
 ) -> AuthContext:
     try:
-        ip = request.client.host if request.client else None  # type: ignore[union-attr]
+        ip = request.client.host if request.client else None
     except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS:
         ip = None
     try:
@@ -1559,7 +1578,7 @@ def _consume_auth_deps_fallback_rate_token(
             or bucket.burst != safe_burst
             or bucket.window_seconds != safe_window
         ):
-            bucket = FallbackRateBucket(
+            bucket = _FallbackRateBucket(
                 tokens=float(safe_burst),
                 last_refill=now,
                 limit=safe_limit,
