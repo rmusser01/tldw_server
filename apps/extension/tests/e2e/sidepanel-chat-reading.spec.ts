@@ -13,11 +13,81 @@ async function checkAccessibility(panel: Page) {
   expect(blocking.map(v => ({ rule: v.id, targets: v.nodes.map(node => node.target) }))).toEqual([])
 }
 
+function observeAnnouncements(panel: Page) {
+  return panel.evaluateHandle(() => {
+    const messages: string[] = []
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) messages.push(node.textContent ?? '')
+      }
+    })
+    const regions = document.querySelectorAll('[data-testid="live-announcer-polite"], [data-testid="chat-reply-announcer"]')
+    if (!regions.length) throw new Error('Missing Chat live region')
+    for (const region of regions) observer.observe(region, { childList: true, subtree: true })
+    return { messages, observer }
+  })
+}
+
 for (const theme of ['dark', 'light'] as const) {
   test(`side panel preserves the keyboard reading position across a long saved chat in ${theme} mode`, async () => {
     await checkSavedChat(theme)
   })
 }
+
+test('side panel announces only the settled follow-up after stopping a stream', async () => {
+  const server = await startHistoryServer()
+  try {
+    const { context, extensionId, openSidepanel } = await launchWithExtension(
+      path.resolve('build/chrome-mv3'), { seedConfig: historySeedConfig(server.url) }
+    )
+    try {
+      expect(await grantHostPermission(context, extensionId, `${server.url}/*`)).toBe(true)
+      const panel = await openSidepanel('/chat')
+      await panel.setViewportSize({ width: 390, height: 780 })
+      const composer = panel.getByTestId('chat-input')
+      const log = panel.getByRole('log', { name: 'Chat messages' })
+      await expect(composer).toBeEditable()
+      const region = panel.getByTestId('live-announcer-polite')
+      const announcements = await observeAnnouncements(panel)
+      const completionCount = () => announcements.evaluate(({ messages }) =>
+        messages.filter(text => text.trim() === 'Response complete').length
+      )
+      for (const stop of [true, false]) {
+        const partial = stop ? 'Interrupted opening' : 'Follow-up opening'
+        const stream = server.holdNext('POST', '/api/v1/chat/completions', partial)
+        try {
+          await composer.fill(stop ? 'Start a long reply' : 'Answer again')
+          await composer.press('Enter')
+          await expect(log).toContainText(partial)
+          await expect(log).toHaveAttribute('aria-busy', 'true')
+          await expect(composer).toBeFocused()
+          expect(await completionCount()).toBe(0)
+          if (stop) {
+            await panel.getByTestId('chat-stop-streaming').click()
+            await expect(log).toContainText('Stopped')
+          } else {
+            await composer.fill('Keep this draft')
+          }
+        } finally {
+          stream.release()
+        }
+        await expect(log).not.toHaveAttribute('aria-busy', 'true')
+        if (stop) expect(await completionCount()).toBe(0)
+      }
+      await expect(log).toContainText('Follow-up opening H1 deterministic reply')
+      await expect(log.getByText(/H1 deterministic reply/)).toHaveCount(1)
+      await expect.poll(completionCount).toBe(1)
+      expect(await region.ariaSnapshot()).toContain('Response complete')
+      await expect(composer).toBeFocused()
+      await expect(composer).toHaveValue('Keep this draft')
+      await announcements.evaluate(state => state.observer.disconnect())
+    } finally {
+      await context.close()
+    }
+  } finally {
+    await server.close()
+  }
+})
 
 async function checkSavedChat(theme: 'dark' | 'light') {
   const server = await startHistoryServer()
@@ -45,18 +115,7 @@ async function checkSavedChat(theme: 'dark' | 'light') {
       await panel.emulateMedia({ reducedMotion: 'reduce' })
       await expect(panel.getByTestId('chat-input')).toBeEditable()
       await expect(panel.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
-      const announcements = await panel.evaluateHandle(() => {
-        const messages: string[] = []
-        const observer = new MutationObserver(records => {
-          for (const record of records) {
-            for (const node of record.addedNodes) messages.push(node.textContent ?? '')
-          }
-        })
-        const regions = document.querySelectorAll('[data-testid="live-announcer-polite"], [data-testid="chat-reply-announcer"]')
-        if (!regions.length) throw new Error('Missing Chat live region')
-        for (const region of regions) observer.observe(region, { childList: true, subtree: true })
-        return { messages, observer }
-      })
+      const announcements = await observeAnnouncements(panel)
       await panel.evaluate(id => {
         window.dispatchEvent(new CustomEvent('tldw:open-history', { detail: { historyId: id } }))
       }, historyId)

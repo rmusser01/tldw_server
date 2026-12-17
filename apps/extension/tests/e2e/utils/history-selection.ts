@@ -13,15 +13,15 @@ export async function startHistoryServer(options: { native?: boolean; loseForkRe
   ]]])
   const nativeMetadataOverrides = new Map<string, Record<string, unknown>>()
   const nativeSettings = new Map<string, any>()
-  const holds = new Map<string, { started: () => void; released: Promise<void>; settled: (event: string) => void }>()
-  const holdNext = (method: string, path: string) => {
+  const holds = new Map<string, { started: () => void; released: Promise<void>; settled: (event: string) => void; firstDelta?: string }>()
+  const holdNext = (method: string, path: string, firstDelta?: string) => {
     let signalStarted!: () => void
     let release!: () => void
     const started = new Promise<void>(resolve => { signalStarted = resolve })
     const released = new Promise<void>(resolve => { release = resolve })
     let signalSettled!: (event: string) => void
     const responseSettled = new Promise<string>(resolve => { signalSettled = resolve })
-    holds.set(method + ' ' + path, { started: signalStarted, released, settled: signalSettled })
+    holds.set(method + ' ' + path, { started: signalStarted, released, settled: signalSettled, firstDelta })
     return { started, release, responseSettled }
   }
   const server = http.createServer(async (req, res) => {
@@ -49,7 +49,8 @@ export async function startHistoryServer(options: { native?: boolean; loseForkRe
       res.once('close', () => held.settled('closed'))
     }
     const waitHeld = async () => { if (held) { held.started(); await held.released } }
-    if (!(path === '/api/v1/chats/' && req.method === 'POST')) await waitHeld()
+    const pauseStream = held?.firstDelta && body?.stream && path.endsWith('/chat/completions')
+    if (!pauseStream && !(path === '/api/v1/chats/' && req.method === 'POST')) await waitHeld()
     {
       const captureId = /^\/api\/v1\/chat\/conversations\/([^/]+)\/history\/selection$/.exec(path)?.[1]
       if (captureId) {
@@ -123,6 +124,11 @@ export async function startHistoryServer(options: { native?: boolean; loseForkRe
       }
       if (!body.stream) return json({ choices: [{ message: { role: 'assistant', content: 'H1 deterministic reply' } }] })
       res.writeHead(200, { ...headers, 'content-type': 'text/event-stream' })
+      if (pauseStream) {
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: held.firstDelta + ' ' } }] })}\n\n`)
+        await waitHeld()
+        if (res.destroyed) return
+      }
       res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: 'H1 deterministic reply' } }] })}\n\ndata: [DONE]\n\n`)
       return
     }
