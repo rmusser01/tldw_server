@@ -18,7 +18,7 @@ import warnings
 import weakref
 from functools import partial, wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
 #
 # Third-party Libraries
@@ -323,17 +323,11 @@ def _is_request_exception(exc: Exception) -> bool:
     return _get_http_status_from_exception(exc) is not None
 
 
-def _resolved_revision(config: HFModelCfg | ONNXModelCfg) -> str | None:
-    """Keep implicit server pins and explicit revisions identical at load and lookup."""
-    return config.revision or COMMIT_HASHES.get(config.model_name_or_path)
-
-
 def _model_cache_subdir_name(config: HFModelCfg | ONNXModelCfg) -> str:
     """Namespace weights and tokenizer by source and revision, independent of the user's alias."""
+    config = config.snapshot()
     source = config.model_name_or_path
-    if os.path.isdir(source):
-        source = str(Path(source).resolve())
-    identity = (config.provider, source, _resolved_revision(config), config.trust_remote_code)
+    identity = (config.provider, source, config.revision, config.trust_remote_code)
     digest = hashlib.sha256(json.dumps(identity).encode("utf-8")).hexdigest()
     name = _CACHE_SUBDIR_PATTERN.sub("_", Path(source).name)[:32].strip("._-") or "model"
     return f"{name}-{digest}"
@@ -343,13 +337,13 @@ def _local_model_identity(config: HFModelCfg | ONNXModelCfg, base_dir: str) -> t
     """Return runtime key, validated storage root and shared artifact directory."""
     if isinstance(config, HFModelCfg):
         root = _safe_model_storage_subdir(base_dir, config.hf_cache_dir_subpath, "hf_cache_dir_subpath")
-        providers = None
+        behavior: bool | list[str] = config.uses_qwen3_format
     else:
         root = _safe_model_storage_subdir(base_dir, config.onnx_storage_dir_subpath, "onnx_storage_dir_subpath")
-        providers = config.onnx_providers
+        behavior = config.onnx_providers
     directory = _safe_model_storage_subdir(root, _model_cache_subdir_name(config), "model_cache_dir")
     # Execution options select a resident wrapper, but never require another export.
-    runtime = (directory, config.max_length, config.unload_timeout_seconds, providers)
+    runtime = (directory, config.max_length, config.unload_timeout_seconds, behavior)
     digest = hashlib.sha256(json.dumps(runtime).encode("utf-8")).hexdigest()
     return f"{config.provider}:{digest}", root, directory
 
@@ -661,12 +655,34 @@ class BaseModelCfg(BaseModel):
     unload_timeout_seconds: int = 300
 
 
-class HFModelCfg(BaseModelCfg):
+class _LocalModelCfg(BaseModelCfg):
+    _configured_source: str | None = None
+
+    def snapshot(self) -> Self:
+        """Bind cache lookup and lazy loading to one source even if a symlink moves."""
+        if self._configured_source is not None:
+            return self
+        snapshot: Self = self.model_copy(deep=True)
+        source = snapshot.model_name_or_path
+        snapshot._configured_source = source
+        snapshot.revision = snapshot.revision or COMMIT_HASHES.get(source)
+        if os.path.isdir(source):
+            snapshot.model_name_or_path = str(Path(source).resolve())
+        return snapshot
+
+
+class HFModelCfg(_LocalModelCfg):
     provider: Literal["huggingface"] = "huggingface"
     hf_cache_dir_subpath: str = "huggingface_cache"
 
+    @property
+    def uses_qwen3_format(self) -> bool:
+        """Prompt formatting and pooling depend on the configured name."""
+        name = (self._configured_source or self.model_name_or_path).lower()
+        return "qwen3" in name and "embedding" in name
 
-class ONNXModelCfg(BaseModelCfg):
+
+class ONNXModelCfg(_LocalModelCfg):
     provider: Literal["onnx"] = "onnx"
     onnx_storage_dir_subpath: str = "onnx_models"
     onnx_providers: list[str] = Field(default_factory=lambda: ["CPUExecutionProvider"])
@@ -1392,10 +1408,10 @@ class HuggingFaceEmbedder:
     def __init__(self, model_identifier: str, config: HFModelCfg, hf_cache_dir: str):
         self._lock = threading.RLock()
         self.model_identifier = model_identifier
-        self.config = config.model_copy(deep=True)
+        self.config = config.snapshot()
         self.hf_cache_dir = hf_cache_dir
 
-        self.revision = _resolved_revision(config)
+        self.revision = self.config.revision
         torch = _import_torch()
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -1542,8 +1558,7 @@ class HuggingFaceEmbedder:
 
             try:
                 # Qwen3 Embeddings: apply instruction-aware formatting and use last-token pooling
-                model_l = (self.config.model_name_or_path or "").lower()
-                is_qwen3_embed = "qwen3" in model_l and "embedding" in model_l
+                is_qwen3_embed = self.config.uses_qwen3_format
 
                 fmt_texts = texts
                 if is_qwen3_embed:
@@ -1689,12 +1704,12 @@ class ONNXEmbedder:
     ):
         self._lock = threading.RLock()  # Reentrant lock for this instance
         self.model_identifier = model_identifier
-        self.config = config.model_copy(deep=True)
+        self.config = config.snapshot()
 
-        self.revision = _resolved_revision(config)
+        self.revision = self.config.revision
 
         # Directory for this specific ONNX model's files (model.onnx, tokenizer, config)
-        artifact = _model_cache_subdir_name(config)
+        artifact = _model_cache_subdir_name(self.config)
         directory = model_storage_dir or onnx_model_base_storage_dir
         if model_storage_dir and Path(model_storage_dir).name == artifact:
             self.model_specific_onnx_dir = model_storage_dir
@@ -1712,10 +1727,10 @@ class ONNXEmbedder:
         # Tokenizer is usually stored with the ONNX model by optimum (lazy import)
         _, AutoTokenizer = _import_transformers()
         self.tokenizer = AutoTokenizer.from_pretrained(  # nosec B615
-            config.model_name_or_path,  # Original HF name for tokenizer
+            self.config.model_name_or_path,
             cache_dir=self.model_specific_onnx_dir,  # Store/load tokenizer from the model's ONNX directory
             revision=self.revision,
-            trust_remote_code=config.trust_remote_code,
+            trust_remote_code=self.config.trust_remote_code,
         )
 
         log_counter("onnx_embedder_init", labels={"model_id": self.model_identifier})
@@ -1996,6 +2011,8 @@ def create_embeddings_batch(
     resolved_key, model_spec = _resolve_model_key(embedding_service_config.models, model_id_to_use)
     model_id_to_use = resolved_key
 
+    if isinstance(model_spec, (HFModelCfg, ONNXModelCfg)):
+        model_spec = model_spec.snapshot()
     provider = model_spec.provider
     runtime_openai_config: dict[str, Any] = {}
     if runtime_boundary_requested and provider.lower() != "openai":
