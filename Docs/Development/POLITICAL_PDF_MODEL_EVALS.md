@@ -125,6 +125,20 @@ Preserve the first checkpoint when retrying an incomplete job. The verifier uses
 
 Planning reports potential endpoint-request counts, not billable provider-call counts. Each check may evaluate multiple cited text units, and uncited or unresolvable units may require no provider call. Shared verification limits can leave units explicitly uncovered. Provider usage is unavailable unless the public response exposes it; do not infer zero usage from its absence.
 
+### Measure repeated answers
+
+Use a fresh QA run with strict verification and the original PDF. Select the same questions or a smaller set in a second config. Run both with `--stages source,qa`, each in a new directory. Keep the same owned source, model, prompts and verification settings. Each run performs fresh retrieval, generation and verification.
+
+```bash
+python -m Helper_Scripts.Evals.qa_stability .tmp/political-evals/first .tmp/political-evals/repeat
+```
+
+The command compares first attempts. A copied ledger is rejected. The result separates changes in the request or returned model from changes in the strict support decision. Incomplete pairs stay out of the agreement denominator. Exit status is nonzero for input changes, incomplete checks or changed decisions. Review factual quality and omitted details separately. Two different answers can both pass or both fail.
+
+For the 15-question paired pilot, repeat R02, R03, H01, H06, X01 and S01 separately. Keep first-attempt grades intact. Strict QA now orders retrieved fragments from one verified source by their offsets and removes overlapping text before assigning passage IDs. It does not add intervening text. Check the original retrieval receipt when investigating omissions.
+
+The [sentence and scope controls](../../Helper_Scripts/Evals/configs/political_pdf_sentence_scope.v1.json) add four pairs for advisory roles, joint conditions, strength of support and the object of a claim. Run them with `verification_regressions` as below. The labels are provisional and require independent review.
+
 ### Check decision consistency
 
 The [recovery fixture](../../Helper_Scripts/Evals/configs/political_pdf_recovery.v1.json) exercises repeated permission clauses, chapter locators, numeric changes, initials, rebuttals, conditional proposals, unnamed funds and comparisons across two writers. To test it, use the two-run procedure below with path `Helper_Scripts/Evals/configs/political_pdf_recovery.v1.json` and SHA-256 `43d6a4c6378ec0b77040866b57b897d6aee91cffa7eab7e841d73e5c67766cc7`. Evaluate both sides of every pair. A stable but wrong answer still fails its frozen expectation.

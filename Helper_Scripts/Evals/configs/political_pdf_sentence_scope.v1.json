@@ -1,0 +1,162 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "advisory-role-supported",
+      "text": "The heads of the three policy councils will act as independent policy advisers to the President. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "By virtue of working in the White House, the heads of the three policy councils will also function as independent policy advisers to the President."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 69. Only the heads are identified as independent advisers.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "advisory-role-overreach",
+      "text": "Every member of the three policy councils will act as an independent policy adviser to the President. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "By virtue of working in the White House, the heads of the three policy councils will also function as independent policy advisers to the President."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 69. Only the heads are identified as independent advisers.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "joint-trigger-supported",
+      "text": "The passage predicts fewer jobs if the changes are ignored and the United States is left without its own export financing weapon. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "To ignore these changes and leave the United States without its own export financing weapon is to resign the United States to a reduced role in world geopolitical affairs and accept fewer jobs and lower standards of living for many Americans."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 759. The prediction depends on both parts of the premise.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "joint-trigger-overreach",
+      "text": "The passage predicts fewer jobs whenever the United States lacks its own export financing weapon, even if the changes are addressed. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "To ignore these changes and leave the United States without its own export financing weapon is to resign the United States to a reduced role in world geopolitical affairs and accept fewer jobs and lower standards of living for many Americans."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 759. The prediction depends on both parts of the premise.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "degree-of-support-supported",
+      "text": "Some conservatives are less supportive of the idea discussed after the FTC regional office recommendation. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The FTC should consider returning authority to these offices.\n\nSome conservatives however are less supportive of this idea. Conservative enthusiasm for the idea of adding regional FTC offices to the states is a break from the majority conservative position."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 909. A difference in degree does not establish categorical opposition.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "degree-of-support-overreach",
+      "text": "The passage says some conservatives categorically oppose returning authority to FTC regional offices. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The FTC should consider returning authority to these offices.\n\nSome conservatives however are less supportive of this idea. Conservative enthusiasm for the idea of adding regional FTC offices to the states is a break from the majority conservative position."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 909. A difference in degree does not establish categorical opposition.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "referent-supported",
+      "text": "Private companies rely on data provided by the NWS. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The NWS provides data the private companies use and should focus on its data-gathering services. Because private companies rely on these data, the NWS should fully commercialize its forecasting operations."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 708. Reliance is on data. Commercialization of the forecasting operations is the proposal.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "referent-overreach",
+      "text": "Private companies rely on the NWS forecasting operations. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The NWS provides data the private companies use and should focus on its data-gathering services. Because private companies rely on these data, the NWS should fully commercialize its forecasting operations."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 708. Reliance is on data. Commercialization of the forecasting operations is the proposal.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

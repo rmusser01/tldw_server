@@ -219,6 +219,35 @@ def build_section_overview_instruction(artifact_type: str, summary_instruction: 
     )
 
 
+_TEXT_BREAK = re.compile(r"""(?<!\b[A-Za-z])(?<!\bDr)(?<!\bMr)[.!?]["'”’)]*(?:<sup>\d+</sup>)?\s+|\n[ \t]*\n""")
+
+
+def _excerpt_end(text: str, start: int, stop: int, limit: int) -> int:
+    """Keep whole sentences where possible, without adding characters outside the selected range."""
+    cap = start + limit
+    if cap >= stop:
+        return stop
+    # A long unpunctuated passage must still make progress within the model budget.
+    floor = max(start, cap - 1000)
+    boundary = None
+    for match in _TEXT_BREAK.finditer(text, floor, cap):
+        if match.start() > start:
+            boundary = match.end()
+    if boundary is not None:
+        return boundary
+    space = max(text.rfind(" ", floor, cap), text.rfind("\n", floor, cap))
+    return space + 1 if space >= floor and space > start else cap
+
+
+def _section_batches(text: str, start: int, end: int) -> list[dict[str, Any]]:
+    batches = []
+    while start < end:
+        stop = _excerpt_end(text, start, end, BATCH_CHARS)
+        batches.append({"start_char": start, "end_char": stop, "status": "unread"})
+        start = stop
+    return batches
+
+
 def build_section_extraction_prompt(
     title: str, instruction: str, source: str, attribution_context: str = "", source_start: int | None = None,
     *, focused_qa: bool = False,
@@ -229,15 +258,7 @@ def build_section_extraction_prompt(
     passages: list[dict[str, Any]] = []
     start = 0
     while start < len(source):
-        end = min(start + 1000, len(source))
-        if end < len(source):
-            boundaries = list(re.finditer(r"[.!?]\s+|\n\s*\n", source[start + 250 : end]))
-            if boundaries:
-                end = start + 250 + boundaries[-1].end()
-            else:
-                space = source.rfind(" ", start + 250, end)
-                if space >= 0:
-                    end = space + 1
+        end = _excerpt_end(source, start, len(source), 1000)
         passages.append(
             {"id": f"P{len(passages) + 1}", "start_char": start, "end_char": end, "text": source[start:end]}
         )
@@ -1025,6 +1046,12 @@ def _initialize_section_analysis(
     )
     # Rebuild source context only after the checkpoint fingerprint matches.
     for section in analysis["sections"]:
+        # The checkpoint identity uses the original fixed windows. Only reflow new jobs:
+        # completed excerpts in an older checkpoint have IDs tied to their original batch.
+        if not saved and section["batches"]:
+            section["batches"] = _section_batches(
+                snapshots[section["media_id"]]["content"], section["start_char"], section["end_char"]
+            )
         section["attribution_contexts"] = build_section_attribution_contexts(section, snapshots[section["media_id"]])
     analysis.pop("stopped_error", None)
     analysis.pop("stopped_error_code", None)

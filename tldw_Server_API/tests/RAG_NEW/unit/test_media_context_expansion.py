@@ -390,6 +390,35 @@ def test_expansion_always_preserves_exact_substring_and_bounded_sides(content, b
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["complete", "section", "page", "budget", "ordinary", "disabled"])
+async def test_vector_seed_inside_list_title_keeps_its_condition_and_actor(boundary):
+    prior = "Unrelated text.\n\n"
+    actor = "Until review, the board should:\n\n"
+    lead = "- l **Transfer only the funds remaining after reimbursement to "
+    if boundary == "budget":
+        lead += "the appropriate " * 30
+    if boundary == "ordinary":
+        lead = "Another paragraph about "
+    seed_text = "the reserve.** The board cannot retain these funds."
+    start = len(prior + actor + lead)
+    end = start + len(seed_text)
+    text = prior + actor + lead + seed_text + "\n\n" + "z" * end
+    db = OwnedParentReader(text)
+    cut = start - 5 if boundary == "section" else 0
+    if boundary == "page":
+        db.metadata["page_map"][0]["end_char"] = start - 1
+        db.metadata["page_map"][1]["start_char"] = start - 1
+    doc = seed(text, start, end, retrieval_method="vector", section_start=cut, section_end=end)
+    result, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                             finish_pdf_sentences=boundary != "disabled")
+    expected = len(prior) if boundary == "complete" else start
+    assert result[0].content == text[expected:end]
+    assert result[0].metadata["page_spans"][0]["start_char"] == expected
+    if expected != start:
+        assert result[0].metadata["matched_start_char"] == start
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("boundary", ["complete", "section", "next_page", "new_paragraph", "budget", "disabled", "lexical"])
 async def test_scoped_vector_excerpt_finishes_only_its_own_sentence(boundary):
     prefix = "The act establishes employee councils. 3. Amends labor "

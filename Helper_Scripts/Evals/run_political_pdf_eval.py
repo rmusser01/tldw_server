@@ -265,6 +265,18 @@ def fixed_claim_locators(case: dict, snapshot: dict, *, kind: str) -> list[dict]
     return locators
 
 
+def ordered_qa_ranges(fragments: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Give overlapping hits on one verified source stable IDs without adding any gap text."""
+    ordered: list[tuple[int, int]] = []
+    for start, end in sorted(fragments):
+        if ordered and start < ordered[-1][1]:
+            first, last = ordered[-1]
+            ordered[-1] = (first, max(last, end))
+        else:
+            ordered.append((start, end))
+    return ordered
+
+
 def result_documents(body: dict) -> list[dict]:
     """Read the public RAG result list without dropping raw response evidence."""
     return body.get("results", body.get("documents", [])) if isinstance(body, dict) else []
@@ -683,6 +695,10 @@ class Runner:
                 fragments.append((start, end))
         if not fragments or sum(end - start for start, end in fragments) > BATCH_CHARS:
             raise ValueError("Canonical QA context is empty or exceeds the production extraction budget")
+        # Retain the raw input budget and original search receipt. Only the canonical
+        # single-document prompt is deduplicated, before splitting and assigning IDs.
+        if context == "retrieved":
+            fragments = ordered_qa_ranges(fragments)
         passages = []
         for start, end in fragments:
             _, split = build_section_extraction_prompt(case["id"], "", content[start:end])

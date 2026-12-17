@@ -14,6 +14,25 @@ if TYPE_CHECKING:
     from .run_state import PipelineState
 
 
+def _numbered_context(documents: list[Any]) -> list[tuple[int, Any]]:
+    """Read one PDF in source order while keeping the original ranked citation numbers."""
+    from ..types import DataSource
+
+    ranked = list(enumerate(documents, 1))
+    media_id = None
+    for _, doc in ranked:
+        metadata = getattr(doc, "metadata", None)
+        if not isinstance(metadata, dict) or getattr(doc, "source", None) != DataSource.MEDIA_DB:
+            return ranked
+        owner = metadata.get("media_id")
+        start, end = metadata.get("start_char"), metadata.get("end_char")
+        if (metadata.get("media_type") != "pdf" or not owner or (media_id is not None and owner != media_id)
+                or type(start) is not int or type(end) is not int or not 0 <= start < end):
+            return ranked
+        media_id = owner
+    return sorted(ranked, key=lambda pair: (pair[1].metadata["start_char"], pair[1].metadata["end_char"]))
+
+
 def prepare_generation(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Calibration gating, the effective enable flag and the retrieval-only result."""
     # ========== ANSWER GENERATION ==========
@@ -587,7 +606,7 @@ async def run_generation(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     state.context = "\n\n".join(
                         f"[{index}] {format_page_location(getattr(doc, 'metadata', {}) or {})}\n"
                         f"{format_page_content(getattr(doc, 'content', str(doc)), getattr(doc, 'metadata', {}) or {})}"
-                        for index, doc in enumerate(state.context_docs, 1)
+                        for index, doc in _numbered_context(state.context_docs)
                     )
 
                 if rcfg.generation.enable_multi_turn_synthesis:

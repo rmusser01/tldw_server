@@ -7,6 +7,22 @@ from tldw_Server_API.app.core.RAG.rag_service.types import Document, DataSource
 import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
 
 
+def test_single_pdf_prompt_order_preserves_original_citation_ids():
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.generation import _numbered_context
+
+    docs = [
+        Document(id=str(pos), content="part", source=DataSource.MEDIA_DB,
+                 metadata={"media_id": "8", "media_type": "pdf", "start_char": pos, "end_char": pos + 4})
+        for pos in (47, 12, 91)
+    ]
+    assert _numbered_context(docs) == [(2, docs[1]), (1, docs[0]), (3, docs[2])]
+    assert docs[0].id == "47"
+    docs[1].metadata["media_id"] = "9"
+    assert _numbered_context(docs) == list(enumerate(docs, 1))
+    docs[1].metadata.pop("media_id")
+    assert _numbered_context(docs) == list(enumerate(docs, 1))
+
+
 class FakeRetriever:
     def __init__(self, *args, **kwargs):
         self.retrievers = {}

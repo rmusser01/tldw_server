@@ -958,6 +958,45 @@ def test_source_passages_partition_every_original_character_without_gaps(text):
     assert "source_span_ids" in prompt
 
 
+def test_fixed_batch_checkpoint_keeps_existing_offsets_and_rejects_changed_source(monkeypatch):
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+
+    monkeypatch.setattr(mod, "build_section_attribution_contexts", lambda *_: [])
+    source = "A report is due. " * 1500
+    snapshots = {1: {"content": source}}
+    old = {"media_id": 1, "start_char": 0, "end_char": len(source), "batches": [
+        {"start_char": 0, "end_char": 24000, "status": "completed", "evidence": [{"id": "E1.1.1"}]},
+        {"start_char": 24000, "end_char": len(source), "status": "unread"},
+    ]}
+    saved = {"sections": [copy.deepcopy(old)], "fingerprint": "original"}
+    result = mod._initialize_section_analysis(saved, [old], "original", "summary", snapshots)
+    assert result["sections"][0]["batches"] == old["batches"]
+    with pytest.raises(ResearchWorkspaceOutputJobError, match="section_checkpoint_changed"):
+        mod._initialize_section_analysis(saved, [old], "changed", "summary", snapshots)
+
+
+def test_passage_keeps_short_intro_separate_from_a_long_complete_sentence():
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import build_section_extraction_prompt
+
+    intro = "The committee meets annually. "
+    sentence = "It works with " + "regional offices, " * 52 + "across the U.S. only after a vote."
+    _, passages = build_section_extraction_prompt("Policy", "Explain", intro + sentence)
+    assert [p["text"] for p in passages] == [intro, sentence]
+
+
+def test_chapter_cut_keeps_the_whole_qualifying_sentence_at_the_next_batch_start():
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+
+    intro = "A report is due. " * 1408
+    sentence = "Externally, officials must communicate with congressional offices of both parties to sustain votes."
+    source = "skip " + intro + sentence + " outside"
+    end = len(source) - len(" outside")
+    batches = mod._section_batches(source, 5, end)
+    assert [(b["start_char"], b["end_char"]) for b in batches] == [(5, 5 + len(intro)), (5 + len(intro), end)]
+    assert all(b["end_char"] - b["start_char"] <= mod.BATCH_CHARS for b in batches)
+    assert source[batches[-1]["start_char"]:end] == sentence
+
+
 @pytest.mark.asyncio
 async def test_selected_passages_copy_exact_source_instead_of_model_retyped_quote(monkeypatch):
     from unittest.mock import AsyncMock
@@ -1887,7 +1926,9 @@ async def test_verified_heading_continues_across_portions_and_refreshes_on_legac
     assert section["attribution_contexts"]
     chapter_prompt = next(p for p in prompts if p.startswith("Summarize all portions"))
     assert "Processing portion 1 of 2" in chapter_prompt and "Processing portion 2 of 2" in chapter_prompt
-    assert f"source characters 24000–{len(source)}" in chapter_prompt
+    assert late_evidence["start_char"] == 23990
+    assert source[23990:].startswith("A retained proposal.")
+    assert f"source characters 23990–{len(source)}" in chapter_prompt
     assert "processing boundary never establishes a new contributor" in chapter_prompt
     assert all(e["quote"] == source[e["start_char"]:e["end_char"]] for b in section["batches"] for e in b["evidence"])
     fingerprint = analysis["fingerprint"]
@@ -2624,6 +2665,31 @@ def test_extraction_and_saved_synthesis_bind_each_verb_to_its_own_group():
         assert "separate sentence for each group" in prompt
         assert "collaborators" in prompt
         assert "complete provision" in prompt
+
+
+def test_condition_and_actor_instructions_survive_reduction():
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+
+    prompts = (
+        mod.build_section_extraction_prompt("Hearing", "Compare the witnesses", "", focused_qa=True)[0],
+        mod.build_section_reduction_prompt(["A witness could act if both conditions hold [E1.1.1]."]),
+        mod.build_section_overview_instruction("summary", "Summarize the hearing", {"selected_sections": 1}),
+    )
+    for prompt in prompts:
+        assert "joint conditions" in prompt
+        assert "passive voice" in prompt
+        assert "repeat the noun" in prompt
+        assert "weaker support" in prompt
+
+
+def test_focused_comparison_checks_role_coverage_before_background():
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import build_section_extraction_prompt
+
+    prompt, _ = build_section_extraction_prompt("Council", "Compare managers", "", focused_qa=True)
+    assert "one row per actor" in prompt
+    assert "every group managed" in prompt
+    assert "read the preceding passage" in prompt
+    assert "answer itself" in prompt
 
 
 def test_single_section_overview_distills_the_chapter_and_retains_requested_topics():

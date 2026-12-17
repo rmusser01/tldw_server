@@ -54,6 +54,26 @@ def _without_pages(metadata: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+def _list_item_start(content: str, start: int, end: int, limit: int, page_map: list[dict[str, Any]]) -> int:
+    """Recover a clipped bold bullet and its immediate lead-in on the same page."""
+    if not re.match(r"[^*\n]{1,160}[.!?]\*\*", content[start:min(end, start + 165)]):
+        return start
+    page_start = next((row["start_char"] for row in page_map if row["start_char"] < start < row["end_char"]), start)
+    lower = max(page_start, limit, start - 320)
+    cut = content.rfind("\n\n", lower, start)
+    if cut < 0 and lower == start - 320:
+        return start
+    begin = cut + 2 if cut >= 0 else lower
+    if not re.fullmatch(r"[ \t]*(?:[-+*](?:[ \t]+l)?|\d+[.)])[ \t]+\*\*[^*\n]+", content[begin:start]):
+        return start
+    if cut >= 0:
+        prior = content.rfind("\n\n", lower, cut)
+        lead = prior + 2 if prior >= 0 else lower
+        if (prior >= 0 or lower == page_start) and re.fullmatch(r"[^#*\n]{1,170}:", content[lead:cut]):
+            return lead
+    return begin
+
+
 def _sentence_end(content: str, end: int, limit: int, page_map: list[dict[str, Any]]) -> int:
     """Complete a clipped vector tail only within its verified page and paragraph."""
     if not re.search(r"[A-Za-z]\s*$", content[max(0, end - 16):end]):
@@ -260,6 +280,8 @@ async def expand_media_context(
                         and not include_sibling_chunks and owner_metadata["type"] == "pdf"
                         and metadata.get("retrieval_method") == "vector"):
                     limit = section_end if section_end is not None and section_end >= end else len(content)
+                    floor = section_start if section_start is not None and 0 <= section_start <= start else 0
+                    expanded_start = _list_item_start(content, start, end, floor, page_map)
                     expanded_end = _sentence_end(content, end, limit, page_map)
                 elif (terms and remaining and verify_locations and not enable_parent_expansion
                       and not include_sibling_chunks and owner_metadata["type"] == "pdf"

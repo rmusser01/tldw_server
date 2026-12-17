@@ -664,7 +664,7 @@ def _strict_receipt(text, evidence, status="supported"):
         "evidence": {row["id"]: {"text_sha256": hashlib.sha256(row["quote"].encode()).hexdigest()} for row in evidence}, "limits": {}, "context": {}}
 
 
-@pytest.mark.parametrize("name,count", [("consistency", 12), ("recovery", 16), ("paired_pilot", 8), ("comparison_evidence", 8), ("attribution_conditions", 8)])
+@pytest.mark.parametrize("name,count", [("consistency", 12), ("recovery", 16), ("paired_pilot", 8), ("comparison_evidence", 8), ("attribution_conditions", 8), ("sentence_scope", 8)])
 def test_consistency_panel_has_distinct_paired_controls(name, count):
     from pathlib import Path
 
@@ -676,6 +676,37 @@ def test_consistency_panel_has_distinct_paired_controls(name, count):
         assert positive["evidence"] == negative["evidence"]
         assert positive["expected_statuses"] == ["supported"]
         assert negative["expected_statuses"] == ["unsupported", "contradicted"]
+
+
+def test_pdf_input_is_repeatable_without_bridge_text_or_duplicate_evidence(runner_module):
+    source = "The board approves. Others object. Omitted. Separate point."
+    left = (0, source.index("object"))
+    right = (source.index("Others"), source.index(" Omitted"))
+    separate = (source.index("Separate"), len(source))
+    fragments = [right, separate, left, right]
+    for order in [fragments, list(reversed(fragments))]:
+        spans = runner_module.ordered_qa_ranges(order)
+        assert [source[a:b] for a, b in spans] == ["The board approves. Others object.", "Separate point."]
+    assert runner_module.ordered_qa_ranges([(5, 9), (0, 5)]) == [(0, 5), (5, 9)]
+
+
+def test_repeated_qa_separates_input_changes_from_decision_changes_and_unfinished_checks():
+    from Helper_Scripts.Evals.qa_stability import compare
+
+    first = {name: ("one", "request", True) for name in ("a", "b", "c", "d", "omitted")}
+    second = {"a": ("two", "request", False), "b": ("two", "different", False),
+              "c": ("two", "request", None), "d": ("two", "request", True)}
+    result = compare(first, second)
+    assert result["same_input_decisions"] == 2
+    assert result["approval_changes"] == ["a"]
+    assert result["different_input"] == ["b"]
+    assert result["incomplete"] == ["c"]
+    assert result["agreement"] == 0.5
+    with pytest.raises(ValueError, match="independent"):
+        compare(first, first)
+    with pytest.raises(ValueError, match="subset"):
+        compare(first, {"extra": second["a"]})
+    assert compare(first, {"c": second["c"]})["agreement"] is None
 
 
 def test_consistency_counts_approval_flips_separately_from_errors_and_label_changes():
@@ -754,6 +785,11 @@ def test_strict_qa_uses_canonical_owned_ranges_and_retains_real_verifier_receipt
     assert all(row["checks"]["passed"] is (status == "supported") for row in verification)
     from Helper_Scripts.Evals.political_pdf_eval_report import write_report
     report = write_report(tmp_path / "run")
+    from Helper_Scripts.Evals.qa_stability import observations
+    probes = observations(tmp_path / "run")
+    assert len(probes) == 2
+    expected = None if status in {"error", "uncited"} else status == "supported"
+    assert all(row[2] is expected for row in probes.values())
     assert len([op for op in report["operations"] if op["stage"] == "qa_verification"]) == 2
     assert sum(call["url"].endswith("/citations/verify") for call in calls) == 2
 

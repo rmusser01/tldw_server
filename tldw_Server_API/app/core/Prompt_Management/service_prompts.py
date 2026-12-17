@@ -71,6 +71,11 @@ ANSWER_QUALIFICATIONS = (
     "participants change. If A and B do one task and B and C do another, never give all tasks to all "
     "three. Keep collaborators on one task separate from those who direct or carry out another. "
     "Write 'A directs B to do X. A works with C on Y.' Never shorten this to 'A, B and C do X and Y'. "
+    "Preserve joint conditions together. If A and B together lead to C, never predict C from B alone. "
+    "For a passive voice statement with no named actor, keep the actor unspecified. A group and its "
+    "leaders are distinct. Where a pronoun could refer to two things, repeat the noun the source uses. "
+    "Keep the original degree of support: weaker support is not rejection. Identify the precise behavior "
+    "being criticized, and separate the reason for a proposal from the action being proposed. "
     "For numbered provisions, cite the complete provision including the end of the sentence. "
     "If the continuation is missing, omit that detail. "
     "Keep prerequisites in the sentence describing the action, including any required review, "
@@ -80,6 +85,11 @@ ANSWER_QUALIFICATIONS = (
 
 FOCUSED_QA_COVERAGE = (
     "Review every numbered passage but include only points needed to answer the question. "
+    "For a comparison, plan one row per actor and one column per requested issue before writing. "
+    "Put each supported contrast in the answer itself, even if also listed as evidence. Lead with "
+    "how each actor works, including every group managed and how authority is arranged, before examples. "
+    "Resolve 'this idea' or 'these changes' by location: read the preceding passage from the same "
+    "contribution. Cite both if the referent is established. Do not infer continuity across missing text. "
     "Use one self-contained assertion per sentence and cite it locally. If a reference is "
     "unclear, also cite the passage that names the subject or narrow the claim. "
     "Separate speakers and proposals. Use each contributor's own passages for their position. "
