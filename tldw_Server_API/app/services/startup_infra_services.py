@@ -243,11 +243,30 @@ async def _maybe_ensure_pg_rls(run_pg_rls_auto_ensure: Callable[[Any], Any]) -> 
         )
         return
 
-    from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
-    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+    from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 
-    config = DatabaseConfig.from_env()
-    backend = DatabaseBackendFactory.create_backend(config)
+    # Schema migrations and the cross-process install lock can outlast an
+    # in-flight rollup's command deadline. Keep startup gated while the loop
+    # services those commands, and drain the installer before rollback.
+    await await_owned_worker(asyncio.to_thread(_install_or_verify_pg_rls, run_pg_rls_auto_ensure, required=required))
+
+
+def _install_or_verify_pg_rls(run_pg_rls_auto_ensure: Callable[[Any], Any], *, required: bool) -> None:
+    """Keep synchronous backend resolution, policy installation and checks on one worker."""
+    if required:
+        # DATABASE_URL may point to a separate AuthNZ database. Use the same
+        # backend the content repositories already resolved and validated.
+        from tldw_Server_API.app.core.DB_Management.media_db.runtime.defaults import get_content_backend_instance
+
+        backend = get_content_backend_instance()
+        if backend is None:
+            raise RuntimeError("Cannot apply PostgreSQL policies without the configured content backend")
+    else:
+        # SQLite operators can explicitly prepare a future PostgreSQL target.
+        from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
+        from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+        backend = DatabaseBackendFactory.create_backend(DatabaseConfig.from_env())
 
     try:
         run_pg_rls_auto_ensure(backend)
