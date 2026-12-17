@@ -197,6 +197,7 @@ def _run_saved_item(redis_client, manager, *, through_jobs, fail):
 
 
 @pytest.mark.integration
+@pytest.mark.usefixtures("local_hf_tokenizer_lookups")
 @pytest.mark.parametrize("linked", [False, True])
 @pytest.mark.parametrize("through_jobs", [False, True])
 def test_saved_reading_item_cannot_replace_or_mark_overlapping_media(
