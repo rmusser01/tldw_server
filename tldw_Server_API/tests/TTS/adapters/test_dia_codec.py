@@ -125,12 +125,19 @@ async def test_waveform_uses_the_generated_codebooks(runtime, stream, format_):
     assert threading.get_ident() not in processor.threads
 
 
-async def test_load_uses_conditional_model_offline(runtime):
-    _, _, _, loader = runtime
+@pytest.mark.parametrize("revision", [None, "pinned"])
+async def test_load_uses_conditional_model_offline(runtime, revision):
+    adapter, _, _, loader = runtime
+    adapter.model_revision = revision
     await initialized(runtime)
     loader.from_pretrained.assert_called_once()
     assert loader.from_pretrained.call_args.args == ("nari-labs/Dia-1.6B-0626",)
-    assert loader.from_pretrained.call_args.kwargs["local_files_only"] is True
+    options = loader.from_pretrained.call_args.kwargs
+    assert options["local_files_only"] is True
+    if revision is None:
+        assert "revision" not in options
+    else:
+        assert options["revision"] == revision
 
 
 @pytest.mark.parametrize("missing", ["batch_decode", "decode", "sample_rate"])

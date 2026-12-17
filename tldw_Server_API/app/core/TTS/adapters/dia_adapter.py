@@ -232,7 +232,7 @@ class DiaAdapter(TTSAdapter):
     async def _load_dia_model(self) -> bool:
         """Load Dia processor and model. Split out for easier testing/mocking."""
         try:
-            from transformers import AutoProcessor, DiaForConditionalGeneration  # type: ignore
+            from transformers import AutoProcessor, DiaForConditionalGeneration
         except ImportError as e:
             logger.error(f"{self.provider_name}: transformers library not installed")
             self._status = ProviderStatus.NOT_CONFIGURED
@@ -260,9 +260,9 @@ class DiaAdapter(TTSAdapter):
 
         # Load model with appropriate dtype
         logger.info(f"{self.provider_name}: Loading model from {self.model_path}")
-        model_kwargs = {
-            "use_safetensors": self.use_safetensors,
-        }
+        model_kwargs: dict[str, Any] = {"use_safetensors": self.use_safetensors}
+        if self.model_revision:
+            model_kwargs["revision"] = self.model_revision
         torch_mod = _get_torch(allow_import=True)
         if torch_mod is None:
             raise TTSModelLoadError(
@@ -273,9 +273,8 @@ class DiaAdapter(TTSAdapter):
         if self.use_bf16:
             model_kwargs["torch_dtype"] = torch_mod.bfloat16
 
-        model = DiaForConditionalGeneration.from_pretrained(
+        model: Any = DiaForConditionalGeneration.from_pretrained(
             self.model_path,
-            revision=self.model_revision,
             local_files_only=(not self.auto_download),
             **model_kwargs,
         )  # nosec B615
@@ -585,7 +584,7 @@ class DiaAdapter(TTSAdapter):
                 # Dia has about 35 seconds of context for prompt and generation.
                 if source.channels not in (1, 2) or not 0 < rate <= 192000 or not 0 < len(source) <= rate * 30:
                     raise ValueError("Invalid Dia prompt dimensions")
-                samples = source.read(dtype="float32", always_2d=True).mean(axis=1)
+                samples: np.ndarray = source.read(dtype="float32", always_2d=True).mean(axis=1)
             if not samples.size or not np.isfinite(samples).all():
                 raise ValueError("Invalid Dia prompt samples")
         except (ValueError, RuntimeError, OSError) as exc:
