@@ -56,6 +56,22 @@ class JobsQueueStatsRepository:
         rows = self._fetch_all(sql, params)
         return rows[0] if rows else {}
 
+    def count_processing_for_owners(self, *, domain: str, owner_user_ids: set[str]) -> int:
+        """Count processing jobs across queues, bounded below SQLite's bind limit."""
+        owners = list(owner_user_ids)
+        token = "%s" if self._pg else "?"
+        total = 0
+        for start in range(0, len(owners), 500):
+            batch = owners[start:start + 500]
+            bindings = ", ".join([token] * len(batch))
+            # Only driver placeholders are interpolated. All inputs are bound.
+            sql = (
+                f"SELECT COUNT(*) AS active FROM jobs WHERE domain = {token} "  # nosec B608
+                f"AND status = 'processing' AND owner_user_id IN ({bindings})"
+            )
+            total += int(self._fetch_one(sql, [domain, *batch])["active"])
+        return total
+
     def daily_throughput(
         self, *, domain: str | None, queue: str | None, job_type: str | None,
     ) -> dict[str, Any]:
