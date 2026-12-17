@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -11,6 +10,7 @@ import pytest
 import tldw_Server_API.app.core.Sandbox.runners.firecracker_runner as firecracker
 import tldw_Server_API.app.core.Sandbox.runners.lima_runner as lima_module
 from tldw_Server_API.app.core.Sandbox.models import RunPhase, RunSpec, RuntimeType
+from tldw_Server_API.app.core.Sandbox.runners.guest_entry import STATUS_FILE, read_guest_exit_code
 from tldw_Server_API.app.core.Sandbox.runners.lima_runner import LimaRunner
 
 
@@ -39,16 +39,18 @@ def test_guest_entry_script_bounds_stored_output_and_preserves_failure(
     write_entry: Callable[[str, list[str]], None], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("SANDBOX_MAX_LOG_BYTES", "5")
+    marker = tmp_path / STATUS_FILE
+    marker.write_text("stale", encoding="utf-8")
     write_entry(str(tmp_path), ["/bin/sh", "-c", "head -c 1048576 /dev/zero; head -c 1048576 /dev/zero >&2; exit 7"])
+    assert not marker.exists()  # nosec B101 -- Pytest checks removal of stale status.
     entry = tmp_path / "entry.sh"
     script = entry.read_text().replace("/workspace", str(tmp_path))
-    script = script.replace("date +%s%3N 2>/dev/null || date +%s", "date +%s")
     entry.write_text(script)
 
     result = subprocess.run(["/bin/sh", str(entry)], capture_output=True, timeout=10)
 
     assert result.returncode == 7
-    assert json.loads((tmp_path / ".sandbox_status.json").read_text())["exit_code"] == 7
+    assert read_guest_exit_code(marker) == 7
     # The extra byte records truncation without retaining further guest output.
     assert (tmp_path / "run.log").stat().st_size == 6
 
