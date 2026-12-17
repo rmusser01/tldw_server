@@ -61,6 +61,11 @@ def _claim_groups(batch: dict[str, Any]) -> dict[tuple[str, ...], list[dict[str,
 
 def batch_claim_text(batch: dict[str, Any], *, repair_resolved: set[str] | None = None) -> str:
     """Build verification text and optionally repair matching labels in source-checked rows."""
+    return "\n\n".join(batch_claim_lines(batch, repair_resolved=repair_resolved))
+
+
+def batch_claim_lines(batch: dict[str, Any], *, repair_resolved: set[str] | None = None) -> list[str]:
+    """Keep each complete claim with its own qualifications and all its evidence IDs."""
     lines = []
     for (claim, author, interpretation, limitations), items in _claim_groups(batch).items():
         # Existing drafts may still contain temporary labels alongside saved evidence IDs.
@@ -74,7 +79,7 @@ def batch_claim_text(batch: dict[str, Any], *, repair_resolved: set[str] | None 
             if value:
                 text += f" {label}: {value}."
         lines.append(text + " " + " ".join(f"[{item}]" for item in dict.fromkeys(ids)))
-    return "\n\n".join(lines)
+    return lines
 
 
 def _compact_extraction_context(

@@ -2788,3 +2788,30 @@ async def test_brief_budget_reserves_exact_chapter_byline_when_requested():
         complete=complete, section_number=None, byline=byline,
     )
     assert result == prefix + "\n\nThe board approves payments. [E1.1.2]"
+
+
+def test_chapter_inputs_count_the_processing_header_and_keep_claim_groups_intact(monkeypatch):
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+    from tldw_Server_API.app.core.Research_Workspace.section_verification import batch_claim_text
+
+    item = {"claim": "Extend assistance.\n\nRetain federal oversight.", "author": "A. Reader",
+            "interpretation": "Conditional", "limitations": "Only if funded"}
+    batch = {"start_char": 12345, "end_char": 36345, "evidence": [
+        {**item, "id": "E5.1.1"}, {**item, "id": "E5.1.2"},
+        {"claim": "Keep a separate appeals process.", "id": "E5.1.3"},
+    ]}
+    original = copy.deepcopy(batch)
+    header = "Processing portion 1 of 1; source characters 12345–36345.\n"
+    text = batch_claim_text(batch)
+    monkeypatch.setattr(mod, "BATCH_CHARS", len(header + text))
+    assert mod._chapter_inputs([batch]) == [header + text]
+    monkeypatch.setattr(mod, "BATCH_CHARS", len(header + text) - 1)
+    first, last = mod._chapter_inputs([batch])
+    assert first.startswith(header) and last.startswith(header)
+    assert max(len(first), len(last)) <= mod.BATCH_CHARS
+    assert first.endswith("Limitations: Only if funded. [E5.1.1] [E5.1.2]")
+    assert first.removeprefix(header) + "\n\n" + last.removeprefix(header) == text
+    assert batch == original
+    monkeypatch.setattr(mod, "BATCH_CHARS", len(first) - 1)
+    with pytest.raises(mod.SectionGenerationError, match="exceeds the synthesis input limit"):
+        mod._chapter_inputs([batch])

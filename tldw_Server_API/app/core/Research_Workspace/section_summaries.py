@@ -44,7 +44,7 @@ from tldw_Server_API.app.core.Research_Workspace.section_attribution import (
 )
 from tldw_Server_API.app.core.Research_Workspace.section_overview_coverage import overview_coverage
 from tldw_Server_API.app.core.Research_Workspace.section_verification import (
-    batch_claim_text,
+    batch_claim_lines,
     can_resume_verification,
     evidence_digest,
     render_claim_verification,
@@ -919,6 +919,24 @@ async def _bound_single_brief(
     return prefix + "\n\n" + revised if prefix else revised
 
 
+def _chapter_inputs(batches: list[dict[str, Any]]) -> list[str]:
+    """Split long portions only between claims, repeating their original source range."""
+    parts = []
+    for index, batch in enumerate(batches, 1):
+        header = (f"Processing portion {index} of {len(batches)}; "
+                  f"source characters {batch['start_char']}–{batch['end_char']}.\n")
+        current = header
+        for claim in batch_claim_lines(batch):
+            if len(header) + len(claim) > BATCH_CHARS:
+                raise SectionGenerationError("synthesis_input_too_large")
+            if current != header and len(current) + 2 + len(claim) > BATCH_CHARS:
+                parts.append(current)
+                current = header
+            current += ("\n\n" if current != header else "") + claim
+        parts.append(current)
+    return parts
+
+
 async def _synthesize_sections(
     parts: list[str], instruction: str, *, complete: Callable[..., Awaitable[str]],
     report_progress: Callable[[float, str], Any], progress_message: str | None = None,
@@ -1359,9 +1377,7 @@ async def process_section_summary(
         else:
             try:
                 section["content"] = await synthesize(
-                    [f"Processing portion {index + 1} of {len(section['batches'])}; "
-                     f"source characters {batch['start_char']}–{batch['end_char']}.\n"
-                     + batch_claim_text(batch) for index, batch in enumerate(section["batches"])],
+                    _chapter_inputs(section["batches"]),
                     f"Summarize all portions of {section['title']}. Preserve named authors, disagreements, qualifications and evidence IDs. "
                     f"Reader request: {settings.summary_instruction}\n"
                     "First answer each requested subquestion supported in this chapter. Give the responsible actors, "
