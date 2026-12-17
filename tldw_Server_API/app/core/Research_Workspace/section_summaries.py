@@ -22,7 +22,7 @@ from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import (
     extract_citation_ids,
     section_references,
 )
-from tldw_Server_API.app.core.exceptions import ChatAPIError, ResearchWorkspaceOutputJobError
+from tldw_Server_API.app.core.exceptions import ChatAPIError, ChatRateLimitError, ResearchWorkspaceOutputJobError
 from tldw_Server_API.app.core.Media.navigation import load_navigation_sections
 from tldw_Server_API.app.core.Media.page_provenance import page_spans_for_range, resolve_navigation_span
 from tldw_Server_API.app.core.Prompt_Management.service_prompts import ANSWER_QUALIFICATIONS, FOCUSED_QA_COVERAGE
@@ -1045,6 +1045,20 @@ async def process_section_summary(
             raise SectionSummaryCancelled("Section generation cancelled; completed portions are retained")
 
     retried_chapters: set[int] = set()
+    quota_exhausted = False
+
+    async def job_chat(**kwargs: Any) -> Any:
+        # All stages share one credential. A spent balance persists for this job
+        # only, so an explicit resume can check the remaining claims after refill.
+        nonlocal quota_exhausted
+        if quota_exhausted:
+            raise ChatRateLimitError(provider=settings.provider, quota_exhausted=True)
+        try:
+            return await perform_chat_api_call_async(**kwargs)
+        except ChatRateLimitError as exc:
+            if exc.quota_exhausted:
+                quota_exhausted = True
+            raise
 
     async def complete(prompt, *, structured=False, reduction=False, supplied_parts=(), source_passage_ids=(), call_context=None):
         nonlocal last_completion
@@ -1060,7 +1074,7 @@ async def process_section_summary(
             )
             prompt += _evidence_id_instruction(known)
         response = await asyncio.wait_for(
-            perform_chat_api_call_async(**_section_completion_request(
+            job_chat(**_section_completion_request(
                 settings, provider_credentials, prompt, structured=structured, reduction=reduction,
             )),
             timeout=120,
@@ -1140,7 +1154,7 @@ async def process_section_summary(
         try:
             target[key] = await verify_section_text(
                 text, evidence, settings=settings, provider_credentials=provider_credentials,
-                chat_fn=perform_chat_api_call_async, on_provider_success=on_provider_success,
+                chat_fn=job_chat, on_provider_success=on_provider_success,
                 context={"stage": stage}, previous_report=target.get(key),
             )
         except _GENERATION_ERRORS:

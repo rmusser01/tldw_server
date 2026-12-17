@@ -121,11 +121,13 @@ Protocol v25 keeps the 16,000-character passage budget for QA and single passage
 
 Complex summaries can require a second blind review of the same evidence and a third assessment if the first two disagree on approval. Each assessment uses the same model and strict checks. A missing decision leaves verification incomplete. Include the extra provider calls when budgeting a run.
 
+Preserve the first checkpoint when retrying an incomplete job. The verifier uses the existing tabulated projection for contiguous extraction spans before trying a shared table of references. This keeps earlier evidence digests stable. Across gaps, each ID retains its own offsets and notes. An explicit provider response that the balance is spent stops new model calls for the rest of that section-summary job. Restore the balance and resume the saved job. Ordinary rate limits do not set this flag. Separate requests and eval processes have their own lifetimes. See the [December 16 recovery audit](POLITICAL_PDF_LUNA_RECOVERY_20261216.md).
+
 Planning reports potential endpoint-request counts, not billable provider-call counts. Each check may evaluate multiple cited text units, and uncited or unresolvable units may require no provider call. Shared verification limits can leave units explicitly uncovered. Provider usage is unavailable unless the public response exposes it; do not infer zero usage from its absence.
 
 ### Check decision consistency
 
-The [recovery fixture](../../Helper_Scripts/Evals/configs/political_pdf_recovery.v1.json) exercises repeated permission clauses, chapter locators, numeric changes, initials, rebuttals conditional proposals, unnamed funds and comparisons across two writers. To test it, use the two-run procedure below with path `Helper_Scripts/Evals/configs/political_pdf_recovery.v1.json` and SHA-256 `43d6a4c6378ec0b77040866b57b897d6aee91cffa7eab7e841d73e5c67766cc7`. Evaluate both sides of every pair. A stable but wrong answer still fails its frozen expectation.
+The [recovery fixture](../../Helper_Scripts/Evals/configs/political_pdf_recovery.v1.json) exercises repeated permission clauses, chapter locators, numeric changes, initials, rebuttals, conditional proposals, unnamed funds and comparisons across two writers. To test it, use the two-run procedure below with path `Helper_Scripts/Evals/configs/political_pdf_recovery.v1.json` and SHA-256 `43d6a4c6378ec0b77040866b57b897d6aee91cffa7eab7e841d73e5c67766cc7`. Evaluate both sides of every pair. A stable but wrong answer still fails its frozen expectation.
 
 The [consistency fixture](../../Helper_Scripts/Evals/configs/political_pdf_consistency.v1.json) has six pairs of statements. The citation is identical within each pair. The wording changes the decision maker, eligible group, force of a recommendation, duration, audit target or workforce criterion. These are provisional source judgments. Keep the original controls and held-out labels for comparison.
 

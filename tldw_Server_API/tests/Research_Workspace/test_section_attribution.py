@@ -604,15 +604,30 @@ async def test_long_endnote_context_keeps_exact_bindings_and_reopens_only_eligib
 
     common = {"type": "heading", "start_char": 0, "end_char": 900, "heading_quote": "TITLE" + "x" * 700}
     passages = {}
+    notes = []
     for index in range(14):
         start = 900 + index * 800 + (gap if index > 6 else 0)
         note = {"start_char": start, "end_char": start + 800, "label_quote": f"Note {index}."}
+        notes.append({**note, "status": "unresolved", "reason": "missing_marker"})
         context = [common, {"type": "reference", "start_char": 900, "end_char": 18000, "footnotes": [note]}]
         passages[f"E1.1.{index + 1}"] = {
             "text": "q" * 800, "source_id": "s", "navigation_version": "v",
             "start_char": start, "end_char": start + 800,
             "attribution_context": module()._CONTEXT_INSTRUCTION + module()._FOOTNOTE_INSTRUCTION + json.dumps(context),
         }
+    # Existing contiguous extraction receipts were hashed with one tabulated projection.
+    contexts = [common, {"type": "reference", "start_char": 900, "end_char": 18000,
+                         "footnote_scope": "unresolved", "footnotes": notes}]
+    batch = {"evidence": [{"id": key, "claim": "The notes list sources."} for key in passages]}
+    projected = passages.copy()
+    checks._compact_extraction_context(batch, contexts, projected)
+    if gap:
+        assert projected == passages
+    else:
+        shared = module().render_attribution_context(contexts, 900, 12100, tabulate_footnotes=True)
+        previous = {k: {**v, "extraction_group": list(passages), "attribution_context": shared}
+                    for k, v in passages.items()}
+        assert checks.evidence_digest(projected) == checks.evidence_digest(previous)
     text = "An ordinary claim [E1.1.1]\n\nThe notes list sources. " + "".join(f"[{k}]" for k in passages)
     settings = SimpleNamespace(provider="openai", model="test", max_tokens=1000)
     calls = []

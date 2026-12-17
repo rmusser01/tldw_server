@@ -201,6 +201,43 @@ async def test_retry_incomplete_checks_reuses_all_generated_text(generation, mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("spent", [True, False])
+async def test_only_spent_quota_stops_new_calls_until_next_verification_job(generation, monkeypatch, spent):
+    from tldw_Server_API.app.core.exceptions import ChatRateLimitError
+    from tldw_Server_API.tests.Claims.test_citation_support import response
+
+    options, _ = generation
+    with monkeypatch.context() as initial:
+        async def unavailable(*args, **kwargs):
+            raise TimeoutError()
+
+        initial.setattr(mod, "verify_section_text", unavailable)
+        await mod.process_section_summary(**options)
+
+    calls = []
+
+    async def limited(**kwargs):
+        assert kwargs.get("response_format")
+        calls.append(kwargs)
+        raise ChatRateLimitError("private billing detail", provider="openai", quota_exhausted=spent)
+
+    monkeypatch.setattr(mod, "perform_chat_api_call_async", limited)
+    await mod.process_section_summary(**options)
+    assert len(calls) == (1 if spent else 3)
+    data = options["workspace_db"].row["version_metadata"]["workspaceClient"]["data"]
+    assert "private billing detail" not in json.dumps(data)
+    assert data["sectionAnalysis"]["synthesis_verification"]["findings"][0]["status"] == "error"
+
+    async def restored(**kwargs):
+        return response("refuted")
+
+    monkeypatch.setattr(mod, "perform_chat_api_call_async", restored)
+    await mod.process_section_summary(**options)
+    data = options["workspace_db"].row["version_metadata"]["workspaceClient"]["data"]
+    assert data["sectionAnalysis"]["synthesis_verification"]["findings"][0]["status"] == "contradicted"
+
+
+@pytest.mark.asyncio
 async def test_resume_checks_old_completed_chapters_without_regenerating_them(generation, monkeypatch):
     options, _ = generation
     seen = []

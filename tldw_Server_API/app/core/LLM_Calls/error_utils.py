@@ -100,7 +100,7 @@ def log_provider_failure(
 
 
 # Upstream error codes that mean the account's billing quota is spent, not a rate limit.
-_SPENT_QUOTA_ERROR_CODES = frozenset({"insufficient_quota"})
+_SPENT_QUOTA_ERROR_CODES = frozenset({"insufficient_quota", "credit_balance_exhausted"})
 
 
 def upstream_quota_exhausted(exc: BaseException | None) -> bool:
@@ -285,6 +285,7 @@ def privacy_safe_chat_error(provider: str, exc: Exception) -> ChatAPIError:
         safe = ChatRateLimitError(
             provider=resolved_provider,
             message="Provider rate limit exceeded.",
+            quota_exhausted=exc.quota_exhausted if isinstance(exc, ChatRateLimitError) else upstream_quota_exhausted(exc),
         )
     elif isinstance(exc, ChatBadRequestError) or status_code in {400, 404, 422}:
         safe = ChatBadRequestError(

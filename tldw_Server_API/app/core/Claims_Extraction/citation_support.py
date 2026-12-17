@@ -154,7 +154,9 @@ def _reference_bindings(contexts: dict[str, dict[str, list[int] | None]]) -> str
             + json.dumps({"bindings": bindings, "contexts": records}, ensure_ascii=False, separators=(",", ":")))
 
 
-def _evidence_for_unit(unit: dict[str, Any], evidence: Mapping[str, Any]) -> tuple[list[Document], str, str | None]:
+def _evidence_for_unit(
+    unit: dict[str, Any], evidence: Mapping[str, Any], *, allow_reference_table: bool = True,
+) -> tuple[list[Document], str, str | None]:
     documents = []
     contexts: dict[str, dict[str, list[int] | None]] = {}
     for citation_id in unit["evidence_ids"]:
@@ -186,7 +188,7 @@ def _evidence_for_unit(unit: dict[str, Any], evidence: Mapping[str, Any]) -> tup
     # the client's passage budget. Never truncate a quote or detach its context.
     passage_chars = sum(len(document.content) for document in documents)
     if passage_chars + len(context_text) > LIMITS["max_evidence_chars"]:
-        if (len(contexts) < 2 or passage_chars > LIMITS["max_passage_chars"]
+        if (not allow_reference_table or len(contexts) < 2 or passage_chars > LIMITS["max_passage_chars"]
                 or not all(doc.metadata and doc.id.startswith("E") for doc in documents)):
             return [], "", "cited_evidence_limit"
         compact = _reference_bindings(contexts)

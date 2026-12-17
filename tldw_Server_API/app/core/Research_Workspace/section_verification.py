@@ -88,7 +88,9 @@ def _compact_extraction_context(
         if len(ids) < 2 or not all(key in evidence for key in ids):
             continue
         rows = [evidence[key] for key in ids]
-        _, _, error = _evidence_for_unit({"evidence_ids": ids}, evidence)
+        # Preserve the projection hashed into existing receipts. Only use the
+        # reference table at verification time if this projection still overflows.
+        _, _, error = _evidence_for_unit({"evidence_ids": ids}, evidence, allow_reference_table=False)
         if error != "cited_evidence_limit":
             continue
         # The map was resolved from one section and snapshot. A gap would bring
