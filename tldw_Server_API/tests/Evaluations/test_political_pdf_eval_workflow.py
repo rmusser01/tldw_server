@@ -807,6 +807,14 @@ def test_strict_qa_uses_canonical_owned_ranges_and_retains_real_verifier_receipt
     assert len(probes) == 2
     expected = None if status in {"error", "uncited"} else status == "supported"
     assert all(row[2] is expected for row in probes.values())
+    from Helper_Scripts.Evals.pdf_corpus_review import packet
+
+    manifest = json.loads((tmp_path / "run/manifest.json").read_text())
+    (tmp_path / "panel.json").write_text(json.dumps({"documents": {"run": manifest["config_sha256"]}}))
+    review = packet(tmp_path)
+    assert review["rows"]["run:test:R01"]["supported"] is expected
+    assert review["summary"]["test"]["answer_completeness"] is None
+    assert review["summary"]["test"]["questions"] == 1
     assert len([op for op in report["operations"] if op["stage"] == "qa_verification"]) == 2
     assert sum(call["url"].endswith("/citations/verify") for call in calls) == 2
 

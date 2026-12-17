@@ -285,6 +285,8 @@ errors.log
 !Helper_Scripts/Evals/configs/political_pdf_sentence_scope.v1.json
 !Helper_Scripts/Evals/configs/political_pdf_precision_roles.v1.json
 !Helper_Scripts/Evals/configs/mandate_15.v1.json
+!Helper_Scripts/Evals/configs/political_pdf_holdout.v1.json
+!Helper_Scripts/Evals/configs/pdf_corpus_local.v1.json
 !Helper_Scripts/Evals/configs/political_pdf_intent_context.v1.json
 !Helper_Scripts/Evals/configs/political_pdf_roles.v1.json
 !Docs/Published/Deployment/sidecar_workers_manifest.json
