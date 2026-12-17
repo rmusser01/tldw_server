@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.AuthNZ.api_key_crypto import (
     parse_api_key,
     verify_kdf_hash,
 )
+from tldw_Server_API.app.core.AuthNZ.api_key_workers import run_api_key_kdf
 from tldw_Server_API.app.core.AuthNZ.crypto_utils import (
     derive_hmac_key,
     derive_hmac_key_candidates,
@@ -606,7 +607,7 @@ class APIKeyManager:
             )
             if not _api_key_verify_cache_get(cache_key):
                 # Pure CPU work: run off the event loop.
-                if not await asyncio.to_thread(verify_kdf_hash, api_key, stored_hash):
+                if not await run_api_key_kdf(verify_kdf_hash, api_key, stored_hash):
                     return None
                 _api_key_verify_cache_put(cache_key)
             return key_info, None
@@ -674,7 +675,7 @@ class APIKeyManager:
         stored_scope = json.dumps(scope) if isinstance(scope, (list, tuple)) else scope
 
         # Generate the key
-        full_key, key_hash, key_identifier = self.generate_api_key()
+        full_key, key_hash, key_identifier = await run_api_key_kdf(self.generate_api_key)
         key_prefix = full_key[:10] + "..."  # Store prefix for identification
 
         # Calculate expiration
@@ -775,7 +776,7 @@ class APIKeyManager:
         if not self._initialized:
             await self.initialize()
 
-        full_key, key_hash, key_identifier = self.generate_api_key()
+        full_key, key_hash, key_identifier = await run_api_key_kdf(self.generate_api_key)
         key_prefix = full_key[:10] + "..."
         expires_at = None
         if expires_in_days is not None:
@@ -1038,6 +1039,22 @@ class APIKeyManager:
             )
             return None
 
+    @staticmethod
+    async def _rotation_source(
+        repo: "AuthnzApiKeysRepo",
+        key_id: int,
+        user_id: int,
+        *,
+        conn: Any = None,
+    ) -> dict[str, Any]:
+        """Check ownership and state before derivation and again at commit time."""
+        source = await repo.fetch_key_for_user(key_id=key_id, user_id=user_id, conn=conn)
+        if not source or str(source.get("status") or "").lower() != APIKeyStatus.ACTIVE.value:
+            raise APIKeyRotationRejected()
+        if source.get("suspended_at") is not None:
+            raise APIKeySuspendedError()
+        return source
+
     async def rotate_api_key(
         self,
         key_id: int,
@@ -1068,16 +1085,13 @@ class APIKeyManager:
 
         repo = self._get_repo()
         try:
+            # A queued derivation must not hold a PostgreSQL connection or SQLite write lock.
+            await self._rotation_source(repo, key_id, user_id)
+            full_key, key_hash, key_identifier = await run_api_key_kdf(self.generate_api_key)
+            key_prefix = full_key[:10] + "..."
+
             async with self.db_pool.transaction() as conn:
-                old_key = await repo.fetch_key_for_user(key_id=key_id, user_id=user_id, conn=conn)
-
-                if not old_key:
-                    raise APIKeyRotationRejected()
-                if str(old_key.get("status") or "").lower() != APIKeyStatus.ACTIVE.value:
-                    raise APIKeyRotationRejected()
-                if old_key.get("suspended_at") is not None:
-                    raise APIKeySuspendedError()
-
+                old_key = await self._rotation_source(repo, key_id, user_id, conn=conn)
                 raw_allowed_ips = old_key.get("allowed_ips")
                 allowed_ips: Optional[list[str]] = None
                 if raw_allowed_ips:
@@ -1085,9 +1099,6 @@ class APIKeyManager:
                     if decoded_allowed_ips is None or not isinstance(decoded_allowed_ips, list):
                         raise TypeError("API key allowlist must be stored as JSON array")
                     allowed_ips = decoded_allowed_ips  # type: ignore[assignment]
-
-                full_key, key_hash, key_identifier = self.generate_api_key()
-                key_prefix = full_key[:10] + "..."
 
                 expires_at = None
                 if expires_in_days is not None:
@@ -1157,7 +1168,7 @@ class APIKeyManager:
                 "rotated_from": key_id,
             }
 
-        except (ValueError, InvalidTokenError):
+        except (APIKeyRotationRejected, InvalidTokenError):
             # Preserve auth/not-found semantics; callers map to appropriate 4xx.
             raise
         except MandatoryAuditWriteError:
