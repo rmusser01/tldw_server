@@ -20,6 +20,10 @@ test('a fresh browser completes the enrolled admin MFA challenge', async ({
   const otp = () => execFileSync(getPythonCommand(), [
     '-c', 'import sys, pyotp; print(pyotp.TOTP(sys.stdin.read()).now())',
   ], { input: secret, encoding: 'utf8' }).trim();
+  // Each code signs in once, and the turn-on code counts: the sign-in uses the next time step's code.
+  const nextOtp = () => execFileSync(getPythonCommand(), [
+    '-c', 'import sys, time, pyotp; print(pyotp.TOTP(sys.stdin.read()).at(int(time.time()) + 30))',
+  ], { input: secret, encoding: 'utf8' }).trim();
   const password = getFixturePassword('admin');
   const second = await browser.newPage({ baseURL: projectEnv.uiBaseUrl });
   const verified = await page.request.post('/api/proxy/auth/mfa/verify', {
@@ -31,7 +35,7 @@ test('a fresh browser completes the enrolled admin MFA challenge', async ({
     await second.getByLabel(/username or email/i).fill(seed.users.admin.username);
     await second.getByLabel(/^password$/i).fill(password);
     await second.getByRole('button', { name: /sign in/i }).click();
-    await second.getByLabel(/verification code/i).fill(otp());
+    await second.getByLabel(/verification code/i).fill(nextOtp());
     await second.getByRole('button', { name: /verify mfa/i }).click();
     await expect(second).toHaveURL(/\/users$/);
     const me = await second.request.get('/api/proxy/users/me');

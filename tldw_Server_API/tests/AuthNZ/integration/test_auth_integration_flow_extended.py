@@ -128,8 +128,11 @@ async def test_mfa_setup_verify_disable_integration(isolated_test_environment, t
 
             return ["code1", "code2", "code3"]
 
-        def verify_totp(self, secret: str, token: str) -> bool:
-            return secret == "STUBSECRET" and token == "000000"
+        def totp_step(self, secret: str, token: str) -> int | None:
+            return 1 if secret == "STUBSECRET" and token == "000000" else None
+
+        async def record_totp_step(self, user_id: int, step: int, *, conn) -> bool:
+            return True
 
         async def get_user_mfa_status(self, user_id: int):
             return {"enabled": False}

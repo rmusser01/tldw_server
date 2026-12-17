@@ -697,6 +697,58 @@ class AuthnzRateLimitsRepo:
             logger.error(f"AuthnzRateLimitsRepo.record_failed_attempt_and_lockout failed: {exc}")
             raise
 
+    async def set_count_if_greater(
+        self,
+        *,
+        identifier: str,
+        attempt_type: str,
+        value: int,
+        now: datetime,
+        conn: Any,
+    ) -> bool:
+        """
+        Store ``value`` as the row's ``attempt_count``, with ``now``, only when it is greater than the stored one.
+
+        This table, named for failed attempts, holds a success marker here: the last accepted TOTP time step.
+        One atomic upsert, so of two writers of the same value only one writes. Returns whether a row was written.
+        """
+        try:
+            async with self._write_conn(conn) as conn:
+                if self._is_postgres_backend():
+                    result = await conn.execute(
+                        """
+                        INSERT INTO failed_attempts (identifier, attempt_type, attempt_count, window_start)
+                        VALUES ($1, $2, $3, $4)
+                        ON CONFLICT (identifier, attempt_type) DO UPDATE SET
+                            attempt_count = excluded.attempt_count,
+                            window_start = excluded.window_start
+                        WHERE failed_attempts.attempt_count < excluded.attempt_count
+                        """,
+                        identifier,
+                        attempt_type,
+                        int(value),
+                        now,
+                    )
+                else:
+                    result = await conn.execute(
+                        """
+                        INSERT INTO failed_attempts (identifier, attempt_type, attempt_count, window_start)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT (identifier, attempt_type) DO UPDATE SET
+                            attempt_count = excluded.attempt_count,
+                            window_start = excluded.window_start
+                        WHERE failed_attempts.attempt_count < excluded.attempt_count
+                        """,
+                        (identifier, attempt_type, int(value), now.isoformat()),
+                    )
+                if isinstance(result, str):  # asyncpg's status: "INSERT 0 1" written, "INSERT 0 0" not
+                    parts = result.split()
+                    return bool(parts) and parts[-1].isdigit() and int(parts[-1]) > 0
+                return bool(getattr(result, "rowcount", 0))
+        except Exception as exc:  # pragma: no cover - surfaced via callers
+            logger.error(f"AuthnzRateLimitsRepo.set_count_if_greater failed: {exc}")
+            raise
+
     async def _select_active_lockout(
         self, conn: Any, identifier: str, attempt_type: str, now: datetime
     ) -> datetime | None:
