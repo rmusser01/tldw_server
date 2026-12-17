@@ -32,7 +32,7 @@ type SuggestionRequest = {
 const installNotesGraphMocks = async (
   context: BrowserContext,
   authorized: boolean,
-  keywords: string[] = []
+  { keywords = [], rejectCreate = false }: { keywords?: string[]; rejectCreate?: boolean } = {}
 ): Promise<Worker> => {
   const worker =
     context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'))
@@ -43,6 +43,8 @@ const installNotesGraphMocks = async (
         let semanticConverted = false
         const suggestionRequests: SuggestionRequest[] = []
         const apiRequests: string[] = []
+        const rejectedDrafts: string[] = []
+        Object.assign(globalThis, { __rejectedNoteDrafts: rejectedDrafts })
         const semanticGraphUrls: string[] = []
         let graphRequests = 0
         ;(globalThis as any).__notesGraphSuggestionRequests = suggestionRequests
@@ -434,6 +436,11 @@ const installNotesGraphMocks = async (
             return ok({ notes: [note], total: 1 })
           }
           if (path === '/api/v1/notes' || path === '/api/v1/notes/') {
+            if (constants.rejectCreate && method === 'POST') {
+              const body = typeof init?.body === 'string' ? JSON.parse(init.body) : await request?.clone().json()
+              rejectedDrafts.push(body?.content)
+              return Response.json({ detail: 'Read only' }, { status: 403 })
+            }
             return ok({
               items: [note],
               pagination: { total_items: 1 }
@@ -482,6 +489,7 @@ const installNotesGraphMocks = async (
     {
       authorized,
       constants: {
+        rejectCreate,
         keywords,
         noteId: NOTE_ID,
         now: NOW,
@@ -628,7 +636,10 @@ test.describe('Notes workspace UX', () => {
       await page.setViewportSize({ width: 1440, height: 900 })
       await page.goto(optionsUrl + '#/settings/tldw')
       await page.reload({ waitUntil: 'domcontentloaded' })
-      const worker = await installNotesGraphMocks(context, true, ['Research'])
+      const worker = await installNotesGraphMocks(context, true, {
+        keywords: ['Research'],
+        rejectCreate: true
+      })
       await page.evaluate(() => { window.location.hash = '/notes' })
       await dismissTourIfVisible(page)
       await waitForConnectionStore(page, 'workspace-trials')
@@ -708,6 +719,41 @@ test.describe('Notes workspace UX', () => {
           await expect(status).toBeFocused()
         }
       }
+
+      // A second Escape from the closed menu should dismiss just the drawer.
+      await page.keyboard.press('Escape')
+      const opener = button('Expand sidebar')
+      await expect(opener).toBeFocused()
+      await opener.press('Enter')
+      await trigger.press('ArrowUp')
+      await expect(items.last()).toHaveAccessibleName('New note')
+      await expect(items.last()).toBeFocused()
+      await page.keyboard.press('Enter')
+      const title = page.getByRole('textbox', { name: 'Note title' })
+      await expect(title).toBeFocused()
+      await expect(title).toHaveValue('')
+      await expect(page).toHaveURL(/#\/notes$/)
+
+      const editor = page.getByRole('textbox', { name: 'Note content' })
+      await editor.fill('Keep this extension draft')
+      await opener.press('Enter')
+      await trigger.press('ArrowDown')
+      await expect(items.first()).toHaveAccessibleName('New note')
+      await expect(items.first()).toBeFocused()
+      await page.keyboard.press('Enter')
+      const dialog = page.getByRole('dialog', { name: 'Your latest edits are not saved' })
+      await expect(dialog).toBeVisible()
+      const rejectedDrafts = await worker.evaluate(() =>
+        (globalThis as typeof globalThis & { __rejectedNoteDrafts: string[] }).__rejectedNoteDrafts
+      )
+      expect(rejectedDrafts).toContain('Keep this extension draft')
+      await dialog.getByRole('button', { name: 'Stay on this note' }).press('Enter')
+      await expect(dialog).toBeHidden()
+      await expect(page).toHaveURL(/#\/notes$/)
+      await expect(editor).toBeFocused()
+      await page.keyboard.press('End')
+      await page.keyboard.type('!')
+      await expect(editor).toHaveValue('Keep this extension draft!')
     } finally {
       await context.close()
     }

@@ -36,14 +36,14 @@ Keep the trial off by default pending participant feedback.
 
 ## Packaged Chromium keyboard check
 
-For TASK-16693, run the [workspace trial test](../../../apps/extension/tests/e2e/notes-ux.spec.ts) from `apps/extension` after changing a shared control.
+For TASK-16693 and TASK-16701, run the [workspace trial test](../../../apps/extension/tests/e2e/notes-ux.spec.ts) from `apps/extension` after changing a shared control.
 
 ```sh
 bun run build:chrome:prod
 TLDW_E2E_EXTENSION_HEADLESS=1 TLDW_E2E_SKIP_EXTENSION_BUILD=1 ./node_modules/.bin/playwright test tests/e2e/notes-ux.spec.ts --grep 'workspace trials' --workers=1 --retries=0
 ```
 
-The test opens the extension’s full-page view in a disposable profile with a sample note. It checks that Compact rows and the New menu start hidden, then enables all five trials. At 1440 px it checks list density, removing a tag while keeping a search, title focus, the Notes menu and Chat save details. At 390 px it checks the Chat drawer’s New menu order and Escape focus return.
+The test opens the extension’s full-page view in a disposable profile with a sample note. It checks that Compact rows and the New menu start hidden, then enables all five trials. At 1440 px it checks list density, removing a tag while keeping a search, title focus, the Notes menu and Chat save details. At 390 px it checks the Chat drawer’s New menu order. Escape returns to **New…**, then a second Escape closes the drawer and returns to its opener. Reopening the drawer and choosing **New note** should focus the blank title. After a simulated rejection of the first save, **Stay on this note** should return focus to the body so another keystroke appends to the draft.
 
 Record participant feedback and native screen-reader results separately. Leave the trials off by default while those checks are pending.
 
