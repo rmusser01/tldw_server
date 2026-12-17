@@ -12,6 +12,7 @@ from typing import Any, Literal, Optional, cast
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.vector_store_dimensions import parse_vector_dimension
 from tldw_Server_API.app.core.Embeddings.chroma_results import embedding_rows, vector_page_items
 
 # Import existing ChromaDB implementation
@@ -475,7 +476,7 @@ class ChromaDBAdapter(VectorStoreAdapter):
             collection = manager.client.get_collection(name=collection_name)
             metadata = collection.metadata or {}
             declared = metadata.get("embedding_dimension")
-            width = int(declared) if declared is not None else None
+            width = parse_vector_dimension(declared)
             if not collection.count():
                 return width, None
             sample = collection.get(limit=1, include=["embeddings"])
