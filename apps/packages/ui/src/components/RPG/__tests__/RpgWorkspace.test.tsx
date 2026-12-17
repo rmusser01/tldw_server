@@ -23,6 +23,7 @@ vi.mock("@/services/background-proxy", () => ({ bgRequest: request }))
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
     listChatsWithMeta: chats,
+    listChatMessages: async () => [],
     getChat
   }
 }))

@@ -6,6 +6,10 @@ The existing WebUI route `/rpg` should let someone start playing, run a game, or
 
 Open here by default. The owner can create, resume or continue a campaign, link a saved resumable character chat, and play with AI GM enabled initially. Keep the existing check confirmation, proposal review and roleplay recovery flow. A player can still play manually with notes, character sheets, rules, dice and the tabletop. Switching views never changes grants on an existing session.
 
+Character completions use the 120-second generation default. A configured chat timeout or per-request override takes precedence. Ordinary browser requests keep their 10-second default.
+
+Reopening a session loads up to 50 recent messages from the linked character chat. **Open chat** gives access to the full conversation. The inline view shows player actions, recorded checks, GM narration and matching rules. Reading it never rolls dice, submits model requests or queues proposals. Only saved messages survive a reload. Use **Retry** if history fails to load.
+
 ## Host a Game · TASK-16493
 
 Use the same owner session. Put the shared conversation in the center. Public messages are explicit table.message events with the displayed cursor. Give the DM separate access to party grants, private scene and journal entries, character and encounter tools and the editable map. Never post a scene, private note or AI response automatically. The DM chooses the exact narration to publish. Only active sessions accept writes.

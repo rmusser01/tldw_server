@@ -1,6 +1,10 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { MemoryRouter } from "react-router-dom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { RpgTurnComposer } from "../RpgTurnComposer"
+import { CharacterChat } from "../SessionJournal"
+import { gmInput } from "../gm-turn"
 
 const api = vi.hoisted(() => ({
   session: vi.fn(),
@@ -8,6 +12,7 @@ const api = vi.hoisted(() => ({
   roll: vi.fn(),
   propose: vi.fn(),
   getChat: vi.fn(),
+  listChatMessages: vi.fn(),
   appendRoleplayResumeInput: vi.fn(),
   completeCharacterChatTurn: vi.fn()
 }))
@@ -123,6 +128,137 @@ describe("linked RPG actions", () => {
       })
     )
   })
+  function soloChat(chatId = "chat", readOnly = false) {
+    return (
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <CharacterChat
+            readOnly={readOnly}
+            session={{
+              ...session,
+              linked_chat_id: chatId,
+              campaign_id: 2,
+              title: "Tide",
+              current_snapshot_version: 1,
+              version: 1,
+              pending_proposal_count: 0
+            }}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+  }
+
+  it("restores recent actions, checks and narration without replaying GM instructions or events", async () => {
+    api.getChat.mockResolvedValue({ id: "chat", message_count: 75 })
+    api.listChatMessages.mockResolvedValue([
+      { id: "0", role: "system", content: "Private system prompt" },
+      { id: "1", role: "assistant", content: "Welcome aboard." },
+      { id: "2", role: "user", content: "Is the river deep?" },
+      { id: "3", role: "user", content: gmInput("Cross now", "fate", []) },
+      { id: "4", role: "assistant", content: JSON.stringify(check) },
+      {
+        id: "5",
+        role: "user",
+        content: gmInput("Cross now", "fate", [], result)
+      },
+      {
+        id: "6",
+        role: "assistant",
+        content: "```json\n" + JSON.stringify(final) + "\n```"
+      }
+    ])
+    const { container } = render(soloChat())
+    await screen.findByText(final.narration)
+    expect(api.listChatMessages).toHaveBeenCalledWith(
+      "chat",
+      { limit: 50, offset: 25, render_placeholders: false },
+      {
+        scope: { type: "global" },
+        fresh: true,
+        signal: expect.any(AbortSignal)
+      }
+    )
+    expect(container.textContent).toMatch(
+      /Welcome aboard.*Is the river deep.*Cross now.*The water rises.*Swim.*You reach the shore/
+    )
+    expect(screen.getAllByText("Cross now")).toHaveLength(1)
+    expect(container.textContent).not.toMatch(
+      /Private system|Act as GM|note.added|Reached shore|Roll check|Queue for review/
+    )
+    expect(api.roll).not.toHaveBeenCalled()
+    expect(api.propose).not.toHaveBeenCalled()
+    expect(api.appendRoleplayResumeInput).not.toHaveBeenCalled()
+  })
+
+  it("reconciles a live turn by message ID and restores it on a fresh mount", async () => {
+    replies.push(JSON.stringify(final))
+    api.listChatMessages
+      .mockResolvedValueOnce([])
+      .mockImplementation(async () => {
+        const input = api.appendRoleplayResumeInput.mock.calls[0][1]
+        const reply =
+          api.completeCharacterChatTurn.mock.calls[0][1].tldw_roleplay_resume_v1
+        return [
+          { role: "user", id: input.message_id, content: input.content },
+          {
+            role: "assistant",
+            id: reply.assistant_message_id,
+            content: JSON.stringify(final)
+          }
+        ]
+      })
+    const view = render(soloChat())
+    await waitFor(() => expect(api.listChatMessages).toHaveBeenCalledOnce())
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "Wade across" }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Send action" }))
+    await screen.findByText("Queue for review")
+    await waitFor(() => expect(api.listChatMessages).toHaveBeenCalledTimes(2))
+    expect(screen.getAllByText(final.narration)).toHaveLength(1)
+    expect(screen.getAllByText("Wade across")).toHaveLength(1)
+    view.unmount()
+    render(soloChat("chat", true))
+    await screen.findByText(final.narration)
+    expect(screen.getAllByText("Wade across")).toHaveLength(1)
+    expect(screen.queryByRole("textbox")).toBeNull()
+    expect(api.completeCharacterChatTurn).toHaveBeenCalledOnce()
+  })
+
+  it("keeps malformed GM payloads and tools out of the conversation", async () => {
+    api.listChatMessages.mockResolvedValue([
+      { id: "tool", role: "assistant", sender: "tool", content: "Tool output" },
+      { id: "bad", role: "assistant", content: JSON.stringify({ events }) },
+      { id: "plain", role: "user", content: '{"action":"look"}' }
+    ])
+    const { container } = render(soloChat())
+    await screen.findByText('{"action":"look"}')
+    expect(container.textContent).not.toMatch(
+      /Tool output|note.added|Reached shore/
+    )
+    expect(screen.getByText(/Could not read this GM reply/)).toBeVisible()
+  })
+
+  it("allows retry after a history failure and clears the transcript on a chat switch", async () => {
+    api.listChatMessages
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce([
+        { id: "old", role: "user", content: "Old action" }
+      ])
+      .mockResolvedValueOnce([
+        { id: "other", role: "assistant", content: "Another harbor" }
+      ])
+    const view = render(soloChat())
+    await screen.findByText("Could not load chat history.")
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    await screen.findByText("Old action")
+    api.getChat.mockResolvedValue({ id: "other" })
+    view.rerender(soloChat("other"))
+    expect(screen.queryByText("Old action")).toBeNull()
+    await screen.findByText("Another harbor")
+  })
+
   it("lets solo players start with the AI GM and opt out before sending", () => {
     render(
       <RpgTurnComposer

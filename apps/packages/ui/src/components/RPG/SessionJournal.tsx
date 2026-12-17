@@ -19,6 +19,7 @@ import {
 import { EventContent } from "./SessionTools"
 
 type Props = { session: RpgSession; readOnly: boolean }
+const historyLimit = 50
 
 export function SessionJournal(props: Props & { hosting: boolean }) {
   const { session, readOnly } = props
@@ -59,6 +60,18 @@ export function CharacterChat({ session, readOnly }: Props) {
     ["chat", id],
     (signal) => tldwClient.getChat(id, { scope: { type: "global" }, signal }),
     !!id
+  )
+  const linked = !!id && detail.data?.id === id
+  const offset = Math.max(0, (detail.data?.message_count ?? 0) - historyLimit)
+  const history = useRpgRead(
+    ["chat-messages", id, offset],
+    (signal) =>
+      tldwClient.listChatMessages(
+        id,
+        { limit: historyLimit, offset, render_placeholders: false },
+        { scope: { type: "global" }, signal, fresh: true }
+      ),
+    linked
   )
   const link = (linked_chat_id: string | null) =>
     write.save(
@@ -110,15 +123,16 @@ export function CharacterChat({ session, readOnly }: Props) {
               {detail.data.title}
             </p>
           )}
-          {!readOnly && (
-            <RpgTurnComposer
-              key={`${session.id}-${session.linked_chat_id}`}
-              defaultGm
-              sessionId={session.id}
-              chatId={id}
-              onRefresh={refresh}
-            />
-          )}
+          {linked && <ReadStatus query={history} label="chat history" />}
+          <RpgTurnComposer
+            key={`${session.id}-${id}`}
+            defaultGm
+            readOnly={readOnly}
+            history={linked ? history.data : undefined}
+            sessionId={session.id}
+            chatId={id}
+            onRefresh={refresh}
+          />
         </>
       ) : choosing && !readOnly ? (
         <ChatPicker
