@@ -6,6 +6,8 @@ Tracked by TASK-15505.11 and TASK-15505.18. Strict verification follows [ADR-152
 
 The [December 14 Luna walkthrough](POLITICAL_PDF_LUNA_CONDITIONS_20261214.md) separates citation locations, semantic verdicts and source review across two fresh runs. The [semantic scope follow-up](POLITICAL_PDF_LUNA_SEMANTIC_SCOPE_20261214.md) compares first-search page coverage and audits false approvals and rejections.
 
+The [December 17 Luna walkthrough](POLITICAL_PDF_LUNA_CONTINUITY_20261217.md) compares three runs of the 186 controls and reports direct source checks. Use the [16 additional controls](../../Helper_Scripts/Evals/configs/political_pdf_continuity.v1.json) to test chapter locators, amounts, contributor boundaries, split citations and rebuttals separately.
+
 ## Prepare a local configuration
 
 Run commands from the repository root with the project's installed environment:
