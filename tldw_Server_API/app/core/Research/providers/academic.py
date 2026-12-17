@@ -11,13 +11,11 @@ from tldw_Server_API.app.core.Third_Party.Crossref import search_crossref
 from tldw_Server_API.app.core.Third_Party.PubMed import search_pubmed
 from tldw_Server_API.app.core.testing import is_test_mode
 
+from ._common import build_query
+
 ArxivFn = Callable[[str | None, str | None, str | None, int, int], tuple[list[dict[str, Any]] | None, int, str | None]]
 PubmedFn = Callable[..., tuple[list[dict[str, Any]] | None, int, str | None]]
 CrossrefFn = Callable[..., tuple[list[dict[str, Any]] | None, int, str | None]]
-
-
-def _build_query(query: str, focus_area: str) -> str:
-    return " ".join(part.strip() for part in (query, focus_area) if part and part.strip())
 
 
 def _stable_id(*parts: str) -> str:
@@ -50,7 +48,7 @@ class AcademicResearchProvider:
         _ = owner_user_id
         providers = [str(item).strip().lower() for item in config.get("providers", []) if str(item).strip()]
         max_results = int(config.get("max_results", 5))
-        combined_query = _build_query(query, focus_area)
+        combined_query = build_query(query, focus_area)
 
         if is_test_mode():
             simulated: list[dict[str, Any]] = []

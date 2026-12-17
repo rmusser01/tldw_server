@@ -48,7 +48,7 @@ describe("tts defaults service", () => {
     expect(settings.tldwTtsVoice).toBe(DEFAULT_TLDW_TTS_VOICE)
   })
 
-  it("preserves stored values when they are already present", async () => {
+  it("preserves the provider but ignores unowned model and voice selections", async () => {
     storageState.values.set("ttsProvider", "browser")
     storageState.values.set("tldwTtsModel", "kokoro")
     storageState.values.set("tldwTtsVoice", "af_heart")
@@ -56,26 +56,30 @@ describe("tts defaults service", () => {
     const settings = await getTTSSettings()
 
     expect(settings.ttsProvider).toBe("browser")
-    expect(settings.tldwTtsModel).toBe("kokoro")
-    expect(settings.tldwTtsVoice).toBe("af_heart")
+    expect(settings.tldwTtsModel).toBe(DEFAULT_TLDW_TTS_MODEL)
+    expect(settings.tldwTtsVoice).toBe(DEFAULT_TLDW_TTS_VOICE)
   })
 
-  it("round-trips an explicit backend and preserves empty legacy inference", async () => {
+  it("does not publish a backend selection through the global settings writer", async () => {
     const baseSettings = await getTTSSettings()
 
     await setTTSSettings({
       ...baseSettings,
-      tldwTtsBackend: "gateway:company-proxy"
+      ttsProvider: "browser",
+      tldwTtsBackend: "gateway:company-proxy",
+      tldwTtsModel: "Vendor/Exact",
+      tldwTtsVoice: "Guide"
     })
-    expect((await getTTSSettings()).tldwTtsBackend).toBe(
-      "gateway:company-proxy"
-    )
 
-    await setTTSSettings({
-      ...(await getTTSSettings()),
-      tldwTtsBackend: ""
+    expect(await getTTSSettings()).toMatchObject({
+      ttsProvider: "browser",
+      tldwTtsBackend: "",
+      tldwTtsModel: DEFAULT_TLDW_TTS_MODEL,
+      tldwTtsVoice: DEFAULT_TLDW_TTS_VOICE
     })
-    expect((await getTTSSettings()).tldwTtsBackend).toBe("")
+    for (const key of ["tldwTtsBackend", "tldwTtsModel", "tldwTtsVoice", "tldwTtsResponseFormat"]) {
+      expect(storageState.values.has(key)).toBe(false)
+    }
   })
 
   it("round-trips provider validation status metadata", async () => {
@@ -107,8 +111,8 @@ describe("tts defaults service", () => {
 
     expect(elevenLabsApiKey).toBe("elevenlabs-secret-sentinel")
     expect(openAITTSApiKey).toBe("openai-secret-sentinel")
-    expect(preferences.tldwTtsBackend).toBe("gateway:company-proxy")
-    expect(preferences.tldwTtsModel).toBe("kokoro")
+    expect(preferences.tldwTtsBackend).toBe("")
+    expect(preferences.tldwTtsModel).toBe(DEFAULT_TLDW_TTS_MODEL)
     expect(JSON.stringify(preferences)).not.toContain("secret-sentinel")
   })
 
@@ -116,7 +120,7 @@ describe("tts defaults service", () => {
     let releasePreferences!: (value: string) => void
     let releaseElevenLabs!: (value: string) => void
     let releaseOpenAI!: (value: string) => void
-    storageState.values.set("tldwTtsBackend", new Promise<string>((resolve) => {
+    storageState.values.set("ttsProvider", new Promise<string>((resolve) => {
       releasePreferences = resolve
     }))
     storageState.values.set("elevenLabsApiKey", new Promise<string>((resolve) => {
@@ -131,11 +135,11 @@ describe("tts defaults service", () => {
     // storage promise: it would observe defaults instead of the captured values.
     storageState.values.clear()
     releaseOpenAI("openai-concurrent-sentinel")
-    releasePreferences("gateway:concurrent")
+    releasePreferences("browser")
     releaseElevenLabs("elevenlabs-concurrent-sentinel")
 
     expect(await pendingSettings).toMatchObject({
-      tldwTtsBackend: "gateway:concurrent",
+      ttsProvider: "browser",
       elevenLabsApiKey: "elevenlabs-concurrent-sentinel",
       openAITTSApiKey: "openai-concurrent-sentinel"
     })
@@ -143,7 +147,7 @@ describe("tts defaults service", () => {
 
   it("propagates credential failures while preferences are still pending", async () => {
     let releasePreferences!: (value: string) => void
-    storageState.values.set("tldwTtsBackend", new Promise<string>((resolve) => {
+    storageState.values.set("ttsProvider", new Promise<string>((resolve) => {
       releasePreferences = resolve
     }))
     storageState.values.set("openAITTSApiKey", Promise.reject(new Error("storage unavailable")))

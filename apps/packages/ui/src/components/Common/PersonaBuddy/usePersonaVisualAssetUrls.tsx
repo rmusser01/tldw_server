@@ -1,4 +1,6 @@
 import React from "react";
+import { PersonaVisualRequestContext } from "./PersonaVisualRequestContext";
+import { isStillPng } from "@/utils/is-still-png";
 
 import { toAllowedPath } from "@/services/tldw/path-utils";
 import { tldwClient } from "@/services/tldw/TldwApiClient";
@@ -13,33 +15,12 @@ const isProtectedAsset = (url: string) =>
 const MAX_CACHED_FRAMES = 8;
 const MAX_CACHED_BYTES = 16 * 1024 * 1024;
 
-// APNG has the same MIME type as PNG and animates independently of our
-// sprite timer. Its animation control chunk must precede the first IDAT.
-function isStillPng(bytes: Uint8Array): boolean {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (
-    bytes.length < 33 ||
-    view.getUint32(0) !== 0x89504e47 ||
-    view.getUint32(4) !== 0x0d0a1a0a ||
-    view.getUint32(8) !== 13 ||
-    view.getUint32(12) !== 0x49484452 // IHDR
-  ) return false;
-  for (let offset = 33; offset + 12 <= bytes.length;) {
-    const size = view.getUint32(offset) + 12;
-    if (offset + size > bytes.length) return false;
-    const type = view.getUint32(offset + 4);
-    if (type === 0x6163544c) return false; // acTL
-    if (type === 0x49444154) return true; // IDAT
-    offset += size;
-  }
-  return false;
-}
-
 export const usePersonaVisualAssetUrls = (
   assets: Record<string, AssetUrlInput>,
   activeAsset: AssetUrlInput | null,
   stillPngOnly = false,
 ) => {
+  const { requestScope } = React.useContext(PersonaVisualRequestContext);
   const key = JSON.stringify([
     stillPngOnly,
     Object.values(assets)
@@ -67,7 +48,7 @@ export const usePersonaVisualAssetUrls = (
       });
       entries.clear();
     };
-  }, [key]);
+  }, [key, requestScope]);
 
   React.useEffect(() => {
     if (!path) return;
@@ -94,6 +75,7 @@ export const usePersonaVisualAssetUrls = (
       try {
         const response = await tldwClient.fetchWithAuth(toAllowedPath(path), {
           method: "GET",
+          ...(requestScope ? { requestScope } : {}),
           responseType: "arrayBuffer",
           signal: controller.signal,
         });
@@ -139,7 +121,7 @@ export const usePersonaVisualAssetUrls = (
       publish();
     })();
     return () => controller.abort();
-  }, [key, path, mimeType, stillPngOnly]);
+  }, [key, path, mimeType, requestScope, stillPngOnly]);
 
   return (asset: AssetUrlInput): string | null | undefined =>
     isProtectedAsset(asset.url)
