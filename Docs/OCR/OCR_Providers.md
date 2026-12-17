@@ -54,6 +54,18 @@ Notes
 - MinerU does not participate in generic image OCR flows in v1.
 - The CLI output directory may be nested; the adapter resolves the primary artifact directory automatically.
 
+## Managed server shutdown
+
+Use a private endpoint for each managed llama.cpp or ChatLLM server. The API
+process and standalone media ingest worker each own only the local children they
+launch. After workers stop, shutdown gives these children a shared five-second
+budget for termination and forced cleanup. On POSIX, launchers must keep children
+in the private process group so shutdown can reach them if the launcher exits.
+Windows cleanup targets the child and discoverable descendants.
+
+Remote profiles stay under operator control. Normal interpreter exit also tries
+to clean up owned children. A forced exit such as SIGKILL bypasses cleanup.
+
 ## Llama.cpp OCR (backend: `llamacpp`)
 
 Summary
