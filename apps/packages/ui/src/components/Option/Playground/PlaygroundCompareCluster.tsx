@@ -280,15 +280,20 @@ export const PlaygroundCompareCluster = ({
       modelKey
     }
   })
-  const clusterSelection = compareSelectionByCluster[block.clusterId] || []
-  const clusterActiveModels =
-    compareActiveModelsByCluster[block.clusterId] || clusterSelection
+  // A saved model choice can outlive its answer or survive a failed retry.
+  // Derive the available choices so recovery can restore the original selection.
+  const availableModels = new Set<string>()
   const modelLabels = new Map<string, string>()
   replyItems.forEach(({ message, modelKey }) => {
+    if (!isChatErrorRecord(message.message ?? "")) availableModels.add(modelKey)
     if (!modelLabels.has(modelKey)) {
       modelLabels.set(modelKey, message?.modelName || message.name || modelKey)
     }
   })
+  const clusterSelection = (compareSelectionByCluster[block.clusterId] || [])
+    .filter(key => availableModels.has(key))
+  const clusterActiveModels = (compareActiveModelsByCluster[block.clusterId] || clusterSelection)
+    .filter(key => availableModels.has(key))
   const getModelLabel = (modelKey: string) =>
     modelMetaById.get(modelKey)?.label || modelLabels.get(modelKey) || modelKey
   const getModelProvider = (modelKey: string) =>
@@ -560,6 +565,7 @@ export const PlaygroundCompareCluster = ({
           {isChosenState && alternativeCount > 0 ? (
             <button
               type="button"
+              aria-expanded={!collapsed}
               onClick={() => setCollapsed(!collapsed)}
               title={
                 collapsed
@@ -1259,7 +1265,7 @@ export const PlaygroundCompareCluster = ({
           <div className="mt-2 rounded-lg [overflow-wrap:anywhere] border border-border bg-surface2 px-3 py-2 text-caption text-text-muted">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-medium">
-                {t("playground:composer.compareSelectedLabel", "Chosen answer:")}
+                {t("playground:composer.compareSelectedLabel", "Selected models:")}
               </span>
               <div className="flex flex-wrap gap-1">
                 {clusterSelection.map((modelKey) => (

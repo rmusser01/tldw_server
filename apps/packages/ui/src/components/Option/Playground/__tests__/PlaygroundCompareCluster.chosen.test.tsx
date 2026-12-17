@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { beforeEach, expect, it, vi } from "vitest"
+import { beforeAll, beforeEach, expect, it, vi } from "vitest"
 import { PlaygroundCompareCluster } from "../PlaygroundCompareCluster"
 
 const notices = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn() }))
@@ -20,6 +20,8 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string, fallback?: string | { defaultValue: string }, options?: Record<string, unknown>) =>
     typeof fallback === "string" ? fallback.replace(/{{(\w+)}}/g, (_, name: string) => String(options?.[name] ?? "")) : fallback?.defaultValue ?? key })
 }))
+
+beforeAll(async () => { await import("@/components/Common/Markdown") })
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -160,6 +162,53 @@ it("keeps the chosen response complete and nests its Markdown below the turn", a
   expect(screen.queryByRole("heading", { name: "Result" })).toBeNull()
   rerender(<PlaygroundCompareCluster {...props} compareCanonicalByCluster={{}} />)
   expect(screen.queryByRole("heading", { name: "Result" })).toBeNull()
+})
+
+it("keeps alternatives visible when a saved answer fails and restores the disclosure on recovery", () => {
+  const { props, messages, answer } = fixture()
+  const saved = { c: ["Local"] }
+  const renderCluster = (response: string) => (
+    <PlaygroundCompareCluster {...props}
+      messages={messages.map((message, i) => i === 1 ? { ...message, message: response } : message)}
+      compareModeActive={false}
+      compareCanonicalByCluster={{}}
+      compareSelectionByCluster={saved}
+      compareActiveModelsByCluster={saved} />
+  )
+  const view = render(renderCluster('__tldw_error__:{"summary":"Failed","hint":"Retry"}'))
+  expect(screen.getByText("Another answer.")).toBeVisible()
+  expect(screen.queryByRole("button", { name: /Expand all alternatives/ })).toBeNull()
+  expect(screen.queryByText("Chosen answer:")).toBeNull()
+  expect(screen.queryByText("Selected models:")).toBeNull()
+
+  view.rerender(renderCluster(answer))
+  const toggle = screen.getByRole("button", { name: /Expand all alternatives/, expanded: false })
+  expect(screen.getByText("Selected models:")).toBeVisible()
+  expect(screen.queryByText("Another answer.")).toBeNull()
+  fireEvent.click(toggle)
+  expect(screen.getByRole("button", { name: /Collapse all alternatives/, expanded: true })).toBe(toggle)
+  expect(screen.getByText("Another answer.")).toBeVisible()
+  expect(saved.c).toEqual(["Local"])
+})
+
+it("keeps failed and missing saved answers out of bulk actions and continuation", () => {
+  const { props, messages } = fixture()
+  messages[1].message = '__tldw_error__:{"summary":"Failed","hint":"Retry"}'
+  const saved = { c: ["Local", "Other", "Missing"] }
+  const select = vi.fn()
+  render(<PlaygroundCompareCluster {...props}
+    compareSelectionByCluster={saved}
+    compareActiveModelsByCluster={saved}
+    setSelectedModel={select}
+    setCompareMode={vi.fn()}
+    setCompareSelectedModels={vi.fn()}
+    setCompareActiveModelsForCluster={vi.fn()}
+    setCompareContinuationModeForCluster={vi.fn()} />)
+  expect(screen.queryByRole("button", { name: "Open each selected answer as its own chat" })).toBeNull()
+  expect(screen.queryByText("Missing")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Continue with winner" }))
+  expect(select).toHaveBeenCalledExactlyOnceWith("Other")
+  expect(saved.c).toEqual(["Local", "Other", "Missing"])
 })
 
 it("summarizes confirmed copies once and warns before retrying an uncertain branch", async () => {

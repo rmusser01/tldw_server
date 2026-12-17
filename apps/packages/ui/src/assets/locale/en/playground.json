@@ -788,7 +788,7 @@
     "compareMaxModelsTrimmed": "Compare is limited to {{limit}} models per turn. Using the first {{limit}} selected models.",
     "compareMaxLabel": "Max models per turn",
     "compareMaxHelper": "Selected {{current}} / {{limit}}",
-    "compareSelectedLabel": "Chosen answer:",
+    "compareSelectedLabel": "Selected models:",
     "compareContinueHint": "Continue this chat with the selected model.",
     "compareContinue": "Continue with this model",
     "compareChosenHint": "Continue with the chosen answer or compare again.",

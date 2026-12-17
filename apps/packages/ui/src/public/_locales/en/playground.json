@@ -1350,7 +1350,7 @@
     "message": "Selected {{current}} / {{limit}}"
   },
   "composer_compareSelectedLabel": {
-    "message": "Chosen answer:"
+    "message": "Selected models:"
   },
   "composer_compareContinueHint": {
     "message": "Continue this chat with the selected model."
