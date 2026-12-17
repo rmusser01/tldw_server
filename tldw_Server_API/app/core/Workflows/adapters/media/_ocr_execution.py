@@ -93,7 +93,7 @@ async def run_bounded(
 
     while not _admit(_GLOBAL, limit):
         await asyncio.sleep(_POLL_SECONDS)
-        if is_cancelled():
+        if await asyncio.to_thread(is_cancelled):
             return {"__status__": "cancelled"}
     try:
         return await asyncio.to_thread(invoke)

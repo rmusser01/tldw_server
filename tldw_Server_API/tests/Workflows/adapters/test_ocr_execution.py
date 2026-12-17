@@ -347,3 +347,43 @@ async def test_cancel_before_executor_start_releases_admission(step, monkeypatch
     assert not backend.calls
     result = await asyncio.wait_for(adapter(config, {}), timeout=2)
     assert result["text"] == "résumé"
+
+
+async def test_database_cancellation_reads_stay_off_loop_through_publication(step, monkeypatch):
+    adapter, config = step
+    monkeypatch.setattr(providers, "get_backend", lambda _: _Scanner())
+    caller = threading.get_ident()
+    probes = []
+    artifacts = []
+
+    def check():
+        probes.append(threading.get_ident())
+        return False
+
+    result = await adapter(config, {"is_cancelled": check, "add_artifact": lambda **kw: artifacts.append(kw)})
+    assert result["text"] == "résumé"
+    assert len(artifacts) == 1
+    assert probes and caller not in probes
+
+
+async def test_waiting_for_capacity_checks_workflow_cancellation_off_loop(step, monkeypatch):
+    adapter, config = step
+    monkeypatch.setenv("OCR_PAGE_CONCURRENCY", "1")
+    backend = _PausedScanner()
+    monkeypatch.setattr(providers, "get_backend", lambda _: backend)
+    running = asyncio.create_task(adapter(config, {}))
+    caller = threading.get_ident()
+    probes = []
+
+    def check():
+        probes.append(threading.get_ident())
+        return len(probes) > 1
+
+    try:
+        await asyncio.wait_for(backend.entered.wait(), timeout=3)
+        result = await asyncio.wait_for(adapter(config, {"is_cancelled": check}), timeout=1)
+        assert result == {"__status__": "cancelled"}
+        assert caller not in probes
+    finally:
+        backend.release.set()
+        await running

@@ -304,8 +304,13 @@ async def run_ocr_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
     Output:
       - {text, format, blocks, tables, meta, warnings}
     """
-    # Check cancellation
-    if callable(context.get("is_cancelled")) and context["is_cancelled"]():
+    # WorkflowEngine supplies a synchronous database read for cancellation.
+    check = context.get("is_cancelled")
+
+    def is_cancelled() -> bool:
+        return callable(check) and check()
+
+    if callable(check) and await asyncio.to_thread(is_cancelled):
         return {"__status__": "cancelled"}
 
     from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
@@ -345,10 +350,6 @@ async def run_ocr_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
             "simulated": True,
         }
 
-    def is_cancelled() -> bool:
-        check = context.get("is_cancelled")
-        return callable(check) and check()
-
     operation = partial(
         _process_image,
         image_uri=image_uri,
@@ -360,7 +361,7 @@ async def run_ocr_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
         prompt_preset=prompt_preset,
     )
     output = await _ocr_execution.run_bounded(operation, is_cancelled)
-    if is_cancelled():
+    if callable(check) and await asyncio.to_thread(is_cancelled):
         return {"__status__": "cancelled"}
     if "error" in output or "__status__" in output:
         return output
@@ -370,7 +371,7 @@ async def run_ocr_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
             await _persist_ocr_artifact(output, output_format, context, is_cancelled)
         except _DOCUMENT_NONCRITICAL_EXCEPTIONS:
             logger.debug("OCR adapter: failed to persist artifact")
-        if is_cancelled():
+        if callable(check) and await asyncio.to_thread(is_cancelled):
             return {"__status__": "cancelled"}
     return output
 
@@ -414,7 +415,7 @@ async def _persist_ocr_artifact(
         work.add_done_callback(_discard_ocr_text)
         raise
     with pending as directory:
-        if cancelled():
+        if await asyncio.to_thread(cancelled):
             return
         source = Path(directory) / "ocr_result.txt"
         path = source.replace(source.parent.parent / source.name)
