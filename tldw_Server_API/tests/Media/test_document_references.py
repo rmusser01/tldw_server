@@ -68,26 +68,45 @@ def mock_db(tmp_path):
     return db
 
 
-class _LoggerStub:
+class _EndpointLogs:
+    """The references endpoint's own log lines, captured by a module-scoped loguru sink.
+
+    Each call reads as ``((message,), {"exc_info": exception, **extra})``, the shape the assertions below check.
+    """
+
     def __init__(self) -> None:
-        self.error_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-        self.debug_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-        self.warning_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+        self.records: list[dict[str, Any]] = []
 
-    def error(self, *args: Any, **kwargs: Any) -> None:
-        self.error_calls.append((args, kwargs))
+    def _calls(self, level: str) -> list[tuple[tuple[Any, ...], dict[str, Any]]]:
+        return [
+            ((record["message"],), {"exc_info": record["exception"], **record["extra"]})
+            for record in self.records
+            if record["level"].name == level
+        ]
 
-    def debug(self, *_args: Any, **_kwargs: Any) -> None:
-        self.debug_calls.append((_args, _kwargs))
+    @property
+    def error_calls(self):
+        return self._calls("ERROR")
 
-    def warning(self, *_args: Any, **_kwargs: Any) -> None:
-        self.warning_calls.append((_args, _kwargs))
+    @property
+    def debug_calls(self):
+        return self._calls("DEBUG")
+
+    @property
+    def warning_calls(self):
+        return self._calls("WARNING")
 
 
-def _install_logger_stub(monkeypatch, stub) -> None:
-    """Route the endpoint's loguru ``logger`` (the shared global object) to ``stub``."""
-    for level in ("error", "debug", "warning"):
-        monkeypatch.setattr(loguru_logger, level, getattr(stub, level))
+@pytest.fixture
+def logs():
+    capture = _EndpointLogs()
+    sink_id = loguru_logger.add(
+        lambda message: capture.records.append(message.record), level="TRACE", filter=refs_mod.__name__
+    )
+    try:
+        yield capture
+    finally:
+        loguru_logger.remove(sink_id)
 
 
 class _FailingReferenceCacheDb:
@@ -159,13 +178,13 @@ def _assert_log_contains_sanitized(
 
 
 def _assert_sanitized_debug_messages(
-    logger_mock: MagicMock,
+    logger_mock: _EndpointLogs,
     expected_messages: list[str],
     forbidden_markers: list[str],
 ) -> None:
-    messages = [args[0] for args, _kwargs in logger_mock.debug.call_args_list if args]
+    messages = [args[0] for args, _kwargs in logger_mock.debug_calls if args]
     assert messages == expected_messages
-    rendered_calls = repr(logger_mock.debug.call_args_list)
+    rendered_calls = repr(logger_mock.debug_calls)
     for marker in forbidden_markers:
         assert marker not in rendered_calls
 
@@ -502,12 +521,12 @@ async def test_references_endpoint_sanitizes_db_fetch_error_log(
     mock_user,
     mock_db,
     monkeypatch,
+    logs,
 ):
     mock_db.get_media_by_id = MagicMock(side_effect=RuntimeError("reference db failed at /private/references.db"))
     app.dependency_overrides[get_request_user] = lambda: mock_user
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
-    logger_stub = _LoggerStub()
-    _install_logger_stub(monkeypatch, logger_stub)
+    logger_stub = logs
 
     try:
         with patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None):
@@ -530,9 +549,9 @@ async def test_references_endpoint_sanitizes_parsed_cache_load_error(
     mock_user,
     mock_db,
     monkeypatch,
+    logs,
 ):
-    logger_stub = _LoggerStub()
-    _install_logger_stub(monkeypatch, logger_stub)
+    logger_stub = logs
     repo = _ReferenceCacheRepositoryStub(
         load_exc=RuntimeError("references cache failed at /private/references-cache.db")
     )
@@ -572,9 +591,9 @@ async def test_references_endpoint_sanitizes_parsed_cache_save_error(
     mock_user,
     mock_db,
     monkeypatch,
+    logs,
 ):
-    logger_stub = _LoggerStub()
-    _install_logger_stub(monkeypatch, logger_stub)
+    logger_stub = logs
     repo = _ReferenceCacheRepositoryStub(
         save_exc=RuntimeError("references cache failed at /private/references-cache.db")
     )
@@ -1142,13 +1161,12 @@ async def test_references_endpoint_skips_enrichment_when_all_providers_in_cooldo
 
 
 @pytest.mark.asyncio
-async def test_references_endpoint_sanitizes_enrichment_failure_log(mock_user, mock_db, monkeypatch):
+async def test_references_endpoint_sanitizes_enrichment_failure_log(mock_user, mock_db, monkeypatch, logs):
     content = "References\\n" "[1] Smith, J. (2020). Example Paper. https://doi.org/10.1234/abcd\\n"
     mock_db.get_media_by_id = MagicMock(return_value={"id": 1, "content": content})
     app.dependency_overrides[get_request_user] = lambda: mock_user
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
-    logger_stub = _LoggerStub()
-    _install_logger_stub(monkeypatch, logger_stub)
+    logger_stub = logs
 
     with (
         patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
@@ -1199,9 +1217,8 @@ async def test_enrich_with_semantic_scholar_caps_external_calls_at_five():
 
 
 @pytest.mark.asyncio
-async def test_enrich_with_semantic_scholar_sanitizes_lookup_failure_logs(monkeypatch):
-    logger_mock = MagicMock()
-    _install_logger_stub(monkeypatch, logger_mock)
+async def test_enrich_with_semantic_scholar_sanitizes_lookup_failure_logs(monkeypatch, logs):
+    logger_mock = logs
     refs = [
         ReferenceEntry(
             raw_text="Ref 1",
@@ -1268,9 +1285,8 @@ async def test_enrich_with_crossref_sets_cooldown_on_rate_limit():
 
 
 @pytest.mark.asyncio
-async def test_enrich_with_crossref_and_arxiv_sanitizes_lookup_failure_logs(monkeypatch):
-    logger_mock = MagicMock()
-    _install_logger_stub(monkeypatch, logger_mock)
+async def test_enrich_with_crossref_and_arxiv_sanitizes_lookup_failure_logs(monkeypatch, logs):
+    logger_mock = logs
 
     with (
         patch.object(refs_mod, "_get_cached_external", return_value=None),

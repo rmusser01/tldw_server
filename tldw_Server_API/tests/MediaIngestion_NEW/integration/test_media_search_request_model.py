@@ -256,7 +256,9 @@ def test_media_search_email_operator_mode_returns_400_for_parse_errors(media_sea
 
 def test_media_search_email_operator_mode_preserves_database_error_detail(media_search_client_factory):
     records = []
-    sink_id = loguru_logger.add(lambda message: records.append(message.record), level="ERROR")
+    sink_id = loguru_logger.add(
+        lambda message: records.append(message.record), level="ERROR", filter=listing_endpoint.__name__
+    )
     client, app = media_search_client_factory(
         _ErroringEmailSearchMediaDB(DatabaseError("driver failed"))
     )
@@ -276,9 +278,8 @@ def test_media_search_email_operator_mode_preserves_database_error_detail(media_
 
     assert resp.status_code == 500
     assert resp.json() == {"detail": "A database error occurred during the search."}
-    assert [r["message"] for r in records if r["name"] == listing_endpoint.__name__] == [
-        "Database error during media search"
-    ]
+    assert [r["message"] for r in records] == ["Database error during media search"]
+    assert all(r["exception"] is None for r in records)
 
 
 def test_media_search_email_operator_mode_returns_422_when_flag_disabled(
