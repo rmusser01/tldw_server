@@ -109,8 +109,9 @@ def _validated_options(
 ) -> ChunkingOptionsRequest:
     """Resolve hints before defaults and validate the exact options used by both routes."""
     options = {key: value for key, value in raw.items() if value is not None}
-    if not options.get("language"):
-        options.pop("language", None)
+    for key in ("language", "frontmatter_sentinel_key"):
+        if options.get(key) == "":
+            options.pop(key)
     if "language" not in options and filename:
         try:
             name = filename if upload else str(filename)
@@ -152,6 +153,9 @@ def _process_route_chunks(
         # The core density heuristic scales to 1.6x. Its default upper bound
         # equals the base, which otherwise prevents any growth.
         process_options["max_adaptive_chunk_size"] = options["max_size"] * 2
+    if options["method"] == "code":
+        # Keep the public default even when the filename selects the AST strategy.
+        process_options.setdefault("code_mode", "auto")
     if options["method"] == "xml":
         process_options.update(include_paths=False, align_text_to_source=False)
     rows = Chunker(llm_call_func=llm_call_func, llm_config=llm_config).process_text(
