@@ -23,6 +23,7 @@ _SUCCESS = (200, {"message": "Password has been reset successfully"})
 _STATE = """
     SELECT r.used_at, u.password_hash FROM password_reset_tokens AS r
     JOIN users AS u ON u.id = r.user_id WHERE r.user_id = $1
+    ORDER BY r.id DESC LIMIT 1
 """
 
 
@@ -54,7 +55,14 @@ def _redeem(client, token: str, password: str):
 
 
 async def test_two_reset_requests_commit_only_the_winning_password(two_user_client, monkeypatch):
-    """Start both handlers before either can start its real request transaction."""
+    """Start both handlers before either can start its real request transaction.
+
+    On SQLite, BEGIN IMMEDIATE serializes the two requests, so the loser stops at the early
+    used_at check and never contends for the conditional claim. The claim race itself is pinned
+    on both backends by test_a_reset_token_read_unused_by_two_redemptions_is_applied_once
+    (AuthNZ_SQLite/test_account_lock_schema_sqlite.py) and
+    test_two_redemptions_of_one_reset_token_at_once_apply_once_pg (AuthNZ/integration).
+    """
     client, user_id = two_user_client.client, two_user_client.alice_id
     token = client.portal.call(_issue_legacy_link, user_id)
     barrier = asyncio.Barrier(2)
