@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Plaintext.Plaintext_Fil
     convert_document_to_text,
 )
 from tldw_Server_API.app.core.Ingestion_Sources.diffing import normalized_archive_member_paths
+from tldw_Server_API.app.core.Ingestion_Sources.document_metadata import project_document_metadata
 from tldw_Server_API.app.core.Ingestion_Sources.local_directory import (
     MEDIA_SUPPORTED_SUFFIXES,
     NOTES_SUPPORTED_SUFFIXES,
@@ -277,27 +278,6 @@ def _supported_archive_suffixes_for_sink(sink_type: str) -> frozenset[str]:
     return NOTES_SUPPORTED_SUFFIXES
 
 
-def _raw_metadata_from_processing_result(
-    result: dict[str, Any],
-    *,
-    source_format: str,
-) -> dict[str, Any]:
-    raw_metadata: dict[str, Any] = {"source_format": source_format}
-    metadata = result.get("metadata")
-    if isinstance(metadata, dict):
-        raw_metadata.update(metadata)
-        title = metadata.get("title")
-        author = metadata.get("author")
-        if title and "extracted_title" not in raw_metadata:
-            raw_metadata["extracted_title"] = title
-        if author and "extracted_author" not in raw_metadata:
-            raw_metadata["extracted_author"] = author
-    parser_used = result.get("parser_used")
-    if parser_used:
-        raw_metadata["parser_used"] = parser_used
-    return raw_metadata
-
-
 def _media_member_content_to_text(
     *,
     member_name: str,
@@ -317,7 +297,7 @@ def _media_member_content_to_text(
         return (
             str(result.get("content") or ""),
             "pdf",
-            _raw_metadata_from_processing_result(result, source_format="pdf"),
+            project_document_metadata(result, source_format="pdf"),
         )
 
     if suffix == ".epub":
@@ -340,7 +320,7 @@ def _media_member_content_to_text(
         return (
             str(result.get("content") or ""),
             "epub",
-            _raw_metadata_from_processing_result(result, source_format="epub"),
+            project_document_metadata(result, source_format="epub"),
         )
 
     return _member_content_to_text(member_name=member_name, content=content, sink_type="notes")

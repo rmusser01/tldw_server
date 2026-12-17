@@ -773,16 +773,23 @@ def test_sandbox_streams_fanout_url_today(monkeypatch, redis_env, state, sandbox
         monkeypatch.delenv("SANDBOX_REDIS_URL", raising=False)
     else:
         monkeypatch.setenv("SANDBOX_REDIS_URL", sandbox_url)
+    import threading
+
     seen: list[str] = []
+    attempted = threading.Event()
 
     def refuse(*, preferred_url, **_kwargs):
         seen.append(preferred_url)
+        attempted.set()
         raise OSError("blocked")
 
     monkeypatch.setattr(streams, "create_sync_redis_client", refuse)
-    streams.RunStreamHub()
-    assert len(seen) == 1
-    assert seen[0] == expected
+    hub = streams.RunStreamHub()
+    try:
+        assert attempted.wait(2.0), "Timed out waiting for Redis fan-out connection attempt"
+        assert seen[0] == expected
+    finally:
+        hub.stop_redis_fanout()
 
 
 REDIS_AUTHNZ_RESOLVED = {

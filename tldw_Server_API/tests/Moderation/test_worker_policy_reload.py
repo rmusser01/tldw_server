@@ -163,6 +163,8 @@ def test_candidate_real_writers_and_baseline(make_service, tmp_path):
     )
     assert len(first.policy.block_patterns) > 1
     original = api.get_settings()
+    original_overrides = api.list_user_overrides()
+    assert original_overrides == first.overrides
     (tmp_path / "ro.json").write_text("{}")
     (tmp_path / "uo.json").write_text("{}")
     second = loader.load(first)
@@ -172,7 +174,12 @@ def test_candidate_real_writers_and_baseline(make_service, tmp_path):
     with pytest.raises(ReloadFailure):
         loader.load(second)
     assert api.get_settings() == original
-    assert api.list_user_overrides() == first.overrides
+    # The API observes the committed override replacement independently of
+    # the rejected blocklist. The previous worker snapshot must stay intact.
+    assert api.list_user_overrides() == second.overrides == {}
+    assert first.overrides == original_overrides
+    assert first.get_effective_policy("7", surface="rag.generation").enabled
+    assert not api.get_effective_policy("7", surface="rag.generation").enabled
 
 
 def test_candidate_historical_values(make_service, tmp_path):

@@ -505,6 +505,18 @@ def test_cuda_available_accepts_verified_nvidia_smi(monkeypatch):
     assert install_manager._cuda_available() is True
 
 
+@pytest.mark.parametrize(("cpu", "gpu", "expected"), [("1", "0", False), ("0", "1", True), ("1", "1", False)])
+def test_cuda_package_overrides_do_not_need_an_inventory_probe(monkeypatch, cpu, gpu, expected):
+    monkeypatch.setenv("TLDW_SETUP_FORCE_CPU", cpu)
+    monkeypatch.setenv("TLDW_SETUP_FORCE_GPU", gpu)
+
+    def unexpected_probe(_name):
+        pytest.fail("forced package selection should not inspect the device inventory")
+
+    monkeypatch.setattr(install_manager.shutil, "which", unexpected_probe)
+    assert install_manager.cuda_available() is expected
+
+
 def test_install_kitten_tts_prefetch_uses_configured_cache_dir(monkeypatch):
     monkeypatch.setattr(install_manager, "_ensure_downloads_allowed", lambda _label: None)
     monkeypatch.setattr(

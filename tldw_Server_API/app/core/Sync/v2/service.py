@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from time import monotonic_ns
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import RFC_4122, UUID, uuid4
 
 from loguru import logger
@@ -48,6 +48,7 @@ from .adapters import (
     AdapterConflict,
     AdapterDeferred,
     AdapterRejected,
+    AttachmentRefMetadata,
     AttachmentRefValidationError,
     SyncAdapterContext,
     SyncAdapterRegistry,
@@ -408,6 +409,11 @@ def _authority_envelope_tag(
         canonical_json_bytes(list(fields)),
         hashlib.sha256,
     ).hexdigest()
+
+
+def _restore_object_identity(envelope: SyncEnvelope) -> tuple[SyncDomain, str]:
+    """SyncEnvelope.__post_init__ requires an ID and fills object_id from legacy entity_id."""
+    return envelope.domain, cast(str, envelope.object_id)
 
 
 def _require_client_device_id(device_id: str) -> None:
@@ -5764,28 +5770,18 @@ class SyncV2Service:
                         dataset_id=dataset.dataset_id,
                     )
                 )
-            domain_envelopes: dict[SyncDomain, list[SyncEnvelope]] = {}
-            for domain in dataset_domains:
-                envelopes = self._list_restore_preview_domain_envelopes(
-                    dataset_id=dataset.dataset_id,
-                    domain=domain,
-                    adapter_versions=adapter_versions_by_domain[domain],
-                    max_candidates=(
-                        self.settings.restore_preview_candidate_limit
-                        - candidate_count
-                    ),
-                )
-                candidate_count += len(envelopes)
-                domain_envelopes[domain] = envelopes
+            if dataset_domains and self.settings.restore_manifest_scan_limit < 1:
+                raise SyncStoreError("Sync restore manifest scan limit must be greater than zero")
+            ranges = self.store.restore_candidate_ranges(dataset.dataset_id, adapter_versions_by_domain)
+            candidate_count += sum(item.count for item in ranges.values())
+            if candidate_count > self.settings.restore_preview_candidate_limit:
+                raise SyncStoreError("sync_restore_candidate_limit_exceeded")
             approximate_counts = dict(stats.approximate_counts)
             byte_estimates = dict(stats.byte_estimates)
-            if "attachment.ref" in domain_envelopes:
-                attachment_envelopes = domain_envelopes["attachment.ref"]
-                approximate_counts["attachment.ref"] = len(attachment_envelopes)
-                byte_estimates["attachment.ref"] = sum(
-                    envelope.payload_size_bytes or 0
-                    for envelope in attachment_envelopes
-                )
+            if "attachment.ref" in dataset_domains:
+                attachment_range = ranges.get("attachment.ref")
+                approximate_counts["attachment.ref"] = attachment_range.count if attachment_range else 0
+                byte_estimates["attachment.ref"] = attachment_range.payload_bytes if attachment_range else 0
             approximate_counts = {
                 domain: count
                 for domain, count in approximate_counts.items()
@@ -5800,17 +5796,17 @@ class SyncV2Service:
                 total_counts[domain] = total_counts.get(domain, 0) + count
             latest_cursors: dict[str, int] = {}
             dataset_ranges: list[SyncRestorePreviewEnvelopeRange] = []
-            for domain, envelopes in domain_envelopes.items():
-                cursors = [envelope.server_cursor or 0 for envelope in envelopes if envelope.server_cursor]
-                if not cursors:
+            for domain in dataset_domains:
+                domain_range = ranges.get(domain)
+                if domain_range is None:
                     continue
-                latest_cursors[domain] = max(cursors)
+                latest_cursors[domain] = domain_range.last_cursor
                 dataset_range = SyncRestorePreviewEnvelopeRange(
                     dataset_id=dataset.dataset_id,
                     domain=domain,
-                    from_cursor=min(cursors),
-                    to_cursor=max(cursors),
-                    envelope_count=len(cursors),
+                    from_cursor=domain_range.first_cursor,
+                    to_cursor=domain_range.last_cursor,
+                    envelope_count=domain_range.count,
                 )
                 dataset_ranges.append(dataset_range)
                 envelope_ranges.append(dataset_range)
@@ -5830,21 +5826,17 @@ class SyncV2Service:
                 )
             )
 
-            latest_object_envelopes: dict[tuple[SyncDomain, str], SyncEnvelope] = {}
-            for domain in dataset_domains:
-                if domain not in OBJECT_RESTORE_DOMAINS:
-                    continue
-                for envelope in domain_envelopes.get(domain, []):
-                    if domain == "attachment.ref" and envelope.adapter_version != 2:
-                        continue
-                    if envelope.apply_status == "superseded":
-                        continue
-                    latest_object_envelopes[(domain, envelope.object_id)] = envelope
-            selected_envelopes = [
-                envelope
-                for envelope in latest_object_envelopes.values()
-                if not selected_object_id_set or envelope.object_id in selected_object_id_set
-            ]
+            object_versions = {
+                domain: [version for version in versions if domain != "attachment.ref" or version == 2]
+                for domain, versions in adapter_versions_by_domain.items() if domain in OBJECT_RESTORE_DOMAINS
+            }
+            remaining_actions = self.settings.restore_preview_action_limit - planned_action_count
+            selected_envelopes = self.store.list_restore_object_heads(
+                dataset.dataset_id, object_versions, selected_object_id_set, limit=remaining_actions + 1,
+            )
+            if len(selected_envelopes) > remaining_actions:
+                raise SyncStoreError("sync_restore_action_limit_exceeded")
+            latest_object_envelopes = {_restore_object_identity(e): e for e in selected_envelopes}
             try:
                 restore_envelopes = self._expand_restore_mutation_groups(
                     dataset_id=dataset.dataset_id,
@@ -5853,9 +5845,6 @@ class SyncV2Service:
                     selected_domains=selected_domains,
                     selected_object_ids=selected_object_id_set,
                     adapter_versions_by_domain=adapter_versions_by_domain,
-                )
-                remaining_actions = (
-                    self.settings.restore_preview_action_limit - planned_action_count
                 )
                 if len(restore_envelopes) > remaining_actions:
                     raise SyncStoreError("sync_restore_action_limit_exceeded")
@@ -5868,10 +5857,12 @@ class SyncV2Service:
                 raise SyncStoreError("sync_restore_plan_invalid") from exc
             restore_fingerprints: list[tuple[int | None, str | None, bool]] = []
             final_plan_index_by_identity: dict[tuple[SyncDomain, str], int] = {}
+            states = self.store.restore_object_states(
+                dataset.dataset_id, [_restore_object_identity(e) for e in ordered_restore_envelopes],
+            )
             for plan_index, envelope in enumerate(ordered_restore_envelopes):
-                domain = envelope.domain
-                object_id = envelope.object_id
-                object_state = self.store.get_object_state(dataset.dataset_id, domain, object_id)
+                domain, object_id = _restore_object_identity(envelope)
+                object_state = states.get((domain, object_id))
                 server_revision = (
                     object_state.object_revision
                     if object_state is not None and object_state.latest_server_cursor == envelope.server_cursor
@@ -6155,79 +6146,41 @@ class SyncV2Service:
                     planned_inventory_keys.add(inventory_key)
                     continue
 
-            seen_refs: set[tuple[str, str]] = set()
-            latest_attachment_envelopes: dict[str, SyncEnvelope] = {}
-            for envelope in domain_envelopes.get("attachment.ref", []):
-                latest_attachment_envelopes[envelope.object_id] = envelope
-            for envelope in sorted(latest_attachment_envelopes.values(), key=lambda item: item.server_cursor or 0):
-                if envelope.operation == "tombstone" or envelope.deleted:
-                    continue
-                try:
-                    metadata = extract_attachment_ref_metadata(envelope)
-                except AttachmentRefValidationError:
-                    continue
-                if selected_attachment_id_set and (
-                    metadata.attachment_id not in selected_attachment_id_set
-                    and metadata.payload_hash not in selected_attachment_id_set
-                ):
-                    continue
-                if (
-                    not selected_attachment_id_set
-                    and selected_object_id_set
-                    and metadata.parent_object_id not in selected_object_id_set
-                ):
-                    continue
-                ref_key = (metadata.attachment_id, metadata.payload_hash)
-                if ref_key in seen_refs:
-                    continue
-                seen_refs.add(ref_key)
-                server_blob = None
-                server_availability = "metadata_only"
-                if self.settings.supports_attachments:
-                    blob_owner_user_id = self._blob_owner_user_id(
-                        dataset=dataset,
-                        user_id=user_id,
-                    )
-                    if envelope.adapter_version == 2:
-                        binding = (
-                            self.store.get_attachment_revision_binding(
-                                dataset.dataset_id,
-                                metadata.attachment_id,
-                                envelope.object_revision,
-                                owner_user_id=dataset.owner_user_id,
-                            )
-                            if envelope.object_revision is not None
-                            else None
-                        )
-                        if binding is not None and binding.resolved_blob_id is not None:
-                            candidate = self.store.get_blob_object(
-                                dataset.dataset_id,
-                                blob_id=binding.resolved_blob_id,
-                                owner_user_id=blob_owner_user_id,
-                                include_unavailable=True,
-                            )
-                            if (
-                                candidate is not None
-                                and candidate.payload_hash == binding.blob_hash
-                                and candidate.size_bytes == binding.size_bytes
-                            ):
-                                server_blob = candidate
-                    else:
-                        server_blob = self.store.get_blob_object(
-                            dataset.dataset_id,
-                            attachment_id=metadata.attachment_id,
-                            payload_hash=metadata.payload_hash,
-                            owner_user_id=blob_owner_user_id,
-                        )
-                    if server_blob is not None:
-                        server_availability = server_blob.status
-                metadata_claims_server_blob = (
-                    envelope.adapter_version == 1
-                    and
-                    not self.settings.supports_attachments
-                    and _attachment_ref_has_server_blob(metadata.availability)
+            attachment_heads = []
+            if "attachment.ref" in ranges:
+                attachment_heads = self.store.list_restore_attachment_heads(
+                    dataset.dataset_id, adapter_versions_by_domain["attachment.ref"],
+                    selected_object_id_set, selected_attachment_id_set,
                 )
-                if metadata_claims_server_blob:
+            refs = self._selected_restore_attachment_refs(
+                attachment_heads, selected_object_id_set, selected_attachment_id_set,
+            )
+            statuses = {}
+            if self.settings.supports_attachments and refs:
+                requests = [
+                    (metadata.attachment_id, metadata.payload_hash,
+                     envelope.object_revision if envelope.adapter_version == 2 else None)
+                    for envelope, metadata in refs
+                    if envelope.adapter_version != 2 or envelope.object_revision is not None
+                ]
+                statuses = self.store.restore_attachment_statuses(
+                    dataset.dataset_id,
+                    dataset_owner=dataset.owner_user_id,
+                    blob_owner=self._blob_owner_user_id(dataset=dataset, user_id=user_id),
+                    requests=requests,
+                )
+            for envelope, metadata in refs:
+                revision = envelope.object_revision if envelope.adapter_version == 2 else None
+                server_availability = "metadata_only"
+                if envelope.adapter_version == 1 or revision is not None:
+                    server_availability = statuses.get(
+                        (metadata.attachment_id, metadata.payload_hash, revision), "metadata_only",
+                    )
+                if (
+                    envelope.adapter_version == 1
+                    and not self.settings.supports_attachments
+                    and _attachment_ref_has_server_blob(metadata.availability)
+                ):
                     server_availability = "available"
                 download_status = attachment_restore_status(
                     attachment_availability,
@@ -11401,7 +11354,7 @@ class SyncV2Service:
                         mutation_plan_hash=None,
                     )
                 candidates[(member.server_cursor, member.client_envelope_id)] = restore_member
-                latest = latest_object_envelopes.get((member.domain, member.object_id))
+                latest = latest_object_envelopes.get(_restore_object_identity(member))
                 if latest is None or latest.server_cursor == member.server_cursor:
                     continue
                 key = (latest.server_cursor, latest.client_envelope_id)
@@ -11410,46 +11363,31 @@ class SyncV2Service:
                     queued.append(latest)
         return list(candidates.values())
 
-    def _list_restore_preview_domain_envelopes(
-        self,
-        *,
-        dataset_id: str,
-        domain: SyncDomain,
-        adapter_versions: Sequence[int],
-        max_candidates: int,
-    ) -> list[SyncEnvelope]:
-        page_limit = self.settings.restore_manifest_scan_limit
-        if page_limit < 1:
-            raise SyncStoreError("Sync restore manifest scan limit must be greater than zero")
-        envelopes: list[SyncEnvelope] = []
-        since_sequence = 0
-        while True:
-            request_limit = min(
-                page_limit,
-                max(1, max_candidates - len(envelopes) + 1),
-            )
-            page = self.store.list_envelopes_after(
-                dataset_id,
-                since_sequence,
-                limit=request_limit,
-                domains=[domain],
-                adapter_versions=adapter_versions,
-                status="accepted",
-            )
-            if not page:
-                break
-            if any(unpublished_research_step(envelope) for envelope in page):
-                raise SyncStoreError("research_note_placement_pending")
-            envelopes.extend(page)
-            if len(envelopes) > max_candidates:
-                raise SyncStoreError("sync_restore_candidate_limit_exceeded")
-            next_sequence = max(envelope.server_sequence for envelope in page)
-            if next_sequence <= since_sequence:
-                raise SyncStoreError("Sync restore manifest cursor did not advance")
-            since_sequence = next_sequence
-            if len(page) < request_limit:
-                break
-        return envelopes
+    @staticmethod
+    def _selected_restore_attachment_refs(
+        heads: Sequence[SyncEnvelope],
+        object_ids: set[str],
+        attachment_ids: set[str],
+    ) -> list[tuple[SyncEnvelope, AttachmentRefMetadata]]:
+        """Apply the adapter's validation and de-duplicate references in cursor order."""
+        refs = []
+        seen: set[tuple[str, str]] = set()
+        for envelope in heads:
+            if envelope.operation == "tombstone" or envelope.deleted:
+                continue
+            try:
+                metadata = extract_attachment_ref_metadata(envelope)
+            except AttachmentRefValidationError:
+                continue
+            key = (metadata.attachment_id, metadata.payload_hash)
+            if attachment_ids and not any(value in attachment_ids for value in key):
+                continue
+            if not attachment_ids and object_ids and metadata.parent_object_id not in object_ids:
+                continue
+            if key not in seen:
+                seen.add(key)
+                refs.append((envelope, metadata))
+        return refs
 
     def _restore_adapter_versions(
         self,

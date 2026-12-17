@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -93,6 +93,8 @@ async def test_prune_usage_log_before_postgres_backend_selection_uses_command_co
     deleted = await repo.prune_usage_log_before(cutoff)
 
     assert deleted == 4
+    assert not conn.fetch_calls
+    assert "returning" not in conn.execute_calls[-1][0].lower()
     assert "delete from usage_log where ts < $1" in conn.execute_calls[-1][0].lower()
 
 
@@ -120,6 +122,8 @@ async def test_prune_llm_usage_log_before_postgres_backend_selection_uses_comman
     deleted = await repo.prune_llm_usage_log_before(cutoff)
 
     assert deleted == 4
+    assert not conn.fetch_calls
+    assert "returning" not in conn.execute_calls[-1][0].lower()
     assert "delete from llm_usage_log where ts < $1" in conn.execute_calls[-1][0].lower()
 
 
@@ -138,15 +142,16 @@ async def test_prune_usage_daily_before_sqlite_backend_selection_uses_execute():
 
 
 @pytest.mark.asyncio
-async def test_prune_usage_daily_before_postgres_backend_selection_uses_fetch():
+async def test_prune_usage_daily_before_postgres_backend_selection_uses_execute():
     conn = _PostgresConnWithSqliteTrap()
     repo = AuthnzUsageRepo(db_pool=_PoolStub(conn, postgres=True))
 
     deleted = await repo.prune_usage_daily_before(date(2026, 2, 8))
 
-    assert deleted == 2
-    assert conn.fetch_calls
-    assert "delete from usage_daily where day < $1::date returning 1" in conn.fetch_calls[0][0].lower()
+    assert deleted == 4
+    assert not conn.fetch_calls
+    assert "returning" not in conn.execute_calls[0][0].lower()
+    assert "delete from usage_daily where day < $1::date" in conn.execute_calls[0][0].lower()
 
 
 @pytest.mark.asyncio
@@ -173,3 +178,47 @@ async def test_prune_llm_usage_daily_before_postgres_backend_selection_uses_exec
     assert deleted == 4
     assert conn.execute_calls
     assert "delete from llm_usage_daily where day < $1::date" in conn.execute_calls[0][0].lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [0, 1, 100_000])
+async def test_postgres_cleanup_reads_one_command_tag_per_table(count: int) -> None:
+    from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
+    from tldw_Server_API.app.core.AuthNZ.repos.token_blacklist_repo import AuthnzTokenBlacklistRepo
+    from tldw_Server_API.app.core.Provider_Credentials.repos.byok_oauth_state_repo import AuthnzByokOAuthStateRepo
+
+    class CommandOnly:
+        """Simulate rollup writes and distinguish their counts from delete results."""
+
+        calls = 0
+
+        def transaction(self) -> _Tx:
+            """Support the HTTP rollup column probe inside its savepoint."""
+            return _Tx(self)
+
+        async def fetchval(self, query: str) -> bool:
+            assert "information_schema.tables" in query
+            return True
+
+        async def execute(self, query: str, *args: Any) -> str:
+            assert "returning" not in query.lower()
+            statement = query.strip().lower()
+            if statement.startswith(("insert into usage_", "insert into llm_usage_")):
+                return "INSERT 0 2"
+            if statement.startswith("update usage_rollup_retention"):
+                return "UPDATE 2"
+            assert statement.startswith("delete from")
+            self.calls += 1
+            return f"DELETE {count}"
+
+    conn = CommandOnly()
+    pool = _PoolStub(conn, postgres=True)
+    now = datetime.now(timezone.utc)
+    usage = AuthnzUsageRepo(pool)
+    assert await usage.prune_llm_usage_log_before(now) == count
+    assert await usage.prune_usage_log_before(now) == count
+    assert await usage.prune_usage_daily_before(now.date()) == count
+    assert await AuthnzSessionsRepo(pool).cleanup_expired_sessions(session_cap_retention=timedelta(days=1)) == count
+    assert await AuthnzTokenBlacklistRepo(pool).cleanup_expired(now) == count
+    assert await AuthnzByokOAuthStateRepo(pool).purge_expired(now=now) == count
+    assert conn.calls == 6
