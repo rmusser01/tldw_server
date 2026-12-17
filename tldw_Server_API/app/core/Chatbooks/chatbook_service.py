@@ -20,6 +20,7 @@ Key Adaptations from Single-User:
 
 import asyncio
 import base64
+import collections.abc
 import contextlib
 import hashlib
 import json
@@ -32,7 +33,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from graphlib import TopologicalSorter
 from pathlib import Path, PurePosixPath
-from collections.abc import AsyncIterator, Callable, Set
+from collections.abc import Callable, Set
 from typing import Any, TextIO, TypeVar
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -8949,7 +8950,7 @@ class ChatbookService:
             logger.warning("Chatbook dispatch confirmed, deferring receipt cleanup")
 
     @contextlib.asynccontextmanager
-    async def _sync_admission(self, operation: str, limits: ChatbookJobLimits) -> AsyncIterator[None]:
+    async def _sync_admission(self, operation: str, limits: ChatbookJobLimits) -> collections.abc.AsyncIterator[None]:
         """Keep synchronous work visible to every process without locking the DB during work."""
         lease_id = str(uuid4())
         with self.db.transaction():

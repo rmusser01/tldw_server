@@ -148,6 +148,7 @@ STREAM_PARAMS: tuple[str, ...] = (
     "forward_usage_chunk",
     "on_usage_claimed",
     "estimated_request_tokens",
+    "visual_turn",
 )
 
 STREAM_LOCALS: tuple[str, ...] = (
