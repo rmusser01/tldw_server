@@ -4,8 +4,8 @@
  * Mounts the real chat `Playground` — its own `HistorySelectionProvider`, the
  * real `PlaygroundForm` composer, `PlaygroundChat` transcript, the
  * `useChatActions` send path and `useClearChat` — inside the providers the app
- * shell supplies (router, antd App, React Query, PageAssist and demo-mode
- * contexts). Only process boundaries are replaced:
+ * shell supplies (router, antd App, React Query, PageAssist, demo mode and the
+ * shared live region). Only process boundaries are replaced:
  *   - network: `globalThis.fetch` -> an in-memory fake tldw server that records
  *     every request (see ./fake-tldw-server.ts)
  *   - IndexedDB: `@/db/dexie/schema` -> an in-memory Dexie stand-in
@@ -28,6 +28,7 @@ import { MemoryRouter } from "react-router-dom"
 
 import { Playground } from "../../Playground"
 import { PageAssistProvider } from "@/components/Common/PageAssistProvider"
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import { usePageAssist } from "@/context"
 import { getChatTurnSettlement } from "@/hooks/chat/abort-turn-cleanup"
 import { DemoModeProvider } from "@/context/demo-mode"
@@ -263,8 +264,10 @@ export const renderPlayground = async ({
             <PageAssistProvider>
               <CapturePageController capture={(read) => { getController = read }} />
               <DemoModeProvider>
-                {extras}
-                <Playground />
+                <LiveAnnouncer>
+                  {extras}
+                  <Playground />
+                </LiveAnnouncer>
               </DemoModeProvider>
             </PageAssistProvider>
           </QueryClientProvider>

@@ -1,5 +1,6 @@
 import React from "react"
 import { Tooltip } from "antd"
+import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
 import { useTranslation } from "react-i18next"
 
 interface TokenProgressBarProps {
@@ -15,6 +16,8 @@ interface TokenProgressBarProps {
   compact?: boolean
   /** Optional click handler for opening context settings */
   onClick?: () => void
+  /** The session's cost, shown as the tooltip's last line (pro mode). */
+  costLine?: string | null
 }
 
 const getProgressColor = (percentage: number): string => {
@@ -35,7 +38,8 @@ export const TokenProgressBar: React.FC<TokenProgressBarProps> = ({
   maxTokens,
   modelLabel,
   compact = false,
-  onClick
+  onClick,
+  costLine = null
 }) => {
   const { t } = useTranslation(["playground", "common"])
   const isInteractive = typeof onClick === "function"
@@ -61,7 +65,8 @@ export const TokenProgressBar: React.FC<TokenProgressBarProps> = ({
         t(
           "playground:tokens.configureContextWindowHint",
           "Click to configure context window size."
-        )
+        ),
+      costLine
     ].filter(Boolean)
     return lines.join("\n")
   }, [
@@ -72,6 +77,7 @@ export const TokenProgressBar: React.FC<TokenProgressBarProps> = ({
     totalTokens,
     formatNumber,
     isInteractive,
+    costLine,
     t
   ])
 
@@ -89,19 +95,19 @@ export const TokenProgressBar: React.FC<TokenProgressBarProps> = ({
         <button
           type="button"
           onClick={onClick}
-          className="inline-flex items-center gap-1.5 rounded-sm bg-transparent p-0 text-[11px] text-text-muted transition hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className={`${COMPOSER_TOOLBAR_TOKENS.textControl} bg-transparent text-text-muted transition hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
           aria-label={t(
             "playground:tokens.configureContextWindow",
             "Configure context window size"
           )}
         >
-          <span>{fallbackConversationLabel}</span>
+          <span className="text-caption">{fallbackConversationLabel}</span>
         </button>
       )
     }
     return (
-      <div className="inline-flex items-center gap-1.5 text-[11px] text-text-muted">
-        <span>{fallbackConversationLabel}</span>
+      <div className="inline-flex items-center gap-1.5 text-caption text-text-muted">
+        <span className="text-caption">{fallbackConversationLabel}</span>
       </div>
     )
   }
@@ -118,7 +124,8 @@ export const TokenProgressBar: React.FC<TokenProgressBarProps> = ({
             style={{ width: `${percentage}%` }}
           />
         </div>
-        <span className={`text-xs sm:text-[10px] font-medium ${textColor}`}>
+        {/* Phones show the bar only, so the bottom bar fits 390px; the name and tooltip carry the numbers. */}
+        <span className={`hidden text-caption sm:inline font-medium ${textColor}`}>
           {fallbackConversationLabel}
         </span>
       </>
@@ -129,7 +136,7 @@ export const TokenProgressBar: React.FC<TokenProgressBarProps> = ({
           <button
             type="button"
             onClick={onClick}
-            className="inline-flex items-center gap-2 rounded-sm bg-transparent p-0 text-left transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className={`${COMPOSER_TOOLBAR_TOKENS.textControl} bg-transparent text-left transition hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
             aria-label={t(
               "playground:tokens.configureContextWindow",
               "Configure context window size"
@@ -158,11 +165,11 @@ export const TokenProgressBar: React.FC<TokenProgressBarProps> = ({
             style={{ width: `${percentage}%` }}
           />
         </div>
-        <span className={`text-xs font-medium ${textColor}`}>
+        <span className={`text-caption font-medium ${textColor}`}>
           {percentage}% {t("playground:tokens.used", "used")}
         </span>
       </div>
-      <div className="text-[10px] text-text-muted">
+      <div className="text-caption text-text-muted">
         {t("playground:tokens.thisMessage", "This message")}: ~{formatNumber(draftTokens)}
       </div>
     </>

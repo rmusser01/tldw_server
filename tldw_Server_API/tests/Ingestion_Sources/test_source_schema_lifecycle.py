@@ -108,9 +108,9 @@ async def warm_sqlite_env(tmp_path, monkeypatch):
     traced: list[str] = []
     configure = database.configure_sqlite_connection_async
 
-    async def trace(conn):
+    async def trace(conn, **kwargs):
         await conn.set_trace_callback(lambda sql: traced.append(" ".join(sql.upper().split())))
-        await configure(conn)
+        await configure(conn, **kwargs)
 
     monkeypatch.setattr(database, "configure_sqlite_connection_async", trace)
     try:

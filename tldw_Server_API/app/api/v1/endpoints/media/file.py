@@ -40,6 +40,19 @@ _INSECURE_SECRET_PLACEHOLDERS = frozenset(
 )
 
 
+def _original_storage(storage_path: str, media_id: int, user: User):
+    """Imported archives keep their checked original under this user's data directory."""
+    if storage_path.startswith("imported_media/"):
+        from tldw_Server_API.app.core.Sync.v2.media_originals import storage_for
+
+        try:
+            return storage_for(str(_resolve_authenticated_user_id(user)), media_id, "", storage_path)
+        except ValueError as error:
+            raise HTTPException(404, "Original file is unavailable.") from error
+    return _Storage.get_storage_backend()
+
+
+
 def _resolve_authenticated_user_id(current_user: User) -> int:
     """Resolve a strictly positive integer user ID from the authenticated principal."""
     raw_id = getattr(current_user, "id_int", None)
@@ -244,7 +257,7 @@ class _OpenedFileResponse(StreamingResponse):
 
 
 async def _file_response(
-    db: Any, media_id: int, file_type: str, *, head: bool = False,
+    db: Any, media_id: int, file_type: str, *, user: User, head: bool = False,
     range_header: str | None = None, if_none_match: str | None = None,
     allow_inline_media: bool = False,
 ) -> Response:
@@ -252,7 +265,6 @@ async def _file_response(
     if not record:
         detail = "File not found" if head else f"No {file_type} file available for this media item"
         raise HTTPException(404, detail)
-    storage = _Storage.get_storage_backend()
     for attempt in range(2):
         path = record.get("storage_path")
         if not path:
@@ -260,6 +272,7 @@ async def _file_response(
                 raise HTTPException(404, "File record corrupted")
             logger.error("File record has empty storage path")
             raise HTTPException(500, "File record is corrupted")
+        storage = _original_storage(path, media_id, user)
         try:
             exists = await storage.exists(path)
         except StorageError as exc:
@@ -389,7 +402,7 @@ async def get_media_file(
             detail="Media not found or is inactive/trashed",
         )
 
-    return await _file_response(db, media_id, file_type, range_header=range_header, if_none_match=if_none_match)
+    return await _file_response(db, media_id, file_type, user=current_user, range_header=range_header, if_none_match=if_none_match)
 
 
 @router.head(
@@ -420,7 +433,7 @@ async def head_media_file(
             detail="Media not found",
         )
 
-    return await _file_response(db, media_id, file_type, head=True)
+    return await _file_response(db, media_id, file_type, user=current_user, head=True)
 
 
 @router.post(
@@ -498,6 +511,7 @@ async def stream_media_file_with_token(
         file_type,
         range_header=range_header,
         if_none_match=if_none_match,
+        user=current_user,
         allow_inline_media=True,
     )
     stream_response.headers["Cache-Control"] = "no-store"

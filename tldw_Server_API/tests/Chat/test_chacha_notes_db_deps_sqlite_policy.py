@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
@@ -59,7 +60,7 @@ def test_chacha_dependency_tuning_uses_shared_sqlite_policy_helper(fresh_service
 
 
 @pytest.mark.unit
-def test_chacha_dependency_health_check_uses_shared_sqlite_policy_helper(fresh_services, monkeypatch):
+def test_chacha_health_check_never_reconfigures_sqlite(fresh_services, monkeypatch):
     import tldw_Server_API.app.core.DB_Management.sqlite_policy as sqlite_policy
 
     calls: list[dict[str, object]] = []
@@ -73,15 +74,7 @@ def test_chacha_dependency_health_check_uses_shared_sqlite_policy_helper(fresh_s
 
     assert get_chacha_runtime()._probe(_DummySQLiteDB(conn)) is True
 
-    assert calls == [
-        {
-            "use_wal": False,
-            "synchronous": None,
-            "foreign_keys": True,
-            "busy_timeout_ms": 1000,
-            "temp_store": None,
-        }
-    ]
+    assert calls == []
     assert conn.statements == ["SELECT 1"]
 
 
@@ -159,14 +152,13 @@ def test_close_all_chacha_db_instances_closes_instances_and_clears_stale_state(f
     fake_db = _FakeDB()
 
     runtime._instances["user-1"] = fake_db
-    runtime._init_errors["stale-key"] = RuntimeError("stale init failure")
+    runtime._initializations["stale-key"] = Future()
 
     deps.close_all_chacha_db_instances()
 
     assert fake_db.closed == 1
     assert runtime._instances == {}
-    assert runtime._init_errors == {}
-    assert runtime._init_events == {}
+    assert runtime._initializations == {}
 
 
 @pytest.mark.unit
@@ -176,30 +168,19 @@ async def test_close_all_chacha_db_instances_wakes_waiters_with_shutdown_error(f
 
     runtime = get_chacha_runtime()
 
-    class _BlockingInitEvent:
-        def __init__(self) -> None:
-            self.wait_called = threading.Event()
-            self._release = threading.Event()
-
-        def wait(self, timeout: float | None = None) -> bool:
-            self.wait_called.set()
-            return self._release.wait(timeout)
-
-        def set(self) -> None:
-            self._release.set()
-
     cache_key = "pending-user-1"
-    blocking_event = _BlockingInitEvent()
+    outcome = Future()
 
     monkeypatch.setattr(
         deps.DatabasePaths,
         "get_user_base_directory",
         lambda user_id: Path(cache_key),
     )
-    runtime._init_events[cache_key] = blocking_event
+    runtime._initializations[cache_key] = outcome
 
     waiter_task = asyncio.create_task(deps._get_or_init_db_instance(1, "client-1"))
-    await asyncio.to_thread(blocking_event.wait_called.wait, 1.0)
+    await asyncio.sleep(0)
+    assert not waiter_task.done()
 
     deps.close_all_chacha_db_instances()
 
@@ -208,7 +189,7 @@ async def test_close_all_chacha_db_instances_wakes_waiters_with_shutdown_error(f
 
     assert exc_info.value.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
     assert exc_info.value.detail == deps._CHACHA_SHUTDOWN_INIT_ERROR_DETAIL
-    assert isinstance(runtime._init_errors[cache_key], RuntimeError)
+    assert isinstance(outcome.result(), RuntimeError)
 
 
 @pytest.mark.unit
@@ -219,26 +200,8 @@ async def test_shutdown_waiter_keeps_abort_sentinel_when_fresh_init_starts(fresh
 
     runtime = get_chacha_runtime()
 
-    class _DeferredReleaseInitEvent:
-        def __init__(self) -> None:
-            self.wait_called = threading.Event()
-            self.set_called = threading.Event()
-            self._allow_wait_return = threading.Event()
-
-        def wait(self, timeout: float | None = None) -> bool:
-            self.wait_called.set()
-            if not self.set_called.wait(timeout):
-                return False
-            return self._allow_wait_return.wait(timeout)
-
-        def set(self) -> None:
-            self.set_called.set()
-
-        def allow_wait_return(self) -> None:
-            self._allow_wait_return.set()
-
     cache_key = "pending-user-race"
-    initial_event = _DeferredReleaseInitEvent()
+    initial_outcome = Future()
     fresh_init_started = threading.Event()
     release_fresh_init = threading.Event()
 
@@ -259,20 +222,19 @@ async def test_shutdown_waiter_keeps_abort_sentinel_when_fresh_init_starts(fresh
         assert release_fresh_init.wait(1.0)
         return _FreshDB()
 
-    runtime._init_events[cache_key] = initial_event
+    runtime._initializations[cache_key] = initial_outcome
     monkeypatch.setattr(chacha_db_provider, "create_and_prepare_chacha_db", _blocking_create)
 
     old_waiter_task = asyncio.create_task(deps._get_or_init_db_instance(1, "client-1"))
-    await asyncio.to_thread(initial_event.wait_called.wait, 1.0)
+    await asyncio.sleep(0)
+    assert not old_waiter_task.done()
 
     deps.close_all_chacha_db_instances()
-    assert cache_key in runtime._init_errors
-    assert isinstance(runtime._init_errors[cache_key], RuntimeError)
+    assert isinstance(initial_outcome.result(), RuntimeError)
 
     fresh_init_task = asyncio.create_task(deps._get_or_init_db_instance(1, "client-1-fresh"))
     await asyncio.to_thread(fresh_init_started.wait, 1.0)
 
-    initial_event.allow_wait_return()
 
     with pytest.raises(HTTPException) as exc_info:
         await old_waiter_task

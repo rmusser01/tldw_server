@@ -25,6 +25,7 @@ Define, run, and monitor multi‑step workflows. Includes definition/versioning,
 
 `GET /api/v1/workflows/step-types` publishes the worker schemas for the following media steps.
 
+- Audio processing accepts `file_uri` or ordered `files` for concatenation and mixing. Use `output_format` for the encoded container and `start_ms`, `end_ms` or `duration_ms` for time ranges. Legacy `input_path`, `input_paths`, `format` and second-based timestamps still work. Normalization defaults to -16 LUFS for catalog inputs and -23 LUFS for legacy paths. For mixing, specify one volume per file, each between 0 and 2. Concatenation applies `crossfade_ms` at each boundary. Both `ogg` and `opus` encode Ogg Opus. The worker publishes the output after FFmpeg succeeds and removes unfinished encodes on timeout, cancellation or failure.
 - For video and subtitles, pass a `file_uri`, an ordered `files` list for concatenation, or `video_uri` and `subtitle_uri` for burning. Legacy `input_path`, `input_paths`, `video_path` and `subtitle_path` remain supported. Canonical fields take precedence. Video time fields ending in `_ms` are integer milliseconds. Legacy `start`, `end`, `duration` and `timestamp` accept FFmpeg seconds or time strings. Trims encode the selected frames so cuts between keyframes retain the requested range. Concatenation uses stream copy and requires compatible inputs.
 - Subtitle generation writes SRT or WebVTT. Translation preserves cue timing by translating each cue's text with the selected provider and model. Set `preserve_timing` to false to pass the entire subtitle document to the translator.
 - For `media_ingest`, supply one of `url`, `file_uri`, or inline `content`. Existing workflows may supply a `sources` list instead. HTTP(S) uses the tenant's download policy. Local UTF-8 text and inline content support chunking and optional persistence to the run owner's media database with `indexing.index_in_rag`. Title, author, keywords, tags and overwrite apply to those writes. Use the separate STT and embedding steps for transcription and vector generation.
@@ -55,6 +56,12 @@ The default `weighted` scoring awards each question's `points` (one by default) 
 
 Set `provide_feedback` to `true` for a short explanation in each result. Omitting it preserves the existing result fields. Quiz grading runs locally.
 
+## Checking text before generation
+
+`context_window_check` caps the prompt at `max_percentage` of the context limit (90% by default, rounded down). An explicit `reserve_tokens` can reduce this allowance further. For example, a 50% cap on 8,192 tokens allows 4,096 prompt tokens or 3,192 if the response needs 5,000 tokens. An explicit `encoding` selects a tiktoken encoding. Unrecognized model names use the existing 8,192-token fallback and tiktoken defaults to `cl100k_base` when it cannot map a model. If the tokenizer is unavailable the step estimates one token per four characters with a minimum of one for nonempty text and reports `approximate: true`.
+
+`eval_readability` keeps the Flesch scores, `grade_level`, and `reading_ease` for stored workflows. The default metric selection includes Gunning Fog. SMOG and Fog share the local English syllable estimate. ARI counts letters and digits, and Coleman–Liau counts letters. Dale–Chall requires the optional `evaluation` extra. A missing vocabulary yields `readability_metric_unavailable` with the remaining scores intact. Set `target_grade_level` to receive `meets_target`, which is true when the displayed Flesch–Kincaid grade is at or below that target.
+
 ## Architecture Notes
 
 ### Core Flow
@@ -67,6 +74,7 @@ Set `provide_feedback` to `true` for a short explanation in each result. Omittin
 ### State And Data
 
 - Definitions, versions, runs, step runs, events, artifacts, idempotency keys, cancellation flags, and run metadata are workflow DB state.
+- Saved and ad-hoc runs share idempotency keys within a tenant and user. Concurrent submissions with a live key return the same run ID and count once toward the daily quota. After a failed scheduler handoff, retrying with the key reuses the published run. Supply the required per-run secrets again on retry. Once the in-process scheduler acknowledges a handoff, its queue lasts for the lifetime of that process.
 - Per-run secrets are held in memory by the engine and expire with the configured TTL; they are intentionally absent from persisted definition, run, and event rows.
 - Events are the audit trail for operators and clients. New adapters should record enough evidence to explain side effects without storing secrets or large provider payloads.
 
@@ -94,6 +102,9 @@ Set `provide_feedback` to `true` for a short explanation in each result. Omittin
 - Recurring schedules
   - Service: tldw_Server_API/app/services/workflows_scheduler.py:1; DB: tldw_Server_API/app/core/DB_Management/Workflows_Scheduler_DB.py:1
   - Endpoints: `/api/v1/scheduler/workflows` provide CRUD + dry-run + run-now.
+  - Recurring schedules with `require_online` submit only after confirming an active session for the owner.
+    Schedule history records `skipped_offline` after a successful lookup with no live sessions and
+    `skipped_presence_unavailable` when the session store cannot be checked.
   - Presence gating, concurrency mode (skip vs queue), jitter, misfire/coalesce, next‑run persistence handled in service.
 - Security & RBAC
   - Endpoint gates: claim-first dependencies (`RequirePermission(...)`) plus token scope (`TokenScopeGuard("workflows", ...)`) on scheduler routes; per‑user scoping for definitions/runs.

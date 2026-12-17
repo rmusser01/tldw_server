@@ -120,6 +120,7 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
   - `GET /api/v1/jobs/queue/status` - `{ paused, drain }` for a queue
   - `GET /api/v1/jobs/{job_id}/attachments` - list attachments/logs (optionally scoped with `domain` for RBAC/RLS)
   - `GET /api/v1/jobs/sla/policies` - SLA policies (optionally filtered; respects domain RBAC when enabled)
+  - `GET /api/v1/jobs/sla/breaches` lists active jobs whose queue wait or processing duration exceeds an enabled policy threshold. Elapsed seconds use UTC, including legacy SQLite timestamps stored without an offset.
   - `GET /api/v1/jobs/archive/meta` - archive compression metadata for a job (if archived; optionally scoped with `domain` for RBAC/RLS)
 
 - Admin writes (require `X-Confirm: true` unless `dry_run: true`)
@@ -173,6 +174,7 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
   - To scope a connection/session, set the allowlist before issuing queries/updates (example):
     - `SELECT set_config('app.domain_allowlist', 'chatbooks,prompt_studio', true);`
     - The policies will then allow access only to rows where `domain` is in that list.
+  - A non-admin Jobs role can add dependencies between jobs that share its current owner and the same allowed domain. The child owner can still read the saved prerequisite status after pruning removes the prerequisite job.
 - Metrics/Tracing buckets:
   - `JOBS_DURATION_BUCKETS`: CSV of float seconds for `duration_seconds` histogram buckets.
   - `JOBS_QUEUE_LATENCY_BUCKETS`: CSV of float seconds for `queue_latency_seconds` histogram buckets.
@@ -185,7 +187,7 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
   - Request/Trace correlation:
     - `X-Request-ID` is propagated from API → job row (request_id) when passed to `create_job` by endpoints (audio jobs wired; others can adopt).
     - A `trace_id` is generated per job when not provided; metrics can attach sampled exemplars with `JOBS_METRICS_EXEMPLARS=true` and `JOBS_METRICS_EXEMPLAR_SAMPLING` (default 0.01).
-  - SLOs (owner/job_type): enable with `JOBS_SLO_ENABLE=true`, window `JOBS_SLO_WINDOW_HOURS` (default 6).
+  - SLOs (owner/job_type): enable with `JOBS_SLO_ENABLE=true`, window `JOBS_SLO_WINDOW_HOURS` (default 24).
 - TTL (optional):
   - `JOBS_TTL_ENFORCE` (default false): Enable periodic TTL sweeps in the metrics loop.
   - `JOBS_TTL_AGE_SECONDS`: Max age for queued jobs (by `created_at`).
@@ -228,6 +230,7 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
   - `JOBS_RETENTION_DAYS_CANCELLED` (default 60)
   - `JOBS_RETENTION_DAYS_QUARANTINED` (default 90)
   - `JOBS_RETENTION_DAYS_NONTERMINAL` (default 0): Days to retain non-terminal (`queued|processing`). Disabled when 0 (recommended unless intentional).
+  - Archived failures keep their structured error class and stack, failure timeline, request and trace IDs, completion token, and quarantine history. Older archives can have null diagnostics when the live row is gone.
   - `JOBS_ARCHIVE_COMPRESS` (default false): When archiving, also write compressed copies of `payload`/`result` to `jobs_archive.payload_compressed` / `result_compressed`.
     - SQLite stores Base64-encoded `gzip64:<...>` strings. Postgres stores raw `BYTEA`.
   - `JOBS_ARCHIVE_COMPRESS_DROP_JSON` (default false): If true, set `payload`/`result` to NULL in the archive (use compressed columns only).
@@ -358,11 +361,16 @@ When upgrading a deployment with multiple Jobs writers, stop the old writers, ru
 - Metrics:
   - Gauges: `jobs.queued{...}` (ready only), `jobs.scheduled{...}`, `jobs.processing{...}`, `jobs.backlog{...}` (ready + scheduled).
   - Histograms: `jobs.duration_seconds{...}`, `jobs.queue_latency_seconds{...}`, `jobs.retry_after_seconds{...}`.
+    - SQLite and PostgreSQL observe queue latency once, when the first lease commits. The sample is the elapsed time between job creation and acquisition. Releasing, retrying, or recovering the job leaves that initial sample unchanged.
+    - The histogram includes jobs with no enabled SLA policy. If the initial wait exceeds an enabled `max_queue_latency_seconds` threshold, the Jobs store records a breach tag and, when `JOBS_EVENTS_OUTBOX` is enabled, a `job.sla_breached` event in the same transaction. A successful write increments `jobs.sla_breaches_total` for `queue_latency`.
+    - During upgrades, stop older consumers before resuming claims with the new version. Existing jobs with recorded claim history are excluded from first-claim observations. A previously released legacy job can still receive one sample after upgrade if its prior claim left no durable evidence.
   - Counters: `jobs.created_total{...}`, `jobs.completed_total{...}`, `jobs.cancelled_total{...}`, `jobs.retries_total{...}`, `jobs.failures_total{...,reason}`, `jobs.failures_by_code_total{...,error_code}`.
   - Lease tuning: `jobs.time_to_expiry_seconds{...}` histogram reflects remaining time on active leases.
   - Per-owner SLO gauges: queue latency and duration P50/P90/P99 per `{domain,queue,job_type,owner_user_id}`:
     - `jobs.queue_latency_p50_seconds` / `_p90_` / `_p99_`
     - `jobs.duration_p50_seconds` / `_p90_` / `_p99_`
+    - Every `JOBS_METRICS_INTERVAL_SEC` seconds (default 60), the worker refreshes up to `JOBS_SLO_MAX_GROUPS` groups (default 100). It visits groups in label order, wraps at the end and starts from the beginning after a service restart. A nonpositive cap disables these reads.
+    - Queue latency runs from creation to acquisition. Duration runs from start to completion, falling back to acquisition when the start time is missing. For each metric, the gauge takes the sample at zero-based rank `floor((n - 1) * percentile / 100)` among its sorted non-null samples. A group with no samples for that metric reports zero. SQLite uses whole epoch seconds and PostgreSQL preserves fractional seconds.
   - Structured failure timeline stored on job rows: `failure_timeline` JSON (last ~10 entries) with `{ts, error_code, retry_backoff}` for WebUI analytics.
 
 - Counters vs Reconcile:
@@ -374,6 +382,7 @@ When upgrading a deployment with multiple Jobs writers, stop the old writers, ru
     - `JOBS_METRICS_GAUGES_ENABLED=true` emits SLO gauges
     - `JOBS_METRICS_RECONCILE_ENABLE=true` enables periodic reconcile of counters/gauges
     - `JOBS_METRICS_RECONCILE_GROUPS_PER_TICK` (default 100) caps groups per loop to avoid heavy scans
+    - Each reconcile pass commits its counter updates together. The queue gauges reflect those committed counts. A failed pass leaves the previous counter and gauge values available for the next pass.
 
 ### Docker Compose (Postgres)
 
@@ -549,10 +558,12 @@ When upgrading a deployment with multiple Jobs writers, stop the old writers, ru
   - Set `JOBS_CRYPTO_SECONDARY_KEY` to the previous key to allow reads during rotation
 - Rotating stored rows (admin)
   - `POST /api/v1/jobs/crypto/rotate` (admin-only)
-    - Body: `{ old_key_b64, new_key_b64, domain?, queue?, job_type?, fields?: ["payload","result"], limit?: 1000, dry_run?: true }`
-    - Dry run counts candidates; execution requires `X-Confirm: true` header
+    - Supply `old_key_b64`, `new_key_b64` and optional `domain`, `queue`, `job_type`, and `fields` (default `["payload","result"]`). Both keys must decode to 32 bytes. Execution requires `X-Confirm: true`.
+    - Each request examines up to `limit` live Jobs in ID order (1–100,000, default 1000). With `dry_run: true`, `affected` counts each Job once when a selected field can be rotated from the old key. Plaintext, fields already under the new key and unreadable envelopes are skipped. Dry runs preserve stored values.
+    - Pass a non-null `next_after_id` back as `after_id` with the same keys, filters and mode, even when `affected` is zero. A null continuation ends the pass. Start execution at the beginning after a preview.
+    - The periodic rotation service advances one page per tick and starts another pass after reaching the end. A failed page rolls back and the next tick retries it. Restarting the service starts at the beginning. Rows already readable with the new key retain their ciphertext.
 - After rotation
-  - Update `WORKFLOWS_ARTIFACT_ENC_KEY` to the new key and remove `JOBS_CRYPTO_SECONDARY_KEY`
+  - Set the new key as the primary writer during rotation and keep the previous key as the secondary reader. Verify readability with the new key across the intended scope before retiring the old key. Archives are outside this live Jobs operation.
 
 ### Deterministic Clock (Testing)
 

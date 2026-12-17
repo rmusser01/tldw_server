@@ -305,6 +305,12 @@ Cleanup ephemeral vector store collections. Response `{ "expired_count": 0, "del
 `POST /api/v1/evaluations/embeddings/abtest`
 Create an embeddings A/B test. Request `{ "name": "string", "config": { "arms": [...], "media_ids": [], "chunking": {...}, "retrieval": {...}, "queries": [...] }, "run_immediately": false }`. Response `{ "test_id": "...", "status": "created" }`.
 
+For vector and hybrid retrieval, an arm can specify a positive integer `dimensions`. The service requests that width for documents and queries and checks both responses. Omit it or use `null` for the provider default. Hybrid searches check the query vector against the observed corpus width whenever the vector source is used.
+
+With `reuse_existing` enabled, each arm can reuse a collection from the same owner when the selected media content, available source revisions, chunking and embedding settings match. Selection order does not matter. Unverified legacy collections rebuild. If inputs change during a partial run or its saved scores lack input evidence, start a fresh execution with a new idempotency key. A retry cannot combine measurements from different snapshots.
+
+The SQLite-to-PostgreSQL evaluations migration copies each score run with its input identity. Using `--skip-table` for `embedding_abtests`, `embedding_abtest_score_runs` or `embedding_abtest_score_inputs` keeps the entire destination A/B test family intact. Replacing a parent would otherwise delete its dependent scores or receipts. Other evaluation tables still migrate.
+
 `POST /api/v1/evaluations/embeddings/abtest/{test_id}/run`
 Start execution. Response `{ "test_id": "...", "status": "running", "progress": { } }`.
 
@@ -621,15 +627,17 @@ Each item with thresholds includes `passed`. Its value is `null` when a required
 }
 ```
 
+Each event makes an initial delivery attempt. `retry_count` allows 0–10 additional attempts after a failure and defaults to 3. `timeout_seconds` applies to each request, ranges from 1 to 300, and defaults to 30. Delivery stops on the first successful response.
+
 ### List Webhooks
 `GET /api/v1/evaluations/webhooks`
 
-Returns all registered webhooks for the current user.
+Returns the current user’s registrations, including their delivery settings, last delivery time, and cumulative `failure_count`. A delivery that succeeds after a retry counts as one success.
 
 ### Unregister Webhook
 `DELETE /api/v1/evaluations/webhooks?url=...`
 
-Removes the specified webhook URL.
+Deactivates the specified registration. Repeating the request for an absent registration returns the same removal response.
 
 ### Test Webhook
 `POST /api/v1/evaluations/webhooks/test`

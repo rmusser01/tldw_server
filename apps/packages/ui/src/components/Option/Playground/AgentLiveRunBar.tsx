@@ -81,24 +81,27 @@ export const AgentLiveRunBar: React.FC<AgentLiveRunBarProps> = ({
   }
 
   return (
-    <div data-testid="agent-live-run-container" className={cn("mb-2 flex flex-col gap-1.5", className)}>
+    <div
+      data-testid="agent-live-run-container"
+      className={cn("mb-2 flex min-w-0 flex-col gap-1.5 text-caption text-text", className)}
+    >
       {showEpochBanner ? (
         <div
           data-testid="agent-context-epoch-banner"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warn/50 bg-surface2 px-3 py-1.5 text-xs text-text"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warn/50 bg-surface2 px-3 py-1.5"
         >
-          <span className="inline-flex items-center gap-1.5">
-            <AlertCircle className="size-3.5 shrink-0 text-warn" aria-hidden="true" />
-            <span>
+          <span className="flex min-w-0 items-start gap-1.5">
+            <AlertCircle className="mt-px size-3.5 shrink-0 text-warn" aria-hidden="true" />
+            <span className="min-w-0 break-words">
               Queued follow-ups paused after context change ({contextEpochBannerReason}).
             </span>
           </span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             {onDiscardQueuedOnEpoch ? (
               <button
                 type="button"
                 onClick={onDiscardQueuedOnEpoch}
-                className="rounded border border-border px-2 py-0.5 text-[11px] text-text-muted hover:bg-surface"
+                className="min-h-7 rounded-md border border-border px-2 py-0.5 text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 Clear queued
               </button>
@@ -107,7 +110,7 @@ export const AgentLiveRunBar: React.FC<AgentLiveRunBarProps> = ({
               <button
                 type="button"
                 onClick={onAdoptContextEpoch}
-                className="rounded bg-primary px-2.5 py-0.5 text-[11px] font-medium text-primary-foreground hover:bg-primaryStrong"
+                className="min-h-7 rounded-md bg-primary px-2.5 py-0.5 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 Adopt new context
               </button>
@@ -119,31 +122,31 @@ export const AgentLiveRunBar: React.FC<AgentLiveRunBarProps> = ({
       {showRunBar ? (
         <div
           data-testid="agent-live-run-bar"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-text"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-1.5"
         >
-          <div className="flex items-center gap-2">
-            {state === "running" || state === "reconciling" ? (
-              <Loader2 className="size-3.5 animate-spin text-primary" aria-hidden="true" />
-            ) : (
-              <PauseCircle className="size-3.5 text-warn" aria-hidden="true" />
-            )}
-            <span className="font-medium text-text">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-2 font-medium">
+              {state === "running" || state === "reconciling" ? (
+                <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" aria-hidden="true" />
+              ) : (
+                <PauseCircle className="size-3.5 shrink-0 text-warn" aria-hidden="true" />
+              )}
               {getStatusLabel(state, dispatchHeld)}
             </span>
             <span
               data-testid="agent-execution-host-mode"
-              className="rounded border border-border bg-surface2 px-1.5 py-0.5 text-[10px] text-text-muted"
+              className="rounded border border-border bg-surface2 px-1.5 py-0.5 text-text-muted"
             >
               {capabilityMode === "shared_worker" ? "Cross-tab host" : "Tab host"}
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
             {onSendModeChange ? (
               <div
                 role="group"
                 aria-label="In-flight delivery mode"
-                className="inline-flex rounded-md border border-border bg-surface2 p-0.5"
+                className="inline-flex min-w-0 max-w-full flex-wrap rounded-md border border-border bg-surface2 p-0.5"
               >
                 {(
                   [
@@ -161,13 +164,13 @@ export const AgentLiveRunBar: React.FC<AgentLiveRunBarProps> = ({
                       aria-pressed={active}
                       onClick={() => onSendModeChange(mode.id)}
                       className={cn(
-                        "inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-focus",
+                        "inline-flex min-h-7 items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
                         active
                           ? "bg-primary text-primary-foreground"
                           : "text-text-muted hover:text-text"
                       )}
                     >
-                      <Icon className="size-3" aria-hidden="true" />
+                      <Icon className="size-3 shrink-0" aria-hidden="true" />
                       {mode.label}
                     </button>
                   )
@@ -179,16 +182,16 @@ export const AgentLiveRunBar: React.FC<AgentLiveRunBarProps> = ({
               <button
                 type="button"
                 onClick={() => onToggleDispatchHold(!dispatchHeld)}
-                className="inline-flex items-center gap-1 rounded-md border border-border bg-surface2 px-2 py-1 text-[11px] font-medium text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="inline-flex min-h-7 items-center gap-1 rounded-md border border-border bg-surface2 px-2 py-1 font-medium hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 {dispatchHeld ? (
                   <>
-                    <PlayCircle className="size-3 text-primary" aria-hidden="true" />
+                    <PlayCircle className="size-3 shrink-0 text-primary" aria-hidden="true" />
                     Resume
                   </>
                 ) : (
                   <>
-                    <PauseCircle className="size-3 text-warn" aria-hidden="true" />
+                    <PauseCircle className="size-3 shrink-0 text-warn" aria-hidden="true" />
                     Hold
                   </>
                 )}
@@ -199,9 +202,9 @@ export const AgentLiveRunBar: React.FC<AgentLiveRunBarProps> = ({
               <button
                 type="button"
                 onClick={onStop}
-                className="inline-flex items-center gap-1 rounded-md border border-danger/40 px-2 py-1 text-[11px] font-medium text-danger hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="inline-flex min-h-7 items-center gap-1 rounded-md border border-danger/40 px-2 py-1 font-medium text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
-                <Square className="size-3" aria-hidden="true" />
+                <Square className="size-3 shrink-0" aria-hidden="true" />
                 Stop
               </button>
             ) : null}

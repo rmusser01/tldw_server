@@ -38,6 +38,7 @@ This module provides robust, extensible text chunking for ingestion, RAG, embedd
 - `chunk_text(text, method=None, max_size=None, overlap=None, language=None, **options) -> List[str]`
   - Thin wrapper around a single strategy. Returns plain strings.
   - Note: For some strategies (e.g., `words`), this path reconstructs output by joining tokens; spacing around punctuation may differ from the original source.
+- `chunk_text_generator(...)` yields the same text windows from an in-memory document. Plain whitespace word chunking retains at most `max_size` words after input validation. Language-specific word tokenizers, sentence preservation and minimum-size merging can use the full document.
 - `chunk_text_with_metadata(...) -> List[ChunkResult]`
   - Strategy-level chunking with `ChunkResult` metadata (indices/offsets, counts).
   - By default, the returned `text` is strategy-produced (e.g., structure-aware headers or JSON/XML formatting).
@@ -164,6 +165,7 @@ Add a simple classifier (top-level or under `chunking.config`) for `/chunking/te
 - Code: `code_mode` (`auto|ast|heuristic`), `language` (e.g., `python`, `typescript`).
 - Code chunks are source slices. With zero overlap, joining the strings from `chunk_text` or `chunk_text_generator` reconstructs the source after the chunker's standard input sanitization, including line endings, indentation and trailing spaces. For example, two adjacent JavaScript declarations `function f() {}\r\nfunction g() {}\r\n` with `max_size=18` occupy the ranges `[0, 17)` and `[17, 34)`. `chunk_text_with_metadata` returns those same slices. Whitespace-only input still produces an empty result.
 - For code, `max_size` bounds the new characters contributed by each chunk. A nonzero `overlap` prepends up to that many characters from the preceding chunk's new content, so returned text can contain up to `max_size + overlap` characters. A symbol larger than the budget is split into bounded parts. Supported grapheme clusters stay together when they fit in a part.
+- Semantic chunking applies `max_size` to each returned source slice, including any sentence overlap. It shortens overlap to fit and splits oversized sentences in the selected unit. Supported grapheme clusters stay together when they fit. If a token budget cannot hold a source character at the split, chunking raises a `ChunkingError`.
 - Code metadata uses half-open character offsets and one-based inclusive line ranges. Each block describes the full declaration (including Python decorators), header or surrounding module code contributing new content. On partial chunks the declaration retains its original line range. The chunk's own line range includes any prefixed overlap.
 - JSON/XML: method-specific knobs (see strategies files).
 - Media: `timecode_map` → list of `{start_offset,end_offset,start_time,end_time}` to project times onto chunks.
@@ -251,6 +253,16 @@ Behavior (JSON):
 XML text chunks contain decoded element text and tails in document order. The character offsets cover the lexical range from the first selected content through the last. For example, the text `A&B` in `<p>A&amp;B</p>` occupies the range `[3, 10)`. A range covering several elements can include intervening markup. `improved_chunking_process` returns decoded XML text without path labels by default. Pass `include_paths=True` for labels, `output_format="xml"` for a rooted XML fragment, or `align_text_to_source=True` for the exact source slice. Fragments retain original namespace bindings and the attributes of each selected element and its ancestors.
 
 JSON and XML offsets index the Unicode string passed to the strategy. The `Chunker` facade and ingestion wrapper both apply the existing input sanitizer first. It uses NFC when normalization preserves total string length. Explicitly aligned text and its offsets use that same buffer, whose indices can differ from the uploaded text even when their total lengths agree.
+
+### LLM chunk results
+
+Rolling summarization returns one generated summary per sentence window. In JSON and file responses, `metadata.start_index` and `metadata.end_index` identify the half-open character range of the input segment. Use that range to read its source excerpt. The same sanitized Unicode buffer described above supplies the coordinates. A flat template that changes the text in preprocessing reports `offsets_valid: false` and omits original-source coordinates.
+
+The ingestion helper and embedding index keep the generated summary as chunk text. A Python caller can explicitly set `align_text_to_source=True` in `improved_chunking_process` or `chunk_text_with_metadata` to return the source excerpt as text. Extractive methods such as `words` retain their source-slice defaults. Template filters and one-to-one formatting retain the source range. Postprocessing that combines summaries can mark the resulting offsets unavailable.
+
+The JSON, file and saved-template routes resolve the provider and model on the server. Each rolling window and each explicitly requested LLM proposition window receives the selected model, temperature and output token limit. JSON and templates accept `llm_options_for_internal_steps.max_tokens_per_step` and `temperature`. Multipart uploads accept `llm_step_max_tokens` and `llm_step_temperature`. Select `proposition_engine="llm"` for generated propositions. A rewritten proposition has no exact source coordinates. Both named `chunk_text` requests and `/chunking/templates/apply` accept saved `chunking.config` and `chunking.params`. When both contain the same strategy option, `params` takes precedence. Explicit request options take precedence over saved options, including the `engine` and `proposition_engine` aliases. Per-request LLM suggestions can set temperature, system prompt and output budget.
+
+A missing rolling provider or an invalid provider response fails the operation. The HTTP routes also fail when an explicitly requested LLM proposition window fails. Direct proposition strategy callers can use their existing heuristic fallback if no generated claims are available. Metadata labels that engine as `heuristic`. Legacy analyzer callbacks retain their positional calling convention and receive additional model and limit keywords when their signatures support them.
 
 ### Strategies (Built-in)
 - `words`, `sentences`, `paragraphs`, `fixed_size`, `tokens`, `semantic`, `json`, `xml`, `ebook_chapters`, `propositions`, `rolling_summarize`, `structure_aware`, `code` (Python AST / heuristic based on `code_mode`), `code_ast` (force AST).

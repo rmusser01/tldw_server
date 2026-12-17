@@ -684,6 +684,35 @@ def test_plan_ledger_isolates_serving_role_reads_and_writes(migrated_collections
         assert conn.execute(select_owners).fetchall() == []
 
 
+def test_watchlist_versions_follow_the_authenticated_serving_owner(migrated_collections_serving):
+    from psycopg import errors
+
+    _, backend, _ = migrated_collections_serving
+    for owner in (1, 2):
+        with scoped_context(user_id=owner):
+            db = CollectionsDatabase.from_backend(owner, backend)
+            assert db.allocate_watchlist_output_version(9) == 1
+            assert backend.execute("SELECT user_id FROM watchlist_output_versions").rows == [{"user_id": str(owner)}]
+    with scoped_context(user_id=1), pytest.raises(errors.InsufficientPrivilege), backend.transaction() as conn:
+        conn.execute("INSERT INTO watchlist_output_versions VALUES ('2', 99, 1)")
+
+
+@pytest.mark.parametrize("drift", ["grant", "trigger", "policy"])
+def test_watchlist_allocator_requires_migrated_serving_catalog(migrated_collections_serving, drift):
+    from psycopg import sql
+
+    owner, serving, _ = migrated_collections_serving
+    with owner.transaction() as conn:
+        if drift == "grant":
+            conn.execute(sql.SQL("REVOKE UPDATE ON public.watchlist_output_versions FROM {}").format(sql.Identifier(serving.config.pg_user)))
+        elif drift == "trigger":
+            conn.execute("ALTER TABLE public.outputs DISABLE TRIGGER record_watchlist_output_version")
+        else:
+            conn.execute("ALTER TABLE public.watchlist_output_versions NO FORCE ROW LEVEL SECURITY")
+    with pytest.raises(DatabaseError, match="owner migration"):
+        CollectionsDatabase.from_backend(1, serving)
+
+
 def test_plan_policy_upgrade_preserves_preexisting_bindings(migrated_collections_serving):
     """Migrate populated ledgers in place and refuse a DML-only startup before that migration."""
     from psycopg import sql
@@ -1093,7 +1122,11 @@ async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_backgroun
             structured_json='{"columns": ["Name"], "rows": [["Ada"]]}',
         )
 
-    def lose_race(self, *args, **kwargs):
+    outputs = DatabasePaths.get_user_temp_outputs_dir(export_owner_id)
+    staged_exports = []
+
+    def lose_race(self, file_id, *, export_storage_path, **kwargs):
+        staged_exports.append((file_id, (outputs / export_storage_path).read_text(encoding="utf-8").splitlines()))
         raise FileExportChanged("lost")
 
     monkeypatch.setattr(CollectionsDatabase, "update_file_artifact_export", lose_race)
@@ -1102,6 +1135,7 @@ async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_backgroun
         "payload": {"file_id": row.id, "user_id": str(export_owner_id), "export_format": "csv"},
     }
     result = await _handle_export_job(job)
+    assert staged_exports == [(row.id, ["Name", "Ada"])]  # nosec B101
     assert result["skipped"] is True  # nosec B101
-    assert list(DatabasePaths.get_user_temp_outputs_dir(export_owner_id).glob("file_*")) == []  # nosec B101
+    assert list(outputs.glob("file_*")) == []  # nosec B101
     assert _owner_rows("file_artifact_export_cleanup", export_owner_id, serving) == []  # nosec B101

@@ -61,6 +61,10 @@ class TaskDependencyError(TaskError):
 DependencyError = TaskDependencyError
 
 
+class PermanentTaskError(TaskError):
+    """The handler rejected the task permanently. Fail the owned lease without retrying."""
+
+
 class TaskTimeoutError(TaskError):
     """Raised when task execution exceeds timeout"""
     pass
