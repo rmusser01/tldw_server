@@ -212,6 +212,16 @@ def _validate_ini_changes(changes: Sections) -> None:
         raise ConfigProfileInputError("Invalid INI section or value") from None
 
 
+def _validate_rendered_changes(effective: configparser.ConfigParser, changes: Sections) -> None:
+    """Check interpolation and reject multiline values the INI reader cannot preserve."""
+    for section, options in changes.items():
+        for key, value in options.items():
+            effective.get(section, key)
+            # Compare the template itself, before interpolation expands references and %%.
+            if "\n" in value and effective.get(section, key, raw=True) != value.replace("\r\n", "\n"):
+                raise ValueError("Lossy multiline INI value")
+
+
 @contextmanager
 def _locked_profiles() -> Iterator[tuple[Path, dict[str, dict[str, Any]]]]:
     path = Path(_PROFILES_FILE)
@@ -356,9 +366,7 @@ class ConfigProfileStore:
                 effective = configparser.ConfigParser()
                 effective.read_file(io.StringIO(output, newline=None))
                 if restore is None:
-                    for section_name, options in changes.items():
-                        for key in options:
-                            effective.get(section_name, key)
+                    _validate_rendered_changes(effective, changes)
                     if section is not None:
                         response = dict(effective.items(section))
                 field = setup_manager.REMOTE_ACCESS_FIELD

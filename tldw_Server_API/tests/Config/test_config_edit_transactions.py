@@ -311,3 +311,32 @@ def test_crlf_multiline_roundtrips_and_bare_cr_injection_is_rejected(ini):
             )
         )
     assert config.get_config_value("Setup", "allow_remote_setup_access") == "false"
+
+
+@pytest.mark.parametrize("writer", ["edit", "import"])
+@pytest.mark.parametrize("value", ["start\n# dropped\nend", "start\r\n; dropped", "start\n  indented", "start\n"])
+def test_lossy_multiline_write_preserves_config_and_snapshots(ini, writer, value):
+    """A rejected write must not rotate an existing rollback profile."""
+    store = admin.ConfigProfileStore()
+
+    def write(text):
+        if writer == "edit":
+            return store.update_config_section("Main", {"name": text})
+        return store.import_config({"Main": {"name": text}})
+
+    asyncio.run(write("saved"))
+    profiles = Path(admin._PROFILES_FILE)
+    before = ini.read_bytes(), profiles.read_bytes()
+    with pytest.raises(admin.ConfigProfileInputError):
+        asyncio.run(write(value))
+    assert (ini.read_bytes(), profiles.read_bytes()) == before
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_raw_multiline_interpolation_survives_import(ini, newline):
+    """Check the raw template as well as the value seen by readers."""
+    store = admin.ConfigProfileStore()
+    value = f"first{newline}%(other)s 100%%"
+    asyncio.run(store.import_config({"Main": {"name": value}}))
+    assert b"%(other)s 100%%" in ini.read_bytes()
+    assert config.get_config_value("Main", "name") == "first\nold 100%"
