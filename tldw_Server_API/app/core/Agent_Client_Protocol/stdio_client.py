@@ -9,7 +9,7 @@ from typing import Any
 
 from loguru import logger
 
-from .hardening import ACP_DEFAULT_RPC_TIMEOUT_SECONDS, ACP_STREAM_BUFFER_MAX_BYTES, redact_agent_output
+from .hardening import ACP_DEFAULT_RPC_TIMEOUT_SECONDS, redact_agent_output
 from .rpc_client import (
     ACPMessage as ACPMessage,
 )
@@ -29,7 +29,7 @@ class ACPStdioClient(ACPProtocolClient):
         env: dict[str, str] | None = None,
         cwd: str | None = None,
         rpc_timeout_sec: float | None = None,
-        max_buffer_bytes: int = ACP_STREAM_BUFFER_MAX_BYTES,
+        max_buffer_bytes: int = ACPProtocolClient.max_buffer_bytes,
     ) -> None:
         self.max_buffer_bytes = max_buffer_bytes
         self.command = command

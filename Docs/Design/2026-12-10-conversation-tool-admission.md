@@ -10,4 +10,4 @@ The capture freezes the disables for that logical turn. Projection also requires
 
 **Not in scope:** database access or writes; preferences via HTTP or Sync/Chatbook transfer; backup/fork/archive semantics; Chat/Agent wiring; mounting the preview; Workspace binding writes; approval consumption, quota reservation or live dispatch. A typed fixture is not evidence that a serving worker or store can supply these inputs. Before any activation, review persistence, cross-store freshness, ownership, both Chat response modes, child runs, per-worker/deployed PostgreSQL readiness and unsupported lanes.
 
-**ADR required: no.** No durable or public rule changes in an unmounted fixture contract. [Proposed ADR-121](../ADR/121-workspace-tool-profile-admission.md) remains unchanged and bounds any future policy activation.
+**ADR required: no.** No durable or public rule changes in an unmounted fixture contract. [Accepted ADR-121](../ADR/121-workspace-tool-profile-admission.md) applies and bounds any future policy activation.

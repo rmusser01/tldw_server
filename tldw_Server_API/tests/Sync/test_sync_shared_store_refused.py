@@ -49,6 +49,17 @@ def test_shared_postgres_url_is_refused_in_multi_user_mode(monkeypatch, multi_us
         SyncDatabase(user_id=7)
 
 
+def test_shared_store_refusal_keeps_connection_details_private(monkeypatch, multi_user):
+    """Keep connection settings out of configuration errors shown to operators."""
+    monkeypatch.setenv("SYNC_V2_DATABASE_URL", "postgresql://sample:example-only@db.invalid/sync_v2")
+
+    with pytest.raises(SyncStoreConfigurationError) as refused:
+        SyncDatabase(user_id=7)
+
+    assert "example-only" not in str(refused.value)
+    assert "db.invalid" not in str(refused.value)
+
+
 def test_shared_sqlite_path_is_refused_in_multi_user_mode(monkeypatch, multi_user, tmp_path):
     """An env-set file path drops the user id just as thoroughly as a DSN."""
     monkeypatch.setenv("SYNC_V2_SQLITE_PATH", str(tmp_path / "everyone.db"))

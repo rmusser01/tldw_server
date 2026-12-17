@@ -34,17 +34,31 @@ def document_api(request, credentialed_test_client, tmp_path, monkeypatch, auth_
 
 def activate_document_sync_profile(monkeypatch: pytest.MonkeyPatch) -> None:
     """Expose the fixture owner's personal dataset through the real Sync lookup."""
+    from tldw_Server_API.app.core.Sync.v2.chat_first_link import CHAT_DOMAINS
+    from tldw_Server_API.app.core.Sync.v2.factory import default_sync_v2_registry
+    from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
+
     dataset = SimpleNamespace(
-        scope_type="personal", metadata={"default_personal": True, "client_family": "chatbook"},
+        scope_type="personal",
+        metadata={"default_personal": True, "client_family": "chatbook"},
+        domains=CHAT_DOMAINS,
     )
-    service = SimpleNamespace(store=SimpleNamespace(list_datasets_for_user=lambda _: [dataset]))
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Sync.v2.factory.sync_v2_storage_exists_for_user",
-        lambda user_id: user_id == "1",
+    device = SimpleNamespace(
+        device_id="document-chat-device",
+        client_type="chatbook",
+        status="active",
+        capabilities={"requested_domains": CHAT_DOMAINS},
+    )
+    service = SyncV2Service(
+        adapters=default_sync_v2_registry(),
+        store=SimpleNamespace(
+            list_datasets_for_user=lambda _: [dataset],
+            list_devices_for_user=lambda _: [device],
+        ),
     )
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Sync.v2.factory.sync_v2_service_for_user",
-        lambda _: service,
+        "tldw_Server_API.app.core.Sync.v2.factory.existing_sync_v2_service_for_user",
+        lambda user_id: service if user_id == "1" else None,
     )
 
 

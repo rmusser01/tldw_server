@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from .hardening import ACP_DEFAULT_RPC_TIMEOUT_SECONDS, ACP_STREAM_BUFFER_MAX_BYTES
+from .hardening import ACP_DEFAULT_RPC_TIMEOUT_SECONDS
 from .rpc_client import ACPProtocolClient, ACPResponseError, NotificationHandler, RequestHandler
 
 
@@ -15,7 +15,7 @@ class ACPStreamClient(ACPProtocolClient):
 
     send_bytes: Callable[[bytes], Awaitable[None]]
     rpc_timeout_sec: float | None = None
-    max_buffer_bytes: int = ACP_STREAM_BUFFER_MAX_BYTES
+    max_buffer_bytes: int = ACPProtocolClient.max_buffer_bytes
     max_concurrent_requests: int = 32
     _request_handler: RequestHandler | None = None
     _notification_handler: NotificationHandler | None = None

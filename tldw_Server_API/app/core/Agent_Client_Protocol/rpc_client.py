@@ -10,6 +10,8 @@ from typing import Any
 
 from loguru import logger
 
+from .hardening import ACP_STREAM_BUFFER_MAX_BYTES
+
 # A peer cannot make the reader retain unlimited callback frames or tasks.
 MAX_PENDING_CALLBACKS = 64
 
@@ -49,7 +51,7 @@ class ACPProtocolClient:
     """Own requests and callbacks for one reader and one serialized writer."""
 
     rpc_timeout_sec: float
-    max_buffer_bytes: int
+    max_buffer_bytes: int = ACP_STREAM_BUFFER_MAX_BYTES
 
     def _init_protocol(self) -> None:
         self._buffer = bytearray()
