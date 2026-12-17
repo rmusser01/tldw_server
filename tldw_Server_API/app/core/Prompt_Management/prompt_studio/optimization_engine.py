@@ -414,7 +414,7 @@ Follow these examples for consistency."""
         scores = CaseScores(prompt_id)
 
         for test_case_id in test_case_ids:
-            runner_kwargs = {
+            runner_kwargs: dict[str, Any] = {
                 "prompt_id": prompt_id,
                 "test_case_id": test_case_id,
                 "model_config": model_config,
@@ -859,12 +859,26 @@ class OptimizationEngine:
         if strategy == "bootstrap" and callable(getattr(self.db, "get_bootstrap_state", None)):
             holdout_state = self.db.get_bootstrap_state(optimization_id)
         measured = isinstance(holdout_state, dict)
-        if measured and (holdout_attempt is None or validate_holdout_lease is None):
-            raise ValueError("Held-out bootstrap requires an active Jobs lease")
+        lease = None
+        metrics = optimization.get("final_metrics")
+        held = metrics.get("held_out") if isinstance(metrics, dict) else None
+        expected = held.get("protocol") if isinstance(held, dict) else None
+        if measured or expected in ("studio_ablation_v1", "bootstrap_holdout_v1"):
+            protocol = ((holdout_state or {}).get("snapshot") or {}).get("protocol")
+            if (
+                not isinstance(holdout_state, dict)
+                or protocol != expected
+                or protocol not in ("studio_ablation_v1", "bootstrap_holdout_v1")
+                or (protocol == "studio_ablation_v1") != (holdout_state.get("version") == 1)
+            ):
+                raise ValueError("Missing or invalid held-out checkpoint")
+            if holdout_attempt is None or validate_holdout_lease is None:
+                raise ValueError("Held-out bootstrap requires an active Jobs lease")
+            lease = (holdout_attempt, validate_holdout_lease)
 
         def transition():
-            if measured:
-                return self.db.bootstrap.worker_transition(optimization_id, validate_holdout_lease)
+            if lease is not None:
+                return self.db.bootstrap.worker_transition(optimization_id, lease[1])
             return nullcontext()
 
         with transition():
@@ -895,13 +909,30 @@ class OptimizationEngine:
                     on_provider_success=on_provider_success,
                 )
 
-            elif measured:
-                from .held_out_worker import run_held_out
+            elif lease is not None:
+                attempt, validate = lease
+                execute_holdout: Callable[..., Awaitable[dict]]
+                if protocol == "studio_ablation_v1":
+                    from .ablation_worker import run_ablation
 
-                results = await run_held_out(
-                    self.db, optimization_id, attempt=holdout_attempt[0], lease=holdout_attempt[1],
-                    validate_lease=validate_holdout_lease, validate_access=validate_holdout_access, model_config=model_config,
-                    provider_credentials=provider_credentials, on_provider_success=on_provider_success,
+                    execute_holdout = run_ablation
+                elif protocol == "bootstrap_holdout_v1":
+                    from .held_out_worker import run_held_out
+
+                    execute_holdout = run_held_out
+                else:
+                    raise ValueError("Unsupported held-out protocol")
+
+                results = await execute_holdout(
+                    self.db,
+                    optimization_id,
+                    attempt=attempt[0],
+                    lease=attempt[1],
+                    validate_lease=validate,
+                    validate_access=validate_holdout_access,
+                    model_config=model_config,
+                    provider_credentials=provider_credentials,
+                    on_provider_success=on_provider_success,
                 )
             elif strategy == "bootstrap":
                 results = await self.bootstrap.optimize(
@@ -969,9 +1000,20 @@ class OptimizationEngine:
             else:
                 if before_completion is not None:
                     await before_completion(results)
-                if measured and validate_holdout_access is not None:
+                if isinstance(holdout_state, dict) and validate_holdout_access is not None:
                     await validate_holdout_access(holdout_state["snapshot"]["actor"])
                 with transition():
+                    if lease is not None and protocol == "studio_ablation_v1":
+                        from .ablation_worker import publish
+
+                        saved = self.db.get_bootstrap_state(optimization_id)
+                        if saved is None:
+                            raise ValueError("Missing held-out checkpoint at publication")
+                        if saved["status"] != "running":
+                            return self._terminal_optimization_result(
+                                optimization_id, self._get_optimization(optimization_id) or {}
+                            )
+                        results = publish(self.db, saved, *lease)
                     completion_applied = self._update_optimization_results(optimization_id, results)
                 if measured and not completion_applied:
                     # A terminal transition can win while access is being rechecked.
@@ -1047,7 +1089,9 @@ class OptimizationEngine:
             "iterations_completed": results.get("iterations", 1),
             "initial_metrics": {"score": results.get("initial_score", 0)},
             "final_metrics": final_metrics,
-            "improvement_percentage": results.get("improvement", 0) * 100,
+            "improvement_percentage": None
+            if results.get("improvement", 0) is None
+            else results.get("improvement", 0) * 100,
             "total_tokens": results.get("total_tokens"),
             "total_cost": results.get("total_cost"),
         }

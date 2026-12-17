@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from string import whitespace
 from typing import Any
 
 
@@ -101,6 +100,8 @@ async def fetch_owner_sources(
     """
     params: list[Any] = [user_id]
     if provider is not None:
+        from string import whitespace
+
         # SQL TRIM defaults to spaces only. Keep legacy tabs and newlines readable.
         sql += " AND LOWER(BTRIM(s.provider, $2)) = $3" if is_postgres else " AND LOWER(TRIM(s.provider, ?)) = ?"
         params.extend((whitespace, provider.strip().lower()))

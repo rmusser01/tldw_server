@@ -10,19 +10,16 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
-from tldw_Server_API.app.core.config_sections.auth import load_auth_config
-from tldw_Server_API.app.core.DB_Management.Connectors_DB import (
-    ensure_connectors_tables,
-    fetch_owner_source_health,
-    fetch_owner_sources,
-)
-from tldw_Server_API.app.core.exceptions import ConnectorServiceError, TransactionPassthroughError
+from tldw_Server_API.app.core.DB_Management.Connectors_DB import ensure_connectors_tables
+from tldw_Server_API.app.core.DB_Management.Connectors_DB import fetch_owner_source_health
 from tldw_Server_API.app.core.External_Sources.gmail import GmailConnector
 from tldw_Server_API.app.core.External_Sources.google_drive import GoogleDriveConnector
 from tldw_Server_API.app.core.External_Sources.notion import NotionConnector
 from tldw_Server_API.app.core.External_Sources.onedrive import OneDriveConnector
 from tldw_Server_API.app.core.External_Sources.sync_adapter import FileSyncAdapter
 from tldw_Server_API.app.core.External_Sources.zotero import ZoteroConnector
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+from tldw_Server_API.app.core.exceptions import ConnectorServiceError, TransactionPassthroughError
 from tldw_Server_API.app.core.testing import is_production_like_env
 
 _CONNECTORS_NONCRITICAL_EXCEPTIONS = (
@@ -2259,6 +2256,8 @@ async def create_source(
 
 async def list_sources(db, user_id: int, *, provider: str | None = None) -> list[dict[str, Any]]:
     """List an owner's sources, optionally limited to a single provider."""
+    from tldw_Server_API.app.core.DB_Management.Connectors_DB import fetch_owner_sources
+
     await _ensure_tables(db)
     rows = await fetch_owner_sources(db, user_id, provider=provider, is_postgres=_is_postgres_connection(db))
     return [_source_row(row) for row in rows]
