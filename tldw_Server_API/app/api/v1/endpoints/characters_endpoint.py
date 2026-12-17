@@ -138,14 +138,9 @@ def _validate_file_type(data: bytes, filename: Optional[str]) -> tuple[bool, str
     return False, "Could not determine file type", None
 #
 # Local Imports
-import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
-import tldw_Server_API.app.core.Character_Chat.character_limits as _character_limits
-import tldw_Server_API.app.core.Character_Chat.character_rate_limiter as _character_rate_limiter
-import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings as _persona_exemplar_embeddings
-import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector as _persona_exemplar_selector
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.schemas.character_schemas import (
+    CharacterWorldBookDetachDeletionResponse,
     CharacterCreate,
     CharacterExemplarDeletionResponse,
     CharacterExemplarIn,
@@ -158,16 +153,15 @@ from tldw_Server_API.app.api.v1.schemas.character_schemas import (
     CharacterExemplarUpdate,
     CharacterImportResponse,
     CharacterListQueryResponse,
-    CharacterResponse,
     CharacterRevertRequest,
     CharacterTagOperationRequest,
     CharacterTagOperationResponse,
+    CharacterResponse,
     CharacterUpdate,
     CharacterVersionDiffField,
     CharacterVersionDiffResponse,
     CharacterVersionEntry,
     CharacterVersionListResponse,
-    CharacterWorldBookDetachDeletionResponse,
     DeletionResponse,
     WorldBookDeletionResponse,
     WorldBookEntryDeletionResponse,
@@ -188,13 +182,14 @@ from tldw_Server_API.app.api.v1.schemas.world_book_schemas import (
     WorldBookImportRequest,
     WorldBookImportResponse,
     WorldBookListResponse,
-    WorldBookResponse,
     WorldBookRuntimeConfig,
+    WorldBookResponse,
     WorldBookStatistics,
     WorldBookUpdate,
     WorldBookWithEntries,
     validate_bulk_entry_operation,
 )
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
     create_new_character_from_data,
     delete_character_from_db,
@@ -216,6 +211,11 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
     RestoreWindowExpiredError,
 )
+import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
+import tldw_Server_API.app.core.Character_Chat.character_limits as _character_limits
+import tldw_Server_API.app.core.Character_Chat.character_rate_limiter as _character_rate_limiter
+import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings as _persona_exemplar_embeddings
+import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector as _persona_exemplar_selector
 
 _CHARACTERS_NONCRITICAL_EXCEPTIONS = (
     OSError,

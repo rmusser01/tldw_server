@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
 import pytest
 
+from tldw_Server_API.app.core import recovery_fence
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.DB_Backups import create_postgres_backup, restore_postgres_backup
@@ -15,10 +17,13 @@ pytestmark = [pytest.mark.integration, pytest.mark.postgres]
 _REFUSED = "conversation_preference_restore_requires_offline_handoff"
 
 
+@pytest.mark.parametrize("fenced", [False, pytest.param(True, marks=pytest.mark.skipif(
+    os.name != "posix", reason="local POSIX fence"
+))])
 @pytest.mark.parametrize("protected", ["source", "destination", "source_constraint", "neither", "stock_extension"])
 def test_managed_postgres_restore_checks_archive_and_target(
     pg_database_config: DatabaseConfig, pg_secondary_database_config: DatabaseConfig,
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protected: str,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protected: str, fenced: bool,
 ) -> None:
     if not all(shutil.which(tool) for tool in ("pg_dump", "pg_restore", "psql")):
         pytest.skip("PostgreSQL client tools are required")
@@ -44,7 +49,18 @@ def test_managed_postgres_restore_checks_archive_and_target(
                 conn.execute("CREATE SCHEMA conversation_tool_preferences")
         archive = create_postgres_backup(source, str(tmp_path), label="owned_fixture", timeout_seconds=15)
         assert Path(archive).is_file()
-        result = restore_postgres_backup(target, archive, timeout_seconds=15)
+        if fenced:
+            controller = recovery_fence.Controller(tmp_path / "controller")
+            controller.initialize(1)
+            monkeypatch.setenv("TLDW_RECOVERY_DIR", str(controller.root))
+            assert restore_postgres_backup(target, archive, timeout_seconds=15) == "offline recovery fence closed"
+            with target.transaction() as conn:
+                assert conn.execute("SELECT value FROM restore_gate_sentinel").fetchone()["value"] == "destination"
+            excluded = controller.advance(0, "excluded", "a" * 64)
+            with controller.replacement(excluded["revision"]):
+                result = restore_postgres_backup(target, archive, timeout_seconds=15)
+        else:
+            result = restore_postgres_backup(target, archive, timeout_seconds=15)
         with target.transaction() as conn:
             value = conn.execute("SELECT value FROM restore_gate_sentinel").fetchone()["value"]
         if protected in {"neither", "stock_extension"}:
