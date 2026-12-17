@@ -15,6 +15,14 @@ import {
 describe("chat error message recovery actions", () => {
   beforeAll(async () => { await i18n.init({ lng: "en", resources: {} }) })
 
+  it("distinguishes saving a generated image from generating it", () => {
+    const error = new Error("/api/v1/files/create unsupported_file_type")
+    expect(decodeChatErrorPayload(buildFriendlyErrorMessage(error))).toMatchObject({
+      summary: "The server couldn't save the generated image.",
+      hint: "Update your server to a version that supports image storage, then try again."
+    })
+  })
+
   it.each([
     ["legacy text", "request_config_scope_changed"],
     ["legacy error", new Error("request_config_scope_changed")],

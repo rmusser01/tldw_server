@@ -7,6 +7,11 @@ const otherPlaygroundSections = new Set(["acp", "modelPlayground", "studio", "wo
 const chatAndNotesSections = {
   playground: null,
   common: [
+    "activeWorkspaceFilters", "removeWorkspaceFilter", "shortcuts", "share", "error", "promptAssist",
+    "deleteMessageConfirm", "copyMermaidSource", "mermaidSource", "selectAModel", "noHistory",
+    "chatChangedRetryFailed", "serverChatSourceLabel", "serverChatForkedLabel", "serverChatForkedTooltip",
+    "serverChatsUnavailableNotConnected", "serverChatsUnavailableServerError", "historiesDeleted",
+    "deleteHistoriesError", "sidebarChat", "openSidePanelToChat", "openOptionToChat",
     "timeline", "modelSettings", "modelSelect", "currentChatModelSettings", "markdown", "table",
     "reply", "replyShort", "replyingTo", "clearReply", "replyTargetFallback", "saveToNotes",
     "saveToNotesEmpty", "saveToNotesUnavailable", "savedToNotes", "saveNoteShort", "openNote",
@@ -14,7 +19,10 @@ const chatAndNotesSections = {
     "temporaryChatDiscardConfirmation", "serverChats", "serverChatLoadError",
     "editMessage", "deleteMessage", "regenerateMessage", "continueMessage", "requestError"
   ],
-  option: ["newChat", "temporaryChat", "notes", "notesSearch", "notesEmpty", "notesDock", "quickChatHelper"],
+  option: [
+    "header", "deleteHistoryConfirmation", "editHistoryTitle",
+    "newChat", "temporaryChat", "notes", "notesSearch", "notesEmpty", "notesDock", "quickChatHelper"
+  ],
   sidepanel: [
     "chat", "header", "openFullPage", "runtimeChip", "controlRow", "toolbar", "composer",
     "notification", "saveStatus", "errors", "temporaryBadge", "tabs", "multiSelect",
@@ -123,7 +131,8 @@ function checkCopy(baseRef) {
     for (const [keys, value] of changedStrings(current, previous)) {
       // i18next catalogs use both nested objects and dotted keys.
       const segments = keys.flatMap((key) => key.split("."))
-      const section = segments[0]
+      // Match root i18next plural variants while reporting the original catalog key.
+      const section = segments[0].replace(/_(?:zero|one|two|few|many|other)$/, "")
       const inScope = sections ? sections.includes(section) : !otherPlaygroundSections.has(section)
       if (!inScope || segments.some((segment, index) =>
         supportCopy.test(segment) || (segment.endsWith("Details") && index < segments.length - 1)

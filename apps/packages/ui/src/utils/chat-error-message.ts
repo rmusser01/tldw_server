@@ -261,11 +261,11 @@ export const buildFriendlyErrorMessage = (
   ) {
     summary = i18n.t(
       "common:error.imageArtifactsUnsupportedSummary",
-      "Your tldw server doesn't support image generation yet."
+      "The server couldn't save the generated image."
     )
     hint = i18n.t(
       "common:error.imageArtifactsUnsupportedHint",
-      "Update to a tldw_server2 build with file artifacts enabled, then try again."
+      "Update your server to a version that supports image storage, then try again."
     )
   } else if (lower.includes("image_backend_unavailable")) {
     summary = i18n.t(

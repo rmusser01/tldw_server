@@ -111,6 +111,32 @@ test("keeps Temporary chat consistent in confirmation titles and sentences", (t)
   assert.doesNotMatch(result.stderr, /composer\.(hint|help)/)
 })
 
+test("checks shared workspace controls and history plurals in both modes", (t) => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("common", {
+    activeWorkspaceFilters: "MCP tools",
+    removeWorkspaceFilter: "Remove filter {{filter_name}}",
+    shortcuts: { searchThread: "Search this thread", toolsHelp: "RAG" },
+    historiesDeleted_one: "Deleted a conversation.",
+    historiesDeleted_other: "Deleted {{count}} conversations.",
+    historiesDeleted_unrelated: "RAG",
+    serverChatsUnavailableNotConnected: "request_config_scope_changed",
+    share: { modal: { title: "Share conversation" } },
+    error: { imageArtifactsUnsupportedHint: "Update tldw_server2" }
+  })
+  writeCatalog("option", { "header.renameChat": "Rename conversation", header: { activeSessions: "Active sessions" } })
+  writeCatalog("playground", {})
+  writeCatalog("sidepanel", {})
+  for (const result of [lint(), lint("--all")]) {
+    assert.equal(result.status, 1, result.stderr)
+    for (const key of [
+      "activeWorkspaceFilters", "shortcuts.searchThread", "historiesDeleted_one", "historiesDeleted_other",
+      "serverChatsUnavailableNotConnected", "share.modal.title", "error.imageArtifactsUnsupportedHint", "header.renameChat"
+    ]) assert.ok(result.stderr.includes(":" + key + " — "), result.stderr)
+    assert.doesNotMatch(result.stderr, /unrelated|toolsHelp|removeWorkspaceFilter|activeSessions/)
+  }
+})
+
 test("checks command palette labels and preserves technical help", (t) => {
   const { writeCatalog, lint } = setup(t)
   writeCatalog("common", {
