@@ -26,7 +26,9 @@ no new rule.
 **Goal**: Know the starting point before changing anything.
 **Success Criteria**: the guard's failure recorded; the UI package's typecheck errors recorded as a
 list to diff against.
-**Status**: Not Started
+**Status**: Complete. The guard fails with exactly the three unlisted names. The UI package's typecheck
+lists 69 errors (55 distinct file and message pairs, all in test files), none in the client or its
+domains.
 
 ## Stage 1 — Delete the batch
 **Goal**: Remove the 18 identical base copies and the 3 unlisted wrappers from
@@ -36,13 +38,29 @@ WebUI typecheck or the strict typecheck; no source still reads these names off
 `TldwApiClientBase.prototype`.
 **Tests**: `tldw-api-client.ownership-guard.test.ts`; the media and collections domain suites;
 the client's own suites.
-**Status**: Not Started
+**Status**: Complete (493a0797ca1). 554 lines leave `TldwApiClient.ts`. One fixture needed a change that a
+literal search for `TldwApiClientBase.prototype.<name>` had missed: `TldwApiClient.request-scope.test.ts`
+picks the base prototype through a variable (`methods = implementation === "base" ? …`), and its
+"base" variant called five of the deleted methods. Reading progress now comes from the mixin, its
+only implementation; the Data Table writes test has one variant. No production source reads these
+names off the base prototype.
 
 ## Stage 2 — Verification
 **Goal**: Evidence the batch is safe to merge.
 **Success Criteria**: six static gates pass; the affected suites pass; the UI package's typecheck
 error list equals the baseline's.
-**Status**: Not Started
+**Status**: Complete.
+
+- UI package typecheck, error list diffed against the baseline: 69 before, 69 after, none new, none gone.
+- `bunx vitest run src/services` in the UI package: 356 files, 7,773 tests, 7,770 pass. The 3 failures
+  (one each in `background-proxy.web-clipper-scope`, `tldw-auth.logout`, `ui-settings.sidebar-shortcuts`)
+  fail the same way in isolation on the untouched base.
+- Six static gates pass. Two needed one prescribed step first: the shared-UI lint freezes the count of
+  pre-existing `no-explicit-any` uses per file, and the deletion removed 18 from `TldwApiClient.ts`,
+  so `bun run lint:ui --prune-suppressions` updated the count from 184 to 166.
+- Not run: the complete UI package suite (3,118 files). On this machine, at load average 95 to 109
+  from other sessions, a wide run produced wholesale timeouts and was stopped; the `services` tree
+  above is the regression net.
 
 ## Out of scope
 - The other 55 overlapping names: later batches, each type-checked against a baseline.
