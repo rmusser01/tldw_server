@@ -42,5 +42,28 @@ worker repeated schema setup. A trace measured 4.854 s in that second setup alon
 **Success criteria** Verify the policy target, successful first LLM rollup, media polling threads
 and shutdown with unchanged timeout and pool settings. Record any remaining long pauses.
 **Tests** Trace live calls and measure the interval between 50 ms event-loop heartbeats.
-**Status** In progress. The baseline ran all 104 polls on the event-loop thread. The
-original configuration uses PostgreSQL for AuthNZ and content and SQLite for Jobs.
+**Status** Complete. Both runs used the repository PostgreSQL fixtures, a restricted
+content role, multi-user AuthNZ and the default SQLite Jobs store. The existing
+`DISABLE_HEAVY_STARTUP=1` profile was unchanged. The live AuthNZ pool matched the
+configured defaults of 5 minimum and 20 maximum. No timeout or polling interval changed.
+
+| Observation | Baseline | After 320354fb59b |
+| --- | ---: | ---: |
+| Media polls on the event-loop thread | 104 of 104 | 0 of 99 |
+| Slowest observed media poll | 1.812 s | 0.184 s |
+| First LLM rollup | 0.241 s | 0.547 s |
+| Content policy installation and checks | 44.011 s | 44.330 s |
+| Startup, shutdown and fixture cleanup | Passed | Passed |
+
+The fixed worker ran 33 default-queue and 66 low-queue polls. All three worker
+initializations also ran off the main thread. The after run verified the policy target,
+recorded no media poll errors or media-worker stall samples and exited successfully.
+Host load varied, so poll durations are descriptive only.
+
+In a separate controlled check, adding a 2.3 s delay to a real SQLite queue poll
+held that worker for 2.3284 s. The event loop still ran 44 heartbeats during the
+poll. The largest interval was 63.2 ms with a 50 ms heartbeat.
+
+The longest interval in the after run was 3.620 s during initial content database and
+webhook setup before the workers started. A later 1.549 s interval had no identifiable
+application frame in the watchdog sample. Neither interval was attributed to media polling.
