@@ -38,6 +38,7 @@ from tldw_Server_API.app.api.v1.schemas.connectors import (
     SyncOptions,
 )
 from tldw_Server_API.app.api.v1.utils.pagination import build_cursor_pagination_meta
+from tldw_Server_API.app.core import exceptions
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
 from tldw_Server_API.app.core.External_Sources.connectors_service import (
@@ -51,7 +52,6 @@ from tldw_Server_API.app.core.External_Sources.policy import (
     get_default_policy_from_env,
 )
 from tldw_Server_API.app.core.config import settings
-from tldw_Server_API.app.core.exceptions import ConnectorServiceError
 from tldw_Server_API.app.core.http_client import RetryPolicy as _RetryPolicy
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
 from tldw_Server_API.app.core.testing import env_flag_enabled
@@ -638,7 +638,7 @@ async def oauth_callback(
             email=acct_email or tokens.get("email"),
             tokens=tokens,
         )
-    except ConnectorServiceError:
+    except exceptions.ConnectorServiceError:
         raise HTTPException(status_code=503, detail="Connector credential storage unavailable") from None
     return ConnectorAccount(
         id=int(acct.get("id")),
@@ -685,7 +685,7 @@ async def browse_provider_sources(
     user_id = _get_user_id(principal)
     try:
         tokens = await _connectors_service.get_account_tokens(db, user_id, account_id)
-    except ConnectorServiceError:
+    except exceptions.ConnectorServiceError:
         raise HTTPException(status_code=503, detail="Connector credentials unavailable") from None
     acct = await _connectors_service.get_account_for_user(db, user_id, account_id) or {}
     if not tokens:
