@@ -26,6 +26,7 @@ const mockSetServerChatId = vi.fn()
 const mockSetStreaming = vi.fn()
 const mockSetIsProcessing = vi.fn()
 const mockStopStreamingRequest = vi.fn()
+const mockListChatCommands = vi.fn()
 const mockOnSubmit = vi.fn()
 const mockSetRagMediaIds = vi.fn()
 const mockSetChatMode = vi.fn()
@@ -338,6 +339,7 @@ vi.mock("../source-location-copy", () => ({
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
+    listChatCommands: () => mockListChatCommands(),
     getChatLorebookDiagnostics: vi.fn(async () => ({
       chat_id: "chat",
       total_turns_with_diagnostics: 0,
@@ -370,6 +372,7 @@ function renderChatPane(props: Record<string, unknown> = {}) {
 describe("ChatPane Stage 1 reliability and controls", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockListChatCommands.mockResolvedValue([])
     reactiveLegacySession = false
     ownerRevision = 0
     mockSetMessages.mockReset()
@@ -436,6 +439,60 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     mockGetWorkspaceChatSession.mockImplementation((workspaceId: string) => {
       return workspaceSessions.get(workspaceId) ?? null
     })
+  })
+
+  async function openCommands() {
+    mockListChatCommands.mockResolvedValueOnce([
+      { name: "find", description: "Find sources" },
+      { name: "format", description: "Format answer" }
+    ])
+    renderChatPane()
+    const input = screen.getByRole("textbox", { name: "Chat message" })
+    act(() => input.focus())
+    fireEvent.change(input, { target: { value: "/f" } })
+    await screen.findByRole("listbox")
+    return input
+  }
+
+  it("links workspace slash suggestions and wraps selection without sending", async () => {
+    const input = await openCommands()
+    const list = screen.getByRole("listbox", { name: "Commands" })
+    expect(input).toHaveAttribute("aria-controls", list.id)
+    expect(input).toHaveAttribute("aria-autocomplete", "list")
+    expect(input).toHaveAttribute("aria-activedescendant", screen.getByRole("option", { name: /Find sources/ }).id)
+    fireEvent.keyDown(input, { key: "ArrowUp" })
+    const last = screen.getByRole("option", { selected: true })
+    expect(last).toHaveTextContent("Format answer")
+    expect(input).toHaveAttribute("aria-activedescendant", last.id)
+    await waitFor(() => expect(screen.getByTestId("suggestion-count-status")).toHaveTextContent("commands"))
+    fireEvent.keyDown(input, { key: "Tab" })
+    expect(input).toHaveValue("/format ")
+    expect(input).toHaveFocus()
+    expect(input).not.toHaveAttribute("aria-controls")
+    expect(input).not.toHaveAttribute("aria-activedescendant")
+    expect(mockOnSubmit).not.toHaveBeenCalled()
+  })
+
+  it("protects workspace slash suggestions during composition and dismisses on Escape or blur", async () => {
+    const input = await openCommands()
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true })
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 })
+    fireEvent.keyDown(input, { key: "Tab", shiftKey: true })
+    expect(input).toHaveValue("/f")
+    expect(mockOnSubmit).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: "Escape" })
+    expect(screen.queryByRole("listbox")).toBeNull()
+    fireEvent.change(input, { target: { value: "/fi" } })
+    expect(screen.getByRole("listbox")).toBeInTheDocument()
+    act(() => input.blur())
+    expect(screen.queryByRole("listbox")).toBeNull()
+    act(() => input.focus())
+    const option = screen.getByRole("option")
+    expect(fireEvent.mouseDown(option)).toBe(false)
+    fireEvent.click(option)
+    expect(input).toHaveValue("/find ")
+    expect(input).toHaveFocus()
+    expect(mockOnSubmit).not.toHaveBeenCalled()
   })
 
   it("waits for stored model hydration instead of claiming the catalog default", async () => {

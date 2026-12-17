@@ -11,6 +11,8 @@ import {
 } from "@/utils/research-web-capture"
 import type { ScopedRequestOptions } from "@/services/tldw/TldwApiClient"
 import React from "react"
+import { SlashCommandMenu, type SlashCommandItem } from "@/components/Sidepanel/Chat/SlashCommandMenu"
+import { handleSuggestionKey, isComposerComposing, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
 import { serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
 import { useTranslation } from "react-i18next"
 import {
@@ -816,7 +818,7 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
   onDraftChange?: (value: string, origin?: "edit" | "submit") => void
   getSubmitLease?: () => () => boolean
   draft?: string
-  slashCommands?: Array<{ name: string; description: string }>
+  slashCommands?: SlashCommandItem[]
 }>(function SimpleChatInput({
   onSubmit,
   onStop,
@@ -839,8 +841,7 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
   const { t } = useTranslation(["playground", "common"])
   const [localValue, setValue] = React.useState("")
   const value = draft ?? localValue
-  const [showSlashMenu, setShowSlashMenu] = React.useState(false)
-  const [slashMenuIndex, setSlashMenuIndex] = React.useState(0)
+  const [allowSuggestions, setAllowSuggestions] = React.useState(false)
   const inputRef = React.useRef<InputRef>(null)
   const valueRef = React.useRef("")
   React.useLayoutEffect(() => {
@@ -867,19 +868,21 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
   const filteredSlashCommands = React.useMemo(() => {
     if (!value.startsWith("/") || value.includes(" ")) return []
     const query = value.slice(1).toLowerCase()
-    return slashCommands.filter((cmd) =>
-      cmd.name.toLowerCase().startsWith(query)
-    )
+    return slashCommands.filter(cmd => cmd.command.toLowerCase().startsWith(query))
   }, [value, slashCommands])
 
-  React.useEffect(() => {
-    setShowSlashMenu(filteredSlashCommands.length > 0 && value.startsWith("/") && !value.includes(" "))
-    setSlashMenuIndex(0)
-  }, [filteredSlashCommands.length, value])
-
-  const selectSlashCommand = (cmd: { name: string }) => {
-    updateValue(`/${cmd.name} `)
-    setShowSlashMenu(false)
+  const showSlashMenu = allowSuggestions && filteredSlashCommands.length > 0 &&
+    !isLoading && !isPreparingContext && !isChatUnavailable
+  const [slashMenuIndex, setSlashMenuIndex] = useSuggestionSelection(
+    filteredSlashCommands, showSlashMenu ? value : null
+  )
+  const { listboxId, inputProps } = useComposerCombobox({
+    open: showSlashMenu,
+    count: filteredSlashCommands.length,
+    activeIndex: slashMenuIndex
+  })
+  const selectSlashCommand = (cmd: SlashCommandItem) => {
+    updateValue("/" + cmd.command + " ")
   }
 
   const shouldClearSubmittedDraft = (result: unknown): boolean => {
@@ -906,7 +909,6 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
     const isCurrent = getSubmitLease?.() ?? (() => true)
     if (!isCurrent()) return
     updateValue("", "submit")
-    setShowSlashMenu(false)
     try {
       const result = await onSubmit(trimmed)
       if (isCurrent() && !shouldClearSubmittedDraft(result) && valueRef.current === "") {
@@ -921,29 +923,14 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Slash command menu navigation
-    if (showSlashMenu && filteredSlashCommands.length > 0) {
-      if (e.key === "ArrowDown") {
-        e.preventDefault()
-        setSlashMenuIndex((prev) => Math.min(prev + 1, filteredSlashCommands.length - 1))
-        return
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault()
-        setSlashMenuIndex((prev) => Math.max(prev - 1, 0))
-        return
-      }
-      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
-        e.preventDefault()
-        selectSlashCommand(filteredSlashCommands[slashMenuIndex])
-        return
-      }
-      if (e.key === "Escape") {
-        e.preventDefault()
-        setShowSlashMenu(false)
-        return
-      }
-    }
+    if (e.defaultPrevented || isComposerComposing(e)) return
+    if (showSlashMenu && handleSuggestionKey(e, {
+      items: filteredSlashCommands,
+      activeIndex: slashMenuIndex,
+      setActiveIndex: setSlashMenuIndex,
+      select: selectSlashCommand,
+      dismiss: () => setAllowSuggestions(false)
+    })) return
 
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault()
@@ -981,40 +968,26 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
       )}
       <form onSubmit={handleSubmit} className="space-y-1">
         <div className="relative flex-1">
-          {/* Slash command autocomplete dropdown (UX-006) */}
-          {showSlashMenu && filteredSlashCommands.length > 0 && (
-            <div
-              role="listbox"
-              className="absolute bottom-full left-0 z-20 mb-1 max-h-48 w-full overflow-y-auto rounded-lg border border-border bg-surface shadow-lg"
-            >
-              {filteredSlashCommands.map((cmd, idx) => (
-                <button
-                  key={cmd.name}
-                  type="button"
-                  role="option"
-                  aria-selected={idx === slashMenuIndex}
-                  onClick={() => selectSlashCommand(cmd)}
-                  className={`flex w-full items-start gap-2 px-3 py-2 text-left text-sm transition ${
-                    idx === slashMenuIndex
-                      ? "bg-primary/10 text-text"
-                      : "text-text-muted hover:bg-surface2"
-                  }`}
-                >
-                  <span className="shrink-0 font-mono text-xs text-primary">/{cmd.name}</span>
-                  {cmd.description && (
-                    <span className="truncate text-xs text-text-muted">
-                      {cmd.description}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
+          <SlashCommandMenu
+            open={showSlashMenu}
+            commands={filteredSlashCommands}
+            activeIndex={slashMenuIndex}
+            onActiveIndexChange={setSlashMenuIndex}
+            onSelect={selectSlashCommand}
+            className="absolute bottom-full left-0 mb-1 w-full"
+            listboxId={listboxId}
+          />
           <TextArea
             ref={inputRef}
+            {...inputProps}
+            onFocus={() => setAllowSuggestions(true)}
+            onBlur={() => setAllowSuggestions(false)}
             aria-label={t("playground:chat.messageInputLabel", "Chat message")}
             value={value}
-            onChange={(e) => updateValue(e.target.value)}
+            onChange={(e) => {
+              setAllowSuggestions(true)
+              updateValue(e.target.value)
+            }}
             onKeyDown={handleKeyDown}
             placeholder={
               isChatUnavailable
@@ -1305,9 +1278,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [preparingSourceContext, setPreparingSourceContext] =
     React.useState(false)
   const [sharingConversation, setSharingConversation] = React.useState(false)
-  const [slashCommands, setSlashCommands] = React.useState<
-    Array<{ name: string; description: string }>
-  >([])
+  const [slashCommands, setSlashCommands] = React.useState<SlashCommandItem[]>([])
   const [composerModels, setComposerModels] =
     React.useState<ChatComposerModel[]>([])
   const slashCommandsFetchedRef = React.useRef(false)
@@ -3302,8 +3273,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 isRecord(cmd) && typeof cmd.name === "string"
             )
             .map((cmd: { name: string; description?: string }) => ({
-              name: String(cmd.name),
-              description: String(cmd.description || "")
+              id: cmd.name,
+              command: cmd.name,
+              label: String(cmd.description || "")
             }))
         )
       }).catch(() => {
