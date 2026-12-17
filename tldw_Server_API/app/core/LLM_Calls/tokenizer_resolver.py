@@ -310,9 +310,11 @@ def _extract_int_value(payload: Any, keys: tuple[str, ...]) -> int | None:
     if isinstance(payload, dict):
         for key in keys:
             if key in payload:
-                parsed = _coerce_int(payload.get(key))
-                if parsed is not None:
-                    return parsed
+                # A malformed primary count must not fall through to a secondary metric.
+                parsed = _coerce_int(payload[key])
+                if parsed is None:
+                    raise TokenizerUnavailable("Provider tokenizer returned an invalid token count")
+                return parsed
         for value in payload.values():
             nested = _extract_int_value(value, keys)
             if nested is not None:
@@ -953,8 +955,8 @@ def _resolve_tiktoken_encoding_or_default_cached(model: str) -> Any:
     if model:
         try:
             return tiktoken.encoding_for_model(model)
-        except Exception:  # noqa: BLE001 - any resolution failure degrades to the default
-            pass
+        except Exception as exc:  # noqa: BLE001 - any resolution failure degrades to the default
+            logger.debug("Using default tokenizer after model lookup failed ({})", type(exc).__name__)
     return tiktoken.get_encoding("cl100k_base")
 
 

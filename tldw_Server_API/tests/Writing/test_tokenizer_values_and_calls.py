@@ -61,9 +61,9 @@ def native_calls(monkeypatch):
     return calls
 
 
-async def count_text():
+async def count_text(provider="ollama", model="local"):
     return await writing.count_writing_tokens(
-        writing.WritingTokenCountRequest(provider="ollama", model="local", text="real text"),
+        writing.WritingTokenCountRequest(provider=provider, model=model, text="real text"),
         rate_limiter=SimpleNamespace(check_user_rate_limit=AsyncMock(return_value=(True, {}))),
         current_user=SimpleNamespace(id=1),
     )
@@ -111,3 +111,45 @@ async def test_malformed_native_ids_return_422(monkeypatch, native_calls, value)
     with pytest.raises(HTTPException) as error:
         await count_text()
     assert error.value.status_code == 422
+
+
+async def test_metadata_reuses_probe_across_provider_spellings(monkeypatch, native_calls):
+    configured = {"providers": [{"name": "ollama", "models": ["local"]}]}
+    monkeypatch.setattr(writing, "get_configured_providers_async", AsyncMock(return_value=configured))
+    response = await writing.get_writing_capabilities(
+        provider="Ollama",
+        model="local",
+        include_providers=True,
+        include_deprecated=False,
+        rate_limiter=SimpleNamespace(check_user_rate_limit=AsyncMock(return_value=(True, {}))),
+        current_user=SimpleNamespace(id=1),
+    )
+    assert response.requested is not None and response.requested.provider == "Ollama"
+    assert response.requested.tokenizer_available
+    assert [(text, timeout) for _, text, timeout in native_calls] == [("", 2.0)]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"input_tokens": False, "total_tokens": 5},
+        {"input_tokens": 1.5, "usage": {"count": 5}},
+        {"items": [{"input_tokens": -1}, {"input_tokens": 5}]},
+    ],
+)
+async def test_invalid_count_cannot_be_masked_by_another_field(monkeypatch, payload):
+    parser = configparser.ConfigParser()
+    parser["API"] = {"anthropic_api_key": "test"}
+    monkeypatch.setattr(config, "load_comprehensive_config", lambda: parser)
+    monkeypatch.setattr(resolver, "_http_post", lambda **kwargs: SimpleNamespace(status_code=200, json=lambda: payload))
+    model = "claude-opus-4-20250514"
+    with pytest.raises(HTTPException) as error:
+        await count_text("anthropic", model)
+    assert error.value.status_code == 422
+    assert not writing._tokenizer_support("anthropic", model).available
+
+
+def test_commercial_count_still_accepts_a_nested_integer(monkeypatch):
+    adapter = resolver.AnthropicCountOnlyHTTPAdapter(base_url="http://localhost", model="local", api_key="")
+    monkeypatch.setattr(adapter, "_request_json", lambda paths, body: {"usage": {"input_tokens": "0"}})
+    assert adapter.count_tokens("example") == 0

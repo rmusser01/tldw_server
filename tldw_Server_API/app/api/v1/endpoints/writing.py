@@ -892,7 +892,8 @@ async def get_writing_capabilities(
             supported_fields = sorted(get_allowed_fields(name))
             tokenizers = None
             if models:
-                tokenizers = {model: tokenizer_support(name, model) for model in models}
+                tokenizer_provider = _normalize_provider_for_tokenizer(name)
+                tokenizers = {model: tokenizer_support(tokenizer_provider, model) for model in models}
             model_extra_body_compat = {
                 model_name: _safe_model_extra_body_compat(name, model_name, runtime_ctx)
                 for model_name in models
@@ -926,7 +927,7 @@ async def get_writing_capabilities(
         tokenization_error = None
         extra_body_compat = None
         if provider_name and model_name:
-            support = tokenizer_support(provider_name, model_name)
+            support = tokenizer_support(_normalize_provider_for_tokenizer(provider_name), model_name)
             tokenizer_available = support.available
             tokenizer_name = support.tokenizer
             tokenizer_kind = support.kind
