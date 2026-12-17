@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -1280,7 +1281,7 @@ class AuthnzOrgsTeamsRepo:
             )
             raise
 
-    async def get_org_member(self, org_id: int, user_id: int) -> dict[str, Any] | None:
+    async def get_org_member(self, org_id: int, user_id: int, *, conn: Any | None = None) -> dict[str, Any] | None:
         """
         Get a specific org membership.
 
@@ -1288,7 +1289,7 @@ class AuthnzOrgsTeamsRepo:
         Returns None if user is not a member.
         """
         try:
-            async with self.db_pool.transaction() as conn:
+            async with (nullcontext(conn) if conn is not None else self.db_pool.transaction()) as conn:
                 if self._is_postgres(conn):
                     row = await conn.fetchrow(
                         """
@@ -1333,7 +1334,7 @@ class AuthnzOrgsTeamsRepo:
     # Team membership helpers
     # -------------------------------------------------------------------------
 
-    async def get_team_member(self, team_id: int, user_id: int) -> dict[str, Any] | None:
+    async def get_team_member(self, team_id: int, user_id: int, *, conn: Any | None = None) -> dict[str, Any] | None:
         """
         Get a specific team membership.
 
@@ -1341,7 +1342,7 @@ class AuthnzOrgsTeamsRepo:
         Returns None if user is not a member.
         """
         try:
-            async with self.db_pool.transaction() as conn:
+            async with (nullcontext(conn) if conn is not None else self.db_pool.transaction()) as conn:
                 if self._is_postgres(conn):
                     row = await conn.fetchrow(
                         """
@@ -1826,7 +1827,7 @@ class AuthnzOrgsTeamsRepo:
                     scope_id=default_team_id,
                     user_id=user_id,
                     kind=MembershipMutationKind.ADD,
-                    role="member",
+                    role=team_role if team_id == default_team_id else "member",
                     relationship=(
                         MembershipMutationRelationship.DEFAULT_TEAM_COMPANION
                     ),
