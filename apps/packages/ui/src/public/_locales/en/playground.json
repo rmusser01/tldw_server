@@ -5894,5 +5894,170 @@
   },
   "tts_preferences_temporary": {
     "message": "These choices are temporary. Switch backends to restore remembered choices."
+  },
+  "clipboardDenied": {
+    "message": "Couldn't copy. Check clipboard permissions and try again."
+  },
+  "scratchWorkspace_offline": {
+    "message": "Connect to the server to create or promote a private scratch workspace."
+  },
+  "scratchWorkspace_loading": {
+    "message": "Checking the server connection."
+  },
+  "scratchWorkspace_created": {
+    "message": "Private scratch workspace ready."
+  },
+  "scratchWorkspace_promoted": {
+    "message": "Workspace promoted and selected."
+  },
+  "scratchWorkspace_createFailed": {
+    "message": "Could not confirm scratch workspace creation."
+  },
+  "scratchWorkspace_promoteFailed": {
+    "message": "Could not confirm workspace promotion."
+  },
+  "fleetPanel_disconnected": {
+    "message": "Connect to the server to manage subagents and worktrees."
+  },
+  "fleetPanel_refresh": {
+    "message": "Could not refresh the list. Check its status before making more changes."
+  },
+  "fleetPanel_steer": {
+    "message": "Instruction queued."
+  },
+  "fleetPanel_steerFailed": {
+    "message": "Could not confirm the instruction."
+  },
+  "fleetPanel_cancel": {
+    "message": "Cancellation requested."
+  },
+  "fleetPanel_cancelFailed": {
+    "message": "Could not confirm cancellation."
+  },
+  "fleetPanel_preview": {
+    "message": "Worktree comparison loaded."
+  },
+  "fleetPanel_previewFailed": {
+    "message": "Could not load the worktree comparison."
+  },
+  "fleetPanel_apply": {
+    "message": "Worktree applied."
+  },
+  "fleetPanel_applyFailed": {
+    "message": "Could not confirm the worktree changes."
+  },
+  "fleetPanel_discard": {
+    "message": "Worktree discarded."
+  },
+  "fleetPanel_discardFailed": {
+    "message": "Could not confirm worktree removal."
+  },
+  "terminalPanel_cleanup": {
+    "message": "Terminal closed, but some processes may still be running. Check running processes."
+  },
+  "terminalPanel_disconnected": {
+    "message": "Connect to the server to manage terminals."
+  },
+  "terminalPanel_loading": {
+    "message": "Loading terminals…"
+  },
+  "terminalPanel_created": {
+    "message": "Terminal created."
+  },
+  "terminalPanel_createFailed": {
+    "message": "Could not confirm terminal creation."
+  },
+  "terminalPanel_inputFailed": {
+    "message": "Command not sent. Check the terminal connection and try again."
+  },
+  "terminalPanel_interruptFailed": {
+    "message": "Interrupt not sent. Check the terminal connection and try again."
+  },
+  "terminalPanel_closed": {
+    "message": "Terminal closed."
+  },
+  "terminalPanel_closeFailed": {
+    "message": "Could not confirm that the terminal closed."
+  },
+  "terminalPanel_listFailed": {
+    "message": "Could not load terminals."
+  },
+  "terminalPanel_waiting": {
+    "message": "Waiting for output…"
+  },
+  "terminalPanel_stopped": {
+    "message": "Terminal stopped."
+  },
+  "turnChanges_conflict": {
+    "message": "A file was modified since the turn completed. Review the latest changes before undoing."
+  },
+  "turnChanges_undoRefresh": {
+    "message": "Undo completed, but the file list could not refresh. Check the files before continuing."
+  },
+  "turnChanges_undone": {
+    "message": "Undo completed."
+  },
+  "turnChanges_commentRefresh": {
+    "message": "Comment saved, but the list could not refresh. Check the comments before posting again."
+  },
+  "turnChanges_commented": {
+    "message": "Comment saved."
+  },
+  "turnChanges_commentFailed": {
+    "message": "Could not confirm the comment. Your draft is still here."
+  },
+  "turnChanges_disconnected": {
+    "message": "Connect to the server to undo changes or post comments."
+  },
+  "empty_modeTitle": {
+    "message": "Chat modes"
+  },
+  "empty_modeBody": {
+    "message": "Choose how you want to start this chat."
+  },
+  "empty_exploreModes": {
+    "message": "Explore chat modes"
+  },
+  "empty_starterGeneralTitle": {
+    "message": "General chat"
+  },
+  "empty_starterGeneralBody": {
+    "message": "Start with a single model and ask anything."
+  },
+  "empty_starterCompareTitle": {
+    "message": "Compare AI models side-by-side"
+  },
+  "empty_starterCompareBody": {
+    "message": "Send the same question to multiple models and compare their answers."
+  },
+  "empty_starterCharacterTitle": {
+    "message": "Character chat / role-play"
+  },
+  "empty_starterCharacterBody": {
+    "message": "Pick a character and set the scene in Character & scene."
+  },
+  "empty_starterKnowledgeTitle": {
+    "message": "Search your documents"
+  },
+  "empty_starterKnowledgeBody": {
+    "message": "Ask questions about your documents and get answers with citations."
+  },
+  "empty_starterResearchTitle": {
+    "message": "Deep research"
+  },
+  "empty_starterResearchBody": {
+    "message": "Research a question in stages and review the sources along the way."
+  },
+  "empty_tipSlash": {
+    "message": "Type / for commands like /search or /web"
+  },
+  "empty_tipPrompt": {
+    "message": "Set a system prompt to customize AI behavior"
+  },
+  "documentGenerator_errors_jobStatus": {
+    "message": "Could not check document generation."
+  },
+  "cockpit_chat": {
+    "message": "Chat"
   }
 }

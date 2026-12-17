@@ -35,6 +35,7 @@ export const PlaygroundEmpty = () => {
   const { open: openHelpModal } = useHelpModal();
   const navigate = useNavigate();
   const [modesExpanded, setModesExpanded] = React.useState(false);
+  const modeDeckId = React.useId();
   // Compare stays hidden until it is verified (owner decision D4).
   const [compareEnabled] = useFeatureFlag(FEATURE_FLAGS.COMPARE_MODE);
 
@@ -125,7 +126,7 @@ export const PlaygroundEmpty = () => {
         ),
         description: t(
           "playground:empty.starterKnowledgeBody",
-          "Ask questions about your ingested content with cited answers.",
+          "Ask questions about your documents and get answers with citations.",
         ),
         action: () => dispatchStarter("rag"),
       },
@@ -135,7 +136,7 @@ export const PlaygroundEmpty = () => {
         title: t("playground:empty.starterResearchTitle", "Deep research"),
         description: t(
           "playground:empty.starterResearchBody",
-          "Run a thorough, multi-step investigation with citations and checkpoints.",
+          "Research a question in stages and review the sources along the way.",
         ),
         action: handleOpenDeepResearch,
       },
@@ -203,13 +204,13 @@ export const PlaygroundEmpty = () => {
                 <p className="text-sm text-text-muted">
                   {t(
                     "playground:empty.modeBody",
-                    "Use a different starting point when the conversation needs structure.",
+                    "Choose how you want to start this chat.",
                   )}
                 </p>
               </div>
               <button
                 type="button"
-                aria-controls="playground-empty-mode-deck"
+                aria-controls={modesExpanded ? modeDeckId : undefined}
                 aria-expanded={modesExpanded}
                 onClick={() => setModesExpanded((expanded) => !expanded)}
                 className={`inline-flex items-center justify-center rounded-lg border border-border bg-surface2 px-3 py-1.5 text-xs font-medium text-text transition hover:bg-surface ${actionButtonFocusClassName}`}
@@ -220,7 +221,7 @@ export const PlaygroundEmpty = () => {
 
             {modesExpanded ? (
               <div
-                id="playground-empty-mode-deck"
+                id={modeDeckId}
                 data-testid="playground-empty-mode-deck"
                 className="mt-4 grid gap-3 sm:grid-cols-2"
               >

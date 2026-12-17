@@ -393,8 +393,8 @@ describe("NotesGraphWorkspace first-class view mode", () => {
     const empty = screen.getByTestId("notes-editor-empty-state")
     expect(empty).toHaveAttribute("data-ds-component", "EmptyState")
     expect(
-      within(empty).getByRole("heading", { name: "Select or create a note" })
-    ).toBeInTheDocument()
+      within(empty).getByRole("heading", { name: "Select or create a note", level: 2 })
+    ).toHaveClass("text-xl")
     expect(
       within(empty).getByText(
         "Choose a note from the list to start editing, or create a new one."
