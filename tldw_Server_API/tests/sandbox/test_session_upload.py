@@ -136,14 +136,27 @@ async def test_upload_files_offloads_filesystem_work_to_threads(monkeypatch, tmp
     monkeypatch.setattr(default_service.sandbox_service._orch, "get_session_workspace_path", lambda session_id, **kwargs: str(tmp_path))
 
     upload = UploadFile(filename="threaded.txt", file=io.BytesIO(b"threaded upload"))
-    original_to_thread = sb.asyncio.to_thread
-    calls: list[str] = []
+    loop_thread = threading.get_ident()
+    calls: set[str] = set()
 
-    async def _tracked_to_thread(func, /, *args, **kwargs):
-        calls.append(getattr(func, "__name__", repr(func)))
-        return await original_to_thread(func, *args, **kwargs)
+    def track_worker(name: str) -> None:
+        original = getattr(sb, name)
 
-    monkeypatch.setattr(sb.asyncio, "to_thread", _tracked_to_thread)
+        def tracked(*args, **kwargs):
+            assert threading.get_ident() != loop_thread, name
+            calls.add(name)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(sb, name, tracked)
+
+    helpers = {
+        "_workspace_usage_bytes_sync",
+        "_prepare_temp_target_sync",
+        "_write_fd_chunk_sync",
+        "_finalize_temp_target_sync",
+    }
+    for helper in helpers:
+        track_worker(helper)
 
     response = await sb.upload_files(
         request=None,  # type: ignore[arg-type]
@@ -154,10 +167,7 @@ async def test_upload_files_offloads_filesystem_work_to_threads(monkeypatch, tmp
     )
 
     assert response.file_count == 1
-    assert "_workspace_usage_bytes_sync" in calls
-    assert "_prepare_temp_target_sync" in calls
-    assert "_write_fd_chunk_sync" in calls
-    assert "_finalize_temp_target_sync" in calls
+    assert calls == helpers
 
 
 @pytest.mark.asyncio

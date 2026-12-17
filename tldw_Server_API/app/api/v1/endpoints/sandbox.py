@@ -459,10 +459,10 @@ class _UploadTempTarget:
             self._temp_path = None
             self._closed = True
             if fd is not None:
-                with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
                     os.close(fd)
             if temp_path is not None:
-                with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
                     os.unlink(temp_path)
 
 
