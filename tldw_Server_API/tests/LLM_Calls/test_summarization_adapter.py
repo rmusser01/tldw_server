@@ -908,6 +908,8 @@ def test_explicit_missing_summary_model_without_default_model_environment_is_mis
         "   ",
         {"metadata": SECRET},
         {"choices": []},
+        {"error": {"message": SECRET}, "choices": [{"message": {"content": "Partial answer"}}]},
+        {"choices": [{"message": {"content": "Partial answer", "error": {"message": SECRET}}}]},
         {"choices": [{"message": {"content": None, "reasoning_content": SECRET}}]},
         {"choices": [{"message": {"content": "", "reasoning_content": SECRET}}]},
         {"choices": [{"message": {"content": " \n "}}]},
@@ -936,6 +938,8 @@ def test_explicit_missing_summary_model_without_default_model_environment_is_mis
         "blank",
         "malformed",
         "no-choices",
+        "envelope-error",
+        "message-error",
         "null-content",
         "reasoning-field",
         "blank-content",
@@ -993,6 +997,7 @@ def test_analysis_rejects_unusable_provider_output_without_leaking_envelope(monk
     "response",
     [
         "Cedar opens in January.",
+        {"error": None, "choices": [{"message": {"content": "Cedar opens in January."}}]},
         {
             "choices": [
                 {
