@@ -1,6 +1,7 @@
 """Reverse graph filtering must avoid per-message work without changing results."""
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.backends.factory import reset_managed_sqlite_backends
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_benchmark_fixture import seed_email_benchmark_fixture
 
@@ -21,6 +22,7 @@ def test_graph_filter_plan_materializes_matching_ids_once(tmp_path, monkeypatch,
         assert not any('CORRELATED' in row['detail'] for row in plans), plans
     finally:
         db.close_connection()
+        reset_managed_sqlite_backends(sqlite_targets=[db.db_path_str])
 
 
 def test_broad_label_count_uses_covering_reverse_links_without_duplicates(tmp_path, monkeypatch):
@@ -42,3 +44,4 @@ def test_broad_label_count_uses_covering_reverse_links_without_duplicates(tmp_pa
         assert any('SEARCH eml USING COVERING INDEX' in row['detail'] for row in plans), plans
     finally:
         db.close_connection()
+        reset_managed_sqlite_backends(sqlite_targets=[db.db_path_str])

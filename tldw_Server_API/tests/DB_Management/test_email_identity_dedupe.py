@@ -5,6 +5,7 @@ from contextlib import nullcontext
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.backends.factory import reset_managed_sqlite_backends
 from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
@@ -16,6 +17,7 @@ def db(tmp_path):
     database = MediaDatabase(db_path=str(tmp_path / "identity.sqlite"), client_id="tenant-a")
     yield database
     database.close_connection()
+    reset_managed_sqlite_backends(sqlite_targets=[database.db_path_str])
 
 
 def add(db, message_id, *, source="inbox", provider_id=None, body="same body", filename="same.eml", owner=None):
