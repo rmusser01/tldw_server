@@ -8376,8 +8376,9 @@ async def list_chat_sessions(
         if include_settings:
             settings_ids = [str(conv["id"]) for conv in user_conversations if conv.get("id")]
             if settings_ids:
-                if hasattr(db, "get_conversation_settings_for_ids"):
-                    settings_map = db.get_conversation_settings_for_ids(settings_ids)
+                conversation_store = getattr(db, "conversation_store", None)
+                if hasattr(conversation_store, "get_conversation_settings_for_ids"):
+                    settings_map = conversation_store.get_conversation_settings_for_ids(settings_ids)
                 else:
                     # Compatibility fallback for DB objects exposing only the
                     # per-conversation API.

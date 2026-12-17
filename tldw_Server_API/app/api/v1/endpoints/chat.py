@@ -3085,7 +3085,7 @@ async def get_chat_analytics(
         # SQL GROUP BY aggregation (TASK-13516): the endpoint no longer
         # materializes every conversation row in the range; bucketing keys
         # mirror the previous Python implementation exactly.
-        grouped_rows = db.count_conversations_grouped(
+        grouped_rows = db.conversation_store.count_conversations_grouped(
             client_id=str(current_user.id),
             start_date=start_dt.isoformat(),
             end_date=end_dt.isoformat(),
