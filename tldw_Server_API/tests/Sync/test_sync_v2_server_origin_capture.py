@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as chat_sessions_endpoint
 from tldw_Server_API.app.api.v1.endpoints import character_messages as messages_endpoint
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
+from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import CharacterRateLimiter
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2.adapters import StaticSyncAdapter, SyncAdapterRegistry
@@ -106,20 +107,6 @@ class _NoopRateLimiter:
         return True, {}
 
 
-class _NoopCharacterRateLimiter:
-    async def check_rate_limit(self, user_id, operation):
-        return None
-
-    async def check_chat_limit(self, user_id, current_chat_count):
-        return None
-
-    async def check_message_send_rate(self, user_id):
-        return None
-
-    async def check_message_limit(self, chat_id, message_count):
-        return None
-
-
 def _notes_app(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -183,12 +170,12 @@ def _chat_messages_app(
     monkeypatch.setattr(
         chat_sessions_endpoint,
         "get_character_rate_limiter",
-        lambda: _NoopCharacterRateLimiter(),
+        lambda: CharacterRateLimiter(enabled=False),
     )
     monkeypatch.setattr(
         messages_endpoint,
         "get_character_rate_limiter",
-        lambda: _NoopCharacterRateLimiter(),
+        lambda: CharacterRateLimiter(enabled=False),
     )
     return TestClient(app)
 
@@ -1482,12 +1469,12 @@ def test_normal_chat_and_message_apis_route_personal_writes_through_sync_when_ac
     monkeypatch.setattr(
         chat_sessions_endpoint,
         "get_character_rate_limiter",
-        lambda: _NoopCharacterRateLimiter(),
+        lambda: CharacterRateLimiter(enabled=False),
     )
     monkeypatch.setattr(
         messages_endpoint,
         "get_character_rate_limiter",
-        lambda: _NoopCharacterRateLimiter(),
+        lambda: CharacterRateLimiter(enabled=False),
     )
     client = TestClient(app)
 
@@ -1586,7 +1573,7 @@ def test_workspace_chat_api_write_stays_direct_when_sync_active(
     monkeypatch.setattr(
         chat_sessions_endpoint,
         "get_character_rate_limiter",
-        lambda: _NoopCharacterRateLimiter(),
+        lambda: CharacterRateLimiter(enabled=False),
     )
 
     response = TestClient(app).post(
@@ -1646,12 +1633,12 @@ def test_active_sync_chat_delete_tombstones_child_messages_before_conversation(
     monkeypatch.setattr(
         chat_sessions_endpoint,
         "get_character_rate_limiter",
-        lambda: _NoopCharacterRateLimiter(),
+        lambda: CharacterRateLimiter(enabled=False),
     )
     monkeypatch.setattr(
         messages_endpoint,
         "get_character_rate_limiter",
-        lambda: _NoopCharacterRateLimiter(),
+        lambda: CharacterRateLimiter(enabled=False),
     )
     client = TestClient(app)
 
@@ -1903,8 +1890,6 @@ def _assert_quota_replays(
     character_id = chacha_db.add_character_card({"name": "Assistant"})
     assert character_id is not None
     client = _chat_messages_app(monkeypatch, chacha_db=chacha_db, sync_service=sync_service)
-
-    from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import CharacterRateLimiter
 
     limiter = CharacterRateLimiter(enabled=False, max_chats_per_user=1, max_messages_per_chat=1)
     monkeypatch.setattr(chat_sessions_endpoint, "get_character_rate_limiter", lambda: limiter)
