@@ -365,4 +365,9 @@ describe("LoginPage (#2919)", () => {
     render(<LoginPage />)
     expect(await screen.findByRole("status")).toHaveTextContent("Your password was changed.")
   })
+
+  it("posts its form", async () => {
+    render(<LoginPage />)
+    expect((await screen.findByLabelText("Password")).closest("form")).toHaveAttribute("method", "post")
+  })
 })

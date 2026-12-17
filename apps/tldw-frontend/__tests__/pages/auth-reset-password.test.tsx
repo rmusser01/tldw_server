@@ -54,6 +54,11 @@ describe("/auth/reset-password", () => {
     authMock.requestPasswordReset.mockResolvedValue("If the email exists, a reset link has been sent")
   })
 
+  it("posts its form", async () => {
+    render(<ResetPasswordPage />)
+    expect((await screen.findByLabelText("New password")).closest("form")).toHaveAttribute("method", "post")
+  })
+
   it("sets the password and opens the sign-in page with the success line", async () => {
     await fill()
     submit()
