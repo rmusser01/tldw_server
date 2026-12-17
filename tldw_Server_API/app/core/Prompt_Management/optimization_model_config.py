@@ -14,6 +14,8 @@ from tldw_Server_API.app.core.LLM_Calls.provider_identity import (
 OPTIMIZATION_RUN_CONTROLS = frozenset(
     {
         "budget_limit",
+        "max_iterations",
+        "mcts_simulations",
         "token_budget",
         "target_value",
         "early_stopping",
@@ -296,6 +298,9 @@ def normalize_optimization_model_config(
     raw_parameters = cleaned.get("parameters") or {}
     if not isinstance(raw_parameters, Mapping):
         raise ValueError("Model configuration parameters must be an object")
+    # Do not treat nested JSON schema properties as optimization controls.
+    if reject_sensitive and OPTIMIZATION_RUN_CONTROLS.intersection(raw_parameters):
+        raise ValueError("Optimization controls cannot be set in model parameters")
     parameters = dict(raw_parameters)
     for key in _TOP_LEVEL_PARAMETER_KEYS:
         if key in cleaned and key not in parameters:
@@ -342,10 +347,13 @@ def reconcile_optimization_model_config_aliases(
 
 def reject_unsupported_budget(config: Mapping[str, Any]) -> None:
     """Refuse USD caps that no Studio optimizer can enforce before provider dispatch."""
-    params = config.get("strategy_params")
-    if config.get("budget_limit") is not None or (
-        isinstance(params, Mapping) and params.get("budget_limit") is not None
-    ):
+    # Check legacy aliases before a queued snapshot can replace the persisted configuration.
+    sections = [config, config.get("strategy_params")]
+    for alias in MODEL_CONFIG_ALIASES:
+        model = config.get(alias)
+        if isinstance(model, Mapping):
+            sections.extend((model, model.get("parameters")))
+    if any(isinstance(section, Mapping) and section.get("budget_limit") is not None for section in sections):
         raise ValueError("budget_limit in USD is not supported for optimization")
 
 
@@ -372,6 +380,8 @@ def normalize_durable_optimization_config(
     for alias in MODEL_CONFIG_ALIASES[1:]:
         cleaned.pop(alias, None)
 
+    if reject_sensitive and "mcts_simulations" in cleaned:
+        raise ValueError("Use strategy_params.mcts_simulations for the MCTS simulation count")
     if reject_sensitive and "token_budget" in cleaned:
         raise ValueError("Use strategy_params.token_budget for the MCTS token budget")
     if reject_sensitive and "early_stop_no_improve" in cleaned:
@@ -379,7 +389,7 @@ def normalize_durable_optimization_config(
     if reject_sensitive and "patience" in cleaned:
         raise ValueError("Use early_stopping_patience for optimization patience")
     max_iterations = cleaned.get("max_iterations")
-    if max_iterations is not None:
+    if max_iterations is not None or (reject_sensitive and "max_iterations" in cleaned):
         if isinstance(max_iterations, bool) or not isinstance(max_iterations, int):
             raise ValueError("max_iterations must be an integer")
         if not 1 <= max_iterations <= MAX_OPTIMIZATION_ITERATIONS:

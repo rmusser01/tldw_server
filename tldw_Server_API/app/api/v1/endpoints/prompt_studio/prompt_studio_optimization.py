@@ -232,8 +232,8 @@ def _validate_strategy_config(optimizer_type: str, cfg: dict[str, Any]) -> None:
         params = {}
 
     def _get(name: str) -> Any:
-        # Look both at top-level and strategy_params
-        return cfg.get(name, params.get(name))
+        # The worker consumes strategy_params, so validate that value first.
+        return params.get(name, cfg.get(name))
 
     # beam_search: validate beam_width if provided
     if ot == "beam_search":
@@ -601,7 +601,7 @@ def _submission_config(config: dict[str, Any]) -> dict[str, Any]:
     params = cfg.get("strategy_params", {})
     if not isinstance(params, dict):
         raise HTTPException(400, "strategy_params must be an object")
-    for name in ("early_stop_no_improve", "token_budget"):
+    for name in ("early_stop_no_improve", "token_budget", "mcts_simulations"):
         if name in params:
             if strategy != "mcts":
                 raise HTTPException(400, f"{name} is specific to MCTS")
@@ -612,7 +612,8 @@ def _submission_config(config: dict[str, Any]) -> dict[str, Any]:
             MetricType(cfg.get("target_metric", "accuracy"))
         except ValueError as exc:
             raise HTTPException(400, f"Unsupported target_metric for {strategy}") from exc
-    if {"early_stopping", "early_stopping_patience", "target_value", "patience"}.intersection(params):
+    stopping_controls = {"early_stopping", "early_stopping_patience", "target_value", "patience", "max_iterations"}
+    if stopping_controls.intersection(params):
         raise HTTPException(400, "Set stopping controls at the optimization configuration level")
 
     target = cfg.get("target_value")

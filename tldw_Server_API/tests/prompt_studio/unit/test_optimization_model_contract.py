@@ -608,7 +608,10 @@ def test_canonical_request_preserves_nested_nonsecret_json_parameters() -> None:
         "parameters": {
             "response_format": {
                 "type": "json_schema",
-                "json_schema": {"name": "answer", "schema": {"type": "object"}},
+                "json_schema": {
+                    "name": "answer",
+                    "schema": {"type": "object", "properties": {"budget_limit": {"type": "number"}}},
+                },
             }
         },
     }
@@ -1262,6 +1265,15 @@ _MCTS_BUDGET_KEY = "token_budget"
     "strategy,settings",
     [
         ("mipro", {"budget_limit": 0}),
+        ("mipro", {"model_config": {**_BEDROCK_MODEL_CONFIG, "parameters": {"budget_limit": 0}}}),
+        ("mipro", {"model_config": {**_BEDROCK_MODEL_CONFIG, "parameters": {"early_stopping": False}}}),
+        ("mipro", {"max_iterations": None}),
+        ("mipro", {"strategy_params": {"max_iterations": 1}}),
+        ("mipro", {"strategy_params": {"mcts_simulations": 1}}),
+        ("mcts", {"mcts_simulations": 2}),
+        ("mcts", {"mcts_simulations": 2, "strategy_params": {"mcts_simulations": 201}}),
+        ("mcts", {"strategy_params": {"mcts_simulations": 1.5}}),
+        ("mcts", {"mcts_max_depth": 2, "strategy_params": {"mcts_max_depth": 11}}),
         ("iterative", {"budget_limit": 0.25}),
         ("bootstrap", {"early_stopping": True}),
         ("iterative", {"target_value": 0.7}),
@@ -1327,9 +1339,16 @@ async def test_mipro_engine_stopping_controls(monkeypatch, controls, scores, exp
     assert evaluate.await_count == expected + 1
 
 
+_LEGACY_BUDGETS = [
+    {"budget_limit": 0, "model_config": _BEDROCK_MODEL_CONFIG},
+    {"model_configuration": {**_BEDROCK_MODEL_CONFIG, "parameters": {"budget_limit": 0}}},
+]
+
+
 @pytest.mark.asyncio
-async def test_legacy_budget_preflight_stops_before_provider(monkeypatch):
-    db = _LegacyOptimizationDb({"budget_limit": 0, "model_config": _BEDROCK_MODEL_CONFIG})
+@pytest.mark.parametrize("config", _LEGACY_BUDGETS)
+async def test_legacy_budget_preflight_stops_before_provider(monkeypatch, config):
+    db = _LegacyOptimizationDb(config)
     engine = OptimizationEngine(db)
     provider = AsyncMock(return_value=0.5)
     monkeypatch.setattr(engine.mipro, "_evaluate_prompt", provider)
@@ -1347,7 +1366,7 @@ def test_run_controls_mcts_preserves_native_patience(live_submission, monkeypatc
         "optimizer_type": "mcts",
         "target_metric": "accuracy",
         "early_stopping_patience": 2,
-        "strategy_params": {_MCTS_BUDGET_KEY: 100},
+        "strategy_params": {_MCTS_BUDGET_KEY: 100, "mcts_simulations": 10},
     }
     if path:
         body = {"project_id": 71, "initial_prompt_id": 12, "optimization_config": config}
@@ -1357,7 +1376,7 @@ def test_run_controls_mcts_preserves_native_patience(live_submission, monkeypatc
     assert response.status_code in {200, 201}, response.text
     saved = db.created[0]["optimization_config"]
     assert saved == jobs[0]["payload"]["optimization_config"]
-    assert saved["strategy_params"] == {"early_stop_no_improve": 2, _MCTS_BUDGET_KEY: 100}
+    assert saved["strategy_params"] == {"early_stop_no_improve": 2, _MCTS_BUDGET_KEY: 100, "mcts_simulations": 10}
     assert "early_stopping_patience" not in saved
 
 
@@ -1376,14 +1395,15 @@ async def test_iterative_engine_stopping_controls(monkeypatch):
 
 
 @pytest.mark.parametrize("path", ["/compare", "/compare-strategies"])
-def test_run_controls_reject_budget_in_comparison_config(live_submission, path):
+@pytest.mark.parametrize("settings", [{"budget_limit": 0}, {"parameters": {"budget_limit": 0}}, {"max_iterations": 1}])
+def test_run_controls_reject_limits_in_comparison_config(live_submission, path, settings):
     client, db, jobs, _ = live_submission
     response = client.post(
         "/api/v1/prompt-studio/optimizations" + path,
         json={
             "prompt_id": 12,
             "strategies": ["iterative", "mipro"],
-            "config": {"provider": "openai", "model": "paid", "budget_limit": 0},
+            "config": {"provider": "openai", "model": "paid", **settings},
             "test_case_ids": [3],
         },
     )
@@ -1392,11 +1412,12 @@ def test_run_controls_reject_budget_in_comparison_config(live_submission, path):
 
 
 @pytest.mark.asyncio
-async def test_queued_snapshot_cannot_erase_persisted_budget_before_preflight(monkeypatch):
+@pytest.mark.parametrize("config", _LEGACY_BUDGETS)
+async def test_queued_snapshot_cannot_erase_persisted_budget_before_preflight(monkeypatch, config):
     """A payload predating the row change cannot remove a caller's budget."""
     from tldw_Server_API.app.core.Prompt_Management.prompt_studio.job_processor import JobProcessor
 
-    db = _LegacyOptimizationDb({"budget_limit": 0, "model_config": _BEDROCK_MODEL_CONFIG})
+    db = _LegacyOptimizationDb(config)
     processor = JobProcessor(db)
     monkeypatch.setattr(processor, "_validated_optimization_resources", lambda *args: (12, [3]))
     provider = AsyncMock(return_value={})
@@ -1411,7 +1432,7 @@ async def test_queued_snapshot_cannot_erase_persisted_budget_before_preflight(mo
     with pytest.raises(ValueError, match="budget_limit"):
         await processor.process_optimization_job(payload, 44)
     provider.assert_not_awaited()
-    assert db.row["optimization_config"]["budget_limit"] == 0
+    assert db.row["optimization_config"] == config
 
 
 @pytest.mark.parametrize("path", ["/create", ""])
@@ -1466,7 +1487,7 @@ async def test_invalid_bootstrap_comparison_does_not_start_an_earlier_strategy(
 
 @pytest.mark.parametrize(
     "misplaced",
-    [{"budget_limit": 0}, {"early_stopping": False}, {"bootstrap_config": {"budget_limit": 0}}],
+    [{"budget_limit": 0}, {"max_iterations": 1}, {"early_stopping": False}, {"bootstrap_config": {"budget_limit": 0}}],
 )
 def test_run_controls_full_request_rejects_misplaced_limits(live_submission, misplaced):
     """Reject controls before extra-field handling can discard them."""
