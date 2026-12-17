@@ -1,8 +1,7 @@
-from unittest.mock import MagicMock
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from loguru import logger as loguru_logger
 
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints.media import listing as listing_endpoint
@@ -255,12 +254,9 @@ def test_media_search_email_operator_mode_returns_400_for_parse_errors(media_sea
     assert resp.json() == {"detail": "Parentheses are not supported in email query v1."}
 
 
-def test_media_search_email_operator_mode_preserves_database_error_detail(
-    media_search_client_factory,
-    monkeypatch,
-):
-    fake_logger = MagicMock()
-    monkeypatch.setattr(listing_endpoint, "logger", fake_logger)
+def test_media_search_email_operator_mode_preserves_database_error_detail(media_search_client_factory):
+    records = []
+    sink_id = loguru_logger.add(lambda message: records.append(message.record), level="ERROR")
     client, app = media_search_client_factory(
         _ErroringEmailSearchMediaDB(DatabaseError("driver failed"))
     )
@@ -274,12 +270,15 @@ def test_media_search_email_operator_mode_preserves_database_error_detail(
             },
         )
     finally:
+        loguru_logger.remove(sink_id)
         client.close()
         app.dependency_overrides.clear()
 
     assert resp.status_code == 500
     assert resp.json() == {"detail": "A database error occurred during the search."}
-    fake_logger.error.assert_called_once_with("Database error during media search")
+    assert [r["message"] for r in records if r["name"] == listing_endpoint.__name__] == [
+        "Database error during media search"
+    ]
 
 
 def test_media_search_email_operator_mode_returns_422_when_flag_disabled(

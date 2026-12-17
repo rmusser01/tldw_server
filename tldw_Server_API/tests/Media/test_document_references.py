@@ -2,6 +2,7 @@
 #
 from __future__ import annotations
 
+import asyncio
 import socket
 from types import SimpleNamespace
 from typing import Any
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Request, Response
+from loguru import logger as loguru_logger
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
@@ -80,6 +82,12 @@ class _LoggerStub:
 
     def warning(self, *_args: Any, **_kwargs: Any) -> None:
         self.warning_calls.append((_args, _kwargs))
+
+
+def _install_logger_stub(monkeypatch, stub) -> None:
+    """Route the endpoint's loguru ``logger`` (the shared global object) to ``stub``."""
+    for level in ("error", "debug", "warning"):
+        monkeypatch.setattr(loguru_logger, level, getattr(stub, level))
 
 
 class _FailingReferenceCacheDb:
@@ -499,7 +507,7 @@ async def test_references_endpoint_sanitizes_db_fetch_error_log(
     app.dependency_overrides[get_request_user] = lambda: mock_user
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
     logger_stub = _LoggerStub()
-    monkeypatch.setattr(refs_mod, "logger", logger_stub, raising=True)
+    _install_logger_stub(monkeypatch, logger_stub)
 
     try:
         with patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None):
@@ -524,7 +532,7 @@ async def test_references_endpoint_sanitizes_parsed_cache_load_error(
     monkeypatch,
 ):
     logger_stub = _LoggerStub()
-    monkeypatch.setattr(refs_mod, "logger", logger_stub, raising=True)
+    _install_logger_stub(monkeypatch, logger_stub)
     repo = _ReferenceCacheRepositoryStub(
         load_exc=RuntimeError("references cache failed at /private/references-cache.db")
     )
@@ -566,7 +574,7 @@ async def test_references_endpoint_sanitizes_parsed_cache_save_error(
     monkeypatch,
 ):
     logger_stub = _LoggerStub()
-    monkeypatch.setattr(refs_mod, "logger", logger_stub, raising=True)
+    _install_logger_stub(monkeypatch, logger_stub)
     repo = _ReferenceCacheRepositoryStub(
         save_exc=RuntimeError("references cache failed at /private/references-cache.db")
     )
@@ -1140,7 +1148,7 @@ async def test_references_endpoint_sanitizes_enrichment_failure_log(mock_user, m
     app.dependency_overrides[get_request_user] = lambda: mock_user
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
     logger_stub = _LoggerStub()
-    monkeypatch.setattr(refs_mod, "logger", logger_stub, raising=True)
+    _install_logger_stub(monkeypatch, logger_stub)
 
     with (
         patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
@@ -1181,7 +1189,7 @@ async def test_enrich_with_semantic_scholar_caps_external_calls_at_five():
     with (
         patch.object(refs_mod, "_get_cached_external", return_value=None),
         patch.object(refs_mod, "_set_cached_external", return_value=None),
-        patch.object(refs_mod.asyncio, "to_thread", side_effect=fake_to_thread),
+        patch.object(asyncio, "to_thread", side_effect=fake_to_thread),
     ):
         enriched, performed = await refs_mod._enrich_with_semantic_scholar(refs)
 
@@ -1193,7 +1201,7 @@ async def test_enrich_with_semantic_scholar_caps_external_calls_at_five():
 @pytest.mark.asyncio
 async def test_enrich_with_semantic_scholar_sanitizes_lookup_failure_logs(monkeypatch):
     logger_mock = MagicMock()
-    monkeypatch.setattr(refs_mod, "logger", logger_mock)
+    _install_logger_stub(monkeypatch, logger_mock)
     refs = [
         ReferenceEntry(
             raw_text="Ref 1",
@@ -1206,9 +1214,9 @@ async def test_enrich_with_semantic_scholar_sanitizes_lookup_failure_logs(monkey
     with (
         patch.object(refs_mod, "_get_cached_external", return_value=None),
         patch.object(refs_mod, "_set_cached_external", return_value=None),
-        patch.object(refs_mod.asyncio, "sleep", new=AsyncMock()),
+        patch.object(asyncio, "sleep", new=AsyncMock()),
         patch.object(
-            refs_mod.asyncio,
+            asyncio,
             "to_thread",
             new=AsyncMock(side_effect=RuntimeError("provider leaked /private/token")),
         ),
@@ -1249,7 +1257,7 @@ async def test_enrich_with_crossref_sets_cooldown_on_rate_limit():
         patch.object(refs_mod, "_get_cached_external", return_value=None),
         patch.object(refs_mod, "_set_cached_external", return_value=None),
         patch.object(refs_mod, "_set_provider_cooldown") as set_cooldown,
-        patch.object(refs_mod.asyncio, "to_thread", side_effect=fake_to_thread),
+        patch.object(asyncio, "to_thread", side_effect=fake_to_thread),
     ):
         enriched, performed = await refs_mod._enrich_with_crossref(refs)
 
@@ -1262,13 +1270,13 @@ async def test_enrich_with_crossref_sets_cooldown_on_rate_limit():
 @pytest.mark.asyncio
 async def test_enrich_with_crossref_and_arxiv_sanitizes_lookup_failure_logs(monkeypatch):
     logger_mock = MagicMock()
-    monkeypatch.setattr(refs_mod, "logger", logger_mock)
+    _install_logger_stub(monkeypatch, logger_mock)
 
     with (
         patch.object(refs_mod, "_get_cached_external", return_value=None),
         patch.object(refs_mod, "_set_cached_external", return_value=None),
         patch.object(
-            refs_mod.asyncio,
+            asyncio,
             "to_thread",
             new=AsyncMock(side_effect=RuntimeError("provider leaked /private/token")),
         ),
@@ -1281,7 +1289,7 @@ async def test_enrich_with_crossref_and_arxiv_sanitizes_lookup_failure_logs(monk
         patch.object(refs_mod, "_get_cached_external", return_value=None),
         patch.object(refs_mod, "_set_cached_external", return_value=None),
         patch.object(
-            refs_mod.asyncio,
+            asyncio,
             "to_thread",
             new=AsyncMock(side_effect=RuntimeError("provider leaked /private/token")),
         ),
@@ -1329,7 +1337,7 @@ async def test_enrich_with_crossref_uses_cached_external_result_without_network_
             return_value=(cached_item, None),
         ),
         patch.object(refs_mod, "_set_cached_external", return_value=None),
-        patch.object(refs_mod.asyncio, "to_thread", new=AsyncMock()) as to_thread_mock,
+        patch.object(asyncio, "to_thread", new=AsyncMock()) as to_thread_mock,
     ):
         enriched, performed = await refs_mod._enrich_with_crossref(refs)
 
@@ -1370,16 +1378,16 @@ class _CitationCache:
 
 @pytest.fixture
 def citation_cache(monkeypatch):
-    cache = _CitationCache()
-    monkeypatch.setattr(refs_mod._cache, "get_cache_client", lambda: cache)
+    fake_cache = _CitationCache()
+    monkeypatch.setattr(cache, "get_cache_client", lambda: fake_cache)
     monkeypatch.setattr(
         refs_mod,
         "time",
-        SimpleNamespace(time=lambda: cache.now, strftime=refs_mod.time.strftime, gmtime=refs_mod.time.gmtime),
+        SimpleNamespace(time=lambda: fake_cache.now, strftime=refs_mod.time.strftime, gmtime=refs_mod.time.gmtime),
     )
     for delay in ("SEMANTIC_SCHOLAR_DELAY", "CROSSREF_DELAY", "ARXIV_DELAY"):
         monkeypatch.setattr(refs_mod, delay, 0)
-    return cache
+    return fake_cache
 
 
 @pytest.fixture
@@ -1487,7 +1495,7 @@ async def test_citation_cache_outage_preserves_provider_metadata(
     from tldw_Server_API.app.core.Third_Party import Arxiv, _http_helpers
 
     if outage == "disabled":
-        monkeypatch.setattr(refs_mod._cache, "get_cache_client", lambda: None)
+        monkeypatch.setattr(cache, "get_cache_client", lambda: None)
     else:
         setattr(citation_cache, outage, True)
 

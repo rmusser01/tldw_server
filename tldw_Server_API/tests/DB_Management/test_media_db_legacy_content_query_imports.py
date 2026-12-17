@@ -24,9 +24,7 @@ def test_legacy_content_query_callers_no_longer_depend_on_media_db_v2_exports(
     )
 
     assert media_item.fetch_keywords_for_media is media_db_api.fetch_keywords_for_media
-    assert (
-        media_listing.fetch_keywords_for_media_batch is media_db_api.fetch_keywords_for_media_batch
-    )
+    assert media_listing._api is media_db_api
 
     monkeypatch.setattr(
         media_db_api,
