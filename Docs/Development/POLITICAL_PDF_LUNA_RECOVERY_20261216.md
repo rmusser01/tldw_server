@@ -1,5 +1,7 @@
 # Luna verification recovery on the political PDF
 
+**Follow-up.** [All 323 draft checks and 64 controls have since completed](POLITICAL_PDF_LUNA_RESUME_20261216.md). The results below describe the interrupted run.
+
 December 16, 2026 · [Draft PR 3480](https://github.com/rmusser01/tldw_server/pull/3480) · TASK-15505.6 · [Run guide](POLITICAL_PDF_MODEL_EVALS.md) · [Previous measurements](POLITICAL_PDF_LUNA_CONSISTENCY_20261216.md)
 
 **Keep the draft in review.** The original 13 unfinished checks all completed. The new draft has 323 provider errors. On the difficult historical panel, decisions changed less often but the verifier still approved unsupported statements. The source assessments in this report are provisional agent judgments. Human calibration remains open.
