@@ -372,7 +372,7 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
     assert len(rows) == 6
     identity = {"provider": "openai", "model": "test"}
     assert checks.verification_is_current(saved, text, evidence, **identity) is (
-        version in {f"propositions-v{number}" for number in range(26, 35)}
+        version in {f"propositions-v{number}" for number in range(26, 36)}
     )
     rows[4].update(status="error", reason="judge_timeout")
     saved["coverage"].update(evaluated=5, supported=4, uncovered=1, complete=False)

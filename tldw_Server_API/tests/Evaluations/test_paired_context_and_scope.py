@@ -98,6 +98,15 @@ def test_staff_scope_is_not_satisfied_by_the_other_offices_authority():
     assert missing_parts(case, complete) == []
 
 
+def test_management_review_recognizes_the_quoted_position_but_not_an_office_count():
+    from Helper_Scripts.Evals.paired_pdf_review import missing_parts, panel_cases
+
+    case = next(c for c in panel_cases() if c["id"] == "X01")
+    shared = "OMB should work toward a “One OMB” position on behalf of the President. [P11]"
+    assert "shared position" not in missing_parts(case, shared)
+    assert "shared position" in missing_parts(case, "One OMB director coordinates agency communications. [P8]")
+
+
 def test_less_supportive_is_a_review_signal_for_an_alternative():
     from Helper_Scripts.Evals.paired_pdf_review import missing_parts, panel_cases
 
