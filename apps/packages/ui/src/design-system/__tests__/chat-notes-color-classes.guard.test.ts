@@ -26,7 +26,7 @@ const sharedRoots = [
   "components/Chat", "components/Timeline", "components/Notes", "components/Sidepanel/Chat",
   "components/Option/Playground", "components/Option/ChatWorkspace",
   "components/Common/Playground", "components/Common/ChatSidebar",
-  "components/Common/NotesDock", "components/Common/PromptAssist",
+  "components/Common/NotesDock", "components/Common/PromptAssist", "components/Common/RecipeCard",
   "components/Common/PersonaBuddy", "components/Layouts", "components/Sidepanel/Notes",
   "components/Common/QuickChatHelper", "components/Folders", "components/a11y"
 ]
