@@ -104,11 +104,7 @@ def test_create_from_media_with_existing_embeddings(client):
     # populate source per-user media embeddings
     import tldw_Server_API.app.api.v1.endpoints.vector_stores_openai as vs
     adapter = pytest.MonkeyPatch().context()
-    # Access our fake through adapter factory: get instance we created in fixture
-    # easier: reconstruct expected collection name and populate via endpoint's fake adapter
-    # We can reach fake through monkeypatch state, but here rebuild name and add using a new request path
-    # Instead directly import and use _adapter_for_user
-    # Retrieve adapter by calling our fake factory
+    # The fixture's install_adapter makes _adapter_for_user return the shared fake adapter.
     fake_adapter = vs._adapter_for_user(User(id=1, username='x', email='e', is_active=True, is_admin=True), 8)
     source = fake_adapter.get_or_create_collection('user_1_media_embeddings')
     source.data['ids'] = ['m123_c0']
