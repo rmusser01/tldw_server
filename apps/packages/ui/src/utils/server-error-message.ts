@@ -44,6 +44,7 @@ const requestRecoveryCopy = {
   chatTrashSyncNotApplied: "The server accepted the move to Trash. Chat history could not be updated. Refresh Chat history and Trash before trying again.",
   chatDeleteSyncUnavailable: "Permanent deletion is unavailable while chat synchronization is active on this server.",
   reviewChatMetadata: "Refresh Chat history and check the saved chat before trying again.",
+  checkSelectedSources: "Check that the selected sources are ready, then try again.",
   reviewShareLinks: "Refresh the share links and check what changed before trying again.",
   reviewPersonalContext: "Check Personal Context before trying again.",
   reviewContextSelection: "Check the selected options before trying again.",

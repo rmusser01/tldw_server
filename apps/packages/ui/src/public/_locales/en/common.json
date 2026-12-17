@@ -938,6 +938,15 @@
   "requestError_chatTitleDeviceCopyFailed": {
     "message": "Chat title saved. The copy on this device could not be updated."
   },
+  "requestError_selectedSourcesEmpty": {
+    "message": "I couldn't find supporting evidence in the selected sources. I did not send this as general chat. Try rephrasing your question or selecting different sources."
+  },
+  "requestError_selectedSourcesFailed": {
+    "message": "I couldn't retrieve evidence from the selected sources. I did not send this as general chat."
+  },
+  "requestError_checkSelectedSources": {
+    "message": "Check that the selected sources are ready, then try again."
+  },
   "requestError_reviewShareLinks": {
     "message": "Refresh the share links and check what changed before trying again."
   },

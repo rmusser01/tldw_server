@@ -5093,10 +5093,14 @@ describe("real full and compact Scene consumers across persistence and steering"
             ? "I couldn't find supporting evidence"
             : "I couldn't retrieve evidence"
         )
-        if (outcome === "retrieval refusal")
+        if (outcome === "retrieval refusal") {
           expect(diagnosticRows[1].content).toContain(
+            "Check that the selected sources are ready"
+          )
+          expect(diagnosticRows[1].content).not.toContain(
             "Selected-source retrieval was refused"
           )
+        }
 
         await act(async () => {
           clearAlternateContext()
