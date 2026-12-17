@@ -1283,9 +1283,9 @@ class TaskStore:
         metadata_filters: dict[str, Any] | None = None,
         offset: int = 0,
         limit: int = 100,
-        include_details: bool = False,
+        include_details: bool = False,  # Include active note summaries and nullable projections.
     ) -> list[dict[str, Any]]:
-        """List tasks, optionally including active note summaries and nullable projections."""
+        """List tasks with optional note/status filters."""
         owner, dataset = self._scope(owner_user_id, dataset_id)
         clauses: list[str] = ["t.owner_user_id = ?", "t.dataset_id = ?"]
         params: list[Any] = [owner, dataset]

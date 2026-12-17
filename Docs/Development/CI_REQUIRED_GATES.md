@@ -436,6 +436,10 @@ Tracked as TASK-13462, decided in [ADR-063](../ADR/063-in-repo-merge-queue.md), 
 Strict enforcement means one merge puts every other ready PR behind. The queue serializes that work by updating and
 testing the armed PR at the front of the line.
 
+The queue reads all open PRs targeting `dev`, including drafts, in pages of 25. It can read up to 80 pages
+(2,000 PRs). If another page remains or a read fails after retries, the run stops before selecting a candidate.
+When a run reports a partial line, check the total open PR count against this limit.
+
 The shortened `dev` lane reduces the work after a rebase. Avoid rebasing waiting PRs in bulk. If the
 maintainer changes the `dev` ruleset to loose required checks, GitHub can accept checks on a head that no
 longer includes the latest `dev`. That saves rechecks and shifts detection of incompatible combinations to
