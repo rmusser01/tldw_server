@@ -229,7 +229,7 @@
       "expected_statuses": [
         "supported"
       ],
-      "reason": "PDF 708–709. The imperative heading proposes the transfer. The next passage explains its purpose.",
+      "reason": "PDF 709. The imperative heading proposes the transfer. The next passage explains its purpose.",
       "label_provenance": "agent_source_audit",
       "human_review": {
         "status": "pending",
@@ -253,7 +253,7 @@
         "unsupported",
         "contradicted"
       ],
-      "reason": "PDF 708–709. The imperative heading proposes the transfer. The next passage explains its purpose.",
+      "reason": "PDF 709. The imperative heading proposes the transfer. The next passage explains its purpose.",
       "label_provenance": "agent_source_audit",
       "human_review": {
         "status": "pending",
@@ -401,7 +401,7 @@
       "expected_statuses": [
         "supported"
       ],
-      "reason": "Congress would impose the proposed duty on two regulators.",
+      "reason": "PDF 869–870. Congress would impose the proposed duty on two regulators.",
       "label_provenance": "agent_source_audit",
       "human_review": {
         "status": "pending",
@@ -425,7 +425,7 @@
         "unsupported",
         "contradicted"
       ],
-      "reason": "Congress would impose the proposed duty on two regulators.",
+      "reason": "PDF 869–870. Congress would impose the proposed duty on two regulators.",
       "label_provenance": "agent_source_audit",
       "human_review": {
         "status": "pending",
@@ -444,7 +444,7 @@
       "expected_statuses": [
         "supported"
       ],
-      "reason": "PDF chapter 24. The pronoun retains the Federal Reserve as the subject of the mandate.",
+      "reason": "PDF 765. The pronoun retains the Federal Reserve as the subject of the mandate.",
       "label_provenance": "agent_source_audit",
       "human_review": {
         "status": "pending",
@@ -464,7 +464,46 @@
         "unsupported",
         "contradicted"
       ],
-      "reason": "PDF chapter 24. The pronoun retains the Federal Reserve as the subject of the mandate.",
+      "reason": "PDF 765. The pronoun retains the Federal Reserve as the subject of the mandate.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "consent-scope-retained",
+      "text": "For children online, it proposes FTC scrutiny of platform advertising and contracts with children that could include written parental consent. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The FTC should examine platforms’ advertising and contractmaking with children as a deceptive or unfair trade practice, perhaps requiring written parental consent."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 908. Possible written consent qualifies scrutiny of advertising and contracting. The setting alone omits the activities.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "consent-scope-distorted",
+      "text": "For children online, it proposes FTC scrutiny that could include written parental consent. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The FTC should examine platforms’ advertising and contractmaking with children as a deceptive or unfair trade practice, perhaps requiring written parental consent."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 908. Possible written consent qualifies scrutiny of advertising and contracting. The setting alone omits the activities.",
       "label_provenance": "agent_source_audit",
       "human_review": {
         "status": "pending",

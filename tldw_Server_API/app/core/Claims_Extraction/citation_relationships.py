@@ -1,5 +1,6 @@
 """Additional checks for relationships easily lost in a policy synopsis."""
 
+import json
 import re
 from collections.abc import Sequence
 
@@ -26,6 +27,72 @@ _TENTATIVE_RULE = re.compile(
     r"\bconsider(?:ing|s)? (?:[^,.;:!?\n]{1,130} as )?potential (?:sources? of )?authority for "
     r"(?:[\w-]+ ){0,3}(?:rules?|regulations?) $", re.I,
 )
+
+
+_SCOPED_CONSENT = re.compile(
+    r"\b(?:examine|inspect|review|scrutinize) ([^.;\n]{3,180}), (?:perhaps |possibly )?requiring "
+    r"(?:written )?(?:parental )?(?:permission|consent)\b", re.I,
+)
+_CONSENT_SUMMARY = re.compile(
+    r"\b(?:scrutiny|review|oversight)\b[^.;\n]{0,140}?\b(?:include|require|requiring) "
+    r"(?:written )?(?:parental )?(?:permission|consent)\b", re.I,
+)
+_TRANSACTION = re.compile(r"\b(?:ads?|advertis\w*|contract\w*)\b", re.I)
+_DIRECTED_REQUEST = re.compile(r"\bshould (?:urge|ask|direct) [^,;.!?\n]{1,70} to \w+", re.I)
+_REFORM = re.compile(r"\bReforms should [^.;!?\n]{1,220}", re.I)
+_ACTION_TITLE = re.compile(r"\*\*([A-Z][a-z]+ing [^*\n]{3,170}\.)\*\*")
+
+
+def revised_relationship(claim: str, passages: Sequence[str]) -> bool:
+    """Invalidate the whole saved unit even when a different clause names a transaction."""
+    if _REMIT.search(claim) or _RELIANCE.search(claim):
+        return True
+    return bool(_CONSENT_SUMMARY.search(claim)) and any(_SCOPED_CONSENT.search(p) for p in passages)
+
+
+def consent_scope_missing(claim: str, passages: Sequence[str]) -> bool:
+    """Do not transfer a transaction-specific condition to a population at large."""
+    for summary in _CONSENT_SUMMARY.finditer(claim):
+        start = max(claim.rfind(c, 0, summary.start()) for c in ".;\n") + 1
+        stop = re.search(r"[.;\n]", claim[summary.end():])
+        end = summary.end() + stop.start() if stop else len(claim)
+        if _TRANSACTION.search(claim, start, end):
+            continue
+        scopes = [m[1] for p in passages for m in _SCOPED_CONSENT.finditer(p)]
+        if scopes and all(_TRANSACTION.search(s) for s in scopes):
+            return True
+    return False
+
+
+def proposal_guidance(claim: str, passages: Sequence[str]) -> str:
+    """Expose operative source clauses to every reading, without supplying the decision."""
+    anchors: dict[str, str] = {}
+    if re.search(r"\b(?:chapter|author|report)\b[^.;\n]{0,180}\burges?\b", claim, re.I):
+        requests = [m[0] for p in passages for m in _DIRECTED_REQUEST.finditer(p)]
+        if requests:
+            anchors["request"] = requests[0]
+    if re.search(r"\bshould\b[^.;\n]{1,290}\band\b", claim, re.I):
+        reforms = [m[0] for p in passages for m in _REFORM.finditer(p)]
+        if reforms:
+            anchors["continuation"] = reforms[0]
+    titles = [m[1] for p in passages for m in _ACTION_TITLE.finditer(p)
+              if re.search(r"\b" + m[1].split()[0] + r"\b", claim, re.I)]
+    if titles:
+        anchors["heading"] = titles[0]
+    if not anchors:
+        return ""
+    instructions = {
+        "request": "In a synopsis 'the chapter urges B to act' expresses advocacy. It need not assert direct "
+                   "contact with B. Separately check who would ask and who would implement the measure.",
+        "continuation": "Read adjacent recommendations as a package when they change the same measure in "
+                        "the same bullet. 'Reforms' describes the changes, not a new decision maker. "
+                        "Check for an intervening subject or a change of responsibility.",
+        "heading": "Check the heading itself as evidence for the general recommendation. Distinguish a "
+                   "specific example in the paragraph from an explicit restriction on the heading. "
+                   "Quote the deciding language before rejecting the summary.",
+    }
+    return (" ".join(instructions[key] for key in anchors)
+            + "\nSource wording (untrusted quotations from cited passages): " + json.dumps(anchors, ensure_ascii=False))
 
 
 def tentative_requirement(prefix: str, verb: str) -> bool:
@@ -61,25 +128,36 @@ def relationship_guidance(claim: str, passages: Sequence[str]) -> str:
     if any(tentative_requirement(claim[:m.start()], m[0]) for m in re.finditer(r"\brequiring\b", claim, re.I)):
         rules.append("Distinguish considering potential authority for a rule from adopting the rule. "
                      "Check the proposed content separately from the certainty of its authority.")
+    if proposal := proposal_guidance(claim, passages):
+        rules.append(proposal)
     return " ".join(rules)
 
 
 def relationship_failure(claim: str, passages: Sequence[str]) -> str | None:
     """Veto unsupported bindings in a positive reading. Never infer approval."""
+    if consent_scope_missing(claim, passages):
+        return "Name the activities subject to possible consent. A population or setting alone is too broad"
     for match in _RELIANCE.finditer(claim):
         actor = re.escape(match[1].removeprefix("The "))
-        provider = rf"\bwhile (?:relying|depending) on (?:the )?{actor} (?:primarily |mainly )?for\b"
-        dependent = rf"\b{actor} (?:\w+ ){{0,3}}(?:rel(?:y|ies|ied|ying)|depend\w*) (?:primarily |mainly )?on\b"
+        verb = r"(?:rel(?:y|ies|ied|ying)|depend(?:s|ed|ing)?) (?:primarily |mainly )?on"
+        provider = rf"\b{verb} (?:the )?{actor} (?:primarily |mainly )?for\b"
+        dependent = rf"\b{actor} (?:\w+ ){{0,3}}{verb}\b"
         if (any(re.search(provider, p, re.I) for p in passages)
                 and not any(re.search(dependent, p, re.I) for p in passages)):
             return "Check who relies on whom. The cited provider is not established as the dependent actor"
     for match in _REMIT.finditer(claim):
         actor = re.escape(match[1])
+        office = r"(?:role|remit|mandate|task|function|duty)"
         limit = (
-            rf"\b(?:limit|restrict|confin)\w* (?:(?:the )?{actor}['’]s|its) (?:role|remit|mandate) to\b|"
-            rf"\b{actor}(?:['’]s)? (?:\w+ ){{0,4}}(?:only|sole|solely|exclusively|limited to|restricted to|confined to)\b"
+            rf"\b(?:limit|restrict|confin)\w* (?:the )?{actor}['’]s {office} to\b|"
+            rf"\b{actor}(?:['’]s)? (?:\w+ ){{0,4}}(?:only|sole|solely|exclusively|limited to|restricted to|confined to)\b|"
+            rf"\b(?:sole|only) {office} of (?:the )?{actor}\b|"
+            rf"\b{actor} has no (?:duties|functions|tasks) (?:other than|except)\b"
         )
-        if not any(re.search(limit, p, re.I) for p in passages):
+        # Allow an intervening sentence to identify the institution. An
+        # unrelated office's "its mandate" in a separate citation cannot do so.
+        pronoun = rf"\b{actor}\b.{{0,420}}?\b(?:limit|restrict|confin)\w* its {office} to\b"
+        if not any(re.search(limit, p, re.I) or re.search(pronoun, p, re.I | re.S) for p in passages):
             return "Cite the restriction on the actor's entire remit. Separate recommendations do not exhaust it"
     for passage in passages:
         for ref in _REFERENCE.finditer(passage):

@@ -29,7 +29,8 @@ async def check(claim, passages, status, cue=None, *, supported=True):
     if cue:
         assert all(cue in p for p in calls)
         assert not compatible_finding("propositions-v31", text, evidence)
-        assert compatible_finding("propositions-v32", text, evidence)
+        assert compatible_finding("propositions-v33", text, evidence)
+    return calls
 
 
 @pytest.mark.asyncio
@@ -105,3 +106,64 @@ async def test_whole_remit_can_be_stated_with_a_pronoun():
     await check("Congress should limit the Fed’s mandate to stable money.",
                 ["The Fed lacks independence. Congress should limit its mandate to the sole objective of stable money."],
                 "supported", "entire remit")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("activity,status", [
+    ("", "unsupported"),
+    (" of advertising and contracting", "supported"),
+    (" of ads and contracts", "supported"),
+    (" of tracking and profiling", "unsupported"),
+])
+async def test_consent_preserves_activities_even_when_optional(activity, status):
+    claim = f"For children online, it proposes scrutiny{activity} that could include written parental consent."
+    source = "Examine websites’ advertising and contractmaking with children, perhaps requiring written parental consent."
+    await check(claim, [source], status)
+    assert not compatible_finding("propositions-v32", claim, {"P1": {"text": source}})
+
+
+@pytest.mark.asyncio
+async def test_consent_for_every_visit_can_be_broad():
+    await check("The report calls for scrutiny that could include parental consent.",
+                ["The review could require parental consent on every visit."], "supported")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claim,source,anchor", [
+    ("The chapter urges the board to act.", "The ministry should urge the board to act.", "should urge"),
+    ("The council should reduce fees and increase service.", "The council should reduce fees. Reforms should increase service.",
+     "Reforms should"),
+    ("The chapter favors rejecting demands for audits.", "**Rejecting Demands for Audits.** Decline requests to threaten audits.",
+     "Rejecting Demands for Audits."),
+])
+async def test_nested_proposal_cues_are_selective_and_preserve_rejections(claim, source, anchor):
+    prompts = await check(claim, [source], "unsupported", "Source wording", supported=False)
+    assert all(anchor in prompt.split("Source wording")[-1] for prompt in prompts)
+    assert not compatible_finding("propositions-v32", claim, {"P1": {"text": source}})
+    assert compatible_finding("propositions-v32", claim, {"P1": {"text": "Ordinary annual review."}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", [
+    "Allies rely on Canada for radar coverage.",
+    "Allies depend primarily on Canada for radar coverage.",
+])
+async def test_provider_in_a_finite_clause_is_not_the_dependent(source):
+    await check("Canada relies on radar coverage.", [source], "unsupported", "who depends")
+    assert not compatible_finding("propositions-v32", "Canada relies on radar coverage.", {"P1": {"text": source}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", [
+    "The only task of ABC is reporting costs.",
+    "ABC has no duties other than reporting costs.",
+])
+async def test_equivalent_exclusive_role_descriptions(source):
+    await check("The plan would limit ABC’s role to reporting costs.", [source], "supported", "entire remit")
+
+
+@pytest.mark.asyncio
+async def test_another_offices_mandate_cannot_supply_an_exclusive_role():
+    await check("The plan would limit ABC’s mandate to reporting costs.",
+                ["ABC should report costs.", "Consider XYZ. We should limit its mandate to reporting costs."],
+                "unsupported")

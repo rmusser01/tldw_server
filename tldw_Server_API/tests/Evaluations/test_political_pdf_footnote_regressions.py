@@ -527,7 +527,7 @@ def test_role_controls_keep_evidence_fixed_and_change_only_the_claim(runner_modu
         "source": {"sha256": SOURCE_SHA256},
         "verification_regressions": {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
     })
-    assert len(cases) == 22
+    assert len(cases) == 24
     for yes, no in zip(cases[::2], cases[1::2]):
         assert yes["id"].removesuffix("-retained") == no["id"].removesuffix("-distorted")
         assert yes["text"] != no["text"]
