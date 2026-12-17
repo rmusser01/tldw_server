@@ -1506,8 +1506,8 @@ async def test_revert_dictionary_version_restores_included_dictionary_ids(
     assert reverted.included_dictionary_ids == [base_dictionary.id]
 
 
-@pytest.mark.parametrize("cooldown", [0, 60])
-def test_dictionary_cooldown_across_requests(dictionary_processor, monkeypatch, cooldown):
+@pytest.mark.parametrize(("cooldown", "delay"), [(0, 0), (60, 0), (60, 120)])
+def test_dictionary_cooldown_across_requests(dictionary_processor, monkeypatch, cooldown, delay):
     """One owner's entry cooldown spans chat IDs and expires at the exact boundary."""
     from tldw_Server_API.app.core.Character_Chat import chat_dictionary
 
@@ -1516,10 +1516,11 @@ def test_dictionary_cooldown_across_requests(dictionary_processor, monkeypatch, 
         def now(cls, tz=None):
             return instant.astimezone(tz)
 
-    instant = datetime.datetime(2030, 1, 2, 3, 4, 5, 123456, tzinfo=datetime.timezone.utc)
     service, client = dictionary_processor
     root = service.create_dictionary("Clock")
-    entry = service.add_entry(root, "seed", "red leaf", timed_effects={"cooldown": cooldown})
+    entry = service.add_entry(root, "seed", "red leaf", timed_effects={"cooldown": cooldown, "delay": delay})
+    created = datetime.datetime.fromisoformat(str(service.get_entry(entry)["created_at"]))
+    instant = created if created.tzinfo else created.replace(tzinfo=datetime.timezone.utc)
     monkeypatch.setattr(chat_dictionary, "datetime", Clock)
 
     def process(chat_id, **kwargs):
@@ -1528,6 +1529,9 @@ def test_dictionary_cooldown_across_requests(dictionary_processor, monkeypatch, 
 
     accepted = ("red leaf", 1)
     blocked = ("seed", 0)
+    if delay:
+        assert process("first") == blocked  # nosec B101
+        instant += datetime.timedelta(seconds=delay)
     assert process("first", token_budget=1) == blocked  # nosec B101
     assert process("first") == accepted  # nosec B101
     assert process("first") == (blocked if cooldown else accepted)  # nosec B101

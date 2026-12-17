@@ -388,16 +388,10 @@ class ChatDictionaryEntry:
         # Check timed effects
         now = datetime.now(timezone.utc)
         if self.last_triggered:
-            # Cooldown check
+            # A persisted trigger also proves the initial delay has already elapsed.
             cooldown = self.timed_effects.get("cooldown", 0)
             if cooldown > 0 and (now - self.last_triggered).total_seconds() < cooldown:
                 return False
-
-            # Delay check (initial delay before first trigger)
-            delay = self.timed_effects.get("delay", 0)
-            if delay > 0 and self.trigger_count == 0:
-                if (now - self.last_triggered) < timedelta(seconds=delay):
-                    return False
         else:
             delay = self.timed_effects.get("delay", 0)
             if delay > 0 and self.trigger_count == 0:
