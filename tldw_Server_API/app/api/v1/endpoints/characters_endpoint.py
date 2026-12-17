@@ -2858,33 +2858,12 @@ async def get_world_book_statistics(
                 detail=f"World book with ID {world_book_id} not found"
             )
 
-        entries = service.get_entries(world_book_id, enabled_only=False)
-
-        # Calculate statistics
-        enabled_entries = sum(1 for e in entries if e.enabled)
-        disabled_entries = len(entries) - enabled_entries
-        total_keywords = sum(len(e.keywords) for e in entries)
-        regex_entries = sum(1 for e in entries if e.regex_match)
-        case_sensitive_entries = sum(1 for e in entries if e.case_sensitive)
-
-        priorities = [e.priority for e in entries]
-        average_priority = sum(priorities) / len(priorities) if priorities else 0.0
-
-        total_content_length = sum(len(e.content) for e in entries)
-        estimated_tokens = service.count_tokens(" ".join(e.content for e in entries))
-
-        return WorldBookStatistics(
-            world_book_id=world_book_id,
-            name=book['name'],
-            total_entries=len(entries),
-            enabled_entries=enabled_entries,
-            disabled_entries=disabled_entries,
-            total_keywords=total_keywords,
-            regex_entries=regex_entries,
-            case_sensitive_entries=case_sensitive_entries,
-            average_priority=average_priority,
-            total_content_length=total_content_length,
-            estimated_tokens=estimated_tokens
+        return WorldBookStatistics.model_validate(
+            {
+                **service.get_entry_statistics(world_book_id),
+                "world_book_id": world_book_id,
+                "name": book["name"],
+            }
         )
 
     except HTTPException:
