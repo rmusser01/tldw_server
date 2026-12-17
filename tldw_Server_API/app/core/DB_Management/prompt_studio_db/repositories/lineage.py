@@ -45,9 +45,9 @@ def history_families(db: Any, conn: Any, project_id: int, family: str | None) ->
     """Expand only an unambiguous run of legacy, unlinked versions.
 
     Old rows with no parent were each assigned their own root UUID. A run
-    must start at one and have no gaps. Only the final root may already have
-    children, e.g. when someone edits or renames the latest legacy version.
-    Never rewrite the immutable identities used by reviewed cases.
+    must start at one and have no gaps. A revert from an older anchor creates
+    a descendant after the run. A preexisting or overlapping branch instead
+    makes that root ambiguous. Keep reviewed-case family identities intact.
     """
     if not family:
         raise InputError("Prompt has no verified family.")
@@ -55,29 +55,36 @@ def history_families(db: Any, conn: Any, project_id: int, family: str | None) ->
         conn,
         """
         SELECT peer.family_uuid, peer.version_number, peer.uuid, peer.lineage_error,
-               EXISTS (SELECT 1 FROM prompt_studio_prompts child
-                       WHERE child.project_id = peer.project_id AND child.family_uuid = peer.family_uuid
-                         AND child.id <> peer.id)
+               peer.id, MIN(child.id), MIN(child.version_number)
         FROM prompt_studio_prompts root
         JOIN prompt_studio_prompts peer ON peer.project_id = root.project_id AND peer.name = root.name
+        LEFT JOIN prompt_studio_prompts child ON child.project_id = peer.project_id
+          AND child.family_uuid = peer.family_uuid AND child.id <> peer.id
         WHERE root.project_id = ? AND root.family_uuid = ? AND root.parent_version_id IS NULL
           AND REPLACE(LOWER(root.uuid), '-', '') = REPLACE(LOWER(root.family_uuid), '-', '')
           AND peer.parent_version_id IS NULL
+        GROUP BY peer.id, peer.family_uuid, peer.version_number, peer.uuid, peer.lineage_error
         ORDER BY peer.version_number
         """,
         (project_id, family),
     ).fetchall()
     if len(rows) < 2:
         return (family,)
+    last_root_id = max(row[4] for row in rows)
     for number, row in enumerate(rows, start=1):
+        identity, version, prompt_uuid, error, _, first_child_id, lowest_child_version = row
         # A hard-deleted ancestor can leave an unlinked descendant. Its own
         # UUID differs from the preserved family and it is not a legacy root.
         if (
-            row[1] != number
-            or not row[0]
-            or row[3]
-            or str(row[0]).replace("-", "").lower() != str(row[2]).replace("-", "").lower()
-            or (row[4] and number < len(rows))
+            version != number
+            or not identity
+            or error
+            or str(identity).replace("-", "").lower() != str(prompt_uuid).replace("-", "").lower()
+            or (
+                number < len(rows)
+                and first_child_id is not None
+                and (first_child_id <= last_root_id or lowest_child_version <= len(rows))
+            )
         ):
             return (family,)
     return tuple(str(row[0]) for row in rows)
