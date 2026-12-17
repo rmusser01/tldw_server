@@ -6,7 +6,7 @@ labels:
 - rpg
 - P3
 dependencies:
-- TASK-16471
+- TASK-16515
 references:
 - Docs/superpowers/plans/2026-12-15-rpg-gameplay.md
 - Docs/Design/RPG-gameplay.md
@@ -36,7 +36,7 @@ ADR required: no new decision. Uses the proposed ADR-336 continuation and ADR-33
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Added the shared terrain editor and keyboard grid, visible and private tokens, per-turn player movement, session refresh and continuing map checkpoints. Included review fixes for custom targets, public labels and read-only accounts tracked in TASK-16478 and TASK-16471.
+Added the shared terrain editor and keyboard grid, visible and private tokens, per-turn player movement, session refresh and continuing map checkpoints. Included review fixes for custom targets, public labels and read-only accounts tracked in TASK-16478 and TASK-16515.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

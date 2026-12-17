@@ -1,6 +1,6 @@
 # RPG gameplay and continuity
 
-A campaign keeps party and world state between sessions. The delivery order is the twelve linked RPG tasks, beginning at TASK-16476. A GM can select an exact committed checkpoint, continue in a new session, consult the current state while talking to a saved character, then check an action and decide which changes become history.
+A campaign keeps party and world state between sessions. The delivery order is the twelve linked RPG tasks, beginning at TASK-16517. A GM can select an exact committed checkpoint, continue in a new session, consult the current state while talking to a saved character, then check an action and decide which changes become history.
 
 ## Continuation
 

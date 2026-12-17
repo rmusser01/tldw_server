@@ -4,7 +4,7 @@
 **Date:** 2026-12-15
 **Backfilled from:** not backfilled
 **Decision owner:** RPG maintainers (proposed for review)
-**Related task:** TASK-16476
+**Related task:** TASK-16517
 **Related spec/plan:** [Gameplay](../Design/RPG-gameplay.md) and [implementation plan](../superpowers/plans/2026-12-15-rpg-gameplay.md)
 
 ## Decision
