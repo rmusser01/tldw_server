@@ -6659,9 +6659,6 @@ class WatchlistsDatabase:
         ).first
         return WatchlistContentAlertRow(**row) if row else None
 
-    def content_alert_duplicate_exists(self, dedupe_key: str) -> bool:
-        return self.get_content_alert_by_dedupe_key(dedupe_key) is not None
-
     def accept_content_alert_match(
         self,
         *,
@@ -6671,7 +6668,10 @@ class WatchlistsDatabase:
         matched_text: str,
         evidence: dict[str, Any],
     ) -> WatchlistContentAlertRow | None:
-        """Only the insert winner may notify. Reject retired or edited snapshots at write time."""
+        """Only the insert winner may notify. Reject disabled, deleted or unowned rules at write time.
+
+        An edited rule keeps matching with its run snapshot; the edit applies from the next run.
+        """
         dedupe_key = f"watchlist_content_alert:{rule.watchlist_id}:{rule.id}:{item.id}"
         row = self.backend.execute(
             """
@@ -6687,7 +6687,7 @@ class WatchlistsDatabase:
             JOIN scraped_items i ON i.job_id = j.id AND i.id = ?
             JOIN sources s ON s.id = i.source_id AND s.user_id = r.user_id
             WHERE r.user_id = ? AND r.watchlist_id = ? AND r.id = ?
-              AND r.enabled = ? AND r.updated_at = ? AND w.deleted_at IS NULL
+              AND r.enabled = ? AND w.deleted_at IS NULL
               AND i.source_id = ? AND i.run_id = ?
             ON CONFLICT (dedupe_key) DO NOTHING
             RETURNING id, user_id, watchlist_id, rule_id, item_id, run_id, job_id, source_id,
@@ -6706,7 +6706,6 @@ class WatchlistsDatabase:
                 rule.watchlist_id,
                 rule.id,
                 1,
-                rule.updated_at,
                 item.source_id,
                 item.run_id,
             ),

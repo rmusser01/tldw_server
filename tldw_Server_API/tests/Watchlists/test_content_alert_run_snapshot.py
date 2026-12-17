@@ -125,17 +125,15 @@ def test_competing_evaluations_only_notify_the_insert_winner(store, monkeypatch)
     notifier.notify_or_batch.assert_called_once()
 
 
-@pytest.mark.asyncio
-async def test_refresh_reuses_rules_and_source_until_next_run(monkeypatch, tmp_path):
+@pytest.fixture
+def pipeline_db(monkeypatch, tmp_path):
+    """A real per-user database behind the pipeline, with the feed fetch and embedding queue stubbed."""
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
     monkeypatch.setenv("JOBS_DB_URL", "sqlite:///" + str(tmp_path / "jobs.db"))
     monkeypatch.setenv("TEST_MODE", "0")
     monkeypatch.setenv("TLDW_TEST_MODE", "0")
     db = WatchlistsDatabase.for_user(9073)
-    watchlist, source, job, rule = seed(db)
     rounds = 0
-    notifications = []
-    created = []
 
     async def feed(*args, **kwargs):
         nonlocal rounds
@@ -153,6 +151,20 @@ async def test_refresh_reuses_rules_and_source_until_next_run(monkeypatch, tmp_p
             ],
         }
 
+    monkeypatch.setattr(pipeline, "fetch_rss_feed_history", feed)
+    monkeypatch.setattr(pipeline, "fetch_rss_feed", feed)
+    monkeypatch.setattr(pipeline, "enqueue_embeddings_job_for_item", AsyncMock())
+    monkeypatch.setattr(WatchlistsDatabase, "for_user", staticmethod(lambda _user: db))
+    return db
+
+
+@pytest.mark.asyncio
+async def test_refresh_reuses_rules_and_source_until_next_run(monkeypatch, pipeline_db):
+    db = pipeline_db
+    watchlist, source, job, rule = seed(db)
+    notifications = []
+    created = []
+
     class Sink:
         def notify_or_batch(self, payload):
             notifications.append(payload["rule_id"])
@@ -165,40 +177,37 @@ async def test_refresh_reuses_rules_and_source_until_next_run(monkeypatch, tmp_p
                 )
             return "logged"
 
-    monkeypatch.setattr(pipeline, "fetch_rss_feed_history", feed)
-    monkeypatch.setattr(pipeline, "fetch_rss_feed", feed)
-    monkeypatch.setattr(pipeline, "enqueue_embeddings_job_for_item", AsyncMock())
     monkeypatch.setattr(content_alerts, "get_notification_service", Sink)
-    monkeypatch.setattr(WatchlistsDatabase, "for_user", staticmethod(lambda _user: db))
-    get_source = Mock(wraps=db.get_source)
-    memberships = Mock(wraps=db.list_source_watchlist_ids)
-    monkeypatch.setattr(db, "get_source", get_source)
-    monkeypatch.setattr(db, "list_source_watchlist_ids", memberships)
     original_execute = db.backend.execute
-    reads = []
+    reads = {"rules": 0, "source": 0, "memberships": 0}
 
     def trace(sql, *args, **kwargs):
-        if sql.lstrip().upper().startswith("SELECT") and "FROM watchlist_content_alert_rules" in sql:
-            reads.append(sql)
+        text = " ".join(sql.split())
+        if text.upper().startswith("SELECT"):
+            if "FROM watchlist_content_alert_rules" in text:
+                reads["rules"] += 1
+            elif "FROM sources WHERE id = ? AND user_id = ?" in text:
+                reads["source"] += 1
+            elif "FROM watchlist_sources ws" in text:
+                reads["memberships"] += 1
         return original_execute(sql, *args, **kwargs)
 
     monkeypatch.setattr(db.backend, "execute", trace)
     first = await pipeline.run_watchlist_job(9073, job.id, source_ids_override=[source.id])
     assert first["items_ingested"] == 10
     assert notifications == [rule.id]
-    assert memberships.call_count == 1
-    assert get_source.call_count <= 2
-    reads.clear()
+    assert reads["memberships"] == 1
+    assert reads["source"] <= 2
+    reads.update(rules=0, source=0, memberships=0)
     second = await pipeline.run_watchlist_job(9073, job.id, source_ids_override=[source.id])
     assert second["items_ingested"] == 10
     assert notifications == [rule.id] + created * 10
-    assert len(reads) == 1
-    assert memberships.call_count == 2
-    assert get_source.call_count <= 4
+    assert reads == {"rules": 1, "source": reads["source"], "memberships": 1}
+    assert reads["source"] <= 2
 
 
-@pytest.mark.parametrize("action", ["disable", "edit", "delete"])
-def test_stale_rule_snapshot_cannot_publish(store, action):
+@pytest.mark.parametrize(("action", "alerts"), [("disable", 0), ("edit", 1), ("delete", 0)])
+def test_retired_rule_snapshot_cannot_publish_but_edited_one_can(store, action, alerts):
     watchlist, source, job, rule = seed(store)
     item = recorded(store, source, job)
     snapshot = store.snapshot_content_alert_rules(watchlist.id)
@@ -212,9 +221,9 @@ def test_stale_rule_snapshot_cannot_publish(store, action):
     created = content_alerts.evaluate_content_alert_rules_for_item(
         store, watchlist_id=watchlist.id, item=item, source=source, rules=snapshot, notifier=notifier
     )
-    assert created == []
-    assert store.list_content_alerts(watchlist.id)[1] == 0
-    notifier.notify_or_batch.assert_not_called()
+    assert len(created) == alerts
+    assert store.list_content_alerts(watchlist.id)[1] == alerts
+    assert notifier.notify_or_batch.call_count == alerts
 
 
 def test_seen_item_owner_is_checked_without_full_source_reload(store):

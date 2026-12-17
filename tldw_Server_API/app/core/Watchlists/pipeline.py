@@ -911,13 +911,21 @@ async def run_watchlist_job(
                                         target_watchlist_id = source_watchlist_ids[0] if source_watchlist_ids else None
                                     target_watchlist_ids = [target_watchlist_id] if target_watchlist_id is not None else []
                                 for target_watchlist_id in target_watchlist_ids:
-                                    evaluate_content_alert_rules_for_item(
-                                        db,
-                                        watchlist_id=int(target_watchlist_id),
-                                        item=item,
-                                        source=_src,
-                                        rules=rules_for_watchlist(int(target_watchlist_id)),
-                                    )
+                                    # One watchlist's failed rule snapshot must not skip the item's other watchlists.
+                                    try:
+                                        evaluate_content_alert_rules_for_item(
+                                            db,
+                                            watchlist_id=int(target_watchlist_id),
+                                            item=item,
+                                            source=_src,
+                                            rules=rules_for_watchlist(int(target_watchlist_id)),
+                                        )
+                                    except (DatabaseError, *_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS) as alert_err:
+                                        logger.debug(
+                                            "watchlist content alert evaluation failed "
+                                            f"(watchlist_id={target_watchlist_id}, item_id={getattr(item, 'id', '?')}): "
+                                            f"{type(alert_err).__name__}"
+                                        )
                             except (DatabaseError, *_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS) as alert_err:
                                 logger.debug(
                                     "watchlist content alert evaluation failed "
