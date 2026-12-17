@@ -158,7 +158,7 @@ class HunyuanOCRBackend(OCRBackend):
             "output_format": output_format,
             "model": os.getenv("HUNYUAN_VLLM_MODEL") if os.getenv("HUNYUAN_VLLM_URL") else os.getenv("HUNYUAN_MODEL_PATH"),
         }
-        return _build_result_from_output(raw_text, output_format, prompt_preset, meta)
+        return _build_result_from_output(raw_text, output_format, meta["prompt_preset"], meta)
 
 
 def _resolve_prompt(prompt_preset: str | None, output_format: str | None) -> str:
@@ -326,7 +326,7 @@ def _build_result_from_output(
     meta: dict[str, Any],
 ) -> OCRResult:
     fmt = normalize_ocr_format(output_format)
-    preset = (prompt_preset or "").lower()
+    preset = (prompt_preset or "").strip().lower()
     fallback: OCRFormat = "markdown" if preset in ("doc", "table") else "text"
     if fmt == "unknown":
         fmt = fallback
@@ -340,7 +340,7 @@ def _build_result_from_output(
                 format=actual,
                 raw=raw_output,
                 meta=meta,
-                warnings=[f"JSON output requested but could not be parsed. Returning {actual}."],
+                warnings=[f"JSON output requested but could not be parsed; returning {actual}."],
             )
         result = OCRResult(text=_extract_text_from_parsed(parsed), format="json", raw=parsed, meta=meta)
         _fill_blocks_tables_from_parsed(result, parsed)

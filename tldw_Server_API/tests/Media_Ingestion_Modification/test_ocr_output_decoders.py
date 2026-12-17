@@ -113,6 +113,17 @@ def test_hunyuan_keeps_embedded_blocks_tables_prompt_and_raw(monkeypatch):
     assert [(table.format, table.content) for table in result.tables] == [("html", "<table/>"), ("markdown", "|A|")]
 
 
+def test_hunyuan_env_preset_sets_the_unparsed_fallback(monkeypatch):
+    monkeypatch.setenv("HUNYUAN_MODE", "vllm")
+    monkeypatch.setenv("HUNYUAN_VLLM_URL", "http://localhost:1")
+    monkeypatch.delenv("HUNYUAN_PROMPT", raising=False)
+    monkeypatch.setenv("HUNYUAN_PROMPT_PRESET", "table")
+    monkeypatch.setattr(hunyuan_ocr, "_ocr_via_vllm", lambda image, prompt: "| A |")
+    result = hunyuan_ocr.HunyuanOCRBackend().ocr_image_structured(b"x", output_format="json")
+    assert (result.format, result.meta["prompt_preset"]) == ("markdown", "table")
+    assert result.warnings == ["JSON output requested but could not be parsed; returning markdown."]
+
+
 @pytest.mark.parametrize(
     ("requested", "preset", "actual", "warns"),
     [
