@@ -4428,7 +4428,7 @@ async def test_unified_optional_stage_degrades_when_llm_quota_refuses(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("failure_mode", [None, "legacy", "envelope", "choice"])
 @pytest.mark.parametrize(
     ("stage", "answer"),
     [
@@ -4441,7 +4441,7 @@ async def test_unified_optional_stage_degrades_when_llm_quota_refuses(
     ],
 )
 async def test_auxiliary_adapter_dispatch(
-    monkeypatch: pytest.MonkeyPatch, stage: str, answer: str, failed: bool
+    monkeypatch: pytest.MonkeyPatch, stage: str, answer: str, failure_mode: str | None
 ) -> None:
     """Exercise prompt construction and real summary dispatch through a recording adapter."""
     import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as sgl
@@ -4463,11 +4463,19 @@ async def test_auxiliary_adapter_dispatch(
     contexts = []
     embedded = []
     main_thread = threading.get_ident()
-    failure = "Error: provider rejected this request with score 0.99 " + answer
+    failed = failure_mode is not None
 
     def chat(request: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         prompts.append((request["messages"], threading.get_ident()))
-        return {"choices": [{"message": {"content": failure if failed else answer}}]}
+        content = answer
+        if failure_mode == "legacy":
+            content = "Error: provider rejected this request with score 0.99 " + answer
+        choice: dict[str, Any] = {"message": {"content": content}}
+        response: dict[str, Any] = {"choices": [choice]}
+        if failure_mode in {"envelope", "choice"}:
+            target = response if failure_mode == "envelope" else choice
+            target["error"] = {"message": "provider rejected this request"}
+        return response
 
     async def embed(text: str) -> list[float]:
         embedded.append(text)
