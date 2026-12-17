@@ -29,7 +29,7 @@ The counts are from the runs with no added delay and include calls that can over
 
 Only the workspace test fixture and cases changed. The fixture queues React Query notifications as microtasks and awaits React's `act` around the mount. It restores the default scheduler after each test. Future polls and deliberately pending HTTP responses stay under test control. Mock failures are consumed once by method and route. The affected forms use direct changes for complete field values, retain role and label lookups, and wait for chat eligibility. Rule search still submits with Enter, and the keyboard-only campaign creation path still uses user-event.
 
-**ADR required: no.** The existing boundaries in proposed ADR-336 through ADR-338 are unchanged. There is no runtime, build configuration, model, timeout or pool change.
+**ADR required: no.** The existing boundaries in proposed ADR-345 through ADR-347 are unchanged. There is no runtime, build configuration, model, timeout or pool change.
 
 The first concurrent test run passed, but the CSS scan referenced the just-removed timing copy. That build was discarded. A second build started with an empty Next.js output directory and no temporary test files. The following command ran from `apps/packages/ui` while the RPG page compiled.
 

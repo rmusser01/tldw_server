@@ -1,10 +1,10 @@
-# ADR-337: Explicit RPG context for saved character turns
+# ADR-346: Explicit RPG context for saved character turns
 
 **Status:** Proposed
 **Date:** 2026-12-15
 **Backfilled from:** not backfilled
 **Decision owner:** RPG and Character Chat maintainers (proposed for review)
-**Related task:** TASK-16477
+**Related task:** TASK-16524
 **Related spec/plan:** [Gameplay](../Design/RPG-gameplay.md) and [plan](../superpowers/plans/2026-12-15-rpg-gameplay.md)
 
 ## Decision

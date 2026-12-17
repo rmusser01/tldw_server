@@ -27,7 +27,7 @@ Continue an existing campaign from a selected session without losing party or wo
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 RPG gameplay roadmap step 1 of 12. Dependencies track the requested delivery order.
-ADR required: yes. Docs/ADR/336-rpg-session-continuation.md proposes an immutable replay baseline. Verification: Python 3.12 pytest tldw_Server_API/tests/RPG/test_rpg_{continuity,db,service,api,schemas}.py (98 passed). TestClient returned 201, 404, 409 and 422 as expected. OpenAPI regenerated. Ruff, diff check and Bandit on changed application code clean. No live model needed.
+ADR required: yes. Docs/ADR/345-rpg-session-continuation.md proposes an immutable replay baseline. Verification: Python 3.12 pytest tldw_Server_API/tests/RPG/test_rpg_{continuity,db,service,api,schemas}.py (98 passed). TestClient returned 201, 404, 409 and 422 as expected. OpenAPI regenerated. Ruff, diff check and Bandit on changed application code clean. No live model needed.
 Previously TASK-16461 on the local RPG branch. Renumbered during dev integration to keep the upstream task distinct.
 RPG work previously recorded as TASK-16476 was renumbered during PR 5832 integration to preserve the separate dev record.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->

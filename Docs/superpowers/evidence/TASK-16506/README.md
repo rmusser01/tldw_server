@@ -27,7 +27,7 @@ For the four uncached comparisons, the local client reused the synthetic provide
 - The HTTP regression failed on the missing template option before the fix. Both prompt tests failed when the last example was an individual proposal. After the fixes 12 backend integration tests and 145 frontend tests passed, including recovery, version checks and the ordinary request timeout tests.
 - Scoped ESLint, Prettier, TypeScript diagnostics, Ruff lint and whitespace checks passed. Ruff's file-wide formatting check identified existing hunks outside the changed lines. The Bandit scan had no production findings. After marking the new test assertions as test-only, the integration test file had 194 existing B101 findings on pytest assertions. No findings were on changed lines.
 
-**ADR required: no.** The existing provider extension mechanism and proposed [ADR-337](../../../ADR/337-rpg-roleplay-link.md) and [ADR-338](../../../ADR/338-rpg-explicit-party-projection.md) cover this change. The API, saved-turn identity, explicit context and publication rules are unchanged.
+**ADR required: no.** The existing provider extension mechanism and proposed [ADR-346](../../../ADR/346-rpg-roleplay-link.md) and [ADR-347](../../../ADR/347-rpg-explicit-party-projection.md) cover this change. The API, saved-turn identity, explicit context and publication rules are unchanged.
 
 ## Stage 3 — Route generation requests (complete)
 

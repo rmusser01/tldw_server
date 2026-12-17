@@ -4,7 +4,7 @@
 
 **Design** — [RPG workspace modes](../../Design/RPG-workspace-modes.md). Use React, TypeScript, TanStack Query and the existing authenticated RPG client. Keep the Next.js wrapper and connection gate. Account changes must clear all three views.
 
-**ADR check** — ADR required: no. Reuse Docs/ADR/336-rpg-session-continuation.md, Docs/ADR/337-rpg-roleplay-link.md and Docs/ADR/338-rpg-explicit-party-projection.md without changing existing contracts.
+**ADR check** — ADR required: no. Reuse Docs/ADR/345-rpg-session-continuation.md, Docs/ADR/346-rpg-roleplay-link.md and Docs/ADR/347-rpg-explicit-party-projection.md without changing existing contracts.
 
 All component paths below are relative to apps/packages/ui/src/components/RPG. Run the RPG tests from apps/tldw-frontend with `bunx vitest run ../packages/ui/src/components/RPG/__tests__`.
 

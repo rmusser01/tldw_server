@@ -2,7 +2,7 @@
 
 TASK-16520 combines the two branches on a separate integration branch. ADR-020
 and ADR-021 govern database paths and lifecycle ownership. The proposed
-ADR-336 through ADR-338 describe the gameplay and party behavior retained here.
+ADR-345 through ADR-347 describe the gameplay and party behavior retained here.
 No durable rule changes, so this integration needs no new ADR.
 
 ## Stage 1. Reconcile the records

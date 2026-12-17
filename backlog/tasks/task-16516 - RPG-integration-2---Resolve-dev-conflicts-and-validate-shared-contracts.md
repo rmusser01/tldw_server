@@ -28,7 +28,7 @@ Resolve file conflicts and overlapping task and ADR identifiers without replacin
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Preserve the existing decisions and use ADR-059, ADR-069 and ADR-084 for task and API consistency.
 The index has a merge conflict. Preserve accepted decisions 333 and 334. RPG proposals will use free identifiers. TASK-16461 overlaps dev and two further task IDs overlap open PRs. Renumber the three local RPG items with backlog-py, then update references.
-Kept upstream decisions 333 and 334 byte-for-byte. RPG proposals now use 336 through 338. Renumbered continuity, chat and custom rules to TASK-16476, TASK-16477 and TASK-16478. Checked the 15 dependencies, canonical task format, unique IDs, ADR links, empty unmerged index and regenerated API contract. The focused multiplayer and chat run passed all 14 selected tests. Bandit reported zero findings on the RPG modules.
+Kept upstream decisions 333 and 334 byte-for-byte. RPG proposals now use 336 through 338. Renumbered continuity, chat and custom rules to TASK-16476, TASK-16524 and TASK-16525. Checked the 15 dependencies, canonical task format, unique IDs, ADR links, empty unmerged index and regenerated API contract. The focused multiplayer and chat run passed all 14 selected tests. Bandit reported zero findings on the RPG modules.
 RPG work previously recorded as TASK-16474 was renumbered during PR 5832 integration to preserve the separate dev record.
 The campaign continuity task from the prior integration is now TASK-16517 in PR 5832.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->

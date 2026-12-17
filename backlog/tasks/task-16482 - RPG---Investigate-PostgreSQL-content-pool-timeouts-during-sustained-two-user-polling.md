@@ -8,7 +8,7 @@ labels:
 - postgres
 - bug
 dependencies:
-- TASK-16480
+- TASK-16527
 references:
 - Docs/superpowers/evidence/TASK-16482/README.md
 ---

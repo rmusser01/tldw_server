@@ -29,8 +29,8 @@ Manage system-specific player attributes, resources, abilities and progression.
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 RPG gameplay roadmap step 6 of 12. Dependencies track the requested delivery order.
-ADR assessment: No new architecture decision. Existing ADR-336 governs the event baseline, ADR-069 governs API types and ADR-325 the UI. Plan: Docs/superpowers/plans/2026-12-15-rpg-gameplay.md. Design: Docs/Design/RPG-gameplay.md.
-ADR required: no. Uses the existing per-owner event log, ADR-336 replay boundary, ADR-069 API types and ADR-325 frontend checks. Verification: 40 sheet, dice and adapter tests, two API tests and 30 combined UI tests passed. Chromium workflow and strict TypeScript passed. Bandit found no runtime issues. Regenerated the OpenAPI fingerprint.
+ADR assessment: No new architecture decision. Existing ADR-345 governs the event baseline, ADR-069 governs API types and ADR-325 the UI. Plan: Docs/superpowers/plans/2026-12-15-rpg-gameplay.md. Design: Docs/Design/RPG-gameplay.md.
+ADR required: no. Uses the existing per-owner event log, ADR-345 replay boundary, ADR-069 API types and ADR-325 frontend checks. Verification: 40 sheet, dice and adapter tests, two API tests and 30 combined UI tests passed. Chromium workflow and strict TypeScript passed. Bandit found no runtime issues. Regenerated the OpenAPI fingerprint.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

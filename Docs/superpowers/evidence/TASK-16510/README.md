@@ -28,7 +28,7 @@ The strict diagnostic required exactly a nonempty narration and empty events, wi
 
 For a linked turn with a recognized WebUI data line and GM directions, keep the first copy of each distinct instruction block in place. Move the common reply example to the end, after the current state and a reminder of the current check mode. Keep the original action JSON, evidence, recorded results and assistant replies in order. Only the detached provider view changes. World-book scanning still receives the full previous layout. Client inputs, stored history, receipt replay, strict output checks, budgets and permissions are unchanged. Ordinary and unrecognized inputs retain the original layout.
 
-ADR required: no. The change follows proposed [ADR-337](../../../ADR/337-rpg-roleplay-link.md) and [ADR-338](../../../ADR/338-rpg-explicit-party-projection.md). It introduces no shared cache, persistence or new sharing rule.
+ADR required: no. The change follows proposed [ADR-346](../../../ADR/346-rpg-roleplay-link.md) and [ADR-347](../../../ADR/347-rpg-explicit-party-projection.md). It introduces no shared cache, persistence or new sharing rule.
 
 The new regression checks verify the exact saved actions, fresh state, common prefix, unchanged lore input, preserved distinct check instructions, stable guardrail input, deduplicated output example and replay without another provider call. Generated actions cover quotes, backslashes, newlines, controls and multilingual text. An unrestricted Unicode draw took 2.77 seconds during the first full run and triggered a Hypothesis input generation health check. The revised generator focuses on the escaping and encoding boundaries while retaining the health checks.
 

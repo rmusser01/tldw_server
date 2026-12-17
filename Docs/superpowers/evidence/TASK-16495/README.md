@@ -57,4 +57,4 @@ The first expanded PostgreSQL run had 107 passes and 20 failures. It began befor
 
 ### ADR assessment
 
-No new ADR is required. The changes implement existing content targeting and connection ownership in [ADR-020](../../../ADR/020-db-management-per-user-paths-and-content-backend.md) and [ADR-080](../../../ADR/080-chacha-postgres-checkouts-owned-by-entry-points.md). The saved-turn and explicit-publication checks follow proposed [ADR-337](../../../ADR/337-rpg-roleplay-link.md) and [ADR-338](../../../ADR/338-rpg-explicit-party-projection.md). See the [prior live replay](../TASK-16492/README.md) for the initial timeouts.
+No new ADR is required. The changes implement existing content targeting and connection ownership in [ADR-020](../../../ADR/020-db-management-per-user-paths-and-content-backend.md) and [ADR-080](../../../ADR/080-chacha-postgres-checkouts-owned-by-entry-points.md). The saved-turn and explicit-publication checks follow proposed [ADR-346](../../../ADR/346-rpg-roleplay-link.md) and [ADR-347](../../../ADR/347-rpg-explicit-party-projection.md). See the [prior live replay](../TASK-16492/README.md) for the initial timeouts.

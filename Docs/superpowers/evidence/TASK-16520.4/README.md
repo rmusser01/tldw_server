@@ -72,4 +72,4 @@ A separate PostgreSQL read found the initial greeting and player input, with no 
 
 ## Decision and scope
 
-No new ADR is required. This run tested the existing contracts in [ADR-030](../../../ADR/030-configured-local-llm-egress-policy.md), [ADR-337](../../../ADR/337-rpg-roleplay-link.md) and [ADR-338](../../../ADR/338-rpg-explicit-party-projection.md). Only evidence and Backlog records changed in the repository. Disposable browser profiles, credentials, server logs and test data are excluded.
+No new ADR is required. This run tested the existing contracts in [ADR-030](../../../ADR/030-configured-local-llm-egress-policy.md), [ADR-346](../../../ADR/346-rpg-roleplay-link.md) and [ADR-347](../../../ADR/347-rpg-explicit-party-projection.md). Only evidence and Backlog records changed in the repository. Disposable browser profiles, credentials, server logs and test data are excluded.

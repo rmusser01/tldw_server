@@ -14,9 +14,9 @@ A saved roleplay chat is an explicit, owner-checked binding. Only a deliberate R
 
 Prefer relevant entities in a bounded context. Expose the existing dice and check resolvers to REST clients and MCP tools with a stored result on retries. The WebUI shows the selected campaign, character and session.
 
-ADR check — ADR required: yes. [ADR-336](../ADR/336-rpg-session-continuation.md) proposes the durable replay boundary. [ADR-069](../ADR/069-frontend-api-contract-package.md) governs API artifacts.
+ADR check — ADR required: yes. [ADR-345](../ADR/345-rpg-session-continuation.md) proposes the durable replay boundary. [ADR-069](../ADR/069-frontend-api-contract-package.md) governs API artifacts.
 
-ADR check — ADR required: yes. Docs/ADR/337-rpg-roleplay-link.md defines explicit consent and receipt ownership for linked turns.
+ADR check — ADR required: yes. Docs/ADR/346-rpg-roleplay-link.md defines explicit consent and receipt ownership for linked turns.
 
 ## Workspace
 
@@ -32,22 +32,22 @@ Opting into the GM mode uses the existing roleplay model, admission, history and
 
 Use the session event log for encounter transitions. One encounter may be active. Its state has a stable encounter ID, ordered actor IDs, the current actor, the round, unavailable actors and timed conditions. Require an existing actor for each participant and at least one available actor while the encounter runs. Availability is explicit. Reaching zero in an arbitrary game resource cannot imply removal from play across every rules system. Conditions expire on round boundaries. Spending a resource changes the sheet in the same event. Continue the active encounter with the party. Retry checks precede state-dependent reduction, so a repeated start or spend returns the original receipt without spending resources again.
 
-ADR check — the existing ADR-336 immutable baseline, ADR-337 chat binding and ADR-325 frontend checks cover these changes. No new database or provider policy is introduced.
+ADR check — the existing ADR-345 immutable baseline, ADR-346 chat binding and ADR-325 frontend checks cover these changes. No new database or provider policy is introduced.
 
 ## Narrative memory
 
-An authenticated user may draft a deterministic summary of up to 100 committed events. Exclude recap events from subsequent drafts. Only acceptance by a user creates a new memory entry. The event cursor protects against edits after generation. Maintain the latest four accepted ranges in the snapshot, replacing older entries for an identical source and range. This is part of the durable projection under ADR-336. No new architecture decision is required.
+An authenticated user may draft a deterministic summary of up to 100 committed events. Exclude recap events from subsequent drafts. Only acceptance by a user creates a new memory entry. The event cursor protects against edits after generation. Maintain the latest four accepted ranges in the snapshot, replacing older entries for an identical source and range. This is part of the durable projection under ADR-345. No new architecture decision is required.
 
 ## Custom systems
 
-Campaign settings retain up to 100 named immutable definitions. A new session copies the selected rule into version zero. Continuing copies the original version even when the campaign now selects another system. Declarative data controls one dice pool, named bonuses and comparison direction. No code loading is involved. Existing ADR-336 governs immutable starting state and ADR-069 governs the API contract.
+Campaign settings retain up to 100 named immutable definitions. A new session copies the selected rule into version zero. Continuing copies the original version even when the campaign now selects another system. Declarative data controls one dice pool, named bonuses and comparison direction. No code loading is involved. Existing ADR-345 governs immutable starting state and ADR-069 governs the API contract.
 
 ## Shared campaigns
 
-The GM invites an existing account into one session at a time and assigns its character IDs. Spectators can only read. A player posts a public action as an assigned character. The GM can privately record information and separately address the table. Concurrent requests carry the current event sequence. A replay retains the same player identity and operation key. A revoked player loses both read and write access. Use a dedicated projection of shared play for guests. ADR required and proposed in [ADR-338](../ADR/338-rpg-explicit-party-projection.md).
+The GM invites an existing account into one session at a time and assigns its character IDs. Spectators can only read. A player posts a public action as an assigned character. The GM can privately record information and separately address the table. Concurrent requests carry the current event sequence. A replay retains the same player identity and operation key. A revoked player loses both read and write access. Use a dedicated projection of shared play for guests. ADR required and proposed in [ADR-347](../ADR/347-rpg-explicit-party-projection.md).
 
 ## Virtual tabletop
 
 An owner publishes a bounded terrain grid with actor tokens in a `board.set` event. Players can move a visible, assigned token on their turn. Check membership under the same lock as a public message and require the observed session sequence. A `board.moved` event records the new coordinates. Replay validates the geometry and actor references without consulting mutable membership. Private tokens stay in the GM snapshot. Public labels and recent table speakers identify shared turns without exposing other character fields. An active tab polls every five seconds and reuses the session snapshot version. Pending map edits detect conflicting board changes.
 
-ADR-336 governs the continued board and ADR-338 governs player admission and visibility. No additional storage or ownership decision is required.
+ADR-345 governs the continued board and ADR-347 governs player admission and visibility. No additional storage or ownership decision is required.

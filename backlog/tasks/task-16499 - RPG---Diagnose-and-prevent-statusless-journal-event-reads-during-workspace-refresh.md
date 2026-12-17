@@ -24,9 +24,9 @@ TASK-16495 recorded one GM events read without HTTP status after 1073 ms. Reprod
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-Review existing journal lifecycle and ADR-336. No new architectural rule expected.
+Review existing journal lifecycle and ADR-345. No new architectural rule expected.
 Trace full-query invalidation and changing journal page identities using deferred reads and real Chrome instrumentation.
-Plan Docs/superpowers/plans/2026-12-16-rpg-journal-refresh.md. ADR assessment after consulting the index and proposed ADR-336: no new ADR needed. Bound the refresh to mutable queries while preserving the existing append-only history and cancellation boundaries.
+Plan Docs/superpowers/plans/2026-12-16-rpg-journal-refresh.md. ADR assessment after consulting the index and proposed ADR-345: no new ADR needed. Bound the refresh to mutable queries while preserving the existing append-only history and cancellation boundaries.
 Red test against 17d8db42105 saw GET window limits [4,4,5] after a note. Retry and unmount controls passed. A concurrent cold build exceeded the testing library one-second initial render wait once. Used the existing five-second workspace mount allowance for the new tests and reproduced the duplicate window. No application timeout changes.
 Chrome duplicated fixed event windows, then canceled the old page at 2669 and 3010 ms while the API recorded 200. With the same probe delay after the fix only the new limit=4 window was requested, HTTP 200 in 2748 ms. Added regression, retry and unmount coverage. All 137 RPG and deadline tests passed with one worker after a parallel chat-link test timeout. ESLint, Prettier and scoped TypeScript checks passed. Bandit skipped both TSX files as non-Python. The temporary plan is consolidated in the replay report. Evidence and plan results in Docs/superpowers/evidence/TASK-16500/README.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->

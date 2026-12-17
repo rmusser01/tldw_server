@@ -7,7 +7,7 @@ labels:
 - frontend
 - ai
 dependencies:
-- TASK-16480
+- TASK-16527
 references:
 - Docs/superpowers/plans/2026-12-15-rpg-post-move-postgres.md
 ---
@@ -27,7 +27,7 @@ The live model returned a valid GM narration inside one Markdown JSON block. Acc
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-ADR required: no. The existing linked conversation and review contract in Docs/ADR/337-rpg-roleplay-link.md stays unchanged. Encountered during TASK-16481.
+ADR required: no. The existing linked conversation and review contract in Docs/ADR/346-rpg-roleplay-link.md stays unchanged. Encountered during TASK-16481.
 A failing test reproduced a null result on an otherwise valid GM reply. Added one anchored JSON fence to the existing strict parser. Verified 118 RPG UI tests, scoped TypeScript, ESLint and Prettier. A live Qwen response appeared in the panel after the change. The parser continued to refuse invalid actor updates. UI-only change, no Python code for Bandit.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 

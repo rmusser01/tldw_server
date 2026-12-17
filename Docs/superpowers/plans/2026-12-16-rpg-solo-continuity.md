@@ -2,7 +2,7 @@
 
 Follow-up to the [live playthrough](../evidence/TASK-16520.4/README.md) and [workspace design](../../Design/RPG-workspace-modes.md).
 
-ADR required: no. [ADR-337](../../ADR/337-rpg-roleplay-link.md) keeps the linked character chat authoritative. [ADR-338](../../ADR/338-rpg-explicit-party-projection.md) limits shared play to the public projection. These fixes use existing client settings and owner reads without changing storage or permissions.
+ADR required: no. [ADR-346](../../ADR/346-rpg-roleplay-link.md) keeps the linked character chat authoritative. [ADR-347](../../ADR/347-rpg-explicit-party-projection.md) limits shared play to the public projection. These fixes use existing client settings and owner reads without changing storage or permissions.
 
 ## 1. Character generation timeout · TASK-16520.7
 

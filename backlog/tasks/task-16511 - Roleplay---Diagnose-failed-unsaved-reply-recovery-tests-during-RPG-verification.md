@@ -23,7 +23,7 @@ The full RPG and saved-roleplay run while verifying TASK-16509 reported failures
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-The six isolated tests all return HTTP 500 because the unsaved reply spreads the request-only rpg_session_id into the strict result model, even when null. Compare against c2531fac95c and cover a linked rollback explicitly. Preserve the strict public result fields as in saved receipts. No new ADR. Existing explicit turn boundary under proposed ADR-337.
+The six isolated tests all return HTTP 500 because the unsaved reply spreads the request-only rpg_session_id into the strict result model, even when null. Compare against c2531fac95c and cover a linked rollback explicitly. Preserve the strict public result fields as in saved receipts. No new ADR. Existing explicit turn boundary under proposed ADR-346.
 Baseline c2531fac95c with both original modules reproduced all seven 500s (six null session IDs and one linked-session ID). Return only the common receipt fields when saving fails. The full suite rerun includes the new linked rollback test.
 Both original modules reproduced all seven errors on c2531fac95c. The corrected endpoint returns clean recovery text with the original fence and an unsaved reason. All 351 tests passed, including linked rollback and all concurrent-writer cases. Ruff and changed-line Bandit clean. Evidence and plan results in Docs/superpowers/evidence/TASK-16510/README.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->

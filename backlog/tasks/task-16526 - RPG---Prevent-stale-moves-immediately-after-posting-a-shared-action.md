@@ -1,5 +1,5 @@
 ---
-id: TASK-16479
+id: TASK-16526
 title: RPG - Prevent stale moves immediately after posting a shared action
 status: Done
 labels:
@@ -7,7 +7,7 @@ labels:
 - bug
 - frontend
 dependencies:
-- TASK-16475
+- TASK-16523
 references:
 - Docs/superpowers/plans/2026-12-15-rpg-post-move-postgres.md
 ---
@@ -27,7 +27,7 @@ Keep the shared tabletop and message cursor synchronized through a successful po
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-ADR required: no. The client keeps the existing shared projection and cursor contract in Docs/ADR/338-rpg-explicit-party-projection.md.
+ADR required: no. The client keeps the existing shared projection and cursor contract in Docs/ADR/347-rpg-explicit-party-projection.md.
 The red test sent a move using 17 instead of acknowledged 18, and sent while a post was unresolved. SharedCampaign now hands TabletopScene the specific action receipt. The board waits for confirmation and discards a queued move on rejection, leave or account switch. All 109 UI tests, scoped TypeScript, Prettier and ESLint passed. Bandit applies to the backend task only. A real PostgreSQL playthrough returned 200 for event 17 followed immediately by 200 for event 18. No duplicate or retry after reconnect.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 

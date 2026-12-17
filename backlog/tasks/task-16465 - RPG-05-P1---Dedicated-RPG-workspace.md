@@ -30,7 +30,7 @@ Give players and GMs one place to manage campaigns and play in the WebUI.
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 RPG gameplay roadmap step 5 of 12. Dependencies track the requested delivery order.
 ADR required: no. A new route uses existing OptionLayout and ADR-069 API contracts and ADR-325 strict frontend checks. Plan: Docs/superpowers/plans/2026-12-15-rpg-gameplay.md.
-ADR required: no. Uses the existing per-owner event log, ADR-336 replay boundary, ADR-069 API types and ADR-325 frontend checks. Verification: 17 workspace and 3 composer tests passed. Chromium mobile keyboard create, write and reload flow passed using mocked API data. Scoped TypeScript and ESLint passed. Two broader route governance assertions for /chat/agent remain unrelated. Bandit not applicable to UI-only changes.
+ADR required: no. Uses the existing per-owner event log, ADR-345 replay boundary, ADR-069 API types and ADR-325 frontend checks. Verification: 17 workspace and 3 composer tests passed. Chromium mobile keyboard create, write and reload flow passed using mocked API data. Scoped TypeScript and ESLint passed. Two broader route governance assertions for /chat/agent remain unrelated. Bandit not applicable to UI-only changes.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -7,7 +7,7 @@ labels:
 - ai
 - uat
 dependencies:
-- TASK-16480
+- TASK-16527
 references:
 - Docs/superpowers/plans/2026-12-15-rpg-post-move-postgres.md
 ---
@@ -27,7 +27,7 @@ Replay a tabletop encounter using model-generated narration, two independently a
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-ADR required: no. Follow Docs/ADR/337-rpg-roleplay-link.md and Docs/ADR/338-rpg-explicit-party-projection.md.
+ADR required: no. Follow Docs/ADR/346-rpg-roleplay-link.md and Docs/ADR/347-rpg-explicit-party-projection.md.
 Verified two live non-admin accounts on PostgreSQL 18.7 with local Ollama qwen2.5:0.5b through linked complete-v2 and the AI GM panel. The player posted and moved to D2 within 86 ms with two first-try HTTP 200s. Rejoined and rechecked after an API restart. Reviewed and published the live narration. A second session carried the sheets and board without messages or grants. Revocation cleared the shared UI and denied reads, writes and replay. The original finished with 20 events. Test evidence is recorded in the plan. Bandit covered the related backend changes. The model sometimes repeated details or proposed invalid changes. See TASK-16482 for the sustained polling timeout and TASK-16483 for fenced replies.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 

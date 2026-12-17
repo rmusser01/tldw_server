@@ -1,5 +1,5 @@
 ---
-id: TASK-16480
+id: TASK-16527
 title: RPG - Verify multiplayer persistence on live PostgreSQL
 status: Done
 labels:
@@ -7,7 +7,7 @@ labels:
 - postgres
 - uat
 dependencies:
-- TASK-16479
+- TASK-16526
 references:
 - Docs/superpowers/plans/2026-12-15-rpg-post-move-postgres.md
 ---

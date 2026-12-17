@@ -29,8 +29,8 @@ Turn a player action into narration and reviewable consequences.
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 RPG gameplay roadmap step 7 of 12. Dependencies track the requested delivery order.
-ADR assessment: No new architecture rule. Use explicit linked roleplay and pending changes under ADR-337, immutable event history under ADR-336 and frontend checks under ADR-325. Plan: Docs/superpowers/plans/2026-12-15-rpg-gameplay.md. Design: Docs/Design/RPG-gameplay.md.
-ADR-337 governs consent, saved replies and pending suggestions. No new decision. Verification: 21 Vitest cases passed. Two-turn FastAPI test with mock provider and real check, retry, saved proposal and rejection passed. Scoped TypeScript and lint passed. No runtime Python changed, so Bandit was not applicable.
+ADR assessment: No new architecture rule. Use explicit linked roleplay and pending changes under ADR-346, immutable event history under ADR-345 and frontend checks under ADR-325. Plan: Docs/superpowers/plans/2026-12-15-rpg-gameplay.md. Design: Docs/Design/RPG-gameplay.md.
+ADR-346 governs consent, saved replies and pending suggestions. No new decision. Verification: 21 Vitest cases passed. Two-turn FastAPI test with mock provider and real check, retry, saved proposal and rejection passed. Scoped TypeScript and lint passed. No runtime Python changed, so Bandit was not applicable.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

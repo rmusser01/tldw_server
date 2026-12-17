@@ -27,7 +27,7 @@ Replay with the existing model on 9931, default 10-second Chrome request timeout
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-ADR required: no. Replay of the existing explicit party projection and linked roleplay flow from proposed ADR-337 and ADR-338.
+ADR required: no. Replay of the existing explicit party projection and linked roleplay flow from proposed ADR-346 and ADR-347.
 Following Docs/superpowers/plans/2026-12-16-rpg-session-poll-refresh.md. Fresh database initialized before readiness and two non-admin accounts connected. Both first campaign requests returned 200 within 3.83 s, subsequent reads within 1.80 s. No artificial delay or timeout or pool overrides.
 No session poll cancellations across 114 Chrome session GETs over five minutes. The action overlapped a poll, the GM receipt fell between polls, and manual refresh during both live polls returned 200 on the old and new reads. The GM callback overlap was covered by the controlled regression. Six journal reads and 40 burst reads passed. Two inferences on port 9931, one automatic receipt replay, rejoin, continuation and revocation passed. Default Chrome setting 10 s, pool peak 13/20 and 11911 checkouts and returns. Original model still available. Temporary services, build and profile removed. Evidence only, no Python source for Bandit. Evidence and plan results in Docs/superpowers/evidence/TASK-16502/README.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->

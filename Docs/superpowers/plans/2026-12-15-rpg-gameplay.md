@@ -4,7 +4,7 @@
 **Architecture** — Extend the existing RPGService, per-owner RPGRepository, FastAPI and MCP tools. Keep native chat in charge of conversation history.
 **Tech stack** — Python 3.12, pytest, SQLite, FastAPI, React, Vitest and Playwright.
 **Spec** — [RPG gameplay](../../Design/RPG-gameplay.md).
-**ADR check** — ADR required: yes. [ADR-336](../../ADR/336-rpg-session-continuation.md) defines the baseline required for deterministic replay. ADR-069 governs API generation.
+**ADR check** — ADR required: yes. [ADR-345](../../ADR/345-rpg-session-continuation.md) defines the baseline required for deterministic replay. ADR-069 governs API generation.
 
 ## Stage 1 — Campaign continuity (TASK-16517)
 
@@ -15,7 +15,7 @@ Status: Complete
 - [x] In `core/DB_Management/RPG_DB.py`, resolve the source after replay detection. Validate ownership, campaign, adapter and version, persist the projected state at version zero, and replay subsequent events over that baseline. Use `GET /sessions/{id}/snapshot?version=0` to check provenance.
 - [x] Verify 201, 404, 409, 422 and same-key retry behavior in `tests/RPG/test_rpg_api.py`. Run the RPG tests and Bandit. Regenerate the API contract before committing.
 
-## Stage 2 — Chat integration (TASK-16477)
+## Stage 2 — Chat integration (TASK-16524)
 
 Status: Complete
 
@@ -40,9 +40,9 @@ Status: Complete
 
 Status: Complete
 
-Follow the remaining task dependencies, one tested increment per feature. Start with the workspace, then character sheets, GM turns and encounters. Continue through summaries, custom systems, multiplayer and tabletop. Each has its own acceptance tests in Backlog. Design the shared ownership boundary before implementing multiplayer. Verify the browser flow, model receipts and per-account server permissions. The Chromium workflow runs with a mocked API. Separate FastAPI tests exercise the server with mocked model output and multiple test principals. TASK-16475 below covers a separate run against a live deployment with two accounts.
+Follow the remaining task dependencies, one tested increment per feature. Start with the workspace, then character sheets, GM turns and encounters. Continue through summaries, custom systems, multiplayer and tabletop. Each has its own acceptance tests in Backlog. Design the shared ownership boundary before implementing multiplayer. Verify the browser flow, model receipts and per-account server permissions. The Chromium workflow runs with a mocked API. Separate FastAPI tests exercise the server with mocked model output and multiple test principals. TASK-16523 below covers a separate run against a live deployment with two accounts.
 
-ADR check — ADR required: yes. [ADR-337](../../ADR/337-rpg-roleplay-link.md) defines explicit consent and receipt ownership for linked turns. [ADR-338](../../ADR/338-rpg-explicit-party-projection.md) defines membership and the shared view.
+ADR check — ADR required: yes. [ADR-346](../../ADR/346-rpg-roleplay-link.md) defines explicit consent and receipt ownership for linked turns. [ADR-347](../../ADR/347-rpg-explicit-party-projection.md) defines membership and the shared view.
 
 ### Workspace (TASK-16465)
 
@@ -56,7 +56,7 @@ ADR check — ADR required: yes. [ADR-337](../../ADR/337-rpg-roleplay-link.md) d
 - [x] Test a guided GM turn with a mock character, a check, rules evidence, invalid output and declined changes. Keep game changes on the pending proposal path.
 - [x] Test explicit initiative, rounds, expired conditions and resources in the reducer. Verify the journal and resumed sessions use the same order.
 
-### Campaign extensions (TASK-16469, TASK-16478, TASK-16515 and TASK-16472)
+### Campaign extensions (TASK-16469, TASK-16525, TASK-16515 and TASK-16522)
 
 - [x] Test a recap generated from committed event ranges, then edit, accept and carry it to the next session. Check stale versions and context limits.
 - [x] Pin validated declarative rules definitions. Verify a second version leaves existing sessions and their replay unchanged.
@@ -75,13 +75,13 @@ ADR required: no. The integration preserves the proposed RPG decisions and the a
 | --- | --- | --- |
 | TASK-16473 | Merge the fetched dev revision into the local RPG branch and check both parents. | Complete |
 | TASK-16516 | Keep upstream decisions intact, repair RPG references and check the task IDs and API contract. | Complete |
-| TASK-16475 | Exercise a GM and player on a running multi-user server, including reconnection, movement and revocation. | Complete |
+| TASK-16523 | Exercise a GM and player on a running multi-user server, including reconnection, movement and revocation. | Complete |
 
 ### Integration results
 
 The RPG branch started at `b156449d2f4`. Merge `7d072c877fe` incorporated dev at `3f645aeb7f3`. Merge `a1fb6c4355e` brought in the setup and installer changes through `7950d0180fe` that arrived during verification. Both histories are intact.
 
-The ADR index was the only textual conflict. The two accepted decisions on dev are unchanged. The RPG proposals now use ADR-336 through ADR-338, leaving 335 available to its open PR. Continuity, chat and custom rules are tracked under TASK-16517, TASK-16477 and TASK-16478. The task ID check, canonical format check, all 15 task dependencies and the ADR links passed. Regenerating OpenAPI produced no API artifact changes. All 14 selected party, tabletop, API and chat tests passed. Bandit reported no findings in the RPG domain, repository, router or schemas.
+The ADR index was the only textual conflict. The two accepted decisions on dev are unchanged. The RPG proposals now use ADR-345 through ADR-347, leaving 335 available to its open PR. Continuity, chat and custom rules are tracked under TASK-16517, TASK-16524 and TASK-16525. The task ID check, canonical format check, all 15 task dependencies and the ADR links passed. Regenerating OpenAPI produced no API artifact changes. All 14 selected party, tabletop, API and chat tests passed. Bandit reported no findings in the RPG domain, repository, router or schemas.
 
 ### Two-account playthrough on 2026-12-15
 

@@ -22,7 +22,7 @@ The PR merge preview with dev at 6823eadb143 found competing OpenAPI fingerprint
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-ADR required: no new rule. Preserve the RPG proposals in Docs/ADR/336-rpg-session-continuation.md, Docs/ADR/337-rpg-roleplay-link.md and Docs/ADR/338-rpg-explicit-party-projection.md.
+ADR required: no new rule. Preserve the RPG proposals in Docs/ADR/345-rpg-session-continuation.md, Docs/ADR/346-rpg-roleplay-link.md and Docs/ADR/347-rpg-explicit-party-projection.md.
 PR https://github.com/rmusser01/tldw_server/pull/5832 is a draft with auto-merge off. Integrating dev at 681cfa9523d on the topic branch. Review and verification plan in Docs/superpowers/plans/2026-12-15-rpg-gameplay.md.
 Merged dev 681cfa9523d locally on the draft branch. Retained its PostgreSQL search fixture. Regenerated the combined OpenAPI fingerprint and confirmed the 2402 paths and 3645 schemas with the drift check. Renumbered three RPG tasks through backlog-py and validated the dependency edges, task format, ID uniqueness and whitespace. The 392-test run passed after TASK-16518. Bandit on the added Python lines found test assertions and two synthetic gameplay data fields named secret. No production findings. PR https://github.com/rmusser01/tldw_server/pull/5832.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->

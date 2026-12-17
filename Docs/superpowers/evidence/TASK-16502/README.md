@@ -14,7 +14,7 @@ Commit `86484b52836` excludes active, fetching owner and shared session queries 
 
 A transient failure still permits the fresh read. Leaving the session or switching accounts can intentionally cancel pending work. A revoked shared projection remains hidden. The hook checks query identity, active observation and the account revision before issuing another read.
 
-**ADR required: no.** The scheduling change preserves the linked roleplay and explicit party boundaries in proposed [ADR-337](../../../ADR/337-rpg-roleplay-link.md) and [ADR-338](../../../ADR/338-rpg-explicit-party-projection.md). No API, permission or storage rules changed.
+**ADR required: no.** The scheduling change preserves the linked roleplay and explicit party boundaries in proposed [ADR-346](../../../ADR/346-rpg-roleplay-link.md) and [ADR-347](../../../ADR/347-rpg-explicit-party-projection.md). No API, permission or storage rules changed.
 
 All five new tests passed after the change. During the cold development build six existing workspace tests failed, including render and test timeouts. A full rerun after compilation passed 142/142 in 10 files with the same deadlines and one worker. Prettier, ESLint, scoped TypeScript diagnostics and whitespace checks passed. Bandit skipped all three TSX inputs because its parser expects Python.
 

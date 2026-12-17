@@ -26,7 +26,7 @@ TASK-16492 used the existing llama.cpp model on port 9931. A real GM completion 
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 After server completion the existing Retry turn returned a saved receipt with Idempotency-Replayed true in 272 ms. Two GM turns advanced history from 1 to 5 with two total application calls to port 9931. No second model call on retry.
-After the cold-install regression passed, investigate recovery with the saved roleplay fence, owner-scoped reads and the original receipt. Plan in Docs/superpowers/evidence/TASK-16495/README.md. No new ADR. Preserve explicit context and GM publication under proposed ADR-337 and ADR-338.
+After the cold-install regression passed, investigate recovery with the saved roleplay fence, owner-scoped reads and the original receipt. Plan in Docs/superpowers/evidence/TASK-16495/README.md. No new ADR. Preserve explicit context and GM publication under proposed ADR-346 and ADR-347.
 All 25 composer tests and the 134-test frontend selection passed. ESLint clean. Bandit applies to Python only. Chrome timed out at 10.010 s and observed progress. After the exact saved tail appeared the original identifiers recovered the receipt automatically in 177 ms, 42.464 s total. The server generated once in 39.315 s. Two total inputs, two generations and history version 5. Rejoining showed the approved line exactly once. No browser or pool overrides. Evidence and plan results in Docs/superpowers/evidence/TASK-16495/README.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 

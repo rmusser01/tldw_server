@@ -20,7 +20,7 @@ Mount only the shared workspace. Ask for the GM and session IDs from Manage part
 
 ## ADR check
 
-ADR required: no. This UI composes the existing [session continuation](../ADR/336-rpg-session-continuation.md), [roleplay link](../ADR/337-rpg-roleplay-link.md) and [party projection](../ADR/338-rpg-explicit-party-projection.md) proposals. It introduces no new persistence, API, identity or provider conventions.
+ADR required: no. This UI composes the existing [session continuation](../ADR/345-rpg-session-continuation.md), [roleplay link](../ADR/346-rpg-roleplay-link.md) and [party projection](../ADR/347-rpg-explicit-party-projection.md) proposals. It introduces no new persistence, API, identity or provider conventions.
 
 ## Playing a session
 

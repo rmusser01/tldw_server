@@ -1,4 +1,4 @@
-# ADR-336: RPG session continuation
+# ADR-345: RPG session continuation
 
 **Status:** Proposed
 **Date:** 2026-12-15

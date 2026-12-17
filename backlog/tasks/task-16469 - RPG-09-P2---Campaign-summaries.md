@@ -29,8 +29,8 @@ Preserve narrative memory through reviewable summaries of committed play.
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 RPG gameplay roadmap step 9 of 12. Dependencies track the requested delivery order.
-ADR assessment: No new architecture decision. Existing ADR-336 governs the event baseline, ADR-069 governs API types and ADR-325 the UI. Plan: Docs/superpowers/plans/2026-12-15-rpg-gameplay.md. Design: Docs/Design/RPG-gameplay.md.
-ADR required: no. Uses the existing per-owner event log, ADR-336 replay boundary, ADR-069 API types and ADR-325 frontend checks. Verification: Nine reducer and recap tests, authenticated draft/accept test and six UI cases passed. Ruff and runtime Bandit clean. OpenAPI paths and fingerprint regenerated.
+ADR assessment: No new architecture decision. Existing ADR-345 governs the event baseline, ADR-069 governs API types and ADR-325 the UI. Plan: Docs/superpowers/plans/2026-12-15-rpg-gameplay.md. Design: Docs/Design/RPG-gameplay.md.
+ADR required: no. Uses the existing per-owner event log, ADR-345 replay boundary, ADR-069 API types and ADR-325 frontend checks. Verification: Nine reducer and recap tests, authenticated draft/accept test and six UI cases passed. Ruff and runtime Bandit clean. OpenAPI paths and fingerprint regenerated.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

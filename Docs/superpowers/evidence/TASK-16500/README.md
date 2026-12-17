@@ -22,7 +22,7 @@ A write invalidated all queries for the connection. This simultaneously reloaded
 
 `workspace-data.tsx` marks successful event windows and versioned snapshots static while mounted. Appends change the end sequence or snapshot version in the key. The session still refreshes and the new key still loads. Error states remain refreshable. Connection scoping, zero cache retention after unmount, abort signals and timeouts are unchanged.
 
-**ADR assessment** — No new ADR. The change follows proposed ADR-336's append-only event history and the existing versioned snapshot contract. No new storage, permission or network rules were introduced.
+**ADR assessment** — No new ADR. The change follows proposed ADR-345's append-only event history and the existing versioned snapshot contract. No new storage, permission or network rules were introduced.
 
 The new workspace regression saw limits 4, 4, 5 before the change and 4, 5 after it. Two controls verify recovery after a failed journal read and cancellation on unmount. The workspace file passed all 21 tests. A parallel run hit the 15 s limit in an existing chat-link test during compilation. A single-worker rerun passed 137/137 across 10 files, including the request-timeout tests, with unchanged test deadlines. ESLint, Prettier, TypeScript diagnostics for both edited files and whitespace checks passed. Bandit skipped the two TSX inputs because it only parses Python.
 
