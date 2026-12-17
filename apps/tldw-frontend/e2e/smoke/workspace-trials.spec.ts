@@ -38,6 +38,54 @@ async function setup(page: Page, content = 'Recall the evidence', title = 'Workb
   }, trials);
 }
 
+for (const mode of ['Markdown', 'Rich']) {
+  test(`${mode} keeps the selected wikilink through a late title search`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await setup(page);
+    const chosenId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const matches = [
+      { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', title: 'Weekly sync' },
+      { id: chosenId, title: 'Weekly sync' },
+    ];
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/v1/notes/search/**', async route => {
+      const params = new URL(route.request().url()).searchParams;
+      if (params.get('title_only') !== 'true') return route.fallback();
+      const updated = params.get('query') === 'weekly';
+      if (updated) await pending;
+      const items = updated
+        ? [{ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', title: 'Weekly agenda' }, ...matches]
+        : matches;
+      await route.fulfill({ json: { items, total: items.length } });
+    });
+    await page.goto('/notes', { waitUntil: 'domcontentloaded' });
+    if (mode === 'Rich') await page.getByTestId('notes-input-mode-wysiwyg').click();
+    const editor = page.getByRole('textbox', { name: 'Note content' });
+    await editor.pressSequentially('[[week');
+    const list = page.getByTestId('notes-wikilink-suggestions');
+    const chosen = list.getByTestId('notes-wikilink-suggestion-' + chosenId);
+    try {
+      await expect(list.getByRole('option')).toHaveCount(2);
+      await editor.press('ArrowDown');
+      await expect(chosen).toHaveAttribute('aria-selected', 'true');
+      await editor.pressSequentially('ly');
+      await expect(chosen).toHaveAttribute('aria-selected', 'false');
+      await editor.press('ArrowDown');
+      await expect(chosen).toHaveAttribute('aria-selected', 'true');
+    } finally {
+      release();
+    }
+    await expect(list.getByRole('option')).toHaveCount(3);
+    await expect(chosen).toHaveAttribute('aria-selected', 'true');
+    await expect(editor).toHaveAttribute('aria-activedescendant', await chosen.evaluate(el => el.id));
+    await expect(editor).toBeFocused();
+    await editor.press('Enter');
+    if (mode === 'Rich') await expect(editor).toHaveText(`[[id:${chosenId}]]`);
+    else await expect(editor).toHaveValue(`[[id:${chosenId}]]`);
+  });
+}
+
 test('mobile Notes keeps whole characters in long row titles and previews', async ({ page }) => {
   const title = 'A'.repeat(79) + '👩🏽‍💻 Research';
   const preview = 'B'.repeat(139) + '🇯🇵';

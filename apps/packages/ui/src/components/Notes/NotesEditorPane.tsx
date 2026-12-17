@@ -33,11 +33,12 @@ import type { ActiveWikilinkQuery, WikilinkCandidate } from '@/components/Notes/
 import {
   MISSING_WIKILINK_PREVIEW_CLASSES,
   getActiveWikilinkQuery,
+  insertWikilinkAtCursor,
 } from '@/components/Notes/wikilinks'
 import { WikilinkSuggestionList } from '@/components/Notes/WikilinkSuggestionList'
 import NotesConflictDiffModal from '@/components/Notes/NotesConflictDiffModal'
 import NotesInspectorRail, { type NotesInspectorTab } from '@/components/Notes/NotesInspectorRail'
-import { handleSuggestionKey, isComposerComposing, useComposerCombobox } from '@/hooks/useComposerCombobox'
+import { handleSuggestionKey, isComposerComposing, useComposerCombobox, useSuggestionSelection } from '@/hooks/useComposerCombobox'
 import type {
   NoteTask,
   NoteTaskActivityEvent,
@@ -652,7 +653,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   const [inspectorTab, setInspectorTab] = React.useState<NotesInspectorTab>('all')
   const [richWikilinkQuery, setRichWikilinkQuery] = React.useState<ActiveWikilinkQuery | null>(null)
   const [richWikilinkDismissedKey, setRichWikilinkDismissedKey] = React.useState<string | null>(null)
-  const [requestedRichWikilinkIndex, setRichWikilinkIndex] = React.useState(0)
 
   const detectRichWikilink = React.useCallback(() => {
     if (editorDisabled || editorInputMode !== 'wysiwyg') {
@@ -719,9 +719,9 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     return counts
   }, [richWikilinkSuggestions])
 
-  React.useEffect(() => {
-    setRichWikilinkIndex(0)
-  }, [richWikilinkKey])
+  const [richWikilinkIndex, setRichWikilinkIndex] = useSuggestionSelection(
+    richWikilinkSuggestions, activeRichWikilink ? JSON.stringify([selectedId, richWikilinkKey]) : null
+  )
 
   const applyRichWikilinkSuggestion = React.useCallback(
     (candidate: WikilinkCandidate) => {
@@ -733,13 +733,11 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         return
       }
       const text = anchorNode.textContent || ''
-      const replacement = `[[${candidate.title}]]`
-      const nextText =
-        text.slice(0, activeRichWikilink.start) + replacement + text.slice(activeRichWikilink.end)
-      anchorNode.textContent = nextText
-      const nextOffset = activeRichWikilink.start + replacement.length
+      const ambiguous = (richWikilinkDisplayCounts.get(candidate.title.toLowerCase()) || 0) > 1
+      const next = insertWikilinkAtCursor(text, activeRichWikilink, candidate.title, ambiguous ? candidate.id : null)
+      anchorNode.textContent = next.content
       const range = document.createRange()
-      range.setStart(anchorNode, nextOffset)
+      range.setStart(anchorNode, next.cursor)
       range.collapse(true)
       sel.removeAllRanges()
       sel.addRange(range)
@@ -747,7 +745,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       setRichWikilinkDismissedKey(null)
       handleWysiwygInput({ currentTarget: container } as React.FormEvent<HTMLDivElement>)
     },
-    [activeRichWikilink, handleWysiwygInput, richEditorRef]
+    [activeRichWikilink, handleWysiwygInput, richEditorRef, richWikilinkDisplayCounts]
   )
   // Close the typed [[Title before leaving for the new note's draft (R2-LNK-05).
   // flushSync renders the closed link first, so the save on leaving includes it.
@@ -764,7 +762,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       }
     : undefined
 
-  const richWikilinkIndex = Math.min(requestedRichWikilinkIndex, Math.max(0, richWikilinkSuggestions.length - 1))
   const richWikilinkSuggestionsOpen =
     Boolean(activeRichWikilink) &&
     (richWikilinkSuggestions.length > 0 ||
@@ -793,6 +790,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       applyRichWikilinkSuggestion,
       handleWysiwygKeyDown,
       richWikilinkIndex,
+      setRichWikilinkIndex,
       richWikilinkKey,
       richWikilinkSuggestions,
     ]

@@ -7,7 +7,7 @@ import { requestScopeFields } from '@/services/tldw/domains/service-prompts'
 import { createServicePromptScopeChangedError } from '@/services/tldw/service-prompt-scope-error'
 import { connectionAuthoritiesMatch, deriveConnectionAuthorityId, deriveSingleUserApiKeyCredentialScope } from '@/services/chat-surface-scope'
 import { createNotesGraphAuthorityScope } from './useNotesGraphAuthorityScope'
-import { handleSuggestionKey, isComposerComposing } from '@/hooks/useComposerCombobox'
+import { handleSuggestionKey, isComposerComposing, useSuggestionSelection } from '@/hooks/useComposerCombobox'
 import { useDebounce } from '@/hooks/useDebounce'
 import type { NoteListItem } from '@/components/Notes/notes-manager-types'
 import type { ActiveWikilinkQuery, WikilinkCandidate, WikilinkResolutions } from '@/components/Notes/wikilinks'
@@ -110,7 +110,6 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
     noteRelations,
   } = deps
 
-  const [wikilinkSelectionIndex, setWikilinkSelectionIndex] = React.useState(0)
   const [dismissedWikilinkKey, setDismissedWikilinkKey] = React.useState<string | null>(null)
   // The Rich editor's [[query, so its suggestions search the whole library too (R2-LNK-01).
   const [richWikilinkQueryText, setRichWikilinkQueryText] = React.useState('')
@@ -303,6 +302,10 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
       .slice(0, WIKILINK_SUGGESTION_LIMIT)
   }, [activeWikilinkQuery, selectedId, serverLookupsEnabled, serverWikilinkCandidates, wikilinkCandidates])
 
+  const [wikilinkSelectionIndex, setWikilinkSelectionIndex] = useSuggestionSelection(
+    wikilinkSuggestions, activeWikilinkQuery ? JSON.stringify([selectedId, rawWikilinkKey]) : null
+  )
+
   const wikilinkSuggestionDisplayCounts = React.useMemo(() => {
     const counts = new Map<string, number>()
     for (const candidate of wikilinkSuggestions) {
@@ -396,7 +399,6 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
       )
       setContentDirty(next.content)
       setEditorCursorIndex(next.cursor)
-      setWikilinkSelectionIndex(0)
       window.requestAnimationFrame(() => {
         const textarea = contentTextareaRef.current
         if (!textarea) return
@@ -439,20 +441,13 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
         resizeEditorTextarea()
       })
     },
-    [activeWikilinkQuery, applyWikilinkSuggestion, content, contentTextareaRef, editorDisabled, rawWikilinkKey, resizeEditorTextarea, setContentDirty, setEditorCursorIndex, wikilinkSelectionIndex, wikilinkSuggestions]
+    [activeWikilinkQuery, applyWikilinkSuggestion, content, contentTextareaRef, editorDisabled, rawWikilinkKey, resizeEditorTextarea, setContentDirty, setEditorCursorIndex, setWikilinkSelectionIndex, wikilinkSelectionIndex, wikilinkSuggestions]
   )
 
   // Effects
   React.useEffect(() => {
-    setWikilinkSelectionIndex(0)
     setDismissedWikilinkKey((current) => (current && current === rawWikilinkKey ? current : null))
   }, [rawWikilinkKey])
-
-  React.useEffect(() => {
-    if (wikilinkSuggestions.length === 0) return
-    if (wikilinkSelectionIndex < wikilinkSuggestions.length) return
-    setWikilinkSelectionIndex(0)
-  }, [wikilinkSelectionIndex, wikilinkSuggestions.length])
 
   React.useEffect(() => {
     if (!usesLargePreviewGuardrails) {

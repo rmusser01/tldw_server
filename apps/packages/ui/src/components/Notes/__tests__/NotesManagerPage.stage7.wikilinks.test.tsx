@@ -201,8 +201,8 @@ vi.mock("@/components/Notes/NotesListPanel", () => ({
   default: () => <div data-testid="notes-list-panel" />
 }))
 
-const renderPage = () => {
-  const queryClient = new QueryClient({
+const renderPage = (client?: QueryClient) => {
+  const queryClient = client ?? new QueryClient({
     defaultOptions: {
       queries: { retry: false },
       mutations: { retry: false }
@@ -311,8 +311,8 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
   const getEditor = () =>
     screen.getByPlaceholderText("Write your note here... (Markdown supported)")
 
-  const openWikilink = async (mode: string, value: string) => {
-    renderPage()
+  const openWikilink = async (mode: string, value: string, queryClient?: QueryClient) => {
+    renderPage(queryClient)
     if (mode === "Markdown") {
       const textarea = getEditor()
       fireEvent.change(textarea, { target: { value } })
@@ -326,6 +326,28 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
     fireEvent.keyUp(editor, { key: value.slice(-1) })
     return editor
   }
+
+  it.each(["Markdown", "Rich"])("%s keeps the chosen wikilink when library results reorder", async mode => {
+    const client = new QueryClient()
+    const editor = await openWikilink(mode, "[[weekly", client)
+    const list = await screen.findByTestId("notes-wikilink-suggestions")
+    await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(2))
+    fireEvent.keyDown(editor, { key: "ArrowDown" })
+    const active = () => editor.getAttribute("aria-activedescendant")
+    expect(active()).toBe(within(list).getAllByRole("option")[1].id)
+    client.setQueriesData({ queryKey: ["notes-wikilink-suggest"] }, [
+      { id: FAR_NOTE_ID, title: "Weekly agenda" },
+      ...LIBRARY.filter(note => note.title === "Weekly sync")
+    ])
+    await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(3))
+    const chosen = within(list).getAllByRole("option")[2]
+    expect(active()).toBe(chosen.id)
+    expect(chosen).toHaveAttribute("aria-selected", "true")
+    fireEvent.keyDown(editor, { key: "Enter" })
+    const link = `[[id:${WEEKLY_NEW_ID}]]`
+    if (mode === "Markdown") expect(editor).toHaveValue(link)
+    else expect(editor).toHaveTextContent(link)
+  })
 
   it.each(["Markdown", "Rich"])("%s preserves native editing keys during wikilink selection", async (mode) => {
     const editor = await openWikilink(mode, "[[Li")
