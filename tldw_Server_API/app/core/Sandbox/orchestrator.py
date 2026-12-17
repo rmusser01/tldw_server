@@ -1152,7 +1152,8 @@ class SandboxOrchestrator:
         try:
             usage_users.update(uid.strip() for uid in self._store.usage_owner_ids() if uid.strip())
         except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("Unable to enumerate artifact usage owners: {}", type(exc).__name__)
+            # Owners with stored bytes but no artifact directory stay uncorrected until the next pass.
+            logger.warning("Unable to enumerate artifact usage owners: {}", type(exc).__name__)
 
         corrected_users = 0
         corrected_bytes = 0
