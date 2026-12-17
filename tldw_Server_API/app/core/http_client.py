@@ -71,6 +71,7 @@ from tldw_Server_API.app.core.Utils.backoff import (
 from tldw_Server_API.app.core.Utils.backoff import (
     parse_retry_after_seconds as _parse_retry_after_delay_seconds,
 )
+from tldw_Server_API.app.core.Utils.download_integrity import DownloadTransfer, strong_etag
 
 try:
     import httpx
@@ -122,6 +123,7 @@ except ImportError:  # pragma: no cover - optional dependency
 
 from tldw_Server_API.app.core.exceptions import (  # noqa: E402
     DownloadError,
+    DownloadQuotaError,
     EgressPolicyError,
     JSONDecodeError,
     NetworkError,
@@ -2431,7 +2433,7 @@ def _normalize_httpx_cache_value(value: Any) -> Any:
             return repr(value)
     if isinstance(value, ssl.SSLContext):
         return ("sslcontext", id(value))
-    return str(value)
+    return value
 
 
 def _httpx_cache_key(
@@ -2875,45 +2877,87 @@ def _check_cert_pins_for_url(
 # --------------------------------------------------------------------------------------
 
 
+def _httpx_proxy_options(
+    parameters: Mapping[str, inspect.Parameter],
+    proxies: str | dict[str, str],
+    options: dict[str, Any],
+    transport_factory: Callable[..., Any] | None,
+) -> dict[str, Any]:
+    """Translate validated proxy settings into one supported HTTPX routing policy."""
+    if options.get("transport") is not None:
+        raise ValueError("HTTPX proxy routes would bypass the supplied transport")
+    if isinstance(proxies, str):
+        if "proxy" in parameters:
+            return {"proxy": proxies}
+        if "proxies" in parameters:
+            return {"proxies": proxies}
+        routes = {"all://": proxies}
+    else:
+        routes = {}
+        for key, value in proxies.items():
+            scheme = key.lower().removesuffix("://")
+            pattern = f"{scheme}://"
+            if scheme not in {"http", "https", "all"} or pattern in routes or not value:
+                raise ValueError("Invalid or duplicate HTTPX proxy scheme")
+            routes[pattern] = value
+        if "proxies" in parameters and "proxy" not in parameters:
+            return {"proxies": routes}
+
+    if "mounts" not in parameters or transport_factory is None:
+        raise TypeError("HTTPX constructor cannot represent the requested proxy routes")
+    settings = {k: options[k] for k in ("verify", "trust_env", "limits", "http2") if k in options}
+    result: dict[str, Any] = {}
+    if settings.get("trust_env", True):
+        # HTTPX otherwise adds environment mounts, including more specific NO_PROXY
+        # routes. Preserve environment CA selection without overriding explicit routes.
+        result["transport"] = transport_factory(**settings)
+    result["mounts"] = {pattern: transport_factory(proxy=url, **settings) for pattern, url in routes.items()}
+    return result
+
+
 def _instantiate_client(factory: Callable[..., _Client], kwargs: dict[str, Any]) -> _Client:
-    """Instantiate httpx client tolerating version differences in kwargs.
-
-    On TypeError mentioning an unexpected keyword argument, remove that kwarg
-    and retry. This also supports tests that stub `httpx.Client` with a minimal
-    constructor accepting only a subset (e.g., just `timeout`).
-    """
-    import re as _re
-
+    """Construct once. Never interpret an internal TypeError as an unsupported option."""
     from tldw_Server_API.app.core.Utils.egress import public_url_policy_active
 
-    while True:
+    parameters = inspect.signature(factory).parameters
+    accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+    # Simple fetch supplies only a subset of these keys. The convenience
+    # factories also request defaults by passing None. Never filter an explicit
+    # option just because a partial constructor does not declare it.
+    supported = set(kwargs if accepts_kwargs else parameters)
+    if public_url_policy_active():
+        supported.update({"headers", "trust_env"})
+    defaults = {key for key, value in kwargs.items() if value is None and key in supported}
+    options = {key: value for key, value in kwargs.items() if value is not None}
+    proxies = options.pop("proxies", None)
+    if "trust_env" in defaults:
+        options["trust_env"] = DEFAULT_TRUST_ENV
+    if "timeout" in defaults:
+        options["timeout"] = (
+            _httpx_timeout_from_defaults() if hasattr(_resolve_httpx(), "Timeout") else DEFAULT_READ_TIMEOUT
+        )
+    if "limits" in defaults and (limits := _httpx_limits_default()) is not None:
+        options["limits"] = limits
+    if "http2" in defaults:
+        options["http2"] = True
+    if "follow_redirects" in defaults:
+        options["follow_redirects"] = False
+    if "headers" in defaults or "headers" in options:
+        options["headers"] = {**_build_default_headers(), **(options.get("headers") or {})}
+    if "event_hooks" not in supported:
+        options.pop("event_hooks", None)
+
+    if options.get("http2"):
         try:
-            return factory(**kwargs)
-        except TypeError as e:
-            msg = str(e)
-            # Look for patterns like: "unexpected keyword argument 'foo'"
-            m = _re.search(r"unexpected keyword argument ['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]", msg)
-            key = m.group(1) if m else None
-            if public_url_policy_active() and (key in {"trust_env", "headers", "transport", "verify"} or key is None):
-                raise
-            if key and key in kwargs:
-                kwargs.pop(key, None)
-                continue
-            # Fallback: remove commonly problematic kwargs if present, then retry once
-            removed_any = False
-            for k in ["limits", "http2", "proxies", "headers", "transport", "trust_env", "base_url", "verify"]:
-                if k in kwargs:
-                    kwargs.pop(k, None)
-                    removed_any = True
-            if removed_any:
-                continue
-            raise
-        except ImportError as e:
-            # Gracefully disable http2 if h2 not installed
-            if "Using http2=True" in str(e) and kwargs.get("http2"):
-                kwargs["http2"] = False
-                continue
-            raise
+            import h2  # noqa: F401 -- importing h2 verifies HTTP/2 support before client construction
+        except ImportError:
+            options["http2"] = False
+
+    if proxies:
+        hx = _resolve_httpx()
+        transport_name = "AsyncHTTPTransport" if factory is getattr(hx, "AsyncClient", None) else "HTTPTransport"
+        options.update(_httpx_proxy_options(parameters, proxies, options, getattr(hx, transport_name, None)))
+    return factory(**options)
 
 
 def create_async_client(
@@ -2922,56 +2966,36 @@ def create_async_client(
     limits: httpx.Limits | None = None,
     base_url: str | None = None,
     proxies: str | dict[str, str] | None = None,
-    trust_env: bool = DEFAULT_TRUST_ENV,
-    http2: bool = True,
+    trust_env: bool | None = None,
+    http2: bool | None = None,
     http3: bool = False,  # placeholder for future
     headers: dict[str, str] | None = None,
-    transport: httpx.BaseTransport | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
     enforce_tls_min_version: bool = ENFORCE_TLS_MIN,
     tls_min_version: str = TLS_MIN_VERSION,
     cert_pinning: dict[str, set[str]] | None = None,
     verify: bool | str | ssl.SSLContext | None = None,
 ) -> httpx.AsyncClient:
+    """Create a client with optional allowlisted proxy URLs by scheme.
+
+    A proxy and a custom transport are mutually exclusive. Omitted options
+    use the configured environment policy and enable HTTP/2 when available.
+    """
     _hx = _resolve_httpx()
     if _hx is None:  # pragma: no cover
         raise RuntimeError("httpx is not available")  # noqa: TRY003
     _validate_proxies_or_raise(proxies)
-    # Build a timeout value tolerant of stubbed httpx without Timeout class
-    to: float | httpx.Timeout
-    if isinstance(timeout, httpx.Timeout):
-        to = timeout
-    elif hasattr(_hx, "Timeout"):
-        try:
-            to = (
-                timeout
-                if isinstance(timeout, _hx.Timeout)
-                else (timeout if timeout is not None else _httpx_timeout_from_defaults())
-            )
-        except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-            to = timeout if timeout is not None else DEFAULT_READ_TIMEOUT
-        if not isinstance(to, getattr(_hx, "Timeout", object)):
-            try:
-                to = _hx.Timeout(float(to) if isinstance(to, (int, float)) else DEFAULT_READ_TIMEOUT)
-            except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                to = float(timeout) if isinstance(timeout, (int, float)) else DEFAULT_READ_TIMEOUT
-    else:
-        to = float(timeout) if isinstance(timeout, (int, float)) else DEFAULT_READ_TIMEOUT
-    hdrs = _build_default_headers()
-    if headers:
-        hdrs.update(headers)
     verify_ctx = _build_ssl_context(enforce_tls_min_version, tls_min_version)
     kwargs: dict[str, Any] = {
-        "timeout": to,
+        "timeout": timeout,
+        "limits": limits,
         "trust_env": trust_env,
         "http2": http2,
         "proxies": proxies,
-        "headers": hdrs,
+        "headers": headers,
         "transport": transport,
     }
     kwargs["event_hooks"] = {"response": [_capture_error_body_hook_async]}
-    lim = limits or _httpx_limits_default()
-    if lim is not None:
-        kwargs["limits"] = lim
     if verify is not None:
         kwargs["verify"] = verify
     elif verify_ctx is not None:
@@ -3001,58 +3025,38 @@ def create_client(
     limits: httpx.Limits | None = None,
     base_url: str | None = None,
     proxies: str | dict[str, str] | None = None,
-    trust_env: bool = DEFAULT_TRUST_ENV,
-    http2: bool = True,
+    trust_env: bool | None = None,
+    http2: bool | None = None,
     http3: bool = False,  # placeholder for future
     headers: dict[str, str] | None = None,
     transport: httpx.BaseTransport | None = None,
-    follow_redirects: bool = False,
+    follow_redirects: bool | None = None,
     enforce_tls_min_version: bool = ENFORCE_TLS_MIN,
     tls_min_version: str = TLS_MIN_VERSION,
     cert_pinning: dict[str, set[str]] | None = None,
     verify: bool | str | ssl.SSLContext | None = None,
 ) -> httpx.Client:
+    """Create a client with optional allowlisted proxy URLs by scheme.
+
+    A proxy and a custom transport are mutually exclusive. Omitted options
+    use the configured environment policy and enable HTTP/2 when available.
+    """
     _hx = _resolve_httpx()
     if _hx is None:  # pragma: no cover
         raise RuntimeError("httpx is not available")  # noqa: TRY003
     _validate_proxies_or_raise(proxies)
-    # Build a timeout value tolerant of stubbed httpx without Timeout class
-    to: float | httpx.Timeout
-    if isinstance(timeout, httpx.Timeout):
-        to = timeout
-    elif hasattr(_hx, "Timeout"):
-        try:
-            to = (
-                timeout
-                if isinstance(timeout, _hx.Timeout)
-                else (timeout if timeout is not None else _httpx_timeout_from_defaults())
-            )
-        except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-            to = timeout if timeout is not None else DEFAULT_READ_TIMEOUT
-        if not isinstance(to, getattr(_hx, "Timeout", object)):
-            try:
-                to = _hx.Timeout(float(to) if isinstance(to, (int, float)) else DEFAULT_READ_TIMEOUT)
-            except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                to = float(timeout) if isinstance(timeout, (int, float)) else DEFAULT_READ_TIMEOUT
-    else:
-        to = float(timeout) if isinstance(timeout, (int, float)) else DEFAULT_READ_TIMEOUT
-    hdrs = _build_default_headers()
-    if headers:
-        hdrs.update(headers)
     verify_ctx = _build_ssl_context(enforce_tls_min_version, tls_min_version)
     kwargs: dict[str, Any] = {
-        "timeout": to,
+        "timeout": timeout,
+        "limits": limits,
         "trust_env": trust_env,
         "http2": http2,
         "proxies": proxies,
-        "headers": hdrs,
+        "headers": headers,
         "transport": transport,
         "follow_redirects": follow_redirects,
     }
     kwargs["event_hooks"] = {"response": [_capture_error_body_hook]}
-    lim = limits or _httpx_limits_default()
-    if lim is not None:
-        kwargs["limits"] = lim
     if verify is not None:
         kwargs["verify"] = verify
     elif verify_ctx is not None:
@@ -7066,6 +7070,11 @@ def download(
     max_bytes_total: int | None = None,
     require_content_type: str | None = None,
 ) -> Path:
+    """Publish only a complete, validated response by replacing the destination.
+
+    A partial file can resume with a full checksum or a strong If-Range ETag.
+    Retries reuse strong response ETags. Unverified partials restart in full.
+    """
     if httpx is None:  # pragma: no cover
         raise RuntimeError("httpx is not available")  # noqa: TRY003
     dns_pin_cache: dict[str, tuple[str, ...]] = {}
@@ -7081,6 +7090,8 @@ def download(
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = dest_path.with_suffix(dest_path.suffix + ".part")
 
+    if_range = next((v for k, v in (headers or {}).items() if k.lower() == "if-range"), None)
+    transfer = DownloadTransfer(tmp_path, resume, checksum, checksum_alg, max_bytes_total, strong_etag(if_range))
     retry = retry or RetryPolicy()
 
     need_close = False
@@ -7096,22 +7107,11 @@ def download(
         for attempt in range(1, attempts + 1):
             _validate_egress_or_raise(url, dns_pin_cache=dns_pin_cache)
             req_headers = _inject_trace_headers(headers)
-            # Basic resume support
-            existing = 0
-            if resume and tmp_path.exists():
-                try:
-                    existing = tmp_path.stat().st_size
-                except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                    existing = 0
-                if existing > 0:
-                    req_headers = dict(req_headers)
-                    req_headers["Range"] = f"bytes={existing}-"
-            # Enforce disk quota if resuming
-            if max_bytes_total is not None and existing > max_bytes_total:
-                raise DownloadError("Disk quota exceeded before download")  # noqa: TRY003
-
+            if resume:
+                req_headers = _force_identity_accept_encoding(req_headers)
             last_exc: BaseException | None = None
             try:
+                transfer.prepare(req_headers)
                 # Optional cert pinning
                 try:
                     pins_map = cert_pinning or _get_client_cert_pins(sc)
@@ -7149,43 +7149,9 @@ def download(
                             ctype = (resp.headers.get("content-type") or "").lower()
                             if require_content_type.lower() not in ctype:
                                 raise DownloadError("Unexpected Content-Type")  # noqa: TRY003
-                        hasher = hashlib.new(checksum_alg) if checksum else None
-                        mode = "ab" if (resume and existing > 0 and resp.status_code == 206) else "wb"
-                        with open(tmp_path, mode) as f:
-                            written = existing if (resume and mode == "ab") else 0
-                            for chunk in resp.iter_bytes():
-                                if not chunk:
-                                    continue
-                                if max_bytes_total is not None and written + len(chunk) > max_bytes_total:
-                                    raise DownloadError("Disk quota exceeded")  # noqa: TRY003
-                                f.write(chunk)
-                                if hasher is not None:
-                                    hasher.update(chunk)
-                                written += len(chunk)
-                        # Validate checksum
-                        if checksum and hasher is not None:
-                            hex_val = hasher.hexdigest()
-                            if hex_val.lower() != checksum.lower():
-                                raise DownloadError("Checksum validation failed")  # noqa: TRY003
-                        # Validate content-length if present (when not resuming)
-                        clen = resp.headers.get("content-length")
-                        if clen and not resume:
-                            try:
-                                if tmp_path.stat().st_size != int(clen):
-                                    raise DownloadError("Content-Length mismatch")  # noqa: TRY003
-                            except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:  # noqa: TRY203
-                                raise
-                        tmp_path.replace(dest_path)
-                        # per-request structured log
-                        _log_outbound_request(
-                            method="GET",
-                            url=resp.request.url if hasattr(resp.request, "url") else url,
-                            status_code=int(resp.status_code),
-                            start_time=t0,
-                            attempt=attempt,
-                            last_retry_delay_s=sleep_s,
-                        )
-                        return dest_path
+                        if resume and _uses_compressed_content_encoding(resp.headers):
+                            raise DownloadError("Unexpected Content-Encoding for resumable download")
+                        transfer.write(resp)
                     else:
                         should, rsn = _should_retry("GET", resp.status_code, None, retry)
                         if not should or attempt == attempts:
@@ -7212,14 +7178,25 @@ def download(
                             except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
                                 pass
                         continue
-            except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS as e:
+                tmp_path.replace(dest_path)
+                # per-request structured log
+                _log_outbound_request(
+                    method="GET",
+                    url=resp.request.url if hasattr(resp.request, "url") else url,
+                    status_code=int(resp.status_code),
+                    start_time=t0,
+                    attempt=attempt,
+                    last_retry_delay_s=sleep_s,
+                )
+                return dest_path
+            except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
                 last_exc = e
 
             if last_exc is not None:
                 should, rsn = _should_retry("GET", None, last_exc, retry)
-                if not should or attempt == attempts:
+                if not should or attempt == attempts or isinstance(last_exc, DownloadQuotaError):
                     try:
-                        if tmp_path.exists() and (not resume or attempt == attempts):
+                        if tmp_path.exists():
                             tmp_path.unlink()
                     except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
                         pass
@@ -7236,6 +7213,10 @@ def download(
                     if isinstance(last_exc, DownloadError):
                         raise last_exc
                     raise DownloadError(str(last_exc))
+                if isinstance(last_exc, DownloadError):
+                    # Invalid bytes or metadata cannot be the prefix of another attempt.
+                    tmp_path.unlink(missing_ok=True)
+                    transfer.etag = None
                 with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                     get_metrics_registry().increment("http_client_retries_total", 1, labels={"reason": rsn})
                 delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
