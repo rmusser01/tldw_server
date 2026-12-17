@@ -78,7 +78,11 @@ def runtime(monkeypatch):
         AutoModelForCausalLM=Mock(from_pretrained=Mock(return_value=model)),
     )
     monkeypatch.setitem(sys.modules, "transformers", modules)
-    monkeypatch.setattr(dia_adapter, "torch", SimpleNamespace(no_grad=nullcontext, manual_seed=Mock()))
+    # Other suites can install torch.Tensor = object during collection. SciPy
+    # then treats NumPy samples as tensors when resampling reference audio.
+    torch_stub = SimpleNamespace(Tensor=type("Tensor", (), {}), no_grad=nullcontext, manual_seed=Mock())
+    monkeypatch.setitem(sys.modules, "torch", torch_stub)
+    monkeypatch.setattr(dia_adapter, "torch", torch_stub)
     adapter = dia_adapter.DiaAdapter({"dia_device": "cpu", "dia_auto_download": False, "dia_sample_rate": 24000})
     return adapter, processor, model, loader
 
