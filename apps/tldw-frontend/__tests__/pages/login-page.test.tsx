@@ -15,7 +15,10 @@ vi.mock("@/services/tldw/deployment-mode", () => ({
   isHostedTldwDeployment: () => deploymentMock.hosted
 }))
 
-const clientMock = vi.hoisted(() => ({ getConfig: vi.fn(), getFirstRunMetadata: vi.fn(), updateConfig: vi.fn() }))
+const configServiceMock = vi.hoisted(() => ({ getConfig: vi.fn(), updateConfig: vi.fn() }))
+vi.mock("@/services/tldw/config-service", () => ({ tldwConfigService: configServiceMock }))
+// First-run discovery is the page's one reason to load the API client.
+const clientMock = vi.hoisted(() => ({ getFirstRunMetadata: vi.fn() }))
 vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: clientMock }))
 
 const authMock = vi.hoisted(() => ({ login: vi.fn(), requestMagicLink: vi.fn(), requestPasswordReset: vi.fn() }))
@@ -51,7 +54,7 @@ describe("LoginPage (#2919)", () => {
     localStorage.clear()
     deploymentMock.hosted = false
     clientMock.getFirstRunMetadata.mockReset().mockRejectedValue(new Error("Discovery unavailable"))
-    clientMock.getConfig.mockResolvedValue({
+    configServiceMock.getConfig.mockResolvedValue({
       serverUrl: "http://127.0.0.1:8001",
       authMode: "multi-user"
     })
@@ -184,7 +187,7 @@ describe("LoginPage (#2919)", () => {
   })
 
   it("redirects to settings when no multi-user server is configured", async () => {
-    clientMock.getConfig.mockResolvedValue({
+    configServiceMock.getConfig.mockResolvedValue({
       serverUrl: "http://127.0.0.1:8000",
       authMode: "single-user"
     })
@@ -197,11 +200,11 @@ describe("LoginPage (#2919)", () => {
   })
 
   it("discovers a fresh multi-user server before rendering sign-in", async () => {
-    clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8001", authMode: "single-user" })
+    configServiceMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8001", authMode: "single-user" })
     clientMock.getFirstRunMetadata.mockResolvedValue({ auth_mode: "multi_user" })
     render(<LoginPage />)
     expect(await screen.findByRole("heading", { name: "Sign in to tldw" })).toBeInTheDocument()
-    expect(clientMock.updateConfig).toHaveBeenCalledWith({ authMode: "multi-user" })
+    expect(configServiceMock.updateConfig).toHaveBeenCalledWith({ authMode: "multi-user" })
   })
 
   it("explains a sign-out caused by a newer sign-in", async () => {

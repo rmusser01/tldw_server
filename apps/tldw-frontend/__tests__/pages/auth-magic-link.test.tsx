@@ -16,8 +16,14 @@ vi.mock("@/services/tldw/deployment-mode", () => ({
   isHostedTldwDeployment: () => deploymentMock.hosted
 }))
 
-const clientMock = vi.hoisted(() => ({ getConfig: vi.fn() }))
-vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: clientMock }))
+const configServiceMock = vi.hoisted(() => ({ getConfig: vi.fn() }))
+vi.mock("@/services/tldw/config-service", () => ({ tldwConfigService: configServiceMock }))
+// The session line is context read from the stored config; the page must not load the whole API client for it.
+vi.mock("@/services/tldw/TldwApiClient", () => ({
+  get tldwClient() {
+    throw new Error("auth-magic-link must read its config through tldwConfigService")
+  }
+}))
 
 const authMock = vi.hoisted(() => ({
   getCurrentUser: vi.fn(),
@@ -54,7 +60,7 @@ describe("/auth/magic-link", () => {
     routerMock.isReady = true
     routerMock.query = { token: link({ email: "alice@example.com", user_id: 7 }) }
     routerMock.replace.mockReset().mockResolvedValue(true)
-    clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user" })
+    configServiceMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user" })
     authMock.getCurrentUser.mockReset()
     authMock.verifyMagicLink.mockResolvedValue({ access_token: "a", token_type: "bearer" })
     authMock.requestMagicLink.mockResolvedValue("If the account exists, a sign-in link has been sent")
@@ -65,7 +71,7 @@ describe("/auth/magic-link", () => {
     render(<MagicLinkPage />)
     expect(await screen.findByRole("button", { name: "Sign in" })).toBeEnabled()
     // The page's on-demand code has run: its config read on mount, then a flush.
-    await waitFor(() => expect(clientMock.getConfig).toHaveBeenCalled())
+    await waitFor(() => expect(configServiceMock.getConfig).toHaveBeenCalled())
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
     expect(authMock.verifyMagicLink).not.toHaveBeenCalled()
     expect(routerMock.replace).toHaveBeenCalledWith("/auth/magic-link", undefined, { shallow: true })
@@ -152,7 +158,7 @@ describe("/auth/magic-link", () => {
 
   it("says when this browser is signed in to another account", async () => {
     routerMock.query = { token: link({ email: "alice@example.com", user_id: 7 }) }
-    clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
+    configServiceMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
       accessToken: link({ sub: "9", username: "old-username" }) })
     authMock.getCurrentUser.mockResolvedValue({ id: 9, username: "mallory", is_active: true })
     render(<MagicLinkPage />)
@@ -161,7 +167,7 @@ describe("/auth/magic-link", () => {
   })
 
   it("says when this browser is already signed in to the link's account", async () => {
-    clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
+    configServiceMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
       accessToken: link({ sub: "7", username: "alice" }) })
     authMock.getCurrentUser.mockResolvedValue({ id: 7, username: "alice", is_active: true })
     render(<MagicLinkPage />)
@@ -192,7 +198,7 @@ describe("/auth/magic-link", () => {
   it("redeems from a fresh browser whose seeded config says single-user", async () => {
     const token = link({ email: "alice@example.com", user_id: 7 })
     routerMock.query = { token }
-    clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "single-user" })
+    configServiceMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "single-user" })
     await clickSignIn()
     await waitFor(() => expect(authMock.verifyMagicLink).toHaveBeenCalledWith(token, undefined))
   })
@@ -411,7 +417,7 @@ describe("/auth/magic-link", () => {
 
   it("keeps the session line when the access token has expired and the refresh token has not", async () => {
     // The usual state of a browser left alone for half an hour: the next request renews the access token.
-    clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
+    configServiceMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
       accessToken: link({ sub: "8", username: "bob", exp: 1 }),
       refreshToken: link({ sub: "8", exp: Math.floor(Date.now() / 1000) + 600 }) })
     authMock.getCurrentUser.mockResolvedValue({ id: 8, username: "bob", is_active: true })
@@ -423,18 +429,18 @@ describe("/auth/magic-link", () => {
     ["has no refresh token", undefined],
     ["has an expired refresh token", link({ sub: "8", exp: 2 })]
   ])("shows no session line when this browser's token has expired and it %s", async (_case, refreshToken) => {
-    clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
+    configServiceMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
       accessToken: link({ sub: "8", username: "bob", exp: 1 }), refreshToken })
     render(<MagicLinkPage />)
     await screen.findByRole("button", { name: "Sign in" })
-    await waitFor(() => expect(clientMock.getConfig).toHaveBeenCalled())
+    await waitFor(() => expect(configServiceMock.getConfig).toHaveBeenCalled())
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
     expect(screen.queryByText(/This browser is signed in to/)).toBeNull()
     expect(authMock.getCurrentUser).not.toHaveBeenCalled()
   })
 
   it("omits the session hint when the server has ended a locally unexpired session", async () => {
-    clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
+    configServiceMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",
       accessToken: link({ sub: "7", username: "alice", exp: Math.floor(Date.now() / 1000) + 600 }) })
     authMock.getCurrentUser.mockRejectedValue(refusal(401, "The session has ended"))
     await act(async () => {

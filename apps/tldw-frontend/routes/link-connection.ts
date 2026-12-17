@@ -29,13 +29,15 @@ const deploymentServerUrl = async (): Promise<string | null> => {
  * as before.
  */
 export const linkConnection = async (): Promise<AuthConnectionAttempt | undefined> => {
-  const { tldwClient } = await import("@/services/tldw/TldwApiClient")
-  if (await tldwClient.getConfig()) return undefined
+  // Loaded on demand, as the API client was: imported statically, the service adds about
+  // 20 KB gzip to a route's first-load JS, and the app shell has already loaded it.
+  const { tldwConfigService } = await import("@/services/tldw/config-service")
+  if (await tldwConfigService.getConfig()) return undefined
   const serverUrl = await deploymentServerUrl()
   if (!serverUrl) return undefined
   const target = { serverUrl, authMode: "multi-user" as const }
   // Two tabs can open mailed links at once: the other one may have connected while the address was resolved.
-  if (await tldwClient.getConfig()) return undefined
-  await tldwClient.updateConfig(target)
+  if (await tldwConfigService.getConfig()) return undefined
+  await tldwConfigService.updateConfig(target)
   return { target }
 }
