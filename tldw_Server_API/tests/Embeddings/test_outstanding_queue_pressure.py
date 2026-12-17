@@ -79,6 +79,32 @@ async def test_only_the_configured_groups_unacknowledged_suffix_counts(configure
         assert redis.reads
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failed_read,lag,expected_depth",
+    [("xpending", 1, 2), ("xrange", 1, 1), ("xrevrange", None, 1)],
+)
+async def test_followup_timeout_preserves_known_queue_pressure(configured, monkeypatch, failed_read, lag, expected_depth):
+    redis = History(lag)
+
+    async def timeout(*args, **kwargs):
+        raise TimeoutError("Redis read timed out")
+
+    async def acknowledged(name, group):
+        return {"pending": 0, "min": None, "max": None}
+
+    if failed_read == "xrange":
+        # Only the unread entry remains, so XRANGE is needed for its age.
+        monkeypatch.setattr(redis, "xpending", acknowledged)
+    monkeypatch.setattr(redis, failed_read, timeout)
+
+    snapshot = await embeddings_requests._build_orchestrator_snapshot(redis, NOW)
+    assert snapshot["queues"][STREAM] == expected_depth
+    if failed_read == "xrevrange":
+        assert snapshot["ages"][STREAM] == 5.0
+    assert (await orchestrator_depth_and_age(redis, stop_at=expected_depth))[0] == expected_depth
+
+
 def test_live_redis_keeps_history_but_only_counts_delivery_work(redis_client, configured, admin_user):
     redis = redis_client.client
     run = redis_client.run
