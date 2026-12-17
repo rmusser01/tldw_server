@@ -331,3 +331,4 @@ async def test_pending_stream_retains_original_codec_and_model(runtime):
     replacement.generate.assert_not_called()
     assert processor.output_shapes == [(1, 2, 2)]
     assert adapter.processor.output_shapes == []
+    assert processor.threads and threading.get_ident() not in processor.threads
