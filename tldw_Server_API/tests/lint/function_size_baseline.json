@@ -489,11 +489,6 @@
     "params": 27,
     "reason": null
   },
-  "tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink:FileValidator.validate_archive_contents": {
-    "lines": 319,
-    "params": 3,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib:process_single_video": {
     "lines": 447,
     "params": 30,
@@ -613,11 +608,6 @@
     "lines": 554,
     "params": 2,
     "reason": "TASK-13950.27 PR H: a moderation refusal is an IGNORE ExpectedToolFailure like a quota refusal (+5 lines)"
-  },
-  "tldw_Server_API.app.core.MCP_unified.tool_execution.security:ToolExecutionSecurity.prepare_tool_call": {
-    "lines": 381,
-    "params": 5,
-    "reason": null
   },
   "tldw_Server_API.app.core.Metrics.metrics_manager:MetricsRegistry._register_standard_metrics": {
     "lines": 1596,
