@@ -46,6 +46,8 @@ Note: This README follows the project-wide template to help contributors quickly
   - `jwt_service.JWTService` issues/verifies tokens, password reset/email verification/virtual access tokens.
   - `session_manager.SessionManager` manages session lifecycle and revocation.
   - `password_service.PasswordService` handles Argon2id hashing and strength validation.
+  - The HTTP reset and `reset_admin_password` command write the password and revoke the account's sessions in one transaction. A sign-out failure rolls back the database changes. Retry the reset after resolving the failure. Cached revocation entries can still sign a session out.
+  - After that transaction, the command clears any security lock and optionally turns off MFA with `--disable-mfa`. If either step fails, it reports that the password changed and exits with status 1.
   - `api_key_manager` and `virtual_keys` provide API/Virtual key issuance, rotation, validation, and budgets.
   - `rate_limiter.RateLimiter` enforces token-bucket limits and lockouts; `quotas` records usage.
   - `orgs_teams`, `rbac`, `permissions`, `org_rbac` provide RBAC resolution and checks.
