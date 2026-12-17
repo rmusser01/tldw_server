@@ -282,3 +282,12 @@ Notes
 | chatllm   | Remote/Managed/CLI | Server-owned ChatLLM OCR          | Backend-local page concurrency cap 1 by default |
 
 Note: VCS installs (extras) require `git` and network. For airgapped deployments, install upstream repos manually, then install this project without the extras.
+
+## Nemotron Parse image sizing
+
+Local and remote inference use the same prepared image. The default
+`NEMOTRON_RESIZE_MODE=fit_max` shrinks pages to fit within 1648 × 2048
+pixels without enlarging smaller pages. `fit_range` also tries to reach
+1024 × 1280 pixels. When those ranges conflict, the maximum dimensions
+take priority. Both modes preserve aspect ratio to pixel rounding.
+`none` passes the original bytes through without resizing.
