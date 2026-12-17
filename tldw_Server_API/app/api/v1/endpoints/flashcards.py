@@ -857,6 +857,7 @@ def create_deck(payload: DeckCreate, db: CharactersRAGDB = Depends(get_chacha_db
 def list_decks(
     request: Request,
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    request_scope: ScopeContext | None = Depends(get_scope),
     include_deleted: bool = False,
     workspace_id: Optional[str] = None,
     include_workspace_items: bool = False,
@@ -867,8 +868,7 @@ def list_decks(
     try:
         shared_user_id: int | None = None
         if shared_with_me:
-            scope = get_scope()
-            candidate_uid = getattr(scope, "user_id", None)
+            candidate_uid = getattr(request_scope, "user_id", None)
             if candidate_uid is None:
                 candidate_uid = getattr(request.state, "user_id", None)
             if candidate_uid is not None:

@@ -219,10 +219,6 @@
     "calls": 1,
     "reason": null
   },
-  "api/v1/endpoints/media/document_references.py": {
-    "calls": 3,
-    "reason": null
-  },
   "api/v1/endpoints/media/document_rendering.py": {
     "calls": 1,
     "reason": "TASK-13950.20: the counter now also counts first-party module-attribute getter calls and the api/v1/utils modules"
@@ -236,8 +232,8 @@
     "reason": null
   },
   "api/v1/endpoints/media/navigation.py": {
-    "calls": 1,
-    "reason": null
+    "calls": 2,
+    "reason": "moved from api/v1/endpoints/media/document_references.py (#4223/#4259); get_cache_client() probes Redis, so it stays a lazy call"
   },
   "api/v1/endpoints/media/transcription_models.py": {
     "calls": 1,
@@ -412,8 +408,8 @@
     "reason": null
   },
   "api/v1/utils/cache.py": {
-    "calls": 3,
-    "reason": "TASK-13950.20: the counter now also counts first-party module-attribute getter calls and the api/v1/utils modules"
+    "calls": 5,
+    "reason": "TASK-13950.20: the counter now also counts first-party module-attribute getter calls and the api/v1/utils modules; moved from api/v1/endpoints/media/document_references.py (#4223/#4259); get_cache_client() probes Redis, so it stays a lazy call"
   },
   "api/v1/utils/chatops/discord_support.py": {
     "calls": 2,
