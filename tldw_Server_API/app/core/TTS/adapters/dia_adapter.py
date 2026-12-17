@@ -486,8 +486,8 @@ class DiaAdapter(TTSAdapter):
                 })
         else:
             # Treat as single speaker or auto-detect
-            if self.auto_detect_speakers:
-                # Simple heuristic: split on quotation marks
+            if self.auto_detect_speakers and not text.lstrip().startswith(("[S1]", "[S2]")):
+                # Quotation marks only imply speaker changes in untagged dialogue.
                 segments = self._split_on_quotes(text)
                 for i, segment in enumerate(segments):
                     if segment.strip():
@@ -629,7 +629,12 @@ class DiaAdapter(TTSAdapter):
             inputs = processor(text=text, return_tensors="pt", padding=True, **prompt).to(self.device)
             prompt_len = None
             if prompt:
-                prompt_len = processor.get_audio_prompt_len(inputs["decoder_attention_mask"])
+                # A mask alone can report a valid length without conditioning the model.
+                codes = inputs.get("decoder_input_ids")
+                mask = inputs.get("decoder_attention_mask")
+                shape = getattr(codes, "shape", ())
+                if mask is not None and shape and all(shape):
+                    prompt_len = processor.get_audio_prompt_len(mask)
                 if not isinstance(prompt_len, int) or prompt_len <= 1:
                     raise TTSInvalidVoiceReferenceError("Dia failed to encode reference audio", provider=self.provider_name)
             if request.seed is not None:

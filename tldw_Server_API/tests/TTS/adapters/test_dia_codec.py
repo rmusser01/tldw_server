@@ -273,3 +273,31 @@ async def test_decode_uses_the_processor_that_encoded_the_request(runtime):
     audio = adapter._synthesize(request.text, request)
     assert audio.size == tokens.size * 8000
     assert processor.output_shapes == [tokens.shape]
+
+
+@pytest.mark.parametrize("with_reference", [False, True])
+async def test_native_speaker_tags_survive_quoted_text(runtime, with_reference):
+    adapter, processor, _ = await initialized(runtime)
+    text = """[S2] I'm here, aren't I? [S1] She said "yes"."""
+    request = TTSRequest(
+        text=text, voice_reference=reference(200) if with_reference else None, format=AudioFormat.PCM, stream=False
+    )
+    await adapter.generate(request)
+    assert processor.texts == [text]
+
+
+@pytest.mark.parametrize(
+    "encoded",
+    [
+        Inputs(decoder_input_ids=None, decoder_attention_mask=[1, 1, 1]),
+        Inputs(decoder_input_ids=np.empty((1, 0, 9)), decoder_attention_mask=[1, 1, 1]),
+        Inputs(decoder_input_ids=np.ones((1, 3, 9))),
+    ],
+)
+async def test_incomplete_conditioning_is_rejected_before_generation(runtime, monkeypatch, encoded):
+    adapter, _, model = await initialized(runtime)
+    monkeypatch.setattr(Processor, "__call__", lambda self, **kwargs: encoded)
+    request = TTSRequest(text="[S1] Hello", voice_reference=reference(200), format=AudioFormat.PCM, stream=False)
+    with pytest.raises(TTSInvalidVoiceReferenceError):
+        await adapter.generate(request)
+    model.generate.assert_not_called()
