@@ -820,6 +820,8 @@ async def test_legacy_bootstrap_retains_original_base_and_reuses_on_retry(repo, 
         {"prototype_session_id": " "},
         {"prototype_session_id": "missing-session"},
         {"actor_user_id": None},
+        {"actor_user_id": True},
+        {"actor_user_id": 1.5},
         {"actor_type": "internal_collaborator", "actor_user_id": 2},
         {"share_link_id": 71},
         {"base_snapshot_id": None},
@@ -856,3 +858,38 @@ async def test_pinned_job_cannot_select_another_branch_or_create_one(repo, proto
     assert exc.value.retryable is False
     rows = await repo.list_sessions_for_workspace(workspace["id"], include_revoked=True)
     assert {row["id"] for row in rows} == {owner["session"]["id"], reviewer["session"]["id"]}
+
+
+@pytest.mark.asyncio
+async def test_pinned_external_job_does_not_round_share_link_id(repo, prototype_db):
+    from tldw_Server_API.app.core.exceptions import PrototypeJobPayloadError
+    from tldw_Server_API.app.core.Prototype_Workspaces.jobs_worker import handle_prototype_job
+    from tldw_Server_API.app.core.Prototype_Workspaces.service import PrototypeWorkspaceService
+
+    workspace, base = await _seed_branch_workspace(repo, prototype_db)
+    actor = await repo.create_shared_actor(
+        prototype_workspace_id=workspace["id"],
+        share_link_id=71,
+        display_name="External reviewer",
+        runtime_policy_profile="locked_collab",
+    )
+    service = PrototypeWorkspaceService(repo=repo)
+    identity = {
+        "prototype_workspace_id": workspace["id"],
+        "actor_type": "external_collaborator",
+        "actor_shared_actor_id": actor["id"],
+        "share_link_id": 71,
+    }
+    branch = await service.create_or_reuse_branch_session(**identity)
+    job = {
+        "job_type": "branch_session_bootstrap",
+        "payload": {
+            **identity,
+            "prototype_session_id": branch["session"]["id"],
+            "base_snapshot_id": base["id"],
+            "share_link_id": 71.5,
+        },
+    }
+    with pytest.raises(PrototypeJobPayloadError, match="share_link_id") as exc:
+        await handle_prototype_job(job, service=service)
+    assert exc.value.retryable is False
