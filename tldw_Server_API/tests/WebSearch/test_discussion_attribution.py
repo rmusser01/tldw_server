@@ -41,3 +41,25 @@ async def test_malformed_urls_do_not_discard_discussion_text(monkeypatch: pytest
     docs = await WebSearch_APIs.search_discussions("topic", ["HN", "reddit"])
     assert [item["platform"] for item in docs] == ["unknown"] * 4 + ["hackernews"]  # nosec B101
     assert [item["content"] for item in docs] == [str(i) * 500 for i in range(5)]  # nosec B101
+
+
+async def test_discussion_snippets_survive_missing_provider_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [
+        {"url": "https://reddit.com/", "content": None, "snippet": "top", "metadata": {"snippet": "meta"}},
+        {"url": None, "content": "", "metadata": {"snippet": "m" * 501}},
+        {"url": "https://example.com/", "content": "original", "snippet": "other"},
+        {"url": "https://example.org/", "content": None, "snippet": None, "metadata": None},
+    ]
+    monkeypatch.setattr(workflow, "perform_websearch", lambda **_kwargs: {"results": rows})
+    docs = await WebSearch_APIs.search_discussions("topic", ["reddit"])
+    assert [item["content"] for item in docs] == ["top", "m" * 500, "original", ""]  # nosec B101
+    assert [item["platform"] for item in docs] == ["reddit", "unknown", "unknown", "unknown"]  # nosec B101
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+async def test_nonpositive_discussion_limit_skips_search(monkeypatch: pytest.MonkeyPatch, limit: int) -> None:
+    def unexpected_search(**_kwargs: object) -> None:
+        pytest.fail("A nonpositive result limit should not dispatch a search")
+
+    monkeypatch.setattr(workflow, "perform_websearch", unexpected_search)
+    assert await WebSearch_APIs.search_discussions("topic", ["HN"], max_results=limit) == []  # nosec B101

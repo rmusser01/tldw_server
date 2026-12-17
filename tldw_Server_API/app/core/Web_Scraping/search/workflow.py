@@ -377,7 +377,7 @@ def generate_and_search(question: str, search_params: dict) -> dict:
         # Add a small random delay between sub-queries to avoid rate limiting
         # Skip delay for the very first query
         if idx > 0:
-            sleep_time = random.uniform(1, 1.5)
+            sleep_time = random.uniform(1, 1.5)  # nosec B311 - scheduling jitter only
             time.sleep(sleep_time)
         call_search_params = search_params
         if (
@@ -1275,6 +1275,8 @@ async def search_discussions(
     Returns:
         List of result dicts with keys: title, url, content, source, platform.
     """
+    if max_results <= 0:
+        return []
     if platforms is None:
         platforms = ["reddit", "stackoverflow", "hackernews"]
 
@@ -1325,10 +1327,15 @@ async def search_discussions(
             if not isinstance(url, str):
                 url = ""
 
+            content = r.get("content") or r.get("snippet")
+            metadata = r.get("metadata")
+            if not content and isinstance(metadata, dict):
+                content = metadata.get("snippet")
+
             docs.append({
                 "title": r.get("title", ""),
                 "url": url,
-                "content": str(r.get("content", r.get("snippet", "")))[:500],
+                "content": str(content or "")[:500],
                 "source": "discussion",
                 "platform": _discussion_platform(url, requested),
             })
