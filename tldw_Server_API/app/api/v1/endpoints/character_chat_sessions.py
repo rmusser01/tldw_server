@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache, partial
@@ -294,6 +294,7 @@ from tldw_Server_API.app.core.LLM_Calls.routing import (
 )
 from tldw_Server_API.app.core.LLM_Calls.routing import auto_select as _auto_select
 from tldw_Server_API.app.core.LLM_Calls.sse import (
+    SSE_CONTROL_FIELD_PREFIXES,
     ensure_sse_line,
     is_done_line,
     normalize_provider_line,
@@ -672,6 +673,23 @@ async def _execute_character_provider_call(
         )
 
 
+def _character_provider_frames(chunk: Any) -> Iterator[Any]:
+    """Keep the last delta when one provider read includes the terminal SSE event."""
+    text = chunk.decode("utf-8", errors="replace") if isinstance(chunk, (bytes, bytearray)) else chunk
+    if not isinstance(text, str):
+        yield chunk
+        return
+    wire = text.lstrip("\ufeff\u200b\u200c\u200d\u2060").lstrip()
+    if not wire[:6].lower().startswith(("data:", ":", *SSE_CONTROL_FIELD_PREFIXES)):
+        yield chunk
+        return
+
+    # Only blank lines delimit events. Keep event fields and multiline data together.
+    for frame in wire.replace("\r\n", "\n").replace("\r", "\n").split("\n\n"):
+        if frame.strip():
+            yield frame
+
+
 async def _iterate_character_provider_stream(
     source: Any,
     *,
@@ -712,7 +730,8 @@ async def _iterate_character_provider_stream(
                 )
             except StopAsyncIteration:
                 return
-            yield chunk
+            for frame in _character_provider_frames(chunk):
+                yield frame
 
     iterator = await _run_bounded_character_sync_call(
         lambda: iter(source),
@@ -733,7 +752,8 @@ async def _iterate_character_provider_stream(
         )
         if finished:
             return
-        yield chunk
+        for frame in _character_provider_frames(chunk):
+            yield frame
 
 
 async def _close_character_provider_stream(
@@ -3823,9 +3843,11 @@ def _maybe_trigger_character_memory_extraction(
     if not isinstance(extraction_cfg, dict) or not extraction_cfg.get("enabled"):
         return
 
-    interval = int(extraction_cfg.get("intervalMessages", 10))
-    if interval < 1:
-        interval = 10
+    interval = extraction_cfg.get("intervalMessages", 10)
+    if not isinstance(interval, int) or isinstance(interval, bool) or not 1 <= interval <= 2**63 - 1:
+        # This optional step runs after the turn has already committed.
+        logger.warning("Ignoring invalid stored character memory interval")
+        return
 
     counter_key = f"{user_id}:{chat_id}"
     count = _extraction_message_counters.get(counter_key, 0) + 1
@@ -7435,11 +7457,12 @@ def _coerce_sse_line(chunk: Any) -> tuple[Optional[str], bool]:
             payload = provider_stream_error_payload("provider_unavailable")
             return sse_data(payload), True
 
-        for line in lines:
-            if not line.lower().startswith("data:"):
-                continue
+        data_lines = [line for line in lines if line.lower().startswith("data:")]
+        if len(data_lines) == 1 and is_done_line(data_lines[0]):
+            return sse_done(), False
+        for line in data_lines:
             payload_text = line.partition(":")[2].strip()
-            if not payload_text or is_done_line(line):
+            if not payload_text:
                 continue
             if payload_text.lower().startswith("error:"):
                 payload = provider_stream_error_payload("provider_unavailable")

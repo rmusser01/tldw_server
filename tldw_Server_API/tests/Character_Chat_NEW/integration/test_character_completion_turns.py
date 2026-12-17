@@ -83,3 +83,31 @@ def test_complete_v2_rolls_back_then_publishes_one_tool_turn(
     assert metadata["extra"]["speaker_character_id"] == result["character_id"]
     assert metadata["extra"]["speaker_character_name"] == "Vision Character"
     assert observed == [(1, len(before) + 2, metadata)]
+
+
+def test_saved_completion_survives_invalid_stored_memory_interval(
+    test_client: TestClient,
+    auth_headers: dict[str, str],
+    character_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An invalid optional setting must not invite a retry of a committed turn."""
+    chat_id = create_character_chat(test_client, auth_headers)
+    character_db.upsert_conversation_settings(
+        chat_id, {"characterMemoryExtraction": {"enabled": True, "intervalMessages": "invalid"}}
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+        lambda **kwargs: {"choices": [{"message": {"content": "Answer"}}]},
+    )
+    store = character_db.message_store
+    before = store.get_messages_for_conversation(chat_id)
+    response = test_client.post(
+        f"/api/v1/chats/{chat_id}/complete-v2",
+        headers=auth_headers,
+        json={"provider": "llama", "model": "fixture", "append_user_message": "Ask", "save_to_db": True},
+    )
+    user, assistant = store.get_messages_for_conversation(chat_id)[len(before) :]
+    assert response.status_code == 200, response.text
+    assert response.json()["user_message_id"] == user["id"]
+    assert response.json()["assistant_message_id"] == assistant["id"]
