@@ -6,11 +6,15 @@ from typing import Any
 
 from .citation_syntax import CITATION_RUN
 
-SUPPORT_PROTOCOL = "propositions-v28"
+SUPPORT_PROTOCOL = "propositions-v29"
 JOINED_RATE = re.compile(r"(\$\s*\d[\d,.]*\s+(?:thousand|million|billion|trillion))per(?=-year\b)", re.I)
-REBUTTAL = re.compile(
-    r"\b(?:this|that) (?:claim|argument|assertion) is (?:false|wrong|incorrect)\s*:"
-    r"[^:!?\[]{1,400}\binstead\b", re.I,
+_BACKWARD_REJECTION = r"\b(?:this|that) (?:claim|argument|assertion) is (?:false|wrong|incorrect)\s*:"
+REBUTTAL = re.compile(_BACKWARD_REJECTION + r"[^:!?\[]{1,400}\binstead\b", re.I)
+# Only map a standalone sentence. A report, quotation or conditional can
+# change the speaker or the direction of the assertion.
+_STANDALONE_REBUTTAL = re.compile(
+    r"(?:(?:we|I) (?:now )?(?:have|present|provide) evidence that )?" + _BACKWARD_REJECTION
+    + r'\s*(?P<explanation>[^\n"“”;:.!?]{1,350});\s*instead,\s*(?P<alternative>[^\n"“”;:.!?]{1,350}\.)', re.I,
 )
 PRONOUN = re.compile(r"^(?:It|They|She|He|This|That|These|Those|We|You)\b")
 # Match the same personal reporting construction as the byline check.
@@ -92,10 +96,18 @@ def passage_guidance(cited: Mapping[str, Any]) -> str:
             "its full subject list and qualifiers. Preserve speaker changes. Never fill gaps or infer missing text.")
 
 
+def rebuttal_clauses(quote: str) -> dict[str, str] | None:
+    """Preserve the actual post-colon clauses, without guessing the omitted antecedent."""
+    match = _STANDALONE_REBUTTAL.fullmatch(quote.strip())
+    return match.groupdict() if match and REBUTTAL.search(quote) else None
+
+
 def compatible_finding(protocol: str | None, text: str, cited: Mapping[str, Any] | None = None) -> bool:
     """Admit only known protocols and only outside all subsequent change sets."""
     if protocol == SUPPORT_PROTOCOL:
         return True
+    if protocol == "propositions-v28":
+        return not cited or not any(rebuttal_clauses(row.get("text") or "") for row in cited.values())
     if cited and any(REBUTTAL.search(row.get("text") or "") for row in cited.values()):
         return False
     if protocol == "propositions-v27":

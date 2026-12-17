@@ -1861,3 +1861,32 @@ def test_rebuttal_upgrade_is_limited_to_its_own_passage():
     assert not compatible_finding("propositions-v27", text, {
         "P1": {"text": "This argument is false: nothing changes; instead, the problem persists."},
     })
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("lead", "qualifies"), [
+    ("We now have evidence that this argument is false", True),
+    ("This claim is incorrect", True),
+    ("The following claim is false", False),
+    ("A critic says this argument is false", False),
+    ("If this argument is false", False),
+])
+async def test_rebuttal_clause_map_keeps_both_source_assertions_and_never_votes(lead, qualifies):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import compatible_finding
+
+    prompts = []
+    quote = lead + ": the policy does not add jobs; instead, it shifts them."
+
+    def analyze(provider, text, prompt, *args, **kwargs):
+        prompts.append(prompt)
+        return response("nei")
+
+    evidence = {"P1": {"text": quote}}
+    claim = "The writer says the policy replaces jobs. [P1]"
+    result = await verify_cited_text(claim, evidence, provider="openai", model="test", analyze_fn=analyze)
+    assert prompts and result["findings"][0]["status"] == "unsupported"
+    for prompt in prompts:
+        assert quote in prompt
+        assert ('"explanation": "the policy does not add jobs"' in prompt) is qualifies
+        assert ('"alternative": "it shifts them."' in prompt) is qualifies
+    assert compatible_finding("propositions-v28", claim, evidence) is not qualifies
