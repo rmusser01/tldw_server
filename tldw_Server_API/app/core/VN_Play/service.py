@@ -4307,6 +4307,9 @@ class VNPlayService:
 
         scene_payload = dict(result.scene_updates)
         scene_payload.update(visual_scene_updates)
+        if session.mode == MODE_STORY:
+            # This event replays after choice_presented, which owns the validated menu.
+            scene_payload.pop("visible_choices", None)
         scene_payload["scene_version"] = next_scene_version
         all_warnings = [*result.warnings, *visual_warnings]
         if result.warnings:

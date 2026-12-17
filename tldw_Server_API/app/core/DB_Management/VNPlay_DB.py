@@ -2802,7 +2802,7 @@ class VNPlayRepository:
                 current_scene_state["visible_choices_json"],
                 [],
             )
-            if unique_choice(visible_choices, choice.get("id")) is None:
+            if unique_choice(visible_choices, choice.get("id")) != choice:
                 raise RuntimeError("choice_not_visible")
             bounded_branch_label = _bounded_branch_label(branch_label)
             bounded_branch_path = _bounded_branch_path(branch_path)
