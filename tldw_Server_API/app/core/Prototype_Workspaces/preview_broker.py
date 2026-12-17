@@ -108,40 +108,60 @@ class PrototypePreviewBroker:
         runtime_policy_profile: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        workspace = await self._repo.get_workspace(prototype_workspace_id)
-        if not workspace:
-            raise PrototypeTerminalRuntimeError("prototype workspace not found")
         if not str(snapshot_id or "").strip():
             raise ValueError("snapshot_id is required")
         if not str(runtime_target_url or "").strip():
             raise ValueError("runtime_target_url is required")
 
-        session: dict[str, Any] | None = None
-        preview_scope = PrototypePreviewScope.CANONICAL
-        actor_key = f"workspace:{prototype_workspace_id}"
-        resolved_runtime_policy = runtime_policy_profile or "canonical_preview"
+        if not prototype_session_id:
+            # A queued boot can outlive the canonical snapshot it was created for.
+            async with self._repo.promotion_transaction(prototype_workspace_id, None) as writer:
+                workspace = await writer.get_workspace(prototype_workspace_id)
+                if not workspace or workspace.get("is_archived"):
+                    raise PrototypeTerminalRuntimeError("prototype workspace is missing or archived")
+                if workspace.get("canonical_snapshot_id") != snapshot_id:
+                    raise PrototypeTerminalRuntimeError("stale canonical preview snapshot")
+                record, grant = await self.stage_canonical_preview(
+                    writer,
+                    workspace_id=prototype_workspace_id,
+                    snapshot_id=snapshot_id,
+                    target=runtime_target_url,
+                    profile=runtime_policy_profile or "canonical_preview",
+                    metadata=metadata or {},
+                )
+                ready = PrototypePreviewStatus.READY.value
+                if workspace.get("canonical_preview_status") != ready:
+                    updated_workspace = await writer.update_workspace_state(
+                        prototype_workspace_id, canonical_preview_status=ready
+                    )
+                    if not updated_workspace or updated_workspace.get("canonical_preview_status") != ready:
+                        raise RuntimeError("failed to persist canonical preview state")
+            self.cache_committed_preview(record)
+            return grant
 
-        if prototype_session_id:
-            preview_scope = PrototypePreviewScope.SESSION
-            session = await self._repo.get_session(prototype_session_id)
-            if not session or session.get("prototype_workspace_id") != prototype_workspace_id:
-                raise PrototypeTerminalRuntimeError("prototype session not found in workspace")
-            if session.get("is_revoked"):
-                raise PrototypeTerminalRuntimeError("revoked session cannot receive preview grants")
-            expires_at = _normalize_iso8601(session.get("expires_at"))
-            if expires_at and expires_at <= _utc_now():
-                raise PrototypeTerminalRuntimeError("expired session cannot receive preview grants")
-            await self._assert_session_actor_active(session)
-            actor_key = actor_key_for_session(
-                actor_type=str(session.get("actor_type") or ""),
-                actor_user_id=session.get("actor_user_id"),
-                actor_shared_actor_id=session.get("actor_shared_actor_id"),
-            )
-            resolved_runtime_policy = await self._resolve_runtime_policy_profile(
-                workspace=workspace,
-                session=session,
-                explicit_profile=runtime_policy_profile,
-            )
+        workspace = await self._repo.get_workspace(prototype_workspace_id)
+        if not workspace:
+            raise PrototypeTerminalRuntimeError("prototype workspace not found")
+        preview_scope = PrototypePreviewScope.SESSION
+        session = await self._repo.get_session(prototype_session_id)
+        if not session or session.get("prototype_workspace_id") != prototype_workspace_id:
+            raise PrototypeTerminalRuntimeError("prototype session not found in workspace")
+        if session.get("is_revoked"):
+            raise PrototypeTerminalRuntimeError("revoked session cannot receive preview grants")
+        expires_at = _normalize_iso8601(session.get("expires_at"))
+        if expires_at and expires_at <= _utc_now():
+            raise PrototypeTerminalRuntimeError("expired session cannot receive preview grants")
+        await self._assert_session_actor_active(session)
+        actor_key = actor_key_for_session(
+            actor_type=str(session.get("actor_type") or ""),
+            actor_user_id=session.get("actor_user_id"),
+            actor_shared_actor_id=session.get("actor_shared_actor_id"),
+        )
+        resolved_runtime_policy = await self._resolve_runtime_policy_profile(
+            workspace=workspace,
+            session=session,
+            explicit_profile=runtime_policy_profile,
+        )
 
         scope_id = preview_scope_id(
             preview_scope=preview_scope.value,
@@ -205,25 +225,15 @@ class PrototypePreviewBroker:
                 metadata=dict(record.metadata),
                 created_at=record.created_at,
             )
-            if prototype_session_id:
-                updated = await self._repo.update_session_state(
-                    prototype_session_id,
-                    require_active=True,
-                    preview_handle=handle_id,
-                    preview_status=PrototypePreviewStatus.READY.value,
-                    last_activity_at=now.isoformat(),
-                )
-                if updated is None:
-                    raise PrototypeTerminalRuntimeError(
-                        "failed to persist preview handle: session is missing or inactive"
-                    )
-            else:
-                updated_workspace = await self._repo.update_workspace_state(
-                    prototype_workspace_id,
-                    canonical_preview_status=PrototypePreviewStatus.READY.value,
-                )
-                if not updated_workspace:
-                    raise RuntimeError("failed to persist canonical preview state")
+            updated = await self._repo.update_session_state(
+                prototype_session_id,
+                require_active=True,
+                preview_handle=handle_id,
+                preview_status=PrototypePreviewStatus.READY.value,
+                last_activity_at=now.isoformat(),
+            )
+            if updated is None:
+                raise PrototypeTerminalRuntimeError("failed to persist preview handle: session is missing or inactive")
         except Exception:
             should_restore_previous = False
             revoked_at = _utc_now().isoformat()
@@ -322,11 +332,64 @@ class PrototypePreviewBroker:
         record = await self._load_record(handle_id, require_active=True)
         if not record:
             raise PrototypePreviewHandleNotFound("preview handle not found")
-        record_dict = self._record_to_dict(record)
-
         if not await self._is_grant_still_authorized(record):
             raise PrototypeTerminalRuntimeError("preview handle is no longer authorized")
+        return self._grant_for_record(record)
 
+    async def stage_canonical_preview(
+        self,
+        writer: PrototypeWorkspacesRepo,
+        *,
+        workspace_id: str,
+        snapshot_id: str,
+        target: str,
+        profile: str,
+        metadata: dict[str, Any],
+    ) -> tuple[PrototypePreviewHandleRecord, dict[str, Any]]:
+        """Stage a signed grant under the workspace lock. Publish to the cache only after commit."""
+        if not target.strip():
+            raise ValueError("runtime_target_url is required")
+        scope = PrototypePreviewScope.CANONICAL
+        scope_id = preview_scope_id(
+            preview_scope=scope.value, prototype_workspace_id=workspace_id, prototype_session_id=None
+        )
+        actor_key = f"workspace:{workspace_id}"
+        row = await writer.get_active_preview_handle_for_scope(scope_id)
+        if not self._active_record_matches_request(
+            row,
+            actor_key=actor_key,
+            target_ref=target,
+            runtime_policy_profile=profile,
+            snapshot_id=snapshot_id,
+            runtime_profile_version=str(metadata.get("runtime_profile_version") or "v1"),
+        ):
+            row = await writer.replace_active_preview_handle_record(
+                preview_handle=f"pph_{uuid.uuid4().hex}",
+                preview_scope=scope.value,
+                scope_id=scope_id,
+                prototype_workspace_id=workspace_id,
+                prototype_session_id=None,
+                actor_key=actor_key,
+                target_ref=target,
+                runtime_policy_profile=profile,
+                metadata={**metadata, "snapshot_id": snapshot_id},
+            )
+        if not row:
+            raise RuntimeError("failed to persist canonical preview")
+        record = self._record_from_dict(row)
+        return record, self._grant_for_record(record)
+
+    def cache_committed_preview(self, record: PrototypePreviewHandleRecord) -> None:
+        """Publish only committed handles. Durable reads remain authoritative across workers."""
+        with self._lock:
+            if self._active_scope_handles.get(record.scope_id) != record.handle_id:
+                self._revoke_scope_locked(scope_id=record.scope_id, revoked_at=_utc_now().isoformat())
+            self._sync_record_cache(record)
+
+    def _grant_for_record(self, record: PrototypePreviewHandleRecord) -> dict[str, Any]:
+        """Sign an active preview record for the caller."""
+        handle_id = record.handle_id
+        record_dict = self._record_to_dict(record)
         token, expires_at = self._mint_grant_token(
             preview_handle=handle_id,
             actor_key=str(record_dict["actor_key"]),
