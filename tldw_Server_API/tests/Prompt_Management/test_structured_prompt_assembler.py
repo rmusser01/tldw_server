@@ -101,3 +101,11 @@ def test_assembler_inserts_few_shot_examples_and_modules_at_fixed_points():
     assert "Module style_rules: tone=concise" in result.legacy.system_prompt
     assert 'Example input: {"topic": "Indexes"}' in result.legacy.user_prompt
     assert "Summarize SQLite FTS" in result.legacy.user_prompt
+
+
+def test_assembler_canonicalizes_existing_v1_declarations_without_changing_storage():
+    definition = _make_definition(variables=[{"name": " 9_topic\t", "required": True}])
+    definition["blocks"][1]["content"] = "Summarize {{ 9_topic }} and {{9_topic}}"
+    result = assemble_prompt_definition(definition, {"9_topic": "FTS"})
+    assert result.legacy.user_prompt == "Summarize FTS and FTS"
+    assert definition["variables"][0]["name"] == " 9_topic\t"

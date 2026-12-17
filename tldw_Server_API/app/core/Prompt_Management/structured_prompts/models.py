@@ -1,11 +1,25 @@
 """Versioned structured prompt models and shared single-text recipe bounds."""
 
+import re
 from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError
+
+VARIABLE_NAME_PATTERN = r"[A-Za-z0-9_]+"
+TEMPLATE_VARIABLE_PATTERN = re.compile(r"{{\s*(" + VARIABLE_NAME_PATTERN + r")\s*}}")
+
 
 SINGLE_TEXT_RECIPE_LIMITS: Mapping[str, int] = MappingProxyType(
     {
@@ -42,7 +56,8 @@ class ValidationIssue(BaseModel):
 class PromptVariableDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(..., min_length=1)
+    # V1 historically accepted padding. Canonicalize before matching references.
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, pattern=f"^{VARIABLE_NAME_PATTERN}$")]
     label: str | None = None
     description: str | None = None
     required: bool = False
@@ -98,7 +113,7 @@ class SingleTextRecipeVariableDefinition(PromptVariableDefinition):
         ...,
         min_length=1,
         max_length=SINGLE_TEXT_RECIPE_LIMITS["max_key_length"],
-        pattern=r"^[A-Za-z0-9_]+$",
+        pattern=f"^{VARIABLE_NAME_PATTERN}$",
     )
     label: str | None = Field(default=None, max_length=SINGLE_TEXT_RECIPE_LIMITS["max_label_length"])
 

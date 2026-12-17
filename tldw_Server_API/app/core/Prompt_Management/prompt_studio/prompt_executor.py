@@ -46,6 +46,7 @@ from tldw_Server_API.app.core.Prompt_Management.structured_prompts.assembler imp
     consumed_variables,
     resolve_consumed_inputs,
 )
+from tldw_Server_API.app.core.Prompt_Management.structured_prompts.authoring import parse_stored_prompt_definition
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts.single_text_renderer import (
     SingleTextRecipeRenderResult,
 )
@@ -605,11 +606,27 @@ class PromptExecutor:
             return None
         return signature
 
+    @staticmethod
+    def _strict_message_definition(prompt: dict) -> PromptDefinition:
+        """Check saved references before strict input expansion indexes their values."""
+        try:
+            definition = parse_stored_prompt_definition(
+                prompt.get("prompt_definition"), schema_version=prompt.get("prompt_schema_version")
+            )
+        except ValueError as exc:
+            raise StructuredPromptAssemblyError("invalid_prompt_definition", "Invalid structured prompt.") from exc
+        if not isinstance(definition, PromptDefinition):
+            raise StructuredPromptAssemblyError(
+                "single_text_recipe_requires_render_apply",
+                "Single-text recipe must be rendered/applied first.",
+            )
+        return definition
+
     @classmethod
     def consumed_fields(cls, prompt: dict) -> set[str]:
         """Identify the case fields that the active renderer substitutes."""
         if prompt.get("prompt_format") == "structured":
-            return consumed_variables(PromptDefinition.model_validate(prompt.get("prompt_definition")))
+            return consumed_variables(cls._strict_message_definition(prompt))
         return {
             next(value for value in match.groups() if value is not None)
             for match in cls._PLACEHOLDER_PATTERN.finditer(prompt.get("user_prompt") or "")
@@ -626,14 +643,12 @@ class PromptExecutor:
     ) -> dict[str, Any]:
         """Render normally, or fail before any substitution or message clipping in strict mode."""
         if strict:
-            names = cls.consumed_fields(prompt)
+            definition = cls._strict_message_definition(prompt) if prompt.get("prompt_format") == "structured" else None
+            names = consumed_variables(definition) if definition is not None else cls.consumed_fields(prompt)
             prepared_inputs = {k: str(v) if v is not None else "" for k, v in inputs.items() if k in names}
-            if prompt.get("prompt_format") == "structured":
-                prepared_inputs = resolve_consumed_inputs(
-                    PromptDefinition.model_validate(prompt["prompt_definition"]),
-                    prepared_inputs,
-                    cls.MAX_TOTAL_PROMPT_LENGTH,
-                )
+            if definition is not None:
+                prepared_inputs = resolve_consumed_inputs(definition, prepared_inputs, cls.MAX_TOTAL_PROMPT_LENGTH)
+                prompt = {**prompt, "prompt_definition": definition}
             if any(len(value) > cls.MAX_VARIABLE_VALUE_LENGTH for value in prepared_inputs.values()):
                 raise StructuredPromptAssemblyError("prompt_length_limit", "Variable exceeds the rendering limit")
         else:
