@@ -852,11 +852,11 @@ export const describeVoiceConversationWarning = (warningType: string | undefined
   switch (warningType) {
     case "vad_unavailable":
       return translate("common:requestError.voiceChatAutoSendUnavailable", {
-        defaultValue: "Voice chat may miss when you stop speaking. If your turn doesn't send, type it in Chat."
+        defaultValue: "Voice chat may miss when you stop speaking. If your message doesn't send, type it in Chat."
       })
     case "persistence_unavailable":
       return translate("common:requestError.voiceChatHistoryUnavailable", {
-        defaultValue: "This voice turn may be missing from chat history. Copy anything you want to keep."
+        defaultValue: "Your voice message or the reply may be missing from chat history. Copy anything you want to keep."
       })
     default:
       return translate("common:requestError.voiceChatWarning", {

@@ -1067,8 +1067,8 @@ export const RagSearchBar: React.FC<Props> = ({
                       </div>
                       {search.draftSettings.enable_abstention && filter.renderSelect(t("sidepanel:rag.abstentionBehavior", "Abstention behavior"), search.draftSettings.abstention_behavior, (next) => search.updateSetting("abstention_behavior", next as any), ABSTENTION_OPTIONS)}
                       <div className="flex items-center gap-2">
-                        <Switch checked={search.draftSettings.enable_multi_turn_synthesis} onChange={(checked) => search.updateSetting("enable_multi_turn_synthesis", checked)} aria-label={t("sidepanel:rag.enableSynthesis", "Multi-turn synthesis")} />
-                        <span className="text-xs text-text">{t("sidepanel:rag.enableSynthesis", "Multi-turn synthesis")}</span>
+                        <Switch checked={search.draftSettings.enable_multi_turn_synthesis} onChange={(checked) => search.updateSetting("enable_multi_turn_synthesis", checked)} aria-label={t("sidepanel:rag.enableSynthesis", "Refine answers in multiple steps")} />
+                        <span className="text-xs text-text">{t("sidepanel:rag.enableSynthesis", "Refine answers in multiple steps")}</span>
                       </div>
                       {search.draftSettings.enable_multi_turn_synthesis && (
                         <>

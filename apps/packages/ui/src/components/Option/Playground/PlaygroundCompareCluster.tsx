@@ -369,7 +369,7 @@ export const PlaygroundCompareCluster = ({
     notification.success({
       message: tr(
         "playground:composer.compareContinueContract",
-        "Next turns continue with {{model}} only. Re-enable Compare to send to multiple models again.",
+        "Only {{model}} will receive your next messages. Turn Compare back on to use multiple models.",
         { model: getModelLabel(modelKey) }
       )
     })
@@ -390,7 +390,7 @@ export const PlaygroundCompareCluster = ({
     notification.info({
       message: t(
         "playground:composer.compareResumeContract",
-        "Compare mode resumed. Next turn will fan out to selected models."
+        "Compare is back on. Your next message will go to the selected models."
       )
     })
   }
@@ -785,7 +785,7 @@ export const PlaygroundCompareCluster = ({
                 ),
                 description: t(
                   "playground:composer.compareMaxModels",
-                  "You can compare up to {{limit}} models per turn.",
+                  "You can compare up to {{limit}} models per message.",
                   { count: compareMaxModels, limit: compareMaxModels }
                 )
               })

@@ -93,6 +93,39 @@ test("reports changed and newly added English copy at the source key", (t) => {
   ]) assert.match(result.stderr, finding)
 })
 
+test("flags internal turns in Chat labels and recovery but keeps ordinary verbs", (t) => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("playground", {
+    composer: {
+      limit: "Compare {{limit}} models per turn.",
+      next: "Active models next turn: {{label}}",
+      recovery: "Check the latest turn before sending again.",
+      controls: "Turn model tools off",
+      hint: "Turns off after you send",
+      limitTooltip: "Each turn has a limit."
+    },
+    cockpit: { idle: "No turn is running.", status: "Turn running" },
+    turnChanges: { undo: "Undo turn", conflict: "A file changed since the turn completed." }
+  })
+  writeCatalog("common", { requestError: {
+    warning: "This voice turn may be missing.", retry: "If your turn doesn't send, type it in Chat.",
+    help: "Turn on the microphone."
+  } })
+  writeCatalog("sidepanel", { rag: { synthesis: "Multi-turn Synthesis" } })
+  writeCatalog("settings", { generalSettings: { settings: {
+    maxToolCallsPerTurn: { label: "Max tool calls per turn" },
+    unrelated: { label: "Conversation" }
+  } } })
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  for (const key of [
+    "composer.limit", "composer.next", "composer.recovery", "cockpit.idle", "cockpit.status",
+    "turnChanges.undo", "turnChanges.conflict", "requestError.warning", "requestError.retry", "rag.synthesis",
+    "maxToolCallsPerTurn.label"
+  ]) assert.ok(result.stderr.includes(key + " — "), result.stderr)
+  assert.doesNotMatch(result.stderr, /composer\.(controls|hint|limitTooltip)|requestError\.help|unrelated/)
+})
+
 test("keeps Temporary chat consistent in confirmation titles and sentences", (t) => {
   const { writeCatalog, lint } = setup(t)
   writeCatalog("common", { temporaryChatDiscardConfirmation: "Discard this Temporary conversation?" })
@@ -127,6 +160,7 @@ test("checks shared workspace controls and history plurals in both modes", (t) =
   writeCatalog("option", { "header.renameChat": "Rename conversation", header: { activeSessions: "Active sessions" } })
   writeCatalog("playground", {})
   writeCatalog("sidepanel", {})
+  writeCatalog("settings", {})
   for (const result of [lint(), lint("--all")]) {
     assert.equal(result.status, 1, result.stderr)
     for (const key of [

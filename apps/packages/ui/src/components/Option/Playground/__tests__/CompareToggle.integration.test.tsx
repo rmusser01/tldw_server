@@ -7,7 +7,8 @@ import { CompareToggle } from "../CompareToggle"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback?: string) => fallback || _key
+    t: (key: string, fallback?: string, options?: { limit?: number }) =>
+      key === "playground:composer.compareMaxModels" ? `Compare limit: ${options?.limit}` : fallback || key
   })
 }))
 
@@ -140,5 +141,6 @@ describe("CompareToggle activation and model constraints", () => {
     )
 
     expect(screen.queryByLabelText("Add a model...")).not.toBeInTheDocument()
+    expect(screen.getByText("Compare limit: 2")).toBeVisible()
   })
 })

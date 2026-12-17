@@ -807,10 +807,10 @@
     "message": "Behavior"
   },
   "rag_synthesis": {
-    "message": "Multi-turn Synthesis"
+    "message": "Answer refinement"
   },
   "rag_enableSynthesis": {
-    "message": "Enable synthesis"
+    "message": "Refine answers in multiple steps"
   },
   "rag_enableSynthesisHelper": {
     "message": "Draft and refine answers in multiple passes"

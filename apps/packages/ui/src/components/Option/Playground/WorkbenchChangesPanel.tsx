@@ -82,10 +82,9 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
         className="flex flex-col items-center justify-center gap-2 p-6 text-center text-caption text-text-muted"
       >
         <FileDiffIcon className="size-6 text-text-muted" aria-hidden="true" />
-        <p className="text-body font-medium text-text">No turn file changes yet</p>
+        <p className="text-body font-medium text-text">{t("playground:turnChanges.empty", "No file changes yet")}</p>
         <p>
-          File edits made during an agent turn appear here with unified diffs,
-          anchored feedback, and SHA-256 guarded undo.
+          {t("playground:turnChanges.emptyHint", "When the agent edits a file, you can review the changes here, leave comments or undo the edits.")}
         </p>
       </div>
     )
@@ -110,7 +109,7 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
     setPending({ target, action: "undo" })
     const conflict = () => setNotice({
       target, error: true,
-      text: t("playground:turnChanges.conflict", "A file was modified since the turn completed. Review the latest changes before undoing.")
+      text: t("playground:turnChanges.conflict", "A file changed after the agent finished. Review the latest changes before undoing.")
     })
     try {
       const targetFiles = paths
@@ -183,11 +182,11 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-2 text-body font-semibold text-text">
             <FileDiffIcon className="size-4 shrink-0 text-primary" aria-hidden="true" />
-            Turn changes
+            {t("playground:turnChanges.title", "File changes")}
           </span>
           {turnDiffs.length > 1 ? (
             <select
-              aria-label="Select turn attempt"
+              aria-label={t("playground:turnChanges.selectAttempt", "Choose an attempt")}
               value={activeDiff.attempt_id}
               onChange={(e) => setSelectedAttemptId(e.target.value)}
               className="min-h-8 min-w-0 max-w-full rounded-lg border border-border bg-surface2 py-1 pl-2 pr-8 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
@@ -209,7 +208,7 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
           className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border bg-surface2 px-2.5 py-1 font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:opacity-50"
         >
           <RotateCcw className="size-3.5" aria-hidden="true" />
-          {activeDiff.reverted ? "Reverted" : "Undo turn"}
+          {activeDiff.reverted ? t("playground:turnChanges.reverted", "Reverted") : t("playground:turnChanges.undoAll", "Undo edits from this attempt")}
         </button>
       </div>
 

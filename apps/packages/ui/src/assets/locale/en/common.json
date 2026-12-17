@@ -613,8 +613,8 @@
     "voiceChatSpeechSetup": "Voice chat needs a supported speech model and voice.",
     "voiceReplyAudioFailed": "Could not play the voice reply.",
     "voiceChatStopped": "Voice chat stopped.",
-    "voiceChatAutoSendUnavailable": "Voice chat may miss when you stop speaking. If your turn doesn't send, type it in Chat.",
-    "voiceChatHistoryUnavailable": "This voice turn may be missing from chat history. Copy anything you want to keep.",
+    "voiceChatAutoSendUnavailable": "Voice chat may miss when you stop speaking. If your message doesn't send, type it in Chat.",
+    "voiceChatHistoryUnavailable": "Your voice message or the reply may be missing from chat history. Copy anything you want to keep.",
     "voiceChatWarning": "Voice chat is still running. If it stops responding, start it again.",
     "clipPlayFailed": "Could not play this clip.",
     "readAloudFailed": "Could not read this text aloud.",
@@ -748,6 +748,7 @@
   "commandPalette": {
     "loading": "Loading commands…",
     "loadFailed": "Commands could not be loaded. Reconnect, save any edits, then reload the page.",
+    "openChatChanges": "View agent file changes",
     "goToChat": "Go to Chat",
     "goToKnowledge": "Go to Knowledge",
     "goToMedia": "Go to Media",

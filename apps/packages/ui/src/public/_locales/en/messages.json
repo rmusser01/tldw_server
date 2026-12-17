@@ -3294,7 +3294,7 @@
     "message": "Comparing {{count}} models"
   },
   "playground_composer_compareActiveSummary": {
-    "message": "Active models next turn: {{label}}"
+    "message": "Models for your next message: {{label}}"
   },
   "playground_composer_compareModelPickerLabel": {
     "message": "Select models"
@@ -3315,13 +3315,13 @@
     "message": "Compare limit reached"
   },
   "playground_composer_compareMaxModels": {
-    "message": "You can compare up to {{limit}} models per turn."
+    "message": "You can compare up to {{limit}} models per message."
   },
   "playground_composer_compareMaxModelsTrimmed": {
-    "message": "Compare is limited to {{limit}} models per turn. Using the first {{limit}} selected models."
+    "message": "You selected more than {{limit}} models. Only the first {{limit}} will receive this message."
   },
   "playground_composer_compareMaxLabel": {
-    "message": "Max models per turn"
+    "message": "Maximum models per message"
   },
   "playground_composer_compareMaxHelper": {
     "message": "Selected {{current}} / {{limit}}"

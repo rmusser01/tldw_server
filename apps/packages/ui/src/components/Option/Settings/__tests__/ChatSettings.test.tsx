@@ -536,7 +536,7 @@ describe("ChatSettings max tool calls per turn", () => {
     useChatSettingsMock.mockReturnValue(state)
     render(<ChatSettings />)
 
-    const input = screen.getByRole("spinbutton", { name: "Max tool calls per turn" })
+    const input = screen.getByRole("spinbutton", { name: "Maximum tool calls per reply" })
     expect(input).toHaveValue(250)
 
     fireEvent.change(input, { target: { value: "400" } })
@@ -553,7 +553,7 @@ describe("ChatSettings max tool calls per turn", () => {
     render(<ChatSettings />)
 
     const row = screen
-      .getByRole("spinbutton", { name: "Max tool calls per turn" })
+      .getByRole("spinbutton", { name: "Maximum tool calls per reply" })
       .closest(".group") as HTMLElement
     fireEvent.click(within(row).getByRole("button", { name: "Reset to default" }))
     expect(state.setMaxToolCallsPerTurn).toHaveBeenCalledWith(250)

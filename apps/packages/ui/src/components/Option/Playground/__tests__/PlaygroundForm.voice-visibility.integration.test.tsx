@@ -895,8 +895,8 @@ describe("PlaygroundForm voice visibility", () => {
   })
 
   it.each([
-    ["vad_unavailable", "Voice chat may miss when you stop speaking. If your turn doesn't send, type it in Chat."],
-    ["persistence_unavailable", "This voice turn may be missing from chat history. Copy anything you want to keep."],
+    ["vad_unavailable", "Voice chat may miss when you stop speaking. If your message doesn't send, type it in Chat."],
+    ["persistence_unavailable", "Your voice message or the reply may be missing from chat history. Copy anything you want to keep."],
     ["unknown-warning-with-debug-text", "Voice chat is still running. If it stops responding, start it again."]
   ])("explains a voice warning without closing the turn (%s)", (warningType, description) => {
     render(<PlaygroundForm droppedFiles={[]} />)

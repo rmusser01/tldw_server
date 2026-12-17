@@ -232,13 +232,13 @@ export const PlaygroundRuntimeInspector = ({
     !streaming && canRegenerate && Boolean(onRegenerate);
   const stopDisabledReason = stopControlEnabled
     ? null
-    : t("cockpit.stopUnavailableIdle", "No turn is running.");
+    : t("cockpit.stopUnavailableIdle", "There’s no reply to stop.");
   const regenerateDisabledReason = regenerateControlEnabled
     ? null
     : streaming
       ? t(
           "cockpit.regenerateUnavailableStreaming",
-          "Wait for the current turn to finish before regenerating.",
+          "Wait for the reply to finish before regenerating.",
         )
       : regenerateUnavailableReason
         ? regenerateUnavailableReason

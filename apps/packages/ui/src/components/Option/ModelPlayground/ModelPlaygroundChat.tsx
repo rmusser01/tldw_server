@@ -88,7 +88,7 @@ export const ModelPlaygroundChat: React.FC = () => {
         message: t("playground:composer.compareMaxModelsTitle", "Compare limit reached"),
         description: t(
           "playground:composer.compareMaxModels",
-          "You can compare up to {{limit}} models per turn.",
+          "You can compare up to {{limit}} models per message.",
           { limit: max }
         )
       })

@@ -50,8 +50,8 @@ export const getGenerationSectionVisible = (
     "continue",
     "ask",
     "decline",
-    t("sidepanel:rag.synthesis", "Multi-turn Synthesis"),
-    t("sidepanel:rag.enableSynthesis", "Enable synthesis"),
+    t("sidepanel:rag.synthesis", "Answer refinement"),
+    t("sidepanel:rag.enableSynthesis", "Refine answers in multiple steps"),
     t("sidepanel:rag.synthesisTimeBudget", "Time budget (s)"),
     t("sidepanel:rag.synthesisDraftTokens", "Draft tokens"),
     t("sidepanel:rag.synthesisRefineTokens", "Refine tokens")
@@ -120,10 +120,10 @@ export const GenerationSection: React.FC<GenerationSectionProps> = ({
     "sidepanel:rag.abstentionBehavior",
     "Behavior"
   )
-  const synthesisLabel = t("sidepanel:rag.synthesis", "Multi-turn Synthesis")
+  const synthesisLabel = t("sidepanel:rag.synthesis", "Answer refinement")
   const enableSynthesisLabel = t(
     "sidepanel:rag.enableSynthesis",
-    "Enable synthesis"
+    "Refine answers in multiple steps"
   )
   const enableSynthesisHelper = t(
     "sidepanel:rag.enableSynthesisHelper",
@@ -338,7 +338,7 @@ export const GenerationSection: React.FC<GenerationSectionProps> = ({
         </div>
       )}
 
-      {/* Multi-turn Synthesis Section */}
+      {/* Answer refinement Section */}
       {showSynthesisSection && (
         <div className="col-span-2 border-t border-border pt-3 mt-2">
           <span className="text-xs font-medium text-text mb-2 block">

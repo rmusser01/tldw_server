@@ -3441,7 +3441,7 @@ export const useChatActions = ({
           message: t("error"),
           description: t(
             "playground:composer.compareMaxModels",
-            "You can compare up to {{limit}} models per turn.",
+            "You can compare up to {{limit}} models per message.",
             { limit: maxModels }
           )
         })
@@ -4752,7 +4752,7 @@ export const useChatActions = ({
               message: t("error"),
               description: t(
                 "playground:composer.compareMaxModelsTrimmed",
-                "Compare is limited to {{limit}} models per turn. Using the first {{limit}} selected models.",
+                "You selected more than {{limit}} models. Only the first {{limit}} will receive this message.",
                 { count: maxModels, limit: maxModels }
               )
             })

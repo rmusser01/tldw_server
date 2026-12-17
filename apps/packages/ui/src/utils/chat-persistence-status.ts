@@ -109,7 +109,7 @@ export const getChatPersistenceCopy = (
     case "serverUnconfirmed":
       return {
         pill: translate(t, "serverUnconfirmedPill", "Save status unconfirmed"),
-        description: translate(t, "serverUnconfirmed", "This chat is linked to server history. Review retained outcomes and reload history to confirm the latest turn before sending again.")
+        description: translate(t, "serverUnconfirmed", "Reload this chat to check whether your last message and reply were saved before you send another message.")
       }
     case "serverNotLoaded":
       return {

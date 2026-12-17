@@ -573,11 +573,11 @@ export const ChatSettings = () => {
       <SettingRow
         label={t(
           "generalSettings.settings.maxToolCallsPerTurn.label",
-          "Max tool calls per turn"
+          "Maximum tool calls per reply"
         )}
         description={t(
           "generalSettings.settings.maxToolCallsPerTurn.description",
-          "Maximum server-executed tool calls allowed per assistant turn (clamped to the server cap)."
+          "Limit how many times the assistant can use tools for one reply. The server may set a lower limit."
         )}
         {...getResetProps(
           maxToolCallsPerTurn,
@@ -599,7 +599,7 @@ export const ChatSettings = () => {
             className="w-28"
             aria-label={t(
               "generalSettings.settings.maxToolCallsPerTurn.label",
-              "Max tool calls per turn"
+              "Maximum tool calls per reply"
             )}
           />
         }

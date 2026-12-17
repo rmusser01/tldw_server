@@ -1185,10 +1185,10 @@
     "message": "Voice chat stopped."
   },
   "requestError_voiceChatAutoSendUnavailable": {
-    "message": "Voice chat may miss when you stop speaking. If your turn doesn't send, type it in Chat."
+    "message": "Voice chat may miss when you stop speaking. If your message doesn't send, type it in Chat."
   },
   "requestError_voiceChatHistoryUnavailable": {
-    "message": "This voice turn may be missing from chat history. Copy anything you want to keep."
+    "message": "Your voice message or the reply may be missing from chat history. Copy anything you want to keep."
   },
   "requestError_voiceChatWarning": {
     "message": "Voice chat is still running. If it stops responding, start it again."
@@ -1510,6 +1510,9 @@
   },
   "markdown_showRawContent": {
     "message": "Show raw content"
+  },
+  "commandPalette_openChatChanges": {
+    "message": "View agent file changes"
   },
   "commandPalette_goToChat": {
     "message": "Go to Chat"

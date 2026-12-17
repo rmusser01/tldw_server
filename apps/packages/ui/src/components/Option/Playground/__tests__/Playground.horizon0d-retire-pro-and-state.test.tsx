@@ -328,7 +328,7 @@ describe("Horizon 0D: State honesty in Session Summary, Context Rail & Runtime I
     const statusEl = screen.getByText("Error")
     expect(statusEl.className).toContain("text-danger")
 
-    const noTurnEl = screen.getByText("No turn is running.")
+    const noTurnEl = screen.getByText("There’s no reply to stop.")
     expect(noTurnEl).toHaveClass("sr-only")
 
     expect(

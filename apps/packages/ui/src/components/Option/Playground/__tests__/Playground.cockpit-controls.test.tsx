@@ -1026,7 +1026,7 @@ describe("Playground cockpit controls", () => {
       ).toBeDisabled();
       expect(
         within(runtimeInspector).getByText(
-          "Wait for the current turn to finish before regenerating.",
+          "Wait for the reply to finish before regenerating.",
         ),
       ).toBeInTheDocument();
       expect(within(runtimeInspector).getByText("2 messages")).toBeInTheDocument();
@@ -1808,7 +1808,7 @@ describe("Playground cockpit controls", () => {
         name: "Stop generation",
       }),
     ).toBeDisabled();
-    expect(within(runtimeInspector).getByText("No turn is running.")).toBeInTheDocument();
+    expect(within(runtimeInspector).getByText("There’s no reply to stop.")).toBeInTheDocument();
 
     fireEvent.click(
       within(runtimeInspector).getByRole("button", {

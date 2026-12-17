@@ -358,7 +358,7 @@ export function CommandPalette({
             },
             {
               id: "action-chat-workbench-changes",
-              label: t("common:commandPalette.openChatChanges", "View Agent Turn Changes"),
+              label: t("common:commandPalette.openChatChanges", "View agent file changes"),
               description: t(
                 "common:commandPalette.openChatChangesDesc",
                 "Inspect per-turn file diffs, feedback, and guarded undo"

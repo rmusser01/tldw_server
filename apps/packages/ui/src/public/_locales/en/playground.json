@@ -1317,7 +1317,7 @@
     "message": "Comparing {{count}} models"
   },
   "composer_compareActiveSummary": {
-    "message": "Active models next turn: {{label}}"
+    "message": "Models for your next message: {{label}}"
   },
   "composer_compareModelPickerLabel": {
     "message": "Select models"
@@ -1337,14 +1337,20 @@
   "composer_compareMaxModelsTitle": {
     "message": "Compare limit reached"
   },
+  "composer_compareContinueContract": {
+    "message": "Only {{model}} will receive your next messages. Turn Compare back on to use multiple models."
+  },
+  "composer_compareResumeContract": {
+    "message": "Compare is back on. Your next message will go to the selected models."
+  },
   "composer_compareMaxModels": {
-    "message": "You can compare up to {{limit}} models per turn."
+    "message": "You can compare up to {{limit}} models per message."
   },
   "composer_compareMaxModelsTrimmed": {
-    "message": "Compare is limited to {{limit}} models per turn. Using the first {{limit}} selected models."
+    "message": "You selected more than {{limit}} models. Only the first {{limit}} will receive this message."
   },
   "composer_compareMaxLabel": {
-    "message": "Max models per turn"
+    "message": "Maximum models per message"
   },
   "composer_compareMaxHelper": {
     "message": "Selected {{current}} / {{limit}}"
@@ -3213,13 +3219,13 @@
     "message": "Stop generation"
   },
   "cockpit_stopUnavailableIdle": {
-    "message": "No turn is running."
+    "message": "There’s no reply to stop."
   },
   "cockpit_regenerateLastResponse": {
     "message": "Regenerate last response"
   },
   "cockpit_regenerateUnavailableStreaming": {
-    "message": "Wait for the current turn to finish before regenerating."
+    "message": "Wait for the reply to finish before regenerating."
   },
   "cockpit_regenerateUnavailableNoAssistant": {
     "message": "Regenerate becomes available after an assistant response."
@@ -3438,7 +3444,7 @@
     "message": "Add web search, files, knowledge, media, or research context before sending."
   },
   "cockpit_turnRunning": {
-    "message": "Turn running"
+    "message": "Generating a reply"
   },
   "cockpit_stop": {
     "message": "Stop"
@@ -4833,7 +4839,7 @@
     "message": "Save status unconfirmed"
   },
   "composer_persistence_serverUnconfirmed": {
-    "message": "This chat is linked to server history. Review retained outcomes and reload history to confirm the latest turn before sending again."
+    "message": "Reload this chat to check whether your last message and reply were saved before you send another message."
   },
   "empty_connectTitle": {
     "message": "Connect to start chatting"
@@ -5988,8 +5994,26 @@
   "terminalPanel_stopped": {
     "message": "Terminal stopped."
   },
+  "turnChanges_empty": {
+    "message": "No file changes yet"
+  },
+  "turnChanges_emptyHint": {
+    "message": "When the agent edits a file, you can review the changes here, leave comments or undo the edits."
+  },
+  "turnChanges_title": {
+    "message": "File changes"
+  },
+  "turnChanges_selectAttempt": {
+    "message": "Choose an attempt"
+  },
+  "turnChanges_undoAll": {
+    "message": "Undo edits from this attempt"
+  },
+  "turnChanges_reverted": {
+    "message": "Reverted"
+  },
   "turnChanges_conflict": {
-    "message": "A file was modified since the turn completed. Review the latest changes before undoing."
+    "message": "A file changed after the agent finished. Review the latest changes before undoing."
   },
   "turnChanges_undoRefresh": {
     "message": "Undo completed, but the file list could not refresh. Check the files before continuing."

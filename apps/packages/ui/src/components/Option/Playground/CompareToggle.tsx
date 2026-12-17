@@ -147,7 +147,7 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
       {/* Max model limit message */}
       {!canAddMore && (
         <p className="text-text-muted">
-          {t("playground:compareMaxModels", "You can compare up to {{limit}} models per turn.", { limit: maxModels })}
+          {t("playground:composer.compareMaxModels", "You can compare up to {{limit}} models per message.", { limit: maxModels })}
         </p>
       )}
 

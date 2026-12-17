@@ -304,7 +304,7 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
     )
 
     expect(screen.getByTestId("workbench-changes-panel")).toHaveClass("text-caption")
-    expect(screen.getByText("Turn changes")).toHaveClass("text-body")
+    expect(screen.getByText("File changes")).toHaveClass("text-body")
 
     fireEvent.change(screen.getByLabelText("Hunk feedback comment"), {
       target: { value: "Export b as well" },
@@ -320,7 +320,7 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
       )
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Undo turn" }))
+    fireEvent.click(screen.getByRole("button", { name: "Undo edits from this attempt" }))
     await waitFor(() =>
       expect(screen.getByTestId("workbench-undo-conflict-banner")).toBeTruthy()
     )
@@ -330,7 +330,7 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
       paths: undefined,
       expectedNewSha256ByPath: { "src/index.ts": "newsha" },
     })
-    expect(screen.getByText(/was modified since the turn completed/)).toBeTruthy()
+    expect(screen.getByText(/A file changed after the agent finished/)).toBeTruthy()
   })
 
   it("replaces raw undo details with recovery specific to the selected file", async () => {
@@ -413,7 +413,7 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
     render(<ConnectedChangesPanel />)
     fireEvent.change(screen.getByLabelText("Hunk feedback comment"), { target: { value: "Draft" } })
     expect(screen.getByRole("button", { name: "Comment" })).toBeDisabled()
-    expect(screen.getByRole("button", { name: "Undo turn" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Undo edits from this attempt" })).toBeDisabled()
     expect(screen.getByText(/Connect to the server/)).toBeTruthy()
   })
 

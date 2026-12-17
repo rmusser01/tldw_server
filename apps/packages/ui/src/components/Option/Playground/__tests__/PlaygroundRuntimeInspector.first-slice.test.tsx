@@ -139,7 +139,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
     expect(within(runControls).queryByText("0 messages")).toBeNull();
     expect(within(runControls).queryByText("Search closed")).toBeNull();
     expect(
-      within(runControls).getByText("No turn is running."),
+      within(runControls).getByText("There’s no reply to stop."),
     ).toBeInTheDocument();
     expect(
       within(runControls).getByText(
@@ -350,7 +350,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
     ).toBeDisabled();
     expect(
       screen.getByText(
-        "Wait for the current turn to finish before regenerating.",
+        "Wait for the reply to finish before regenerating.",
       ),
     ).toBeInTheDocument();
   });
@@ -371,7 +371,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
     expect(
       screen.getByRole("button", { name: "Stop generation" }),
     ).toBeDisabled();
-    expect(screen.getByText("No turn is running.")).toBeInTheDocument();
+    expect(screen.getByText("There’s no reply to stop.")).toBeInTheDocument();
   });
 
   it("surfaces empty assistant responses beside the regenerate control", () => {
@@ -421,7 +421,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
     expect(
       screen.getByRole("button", { name: "Regenerate last response" }),
     ).toBeDisabled();
-    expect(screen.getByText("No turn is running.")).toBeInTheDocument();
+    expect(screen.getByText("There’s no reply to stop.")).toBeInTheDocument();
     expect(
       screen.getByText(
         "Regenerate becomes available after an assistant response.",

@@ -6,6 +6,14 @@ const sourceDirectory = "apps/packages/ui/src/assets/locale/en"
 const otherPlaygroundSections = new Set(["acp", "modelPlayground", "studio", "workspace"])
 const chatAndNotesSections = {
   playground: null,
+  settings: [
+    "generalSettings.settings.maxToolCallsPerTurn",
+    "generalSettings.settings.copilotResumeLastChat",
+    "generalSettings.settings.webUIResumeLastChat",
+    "generalSettings.settings.restoreLastChatModel",
+    "generalSettings.settings.hideCurrentChatModelSettings",
+    "generalSettings.settings.hideQuickChatHelper"
+  ],
   common: [
     "activeWorkspaceFilters", "removeWorkspaceFilter", "shortcuts", "share", "error", "promptAssist",
     "deleteMessageConfirm", "copyMermaidSource", "mermaidSource", "selectAModel", "noHistory",
@@ -37,6 +45,8 @@ const chatAndNotesSections = {
 const supportCopy =
   /^(?:tooltip|tooltips|help|details|technicalDetails|learnMore|debug)$|(?:Tooltip|Help|TechnicalDetails|LearnMore)$/
 const terminology = [
+  [/\b(?:(?:per|next|latest|current|previous|your|voice|agent|assistant|undo|the|no) turns?|multi-turn|turn (?:running|completed|changes|attempt))\b/i,
+    "Name the message, reply or action instead of a turn."],
   [/^(?:(?:archive|clear|copy|delete|duplicate|export|find|load|move|new|open|recent|rename|restore|save|search|share|start|switch) (?:(?:a|all|another|character|for|in|more|new|the|this|to|your) )*)?(?:conversations?|sessions?|threads?)(?: insights| timeline)?$/i,
     "Use “chat” when naming a chat."],
   [/^(?:temp(?: chats?)?|private chats?(?: is locked)?)$|\btemporary (?:mode|conversations?|threads?|sessions?)\b/i,
@@ -133,13 +143,16 @@ function checkCopy(baseRef) {
       const segments = keys.flatMap((key) => key.split("."))
       // Match root i18next plural variants while reporting the original catalog key.
       const section = segments[0].replace(/_(?:zero|one|two|few|many|other)$/, "")
-      const inScope = sections ? sections.includes(section) : !otherPlaygroundSections.has(section)
+      const keyPath = keys.join(".")
+      const inScope = sections
+        ? sections.includes(section) || sections.some(prefix => keyPath.startsWith(prefix + "."))
+        : !otherPlaygroundSections.has(section)
       if (!inScope || segments.some((segment, index) =>
         supportCopy.test(segment) || (segment.endsWith("Details") && index < segments.length - 1)
       )) continue
       const hint = copyHint(value, namespace, section)
       if (!hint) continue
-      console.error(path + ":" + keys.join(".") + " — " + hint)
+      console.error(path + ":" + keyPath + " — " + hint)
       process.exitCode = 1
     }
   }
