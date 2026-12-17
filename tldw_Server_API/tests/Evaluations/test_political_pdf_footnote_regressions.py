@@ -517,3 +517,29 @@ def test_continuity_controls_preserve_source_boundaries_and_labels(runner_module
     left, right = by_id["repeated-span-distorted"]
     assert left["quote"] == right["quote"]
     assert "billionper-year" in by_id["rate-value-retained"][0]["quote"]
+
+
+def test_role_controls_keep_evidence_fixed_and_change_only_the_claim(runner_module):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
+
+    path = CONFIGS / "political_pdf_roles.v1.json"
+    cases, _ = runner_module.load_verification_regressions({
+        "source": {"sha256": SOURCE_SHA256},
+        "verification_regressions": {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
+    })
+    assert len(cases) == 22
+    for yes, no in zip(cases[::2], cases[1::2]):
+        assert yes["id"].removesuffix("-retained") == no["id"].removesuffix("-distorted")
+        assert yes["text"] != no["text"]
+        assert yes["evidence"] == no["evidence"]
+        assert yes["expected_statuses"] == ["supported"]
+        assert no["expected_statuses"] == ["unsupported", "contradicted"]
+        for item in (yes, no):
+            unit, = _units(item["text"])
+            assert unit["evidence_ids"] == [e["id"] for e in item["evidence"]]
+    indexed = {row["id"]: row for row in cases}
+    missing, complete = indexed["unresolved-distorted"], indexed["resolved-retained"]
+    assert missing["text"].split(" [")[0] == complete["text"].split(" [")[0]
+    assert missing["evidence"][0]["quote"] == complete["evidence"][1]["quote"]
+    assert "export finance" in complete["evidence"][0]["quote"]
+    assert "export finance" not in missing["evidence"][0]["quote"]

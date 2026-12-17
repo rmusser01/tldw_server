@@ -29,6 +29,7 @@ from .citation_protocol import (
     precision_guidance,
     rebuttal_clauses,
 )
+from .citation_relationships import relationship_failure, relationship_guidance, tentative_requirement
 from .citation_syntax import CITATION_RUN, extract_citation_ids
 from .claims_engine import (
     CITATION_CHECKS,
@@ -490,6 +491,8 @@ def _qualification_failures(claim: str, documents: list[Document]) -> list[str]:
             return [f"Cite the passage identifying the funds as {name}"]
     if any(_reversed_counts(pair, documents) for pair in ORDERED_COUNTS.finditer(claim)):
         return ["The counts are reversed. Keep each figure with its cited organization"]
+    if conflict := relationship_failure(claim, [doc.content for doc in documents]):
+        return [conflict]
     if conflict := _role_conflict(claim, documents):
         return [conflict]
     if _priority_shift(claim, documents):
@@ -529,7 +532,7 @@ def _qualification_failures(claim: str, documents: list[Document]) -> list[str]:
             return ["Keep the legal permission condition on this action"]
     for mandate in mandates:
         prefix = re.split(r"[,.;]", claim[:mandate.start()])[-1]
-        if _OPTION.search(prefix):
+        if _OPTION.search(prefix) or tentative_requirement(prefix, mandate[0]):
             continue
         # Compare the object of this requirement, not an adjacent requirement.
         target = _action_terms(claim[mandate.end():])
@@ -750,6 +753,9 @@ async def _confirm_scope(
 
     if guidance := precision_guidance(unit["text"]):
         reading_order += "\n" + guidance
+    relationships = relationship_guidance(unit["text"], [doc.content for doc in documents])
+    if relationships:
+        reading_order += "\n" + relationships
     rebuttal = any(REBUTTAL.search(doc.content) for doc in documents)
     clauses = {doc.id: pair for doc in documents if (pair := rebuttal_clauses(doc.content))}
     if clauses:

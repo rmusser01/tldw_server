@@ -1,0 +1,90 @@
+"""Additional checks for relationships easily lost in a policy synopsis."""
+
+import re
+from collections.abc import Sequence
+
+_RELIANCE = re.compile(
+    r"\b([A-Z][\w-]*(?: [A-Z][\w-]*){0,3}) (?:relies|depends) (?:primarily |mainly )?on\b"
+)
+_REMIT = re.compile(
+    r"\b(?:(?:limit|restrict)(?:s|ed|ing)?|confin(?:e|es|ed|ing)) (?:the )?([A-Z][\w-]*)['’]s (?:role|remit|mandate) to\b",
+    re.I,
+)
+_REFERENCE = re.compile(
+    r"\b(abandon|leave|enter|expand|exit|defend|cede|surrender) (?:this|that) (?:field|area|sector|market)\b",
+    re.I,
+)
+_ENDNOTES = re.compile(r"^\s*(?:#+\s*)?\*{0,2}(?:endnotes|references)\b", re.I | re.M)
+_HEADING = re.compile(r"\*\*([A-Z][a-z]{4,}) [^*\n]{3,180}\.\*\*")
+_DELEGATION = re.compile(
+    r"\b(?:should (?:urge|ask|direct)|Require|require the) (?:the )?[\w-]+(?: [\w-]+){0,6} to [a-z]+\b"
+)
+_CONTINUATION = re.compile(r"\b(?:reforms|these (?:reforms|changes|measures)) should\b", re.I)
+# Keep the option attached to the rule under consideration. An unrelated
+# 'potential' earlier in the sentence cannot soften an asserted requirement.
+_TENTATIVE_RULE = re.compile(
+    r"\bconsider(?:ing|s)? (?:[^,.;:!?\n]{1,130} as )?potential (?:sources? of )?authority for "
+    r"(?:[\w-]+ ){0,3}(?:rules?|regulations?) $", re.I,
+)
+
+
+def tentative_requirement(prefix: str, verb: str) -> bool:
+    """Recognize a proposed rule nested under consideration of possible authority."""
+    return verb.lower() == "requiring" and bool(_TENTATIVE_RULE.search(prefix))
+
+
+def relationship_guidance(claim: str, passages: Sequence[str]) -> str:
+    """Select the same source-sensitive instructions for judging and receipt reuse."""
+    rules = []
+    if _RELIANCE.search(claim):
+        rules.append("Identify who depends on whom and for what. In 'A acts while relying on B for X', "
+                     "A relies on B. Supplying X does not establish that B relies on X.")
+    if _REMIT.search(claim):
+        rules.append("Check whether the citation limits the actor's entire remit to this list. Separate limits "
+                     "on a particular task or an adjacent agency cannot establish an exclusive mandate.")
+    if any(_REFERENCE.search(p) for p in passages):
+        rules.append("Quote the cited antecedent of a reference like 'this field' before naming it. "
+                     "A related organization, byline or bibliography alone cannot identify the field.")
+    option = any(re.search(r"\b(?:could|may|might)\b", p, re.I) for p in passages)
+    if any((option or m[1].endswith("ing")) and re.search(r"\b" + m[1].removesuffix("ing"), claim, re.I)
+           for p in passages for m in _HEADING.finditer(p)):
+        rules.append("Read the operative heading with its paragraph. An imperative heading can propose an "
+                     "action even if the body explains how it could work. A heading can support a synopsis "
+                     "at its own level of generality. Preserve explicit limits and exceptions in the body.")
+    if any(_DELEGATION.search(p) for p in passages):
+        rules.append("Trace a proposed duty through each intermediary. A chapter advocating that A urge or "
+                     "require B to act advocates the action by B. 'B should act' can summarize that proposal. "
+                     "Do not imply B endorsed it, A performs it, or the duty is already in force.")
+    if any(_CONTINUATION.search(p) for p in passages):
+        rules.append("Check whether 'reforms should' continues the same proposal in the same bullet. "
+                     "An explicit actor can carry through that proposal. Stop at a change of actor or measure.")
+    if any(tentative_requirement(claim[:m.start()], m[0]) for m in re.finditer(r"\brequiring\b", claim, re.I)):
+        rules.append("Distinguish considering potential authority for a rule from adopting the rule. "
+                     "Check the proposed content separately from the certainty of its authority.")
+    return " ".join(rules)
+
+
+def relationship_failure(claim: str, passages: Sequence[str]) -> str | None:
+    """Veto unsupported bindings in a positive reading. Never infer approval."""
+    for match in _RELIANCE.finditer(claim):
+        actor = re.escape(match[1].removeprefix("The "))
+        provider = rf"\bwhile (?:relying|depending) on (?:the )?{actor} (?:primarily |mainly )?for\b"
+        dependent = rf"\b{actor} (?:\w+ ){{0,3}}(?:rel(?:y|ies|ied|ying)|depend\w*) (?:primarily |mainly )?on\b"
+        if (any(re.search(provider, p, re.I) for p in passages)
+                and not any(re.search(dependent, p, re.I) for p in passages)):
+            return "Check who relies on whom. The cited provider is not established as the dependent actor"
+    for match in _REMIT.finditer(claim):
+        actor = re.escape(match[1])
+        limit = (
+            rf"\b(?:limit|restrict|confin)\w* (?:(?:the )?{actor}['’]s|its) (?:role|remit|mandate) to\b|"
+            rf"\b{actor}(?:['’]s)? (?:\w+ ){{0,4}}(?:only|sole|solely|exclusively|limited to|restricted to|confined to)\b"
+        )
+        if not any(re.search(limit, p, re.I) for p in passages):
+            return "Cite the restriction on the actor's entire remit. Separate recommendations do not exhaust it"
+    for passage in passages:
+        for ref in _REFERENCE.finditer(passage):
+            # A concrete name replacing a demonstrative needs a cited antecedent.
+            target = re.search(rf"\b{ref[1]} (?!this |that |the |its )([\w-]+ [\w-]+)\b", claim, re.I)
+            if target and not any(target[1].casefold() in _ENDNOTES.split(p, 1)[0].casefold() for p in passages):
+                return "Cite the antecedent identifying the field. A nearby institution alone cannot name it"
+    return None
