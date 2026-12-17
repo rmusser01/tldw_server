@@ -5,7 +5,8 @@ import {
   interactiveRowState,
   sourcesValueLine,
   thisChatHint,
-  webSearchRowState
+  webSearchRowState,
+  webSearchSupport
 } from "../tools-rows"
 
 const t = ((_key: string, fallback: string, vars?: Record<string, unknown>) =>
@@ -62,11 +63,11 @@ describe("Tools value lines", () => {
     expect(characterValueLine({ name: null, sceneOn: false }, t)).toBe("None")
   })
 
-  it("disables turning on Interactive response in a saved role-play chat", () => {
+  it("disables turning on Interactive answer in a saved role-play chat", () => {
     expect(interactiveRowState({ on: false, savedRoleplay: true, sending: false }, t)).toMatchObject({ canTurnOn: false, reason: BLOCKED })
     expect(interactiveRowState({ on: true, savedRoleplay: true, sending: false }, t)).toMatchObject({ canTurnOn: true })
     expect(interactiveRowState({ on: false, savedRoleplay: false, sending: false }, t)).toEqual({
-      value: "Answer with an interactive view",
+      value: "Reply with buttons and forms where useful",
       canTurnOn: true,
       reason: null
     })
@@ -75,5 +76,19 @@ describe("Tools value lines", () => {
   it("says a temporary chat's values last while it is open", () => {
     expect(thisChatHint(true, t)).toBe("Kept while this temporary chat is open")
     expect(thisChatHint(false, t)).toBe("Saved with this conversation")
+  })
+})
+
+describe("webSearchSupport", () => {
+  it("is unknown only while capabilities load", () => {
+    expect(webSearchSupport(true, null)).toBeNull()
+  })
+
+  it("counts a failed capabilities load as no web search", () => {
+    expect(webSearchSupport(false, null)).toBe(false)
+  })
+
+  it("follows the server once capabilities arrive", () => {
+    expect(webSearchSupport(false, { hasWebSearch: true })).toBe(true)
   })
 })

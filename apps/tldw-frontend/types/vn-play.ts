@@ -29,6 +29,8 @@ export interface VNPlayChoice {
 }
 
 export interface VNPlaySceneAsset {
+  parent_item_id?: number | null;
+  depth_kind?: string | null;
   item_id?: number;
   content_url?: string;
   url?: string;
