@@ -16,6 +16,7 @@ import {
   panel,
   ReadStatus,
   useRpgRead,
+  useRpgRefresh,
   useRpgWrite
 } from "./workspace-data"
 
@@ -280,6 +281,7 @@ function SharedView({
   session,
   renderBoard
 }: SharedProps & { owner: number; session: number }) {
+  const refresh = useRpgRefresh()
   const [denied, setDenied] = useState(false)
   const [action, setAction] = useState<ReturnType<typeof rpg.action>>()
   const query = useQuery({
@@ -328,11 +330,7 @@ function SharedView({
                 ? "Post actions as an assigned character. Everyone at this table can read them."
                 : "Ask the GM to assign a character."}
           </p>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void query.refetch()}
-          >
+          <Button variant="outline" size="sm" onClick={() => void refresh()}>
             Refresh table
           </Button>
         </section>

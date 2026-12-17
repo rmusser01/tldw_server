@@ -348,6 +348,32 @@ describe("Shared session", () => {
     }
   )
 
+  it("queues a manual table refresh behind a player poll", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    try {
+      await join()
+      let finish!: () => void
+      request.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve(shared)
+        })
+      )
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000)
+      })
+      const poll = request.mock.calls[1][0].abortSignal as AbortSignal
+      request.mockResolvedValue({ ...shared, last_event_sequence: 18 })
+      fireEvent.click(button("Refresh table"))
+      expect(poll.aborted).toBe(false)
+      expect(request).toHaveBeenCalledTimes(2)
+      await act(async () => finish())
+      expect(await screen.findByText("Board 18")).toBeVisible()
+      expect(request).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("polls during play and stops on leaving the session", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
     try {

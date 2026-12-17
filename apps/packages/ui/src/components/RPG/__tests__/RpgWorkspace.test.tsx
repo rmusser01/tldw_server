@@ -462,6 +462,20 @@ describe("RPG session workspace", () => {
     expect(screen.queryByLabelText("Public message")).toBeNull()
     expect(screen.queryByText("Manage party")).toBeNull()
   })
+  it("retires the pending solo campaign read when joining a shared table", async () => {
+    const { mount, user } = setup()
+    request.mockReturnValueOnce(new Promise(() => {}))
+    await mount()
+    const campaigns = request.mock.calls[0][0].abortSignal as AbortSignal
+    expect(campaigns.aborted).toBe(false)
+    await user.click(await button("Join a Game"))
+    expect(campaigns.aborted).toBe(true)
+    changeField("Join code", "15/2")
+    await user.click(await button("Join"))
+    expect(await screen.findByText("Welcome aboard")).toBeVisible()
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
   it("replaces all owner tools with the invited player's table and drops it on leave", async () => {
     const { mount, user, writes } = setup()
     await mount()
