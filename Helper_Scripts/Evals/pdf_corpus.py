@@ -110,10 +110,12 @@ def plans(bank: dict, root: Path, settings: dict, bindings: dict, folder: Path) 
 def run_all(prepared: dict, out: Path) -> int:
     """Use the same owned-source journal as the single-document pilot."""
     from Helper_Scripts.common.repo_utils import configure_local_egress
+
+    # Report imports initialize the HTTP client and snapshot the local port policy.
+    configure_local_egress(next(iter(prepared.values()))["config"]["api"]["base_url"])
     from Helper_Scripts.Evals.pdf_corpus_review import packet
     from Helper_Scripts.Evals.political_pdf_eval_report import write_report
 
-    configure_local_egress(next(iter(prepared.values()))["config"]["api"]["base_url"])
     # Journal every document before spending on any of them. Resume reuses
     # these GET receipts and keeps skipped cases in the first-attempt review.
     failed = False

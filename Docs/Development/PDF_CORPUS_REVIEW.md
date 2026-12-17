@@ -4,7 +4,7 @@ Run one source-scoped question set per document. Use a macOS or Linux checkout w
 
 ## Choose a panel
 
-Use the project Python environment on macOS or Linux. The bank at `Helper_Scripts/Evals/configs/political_pdf_holdout.v1.json` records the source URL, file digest and question references for five public PDFs. Put copies named dnc.pdf, rnc.pdf, law.pdf, policy.pdf and report.pdf in one directory. Keep all run data outside git. The held-out questions have only been preflighted. They have no model scores.
+The bank at `Helper_Scripts/Evals/configs/political_pdf_holdout.v1.json` records the source URL, file digest and question references for five public PDFs. Put copies named dnc.pdf, rnc.pdf, law.pdf, policy.pdf and report.pdf in one directory. Keep all run data outside git. The held-out questions have only been preflighted. They have no model scores.
 
 ```bash
 source .venv/bin/activate
@@ -33,7 +33,7 @@ Freeze before seeing model output. Keep the original bank with the run. A change
 
 ## Bind and run
 
-For each PDF, use the local server to upload the original with retention, chunking and embeddings enabled. Enroll the resulting media item once in a research workspace. Wait for text, FTS, vector and citation readiness in workspace source status. Record the numeric media ID and workspace UUID. Copy `Helper_Scripts/Evals/configs/pdf_corpus_local.v1.json` to a private settings file and configure the model and local API origin. Set TLDW_API_KEY privately for local server authentication. Configure provider credentials on the server only. The verifier defaults to the answer model. Map every bank document ID in a private bindings file, for example `{"example":{"media_id":1,"workspace_id":"your-workspace-id"}}`.
+For each PDF, use the local server to upload the original with retention, chunking and embeddings enabled. Enroll the resulting media item once in a research workspace. Wait for text, FTS, vector and citation readiness in workspace source status. Check that the media navigation endpoint reports available with a version. Short PDFs without a recognized heading may need bookmarks. If you change the PDF, freeze a new bank and upload the revised file before running. Record the numeric media ID and workspace UUID. Copy `Helper_Scripts/Evals/configs/pdf_corpus_local.v1.json` to a private settings file and configure the model and local API origin. Set TLDW_API_KEY privately for local server authentication. Configure provider credentials on the server only. The verifier defaults to the answer model. Map every bank document ID in a private bindings file, for example `{"example":{"media_id":1,"workspace_id":"your-workspace-id"}}`.
 
 ```bash
 # Save settings.json and bindings.json in $WORK. Plan is offline.
@@ -58,3 +58,9 @@ python -m Helper_Scripts.Evals.pdf_corpus review --out "$WORK/trial" > "$WORK/re
 Keep the original trial directory intact. A missing or corrupt journal needs investigation. Within a journal, questions without answers remain in the denominator. For each document, model and question, compare the answer with the expected facts, the actual passages under each cited ID and the original pages. Record a reason for each failed axis. Check dates, attribution, conditions, omissions and explicit constraints independently of automatic findings.
 
 The summary counts questions per model. `pages_found` counts questions with every reference page retrieved. `clear_placement` counts answers with no placement warning. `all_supported` counts complete positive verification receipts. `unchecked` includes missing and incomplete decisions. The five reviewer totals stay null until scoring. Preserve the ungraded review separately for independent reviewers. Share only authorized PDFs, bank, review and scores through an approved private channel. The full trial can include local paths, original files, workspace IDs and provider responses.
+
+## Rehearse with two synthetic documents
+
+The review kit contains two practice PDFs. Copy `smoke-north.pdf` and `smoke-south.pdf` into `$PDF_DIR` as `north.pdf` and `south.pdf`. Select `smoke-bank.json` as BANK or practice freezing `smoke-questions.json`. The repeated Q1 ID is intentional. Expect two separate rows. North may open Monday only if funding is approved. South may open Friday only after inspection. Both dates are provisional. For a zero-cost walkthrough, compare the included smoke review, grades and scores. Fresh attempts require their own fingerprints.
+
+On 17 December 2026 both answers cited only their own P1 and both passed all five review axes. Use these two cases to check document isolation. Keep the five public PDFs held out for a separate assessment.

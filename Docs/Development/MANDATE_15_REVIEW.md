@@ -2,6 +2,8 @@
 
 The [panel](../../Helper_Scripts/Evals/configs/mandate_15.v1.json) carries the original questions, page fingerprints, expected facts and **frozen, assistant-reviewed grades** for NotebookLM and Luna. The prior Luna run used `e56cabec342`. The file contains no original responses. This familiar panel measures regressions. It cannot establish general superiority, validate new NotebookLM behavior or substitute for independent review.
 
+See the [17 December scorecard](MANDATE_15_SCORECARD.md) for the latest first-attempt comparison and the [multi-PDF guide](PDF_CORPUS_REVIEW.md) for a separate panel.
+
 ## Start a new trial
 
 Record the server and runner commit with `git rev-parse HEAD`. Use the same checkout for both. Activate the Python 3.12 project environment. Use an empty local database and vector store. Configure OpenAI on the server and supply the local credential via `TLDW_API_KEY`. Keep credentials out of run files. Upload [Mandate for Leadership](https://static.heritage.org/project2025/2025_MandateForLeadership_FULL.pdf) once and link it to a new workspace. For offline indexing, provision the configured tokenizer and model weights first. This run used sentence-transformers/all-MiniLM-L6-v2 on CPU. An upload can report completion even if an offline model is unavailable. Wait for text_extracted, fts_ready, citation_ready and vector_ready in the workspace source status before running QA. Use the media ID, workspace ID, API origin and local PDF path in a private `trial.json` outside version control.
