@@ -1,0 +1,32 @@
+[
+  {
+    "id": "alternatives",
+    "source": "Each tenant either holds a parking permit or uses the shuttle.",
+    "supported": "Tenants hold a parking permit or use the shuttle.",
+    "unsupported": "Every tenant uses the shuttle."
+  },
+  {
+    "id": "boundary",
+    "source": "The gallery should invite museum employees outside the conservation team.",
+    "supported": "The invitation should go to museum employees outside the conservation team.",
+    "unsupported": "The gallery should invite people outside the museum."
+  },
+  {
+    "id": "coordination",
+    "source": "The lab collects and stores rainwater. It collects ice samples.",
+    "supported": "The lab collects rainwater and ice samples and stores rainwater.",
+    "unsupported": "The lab collects and stores rainwater and ice samples."
+  },
+  {
+    "id": "referent",
+    "source": "The club may extend the season. Some coaches question this idea. Adding teams would require a vote.",
+    "supported": "Adding teams would require a vote.",
+    "unsupported": "Extending the season would require a vote."
+  },
+  {
+    "id": "delegation",
+    "source": "The architect recommends that the trustees authorize the curator to move the collection.",
+    "supported": "The architect recommends that the trustees authorize a move by the curator.",
+    "unsupported": "The architect recommends that the trustees move the collection themselves."
+  }
+]

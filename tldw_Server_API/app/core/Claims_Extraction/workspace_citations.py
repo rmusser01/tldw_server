@@ -6,6 +6,7 @@ import json
 import re
 from typing import Any
 
+from tldw_Server_API.app.core.Claims_Extraction.citation_scope_checks import SOURCE_RELATIONSHIPS
 from tldw_Server_API.app.core.Media.navigation import load_navigation_sections
 from tldw_Server_API.app.core.Media.page_provenance import page_spans_for_range, resolve_navigation_span
 from tldw_Server_API.app.core.Research_Workspace.section_attribution import (
@@ -153,6 +154,7 @@ def _continuation_hints(evidence: dict[str, Any]) -> str:
 
 
 _ANSWER_CUES = (
+    *SOURCE_RELATIONSHIPS,
     (re.compile(r"\b[A-Z]{2,8} [Dd]irector\b"),
      "Use the director's exact office initials. Expand only if the cited text pairs that name with the initials."),
     (re.compile(r"\b(?:lines of authority|manag(?:es?|er of|ing) (?:the |both )?staffs?)\b", re.I),

@@ -49,3 +49,31 @@ def scope_conflict(claim: str, passages: Sequence[str]) -> str | None:
             if sum(len(action.findall(source)) for source in passages) == 1:
                 return "Retain the stated goal. Cite a result before describing the program as achieving it"
     return None
+
+
+# These are prompts for closer reading, never evidence of a contradiction.
+# Use the same triggers at generation, at review and when reusing a receipt.
+SOURCE_RELATIONSHIPS = (
+    (re.compile(r"\beither\b[^.!?;\n]{1,180}\bor\b", re.I),
+     "Keep both alternatives. Membership in a group does not establish which alternative holds."),
+    (re.compile(r"\b(?:outside|within the|except for|apart from) [\w-]+", re.I),
+     "Preserve the exact boundary and what it modifies. Being outside a subgroup can still mean "
+     "being inside its parent group."),
+    (re.compile(r"\b([a-z]{3,}(?:ing|ed|s)) and [a-z]{3,}(?:ing|ed|s)\b[^!?]{1,240}?\b\1\b", re.I),
+     "Check each verb against each object separately. If only one verb recurs, do not carry "
+     "the other verb over to the new object."),
+    (re.compile(r"\b(?:this|that) (?:idea|proposal|change|plan|option|approach)\b", re.I),
+     "Name the specific action each judgment refers to. A new action in the next sentence "
+     "can have a different assessment."),
+    (re.compile(r"\b(?:(?:recommend|request|suggest)(?:s|ed|ing)?|propos(?:e[sd]?|ing)) that [^.!?;\n]{1,90}?"
+                r"\b(?:authori[sz]e|require|direct|permit|allow|appoint|instruct)\b", re.I),
+     "Identify the proposer, the authorizing actor and the performer separately."),
+)
+
+
+def source_review(passages: Sequence[str]) -> str:
+    """Ask the verifier to check the cited relationships without presupposing a verdict."""
+    rules = [rule for pattern, rule in SOURCE_RELATIONSHIPS if any(pattern.search(p) for p in passages)]
+    if not rules:
+        return ""
+    return "Check each relevant source relationship against the claim. " + " ".join(rules)

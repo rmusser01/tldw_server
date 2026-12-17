@@ -46,6 +46,15 @@ def compare(first: Observations, repeat: Observations) -> dict:
     }
 
 
+def draft_identity(submitted: dict) -> str:
+    """Compare text and literal spans within a matched single-PDF pair, across uploads."""
+    evidence = [
+        {key: value for key, value in row.items() if key not in {"source_id", "navigation_version"}}
+        for row in submitted["evidence"]
+    ]
+    return _fingerprint([submitted["text"], evidence])
+
+
 def observations(root: Path) -> Observations:
     """Read verified model receipts and hash the full prompt including canonical passage order."""
     manifest, cases, _, records = _load(root)
@@ -63,7 +72,9 @@ def observations(root: Path) -> Observations:
                     raise ValueError(f"Missing original generation for {key}")
                 request = _read_json(_path(root, qa["request_path"]))
                 answer = _attempt(root, qa, case, config)
-                identity = _fingerprint([manifest["source_sha256"], case, request["body"],
+                # The request contains the complete question and ordered evidence.
+                # Editorial checklists and historical grades are never sent to the model.
+                identity = _fingerprint([manifest["source_sha256"], request["body"],
                                          answer.get("returned_model"), config["verification"]])
                 check = attempts.get("qa-verification:" + key)
                 decision = None
@@ -76,7 +87,7 @@ def observations(root: Path) -> Observations:
                         decision = metrics["all_claims_supported"]
                         # Compare what Claims actually received, including cited evidence rows.
                         submitted = _read_json(_path(root, check["request_path"]))["body"]
-                        draft = _fingerprint([submitted["text"], submitted["evidence"]])
+                        draft = draft_identity(submitted)
                 results[key] = (datetime.fromisoformat(qa["utc_time"]).isoformat(), identity, decision, draft)
     return results
 

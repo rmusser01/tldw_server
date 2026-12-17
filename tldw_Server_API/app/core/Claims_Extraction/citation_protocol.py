@@ -11,10 +11,10 @@ from .citation_relationships import (
     revised_qualification,
     revised_relationship,
 )
-from .citation_scope_checks import scope_conflict
+from .citation_scope_checks import scope_conflict, source_review
 from .citation_syntax import CITATION_RUN
 
-SUPPORT_PROTOCOL = "propositions-v35"
+SUPPORT_PROTOCOL = "propositions-v36"
 _OPEN_LIST = re.compile(r"\b(?:and|or|including)(?: other)?\s*$", re.I)
 JOINED_RATE = re.compile(r"(\$\s*\d[\d,.]*\s+(?:thousand|million|billion|trillion))per(?=-year\b)", re.I)
 _BACKWARD_REJECTION = r"\b(?:this|that) (?:claim|argument|assertion) is (?:false|wrong|incorrect)\s*:"
@@ -157,7 +157,12 @@ def compatible_finding(protocol: str | None, text: str, cited: Mapping[str, Any]
     """Admit only known protocols and only outside all subsequent change sets."""
     if protocol == SUPPORT_PROTOCOL:
         return True
-    if cited and scope_conflict(text, [row.get("text") or "" for row in cited.values()]):
+    passages = [row.get("text") or "" for row in (cited or {}).values()]
+    if source_review(passages):
+        return False
+    if protocol == "propositions-v35":
+        return True
+    if cited and scope_conflict(text, passages):
         return False
     if protocol == "propositions-v34":
         return True
@@ -165,7 +170,6 @@ def compatible_finding(protocol: str | None, text: str, cited: Mapping[str, Any]
         return False
     if protocol == "propositions-v33":
         return True
-    passages = [row.get("text") or "" for row in (cited or {}).values()]
     if revised_relationship(text, passages):
         return False
     if protocol == "propositions-v32":

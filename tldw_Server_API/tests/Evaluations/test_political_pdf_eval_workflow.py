@@ -812,6 +812,10 @@ def test_strict_qa_uses_canonical_owned_ranges_and_retains_real_verifier_receipt
     manifest = json.loads((tmp_path / "run/manifest.json").read_text())
     (tmp_path / "panel.json").write_text(json.dumps({"documents": {"run": manifest["config_sha256"]}}))
     review = packet(tmp_path)
+    # Reviewer hints stay out of the prompt and must not invalidate same-input comparisons.
+    manifest["cases"][0]["review_parts"] = {"optional": ["updated hint"]}
+    (tmp_path / "run/manifest.json").write_text(json.dumps(manifest))
+    assert observations(tmp_path / "run") == probes
     assert review["rows"]["run:test:R01"]["supported"] is expected
     assert review["summary"]["test"]["answer_completeness"] is None
     assert review["summary"]["test"]["questions"] == 1

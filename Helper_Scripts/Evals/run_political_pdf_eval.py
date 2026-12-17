@@ -818,10 +818,7 @@ class Runner:
             headings = self.body(heading_event)["context"]
             prompt, _ = build_section_extraction_prompt(
                 case["id"],
-                instruction + " Return valid JSON only. Cite every summary sentence, including limitations, with the specific "
-                "passages it relies on. Use separate bracketed IDs before the final punctuation, "
-                "for example [P1][P2]. Do not use ranges or parentheses. Keep source_span_ids "
-                "in the evidence list as well. Never invent IDs or cite unrelated passages.",
+                instruction,
                 "",
                 focused_qa=True,
             )
