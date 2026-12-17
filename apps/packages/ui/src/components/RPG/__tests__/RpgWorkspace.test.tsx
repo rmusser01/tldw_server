@@ -67,6 +67,12 @@ const results = (items: unknown[]) => ({
   total_count: items.length
 })
 
+function untilAborted(signal: AbortSignal) {
+  return new Promise<never>((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason))
+  })
+}
+
 function setup({ empty = false, adapter = "fate" } = {}) {
   let campaigns = empty ? [] : [campaign]
   let sessions = empty ? [] : [{ ...session, adapter_key: adapter }]
@@ -223,6 +229,92 @@ const button = (name: string) =>
 beforeEach(() => vi.resetAllMocks())
 
 describe("RPG session workspace", () => {
+  it("fetches only the new history after saving a note", async () => {
+    const { mount, user } = setup()
+    const respond = request.getMockImplementation()!
+    let saved = false
+    request.mockImplementation(async (input) => {
+      const { path, method, abortSignal } = input
+      if (method === "POST" && path.endsWith("/events")) saved = true
+      if (method === "GET" && saved && path.endsWith("/sessions/2"))
+        return {
+          ...session,
+          last_event_sequence: 5,
+          current_snapshot_version: 4
+        }
+      if (method === "GET" && path.includes("/events?")) {
+        if (saved && path.endsWith("limit=4")) {
+          // The old page would still be in flight when the session advances.
+          return untilAborted(abortSignal)
+        }
+        if (path.endsWith("limit=5"))
+          return {
+            items: [
+              {
+                sequence_number: 5,
+                event_type: "note.added",
+                source_type: "user",
+                event_payload: { text: "At anchor" }
+              }
+            ]
+          }
+      }
+      return respond(input)
+    })
+    mount()
+    await screen.findByText("Follow the tide", {}, { timeout: 5000 })
+    await user.type(screen.getByLabelText("Session note"), "At anchor")
+    await user.click(await button("Save note"))
+    await screen.findByText("At anchor")
+    const paths = request.mock.calls.map(([input]) => input.path)
+    expect(paths.filter((path) => path.includes("/events?"))).toEqual([
+      "/api/v1/rpg/sessions/2/events?after_sequence=0&limit=4",
+      "/api/v1/rpg/sessions/2/events?after_sequence=0&limit=5"
+    ])
+    expect(paths.filter((path) => path.includes("/snapshot?"))).toEqual([
+      "/api/v1/rpg/sessions/2/snapshot?version=3",
+      "/api/v1/rpg/sessions/2/snapshot?version=4"
+    ])
+  })
+
+  it("retries an unavailable journal on workspace refresh", async () => {
+    const { mount, user } = setup()
+    const respond = request.getMockImplementation()!
+    let failed = false
+    request.mockImplementation(async (input) => {
+      if (!failed && input.path.includes("/events?")) {
+        failed = true
+        throw new Error("offline")
+      }
+      return respond(input)
+    })
+    mount()
+    await screen.findByText(
+      "Could not load journal entries.",
+      {},
+      { timeout: 5000 }
+    )
+    await user.click(await button("Refresh workspace"))
+    expect(await screen.findByText("Follow the tide")).toBeVisible()
+  })
+
+  it("cancels a pending journal read when leaving the workspace", async () => {
+    const { mount } = setup()
+    const respond = request.getMockImplementation()!
+    let signal: AbortSignal | undefined
+    request.mockImplementation((input) => {
+      if (input.path.includes("/events?")) {
+        signal = input.abortSignal
+        return untilAborted(input.abortSignal)
+      }
+      return respond(input)
+    })
+    const { unmount } = mount()
+    await waitFor(() => expect(signal?.aborted).toBe(false), { timeout: 5000 })
+    unmount()
+    expect(signal?.aborted).toBe(true)
+  })
+
   it("receives a newer snapshot while the GM is watching the map", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
     try {

@@ -23,8 +23,14 @@ export function useRpgRead<T>(
   keepPrevious = false,
   refetchInterval: number | false = false
 ) {
+  // Appending events changes the session's head, never an existing window
+  // or snapshot. Refresh failures, but let a new sequence/version load its own key.
+  const fixedHistory = key[0] === "events" || key[0] === "snapshot"
   return useQuery({
     queryKey: ["rpg", getAuthConnectionRevision(), ...key],
+    staleTime: fixedHistory
+      ? (query) => (query.state.status === "success" ? "static" : 0)
+      : undefined,
     queryFn: ({ signal }) => read(signal),
     retry: false,
     gcTime: 0,
