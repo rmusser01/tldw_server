@@ -3,6 +3,8 @@
 
 import asyncio
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -55,11 +57,12 @@ _PROMETHEUS_HEADERS = {
 }
 _STAGE_FLAG_REFRESH_INTERVAL_SECONDS = 5.0
 _STAGE_FLAG_REFRESH_TIMEOUT_SECONDS = 0.5
-_last_stage_flag_refresh = 0.0
+_STAGE_FLAG_RETRY_SECONDS = 1.0
 _embeddings_worker_metrics_registered = False
 # Canonical list of embedding pipeline stages; kept in sync with the
 # embeddings module so new stages are picked up automatically.
 _EMBEDDING_STAGES = ("chunking", "embedding", "storage", "content")
+_STAGE_FLAGS = tuple((stage, flag) for stage in _EMBEDDING_STAGES for flag in ("paused", "drain"))
 
 
 def _ensure_embeddings_worker_metrics_registered() -> None:
@@ -75,65 +78,71 @@ def _ensure_embeddings_worker_metrics_registered() -> None:
     _embeddings_worker_metrics_registered = True
 
 
-async def _refresh_embeddings_stage_flags_inner() -> None:
-    """Best-effort refresh for embeddings stage flags used in text metrics export."""
-    global _last_stage_flag_refresh  # noqa: PLW0603
-    now = time.monotonic()
-    if now - _last_stage_flag_refresh < _STAGE_FLAG_REFRESH_INTERVAL_SECONDS:
-        return
-    _last_stage_flag_refresh = now
+@dataclass
+class _StageFlagRefresh:
+    """Keep the per-worker refresh schedule and its clock together."""
 
-    try:
-        import tldw_Server_API.app.api.v1.utils.embeddings_requests as _emb
-    except _METRICS_NONCRITICAL_EXCEPTIONS:
-        logger.debug("metrics: embeddings modules not available for import")
-        return
+    clock: Callable[[], float] = time.monotonic
+    timeout: float = _STAGE_FLAG_REFRESH_TIMEOUT_SECONDS
+    next_refresh: float = 0.0
 
-    client = None
-    try:
-        client = await _emb._get_redis_client()
-    except _METRICS_NONCRITICAL_EXCEPTIONS:
-        logger.debug("metrics: redis not available for stage flags")
-        return
+    async def _refresh(self) -> None:
+        """Publish a complete stage snapshot or leave the previous values intact."""
+        now = self.clock()
+        if now < self.next_refresh:
+            return
+        # Suppress concurrent refreshes before the first await. Only success earns the full interval.
+        self.next_refresh = now + _STAGE_FLAG_RETRY_SECONDS
+        client = None
+        try:
+            import tldw_Server_API.app.api.v1.utils.embeddings_requests as _emb
 
-    try:
-        for stage in _EMBEDDING_STAGES:
-            paused = await client.get(f"embeddings:stage:{stage}:paused")
-            drain = await client.get(f"embeddings:stage:{stage}:drain")
-            _emb.embedding_stage_flag.labels(stage=stage, flag="paused").set(
-                1.0 if str(paused).lower() in ("1", "true", "yes") else 0.0
+            # Reserve part of the outer scrape deadline for client cleanup on a slow read.
+            async with asyncio.timeout(self.timeout * 0.9):
+                client = await _emb._get_redis_client()
+                values = await client.mget([f"embeddings:stage:{stage}:{flag}" for stage, flag in _STAGE_FLAGS])
+            if not isinstance(values, (list, tuple)) or len(values) != len(_STAGE_FLAGS):
+                raise ValueError("Incomplete embedding stage snapshot")
+
+            states = []
+            for value in values:
+                if isinstance(value, bytes):
+                    value = value.decode("utf-8")
+                states.append(float(str(value).lower() in ("1", "true", "yes")))
+            # No intervening await while publishing the validated snapshot.
+            for (stage, flag), state in zip(_STAGE_FLAGS, states, strict=True):
+                _emb.embedding_stage_flag.labels(stage=stage, flag=flag).set(state)
+            self.next_refresh = self.clock() + _STAGE_FLAG_REFRESH_INTERVAL_SECONDS
+        except _METRICS_NONCRITICAL_EXCEPTIONS:
+            logger.debug("metrics: failed to refresh stage gauges")
+        finally:
+            if client is not None:
+                try:
+                    await client.close()
+                except _METRICS_NONCRITICAL_EXCEPTIONS:
+                    logger.debug("metrics: failed to close redis client")
+
+    async def __call__(self) -> None:
+        """Timeout-guarded wrapper so Redis I/O never stalls Prometheus scrapes."""
+        try:
+            await asyncio.wait_for(
+                self._refresh(),
+                timeout=self.timeout,
             )
-            _emb.embedding_stage_flag.labels(stage=stage, flag="drain").set(
-                1.0 if str(drain).lower() in ("1", "true", "yes") else 0.0
-            )
-    except _METRICS_NONCRITICAL_EXCEPTIONS:
-        logger.debug("metrics: failed to refresh stage gauges")
-    finally:
-        if client is not None:
-            try:
-                await client.close()
-            except _METRICS_NONCRITICAL_EXCEPTIONS:
-                logger.debug("metrics: failed to close redis client")
+        except asyncio.TimeoutError:
+            logger.debug("metrics: stage flag refresh timed out")
+        except _METRICS_NONCRITICAL_EXCEPTIONS:
+            logger.debug("metrics: stage flag refresh skipped (error)")
 
 
-async def _refresh_embeddings_stage_flags() -> None:
-    """Timeout-guarded wrapper so Redis I/O never stalls Prometheus scrapes."""
-    try:
-        await asyncio.wait_for(
-            _refresh_embeddings_stage_flags_inner(),
-            timeout=_STAGE_FLAG_REFRESH_TIMEOUT_SECONDS,
-        )
-    except asyncio.TimeoutError:
-        logger.debug("metrics: stage flag refresh timed out")
-    except _METRICS_NONCRITICAL_EXCEPTIONS:
-        logger.debug("metrics: stage flag refresh skipped (error)")
+_refresh_embeddings_stage_flags = _StageFlagRefresh()
 
 
-async def build_prometheus_metrics_response() -> Response:
+async def build_prometheus_metrics_response(*, stage_refresh: _StageFlagRefresh | None = None) -> Response:
     """Build the canonical text-format metrics response used by all surface routes."""
     registry = _metrics_manager.get_metrics_registry()
     _ensure_embeddings_worker_metrics_registered()
-    await _refresh_embeddings_stage_flags()
+    await (stage_refresh or _refresh_embeddings_stage_flags)()
     prometheus_text = registry.export_prometheus_format() or ""
     try:
         from prometheus_client import REGISTRY as PC_REGISTRY

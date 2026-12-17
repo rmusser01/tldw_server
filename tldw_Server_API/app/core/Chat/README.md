@@ -130,9 +130,14 @@ FastAPI endpoint (app/api/v1/endpoints/chat.py: a shell that calls the use cases
 
 ## Streaming & Moderation
 - `streaming_utils.StreamingResponseHandler` wraps provider streams, tracks heartbeats, enforces idle timeout, enforces max response size, and handles provider-specific SSE normalization (`_extract_text_from_upstream_sse`).
-- `chat_service.moderate_input_messages` checks incoming messages. For replies, topic watchlists run independently of the output moderation switch.
-- Nonstreaming replies send each nonempty choice to topic monitoring after self-monitoring and before moderation redaction. Plain replies use their fallback text. Checks for saving provider reasoning do not trigger reply alerts. Streaming checks retain the stream ID and chunk sequence.
+- Moderation and topic monitoring services (`Moderation.moderation_service`, `Monitoring.topic_monitoring_service`) are invoked from `chat_service.moderate_input_messages` and post-response redaction hooks.
 - Streaming responses integrate with FastAPI via `create_streaming_response_with_timeout`.
+
+---
+
+## Reply topic monitoring
+
+Topic watchlists run independently of the output moderation switch. For nonstreaming replies, each nonempty choice goes to topic monitoring after self-monitoring and before any moderation redaction. Plain replies use their fallback text. Checking whether to save provider reasoning does not trigger a reply alert. Streaming checks retain the stream ID and chunk sequence.
 
 ---
 

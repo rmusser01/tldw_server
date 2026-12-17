@@ -321,6 +321,7 @@ export interface NotesEditorPaneProps {
   applyMarkdownToolbarAction: (action: MarkdownToolbarAction) => void
   captureToolbarSelection: () => void
   openAttachmentPicker: () => void
+  openUploadedAttachments: () => void
   handleAttachmentInputChange: (event: React.ChangeEvent<HTMLInputElement>) => void
   runAssistAction: (action: NotesAssistAction) => Promise<void>
   switchStudioNoticeToMarkdown: () => void
@@ -529,6 +530,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   applyMarkdownToolbarAction,
   captureToolbarSelection,
   openAttachmentPicker,
+  openUploadedAttachments,
   handleAttachmentInputChange,
   runAssistAction,
   switchStudioNoticeToMarkdown,
@@ -1042,6 +1044,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         onChatAboutNote={onChatAboutNote}
         onCreateStudyPack={handleCreateStudyPackFromNote}
         onOpenNotesStudio={handleOpenNotesStudio}
+        onInsertUploadedAttachment={openUploadedAttachments}
         onExport={(format) => {
           exportSelected(format)
         }}

@@ -32,7 +32,8 @@ including installations already on dev's Workspace tool revision schema. The upg
 Chat history, existing order values, Document Workspace links, and Study and Persona conversion
 receipts. It does not infer insertion order for older messages. Keep a verified pre-upgrade backup.
 To roll back, restore it into a separate target rather than reopening the upgraded database
-with an older binary.
+with an older binary. See
+[Database Migrations](https://github.com/rmusser01/tldw_server/blob/dev/Docs/Database_Migrations.md#chat-and-document-workspace-catalog-upgrade).
 
 With the API offline, run the repository's PostgreSQL policy installer
 (`python -m Helper_Scripts.DB-Related.pg_apply_rls_policies --apply`) using the
