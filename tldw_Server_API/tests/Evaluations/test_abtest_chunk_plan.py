@@ -203,3 +203,58 @@ async def test_empty_selection_cannot_publish_ready_arms(experiment, monkeypatch
     assert not calls
     assert {arm["status"] for arm in db.get_abtest_arms(test_id)} == {"failed"}
     assert not manager.list_collections()
+
+
+async def test_requested_dimensions_gate_publication_and_retry(experiment):
+    args, manager, _, reads = experiment
+    db, config, test_id, _, _ = args
+    config.media_ids = [1]
+    config.arms[1].dimensions = 3
+    with pytest.raises(service.EmbeddingsABTestRunError, match="dimensions"):
+        await service.build_collections_vector_only(*args)
+    assert {row["status"] for row in db.get_abtest_arms(test_id)} == {"failed"}
+    assert not manager.list_collections()
+
+    config.arms[1].dimensions = 2
+    rebuilt = await service.build_collections_vector_only(*args)
+    assert {row["dimensions"] for row in db.get_abtest_arms(test_id)} == {2}
+    reads.clear()
+    assert await service.build_collections_vector_only(*args) == rebuilt
+    assert not reads
+
+
+async def test_wrong_query_dimensions_fail_before_scoring(experiment, monkeypatch):
+    args, _, _, _ = experiment
+    db, config, test_id, user, _ = args
+    config.media_ids = [1]
+    config.arms[0].dimensions = 2
+    arms = await service.build_collections_vector_only(*args)
+
+    async def wrong_width(provider, model, texts, **kwargs):
+        return [[1.0, 0.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(service, "_embed_texts", wrong_width)
+    with pytest.raises(service.EmbeddingsABTestRunError, match="dimensions"):
+        await service.run_vector_search_and_score(db, config, test_id, user, arms, execution_id="wrong-width")
+    assert not db.get_abtest_run_scores(test_id, service.abtest_result_prefix("wrong-width"))
+
+
+async def test_query_batches_respect_adapter_limit_and_keep_query_alignment(experiment, monkeypatch):
+    args, _, calls, _ = experiment
+    db, config, test_id, user, media = args
+    config.media_ids = [1, 2]
+    media.get_media_by_id = lambda mid: {"content": "needle" if mid == 1 else "other"}
+    config.queries = [
+        config.queries[0].model_copy(update={"text": "needle" if mid == 1 else "other", "expected_ids": [mid]})
+        for mid in (1, 2, 2, 1, 2)
+    ]
+    adapter = get_embeddings_registry().get_adapter("openai")
+    monkeypatch.setattr(adapter, "capabilities", lambda: {"max_batch_size": 2})
+    arms = await service.build_collections_vector_only(*args)
+    calls.clear()
+    scores = await service.run_vector_search_and_score(db, config, test_id, user, arms, execution_id="bounded")
+    assert [(model, size) for model, size, _ in calls] == [
+        (arm.model, n) for arm in config.arms for n in (2, 2, 1)
+    ]
+    assert len(db.get_abtest_run_scores(test_id, service.abtest_result_prefix("bounded"))) == 15
+    assert [metrics["ndcg"] for metrics in scores.values()] == [1.0] * 3

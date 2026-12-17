@@ -303,10 +303,13 @@ def _translate_embedding_refusals():
 
 
 async def _embed_arm(arm: ABTestArm, user_id: str, texts: list[str]) -> list[list[float]]:
-    return await _embed_texts(
+    vectors = await _embed_texts(
         arm.provider, arm.model, texts, metadata={"user_id": str(user_id)},
         **({"dimensions": arm.dimensions} if arm.dimensions is not None else {}),
     )
+    if arm.dimensions is not None and any(len(vector) != arm.dimensions for vector in vectors):
+        raise EmbeddingsABTestRunError("A/B embedding width does not match the requested dimensions")
+    return vectors
 
 
 async def _embed_arm_query(arm: ABTestArm, user_id: str, query: str) -> list[float]:
@@ -434,18 +437,19 @@ async def _reserve_abtest_build(
     return build
 
 
-def _build_batch_limit(manager: ChromaDBManager, builds: list[_ArmBuild]) -> int:
+def _embedding_batch_limit(providers: set[str], manager: ChromaDBManager | None = None) -> int:
     """Respect the provider runtime, adapter capabilities and both Chroma SDK limit APIs."""
     from tldw_Server_API.app.core.Embeddings.provider_runtime import DEFAULT_MAX_BATCH_SIZE, MAX_BATCH_SIZE
     from tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry import get_embeddings_registry
 
     limits = [DEFAULT_MAX_BATCH_SIZE, MAX_BATCH_SIZE]
-    client = getattr(manager, "client", manager)
-    get_limit = getattr(client, "get_max_batch_size", None)
-    chroma_limit = get_limit() if callable(get_limit) else getattr(client, "max_batch_size", None)
-    if chroma_limit is not None:
-        limits.append(int(chroma_limit))
-    for provider in {build.arm.provider for build in builds}:
+    if manager is not None:
+        client = getattr(manager, "client", manager)
+        get_limit = getattr(client, "get_max_batch_size", None)
+        chroma_limit = get_limit() if callable(get_limit) else getattr(client, "max_batch_size", None)
+        if chroma_limit is not None:
+            limits.append(int(chroma_limit))
+    for provider in providers:
         adapter = get_embeddings_registry().get_adapter(provider)
         if adapter is not None:
             limit = adapter.capabilities().get("max_batch_size")
@@ -698,7 +702,8 @@ async def build_collections_vector_only(
         if not builds:
             return results
 
-        limit = await asyncio.to_thread(_build_batch_limit, manager, builds)
+        providers = {build.arm.provider for build in builds}
+        limit = await asyncio.to_thread(_embedding_batch_limit, providers, manager)
         counts = Counter(doc_count=0, chunk_count=0)
         rows = _abtest_chunks(config, _abtest_sources(config, media_db), counts)
         for batch in batched(rows, limit):
@@ -821,7 +826,8 @@ async def run_vector_search_and_score(
         if not pending:
             continue
         arm = config.arms[i]
-        vectors = []
+        vectors: list[list[float]] = []
+        query_limit = 1
         if search_mode == "vector":
             if manager is None:
                 from tldw_Server_API.app.core.config import settings as app_settings
@@ -829,11 +835,15 @@ async def run_vector_search_and_score(
                     user_id=str(user_id), embedding_config=_resolve_abtest_embedding_config(app_settings),
                     manager_factory=manager_factory,
                 )
-            with _translate_embedding_refusals():
-                vectors = await _embed_arm(arm, user_id, [texts[idx] for idx, _ in pending])
-            if len(vectors) != len(pending) or any(not len(vector) for vector in vectors):
-                raise EmbeddingsABTestRunError(f"Incomplete query embeddings for arm {arm_id}")
+            query_limit = await asyncio.to_thread(_embedding_batch_limit, {arm.provider})
         for position, (q_idx, qid) in enumerate(pending):
+            offset = position % query_limit
+            if search_mode == "vector" and offset == 0:
+                batch = pending[position:position + query_limit]
+                with _translate_embedding_refusals():
+                    vectors = await _embed_arm(arm, user_id, [texts[idx] for idx, _ in batch])
+                if len(vectors) != len(batch) or any(not len(vector) for vector in vectors):
+                    raise EmbeddingsABTestRunError(f"Incomplete query embeddings for arm {arm_id}")
             start = time.time()
             ranked: list[str] = []
             distances: list[list[float]] = [[]]
@@ -885,7 +895,7 @@ async def run_vector_search_and_score(
                 except _ABTEST_NONCRITICAL_EXCEPTIONS as e:
                     raise EmbeddingsABTestRunError(f"Hybrid retrieval failed for arm {arm_id}, query {qid}") from e
             else:
-                qvec = vectors[position]
+                qvec = vectors[offset]
                 try:
                     collection = manager.get_or_create_collection(collection_name)
                     # Chroma include: valid keys are documents, embeddings, metadatas, distances, uris, data
