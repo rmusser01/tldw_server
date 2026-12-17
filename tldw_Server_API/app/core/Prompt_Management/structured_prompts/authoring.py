@@ -1,7 +1,7 @@
 """Pure validation and authored snapshots for structured prompt writes and previews."""
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from typing import Any
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -37,6 +37,7 @@ def _walk_prompt_containers(value: Any) -> Iterator[Any]:
         nodes += 1
         if nodes > PROMPT_STRUCTURE_MAX_NODES:
             raise ValueError("invalid_prompt_definition_structure")
+        children: Collection[Any]
         if isinstance(item, BaseModel):
             children = vars(item).values()
         elif isinstance(item, Mapping):
