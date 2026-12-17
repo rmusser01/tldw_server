@@ -125,8 +125,8 @@ async def test_negative_embedding_cosine_is_a_bounded_observation(monkeypatch):
 
 @pytest.mark.parametrize(("with_valid", "with_answer"), [(True, True), (False, True), (False, False)])
 async def test_rag_endpoint_serializes_ordered_context_evidence(monkeypatch, tmp_path, with_valid, with_answer):
-    from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_unified as api
     from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_unified as api
     from tldw_Server_API.app.core.Evaluations import unified_evaluation_service as services
     from tldw_Server_API.app.core.Evaluations import user_rate_limiter
 
@@ -241,9 +241,7 @@ async def test_unavailable_only_weighted_metric_has_no_overall(evaluator, monkey
 
 @pytest.mark.parametrize("observed", [False, True])
 async def test_workflow_threshold_zero_requires_an_observed_score(evaluator, monkeypatch, observed):
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
     from tldw_Server_API.app.core.Evaluations import unified_evaluation_service as services
-    from tldw_Server_API.app.core.Evaluations import user_rate_limiter
     from tldw_Server_API.app.core.Workflows.adapters.evaluation import eval as workflow
 
     monkeypatch.setattr(rag, "analyze", lambda *_a, **_kw: "1" if observed else None)
