@@ -107,6 +107,40 @@ class MediaFilesRepository:
             self._lock_media(conn, media_id)
             return self._retire_older_originals(conn, media_id)
 
+    def list_owned_images(
+        self,
+        *,
+        user_id: str,
+        file_id: int | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Return live image originals in the authenticated user's storage scope."""
+        if not user_id or any(part in user_id for part in ("/", "\\", "..")):
+            return []
+        query = """
+            SELECT mf.id AS file_id, mf.media_id,
+                   COALESCE(NULLIF(TRIM(m.title), ''), NULLIF(TRIM(mf.original_filename), ''), 'Untitled image') AS title,
+                   mf.storage_path, mf.original_filename AS filename,
+                   mf.mime_type, mf.file_size, mf.created_at
+            FROM MediaFiles mf INNER JOIN Media m ON m.id = mf.media_id
+            WHERE mf.deleted = 0 AND m.deleted = 0 AND m.is_trash = 0
+              AND m.system_operation_id IS NULL
+              AND COALESCE(CAST(m.owner_user_id AS TEXT), m.client_id) = ?
+              AND lower(m.type) = 'image' AND lower(mf.file_type) = 'original'
+              AND mf.storage_path IS NOT NULL AND TRIM(mf.storage_path) != ''
+              AND mf.mime_type IS NOT NULL AND lower(mf.mime_type) LIKE 'image/%'
+              AND substr(replace(mf.storage_path, ?, '/'), 1, length(?)) = ?
+        """
+        prefix = f"{user_id}/media/"
+        params: list[Any] = [user_id, "\\", prefix, prefix]
+        if file_id is not None:
+            query += " AND mf.id = ?"
+            params.append(file_id)
+        query += " ORDER BY mf.created_at DESC, mf.id DESC LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
+        return [dict(row) for row in self.session.execute_query(query, tuple(params)).fetchall()]
+
     def get_for_media(
         self,
         media_id: int,

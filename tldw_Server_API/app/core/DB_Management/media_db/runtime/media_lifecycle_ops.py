@@ -28,6 +28,7 @@ def _mark_active_media_deleted(
     timestamp: str,
     *,
     eligible_trash_date: str | datetime | None = None,
+    failed_image: tuple[str, int] | None = None,
 ) -> dict[str, Any] | None:
     """Tombstone a single active, ordinary row and return its previous identity/version."""
     select = (
@@ -35,6 +36,13 @@ def _mark_active_media_deleted(
         "AND system_operation_id IS NULL"
     )
     select_params: tuple[Any, ...] = (media_id,)
+    if failed_image is not None:
+        creation_url, owner_user_id = failed_image
+        select += (
+            " AND url = ? AND type = 'image' AND content = ''"
+            " AND COALESCE(CAST(owner_user_id AS TEXT), client_id) = ?"
+        )
+        select_params += (creation_url, str(owner_user_id))
     if eligible_trash_date is not None:
         select += " AND is_trash = 1 AND trash_date = ?"
         select_params += (eligible_trash_date,)

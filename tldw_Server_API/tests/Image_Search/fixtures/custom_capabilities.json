@@ -1,0 +1,1 @@
+{"schema_version":1,"operations":["sources"],"max_results":5,"input_limits":{"image_base64":{"mime_types":["image/png"],"max_image_bytes":1024,"max_image_pixels":100}},"options":{"sources":{"query":false,"language":false}}}

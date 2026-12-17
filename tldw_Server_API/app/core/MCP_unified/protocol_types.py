@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -80,6 +81,8 @@ class RequestContext:
         metadata: dict[str, Any] | None = None,
         db_paths: dict[str, str] | None = None,
         server_auth_scope: AuthenticatedExecutionScope | None = None,
+        server_url_permission: Callable[[str, str], Awaitable[str]] | None = None,
+        server_managed_url_prefixes: tuple[str, ...] = (),
     ):
         if server_auth_scope is not None and not isinstance(
             server_auth_scope,
@@ -94,6 +97,10 @@ class RequestContext:
         self.start_time = datetime.now(timezone.utc)
         self.db_paths = dict(db_paths or {})
         self.server_auth_scope = server_auth_scope
+        if server_url_permission is not None and not callable(server_url_permission):
+            raise TypeError("server_url_permission must be a server-created callable")
+        self.server_url_permission = server_url_permission
+        self.server_managed_url_prefixes = server_managed_url_prefixes
         # Build a bound logger for this request
         self.logger = logger.bind(
             request_id=request_id,

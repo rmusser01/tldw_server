@@ -753,6 +753,8 @@ async def submit_media_ingest_jobs(
     if form_data.urls and form_data.urls == [""]:
         form_data.urls = None
 
+    if form_data.media_type == "image":
+        raise HTTPException(status_code=422, detail="Use /api/v1/media/add to retain original images.")
     _validate_submit_inputs(form_data.media_type, form_data.urls, files)
 
     options = form_data.model_dump(mode="json")

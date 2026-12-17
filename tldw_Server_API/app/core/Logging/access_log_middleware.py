@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.Logging.log_context import ensure_request_id
 _AUDIO_STUDIO_MEDIA_TICKET_PATH = re.compile(
     r"(/api/v1/audio-studio/media-tickets/)[^/?#\s\"']+"
 )
+_IMAGE_STAGING_PATH = re.compile(r"(/api/v1/research/image-staging/)[^/?#\s\"']+")
 
 
 _SENSITIVE_QUERY_TARGET = re.compile(
@@ -21,7 +22,8 @@ _SENSITIVE_QUERY_TARGET = re.compile(
 
 
 def redact_access_log_path(path: str) -> str:
-    return _AUDIO_STUDIO_MEDIA_TICKET_PATH.sub(r"\1[REDACTED]", path)
+    path = _AUDIO_STUDIO_MEDIA_TICKET_PATH.sub(r"\1[REDACTED]", path)
+    return _IMAGE_STAGING_PATH.sub(r"\1[REDACTED]", path)
 
 
 def redact_access_log_message(message: str) -> str:

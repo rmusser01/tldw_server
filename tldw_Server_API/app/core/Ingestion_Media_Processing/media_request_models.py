@@ -21,7 +21,7 @@ def media_analysis_requested(form_data: Any) -> bool:
 
 
 # Define allowed media types using Literal for validation
-MediaType = Literal["video", "audio", "document", "pdf", "ebook", "email", "code"]
+MediaType = Literal["video", "audio", "document", "pdf", "ebook", "email", "code", "image"]
 
 # Define allowed chunking methods (adjust as needed based on your library)
 ChunkMethod = Literal[
@@ -371,7 +371,7 @@ class AddMediaForm(ChunkingOptions, AudioVideoOptions, PdfOptions):
     @classmethod
     def validate_media_type_choices(cls, v):
         # Accept only known values; for invalid input, emit the exact message expected by tests
-        allowed = {"video", "audio", "document", "pdf", "ebook", "email", "json"}
+        allowed = {"video", "audio", "document", "pdf", "ebook", "email", "json", "image"}
         if isinstance(v, str):
             lv = v.strip().lower()
             if lv not in allowed:

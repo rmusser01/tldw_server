@@ -738,6 +738,16 @@ class GatewayExternalRuntimeManager:
                 },
             )
 
+        if virtual_tool.upstream_tool_name in {
+            "web.image_sources",
+            "web.image_similar",
+            "web.image_identify",
+        } and "image_url" in (arguments or {}):
+            # Check the trusted binding: virtual tool names may be aliases.
+            raise FederationPolicyDenied(
+                "unverified_url_permission_context",
+                "Image URL acquisition requires verified per-hop permissions",
+            )
         runtime_auth = await self._resolve_runtime_auth(
             server=server,
             virtual_tool=virtual_tool,

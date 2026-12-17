@@ -40,6 +40,7 @@ MINIMAL_REQUIRED_ROUTER_NAMES = (
     "monitoring",
     "auth",
     "research",
+    "image_search",
     "research_runs",
     "research_workspace",
     "paper_search",
