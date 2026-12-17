@@ -357,3 +357,55 @@ def test_notification_prune_minimum_write_budget(collections_db: CollectionsData
         assert db.prune_user_notifications(now_iso="2026-02-01") == (0, 251)
     finally:
         conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, previous)
+
+
+@pytest.mark.parametrize("archived", [False, True])
+def test_notification_prune_rechecks_reused_sqlite_ids(collections_db, monkeypatch, archived):
+    """A purge and new delivery can reuse the last ID between the scan and write."""
+    db = collections_db
+    neighbor = db.create_user_notification(
+        kind="reminder_due",
+        title="Due",
+        message="body",
+        severity="info",
+        retention_until="2026-01-02",
+    )
+    old = db.create_user_notification(
+        kind="reflection",
+        title="Old",
+        message="body",
+        severity="info",
+        link_type="companion_reflection",
+        link_id="old",
+        retention_until="2025-01-01",
+    )
+    if archived:
+        assert db.prune_user_notifications(now_iso="2025-01-01") == (1, 0)
+
+    execute = db.backend.execute
+    replaced = False
+
+    def replace_after_scan(query, *args, **kwargs):
+        nonlocal replaced
+        result = execute(query, *args, **kwargs)
+        if not replaced and query.startswith("SELECT id, kind, created_at"):
+            replaced = True
+            assert db.delete_user_notifications_by_link(link_type="companion_reflection", link_ids=["old"]) == 1
+            fresh = db.create_user_notification(
+                kind="job_completed",
+                title="New",
+                message="body",
+                severity="info",
+                retention_until="2026-01-01" if archived else None,
+            )
+            assert fresh.id == old.id
+            if archived:
+                assert db.prune_user_notifications(now_iso="2026-01-01") == (1, 0)
+        return result
+
+    monkeypatch.setattr(db.backend, "execute", replace_after_scan)
+    assert db.prune_user_notifications(now_iso="2026-01-02") == (1, 0)
+    assert db.get_user_notification(neighbor.id).archived_at == "2026-01-02T00:00:00+00:00"
+    row = db.get_user_notification(old.id)
+    assert row.title == "New"
+    assert row.archived_at == ("2026-01-01T00:00:00+00:00" if archived else None)

@@ -10476,7 +10476,8 @@ class CollectionsDatabase:
                 params += (after_id,)
             # The fixed limit leaves room for the owner and both ID bounds
             # even when SQLite permits only three parameters per statement.
-            rows = self.backend.execute(query + f" ORDER BY id LIMIT {page_size}", params).rows
+            query += f" ORDER BY id LIMIT {page_size}"
+            rows = self.backend.execute(query, params).rows
             if not rows:
                 break
             archive_ids, delete_ids = self._notification_prune_ids(rows, retention, accel_days, now_dt, grace_days)
@@ -10486,6 +10487,14 @@ class CollectionsDatabase:
                 with self.transaction() as conn:
                     batch_size = page_size
                     if isinstance(conn, sqlite3.Connection):
+                        # A purge can free the highest SQLite rowid for a new delivery.
+                        # Under BEGIN IMMEDIATE, defer any changed rows to the next sweep.
+                        current = self.backend.execute(query, params, connection=conn).rows
+                        if current != rows:
+                            scanned = {row["id"]: row for row in rows}
+                            unchanged = {row["id"] for row in current if scanned.get(row["id"]) == row}
+                            archive_ids = [i for i in archive_ids if i in unchanged]
+                            delete_ids = [i for i in delete_ids if i in unchanged]
                         # Reserve bindings for the owner and archive timestamp.
                         batch_size = min(page_size, conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 2)
                     for start in range(0, len(archive_ids), batch_size):
