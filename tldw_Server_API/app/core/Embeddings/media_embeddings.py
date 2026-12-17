@@ -289,21 +289,25 @@ async def generate_media_embedding_batch(
     texts: list[str], *, provider: str, model: str, user_id: str
 ) -> MediaEmbeddingBatch:
     """Try one provider at a time for the whole batch. Only a failed call can trigger fallback."""
-    from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import (
+        MalformedEmbeddingResponse,
+        create_embeddings_batch_async,
+    )
 
     metadata = {"user_id": str(user_id)}
-    try:
-        embeddings = await create_embeddings_batch_async(
-            texts=texts, provider=provider, model_id=model, metadata=metadata
-        )
-    except Exception:
-        if model == FALLBACK_EMBEDDING_MODEL:
-            raise
-        logger.warning("Primary embedding generation failed; trying fallback model")
-        provider, model = "huggingface", FALLBACK_EMBEDDING_MODEL
-        embeddings = await create_embeddings_batch_async(
-            texts=texts, provider=provider, model_id=model, metadata=metadata
-        )
+    attempts = ((provider, model), ("huggingface", FALLBACK_EMBEDDING_MODEL))
+    for provider, model in attempts:
+        try:
+            embeddings = await create_embeddings_batch_async(
+                texts=texts, provider=provider, model_id=model, metadata=metadata
+            )
+            break
+        except MalformedEmbeddingResponse as exc:
+            raise InvalidEmbeddingBatch("Embedding service returned invalid embedding vectors", 0) from exc
+        except Exception:
+            if model == FALLBACK_EMBEDDING_MODEL:
+                raise
+            logger.warning("Primary embedding generation failed; trying fallback model")
 
     count = len(embeddings) if embeddings is not None else 0
     if not count:

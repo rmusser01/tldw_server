@@ -229,6 +229,13 @@ class _EmbeddingProviderAuthenticationHTTPException(HTTPException):
         )
 
 
+class MalformedEmbeddingResponse(HTTPException):
+    """Distinguish invalid vectors from transient upstream failures with the same HTTP status."""
+
+    def __init__(self, detail: str = "Embedding provider returned invalid embedding vectors") -> None:
+        super().__init__(status_code=status.HTTP_502_BAD_GATEWAY, detail=detail)
+
+
 class _EmbeddingsRequestRefused(HTTPException):
     """A 400 raised before any provider call: the request is refused, not failed upstream."""
 
@@ -902,10 +909,7 @@ async def create_embeddings_with_circuit_breaker(
         # Validation stays outside the breaker: a malformed reply is a breaker success.
         validated = validated_indexed_embedding_data(rows, expected=len(texts))
         if validated is None:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Embedding provider returned invalid embedding vectors",
-            )
+            raise MalformedEmbeddingResponse()
         return validated
 
     except RuntimeEmbeddingProviderError as e:
@@ -916,10 +920,7 @@ async def create_embeddings_with_circuit_breaker(
             type(e).__name__,
         )
         if e.code == "malformed_response":
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Embedding provider returned invalid embedding vectors",
-            ) from None
+            raise MalformedEmbeddingResponse() from None
         if e.code == "authentication":
             _raise_provider_auth_http_exception(e.status_code)
         raise HTTPException(
@@ -1209,12 +1210,9 @@ async def create_embeddings_batch_async(
                     )
                     if validated_batch is None:
                         batch_count = len(batch_embeddings) if isinstance(batch_embeddings, list) else "invalid"
-                        raise HTTPException(
-                            status_code=status.HTTP_502_BAD_GATEWAY,
-                            detail=(
-                                f"Embedding provider returned {batch_count} embeddings, "
-                                f"expected {len(batch_texts)} for batch"
-                            ),
+                        raise MalformedEmbeddingResponse(
+                            f"Embedding provider returned {batch_count} embeddings, "
+                            f"expected {len(batch_texts)} for batch"
                         )
                     all_new_embeddings.extend(validated_batch)
                 except EmbeddingsRateLimitError as e:
@@ -1242,12 +1240,9 @@ async def create_embeddings_batch_async(
                     ) from e
 
         if len(all_new_embeddings) != len(uncached_texts):
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=(
-                    f"Embedding provider returned {len(all_new_embeddings)} total embeddings, "
-                    f"expected {len(uncached_texts)}"
-                ),
+            raise MalformedEmbeddingResponse(
+                f"Embedding provider returned {len(all_new_embeddings)} total embeddings, "
+                f"expected {len(uncached_texts)}"
             )
 
         # Update results and cache
@@ -1267,10 +1262,7 @@ async def create_embeddings_batch_async(
 
     validated = validated_embedding_vectors(embeddings, expected=len(texts))
     if validated is None:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Embedding provider returned invalid embedding vectors",
-        )
+        raise MalformedEmbeddingResponse()
     return validated
 
 

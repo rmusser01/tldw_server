@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
+from fastapi import HTTPException
 
 from tldw_Server_API.app.core.Embeddings import media_embeddings, provider_runtime
 from tldw_Server_API.app.core.Embeddings.services import jobs_worker
@@ -103,6 +104,28 @@ async def test_generation_failures_keep_each_adapters_retry_policy(embedding_job
         await run()
     assert error.value.retryable is (failure == "backend" and kind != "plain")
     assert provider.await_count == (1 if failure == "shape" else 2)
+    manager.store_in_chroma.assert_not_called()
+    manager.publish_media_vectors.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [False, True])
+async def test_runtime_rejected_vectors_are_terminal(embedding_job, monkeypatch, fallback):
+    _, provider, manager, run = embedding_job
+    # The runtime raises a 502 for invalid vectors before returning a batch.
+    adapter = AsyncMock(side_effect=[HTTPException(502, "backend"), []] if fallback else [[]])
+    monkeypatch.setattr(provider_runtime, "_embed_with_adapter", adapter)
+
+    async def generate(**kwargs):
+        return await provider_runtime.create_embeddings_with_circuit_breaker(
+            config={"_runtime_credentials_private": True}, **kwargs
+        )
+
+    provider.side_effect = generate
+    with pytest.raises(jobs_worker.EmbeddingsJobError) as error:
+        await run()
+    assert provider.await_count == (2 if fallback else 1)
+    assert error.value.retryable is False
     manager.store_in_chroma.assert_not_called()
     manager.publish_media_vectors.assert_not_called()
 
