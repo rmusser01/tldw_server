@@ -32,6 +32,7 @@ const getRuntimeRecoveryCopy = ({
   connectionMode,
   historyLoading,
   historyLoadError,
+  sendRecovery,
   sendError
 }: ChatWorkspaceRuntimeStatus) => {
   if (connectionMode === "demo" || connectionMode === "bypass") {
@@ -50,6 +51,7 @@ const getRuntimeRecoveryCopy = ({
     return "Reopen the conversation to load its history before sending."
   }
 
+  if (sendRecovery) return "Verify the saved outcome in conversation history before trying again."
   if (sendError) {
     return "Draft and staged context were preserved for retry."
   }
@@ -93,6 +95,7 @@ export const InspectorRail = ({
   sending,
   historyLoading,
   historyLoadError,
+  sendRecovery,
   sendError
 }: InspectorRailProps) => {
   const runtime = {
@@ -103,6 +106,7 @@ export const InspectorRail = ({
     sending,
     historyLoading,
     historyLoadError,
+    sendRecovery,
     sendError,
     hasModelSelected
   }

@@ -1,9 +1,13 @@
 import { type Page, type Route } from "@playwright/test"
 import AxeBuilder from "@axe-core/playwright"
+import { spec as selectedDurableSpec } from "../../../packages/ui/src/services/__tests__/selected-durable-fixture"
+import { deriveSingleUserApiKeyCredentialScope } from "../../../packages/ui/src/services/chat-surface-scope"
+import { chatDraftOwnerKey } from "../../../packages/ui/src/utils/chat-draft-owner"
 import promptFixtures from "../../../packages/ui/src/utils/__fixtures__/service-prompt-rendering.json"
 import type {
   WorkspaceApiResponse,
-  WorkspaceSourceApiResponse
+  WorkspaceSourceApiResponse,
+  WorkspaceSourcePreviewResponse
 } from "../../../packages/ui/src/services/tldw/domains/workspace-api"
 
 import { expect, test } from "./smoke.setup"
@@ -155,6 +159,14 @@ const installBackendFixture = async (
 ): Promise<BackendFixture> => {
   const mode = options.mode ?? "success"
   const streamDelayMs = options.streamDelayMs ?? 4_000
+  const owner = "workspace-smoke-owner"
+  const messages: Array<{
+    id: string
+    conversation_id: string
+    parent_message_id: string | null
+    role: string
+    content: string
+  }> = []
   const fixture: BackendFixture = {
     chatCreates: [],
     chatMessages: [],
@@ -162,6 +174,7 @@ const installBackendFixture = async (
     ragSearches: []
   }
   const workspacePath = `/api/v1/workspaces/${WORKSPACE_ID}`
+  const preview = "The workspace smoke source contains a deterministic proof point."
   const workspaceReads = new Map<string, unknown>([
     [workspacePath, {
       id: WORKSPACE_ID,
@@ -193,18 +206,43 @@ const installBackendFixture = async (
       added_at: nowIso(),
       version: 1
     }] satisfies WorkspaceSourceApiResponse[]],
+    [`${workspacePath}/sources/${READY_SOURCE_ID}/preview`, {
+      workspace_id: WORKSPACE_ID,
+      source_id: READY_SOURCE_ID,
+      media_id: READY_SOURCE_MEDIA_ID,
+      title: READY_SOURCE_TITLE,
+      source_type: "pdf",
+      url: null,
+      state: "queryable",
+      status_reason: "source_queryable",
+      readiness: {
+        metadata_ready: true, text_extracted: true, fts_ready: true,
+        vector_ready: true, citation_ready: true, summary_ready: false,
+        tool_accessible: true
+      },
+      content_available: true,
+      preview_mode: "available",
+      unavailable_reason: null,
+      text_preview: preview,
+      text_total_chars: preview.length,
+      text_truncated: false,
+      snippets: [],
+      generated_at: nowIso()
+    } satisfies WorkspaceSourcePreviewResponse],
     [`${workspacePath}/artifacts`, []],
     [`${workspacePath}/notes`, []],
     ["/api/v1/notes/search/", { notes: [] }]
   ])
 
   await page.route("**/openapi.json", async (route) => {
+    const durable = selectedDurableSpec()
     await fulfillJson(route, 200, {
+      components: durable.components,
       openapi: "3.1.0",
       info: { title: "tldw e2e fixture", version: "0.0.0" },
       paths: {
         "/api/v1/chats/": {},
-        "/api/v1/chat/completions": {},
+        ...durable.paths,
         "/api/v1/rag/search": {}
       }
     })
@@ -392,6 +430,44 @@ const installBackendFixture = async (
       return
     }
 
+    const capture = path.match(/^\/api\/v1\/chat\/conversations\/([^/]+)\/history\/selection$/)
+    if (capture && method === "POST") {
+      const id = capture[1]
+      const { view, purpose } = route.request().postDataJSON()
+      const source = messages.filter((row) => row.conversation_id === id)
+      const nodes = source.map((row) => ({
+        id: row.id, conversation_id: id, revision: "1", role: row.role,
+        parent_id: row.parent_message_id, settled: true, preview: row.content
+      }))
+      const rows: typeof nodes = []
+      let cursor = nodes.find((node) => node.id === view.cursor.message_id)
+      if (view.cursor.kind === "before_message") {
+        cursor = nodes.find((node) => node.id === cursor?.parent_id)
+      }
+      while (cursor) {
+        rows.unshift(cursor)
+        cursor = nodes.find((node) => node.id === cursor?.parent_id)
+      }
+      await fulfillJson(route, 200, {
+        status: "captured", view: { ...view, owner_key: owner }, purpose,
+        native_completion_v1: {
+          policy: "selected_history_v1", supported: true,
+          storage_context_digest: "workspace-smoke-storage"
+        },
+        snapshot: {
+          version: 1, owner_key: owner, conversation_id: id, nodes,
+          fences: { conversation: "1", history: String(source.length), settings: "1" },
+          source_digest: "workspace-smoke-source", interpretation_status: { kind: "parent_graph_v1" },
+          storage_context_digest: "workspace-smoke-storage"
+        },
+        rows, selected_content: rows.map(({ id, revision, preview }) => ({
+          id, revision, message: preview, images: []
+        })),
+        storage_context_digest: "workspace-smoke-storage"
+      })
+      return
+    }
+
     const chatSettingsMatch = path.match(
       /^\/api\/v1\/chats\/([^/]+)\/settings\/?$/
     )
@@ -408,23 +484,13 @@ const installBackendFixture = async (
       /^\/api\/v1\/chats\/([^/]+)\/messages\/?$/
     )
     if (chatMessagesMatch && method === "GET") {
-      await fulfillJson(route, 200, { items: [], messages: [], total: 0 })
+      await fulfillJson(route, 200, messages.filter((row) => row.conversation_id === chatMessagesMatch[1]))
       return
     }
     if (chatMessagesMatch && method === "POST") {
       const captured = await captureRequest(route)
       fixture.chatMessages.push(captured)
-      await fulfillJson(route, 200, {
-        id: `workspace-message-${fixture.chatMessages.length}`,
-        chat_id: chatMessagesMatch[1],
-        role:
-          (captured.body as Record<string, unknown> | null)?.role ??
-          "assistant",
-        content:
-          (captured.body as Record<string, unknown> | null)?.content ?? "",
-        version: fixture.chatMessages.length,
-        created_at: nowIso()
-      })
+      await fulfillJson(route, 409, { detail: "Durable turns are persisted by completions" })
       return
     }
 
@@ -474,16 +540,43 @@ const installBackendFixture = async (
         return
       }
 
-      await fulfillJson(route, 200, {
-        id: "chatcmpl-workspace-smoke",
-        choices: [
-          {
-            message: {
-              role: "assistant",
-              content: "deterministic workspace response"
-            }
-          }
-        ]
+      const body = route.request().postDataJSON()
+      const turn = body.tldw_turn
+      const selection = turn.history_v1.selection
+      const admission = {
+        version: 1, owner_key: owner, conversation_id: body.conversation_id,
+        input_message_id: turn.user_message_id, input_message_revision: "1",
+        selection_digest: selection.selection_digest
+      }
+      const reply = "deterministic workspace response"
+      const result = {
+        version: 1, result_message_id: crypto.randomUUID(), result_message_revision: "1",
+        admission, request_context_digest: selection.request_context_digest,
+        sources: turn.result_v1.sources
+      }
+      messages.push({
+        id: turn.user_message_id, conversation_id: body.conversation_id,
+        parent_message_id: selection.messages.at(-1)?.id ?? null,
+        role: "user", content: body.messages.at(-1).content
+      }, {
+        id: result.result_message_id, conversation_id: body.conversation_id,
+        parent_message_id: turn.user_message_id, role: "assistant", content: reply
+      })
+      const identity = {
+        tldw_conversation_id: body.conversation_id, tldw_user_message_id: turn.user_message_id,
+        tldw_history_admission_v1: {
+          ...admission, messages: selection.messages,
+          originating_selection_revision: selection.selection_revision
+        }
+      }
+      const events = [
+        identity,
+        { ...identity, choices: [{ delta: { content: reply } }] },
+        { ...identity, tldw_message_id: result.result_message_id, tldw_history_result_v1: result }
+      ]
+      await route.fulfill({
+        status: 200, headers: CORS_HEADERS, contentType: "text/event-stream",
+        body: events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n"
       })
       return
     }
@@ -497,7 +590,7 @@ const installBackendFixture = async (
   return fixture
 }
 
-const seedChatWorkspaceState = async (page: Page): Promise<void> => {
+const seedChatWorkspaceState = async (page: Page, withPersona = false): Promise<void> => {
   await seedAuth(page, {
     serverUrl: API_SERVER_URL,
     apiKey: API_KEY,
@@ -505,7 +598,18 @@ const seedChatWorkspaceState = async (page: Page): Promise<void> => {
   })
 
   // Seed chat preferences only; canonical activation installs the workspace from its API fixture.
-  await page.addInitScript(() => {
+  const credentialScope = deriveSingleUserApiKeyCredentialScope("single-user", API_KEY)
+  if (!credentialScope) throw new Error("Missing smoke credential scope")
+  const ownerKey = chatDraftOwnerKey({
+    config: {
+      serverUrl: API_SERVER_URL,
+      authMode: "single-user",
+      authSource: "manual",
+      expectedSingleUserApiKeyScope: credentialScope
+    },
+    userId: null
+  })
+  await page.addInitScript(({ ownerKey, personaId, personaName }) => {
     const seedValue = (key: string, value: unknown) => {
       localStorage.setItem(key, JSON.stringify(value))
       localStorage.setItem(`plasmo-storage-${key}`, JSON.stringify(value))
@@ -513,12 +617,15 @@ const seedChatWorkspaceState = async (page: Page): Promise<void> => {
     const now = "2026-06-30T12:00:00.000Z"
     seedValue("selectedModel", "tldw:e2e-chat-model")
     seedValue("defaultApiProvider", "openai")
-    seedValue("selectedAssistant", {
-      kind: "persona",
-      id: "workspace_smoke_persona",
-      name: "Workspace Smoke Persona",
-      system_prompt: "Answer as the workspace smoke persona.",
-      metadata: { selectionMode: "overlay" }
+    if (personaId) seedValue(`selectedAssistant:owner:${ownerKey}`, {
+      ownerKey,
+      selection: {
+        kind: "persona",
+        id: personaId,
+        name: personaName,
+        system_prompt: "Answer as the workspace smoke persona.",
+        metadata: { selectionMode: "overlay" }
+      }
     })
     seedValue("tldwModelsCache", {
       version: 3,
@@ -538,10 +645,10 @@ const seedChatWorkspaceState = async (page: Page): Promise<void> => {
         }
       ]
     })
-  })
+  }, { ownerKey, personaId: withPersona ? PERSONA_ID : null, personaName: PERSONA_NAME })
 }
 
-const openSeededChatWorkspace = async (page: Page): Promise<void> => {
+const openSeededChatWorkspace = async (page: Page, withPersona = false): Promise<void> => {
   const search = new URLSearchParams({ workspace: WORKSPACE_ID })
   await page.goto(`/chat-workspace?${search}`, { waitUntil: "domcontentloaded" })
   await waitForAppShell(page)
@@ -559,10 +666,23 @@ const openSeededChatWorkspace = async (page: Page): Promise<void> => {
     })
   ).toBeAttached()
   await expect(page.getByText(SELECTED_MODEL)).toBeAttached()
-  await expect(page.getByText(PERSONA_NAME)).toBeAttached()
+  await expect(page.getByText(withPersona ? PERSONA_NAME : "No persona selected", { exact: true })).toBeAttached()
 }
 
 test.describe("Chat Workspace live-backend smoke coverage", () => {
+  test("keeps an explicit overlay persona visible and refuses an unsupported saved turn", async ({ page }) => {
+    const fixture = await installBackendFixture(page, { mode: "success" })
+    await seedChatWorkspaceState(page, true)
+    await openSeededChatWorkspace(page, true)
+    const message = page.getByLabel("Chat workspace message")
+    await message.fill("Keep this draft")
+    await page.getByRole("button", { name: "Send message" }).click()
+    await expect(page.getByLabel("Chat workspace status").getByText("Send failed")).toBeVisible()
+    await expect(message).toHaveValue("Keep this draft")
+    await expect(page.getByRole("alert").filter({ hasText: "This saved chat cannot send with the current selection. Clear the assistant in Chat and try again." })).toBeVisible()
+    expect(fixture.chatCompletions).toHaveLength(0)
+  })
+
   for (const viewport of [
     { width: 1440, height: 900 },
     { width: 320, height: 568 },
@@ -871,7 +991,7 @@ test.describe("Chat Workspace live-backend smoke coverage", () => {
         .getByRole("button", { name: "Send message", exact: true })
         .click()
       await expect(
-        page.getByRole("alert").filter({ hasText: "Stream completion failed" })
+        page.getByRole("region", { name: "Conversation history selection" }).getByRole("alert")
       ).toBeVisible()
       const results = await new AxeBuilder({ page })
         .include('[data-testid="chat-workspace-page"]')
@@ -938,9 +1058,16 @@ test.describe("Chat Workspace live-backend smoke coverage", () => {
     expect(JSON.stringify(completionBody.messages)).toContain(
       "The workspace smoke source contains a deterministic proof point."
     )
-    expect(fixture.chatMessages.map((entry) => entry.path)).toContain(
-      "/api/v1/chats/workspace-chat-smoke-server-1/messages"
-    )
+    expect(fixture.chatCompletions).toHaveLength(1)
+    expect(completionBody).toMatchObject({
+      conversation_id: "workspace-chat-smoke-server-1",
+      tldw_turn: {
+        user_message_id: expect.any(String),
+        history_v1: { kind: "selection", selection: { conversation_id: "workspace-chat-smoke-server-1" } },
+        result_v1: { sources: [expect.objectContaining({ name: READY_SOURCE_TITLE })] }
+      }
+    })
+    expect(fixture.chatMessages).toHaveLength(0)
   })
 
   test("browses, unstages, re-stages, and sends the selected workspace source", async ({
@@ -961,6 +1088,10 @@ test.describe("Chat Workspace live-backend smoke coverage", () => {
       .getByRole("button", { name: `Browse ${READY_SOURCE_TITLE}` })
       .click()
     await expect(page.getByText("Browsing")).toBeVisible()
+    const preview = page.getByRole("dialog", { name: "Source preview" })
+    await expect(preview).toContainText("The workspace smoke source contains a deterministic proof point.")
+    await preview.getByRole("button", { name: "Close", exact: true }).click()
+    await expect(preview).toBeHidden()
 
     await page
       .getByRole("button", { name: `Stage ${READY_SOURCE_TITLE} for chat` })
@@ -1143,15 +1274,17 @@ test.describe("Chat Workspace live-backend smoke coverage", () => {
     await page.getByRole("button", { name: "Send message" }).click()
 
     await expect(
-      page.getByRole("alert").filter({ hasText: "Stream completion failed" })
+      page.getByRole("region", { name: "Conversation history selection" }).getByRole("alert")
     ).toBeVisible()
+    await expect(page.getByRole("button", { name: "Verify saved outcome" })).toBeVisible()
+    await expect(page.getByText("Not known whether your message was saved")).toBeVisible()
     await expect(
       page.getByLabel("Chat workspace status").getByText("Send failed")
     ).toBeVisible()
     await expect(
       page
         .getByRole("complementary", { name: "Chat workspace inspector" })
-        .getByText("Draft and staged context were preserved for retry.")
+        .getByText("Verify the saved outcome in conversation history before trying again.")
     ).toBeVisible()
     await expect(page.getByLabel("Chat workspace message")).toHaveValue(draft)
     await expect(

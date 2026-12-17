@@ -38,7 +38,7 @@ export const QUICK_CHAT_WORKFLOW_GUIDES: QuickChatWorkflowGuide[] = [
     title: "Chat with staged workspace sources",
     question: "How do I use staged sources in Chat Workspace?",
     answer:
-      "Choose the active workspace in Research Workspace and a model in Chat, then open Chat Workspace. Browse does not send context; Stage adds ready sources to the next send. Review staged context in Chat and check Inspector for model, persona inheritance, and send status. Insert summary adds only a source-name list. Failed or offline sends keep unsent work while the page remains open, not across navigation or reloads.",
+      "Choose the active workspace in Research Workspace and a model in Chat, then open Chat Workspace. Browse does not send context; Stage adds ready sources to the next send. Review staged context in Chat and check Inspector for model, persona inheritance, and send status. Insert summary adds only a source-name list. After a reload, your draft may return for the same account and workspace, but you must re-stage sources. If a send fails, verify the saved outcome before trying again.",
     route: "/chat-workspace",
     routeLabel: "Chat Workspace",
     tags: ["workspace", "chat", "staged sources", "context", "persona", "offline"]

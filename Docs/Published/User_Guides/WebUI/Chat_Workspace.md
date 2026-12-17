@@ -32,7 +32,7 @@ Chat Workspace reads the active workspace from the shared workspace store. After
 
 Choose a model using the model control in Chat (`/chat`), then return to Chat Workspace. Its inspector displays the shared chat model selection: the current in-memory selection takes precedence, with the saved browser selection as a fallback. Chat Workspace does not apply a separate workspace model default.
 
-**No model selected** and **Select a model** are status messages, not clickable pickers. Choose a configured, usable model before sending. A visible Send button or a ready connection status does not establish that a model is configured.
+**No model selected** and **Select a model** are status messages, not clickable pickers. Send is disabled until you select a model in Chat. Return to Chat Workspace and check the model name before sending. A visible Send button or a ready connection status does not establish that a model is configured.
 
 A legacy, non-durable **Switch model** action, when present, opens a picker for that retry without replacing the shared selected-model value shown in the inspector. Selected-durable failures use **Verify saved outcome** and, where available, **Reprepare input** instead; neither action sends a message.
 
@@ -50,6 +50,8 @@ Check **Model / Persona** in the inspector for the effective state:
 - **Workspace default unavailable** can include a reason such as permission denied, deleted or unavailable Persona, disabled Persona support, an invalid default, or an unsupported assistant kind. It does not mean that Persona was applied. Repair or clear the default in Research Workspace, or choose an explicit assistant in Chat.
 
 There is no persona selector, memory-access editor, or model editor in Chat Workspace's inspector.
+
+Seeing a persona here does not guarantee that the saved conversation supports it. If Chat Workspace refuses the selection, keep a copy of your draft. For an explicit persona, choose **Clear assistant** in Chat. For an inherited persona, review **Default assistant** in Research Workspace. Changing a workspace default can affect other conversations. Return to Chat Workspace and check the assistant and staged sources before sending.
 
 ## Browse And Stage Sources
 
@@ -95,9 +97,9 @@ After insertion, the list is ordinary editable draft text. Sending that text alo
 2. Type your question. Use **Send message**, **Send with staged context**, or **Ctrl+Enter** (**Cmd+Enter** on macOS). Both send buttons use the same draft and staged context. Plain Enter adds a newline.
 3. During a request, sending again is disabled. While the response is streaming, **Stop generating** stops the active request. Stopping is not an undo or a deletion of the conversation; review any response already received before retrying.
 
-Sending is also disabled while the server is unavailable, while workspace identity is loading, or when there is neither a typed message nor staged context. The composer remains editable while disconnected, but there is no offline send queue or automatic resend on reconnect.
+Sending is also disabled while the server is unavailable, while the workspace or chat history is loading, when history is unavailable, when no model is selected, or when there is neither a typed message nor staged context. The composer remains editable while disconnected, but there is no offline send queue or automatic resend on reconnect.
 
-When the send operation reports success, the draft and staging are cleared. A failed or skipped send preserves them while this page stays open in the same workspace. On failure, the composer displays an error and the inspector/status strip reports **Send failed**. Resolve the reported connection, model, authorization, or request problem. For a durable send, **Turn needs review** retains the original outcome separately from history. Use **Verify saved outcome** to check protected server history. Where available, **Reprepare input** restores the retained input to the composer; it does not send it. Review the warning and explicitly send only when another answer is intended. Unknown outcomes are never resent automatically. Legacy **Retry same model** and **Switch model** actions do not recover selected-durable turns. Typing and sending a new message is a separate turn; inspect any partial response first.
+When the send operation reports success, the draft and staging are cleared. A failed or skipped send preserves them while this page stays open in the same workspace. If you see **Send failed**, check the composer and conversation history for details. A failed connection does not mean the server discarded your message. **Review saved outcome** means the server accepted the input or a reply was interrupted, but the final result is not confirmed. Check history before sending again, even if you pressed Stop. Resolve the reported connection, model, authorization, or request problem. For a durable send, **Turn needs review** retains the original outcome separately from history. Use **Verify saved outcome** to check protected server history. Where available, **Reprepare input** restores the retained input to the composer; it does not send it. Review the warning and explicitly send only when another answer is intended. Unknown outcomes are never resent automatically. Legacy **Retry same model** and **Switch model** actions do not recover selected-durable turns. Typing and sending a new message is a separate turn; inspect any partial response first.
 
 ## Local State And Lifetime
 
@@ -114,7 +116,7 @@ Switching the narrow-screen **Chat**, **Sources**, and **Inspector** tabs only h
 
 On wide screens, Sources, Chat, and Inspector appear side by side. On narrower screens, use the **Chat**, **Sources**, and **Inspector** tabs above the panes. Start on Chat, switch to Sources to stage material, then return to Chat to review the staging card and send. The controls are reachable with Tab and have visible keyboard focus; long lists and messages scroll within their panes.
 
-The read-only inspector shows **Scope**, staged **Sources**, **Model / Persona**, and **Runtime**. The bottom status strip summarizes connection/runtime state, staged context, and missing model or persona selection. Its recovery labels are guidance, not buttons. Runtime prioritizes server unavailability, then loading workspace identity, then send failure, then streaming or ready state. A ready runtime does not certify that a model or usable source context is selected.
+The read-only inspector shows **Scope**, staged **Sources**, **Model / Persona**, and **Runtime**. The bottom status strip summarizes connection/runtime state, staged context, and missing model or persona selection. Its recovery labels are guidance, not buttons. When the server is unavailable or the workspace or history is loading, resolve that first. The rails show **Streaming** or **Sending** during a request. **Ready** means a model is selected and the chat is idle. It does not guarantee the provider is reachable or that a source is ready for retrieval.
 
 There is no tool-approval queue, approve/reject control, runtime configuration editor, or source-content inspector in these rails. The **Study** section currently reports **No generated study set**; use the broader research/study pages for those workflows.
 

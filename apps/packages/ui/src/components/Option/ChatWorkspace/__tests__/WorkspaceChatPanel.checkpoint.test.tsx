@@ -137,6 +137,36 @@ function expectRailStatus(label: string) {
   expect(within(screen.getByRole("complementary", { name: "Chat workspace inspector" })).getByText(label)).toBeInTheDocument()
 }
 
+it.each(["unknown", "accepted_unsent", "generated_unsaved"] as const)(
+  "shows %s on the first send only to the owning account even without local messages", async (outcome) => {
+  state.conversationId = null
+  state.recoveries = []
+  state.onSubmit.mockImplementationOnce(async (request: SubmitPayload) => {
+    const durable = request.requestOverrides?.tldwTurn
+    if (!durable || typeof durable !== "object" || !("user_message_id" in durable) ||
+      typeof durable.user_message_id !== "string") throw new Error("Expected a durable input")
+    state.conversationId = "chat-A"
+    state.recoveries = [{ turn: {
+      ...turn, state: outcome, admission: outcome === "unknown" ? undefined : admission,
+      input_text: request.message, result_text: outcome === "generated_unsaved" ? "Partial answer" : "",
+      logical_user_message_id: durable.user_message_id
+    } }]
+    return outcome === "unknown"
+      ? { status: "failed", errorMessage: "Response outcome unknown" }
+      : { status: "skipped", reason: "Request cancelled" }
+  })
+  const { rerender } = render(<RuntimeSurface />)
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "First send" } })
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+  await screen.findByText("Verify the saved outcome in conversation history before trying again.")
+  expectRailStatus(outcome === "unknown" ? "Send failed" : "Review saved outcome")
+  expect(screen.getByRole("textbox")).toHaveValue("First send")
+  state.ownerKey = "native-B"
+  rerender(<RuntimeSurface />)
+  await waitFor(() => expectRailStatus("Ready"))
+  expect(state.onSubmit).toHaveBeenCalledTimes(1)
+})
+
 it("blocks typed and staged sends for a checkpoint restoration error even with an idle controller", () => {
   state.conversationId = null
   state.recoveries = []

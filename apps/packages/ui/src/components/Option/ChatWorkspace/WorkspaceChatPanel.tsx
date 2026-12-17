@@ -12,6 +12,7 @@ import {
 } from "@/hooks/chat/chat-action-utils"
 import { cancelChatMacroRun } from "@/services/chat-macros"
 import { fetchChatModels } from "@/services/tldw-server"
+import type { ChatTurnIdentity } from "@/services/tldw/TldwApiClient"
 import { resolveServicePromptScope } from "@/services/service-prompts"
 import type { Message } from "@/store/option"
 import { useStoreChatModelSettings, type ChatModelSettings } from "@/store/model"
@@ -72,6 +73,7 @@ const getRetryModelKey = (model: RetryModel) =>
 type FailedWorkspaceTurn = {
   request: WorkspaceSubmit & {
     requestOverrides: NonNullable<WorkspaceSubmit["requestOverrides"]> & {
+      tldwTurn?: ChatTurnIdentity
       currentChatModelSettings: ChatModelSettings
     }
   }
@@ -219,6 +221,7 @@ export const WorkspaceChatPanel = ({
   }, [])
   const pendingReprepareUUID = React.useRef<string | null>(null)
   const [sendError, setSendError] = React.useState<string | null>(null)
+  const [lastInputId, setLastInputId] = React.useState<string | null>(null)
   const [failedTurn, setFailedTurn] = React.useState<FailedWorkspaceTurn | null>(null)
   const [settledAttempt, setSettledAttempt] = React.useState<{
     attempt: FailedWorkspaceTurn
@@ -379,6 +382,7 @@ export const WorkspaceChatPanel = ({
 
   React.useLayoutEffect(() => {
     if (!checkpoint.active) setDraft("")
+    setLastInputId(null)
     setSendError(null)
     setMacroStatusOverrides({})
     setFailedTurn(null)
@@ -429,7 +433,11 @@ export const WorkspaceChatPanel = ({
       return
     }
     setSettledAttempt(null)
-    setSendError(intentionalSkip ? null : result.status === "failed" ? result.errorMessage || "Send failed" : result.status === "skipped" ? result.reason : null)
+    const error = result.status === "failed" ? result.errorMessage || "Send failed" :
+      result.status === "skipped" && !intentionalSkip ? result.reason : null
+    setSendError(error === "unsupported_history_action_context" || error === "native_history_persona_unsupported"
+      ? "This saved chat cannot send with the current selection. Clear the assistant in Chat and try again."
+      : error)
     setFailedTurn(capturedTurn)
   }, [assistantKey, messages, normalizedWorkspaceId, serverChatId, settledAttempt])
 
@@ -453,6 +461,17 @@ export const WorkspaceChatPanel = ({
     if (modelPickerOpen && !modelsLoading) retryModelRef.current?.focus()
   }, [modelPickerOpen, modelsLoading])
 
+  // A server-owned failure may leave a recovery record but no local message pair.
+  const recovery = !temporaryChat && lastInputId && serverChatId &&
+    recoveryReference?.conversation_id === serverChatId
+    ? checkpointSelection?.recoveries.find(({ turn }) =>
+        turn.persistence === "server" && turn.logical_user_message_id === lastInputId &&
+        turn.owner_key === recoveryReference.owner_key && turn.conversation_id === serverChatId &&
+        (turn.state === "unknown" || turn.state === "accepted_unsent" || turn.state === "generated_unsaved")
+      )
+    : null
+  const sendRecovery = !recovery ? null : recovery.turn.state === "unknown" ? "unknown" : "review"
+
   React.useEffect(() => {
     onRuntimeStateChange?.({
       backendAvailable: chatBackendAvailable,
@@ -461,6 +480,7 @@ export const WorkspaceChatPanel = ({
       historyLoading,
       historyLoadError,
       sendError,
+      sendRecovery,
       selectedModelLabel: selectedModel || "No model selected",
       hasModelSelected: Boolean(selectedModel),
       selectedPersonaLabel: runtimeSelectedPersonaLabel,
@@ -478,6 +498,7 @@ export const WorkspaceChatPanel = ({
     runtimeSelectedPersonaLabel,
     selectedModel,
     sendError,
+    sendRecovery,
     sending,
     historyLoading,
     historyLoadError,
@@ -566,6 +587,7 @@ export const WorkspaceChatPanel = ({
         }
       }
       activeTurnRef.current = attempt
+      setLastInputId(attempt.request.requestOverrides.tldwTurn?.user_message_id ?? null)
       setPreparationPending(true)
       setSettledAttempt(null)
       setFailedTurn(null)
