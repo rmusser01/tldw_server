@@ -217,7 +217,22 @@ describe('Notes saved-state hydration and optional monitoring', () => {
     const view = renderEditor()
     await act(async () => { await view.result.current.loadDetail('one') })
     act(() => view.result.current.setContentDirty('Edited answer'))
-    expect(view.result.current.provenanceSummaryText).toBe('Origin: Knowledge QA · uncited_degraded_answer · local_library')
+    expect(view.result.current.provenanceSummaryText).toBe('Origin: Knowledge QA · Uncited answer · Local library')
+  })
+
+  it.each([
+    [{ trust_state: 'no_answer_insufficient_evidence', evidence_origin: 'mixed' }, ' · Insufficient evidence · Mixed sources'],
+    [{ evidence_origin: 'web_fallback' }, ' · Web fallback'],
+    [{ trust_state: 'unknown_trust', evidence_origin: 'unknown_origin' }, ' · Trust unknown · Origin unknown'],
+    [{}, '']
+  ] as const)('shows only the recorded qualifications on reviewed sources (%j)', async (fields, suffix) => {
+    mocks.request.mockResolvedValue(note('one', {
+      knowledge_provenance_state: 'active',
+      knowledge_provenance: { origin: 'reviewed_sources', ...fields }
+    }))
+    const view = renderEditor()
+    await act(async () => { await view.result.current.loadDetail('one') })
+    expect(view.result.current.provenanceSummaryText).toBe('Origin: Reviewed Sources' + suffix)
   })
 
   it('retains recorded Chat backlink origin through manual edits', async () => {
@@ -895,7 +910,7 @@ describe('Notes saved-state hydration and optional monitoring', () => {
         'Knowledge QA',
       )
       expect(reopened.result.current.provenanceSummaryText).toContain(
-        'uncited_degraded_answer',
+        'Uncited answer · Local library',
       )
       expect(reopened.result.current.provenanceSummaryText).toContain(
         'owned-thread',
@@ -931,7 +946,7 @@ describe('Notes saved-state hydration and optional monitoring', () => {
     expect(view.result.current.provenanceSummaryText).toContain('Knowledge QA')
     act(() => view.result.current.setTitle('Edited title'))
     expect(view.result.current.provenanceSummaryText).toContain(
-      'uncited_degraded_answer',
+      'Uncited answer · Local library',
     )
     expect(view.result.current.provenanceSummaryText).toContain('thread-export')
     await act(async () => {

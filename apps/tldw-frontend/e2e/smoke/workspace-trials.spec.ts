@@ -68,6 +68,27 @@ test('mobile Notes searches only the committed composition and keeps Escape loca
   await expect(browse).toBeFocused();
 });
 
+test('Notes explains source history and wraps long session identifiers', async ({ page }) => {
+  const thread = 'session-' + 'abcdef'.repeat(24);
+  const history = {
+    origin: 'knowledge_qa', trust_state: 'uncited_degraded_answer',
+    evidence_origin: 'local_library', thread_id: thread,
+  };
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setup(page, 'Original answer\n\n<!-- tldw-knowledge:v1:' + encodeURIComponent(JSON.stringify(history)) + ' -->');
+  await page.goto('/notes', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Open note Workbench note' }).click();
+  const footer = page.getByTestId('notes-editor-provenance');
+  await expect(footer).toHaveText('Origin: Knowledge QA · Uncited answer · Local library · Session: ' + thread);
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(footer).toBeVisible();
+    await expect.poll(() => footer.evaluate(el =>
+      el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= window.innerWidth
+    )).toBe(true);
+  }
+});
+
 test('Notes preview keeps long lines inside the highlighted code block', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await setup(page, ['Use `sample`.', '', '```js', 'const sample = "' + 'abcdef'.repeat(64) + '";', '```'].join('\n'));

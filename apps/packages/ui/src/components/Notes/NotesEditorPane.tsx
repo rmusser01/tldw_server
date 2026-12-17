@@ -1952,7 +1952,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           </MetaText>
           {provenanceSummaryText && (
             <MetaText
-              className="block mt-1"
+              className="block mt-1 [overflow-wrap:anywhere]"
               data-testid="notes-editor-provenance"
             >
               {provenanceSummaryText}

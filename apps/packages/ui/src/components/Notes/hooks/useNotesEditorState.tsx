@@ -7,6 +7,8 @@ import {
   retainKnowledgeNoteProvenance,
   stripKnowledgeNoteProvenance
 } from '@/utils/knowledge-note-provenance'
+import { getKnowledgeAnswerTrustLabel, isKnowledgeAnswerTrustState } from '@/components/Option/KnowledgeQA/trustState'
+import { getEvidenceOriginLabel, normalizeEvidenceOrigin } from '@/components/Option/KnowledgeQA/sourceListUtils'
 import React from 'react'
 import type { InputRef } from 'antd'
 import { Button, Modal } from 'antd'
@@ -3386,8 +3388,9 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       history.provenance?.origin === 'knowledge_qa' ||
       history.provenance?.origin === 'reviewed_sources'
     ) {
+      const { origin, trust_state, evidence_origin, thread_id } = history.provenance
       const originLabel =
-        history.provenance.origin === 'reviewed_sources'
+        origin === 'reviewed_sources'
           ? t('option:notesSearch.provenanceReviewedSources', {
               defaultValue: 'Origin: Reviewed Sources',
             })
@@ -3396,11 +3399,9 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             })
       return [
         originLabel,
-        history.provenance.trust_state,
-        history.provenance.evidence_origin,
-        history.provenance.thread_id
-          ? `Session: ${history.provenance.thread_id}`
-          : null,
+        isKnowledgeAnswerTrustState(trust_state) ? getKnowledgeAnswerTrustLabel(trust_state) : null,
+        evidence_origin ? getEvidenceOriginLabel(normalizeEvidenceOrigin(evidence_origin)) : null,
+        thread_id ? `Session: ${thread_id}` : null,
       ]
         .filter(Boolean)
         .join(' · ')
