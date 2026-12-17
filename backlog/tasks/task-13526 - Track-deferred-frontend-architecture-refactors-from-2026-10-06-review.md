@@ -60,6 +60,7 @@ Remainder inventory (2026-12-17, checked against dev 3f95571cfb; it supersedes t
 Lead from the same A/B, not verified: on the untouched base, /login has about 94 KB gzip of route-own chunks whose string content is 94 to 99 percent present in the shared _app shell (c384b8ac, 427c57f5, 759cfdee, 074082c9, 96371ace, 20f109e8, 1991be60, 61831cb3). If that is duplicated shell code it belongs in a build-configuration item.
 Out of this task's scope, filed while verifying it: the pre-existing single-user cookie lifecycle e2e failure at spec line 655 is TASK-16533, with a static-read diagnosis and unverified hypotheses.
 2026-12-17 slice B2 (branch codex/13526-browser-surface-helpers, stacked on B1): one definition for getCurrentBrowserSurface (six local copies) and getQuickstartWebUiServerUrl (four), the second ADR-308 follow-up. Plan: Docs/Plans/2026-12-17-browser-surface-helpers-13526-implementation-plan.md. ADR check: not required; removes copies named by ADR-308's follow-up list and sets no new rule.
+2026-12-17 slice B2 result (PR #5847, commit 2e94619727): getCurrentBrowserSurface (six local copies) and getQuickstartWebUiServerUrl (four) now have one definition, in services/tldw/browser-networking.ts; 196 lines deleted. A guard test, browser-networking.single-source.guard.test.ts, keeps each helper to one definition. packages/ui: 77 files, 846 tests pass across the store directory and the named suites; WebUI: both runtime-bootstrap suites, 86 tests, pass; all six static gates pass.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
