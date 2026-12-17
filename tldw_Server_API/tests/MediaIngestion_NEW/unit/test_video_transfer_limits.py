@@ -7,6 +7,7 @@ import pytest
 
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Files as audio
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Video import Video_DL_Ingestion_Lib as video
+from tldw_Server_API.app.core.Ingestion_Media_Processing.yt_dlp_limits import DownloadBudget
 from tldw_Server_API.tests.MediaIngestion_NEW.unit.test_video_ingestion import _process_with_confabulation
 
 pytestmark = pytest.mark.unit
@@ -281,8 +282,6 @@ def test_metadata_probe_does_not_expand_a_playlist(monkeypatch):
 
 
 def test_postprocess_ignores_stale_merge_inputs_during_move_files(tmp_path):
-    from tldw_Server_API.app.core.Ingestion_Media_Processing.yt_dlp_limits import DownloadBudget
-
     budget = DownloadBudget(limit=10)
     a = tmp_path / "a.f137.mp4"
     v = tmp_path / "v.f140.m4a"
@@ -330,3 +329,48 @@ async def test_api_maps_yt_dlp_download_error_during_playlist_discovery_to_502(m
     assert err.value.status_code == 502
     assert err.value.detail == "Playlist discovery failed."
     slot.release.assert_awaited_once()
+
+
+def test_playlist_keeps_path_based_videos_without_expanding_nested_playlists(monkeypatch):
+    class Extractor(Stub):
+        def extract_info(self, url, download):
+            return {
+                "entries": [
+                    {"url": "https://www.youtube.com/shorts/alpha?list=a"},
+                    {"url": PLAYLIST + "nested"},
+                    {"url": "https://www.youtube.com/live/beta?list=a"},
+                ]
+            }
+
+    monkeypatch.setattr(video.yt_dlp, "YoutubeDL", Extractor)
+    assert video.parse_and_expand_urls([PLAYLIST + "a"]) == [WATCH + "alpha", WATCH + "beta"]
+
+
+def test_part_only_progress_and_finished_filename_count_once(tmp_path):
+    budget = DownloadBudget(limit=10)
+    part = tmp_path / "video.mp4.part"
+    part.write_bytes(b"1234567")
+    budget._progress({"status": "downloading", "tmpfilename": str(part)})
+    finished = part.rename(tmp_path / "video.mp4")
+    budget._progress({"status": "finished", "filename": str(finished)})
+    budget._progress({"status": "downloading", "filename": "audio", "downloaded_bytes": 3})
+    with pytest.raises(ValueError, match="exceeds"):
+        budget._progress({"status": "downloading", "filename": "audio", "downloaded_bytes": 4})
+
+
+def test_split_parts_with_the_same_parent_format_count_separately(tmp_path):
+    budget = DownloadBudget(limit=10)
+    event = {"status": "downloading", "info_dict": {"format_id": "137+140"}, "downloaded_bytes": 6}
+    budget._progress({**event, "tmpfilename": str(tmp_path / "video.mp4.part")})
+    with pytest.raises(ValueError, match="exceeds"):
+        budget._progress({**event, "tmpfilename": str(tmp_path / "audio.m4a.part")})
+
+
+def test_finished_callback_checks_final_file_even_if_stale_part_remains(tmp_path):
+    budget = DownloadBudget(limit=10)
+    part = tmp_path / "video.mp4.part"
+    part.write_bytes(b"x")
+    final = tmp_path / "video.mp4"
+    final.write_bytes(b"x" * 11)
+    with pytest.raises(ValueError, match="exceeds"):
+        budget._progress({"status": "finished", "tmpfilename": str(part), "filename": str(final)})
