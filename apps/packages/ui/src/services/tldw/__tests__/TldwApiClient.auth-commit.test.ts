@@ -68,7 +68,7 @@ describe("an account boundary from a browser with no account", () => {
     const before = getQueryClient();
     const generation = getQueryAccountGeneration();
     before.setQueryData(key, "anonymous");
-    await new TldwApiClient().updateConfig({ serverUrl: target.serverUrl, authMode: "multi-user" });
+    await new TldwApiClient().updateConfig({ serverUrl: target.serverUrl, authMode: "multi-user" }, () => {}, () => {});
     expect(getQueryClient()).toBe(before);
     expect(getQueryAccountGeneration()).toBe(generation);
     expect(before.getQueryData(key)).toBeUndefined();
