@@ -748,6 +748,12 @@ Note: world book names are unique; renaming to an existing name returns `409`.
 
 A bulk entry request counts each distinct ID once. Missing entries, entries outside the owner’s live books, and IDs rejected by a row constraint appear in `failed_ids` in first-requested order. An unexpected storage error rolls back the whole request. Use `priority` with `set_priority`. Priorities are clamped to 0–100.
 
+### World Book Statistics
+
+`GET /api/v1/characters/world-books/{world_book_id}/statistics` counts enabled and disabled entries. `total_content_length` counts the characters in the entries themselves. `estimated_tokens` estimates their content joined by one space between entries. In whitespace mode the server splits each entry separately. In `char_approx` mode it adds the separator count to the character count before rounding up once using `TOKEN_CHAR_APPROX_DIVISOR` (default 4).
+
+Statistics read the entry fields in one query and fetch up to 64 rows at a time. The server still reads each entry’s text and parses its keyword list. An unusually long entry can dominate memory use, particularly when splitting words. Listing and statistics skip keyword matcher compilation.
+
 ### Import a World Book
 
 `POST /api/v1/characters/world-books/import` accepts `world_book`, `entries`, and optional `merge_on_conflict`. The header and all entries commit together. A failed import leaves the previous contents intact. When merging is enabled, `merged` is true only if the request appended to an existing active book with that name.
