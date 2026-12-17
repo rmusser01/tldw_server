@@ -46,15 +46,20 @@ class DownloadBudget:
         if event.get("status") not in {"downloading", "finished"}:
             return
         info = event.get("info_dict") or {}
-        key = str(event.get("filename") or info.get("format_id") or event.get("tmpfilename") or "")
+        filename = event.get("filename")
+        part = event.get("tmpfilename")
+        # Split tracks can share a format ID. Match each .part with its own final name.
+        part_target = str(part).removesuffix(".part") if part else None
+        key = str(filename or part_target or info.get("format_id") or "")
         size = _positive(event.get("downloaded_bytes"))
         # A downloader may omit the count or only report a completed file.
-        for staging in (event.get("tmpfilename"), event.get("filename")):
+        for staging in (part, filename):
             if not staging:
                 continue
             try:
                 size = max(size, Path(staging).stat().st_size)
-                break
+                if event["status"] == "downloading":
+                    break
             except FileNotFoundError:
                 # A rename may already have consumed the part file.
                 continue

@@ -68,7 +68,10 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import (
     redact_urls_for_log,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
-from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.playlist_preflight import classify_playlist_url
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.playlist_preflight import (
+    canonical_youtube_video_url,
+    classify_playlist_url,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.yt_dlp_limits import DownloadBudget, selected_size
 from tldw_Server_API.app.core.Ingestion_Media_Processing.yt_dlp_support import (
     warn_if_yt_dlp_is_stale,
@@ -515,10 +518,11 @@ def _playlist_entries(
             if isinstance(item, str) and item:
                 # Never hand another playlist reference to per-item ingestion.
                 if youtube_playlist_id(item):
-                    video_id = parse_qs(urlparse(item).query).get("v")
+                    ids = parse_qs(urlparse(item).query).get("v")
+                    video_id = ids[0] if ids else classify_playlist_url(item).video_id
                     if not video_id:
                         continue
-                    item = f"https://www.youtube.com/watch?v={video_id[0]}"
+                    item = canonical_youtube_video_url(video_id)
                 urls.append(item)
         return urls, info.get("title"), count
 
