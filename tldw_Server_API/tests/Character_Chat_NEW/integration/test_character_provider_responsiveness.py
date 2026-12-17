@@ -97,3 +97,40 @@ async def test_character_provider_wait_does_not_block_requests(
     if stream:
         assert response.text.count("[DONE]") == 1
         assert closed.is_set()
+
+
+@pytest.mark.parametrize("unified", [False, True])
+@pytest.mark.parametrize("prefix", [b"", b"id: 2\r\n"], ids=["plain", "event-id"])
+def test_character_stream_stops_at_bundled_done(
+    monkeypatch: pytest.MonkeyPatch,
+    test_client: TestClient,
+    auth_headers: dict[str, str],
+    unified: bool,
+    prefix: bytes,
+) -> None:
+    """A final provider read may contain both the last delta and the terminal event."""
+    chat_id = create_character_chat(test_client, auth_headers)
+    monkeypatch.setenv("STREAMS_UNIFIED", "1" if unified else "0")
+    advanced = threading.Event()
+    closed = threading.Event()
+
+    def provider(**kwargs: Any) -> Iterator[bytes]:
+        try:
+            delta = b'data: {"choices":[{"delta":{"content":"last delta"}}]}\r\n\r\n'
+            yield delta + prefix + b"data: [DONE]\r\n\r\n"
+            advanced.set()
+        finally:
+            closed.set()
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    response = test_client.post(
+        f"/api/v1/chats/{chat_id}/complete-v2",
+        json={"provider": "llama", "model": "test", "stream": True, "append_user_message": "Hello"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.text.count("last delta") == 1
+    assert response.text.count("[DONE]") == 1, response.text
+    assert not advanced.is_set()
+    assert closed.is_set()
