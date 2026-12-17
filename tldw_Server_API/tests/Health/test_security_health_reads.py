@@ -10,6 +10,7 @@ from fastapi import FastAPI
 
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.endpoints import health
+from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditContext,
     AuditEventType,
@@ -17,7 +18,6 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import (
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_LOGS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 
@@ -35,8 +35,8 @@ async def test_polling_uses_scoped_read_only_snapshots(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str
 ) -> None:
     path = tmp_path / "events #1.db"
-    monkeypatch.setitem(settings, "AUDIT_STORAGE_MODE", mode)
-    monkeypatch.setitem(settings, "AUDIT_STORAGE_ROLLBACK", False)
+    monkeypatch.setitem(config.settings, "AUDIT_STORAGE_MODE", mode)
+    monkeypatch.setitem(config.settings, "AUDIT_STORAGE_ROLLBACK", False)
     monkeypatch.setenv("AUDIT_SHARED_DB_PATH", str(path))
     monkeypatch.setattr(DatabasePaths, "get_shared_audit_db_path", lambda: path)
     monkeypatch.setattr(DatabasePaths, "get_audit_db_path", lambda uid: path if uid == 7 else tmp_path / "other.db")
@@ -99,8 +99,8 @@ async def test_no_scope_or_missing_audit_file_is_unknown(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, uid: int | None
 ) -> None:
     path = tmp_path / "missing.db"
-    monkeypatch.setitem(settings, "AUDIT_STORAGE_MODE", "shared")
-    monkeypatch.setitem(settings, "AUDIT_STORAGE_ROLLBACK", False)
+    monkeypatch.setitem(config.settings, "AUDIT_STORAGE_MODE", "shared")
+    monkeypatch.setitem(config.settings, "AUDIT_STORAGE_ROLLBACK", False)
     monkeypatch.setenv("AUDIT_SHARED_DB_PATH", str(path))
     monkeypatch.setattr(DatabasePaths, "get_shared_audit_db_path", lambda: path)
     async with _client(uid) as client:
