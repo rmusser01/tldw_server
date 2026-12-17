@@ -1,10 +1,7 @@
 import TurndownService from "turndown"
 import * as cheerio from "cheerio"
 
-export const isAmazonURL = (url: string) => {
-  const AMAZON_REGEX = /amazon\.[a-z]{2,}/gi
-  return AMAZON_REGEX.test(url)
-}
+export { isAmazonURL } from "./url-predicates"
 
 export const parseAmazonWebsite = (html: string) => {
   if (!html) {
