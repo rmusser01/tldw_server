@@ -33,14 +33,16 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_dat
 from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import DownloadError, LLMQuotaExceededError, NetworkError, RetryExhaustedError
+from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
+    apply_chunking_template_if_any,
+    async_resolve_chunking_options_and_plan,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
+    prepare_chunking_options_dict as prepare_chunking_options_dict,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import (
     PDF_SAVE_PROGRESS_PERCENT,
     pdf_job_progress,
-)
-from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
-    async_resolve_chunking_options_and_plan,
-    apply_chunking_template_if_any,
-    prepare_chunking_options_dict,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import (
     PreparedMediaBatch,
@@ -58,6 +60,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLost, WorkerSDK
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Usage.llm_call_context import (
     FRESH_ROOT,
     bind_provider_credentials,
@@ -887,7 +890,10 @@ async def run_media_ingest_jobs_worker(
         logger.warning("Media Ingest Jobs worker starting with acquire gate enabled; clearing stale gate state")
     JobManager.set_acquire_gate(False)
 
-    jm = _jobs_manager()
+    # Construction checks the Jobs schema synchronously, even on an idle queue.
+    jm = await await_owned_worker(asyncio.to_thread(_jobs_manager))
+    if stop_event is not None and stop_event.is_set():
+        return
     queue_name = _resolve_worker_queue(queue)
     resolved_worker_id = (
         str(worker_id).strip() if worker_id and str(worker_id).strip() else f"media-ingest-worker-{queue_name}"
@@ -938,9 +944,13 @@ async def run_media_ingest_jobs_worker(
         # The trusted dispatcher crosses Job owners; content work still uses each persisted owner.
         with JobManager.scoped_rls_context(is_admin=True, domain_allowlist=_MEDIA_DOMAIN, owner_user_id=None):
             await sdk.run(
-                handler=_handler, cancel_check=_cancel_check,
-                on_completed=_sync_settled_media_job, on_failed=_sync_settled_media_job,
-                on_completion_rejected=_settlement_rejected, on_failure_rejected=_settlement_rejected,
+                offload_acquire=True,
+                handler=_handler,
+                cancel_check=_cancel_check,
+                on_completed=_sync_settled_media_job,
+                on_failed=_sync_settled_media_job,
+                on_completion_rejected=_settlement_rejected,
+                on_failure_rejected=_settlement_rejected,
             )
     finally:
         watcher.cancel()
@@ -968,9 +978,8 @@ async def run_media_ingest_heavy_jobs_worker(stop_event: asyncio.Event | None = 
 
 async def main(heavy: bool = False) -> None:
     """Load the provider-override store, then take jobs: every LLM call refuses until it is loaded (TASK-15581)."""
-    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
-
     from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
 
     await asyncio.to_thread(register_moderation_gateway_hooks, worker=True)
     async with standalone_llm_provider_overrides():
