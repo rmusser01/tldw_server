@@ -112,11 +112,6 @@ const deriveScene = (
   };
 };
 
-export const getDefaultRolePlayGenerationStyle = (label = "Balanced") => ({
-  key: "balanced",
-  label,
-});
-
 export const deriveRolePlayState = (
   input: DeriveRolePlayStateInput,
 ): RolePlayState => {

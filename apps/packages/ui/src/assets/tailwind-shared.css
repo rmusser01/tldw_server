@@ -116,6 +116,8 @@
   --shadow-md: 0 6px 18px rgba(0,0,0,0.08);
   --font-family: "Inter", system-ui, sans-serif;
   --font-family-mono: "Courier New", monospace;
+  /* Highlighted code follows the same monospace setting as inline code. */
+  --font-mono: var(--font-family-mono);
   --font-size-body: 14px;
   --font-size-message: 15px;
   --font-size-caption: 12px;
@@ -255,7 +257,11 @@ body {
 }
 
 @layer components {
-  @media (width < 400px) {
+  .markdown-table-scroll-region {
+    container: markdown-table / inline-size;
+  }
+
+  @container markdown-table (width < 400px) {
     .markdown-table[data-stackable],
     .markdown-table[data-stackable] > caption,
     .markdown-table[data-stackable] > tbody,
@@ -931,17 +937,18 @@ body {
   color: rgb(var(--color-text)) !important;
 }
 
+/* danger-text on a 0.08 / 0.12 tint stays at or above 4.5:1 on every light surface (R2-VIS-01). */
 .ant-btn-default.ant-btn-dangerous {
-  background-color: rgb(var(--color-danger) / 0.12) !important;
+  background-color: rgb(var(--color-danger) / 0.08) !important;
   border-color: rgb(var(--color-danger)) !important;
-  color: rgb(var(--color-danger)) !important;
+  color: rgb(var(--color-danger-text)) !important;
 }
 
 .ant-btn-default.ant-btn-dangerous:hover,
 .ant-btn-default.ant-btn-dangerous:focus {
-  background-color: rgb(var(--color-danger) / 0.18) !important;
+  background-color: rgb(var(--color-danger) / 0.12) !important;
   border-color: rgb(var(--color-danger)) !important;
-  color: rgb(var(--color-danger)) !important;
+  color: rgb(var(--color-danger-text)) !important;
 }
 
 .ant-input-disabled,
@@ -1606,5 +1613,25 @@ a[href]:focus-visible:not([class*="focus:"]):not([class*="focus-visible:"]) {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* At high desktop zoom, keep the transcript and Send visible together.
+   Touch screens retain their larger targets. */
+@media (max-height: 320px) and (pointer: fine) {
+  header .chat-header-row {
+    min-height: 44px;
+    padding: 0 2px;
+    gap: 2px;
+  }
+
+  .chat-header-row .chat-header-title {
+    min-width: 72px;
+  }
+
+  .chat-header-row button {
+    min-height: 32px;
+    min-width: 32px;
+    padding-inline: 6px;
   }
 }

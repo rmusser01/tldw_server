@@ -1,4 +1,12 @@
-import { isSavedRoleplayConversation } from "./roleplay-resume-source"
+import {
+  beginCharacterVisualTurn,
+  retireCharacterVisualTurn,
+  type CharacterVisualTurn
+} from "@/services/character-visual-state"
+import { canShareVisualStates, captureVisualStreamPermission, subscribeVisualStatePermission } from "@/services/visual-state-permission"
+import { isSnapshotAddress, settleCharacterVisualTurn } from "./character-visual-settlement"
+import { createCharacterEmoteStream } from "./character-emote-stream"
+import { isSavedRoleplayConversation, requireSettledRoleplay, shouldResumeRoleplay } from "./roleplay-resume-source"
 import type { NativeHistoryEditResend, NativeHistoryRegenerate } from "@/types/chat-modes"
 import type { GreetingSeed } from "@/utils/character-greetings"
 import { createChatWithRecovery, acknowledgeChatCreation, markChatCreationBound, readChatCreationRecovery, markChatCreationSettled } from "@/services/pending-chat-promotion"
@@ -22,6 +30,7 @@ import type {
 import type { HistoryAdmissionV1 } from "@/types/history-selection"
 import type { HistoryTurnRecovery } from "@/db/dexie/types"
 import {
+  loadHistoryTurnRecoveries,
   saveHistoryTurnRecovery,
   dismissHistoryTurnRecovery
 } from "@/db/dexie/history-selection"
@@ -30,6 +39,7 @@ import { copyActorSceneToBoundChat } from "@/services/actor-settings"
 import { captureActorSceneSend, captureBoundActorSceneTarget, bindActorSceneAfterLoad, type ActorSceneSend } from "./actor-scene-source"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import { loadServicePromptSnapshot } from "@/services/service-prompts"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { tldwModels } from "@/services/tldw/TldwModels"
 import { isAutoModelId, parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import {
@@ -154,6 +164,11 @@ export const sendNativeHistoryCharacter = async (
   params: NativeHistoryCharacterSendParams
 ): Promise<{ content: string; matchesPreview: boolean } | void> => {
   const { controller, signal } = params
+  const navigation = usePlaygroundSessionStore.getState()
+  const navigationIsCurrent = () =>
+    usePlaygroundSessionStore.getState().restoreRevision === navigation.restoreRevision &&
+    usePlaygroundSessionStore.getState().serverChatSelectionIntent === navigation.serverChatSelectionIntent
+  retireCharacterVisualTurn()
   const existing = params.existingInput
   // A plain Retry carries its reviewed instructions; a character Retry has none and no character is plain.
   if (existing && (params.temporary || params.image || params.unsupportedContext || params.historyEditResend || params.historyRegenerate || params.greetingSeed || params.privateDraft || !existing.isCurrent() ||
@@ -171,38 +186,46 @@ export const sendNativeHistoryCharacter = async (
   if (privateHandle && (!isChatDraftHandle(privateHandle) || privateHandle.address.kind !== "fresh" || privateHandle.address.temporary))
     throw new Error("chat_creation_source_invalid")
   const privateCurrent = () => params.privateDraft?.isCurrent() !== false
-  const sourceAddress = privateHandle ? privateHandle.address : useStoreMessageOption.getState().chatDraftAddress
+  const source = useStoreMessageOption.getState()
+  const sourceAddress = privateHandle ? privateHandle.address : source.chatDraftAddress
+  // Saved reply actions carry the selected message pair, not a live card.
+  // Use only that conversation's binding, which the server checks at admission.
+  const savedCharacterId = regenerate && source.serverChatId === regenerate.conversation_id &&
+    source.serverChatAssistantKind === "character" ? source.serverChatCharacterId : null
   const sourceDraft = sourceAddress ? structuredClone(sourceAddress) : null
   const creationScope = params.scope ? structuredClone(params.scope) : (privateHandle || greetingSeed) && sourceDraft?.kind === "fresh" ? structuredClone(sourceDraft.scope) : undefined
   if (privateHandle && params.scope && chatDraftAddressKey({ ...privateHandle.address, scope: params.scope } as ChatDraftHandle["address"]) !== chatDraftAddressKey(privateHandle.address))
     throw new Error("chat_creation_source_invalid")
   const acceptDraftBind = !privateHandle && !params.historyId && !params.serverChatId && sourceDraft?.kind === "fresh" ? captureChatDraftLoad("bind") : null
   const capturedDraftIsCurrent = privateHandle ? privateCurrent : acceptDraftBind?.isCurrent ?? captureChatDraftSource().isCurrent
-  const draftIsCurrent = () => params.sourceIsCurrent?.() !== false && capturedDraftIsCurrent()
+  const draftIsCurrent = () => navigationIsCurrent() && params.sourceIsCurrent?.() !== false && capturedDraftIsCurrent()
   if (!greetingSeed && !regenerate && !params.message.trim()) throw new Error("native_history_input_required")
   if (greetingSeed && (params.message || !greetingSeed.rawText?.trim() ||
       params.historyId || params.serverChatId || sourceDraft?.kind !== "fresh" ||
       controller.getCurrent().status !== "idle" || controller.getCurrent().owner))
     throw new Error("native_history_greeting_requires_fresh")
-  if (!params.originIsCurrent()) throw new Error("stale_selection")
+  if (!params.originIsCurrent() || !draftIsCurrent()) throw new Error("stale_selection")
   const greetingCurrent = () => !greetingSeed || params.greetingIsCurrent?.() !== false
   if (!greetingCurrent()) throw new Error("stale_selection")
   const resumeOrigin = controller.getCurrent()
+  const resumeForModel = () => shouldResumeRoleplay(controller, params.surface, {
+    model: params.model, currentModel: params.currentModel, apiProvider: params.settings.apiProvider
+  })
   if (
     !explicitAction && !existing &&
     !greetingSeed &&
     resumeOrigin.owner?.kind === "native" &&
-    (isSavedRoleplayConversation(controller) || params.privateDraft)
+    (resumeForModel() || params.privateDraft)
   ) {
     const owner = resumeOrigin.owner, view = resumeOrigin.view
-    const originalPreparationIsCurrent = () => params.originIsCurrent() && owner.validate_lease() &&
+    const originalPreparationIsCurrent = () => params.originIsCurrent() && draftIsCurrent() && owner.validate_lease() &&
       controller.getCurrent().owner === owner && controller.getCurrent().view === view
     try {
       const { sendSavedRoleplay } = await import("./roleplay-resume-send")
       if (!originalPreparationIsCurrent()) throw new Error("stale_selection")
       if (privateHandle && (privateHandle.ownerHash !== chatDraftOwnerKey(owner.request_scope) ||
           privateHandle.ownerHash !== chatDraftOwnerKey(params.privateDraft!.requestScope)))
-        throw new Error("request_config_scope_changed")
+        throw createServicePromptScopeChangedError()
       const attempt = privateHandle ? await readChatCreationRecovery(privateHandle) : undefined
       if (!originalPreparationIsCurrent()) throw new Error("stale_selection")
       const saved = await sendSavedRoleplay({
@@ -227,6 +250,25 @@ export const sendNativeHistoryCharacter = async (
       return
     } finally {
       params.releaseActivity()
+    }
+  }
+  // Bypassing saved Roleplay changes which model receives the message. Pin
+  // that choice through preparation even when this turn has no artwork offer.
+  const routeIsCurrent = !explicitAction && !existing && !greetingSeed && isSavedRoleplayConversation(controller)
+    ? captureVisualStreamPermission()
+    : null
+  if (routeIsCurrent) {
+    const { view, bookmarkScope, owner } = resumeOrigin
+    const current = () => routeIsCurrent() && params.originIsCurrent() && draftIsCurrent() &&
+      owner?.kind === "native" && owner.validate_lease() &&
+      controller.getCurrent().owner === owner && controller.getCurrent().view === view
+    try {
+      if (!view || !bookmarkScope || !current()) throw new Error("stale_selection")
+      requireSettledRoleplay(await loadHistoryTurnRecoveries(bookmarkScope, view))
+      if (!current()) throw new Error("stale_selection")
+    } catch (error) {
+      params.releaseActivity()
+      throw new NativeHistoryRoleplaySendError(error, current)
     }
   }
   const settingsState = useStoreChatModelSettings.getState()
@@ -280,11 +322,15 @@ export const sendNativeHistoryCharacter = async (
   const freshChat = !params.serverChatId && !params.historyId
   let greetingCommitted = false
   const authValid = () => !snapshot.scopeInvalidatedSignal.aborted
-  if (!actorSceneSend.isCurrent() || chatDraftOwnerKey(actorSceneSend.requestScope) !== chatDraftOwnerKey(snapshot.requestScope) ||
-      (privateHandle && (privateHandle.ownerHash !== chatDraftOwnerKey(snapshot.requestScope) ||
-        chatDraftOwnerKey(params.privateDraft!.requestScope) !== chatDraftOwnerKey(snapshot.requestScope)))) {
+  const snapshotOwnerKey = chatDraftOwnerKey(snapshot.requestScope)
+  const scopeChanged = !authValid() || chatDraftOwnerKey(actorSceneSend.requestScope) !== snapshotOwnerKey ||
+    (privateHandle && (privateHandle.ownerHash !== snapshotOwnerKey ||
+      chatDraftOwnerKey(params.privateDraft!.requestScope) !== snapshotOwnerKey))
+  if (scopeChanged || !actorSceneSend.isCurrent()) {
     snapshot.release()
-    throw new Error("request_config_scope_changed")
+    throw scopeChanged
+      ? createServicePromptScopeChangedError()
+      : new Error("actor_settings_scope_changed")
   }
   const leaseValid = () =>
     draftIsCurrent() && acceptDraftBind?.isCurrent() !== false && privateCurrent() &&
@@ -375,7 +421,7 @@ export const sendNativeHistoryCharacter = async (
       let receipt: HistoryLoadReceipt | undefined
       let adoptionIsCurrent: (() => boolean) | undefined
       let loadPhase: "preparing" | "accepted" | "rejected" = "preparing"
-      const loaded = await controller.loadConversation(
+      const loading = controller.loadConversation(
         {
           historyId: params.historyId,
           serverChatId: chatId,
@@ -422,23 +468,30 @@ export const sendNativeHistoryCharacter = async (
           if (createdCharacterId != null) params.onCreated?.(createdCharacterId)
         }
       )
-      current = controller.getCurrent()
-      if (
-        !loaded ||
-        !receipt ||
-        current.owner !== receipt.owner ||
-        current.view !== receipt.view ||
-        !leaseValid()
-      )
-        throw new Error(
-          !receipt && current.status !== "ready" && current.error &&
-          params.originIsCurrent() && greetingCurrent() && leaseValid() &&
-          current.owner?.kind === "native" && current.owner.validate_lease() &&
-          (!chatId || current.owner.conversation_id === chatId) &&
-          chatDraftOwnerKey(current.owner.request_scope) === chatDraftOwnerKey(snapshot.requestScope)
-            ? current.error
-            : "stale_selection"
+      try {
+        const loaded = await loading
+        current = controller.getCurrent()
+        if (
+          !loaded ||
+          !receipt ||
+          current.owner !== receipt.owner ||
+          current.view !== receipt.view ||
+          !adoptionIsCurrent?.() ||
+          !leaseValid()
         )
+          throw new Error(
+            loaded && !receipt && current.status !== "ready" && current.error &&
+            params.originIsCurrent() && greetingCurrent() && leaseValid() &&
+            current.owner?.kind === "native" && current.owner.validate_lease() &&
+            (!chatId || current.owner.conversation_id === chatId) &&
+            chatDraftOwnerKey(current.owner.request_scope) === chatDraftOwnerKey(snapshot.requestScope)
+              ? current.error
+              : "stale_selection"
+          )
+      } finally {
+        // Inspect the failed load while its lease still belongs to this attempt.
+        if (!receipt) loadPhase = "rejected"
+      }
       if (
         chatId &&
         (receipt.owner.kind !== "native" ||
@@ -471,7 +524,7 @@ export const sendNativeHistoryCharacter = async (
     if (current.owner?.kind !== "native")
       throw new Error("native_history_requires_server_owner")
     if (!current.owner.validate_lease())
-      throw new Error("request_config_scope_changed")
+      throw createServicePromptScopeChangedError()
     if (
       current.status !== "ready" ||
       !current.view ||
@@ -522,7 +575,7 @@ export const sendNativeHistoryCharacter = async (
     const sameView = () => {
       const now = controller.getCurrent().view
       return (
-        authValid() && params.sourceIsCurrent?.() !== false &&
+        authValid() && navigationIsCurrent() && params.sourceIsCurrent?.() !== false &&
         !!now &&
         now.owner_key === originView.owner_key &&
         now.conversation_id === originView.conversation_id &&
@@ -531,6 +584,7 @@ export const sendNativeHistoryCharacter = async (
       )
     }
     const preparingIsCurrent = () =>
+      (!routeIsCurrent || routeIsCurrent()) &&
       sameView() &&
       selectionCurrent() &&
       leaseValid() &&
@@ -542,7 +596,7 @@ export const sendNativeHistoryCharacter = async (
     if (!preparingIsCurrent()) throw new Error("stale_selection")
     if (
       !explicitAction && !existing &&
-      (isSavedRoleplayConversation(controller) ||
+      (resumeForModel() ||
         privateHandle ||
         (creationHandle && owner.scope?.type !== "workspace"))
     ) {
@@ -676,6 +730,12 @@ export const sendNativeHistoryCharacter = async (
       }
     )
     if (existing) request.messages = existingInputMessages
+    const characterId = String(params.characterId ?? savedCharacterId ?? "")
+    // A fork's local address identifies the attached host. The server resolves
+    // its frozen character from owned history, without a live card override.
+    const liveCard = /^[1-9][0-9]*$/.test(characterId)
+    const emotes = liveCard || isSnapshotAddress(characterId, owner) ? createCharacterEmoteStream() : null
+    if (liveCard) request.character_id = characterId
     const prepared = prepareHistoryContext(request, preparingIsCurrent)
     const selection = finalizeHistorySelection(
       owner,
@@ -691,6 +751,44 @@ export const sendNativeHistoryCharacter = async (
     let resultId: string | undefined
     let content = ""
     let apiReasoning = false
+    let visualTurn: CharacterVisualTurn | undefined
+    let eventIndex = 0
+    let completed = false
+    const publish = () => {
+      if (emotes && (admission || existing)) {
+        while (eventIndex < emotes.events.length) {
+          visualTurn?.event(emotes.events[eventIndex], eventIndex)
+          eventIndex++
+        }
+      }
+      const liveVisualState = visualTurn?.liveState
+      const moodLabel = liveVisualState === undefined ? emotes?.events.at(-1)?.state : undefined
+      if (!explicitAction && sameView() && (admission || existing) && (content || moodLabel))
+        params.setMessages([
+          ...base.messages,
+          ...(!existing && admission ? [{
+            id: admission.input_message_id,
+            isBot: false,
+            name: "You",
+            message: params.message,
+            sources: [],
+            createdAt
+          }] : []),
+          {
+            id: displayId,
+            isBot: true,
+            name: "Assistant",
+            message: content,
+            ...(liveVisualState !== undefined ? { liveVisualState } : {}),
+            ...(moodLabel && emotes ? {
+              moodLabel,
+              metadataExtra: { mood_label: moodLabel, emote_events: [...emotes.events] }
+            } : {}),
+            sources: [],
+            createdAt
+          }
+        ])
+    }
     let dispatched = false
     let streamStarted = false
     let followAttempted = false
@@ -741,7 +839,7 @@ export const sendNativeHistoryCharacter = async (
             (await controller.followResult(
               originView,
               resultId!,
-              explicitAction.isCurrent
+              () => navigationIsCurrent() && explicitAction.isCurrent()
             )) !== false
         }
         if (resultFollowed)
@@ -757,7 +855,7 @@ export const sendNativeHistoryCharacter = async (
         await dismissHistoryTurnRecovery(scope, view, operationId, "completed")
         if (sameView() && !followAttempted) {
           followAttempted = true
-          await controller.followResult(originView, resultId!)
+          resultFollowed = (await controller.followResult(originView, resultId!, navigationIsCurrent)) !== false
         }
       }
       if (creationHandle) await markChatCreationSettled(creationHandle, owner.conversation_id)
@@ -785,6 +883,29 @@ export const sendNativeHistoryCharacter = async (
 
       await saveHistoryTurnRecovery(scope, view, record("dispatching"))
       if (!preparingIsCurrent()) throw new Error("stale_selection")
+      if (emotes && !explicitAction && !existing) {
+        const ownerKey = chatDraftOwnerKey(owner.request_scope)
+        const mayOffer = !historyBranch && params.surface === "playground" && provider === "openai" &&
+          owner.scope?.type !== "workspace" && params.scope?.type !== "workspace"
+        visualTurn = beginCharacterVisualTurn({
+          ownerKey,
+          conversationId: owner.conversation_id,
+          characterId,
+          attemptId: operationId,
+          allowSharing: mayOffer ? states =>
+            canShareVisualStates(ownerKey, owner.conversation_id, characterId, states, model) : undefined,
+          watchSharing: subscribeVisualStatePermission,
+          clearDraftState: () => params.setMessages(rows => {
+            const draft = rows.at(-1)
+            return draft?.id === displayId && draft.liveVisualState
+              ? [...rows.slice(0, -1), { ...draft, liveVisualState: null }] : rows
+          }),
+          signal
+        })
+      }
+      const permissionIsCurrent = routeIsCurrent ??
+        (visualTurn?.offer ? captureVisualStreamPermission() : null)
+      if (permissionIsCurrent && !permissionIsCurrent()) throw new Error("stale_selection")
       dispatched = true
       // The transport sets stream=true. Never give it the frozen provenance object.
       const payload = structuredClone(prepared.payload) as ChatCompletionRequest
@@ -803,6 +924,14 @@ export const sendNativeHistoryCharacter = async (
         signal: snapshot.scopeSignal,
         requestScope: snapshot.requestScope,
         scope: owner.scope,
+        ...(visualTurn?.offer ? { visualOffer: visualTurn.offer } : {}),
+        // The transport awaits extension/config lookups before fetch or postMessage.
+        onDispatch: () => {
+          if (permissionIsCurrent && !permissionIsCurrent()) {
+            dispatched = false
+            throw new Error("stale_selection")
+          }
+        },
         streamIdleTimeoutMs: 60_000
       })) {
         streamStarted = true
@@ -825,6 +954,7 @@ export const sendNativeHistoryCharacter = async (
           admission = accepted
           await saveHistoryTurnRecovery(scope, view, record("accepted_unsent"))
         }
+        if (!resultId) visualTurn?.frame(chunk, !!admission)
         if (chunk?.tldw_message_id !== undefined) {
           if (
             (!admission && !existing) ||
@@ -837,38 +967,35 @@ export const sendNativeHistoryCharacter = async (
           )
             throw new Error("invalid_history_settlement")
           resultId = chunk.tldw_message_id
+          if (chunk.success === true) completed = true
         }
         const accumulated = consumeStreamingChunk(
           { fullText: content, contentToSave: content, apiReasoning },
           chunk
         )
-        content = accumulated.fullText
+        if (chunk?.success === false) visualTurn?.cancel()
+        content = emotes ? emotes.sanitizeChunk(accumulated).fullText : accumulated.fullText
         apiReasoning = accumulated.apiReasoning
-        if (!explicitAction && sameView() && (admission || existing) && content)
-          params.setMessages([
-            ...base.messages,
-            ...(!existing && admission ? [{
-              id: admission.input_message_id,
-              isBot: false,
-              name: "You",
-              message: params.message,
-              sources: [],
-              createdAt
-            }] : []),
-            {
-              id: displayId,
-              isBot: true,
-              name: "Assistant",
-              message: content,
-              sources: [],
-              createdAt
-            }
-          ])
+        publish()
+      }
+      if (emotes) {
+        const tail = emotes.flush({ fullText: content, contentToSave: content })
+        content = tail.fullText
+        if (tail.visibleText || tail.emoteEvents.length) publish()
       }
       if ((!admission && !existing) || !resultId)
         throw new Error("native_history_persistence_unacknowledged")
       await finishSettled()
+      // Following the result retires the original draft. Validate the new
+      // selection and the original owner lease instead of the old draft fence.
+      if (visualTurn && emotes && completed && resultFollowed && admission && authValid()) {
+        settleCharacterVisualTurn(
+          visualTurn, controller, originOwner, originView,
+          admission.input_message_id, resultId, { streamed: emotes.events, savedText: content }
+        )
+      } else visualTurn?.cancel()
     } catch (error) {
+      visualTurn?.cancel()
       if ((admission || existing) && resultId) {
         // A later disconnect cannot erase an already verified owner settlement.
         await finishSettled()

@@ -8,7 +8,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.chacha import persona_transcript_store, schema_sql, sqlite_schema
+from tldw_Server_API.app.core.DB_Management.chacha import message_order_schema, persona_transcript_store, schema_sql, sqlite_schema
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import support as migration_support
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import _CHACHA_NONCRITICAL_EXCEPTIONS, SchemaError
 from tldw_Server_API.app.core.DB_Management.sql_utils import split_sql_statements
@@ -2290,11 +2290,16 @@ def _migrate_from_v73_to_v74(ctx, conn: sqlite3.Connection) -> None:
 
 
 def _migrate_from_v74_to_v75(ctx, conn: sqlite3.Connection) -> None:
-    """Add client-id create fingerprints without inferring them for existing chats."""
-    for statement in split_sql_statements(schema_sql._MIGRATION_SQL_V74_TO_V75):
-        conn.execute(statement)
+    """Install ordering and fingerprints without inferring historical values."""
+    # The prior native V74 installed ordering instead of startup receipts.
+    if not ctx.backend.table_exists("workspace_chat_startup_receipts", connection=conn):
+        _migrate_from_v73_to_v74(ctx, conn)
+    message_order_schema.ensure_message_order_sqlite(
+        ctx.backend, conn, schema_sql._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_SQLITE,
+    )
+    conn.execute("UPDATE db_schema_version SET version = 75 WHERE schema_name = ? AND version = 74", (ctx.schema_name,))
     if sqlite_schema._get_db_version(ctx, conn) != 75:
-        raise SchemaError("Conversation create fingerprint migration V74->V75 failed version verification.")  # noqa: TRY003
+        raise SchemaError("Message insertion-order migration V74->V75 failed version verification.")  # noqa: TRY003
 
 
 def _migrate_from_v75_to_v76(ctx, conn: sqlite3.Connection) -> None:
@@ -2408,40 +2413,70 @@ def migrate_sqlite_transcripts(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
-def _migrate_from_v85_to_v86_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Add owner-bound Document Workspace chat links."""
-    for statement in schema_sql.DOCUMENT_CHAT_LINK_SCHEMA:
-        conn.execute(statement)
-    conn.execute(
-        "UPDATE db_schema_version SET version = 86 WHERE schema_name = ? AND version = 85",
-        (ctx.schema_name,),
+def _migrate_from_v85_to_v86(ctx, conn: sqlite3.Connection) -> None:
+    message_order_schema.migrate_sqlite_chat_catalog(
+        conn,
+        backend=ctx.backend,
+        fingerprint_sql=schema_sql._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_SQLITE,
+        schema_name=ctx.schema_name,
+        get_version=lambda connection: sqlite_schema._get_db_version(ctx, connection),
     )
 
 
-def _migrate_from_v86_to_v87_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Converge the two v86 schemas before recording Study publication."""
+def _ensure_sqlite_workspace_catalogs(ctx, conn: sqlite3.Connection) -> None:
+    """Complete the two workspace lineages without recreating their rows."""
     from tldw_Server_API.app.core.DB_Management.chacha.research_study_schema import RESEARCH_STUDY_SCHEMA
 
-    existing = {
-        row[0]
-        for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' "
-            "AND name IN ('document_chat_links', 'research_study_outputs')"
-        )
-    }
-    if "document_chat_links" not in existing:
+    message_order_schema.ensure_sqlite_chat_catalog(
+        ctx.backend, conn, schema_sql._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_SQLITE,
+    )
+    if not ctx.backend.table_exists("document_chat_links", connection=conn):
         for statement in schema_sql.DOCUMENT_CHAT_LINK_SCHEMA:
             conn.execute(statement)
-    if "research_study_outputs" not in existing:
+    if not ctx.backend.table_exists("research_study_outputs", connection=conn):
         for statement in RESEARCH_STUDY_SCHEMA:
             conn.execute(statement)
+    verify_sqlite_v87_catalog(conn)
+
+
+def _migrate_from_v86_to_v87_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Converge both V86 catalogs and add Research Study publication storage."""
+    _ensure_sqlite_workspace_catalogs(ctx, conn)
     conn.execute(
         "UPDATE db_schema_version SET version = 87 WHERE schema_name = ? AND version = 86",
         (ctx.schema_name,),
     )
+    if sqlite_schema._get_db_version(ctx, conn) != 87:
+        raise SchemaError("Chat catalog convergence failed SQLite version verification.")  # noqa: TRY003
 
 
-def _migrate_from_v87_to_v88_sqlite(ctx, conn: sqlite3.Connection) -> None:
+def verify_sqlite_v87_catalog(conn: sqlite3.Connection) -> None:
+    """Verify the link catalog and active insertion-order triggers without DDL."""
+    rows = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE (type = 'table' AND name = 'document_chat_links') "
+        "OR (type = 'index' AND name = 'idx_document_chat_links_owner_media')"
+    ).fetchall()
+    actual = {" ".join(row[0].split()) for row in rows}
+    expected = {" ".join(statement.split()) for statement in schema_sql.DOCUMENT_CHAT_LINK_SCHEMA}
+    if actual != expected:
+        raise SchemaError("Document chat links SQLite schema is missing or unsafe.")  # noqa: TRY003
+    verify_sqlite_order_catalog(conn)
+
+
+def verify_sqlite_order_catalog(conn: sqlite3.Connection) -> None:
+    """Verify the ledger separately for Chat releases predating Document Workspace."""
+    order_objects = conn.execute(
+        "SELECT count(*) FROM sqlite_master "
+        "WHERE (type = 'table' AND name = 'message_insertion_order') "
+        "OR (type = 'trigger' AND ("
+        "(tbl_name = 'messages' AND name = 'messages_record_insertion_order') OR "
+        "(tbl_name = 'message_insertion_order' AND name = 'message_insertion_order_immutable')))"
+    ).fetchone()
+    if order_objects[0] != 3:
+        raise SchemaError("Message insertion order SQLite catalog is incomplete.")  # noqa: TRY003
+
+
+def install_persona_video_tables(conn: sqlite3.Connection) -> None:
     """Replace the two constrained visual tables without firing inbound cascades."""
     if not conn.in_transaction or conn.execute("PRAGMA foreign_keys").fetchone()[0]:
         raise SchemaError("Persona visual catalog rebuild requires an isolated migration transaction.")
@@ -2472,6 +2507,11 @@ def _migrate_from_v87_to_v88_sqlite(ctx, conn: sqlite3.Connection) -> None:
         conn.execute(statement)
     if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise SchemaError("Persona visual catalog rebuild failed foreign-key verification.")
+
+
+def _migrate_from_v87_to_v88_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Extend Persona video checks while retaining inbound relationships."""
+    install_persona_video_tables(conn)
     conn.execute(
         "UPDATE db_schema_version SET version = 88 WHERE schema_name = ? AND version = 87",
         (ctx.schema_name,),
@@ -2490,21 +2530,41 @@ def _migrate_from_v88_to_v89_sqlite(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
-def _migrate_from_v89_to_v90_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Track only committed conversation scope and liveness changes."""
-    conn.execute(
-        "ALTER TABLE conversations ADD COLUMN scope_epoch INTEGER NOT NULL DEFAULT 0 "
-        "CHECK (typeof(scope_epoch) = 'integer' AND scope_epoch >= 0)"
-    )
-    conn.execute(
-        """CREATE TRIGGER conversation_scope_epoch_advance
+SQLITE_SCOPE_EPOCH_COLUMN = "scope_epoch INTEGER NOT NULL DEFAULT 0 CHECK (typeof(scope_epoch) = 'integer' AND scope_epoch >= 0)"
+SQLITE_SCOPE_EPOCH_GUARD = """CREATE TRIGGER conversation_scope_epoch_advance
            AFTER UPDATE OF scope_type, workspace_id, client_id, deleted ON conversations
            WHEN OLD.scope_type IS NOT NEW.scope_type OR OLD.workspace_id IS NOT NEW.workspace_id
              OR OLD.client_id IS NOT NEW.client_id OR OLD.deleted IS NOT NEW.deleted
            BEGIN
                UPDATE conversations SET scope_epoch = OLD.scope_epoch + 1 WHERE id = NEW.id;
            END"""
+SQLITE_BINDING_COLUMNS = (
+    "tool_policy_profile_id INTEGER CHECK (tool_policy_profile_id IS NULL)",
+    "tool_policy_profile_eligibility_epoch TEXT CHECK (tool_policy_profile_eligibility_epoch IS NULL)",
+    "tool_policy_binding_revision TEXT",
+)
+
+
+def install_conversation_scope_epoch(conn: sqlite3.Connection) -> None:
+    conn.execute("ALTER TABLE conversations ADD COLUMN " + SQLITE_SCOPE_EPOCH_COLUMN)
+    conn.execute(SQLITE_SCOPE_EPOCH_GUARD)
+
+
+def install_workspace_tool_binding_revision(conn: sqlite3.Connection) -> None:
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_tool_binding_schema import (
+        SQLITE_V91_TOOL_BINDING_GUARDS,
     )
+
+    for definition in SQLITE_BINDING_COLUMNS:
+        conn.execute("ALTER TABLE workspaces ADD COLUMN " + definition)
+    conn.execute("UPDATE workspaces SET tool_policy_binding_revision = lower(hex(randomblob(16)))")
+    for statement in SQLITE_V91_TOOL_BINDING_GUARDS.values():
+        conn.execute(statement)
+
+
+def _migrate_from_v89_to_v90_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Track only committed conversation scope and liveness changes."""
+    install_conversation_scope_epoch(conn)
     conn.execute(
         "UPDATE db_schema_version SET version = 90 WHERE schema_name = ? AND version = 89",
         (ctx.schema_name,),
@@ -2513,23 +2573,17 @@ def _migrate_from_v89_to_v90_sqlite(ctx, conn: sqlite3.Connection) -> None:
 
 def _migrate_from_v90_to_v91_sqlite(ctx, conn: sqlite3.Connection) -> None:
     """Issue private Workspace binding revisions without enabling storage of a binding."""
-    from tldw_Server_API.app.core.DB_Management.chacha.workspace_tool_binding_schema import (
-        SQLITE_V91_TOOL_BINDING_GUARDS,
-    )
-
-    for ddl in (
-        "ALTER TABLE workspaces ADD COLUMN tool_policy_profile_id INTEGER CHECK (tool_policy_profile_id IS NULL)",
-        "ALTER TABLE workspaces ADD COLUMN tool_policy_profile_eligibility_epoch TEXT "
-        "CHECK (tool_policy_profile_eligibility_epoch IS NULL)",
-        "ALTER TABLE workspaces ADD COLUMN tool_policy_binding_revision TEXT",
-        "UPDATE workspaces SET tool_policy_binding_revision = lower(hex(randomblob(16)))",
-        *SQLITE_V91_TOOL_BINDING_GUARDS.values(),
-    ):
-        conn.execute(ddl)
+    install_workspace_tool_binding_revision(conn)
     conn.execute(
         "UPDATE db_schema_version SET version = 91 WHERE schema_name = ? AND version = 90",
         (ctx.schema_name,),
     )
+
+
+def install_note_and_conversation_pins(conn: sqlite3.Connection) -> None:
+    """Add the two nullable, server-local pin timestamps."""
+    conn.execute("ALTER TABLE notes ADD COLUMN pinned_at DATETIME")
+    conn.execute("ALTER TABLE conversations ADD COLUMN pinned_at DATETIME")
 
 
 def _migrate_from_v91_to_v92_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -2538,24 +2592,94 @@ def _migrate_from_v91_to_v92_sqlite(ctx, conn: sqlite3.Connection) -> None:
     ``pinned_at`` is NULL when unpinned. It is not part of the Sync object, so
     setting it leaves ``version`` and ``last_modified`` alone.
     """
-    conn.execute("ALTER TABLE notes ADD COLUMN pinned_at DATETIME")
-    conn.execute("ALTER TABLE conversations ADD COLUMN pinned_at DATETIME")
+    install_note_and_conversation_pins(conn)
     conn.execute(
         "UPDATE db_schema_version SET version = 92 WHERE schema_name = ? AND version = 91",
         (ctx.schema_name,),
     )
+    if sqlite_schema._get_db_version(ctx, conn) != 92:
+        raise SchemaError("Workspace catalog SQLite migration failed version verification.")  # noqa: TRY003
 
 
 def _migrate_from_v92_to_v93_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Add the Sync v2 outbox (#3182, decision 20; sync doc section 4.2).
+    """Converge the two released catalogs that both used version 92."""
+    from .sync_history import upgrade_sqlite
 
-    A row records, in the transaction that saved an object, that the object
-    still has to be published to Sync v2. It has no foreign keys, so it outlives
-    a hard delete of its object. The table starts empty: rows saved before this
-    upgrade are enrollment (sync doc section 4.3), not backfilled here.
-    """
+    upgrade_sqlite(ctx, conn, 92)
+
+
+def _migrate_from_v93_to_v94_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Install the named workspace mapping and its native revision trigger."""
+    from ..owned_workspace_schema import statements
+
+    for sql in statements(False):
+        conn.execute(sql)
     conn.execute(
-        """CREATE TABLE sync_outbox (
+        "UPDATE db_schema_version SET version=94 WHERE schema_name=? AND version=93", (ctx.schema_name,)
+    )
+
+
+def _migrate_from_v94_to_v95_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Install ordered Research source exchange and native selection tracking."""
+    from ..research_source_schema import statements
+
+    for sql in statements(False):
+        conn.execute(sql)
+    conn.execute(
+        "UPDATE db_schema_version SET version=95 WHERE schema_name=? AND version=94", (ctx.schema_name,)
+    )
+
+
+def _migrate_from_v95_to_v96_sqlite(ctx, conn) -> None:
+    from ..research_quick_note_schema import statements
+
+    for sql in statements(False):
+        conn.execute(sql)
+    conn.execute("UPDATE db_schema_version SET version=96 WHERE schema_name=? AND version=95", (ctx.schema_name,))
+
+
+def _migrate_from_v96_to_v97_sqlite(ctx, conn) -> None:
+    from ..research_chat_schema import statements
+
+    for sql in statements(False):
+        conn.execute(sql)
+    conn.execute("UPDATE db_schema_version SET version=97 WHERE schema_name=? AND version=96", (ctx.schema_name,))
+
+
+def _migrate_from_v97_to_v98_sqlite(ctx, conn) -> None:
+    from ..research_chat_details_schema import statements
+
+    for sql in statements(False):
+        conn.execute(sql)
+    conn.execute("UPDATE db_schema_version SET version=98 WHERE schema_name=? AND version=97", (ctx.schema_name,))
+
+
+def _migrate_from_v98_to_v99_sqlite(ctx, conn) -> None:
+    from ..research_studio_schema import statements
+
+    for sql in statements(False):
+        conn.execute(sql)
+    conn.execute("UPDATE db_schema_version SET version=99 WHERE schema_name=? AND version=98", (ctx.schema_name,))
+
+
+def _migrate_from_v99_to_v100_sqlite(ctx, conn) -> None:
+    from ..research_studio_schema import file_statements
+
+    for sql in file_statements(False):
+        conn.execute(sql)
+    conn.execute("UPDATE db_schema_version SET version=100 WHERE schema_name=? AND version=99", (ctx.schema_name,))
+
+
+def _migrate_from_v100_to_v101_sqlite(ctx, conn) -> None:
+    from ..research_studio_schema import history_statements
+
+    for sql in history_statements(False):
+        conn.execute(sql)
+    conn.execute("UPDATE db_schema_version SET version=101 WHERE schema_name=? AND version=100", (ctx.schema_name,))
+
+
+SQLITE_OUTBOX = (
+    """CREATE TABLE sync_outbox (
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
             owner_id TEXT NOT NULL CHECK (length(owner_id) > 0),
             object_domain TEXT NOT NULL
@@ -2572,13 +2696,29 @@ def _migrate_from_v92_to_v93_sqlite(ctx, conn: sqlite3.Connection) -> None:
             created_at TEXT NOT NULL,
             UNIQUE (owner_id, object_domain, object_id),
             CHECK ((kind = 'tombstone') = (tombstone_payload_json IS NOT NULL))
-        )"""
+        )""",
+    """CREATE INDEX idx_sync_outbox_owner_state_seq ON sync_outbox (owner_id, state, seq)""",
+)
+
+
+def _migrate_from_v101_to_v102_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Keep a previously installed outbox and every queued entry."""
+    from .sync_history import sqlite_outbox_present
+
+    if not sqlite_outbox_present(conn):
+        for statement in SQLITE_OUTBOX:
+            conn.execute(statement)
+    conn.execute("UPDATE db_schema_version SET version=102 WHERE schema_name=? AND version=101", (ctx.schema_name,))
+
+
+def _migrate_from_v102_to_v103_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Install the Chat ledger on upgraded dev databases without backfilling message order."""
+    _ensure_sqlite_workspace_catalogs(ctx, conn)
+    updated = conn.execute(
+        "UPDATE db_schema_version SET version=103 WHERE schema_name=? AND version=102", (ctx.schema_name,)
     )
-    conn.execute("CREATE INDEX idx_sync_outbox_owner_state_seq ON sync_outbox (owner_id, state, seq)")
-    conn.execute(
-        "UPDATE db_schema_version SET version = 93 WHERE schema_name = ? AND version = 92",
-        (ctx.schema_name,),
-    )
+    if updated.rowcount != 1:
+        raise SchemaError("SQLite Chat catalog version changed during migration.")
 
 
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
@@ -2667,7 +2807,7 @@ SQLITE_STEPS: dict[int, str] = {
     82: "_migrate_from_v82_to_v83_sqlite",
     83: "_migrate_from_v83_to_v84_sqlite",
     84: "migrate_sqlite_transcripts",
-    85: "_migrate_from_v85_to_v86_sqlite",
+    85: "_migrate_from_v85_to_v86",
     86: "_migrate_from_v86_to_v87_sqlite",
     87: "_migrate_from_v87_to_v88_sqlite",
     88: "_migrate_from_v88_to_v89_sqlite",
@@ -2675,4 +2815,14 @@ SQLITE_STEPS: dict[int, str] = {
     90: "_migrate_from_v90_to_v91_sqlite",
     91: "_migrate_from_v91_to_v92_sqlite",
     92: "_migrate_from_v92_to_v93_sqlite",
+    93: "_migrate_from_v93_to_v94_sqlite",
+    94: "_migrate_from_v94_to_v95_sqlite",
+    95: "_migrate_from_v95_to_v96_sqlite",
+    96: "_migrate_from_v96_to_v97_sqlite",
+    97: "_migrate_from_v97_to_v98_sqlite",
+    98: "_migrate_from_v98_to_v99_sqlite",
+    99: "_migrate_from_v99_to_v100_sqlite",
+    100: "_migrate_from_v100_to_v101_sqlite",
+    101: "_migrate_from_v101_to_v102_sqlite",
+    102: "_migrate_from_v102_to_v103_sqlite",
 }

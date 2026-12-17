@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import (
     OffsetPaginationMeta,
@@ -321,6 +321,21 @@ class PromptCreate(PromptBase):
     keywords: Optional[list[str]] = Field(None, description="List of keyword strings to associate with the prompt.")
 
 
+class PromptReplace(PromptCreate):
+    """An existing library entry can be saved against the version shown in its editor."""
+
+    name: str | None = Field(None, min_length=1, max_length=255)
+    expected_version: int | None = Field(None, ge=1, strict=True)
+    expected_keywords: list[str] | None = Field(None, description="Keyword membership when the editor opened.")
+
+    @field_validator("name")
+    @classmethod
+    def require_name_when_supplied(cls, name: str | None) -> str:
+        if name is None:
+            raise ValueError("A prompt name cannot be cleared.")
+        return name
+
+
 class PromptUpdate(BaseModel):  # For partial updates if we add a PATCH endpoint
     name: Optional[str] = Field(None, min_length=1, max_length=255)
     author: Optional[str] = Field(None, max_length=100)
@@ -333,9 +348,26 @@ class PromptUpdate(BaseModel):  # For partial updates if we add a PATCH endpoint
 
 
 class PromptResponse(PromptBase):
-    # Recipe snapshots can exceed the authored per-block/request text limit.
-    system_prompt: Optional[str] = Field(None, max_length=SINGLE_TEXT_RECIPE_LIMITS["max_rendered_output_length"])
-    user_prompt: Optional[str] = Field(None, max_length=SINGLE_TEXT_RECIPE_LIMITS["max_rendered_output_length"])
+    # Reads also include complete artifacts from peers with different authoring limits.
+    name: str
+    author: str | None = None
+    details: str | None = None
+    system_prompt: str | None = None
+    user_prompt: str | None = None
+    prompt_schema_version: int | None = None
+    artifact_type: Literal["prompt", "recipe"] = "prompt"
+    compatibility_only: bool = False
+    stored_definition_text: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def preserve_opaque_definition(cls, value):
+        if isinstance(value, dict) and value.get("compatibility_only"):
+            definition = value.get("prompt_definition")
+            if not isinstance(definition, dict):
+                return {**value, "prompt_definition": None}
+        return value
+
     id: int
     uuid: UUID
     last_modified: datetime
@@ -349,6 +381,7 @@ class PromptResponse(PromptBase):
 
 
 class PromptBriefResponse(BaseModel):
+    artifact_type: Literal["prompt", "recipe"] = "prompt"
     id: int
     uuid: UUID
     name: str

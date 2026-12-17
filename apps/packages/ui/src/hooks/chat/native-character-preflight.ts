@@ -2,6 +2,7 @@ import { getStructuredApiErrorDetail } from "@/services/tldw/api-error";
 import type { ChatModelSettings } from '@/store/model';
 import type { ToolChoice } from '@/store/option';
 import { PlainSavedQuestionRefusal, plainSavedQuestionRefusalMessage } from '@/utils/saved-question-retry';
+import { getChatRequestScopeChangedCopy } from '@/utils/chat-error-copy';
 import {
   isAutoModelId,
   parseProviderQualifiedModelSelection,
@@ -133,6 +134,21 @@ export class NativeHistoryRoleplaySendError extends Error {
   }
 }
 
+export const nativeHistoryFailureSourceGuard = (error: unknown): (() => boolean) | undefined => {
+  if (error instanceof NativeHistoryBranchRefusal || error instanceof NativeHistoryContextRefusal ||
+      error instanceof NativeHistorySettingsReadError || error instanceof NativeHistoryRoleplaySendError)
+    return () => error.isCurrent();
+};
+
+export const nativeSettingsDraftRestoreGuard = (error: unknown, composerIsCurrent?: () => boolean) => {
+  if (!(error instanceof NativeHistorySettingsReadError) || !composerIsCurrent) return undefined;
+  const isCurrent = () => error.isCurrent() && composerIsCurrent();
+  return isCurrent() ? isCurrent : undefined;
+};
+
+export const isStoppedNativeSettingsRead = (error: unknown, signal: AbortSignal): boolean =>
+  signal.aborted && error instanceof NativeHistorySettingsReadError;
+
 export const nativeCharacterPreflightMessage = (
   error: unknown,
   t: (key: string, fallback: string, options?: { setting: string }) => string
@@ -214,7 +230,7 @@ export const nativeCharacterPreflightMessage = (
   if (code.startsWith('native_history_setting_unsupported:')) {
     return t(
       'playground:composer.characterUnsupportedSetting',
-      '{{setting}} is not supported in saved character chat. Review response settings before starting; your current chat and draft are still here.',
+      '{{setting}} is not supported in saved character chat. Change it in Advanced model settings before starting; your current chat and draft are still here.',
       {
         setting: code.slice('native_history_setting_unsupported:'.length),
       }
@@ -259,7 +275,10 @@ export const nativeCharacterPreflightMessage = (
     native_history_model_unavailable:
       'Choose an available model with a configured provider before starting this character chat. Your current chat and draft are still here.',
   };
-  return messages[code] ? t(`playground:composer.${code}`, messages[code]) : null;
+  if (messages[code]) return t(`playground:composer.${code}`, messages[code]);
+
+  const scopeChanged = getChatRequestScopeChangedCopy(error, t);
+  return scopeChanged ? `${scopeChanged.summary} ${scopeChanged.hint}` : null;
 };
 
 

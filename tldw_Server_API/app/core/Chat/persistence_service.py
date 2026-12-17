@@ -22,6 +22,7 @@ import tldw_Server_API.app.core.Utils.chunked_image_processor as _chunked_image_
 import tldw_Server_API.app.core.Utils.image_validation as _image_validation
 from tldw_Server_API.app.core.Buddy.publication import current_buddy_publication
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import validate_chat_settings_storage
+from tldw_Server_API.app.core.Character_Chat.emote_directives import resolve_character_emote_completion
 from tldw_Server_API.app.core.Character_Chat.modules.character_utils import sanitize_sender_name
 from tldw_Server_API.app.core.Chat.chat_exceptions import ChatDatabaseError, ChatErrorCode, ChatModuleException
 from tldw_Server_API.app.core.Chat.completion_errors import _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS
@@ -49,7 +50,7 @@ if TYPE_CHECKING:
     from tldw_Server_API.app.core.Chat.call_state import NonStreamCall
 
 SaveMessageFn = Callable[..., Awaitable[str | None]]
-NativeStreamPersistence = Literal["acknowledge", "retain_reasoning"]
+NativeStreamPersistence = Literal["acknowledge", "retain_reasoning", "selected_durable_text"]
 
 
 def call_display_placeholder(kind: Literal["tool_calls", "function_call"], calls: Any) -> str:
@@ -756,16 +757,68 @@ def native_history_owner_key(request: Any, user_id: Any) -> str:
     return "native-history-v1:sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+# Typed thinking escapes "<" before streaming_utils wraps it in these delimiters.
+_RETAINED_THOUGHT = re.compile(r"<think>[^<]*</think>")
+
+
+def _clean_character_answer(content: str, extra: dict[str, Any]) -> str:
+    """Resolve only the visible answer, keeping retained thinking and UTF-16 answer offsets."""
+    answer = _RETAINED_THOUGHT.sub("", content)
+    resolved = resolve_character_emote_completion(answer)
+    if resolved.emote_events:
+        extra["mood_label"] = resolved.mood_label
+        extra["emote_events"] = [event.model_dump() for event in resolved.emote_events]
+    if content == answer:
+        return resolved.clean_text
+    if answer == resolved.clean_text:
+        return content
+
+    # The parser removes entire visible lines. Preserve each retained block in
+    # place, including blocks immediately preceding or inside a removed line.
+    output = []
+    start = offset = 0
+    for boundary in re.finditer(_RETAINED_THOUGHT.pattern + r"|\n|\Z", content):
+        if boundary[0].startswith("<"):
+            continue
+        line = content[start:boundary.end()]
+        start = boundary.end()
+        visible = _RETAINED_THOUGHT.sub("", line)
+        if resolved.clean_text.startswith(visible, offset):
+            output.append(line)
+            offset += len(visible)
+        else:
+            output.extend(_RETAINED_THOUGHT.findall(line))
+    return "".join(output)
+
+
 async def prepare_native_history_message(
     message: dict[str, Any],
     conversation_id: str,
     process_content: Any,
     *,
     max_assistant_text_length: int | None = None,
+    character_emotes: bool = False,
+    continue_prefix: str | None = None,
 ) -> dict[str, Any]:
-    """Prepare validated content and retain the answer when thinking exceeds the reply limit."""
+    """Prepare validated native content, resolving emotes only on newly generated character text."""
     role = message.get("role")
     content = message.get("content")
+    extra: dict[str, Any] = {"sender_role": role}
+    if continue_prefix is not None and role == "assistant":
+        from tldw_Server_API.app.core.Chat.history_continuation import merge_continued_reply
+
+        # The first line of a continuation may be a directive even when the saved
+        # reply lacks a final newline. Never reparse the saved reply as new output.
+        if character_emotes and isinstance(content, str):
+            content = _clean_character_answer(content, extra)
+            character_emotes = False
+        merged = merge_continued_reply({**message, "content": content}, continue_prefix)["content"]
+        if extra.get("emote_events"):
+            prefix = merged[:len(merged) - len(content)]
+            offset = len(strip_reasoning_blocks(prefix).encode("utf-16-le", errors="surrogatepass")) // 2
+            for event in extra["emote_events"]:
+                event["at_char"] += offset
+        content = merged
     if (
         role == "assistant"
         and isinstance(content, str)
@@ -789,7 +842,6 @@ async def prepare_native_history_message(
     expected_images = sum(part.get("type") == "image_url" for part in parts)
     if len(images) != expected_images or len(image_details) != expected_images:
         raise HTTPException(422, detail="Versioned input requires every ordered image to be available")
-    extra = {"sender_role": role}
     if images:
         extra["image_details"] = image_details
     for key in ("function_call", "tool_call_id"):
@@ -797,6 +849,8 @@ async def prepare_native_history_message(
             extra[key] = message[key]
     if message.get("name"):
         extra["tool_name" if role == "tool" else "sender_name"] = message["name"]
+    if character_emotes and role == "assistant":
+        text = [_clean_character_answer("\n".join(text), extra)]
     if not "\n".join(text) and not images:
         if message.get("tool_calls"):
             text = ["[tool_calls]"]
@@ -868,7 +922,9 @@ async def save_first_non_stream_reply(cst: "NonStreamCall") -> None:
         content=cst.content_to_save,
         tool_calls=cst.tool_calls_to_save,
         function_call=cst.function_call_to_save,
-        moonshot_reasoning=await _response_processor.approve_non_stream_moonshot_reasoning(cst),
+        moonshot_reasoning=(
+            None if cst.selected_durable_text_only else await _response_processor.approve_non_stream_moonshot_reasoning(cst)
+        ),
         generation_metadata=_nonstream_generation_metadata(
             llm_response=cst.llm_response,
             choice=cst.first_choice,
