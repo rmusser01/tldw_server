@@ -1820,26 +1820,33 @@ class WatchlistsDatabase:
         if not _col_exists("scrape_run_items", "source_id"):
             with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
                 self.backend.execute("ALTER TABLE scrape_run_items ADD COLUMN source_id INTEGER", ())
-        self._ensure_scraped_item_columns()
+        if not _col_exists("scraped_items", "content"):
+            with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
+                self.backend.execute("ALTER TABLE scraped_items ADD COLUMN content TEXT", ())
+        if not _col_exists("scraped_items", "queued_for_briefing"):
+            with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
+                self.backend.execute(
+                    "ALTER TABLE scraped_items ADD COLUMN queued_for_briefing INTEGER NOT NULL DEFAULT 0",
+                    (),
+                )
         self._ensure_preference_default_indexes()
+        self._ensure_article_summary_columns()
         ensure_watchlist_identities(self.backend)
 
-    def _ensure_scraped_item_columns(self) -> None:
+    def _ensure_article_summary_columns(self) -> None:
         """Upgrade existing rows in place, leaving generated summaries empty until first use."""
         backend = self.backend
         columns = {column["name"] for column in backend.get_table_info("scraped_items")}
-        for name, definition in (
-            ("content", "TEXT"),
-            ("queued_for_briefing", "INTEGER NOT NULL DEFAULT 0"),
-            ("article_summary_fingerprint", "TEXT"),
-            ("article_summary_text", "TEXT"),
-            ("article_summary_user_id", "TEXT"),
-            ("article_summary_job_created_at", "TEXT"),
+        for name in (
+            "article_summary_fingerprint",
+            "article_summary_text",
+            "article_summary_user_id",
+            "article_summary_job_created_at",
         ):
             if name in columns:
                 continue
             try:
-                backend.execute(f"ALTER TABLE scraped_items ADD COLUMN {name} {definition}")
+                backend.execute(f"ALTER TABLE scraped_items ADD COLUMN {name} TEXT")
             except _DatabaseError:
                 # A concurrent startup may already have added this column.
                 if name not in {column["name"] for column in backend.get_table_info("scraped_items")}:
@@ -6641,54 +6648,6 @@ class WatchlistsDatabase:
             "queued": int((row or {}).get("queued_count") or 0),
         }
 
-    def get_article_summaries(self, keys: dict[int, str]) -> dict[int, str]:
-        """Fetch only generated text matching this owner's requested item and fingerprint pairs."""
-        # Job deletion can leave items behind, and SQLite can reuse the job ID.
-        hits: dict[int, str] = {}
-        query = """
-            WITH requested(item_id, fingerprint) AS (VALUES {pairs})
-            SELECT si.id, si.article_summary_text
-            FROM requested r
-            JOIN scraped_items si ON si.id = r.item_id AND si.article_summary_fingerprint = r.fingerprint
-            JOIN scrape_jobs sj ON sj.id = si.job_id
-            WHERE sj.user_id = ? AND si.article_summary_user_id = sj.user_id
-              AND si.article_summary_job_created_at = sj.created_at
-        """
-        for batch in batched(keys.items(), _ARTICLE_SUMMARY_BATCH_SIZE):
-            placeholders = ", ".join("(?, ?)" for _ in batch)
-            params = tuple(value for pair in batch for value in pair) + (self.user_id,)
-            rows = self.backend.execute(query.replace("{pairs}", placeholders), params).rows
-            for row in rows:
-                text = row["article_summary_text"]
-                if text and text.strip():
-                    hits[int(row["id"])] = text
-        return hits
-
-    def save_article_summaries(self, entries: dict[int, tuple[str, str]]) -> None:
-        """Replace only generated text and its identity, checking current job ownership at write time."""
-        if not entries:
-            return
-        # Acquire item locks in stable order when two outputs cover overlapping articles.
-        updates = (
-            (fingerprint, text, item_id, self.user_id)
-            for item_id, (fingerprint, text) in sorted(entries.items())
-            if fingerprint.strip() and text.strip()
-        )
-        backend = self.backend
-        with backend.transaction() as connection:
-            for batch in batched(updates, _ARTICLE_SUMMARY_BATCH_SIZE):
-                backend.execute_many(
-                    """
-                    UPDATE scraped_items AS si
-                    SET article_summary_fingerprint = ?, article_summary_text = ?,
-                        article_summary_user_id = sj.user_id, article_summary_job_created_at = sj.created_at
-                    FROM scrape_jobs sj
-                    WHERE si.id = ? AND sj.id = si.job_id AND sj.user_id = ?
-                    """,
-                    batch,
-                    connection=connection,
-                )
-
     def get_items_by_ids(self, item_ids: list[int]) -> list[ScrapedItemRow]:
         if not item_ids:
             return []
@@ -6863,6 +6822,54 @@ class WatchlistsDatabase:
             tuple(params),
         )
         return self.get_item(item_id)
+
+    def get_article_summaries(self, keys: dict[int, str]) -> dict[int, str]:
+        """Fetch only generated text matching this owner's requested item and fingerprint pairs."""
+        # Job deletion can leave items behind, and SQLite can reuse the job ID.
+        hits: dict[int, str] = {}
+        query = """
+            WITH requested(item_id, fingerprint) AS (VALUES {pairs})
+            SELECT si.id, si.article_summary_text
+            FROM requested r
+            JOIN scraped_items si ON si.id = r.item_id AND si.article_summary_fingerprint = r.fingerprint
+            JOIN scrape_jobs sj ON sj.id = si.job_id
+            WHERE sj.user_id = ? AND si.article_summary_user_id = sj.user_id
+              AND si.article_summary_job_created_at = sj.created_at
+        """
+        for batch in batched(keys.items(), _ARTICLE_SUMMARY_BATCH_SIZE):
+            placeholders = ", ".join("(?, ?)" for _ in batch)
+            params = tuple(value for pair in batch for value in pair) + (self.user_id,)
+            rows = self.backend.execute(query.replace("{pairs}", placeholders), params).rows
+            for row in rows:
+                text = row["article_summary_text"]
+                if text and text.strip():
+                    hits[int(row["id"])] = text
+        return hits
+
+    def save_article_summaries(self, entries: dict[int, tuple[str, str]]) -> None:
+        """Replace only generated text and its identity, checking current job ownership at write time."""
+        if not entries:
+            return
+        # Acquire item locks in stable order when two outputs cover overlapping articles.
+        updates = (
+            (fingerprint, text, item_id, self.user_id)
+            for item_id, (fingerprint, text) in sorted(entries.items())
+            if fingerprint.strip() and text.strip()
+        )
+        backend = self.backend
+        with backend.transaction() as connection:
+            for batch in batched(updates, _ARTICLE_SUMMARY_BATCH_SIZE):
+                backend.execute_many(
+                    """
+                    UPDATE scraped_items AS si
+                    SET article_summary_fingerprint = ?, article_summary_text = ?,
+                        article_summary_user_id = sj.user_id, article_summary_job_created_at = sj.created_at
+                    FROM scrape_jobs sj
+                    WHERE si.id = ? AND sj.id = si.job_id AND sj.user_id = ?
+                    """,
+                    batch,
+                    connection=connection,
+                )
 
     def update_run(
         self,
