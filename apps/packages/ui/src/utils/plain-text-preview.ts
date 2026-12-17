@@ -20,6 +20,24 @@ const SCAN_FACTOR = 4
 /** The most of one line markdownLineToPlainText reads when called on its own. */
 const MAX_LINE_SCAN = 4000
 const ELLIPSIS = '…'
+const graphemes = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : null
+
+/** Finish the character at a scan boundary without segmenting an entire long note. */
+const scanPrefix = (text: string, limit: number): string => {
+  if (text.length <= limit) return text
+  if (!graphemes || text.charCodeAt(limit) < 128) {
+    return text.slice(0, (text.codePointAt(limit - 1) ?? 0) > 0xffff ? limit + 1 : limit)
+  }
+  // Bound pathological runs of combining marks. Omit an unfinished cluster.
+  const probe = text.slice(0, limit + 64)
+  const last = graphemes.segment(probe).containing(limit - 1)
+  if (!last) return ''
+  const end = last.index + last.segment.length
+  return probe.slice(0, end === probe.length && end < text.length ? last.index : end)
+}
+
+export const firstPreviewCharacter = (text: string): string =>
+  graphemes ? graphemes.segment(text).containing(0)?.segment ?? '' : text[Symbol.iterator]().next().value ?? ''
 
 const FENCE_LINE = /^(`{3,}|~{3,})/
 const EXCERPT_FENCE = /`{3,}|~{3,}/g
@@ -104,7 +122,7 @@ const tableRowToText = (line: string, inTable: boolean): string =>
 
 /** Strips one line's Markdown markup: headings, quotes, callouts, lists, tables, HTML, emphasis, code, links. */
 export const markdownLineToPlainText = (line: string, preserveSearchText = false, inTable = false): string => {
-  const source = line.slice(0, MAX_LINE_SCAN).trim()
+  const source = scanPrefix(line, MAX_LINE_SCAN).trim()
   // Pick unused characters from the private-use area so existing glyphs round-trip.
   const reserved = new Set(source.match(PRIVATE_USE))
   const literals = new Map<string, string>()
@@ -162,10 +180,16 @@ const bodyStart = (lines: readonly string[]): number => {
   return 0
 }
 
-/** Cuts by character (never through a surrogate pair) and marks the cut. */
+/** Count displayed characters after markup and whitespace have been removed. */
 const clip = (text: string, maxLength: number, wasCut: boolean): string => {
-  const characters = Array.from(text)
-  if (characters.length > maxLength) return `${characters.slice(0, maxLength).join('').trimEnd()}${ELLIPSIS}`
+  if (text.length > maxLength) {
+    let count = 0
+    let end = 0
+    for (const part of graphemes?.segment(text) ?? text) {
+      if (count++ >= maxLength) return text.slice(0, end).trimEnd() + ELLIPSIS
+      end += typeof part === 'string' ? part.length : part.segment.length
+    }
+  }
   return wasCut ? `${text}${ELLIPSIS}` : text
 }
 
@@ -186,11 +210,9 @@ type PlainPreviewOptions = {
 export const toPlainPreview = (markdown: string, options: PlainPreviewOptions = {}): string => {
   const maxLength = options.maxLength ?? DEFAULT_MAX_LENGTH
   const input = String(markdown || '')
-  const limit = Math.max(1, maxLength) * SCAN_FACTOR
-  // Include the low surrogate when the bounded search window ends inside a pair.
-  const scanLimit = (input.codePointAt(limit - 1) ?? 0) > 0xffff ? limit + 1 : limit
+  const scanLimit = Math.max(1, maxLength) * SCAN_FACTOR
   const skip = options.skipLine ? comparable(options.skipLine) : ''
-  const sourceText = options.multiline ? input.slice(0, scanLimit) : input
+  const sourceText = options.multiline ? scanPrefix(input, scanLimit) : input
   const lines = sourceText.split(/\r?\n/)
   const parts: string[] = []
   let openFence: string | undefined
@@ -221,15 +243,16 @@ export const toPlainPreview = (markdown: string, options: PlainPreviewOptions = 
     inTable = literal === undefined && line.includes('|') &&
       (inTable || isTableSeparator(lines[index + 1]?.slice(0, scanLimit).trim() ?? ''))
     if (literal === undefined && (!line || isMarkupOnlyLine(line))) continue
+    const prefix = scanPrefix(literal ?? line, scanLimit)
     const text = literal !== undefined
-      ? literal.slice(0, scanLimit).trimEnd()
-      : markdownLineToPlainText(line.slice(0, scanLimit), options.preserveSearchText, inTable)
+      ? prefix.trimEnd()
+      : markdownLineToPlainText(prefix, options.preserveSearchText, inTable)
     if (!text) continue
     if (skip && (literal !== undefined ? comparable(text) : text.toLowerCase()) === skip) continue
-    if (!options.multiline) return clip(text, maxLength, (literal ?? line).length > scanLimit)
+    if (!options.multiline) return clip(text, maxLength, (literal ?? line).length > prefix.length)
     parts.push(text)
   }
-  return parts.length ? clip(parts.join(' '), maxLength, input.length > scanLimit) : ''
+  return parts.length ? clip(parts.join(' '), maxLength, input.length > sourceText.length) : ''
 }
 
 /** Only assistant turns use the stored error format. User examples stay literal. */

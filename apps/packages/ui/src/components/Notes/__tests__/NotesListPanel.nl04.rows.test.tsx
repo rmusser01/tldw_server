@@ -72,6 +72,14 @@ const renderList = (
   )
 
 describe("NotesListPanel NL-04 rows", () => {
+  it.each(["active", "trash"] as const)("lets CSS truncate complete %s titles", listMode => {
+    const title = "A".repeat(79) + "👩🏽‍💻 notes"
+    const content = "B".repeat(139) + "🇯🇵 more"
+    renderList([baseNote({ title, content, deleted: listMode === "trash" })], { listMode })
+    expect(screen.getByText(title)).toHaveClass("truncate")
+    expect(screen.getByText("B".repeat(139) + "🇯🇵…")).toBeVisible()
+  })
+
   it("shows compact Markdown table headings as plain cells after the note title", () => {
     renderList([baseNote({ content: "# Daily log\n\n**Result** | Status\n:- | -:\nCount | Ready" })])
     expect(screen.getByText("Result · Status")).toBeInTheDocument()

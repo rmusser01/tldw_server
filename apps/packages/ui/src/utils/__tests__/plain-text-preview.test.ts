@@ -134,6 +134,18 @@ describe("toPlainPreview", () => {
     expect(toPlainPreview("---\ntitle: Hello\ntags: [a]\n---\nBody")).toBe("Body")
   })
 
+  it.each(["e\u0301", "👍🏽", "🇯🇵", "👨‍👩‍👧‍👦"])("keeps %s whole at a preview boundary", character => {
+    expect(toPlainPreview("A" + character + "B", { maxLength: 2 })).toBe("A" + character + "…")
+    expect(toChatTurnPreview(character, "assistant", 1)).toBe(character)
+    expect(toSearchResultPreview("A\n" + character + "B", 3)).toBe("A " + character + "…")
+  })
+
+  it("bounds each content line independently after a heading or code fence", () => {
+    expect(toPlainPreview("# Skip\na          🌍more", { skipLine: "Skip", maxLength: 3 })).toBe("a 🌍…")
+    expect(toPlainPreview("~~~\n👩🏽‍💻!\n~~~", { maxLength: 1 })).toBe("👩🏽‍💻…")
+    expect(markdownLineToPlainText("a".repeat(3999) + "👍🏽later")).toBe("a".repeat(3999) + "👍🏽")
+  })
+
   it("skips a callout marker line and a setext underline", () => {
     expect(toPlainPreview("> [!NOTE]\n> text")).toBe("text")
     expect(toPlainPreview("Title\n=====\nBody", { skipLine: "Title" })).toBe("Body")

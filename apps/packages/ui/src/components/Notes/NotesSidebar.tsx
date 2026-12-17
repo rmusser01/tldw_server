@@ -1,7 +1,7 @@
 import { WorkspaceFilterChips } from '@/components/Common/WorkspaceFilterChips'
 import React from 'react'
 import { stripKnowledgeNoteProvenance } from '@/utils/knowledge-note-provenance'
-import { toPlainPreview } from '@/utils/plain-text-preview'
+import { firstPreviewCharacter, toPlainPreview } from '@/utils/plain-text-preview'
 import type { InputRef } from 'antd'
 import { Input, Pagination, Select, Button, Tooltip, Popover, Spin } from 'antd'
 import {
@@ -1356,12 +1356,12 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                               {note.cover_image_url ? (
                                 <img
                                   src={note.cover_image_url}
-                                  alt={String(note.title || `Note ${noteId}`)}
+                                  alt=""
                                   className="h-32 w-full object-cover"
                                 />
                               ) : (
-                                <div className="flex h-20 w-full items-center justify-center bg-elevated text-xl font-semibold text-text-muted">
-                                  {String(note.title || '').trim().slice(0, 1).toUpperCase() || '#'}
+                                <div aria-hidden="true" className="flex h-20 w-full items-center justify-center bg-elevated text-xl font-semibold text-text-muted">
+                                  {firstPreviewCharacter(String(note.title || '').trim()).toUpperCase() || '#'}
                                 </div>
                               )}
                               <div className="space-y-2 p-3 pb-2">

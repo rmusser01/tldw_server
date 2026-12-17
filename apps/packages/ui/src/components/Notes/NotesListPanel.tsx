@@ -14,7 +14,6 @@ import { NoteSearchSnippet } from './NoteSearchSnippet'
 
 const LazyNotesListPanelEmptyStates = React.lazy(() => import('./NotesListPanelEmptyStates'))
 
-const MAX_TITLE_LENGTH = 80
 const MAX_PREVIEW_LENGTH = 140
 const RECENT_EDIT_WINDOW_MS = 24 * 60 * 60 * 1000
 /** Row checkbox and pin targets: 28x28 px, 44x44 px on touch screens (WCAG 2.5.8, AX-16). */
@@ -23,12 +22,6 @@ const ROW_CONTROL_TARGET_CLASS =
 
 const RESULT_ACTION_CLASS =
   'max-w-full !h-auto min-h-7 !whitespace-normal !rounded-lg !text-control [@media(pointer:coarse)]:min-h-11'
-
-const truncateText = (value?: string | null, max?: number) => {
-  if (!value) return ''
-  if (!max || value.length <= max) return value
-  return `${value.slice(0, max)}...`
-}
 
 /** The note's first line of plain text that is not its title (NL-04). */
 const derivePreviewText = (content?: string | null, title?: string | null) =>
@@ -803,17 +796,13 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                     >
                       <div className="w-full">
                         {(() => {
-                          const titleText = truncateText(
-                            item.title || `Note ${item.id}`,
-                            MAX_TITLE_LENGTH
-                          )
                           const hasKeywords = Array.isArray(item.keywords) && item.keywords.length > 0
                           const hasBacklink = Boolean(item.conversation_id)
                           const editedRecently = wasEditedRecently(item.updated_at)
                           return (
                             <div className="flex items-center gap-2">
                               <div className="min-w-0 flex-1 text-sm font-medium text-text truncate">
-                                {renderHighlightedText(titleText, searchTerms)}
+                                {renderHighlightedText(noteTitle, searchTerms)}
                               </div>
                               {(isPinned || hasKeywords || hasBacklink || editedRecently) && (
                                 <div
@@ -957,10 +946,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                   </label>
                   <div className="min-w-0 flex-1">
                     <div className="text-sm font-medium text-text truncate">
-                      {truncateText(
-                        item.title || `Note ${item.id}`,
-                        MAX_TITLE_LENGTH
-                      )}
+                      {noteTitle}
                     </div>
                     {previewText && (
                       <div className="text-xs text-text-muted truncate mt-0.5">

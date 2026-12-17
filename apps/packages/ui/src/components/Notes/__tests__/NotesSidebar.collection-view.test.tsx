@@ -18,6 +18,19 @@ describe('NotesSidebar Collection view (NL-13)', () => {
     localStorage.clear()
   })
   afterEach(cleanup)
+  it('shows the whole cover initial without repeating it in the accessible name', () => {
+    const title = '👩🏽‍💻 Research'
+    render(<NotesSidebar {...buildNotesSidebarProps({
+      listViewMode: 'moodboard', moodboards: [collection], selectedMoodboardId: 7,
+      selectedMoodboard: collection, total: 2, filteredCount: 2,
+      visibleNotes: [{ id: 1, title }, { id: 2, title: 'Map', cover_image_url: '/cover.png' }]
+    })} />)
+    const card = screen.getByTestId('notes-moodboard-card-1')
+    expect(within(card).getByText('👩🏽‍💻')).toHaveAttribute('aria-hidden', 'true')
+    expect(card).toHaveAccessibleName(title)
+    expect(screen.getByTestId('notes-moodboard-card-2')).toHaveAccessibleName('Map')
+  })
+
   it('reads collection excerpts as plain text and keeps the original note action', () => {
     const handleSelectNote = vi.fn(async () => {})
     const marker = '<!-- tldw-knowledge:v1:' + encodeURIComponent(JSON.stringify({ origin: 'knowledge_qa' })) + ' -->'

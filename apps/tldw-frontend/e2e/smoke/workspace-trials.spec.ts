@@ -4,9 +4,9 @@ import { blockingViolations, formatAxeViolations, scanA11y, UX_RATCHET_AXE_TAGS 
 
 const trials = ['Title', 'SaveDetails', 'FilterChips', 'ListDensity', 'NewMenu'];
 
-async function setup(page: Page, content = 'Recall the evidence') {
+async function setup(page: Page, content = 'Recall the evidence', title = 'Workbench note') {
   const note = {
-    id: 'test-note', title: 'Workbench note', content,
+    id: 'test-note', title, content,
     version: 1, keywords: ['Research'], created_at: '2026-09-11T00:00:00Z',
     updated_at: '2026-09-11T00:00:00Z',
   };
@@ -37,6 +37,21 @@ async function setup(page: Page, content = 'Recall the evidence') {
     }));
   }, trials);
 }
+
+test('mobile Notes keeps whole characters in long row titles and previews', async ({ page }) => {
+  const title = 'A'.repeat(79) + '👩🏽‍💻 Research';
+  const preview = 'B'.repeat(139) + '🇯🇵';
+  await page.setViewportSize({ width: 390, height: 900 });
+  await setup(page, '**' + preview + '** more', title);
+  await page.goto('/notes', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Browse notes' }).click();
+  const row = page.getByRole('button', { name: 'Open note ' + title, exact: true });
+  await expect(row).toBeVisible();
+  await expect(row.getByText(title, { exact: true })).toHaveCSS('text-overflow', 'ellipsis');
+  await expect(row.getByText(preview + '…', { exact: true })).toBeVisible();
+  await expect(row).toHaveAccessibleDescription(/🇯🇵…/);
+  expect(await row.evaluate(el => el.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
+});
 
 test('mobile Notes searches only the committed composition and keeps Escape local', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 900 });
