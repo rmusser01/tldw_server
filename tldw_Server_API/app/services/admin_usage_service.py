@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException
@@ -24,7 +24,6 @@ from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_
 from tldw_Server_API.app.core.AuthNZ.admin_usage_reads import report_columns, report_rows, usage_filter
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.services import admin_scope_service
 
@@ -574,6 +573,10 @@ async def get_usage_top(
 
 async def _run_manual_aggregate(day: str | None, *, llm: bool) -> UsageAggregateResponse:
     """Validate the UTC day before touching storage and report only completed rollups."""
+    from datetime import date
+
+    from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
+
     today = datetime.now(timezone.utc).date()
     if day is None:
         target = today
