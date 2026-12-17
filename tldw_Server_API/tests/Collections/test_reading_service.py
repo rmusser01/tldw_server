@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import importlib
 import json
-import shutil
 import sqlite3
 import threading
 from pathlib import Path
@@ -28,10 +27,9 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.fixture()
-def reading_env(monkeypatch):
-    base_dir = Path.cwd() / "Databases" / "test_reading_service"
-    shutil.rmtree(base_dir, ignore_errors=True)
-    base_dir.mkdir(parents=True, exist_ok=True)
+def reading_env(monkeypatch, tmp_path: Path):
+    """Give each test a distinct root even when a previous user connection is still cached."""
+    base_dir = tmp_path
     prev_base_dir = settings.get("USER_DB_BASE_DIR")
     settings.USER_DB_BASE_DIR = str(base_dir)
     monkeypatch.setenv("USER_DB_BASE_DIR", str(base_dir))
