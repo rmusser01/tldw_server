@@ -563,89 +563,63 @@ const assertExactSuggestionRequests = async (
 }
 
 test.describe('Notes workspace UX', () => {
-  test('shows offline empty state and disables editor when not connected', async () => {
+  test('offers server setup and keeps the offline editor available for drafts', async () => {
     const { context, page, optionsUrl } = await launchWithBuiltExtension()
+    try {
+      await page.goto(optionsUrl + '#/notes')
+      const list = page.getByRole('region', { name: 'Notes list' })
+      await expect(list.getByRole('heading', { name: /Connect to use Notes/i })).toBeVisible()
+      const editor = page.getByRole('region', { name: 'Note editor' })
+      await expect(editor.getByRole('textbox', { name: 'Note content' })).toBeEditable()
+      await expect(editor.getByRole('button', { name: 'Save note' })).toBeDisabled()
+      await expect(editor.getByText('Saving is unavailable until your account is verified')).toBeVisible()
 
-    await page.goto(optionsUrl + '#/notes')
-    await page.waitForLoadState('networkidle')
-
-    const headline = page.getByText(
-      /Connect to use Notes|Explore Notes in demo mode/i
-    )
-    await expect(headline).toBeVisible()
-
-    const editorPanel = page.locator('div[aria-disabled="true"]').last()
-    await expect(editorPanel).toBeVisible()
-
-    const textarea = page.getByPlaceholder('Write your note here...')
-    await expect(textarea).toHaveAttribute('readonly', '')
-
-    await expect(
-      page.getByRole('button', { name: /Copy note content/i })
-    ).toHaveCount(1)
-    await expect(
-      page.getByRole('button', { name: /Export note as Markdown/i })
-    ).toHaveCount(1)
-    await expect(
-      page.getByRole('button', { name: /Delete note/i })
-    ).toHaveCount(1)
-
-    const settingsCta = page.getByRole('button', {
-      name: /Set up server|Open tldw server settings/i
-    })
-    await settingsCta.click()
-    await expect(page).toHaveURL(/#\/settings\/tldw/i)
-    await expect(
-      page.getByRole('heading', { name: /tldw Server Configuration/i })
-    ).toBeVisible()
-
-    await context.close()
+      await list.getByRole('button', { name: 'Set up server' }).press('Enter')
+      await expect(page).toHaveURL(/#\/settings\/tldw/i)
+      await expect(page.getByRole('heading', { name: /tldw Server Configuration/i })).toBeVisible()
+    } finally {
+      await context.close()
+    }
   })
 
   test('asks before discarding unsaved editor changes', async () => {
     const { context, page, optionsUrl } = await launchWithBuiltExtension()
+    try {
+      await page.goto(optionsUrl, { waitUntil: 'networkidle' })
+      await waitForConnectionStore(page, 'notes-connected')
+      await forceConnected(page, { serverUrl: 'http://dummy-tldw' }, 'notes-connected')
+      await page.goto(optionsUrl + '#/notes')
+      const textarea = page.getByRole('textbox', { name: 'Note content' })
+      await textarea.fill('Unsaved note content')
+      await expect(page.getByText(/Unsaved changes/i)).toBeVisible()
 
-    await page.goto(optionsUrl, { waitUntil: 'networkidle' })
-    await waitForConnectionStore(page, 'notes-connected')
-    await forceConnected(
-      page,
-      { serverUrl: 'http://dummy-tldw' },
-      'notes-connected'
-    )
+      const more = page.getByRole('button', { name: 'More actions', exact: true })
+      await more.press('ArrowDown')
+      await expect(page.getByRole('menuitem', { name: 'Copy note content' })).toBeVisible()
+      await expect(page.getByRole('menuitem', { name: 'Delete', exact: true })).toBeDisabled()
+      const exportItem = page.getByRole('menuitem', { name: 'Export', exact: true })
+      await exportItem.press('ArrowRight')
+      await expect(page.getByRole('menuitem', { name: 'Markdown (.md)' })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await page.keyboard.press('Escape')
+      await expect(more).toBeFocused()
 
-    await page.goto(optionsUrl + '#/notes')
-    await page.waitForLoadState('networkidle')
+      const newNote = page.getByRole('button', { name: 'New note', exact: true })
+      const dialog = page.getByRole('dialog', { name: 'Your latest edits are not saved' })
+      await newNote.press('Enter')
+      await expect(dialog).toBeVisible()
+      await dialog.getByRole('button', { name: 'Stay on this note' }).press('Enter')
+      await expect(dialog).toBeHidden()
+      await expect(textarea).toHaveValue('Unsaved note content')
 
-    const textarea = page.getByPlaceholder('Write your note here...')
-    await textarea.fill('Unsaved note content')
-    await expect(page.getByText(/Unsaved changes/i)).toBeVisible()
-
-    const newNoteButton = page.getByRole('button', { name: /New note/i })
-    await expect(newNoteButton).toBeEnabled()
-    await newNoteButton.click()
-
-    const discardDialog = page.getByRole('dialog', {
-      name: /Discard changes\?/i
-    })
-    await expect(discardDialog).toBeVisible()
-
-    const cancelButton = discardDialog.getByRole('button', { name: /Cancel/i })
-    await cancelButton.click()
-    await expect(discardDialog).toBeHidden()
-    await expect(textarea).toHaveValue('Unsaved note content')
-
-    await newNoteButton.click()
-    const discardDialogAgain = page.getByRole('dialog', {
-      name: /Discard changes\?/i
-    })
-    await expect(discardDialogAgain).toBeVisible()
-    const discardButton = discardDialogAgain.getByRole('button', {
-      name: /Discard/i
-    })
-    await discardButton.click()
-    await expect(textarea).toHaveValue('')
-
-    await context.close()
+      await newNote.press('Enter')
+      await expect(dialog).toBeVisible()
+      await dialog.getByRole('button', { name: 'Discard changes' }).press('Enter')
+      await expect(dialog).toBeHidden()
+      await expect(textarea).toHaveValue('')
+    } finally {
+      await context.close()
+    }
   })
 
   test('workspace trials keep keyboard focus across Notes and Chat', async () => {
