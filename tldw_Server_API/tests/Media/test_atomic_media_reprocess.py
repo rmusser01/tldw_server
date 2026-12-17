@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.endpoints.media import reprocess
 from tldw_Server_API.app.api.v1.endpoints.media.reprocess import router
 from tldw_Server_API.app.core import Chunking
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
@@ -81,7 +82,7 @@ def observe_embeddings(monkeypatch, reader, media_id):
 
     class Collection:
         def delete(self, **_kwargs):
-            observations.append(("delete", snapshot(reader, media_id)))
+            observations.append(("delete", snapshot(reader, media_id), None))
 
         def get(self, **_kwargs):
             return {"ids": []}
@@ -93,8 +94,8 @@ def observe_embeddings(monkeypatch, reader, media_id):
         def get_or_create_collection(self, _name):
             return Collection()
 
-    async def generate(**_kwargs):
-        observations.append(("generate", snapshot(reader, media_id)))
+    async def generate(*, media_generation: int, **_kwargs):
+        observations.append(("generate", snapshot(reader, media_id), media_generation))
         return {"status": "success", "embedding_count": 1}
 
     monkeypatch.setattr(ChromaDB_Library, "ChromaDBManager", Manager)
@@ -259,15 +260,19 @@ def test_slow_reprocess_cannot_overwrite_winning_request(stores, endpoint, monke
 def test_embeddings_observe_committed_generation_and_state(stores, endpoint, monkeypatch, output):
     _, reader, media_id = stores
     monkeypatch.setattr(Chunking, "improved_chunking_process", lambda *_args: output)
+
+    # The worker replaces vectors only after generation succeeds. The endpoint
+    # must pass its reservation through without deleting the previous index.
+    monkeypatch.setattr(reprocess, "reserve_media_generation", lambda user_id, config: 137)
     observations = observe_embeddings(monkeypatch, reader, media_id)
     response = endpoint(generate_embeddings=True, embedding_provider="openai", force_regenerate_embeddings=True)
     expected = ["Replacement"] if output == ["Replacement"] else []
     assert response.status_code == 200, response.text  # nosec B101
     assert (response.json()["chunks_created"], response.json()["embeddings_started"]) == (len(expected), True)  # nosec B101
-    assert [(operation, texts(state), state[1:3]) for operation, state in observations] == [  # nosec B101
-        ("delete", expected, ("completed", 0)),
-        ("generate", expected, ("completed", 0)),
-    ]
+    assert [  # nosec B101
+        (operation, texts(state), state[1:3], generation)
+        for operation, state, generation in observations
+    ] == [("generate", expected, ("completed", 0), 137)]
 
 
 def test_blank_source_returns_422_before_changing_previous_chunks(stores, endpoint):
