@@ -20,13 +20,17 @@ MAX_TOTAL_BYTES = 4 * _MIB
 _BASE64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 
 
-def _valid_path(path: object) -> bool:
-    """Use the same relative components across POSIX and Windows runners."""
+def _relative_path(path: object) -> str | None:
+    """Return the path's relative components for every runner, or None when it could escape."""
     if not isinstance(path, str) or not path or len(path) > MAX_PATH_LENGTH:
-        return False
+        return None
     if PureWindowsPath(path).anchor or any(ord(c) < 32 or ord(c) == 127 for c in path):
-        return False
-    return all(part not in {"", ".", ".."} for part in path.replace("\\", "/").split("/"))
+        return None
+    # "./main.py" and "a//b" name a file in the workspace; ".." could leave it.
+    parts = [part for part in path.replace("\\", "/").split("/") if part not in {"", "."}]
+    if not parts or ".." in parts:
+        return None
+    return "/".join(parts)
 
 
 def _invalid(index: int, mcp: bool) -> ValueError:
@@ -46,8 +50,10 @@ def validate_inline_files(
     if len(files) > MAX_FILES:
         raise ValueError(f"at most {MAX_FILES} inline files are allowed")
 
-    # All runtime profiles allow at least 64 MiB. A smaller operator cap still applies.
-    limit = min(MAX_TOTAL_BYTES, cfg.workspace_cap_mb * _MIB, cfg.max_upload_mb * _MIB)
+    # All runtime profiles allow at least 64 MiB. A smaller positive operator cap still applies;
+    # a non-positive cap means unset, as in runners/resource_limits.py.
+    caps = (cfg.workspace_cap_mb, cfg.max_upload_mb)
+    limit = min([MAX_TOTAL_BYTES] + [cap * _MIB for cap in caps if cap > 0])
     total = 0
     prepared: list[tuple[str, str]] = []
     for index, item in enumerate(files):
@@ -55,9 +61,14 @@ def validate_inline_files(
             if mcp:
                 raise ValueError(f"files[{index}] must include path and content_b64")
             raise _invalid(index, mcp)
-        path, encoded = item["path"], item["content_b64"]
-        if not _valid_path(path):
-            raise ValueError(f"files[{index}].path must be relative" if mcp else f"invalid inline file at index {index}")
+        path, encoded = _relative_path(item["path"]), item["content_b64"]
+        if path is None:
+            if mcp:
+                raise ValueError(
+                    f"files[{index}].path must be a relative path of at most {MAX_PATH_LENGTH} characters"
+                    " without '..' or control characters"
+                )
+            raise _invalid(index, mcp)
         if mcp and not encoded:
             raise ValueError(f"files[{index}] must include path and content_b64")
         if not isinstance(encoded, str) or len(encoded) % 4:
@@ -66,7 +77,10 @@ def validate_inline_files(
         size = len(encoded) // 4 * 3 - padding
         total += size
         if len(encoded) > MAX_ENCODED_LENGTH or size > MAX_FILE_BYTES or total > limit:
-            raise ValueError("inline files exceed the byte limit")
+            raise ValueError(
+                f"inline files exceed the byte limit at index {index}"
+                f" ({MAX_FILE_BYTES} bytes per file, {limit} bytes in total)"
+            )
         if _BASE64.fullmatch(encoded) is None:
             raise _invalid(index, mcp)
         prepared.append((path, encoded))
@@ -78,7 +92,7 @@ def decode_inline_files(
 ) -> list[tuple[str, bytes]]:
     """Decode each validated payload once, on the caller's worker thread."""
     prepared = validate_inline_files(files, cfg, mcp=mcp)
-    decoded = []
+    decoded: list[tuple[str, bytes]] = []
     for index, (path, encoded) in enumerate(prepared):
         try:
             data = base64.b64decode(encoded, validate=True)
