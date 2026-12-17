@@ -11,7 +11,7 @@ from tldw_Server_API.app.core.AuthNZ import migrations
 from tldw_Server_API.app.core.AuthNZ.account_lock import clear_lock
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.migrations import (
-    _PASSWORD_RESET_TOKENS_TABLE_SQL,
+    _RESET_TABLE_DDL,
     migration_110_rebuild_password_reset_tokens,
 )
 from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa: F401 - lockable is a fixture
@@ -77,7 +77,7 @@ def test_migration_110_rebuilds_the_packaged_table_and_drops_its_unredeemable_ro
 
 def test_migration_110_keeps_a_table_that_already_has_token_hash(tmp_path):
     conn = sqlite3.connect(tmp_path / "current.db")
-    conn.execute(_PASSWORD_RESET_TOKENS_TABLE_SQL)
+    conn.execute(_RESET_TABLE_DDL)
     conn.execute("INSERT INTO password_reset_tokens (user_id, token_hash, expires_at) VALUES (1, 'h', '2026-01-01')")
     migration_110_rebuild_password_reset_tokens(conn)
     assert conn.execute("SELECT token_hash FROM password_reset_tokens").fetchall() == [("h",)]

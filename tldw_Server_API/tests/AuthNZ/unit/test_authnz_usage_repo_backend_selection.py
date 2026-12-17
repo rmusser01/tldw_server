@@ -29,8 +29,12 @@ class _PoolStub:
 
 
 class _SqliteCursor:
-    def __init__(self, rowcount: int) -> None:
+    def __init__(self, rowcount: int, rows: tuple[tuple[str, ...], ...] = ()) -> None:
         self.rowcount = rowcount
+        self.rows = rows
+
+    async def fetchall(self) -> tuple[tuple[str, ...], ...]:
+        return self.rows
 
 
 class _SqliteConnWithFetchTrap:
@@ -46,6 +50,8 @@ class _SqliteConnWithFetchTrap:
 
     async def execute(self, query: str, params: Any) -> _SqliteCursor:
         self.execute_calls.append((str(query), params))
+        if "pragma_table_info" in query:
+            return _SqliteCursor(self.rowcount, (("latency_samples",),))
         return _SqliteCursor(self.rowcount)
 
 
@@ -57,8 +63,10 @@ class _PostgresConnWithSqliteTrap:
     def transaction(self) -> _Tx:
         return _Tx(self)
 
-    async def fetch(self, query: str, *params: Any) -> list[dict[str, int]]:
+    async def fetch(self, query: str, *params: Any) -> list[dict[str, int | str]]:
         self.fetch_calls.append((str(query), tuple(params)))
+        if "pg_catalog.pg_attribute" in query:
+            return [{"name": "latency_samples"}]
         return [{"_": 1}, {"_": 1}]
 
     async def execute(self, query: str, *params: Any) -> str:
@@ -78,6 +86,7 @@ async def test_prune_usage_log_before_sqlite_backend_selection_uses_execute():
     deleted = await repo.prune_usage_log_before(cutoff)
 
     assert deleted == 3
+    assert any("COUNT(latency_ms)" in sql for sql, _ in conn.execute_calls)
     assert conn.execute_calls
     query, params = conn.execute_calls[-1]
     assert "delete from usage_log where ts < ?" in query.lower()
@@ -93,6 +102,7 @@ async def test_prune_usage_log_before_postgres_backend_selection_uses_command_co
     deleted = await repo.prune_usage_log_before(cutoff)
 
     assert deleted == 4
+    assert any("COUNT(latency_ms)" in sql for sql, _ in conn.execute_calls)
     assert "delete from usage_log where ts < $1" in conn.execute_calls[-1][0].lower()
 
 
