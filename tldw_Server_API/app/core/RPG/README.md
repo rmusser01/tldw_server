@@ -108,6 +108,13 @@ through the existing roleplay input route. Supply `rpg_session_id` inside
 include committed session data in that turn. This shares gameplay state with
 the character's selected provider. Ordinary turns omit it.
 
+For a new AI GM action, the WebUI checks server capabilities and the active
+session link in parallel. Only after both checks pass does it send the query
+for rules evidence and read the current chat history fence in parallel. It
+waits for both before saving the input, then uses the acknowledged fence for
+completion. A narration after a roll reuses the original evidence and the
+saved check's fence after verifying the new session sequence.
+
 For linked WebUI GM turns, the server keeps each distinct instruction block
 once in the provider prompt and places the latest game state and one reply
 example after the action. The model can reuse the unchanged beginning of the
@@ -303,5 +310,9 @@ The owner records `board.set` and `board.moved` through the events endpoint. A b
 ```json
 {"board_id":"harbor","actor_id":"pilot","x":2,"y":1,"expected_last_event_sequence":14}
 ```
+
+**Refresh table** and **Refresh workspace** let an active session poll finish,
+then request a fresh view. Leaving the table or switching modes can cancel
+reads for the view that closed.
 
 When a player moves immediately after sending a public action, the workspace waits for the action receipt and uses its confirmed `sequence_number` if the shared view is still behind. If the post fails or the player leaves before confirmation, the queued move is discarded. Another writer can still advance the session. Refresh after a conflict and review the updated board before moving again. On a lost response, retry with the same key and body.
