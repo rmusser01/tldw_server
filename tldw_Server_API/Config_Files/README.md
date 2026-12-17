@@ -454,6 +454,9 @@ VibeVoice:
 
 - Redirects & proxies
   - `HTTP_MAX_REDIRECTS` (int, default `5`)
+  - `HTTP_ALLOW_SCHEME_DOWNGRADE` defaults to false. HTTPS redirects to HTTP require an explicit opt-in.
+  - The request and SSE helpers recheck destination policy on each hop. A change of scheme, host or port drops original credentials, cookies and query parameters for the rest of the chain, including a return to the original URL. The shared client keeps its cookie jar.
+  - POST redirects with 301 or 302 and non-HEAD redirects with 303 become GET requests without a body. Same-origin 307 and 308 redirects preserve the method and body. Cross-origin redirects that require replaying a body or an unsafe method are refused.
   - `HTTP_TRUST_ENV` (bool, default `false`) — when false, system proxies are ignored
   - `PROXY_ALLOWLIST` (csv of hosts or URLs; deny-by-default)
 
