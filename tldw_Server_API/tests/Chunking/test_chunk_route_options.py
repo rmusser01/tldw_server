@@ -70,6 +70,15 @@ def test_frontmatter_preserves_body_offsets_and_metadata(submit, key):
     assert result["applied_options"]["frontmatter_sentinel_key"] == key
 
 
+def test_empty_frontmatter_key_reports_the_default_used_for_parsing(submit):
+    prefix = '{"__tldw_frontmatter__":true}\n'
+    result = submit(prefix + "body", {"frontmatter_sentinel_key": ""})
+    (chunk,) = result["chunks"]
+    assert chunk["text"] == "body"
+    assert chunk["metadata"]["start_index"] == len(prefix)
+    assert result["applied_options"]["frontmatter_sentinel_key"] == "__tldw_frontmatter__"
+
+
 def test_frontmatter_opt_out_and_default_metadata(submit):
     source = '{"__tldw_frontmatter__":true}\nalpha   one'
     result = submit(source, {"enable_frontmatter_parsing": False})
@@ -120,6 +129,24 @@ def test_code_filename_hint_respects_explicit_language(submit, language):
     meta = result["chunks"][0]["metadata"]
     assert meta["language"] == (language or "python")
     assert meta["code_mode_used"] == "auto"
+
+
+def test_code_filename_hint_keeps_default_mode_with_frontmatter(submit):
+    options = {"method": "code", "max_size": 32, "overlap": 0}
+    prefix = '{"__tldw_frontmatter__":true}\n'
+    source = "value=1\n@wrap\ndef hello():\n    return 1\n\nprint(hello())\n"
+    plain = submit(source, options, "example.py")
+    parsed = submit(prefix + source, options, "example.py")
+    assert parsed["applied_options"] == plain["applied_options"]
+    assert parsed["applied_options"]["code_mode"] is None
+    texts = [row["text"] for row in parsed["chunks"]]
+    assert "".join(texts) == source
+    assert texts == [row["text"] for row in plain["chunks"]]
+    assert plain["chunks"][0]["metadata"]["code_mode_used"] == "auto"
+    for row in parsed["chunks"]:
+        meta = row["metadata"]
+        assert meta["code_mode_used"] == "auto"
+        assert (prefix + source)[meta["start_index"] : meta["end_index"]] == row["text"]
 
 
 @pytest.mark.parametrize(
