@@ -2,9 +2,14 @@ import "@testing-library/jest-dom/vitest"
 import React from "react"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import {
+  defaultScheduler,
+  notifyManager,
+  QueryClient,
+  QueryClientProvider
+} from "@tanstack/react-query"
 import { MemoryRouter } from "react-router-dom"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RpgWorkspace } from "../RpgWorkspace"
 
 const { request, chats, getChat } = vi.hoisted(() => ({
@@ -82,6 +87,7 @@ function setup({ empty = false, adapter = "fate" } = {}) {
   let sessions = empty ? [] : [{ ...session, adapter_key: adapter }]
   let proposals = [proposal]
   let currentSnapshot = 3
+  const failures = new Map<string, Error>()
   const writes: Array<{
     path: string
     body: Record<string, unknown>
@@ -90,6 +96,13 @@ function setup({ empty = false, adapter = "fate" } = {}) {
   request.mockImplementation(async ({ path, method, body, headers }) => {
     const url = new URL(path, "https://example.org")
     const target = url.pathname.replace(/^\/api\/v1\/rpg/, "")
+    // A background GET must not consume the failure intended for a write.
+    const route = `${method} ${target}`
+    const failure = failures.get(route)
+    if (failure) {
+      failures.delete(route)
+      throw failure
+    }
     const active = sessions.find((s) => s.id === 2)
     if (method !== "GET") {
       writes.push({ path: target, body, key: headers?.["Idempotency-Key"] })
@@ -201,14 +214,17 @@ function setup({ empty = false, adapter = "fate" } = {}) {
     defaultOptions: { queries: { retry: false } }
   })
   const mount = () =>
-    render(
-      <MemoryRouter>
-        <QueryClientProvider client={client}>
-          <RpgWorkspace />
-        </QueryClientProvider>
-      </MemoryRouter>
+    act(async () =>
+      render(
+        <MemoryRouter>
+          <QueryClientProvider client={client}>
+            <RpgWorkspace />
+          </QueryClientProvider>
+        </MemoryRouter>
+      )
     )
   return {
+    failNext: (route: string, error: Error) => failures.set(route, error),
     reorder: (label: string) => {
       if (label === "Campaign")
         campaigns = [
@@ -227,10 +243,19 @@ function setup({ empty = false, adapter = "fate" } = {}) {
   }
 }
 
-// Campaign, session and snapshot requests finish in separate render cycles.
+const changeField = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } })
+
 const button = (name: string) =>
   screen.findByRole("button", { name }, { timeout: 5000 })
-beforeEach(() => vi.resetAllMocks())
+
+// Flush the dependent campaign, session and snapshot notifications inside act.
+// Polling intervals and deferred requests still run under each test's control.
+beforeEach(() => {
+  vi.resetAllMocks()
+  notifyManager.setScheduler(queueMicrotask)
+})
+afterEach(() => notifyManager.setScheduler(defaultScheduler))
 
 describe("RPG session workspace", () => {
   it("fetches only the new history after saving a note", async () => {
@@ -265,7 +290,7 @@ describe("RPG session workspace", () => {
       }
       return respond(input)
     })
-    mount()
+    await mount()
     await screen.findByText("Follow the tide", {}, { timeout: 5000 })
     await user.type(screen.getByLabelText("Session note"), "At anchor")
     await user.click(await button("Save note"))
@@ -292,7 +317,7 @@ describe("RPG session workspace", () => {
       }
       return respond(input)
     })
-    mount()
+    await mount()
     await screen.findByText(
       "Could not load journal entries.",
       {},
@@ -313,7 +338,7 @@ describe("RPG session workspace", () => {
       }
       return respond(input)
     })
-    const { unmount } = mount()
+    const { unmount } = await mount()
     await waitFor(() => expect(signal?.aborted).toBe(false), { timeout: 5000 })
     unmount()
     expect(signal?.aborted).toBe(true)
@@ -338,7 +363,7 @@ describe("RPG session workspace", () => {
         }
         return result
       })
-      mount()
+      await mount()
       await screen.findByText(/Snapshot 3/, {}, { timeout: 5000 })
       const receipt = await button("GM reply saved")
       await act(async () => {
@@ -362,7 +387,7 @@ describe("RPG session workspace", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
     try {
       const { mount, advance, writes } = setup()
-      mount()
+      await mount()
       await screen.findByText(/Snapshot 3/)
       expect(await button("Create map")).toBeEnabled()
       advance()
@@ -378,7 +403,7 @@ describe("RPG session workspace", () => {
 
   it("starts a new campaign and fresh session using only the keyboard", async () => {
     const { mount, writes, user } = setup({ empty: true })
-    mount()
+    await mount()
     const title = await screen.findByLabelText("Campaign title")
     title.focus()
     await user.keyboard("Paper Sea")
@@ -399,7 +424,7 @@ describe("RPG session workspace", () => {
 
   it("continues from the displayed snapshot version, independently of the event cursor", async () => {
     const { mount, writes, user } = setup()
-    mount()
+    await mount()
     await user.click(await button("Continue in new session"))
     await user.type(
       await screen.findByLabelText("Session title"),
@@ -416,7 +441,7 @@ describe("RPG session workspace", () => {
 
   it("archives and restores with the current session version, and archives a campaign separately", async () => {
     const { mount, writes, user } = setup()
-    mount()
+    await mount()
     await user.click(await button("Archive session"))
     expect(screen.queryByLabelText("Session note")).toBeNull()
     await user.click(await button("Restore session"))
@@ -431,14 +456,25 @@ describe("RPG session workspace", () => {
   })
 
   it("retains unsaved text after a stale write and sends the displayed event sequence", async () => {
-    const { mount, user } = setup()
-    mount()
-    const note = await screen.findByLabelText("Session note")
-    await user.type(note, "Leave by dawn")
-    request.mockRejectedValueOnce(
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    const { mount, failNext } = setup()
+    await mount()
+    const note = screen.getByLabelText("Session note")
+    changeField("Session note", "Leave by dawn")
+    failNext(
+      "POST /sessions/2/events",
       Object.assign(new Error("conflict"), { status: 409 })
     )
-    await user.click(await button("Save note"))
+    // A session poll can finish while the user is still editing.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000)
+    })
+    const sessionReads = request.mock.calls.filter(
+      ([input]) =>
+        input.method === "GET" && input.path === "/api/v1/rpg/sessions/2"
+    )
+    expect(sessionReads).toHaveLength(2)
+    fireEvent.click(screen.getByRole("button", { name: "Save note" }))
     expect(await screen.findByRole("alert")).toHaveTextContent(/changed/i)
     expect(note).toHaveValue("Leave by dawn")
     expect(request).toHaveBeenCalledWith(
@@ -464,10 +500,10 @@ describe("RPG session workspace", () => {
   it.each(["Apply", "Reject"])(
     "lets the owner inspect and %s a pending change",
     async (action) => {
-      const { mount, writes, user } = setup()
-      mount()
-      expect(await screen.findByText("Pier")).toBeVisible()
-      await user.click(await button(action))
+      const { mount, writes } = setup()
+      await mount()
+      expect(screen.getByText("Pier")).toBeVisible()
+      fireEvent.click(screen.getByRole("button", { name: action }))
       await waitFor(() => expect(screen.queryByText("Pier")).toBeNull())
       expect(writes[0]).toMatchObject({
         path: "/sessions/2/proposals/5/" + action.toLowerCase(),
@@ -480,18 +516,13 @@ describe("RPG session workspace", () => {
     ["fate", { skill_bonus: 1, ladder_target: 2 }],
     ["pf2e", { modifier: 1, dc: 2 }]
   ])("uses %s mechanics for checks", async (adapter, fields) => {
-    const { mount, user, writes } = setup({ adapter })
-    mount()
-    await user.click(await button("Check"))
-    await user.type(screen.getByLabelText("Check name"), "Climb")
-    for (const [name, value] of [
-      ["Bonus", "1"],
-      ["Target", "2"]
-    ]) {
-      await user.clear(screen.getByLabelText(name))
-      await user.type(screen.getByLabelText(name), value)
-    }
-    await user.click(await button("Resolve check"))
+    const { mount, writes } = setup({ adapter })
+    await mount()
+    fireEvent.click(screen.getByRole("button", { name: "Check" }))
+    changeField("Check name", "Climb")
+    changeField("Bonus", "1")
+    changeField("Target", "2")
+    fireEvent.click(screen.getByRole("button", { name: "Resolve check" }))
     await waitFor(() =>
       expect(writes[0]?.body).toEqual({
         expected_last_event_sequence: 4,
@@ -503,34 +534,37 @@ describe("RPG session workspace", () => {
 
   it("records dice, shows state and searches without trusting returned citation links", async () => {
     const { mount, user, writes } = setup()
-    mount()
-    await screen.findByText("Morgan", { selector: "summary span" })
-    await user.click(await button("Roll"))
+    await mount()
+    expect(
+      screen.getByText("Morgan", { selector: "summary span" })
+    ).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Roll" }))
     await waitFor(() =>
       expect(writes[0]?.body).toEqual({
         expected_last_event_sequence: 4,
         expression: "4dF"
       })
     )
-    await user.type(
-      await screen.findByLabelText("Find a rule"),
-      "skills{Enter}"
-    )
+    changeField("Find a rule", "skills")
+    screen.getByLabelText("Find a rule").focus()
+    await user.keyboard("{Enter}")
     expect(await screen.findByText("Ladder")).toBeVisible()
     expect(screen.queryByRole("link", { name: "Fate Core" })).toBeNull()
   })
 
   it("links the selected character chat and unlinks it with the new session version", async () => {
-    const { mount, user, writes } = setup()
-    mount()
-    await user.click(await button("Link chat"))
+    const { mount, writes } = setup()
+    await mount()
+    fireEvent.click(screen.getByRole("button", { name: "Link chat" }))
     await screen.findByRole("option", { name: /Navigator/ })
-    await user.selectOptions(screen.getByLabelText("Character chat"), "chat/A")
-    await user.click(await button("Link to session"))
+    changeField("Character chat", "chat/A")
+    const link = screen.getByRole("button", { name: "Link to session" })
+    await waitFor(() => expect(link).toBeEnabled())
+    fireEvent.click(link)
     expect(
       await screen.findByRole("link", { name: "Open chat" })
     ).toHaveAttribute("href", "/chat?chat=chat%2FA")
-    await user.click(await button("Unlink chat"))
+    fireEvent.click(screen.getByRole("button", { name: "Unlink chat" }))
     await button("Link chat")
     expect(writes.map((w) => w.body)).toEqual([
       { expected_version: 11, linked_chat_id: "chat/A" },
@@ -539,13 +573,13 @@ describe("RPG session workspace", () => {
   })
 
   it("removes the previous account's drafts and state on a principal change, then offers retry", async () => {
-    const { mount, user } = setup()
-    mount()
+    const { mount, user, failNext } = setup()
+    await mount()
     await user.type(
       await screen.findByLabelText("Session note"),
       "private draft"
     )
-    request.mockRejectedValueOnce(new Error("offline"))
+    failNext("GET /campaigns", new Error("offline"))
     act(() => {
       window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed"))
     })
@@ -557,7 +591,7 @@ describe("RPG session workspace", () => {
 
   it("replaces an old scene summary and title together in one durable event", async () => {
     const { mount, user, writes } = setup()
-    mount()
+    await mount()
     await user.click(
       await screen.findByRole("checkbox", { name: "Set the current scene" })
     )
@@ -582,10 +616,10 @@ describe("RPG session workspace", () => {
   })
 
   it("uses the same idempotency key and body on an unconfirmed roll retry", async () => {
-    const { mount, user } = setup()
-    mount()
+    const { mount, user, failNext } = setup()
+    await mount()
     const roll = await button("Roll")
-    request.mockRejectedValueOnce(new Error("disconnected"))
+    failNext("POST /sessions/2/rolls", new Error("disconnected"))
     await user.click(roll)
     await user.click(await button("Retry save"))
     await screen.findByText("3")
@@ -604,7 +638,7 @@ describe("RPG session workspace", () => {
       title: "Tides",
       resume_eligible: false
     })
-    mount()
+    await mount()
     await user.click(await button("Link chat"))
     await screen.findByRole("option", { name: /Navigator/ })
     await user.selectOptions(screen.getByLabelText("Character chat"), "chat/A")
@@ -614,12 +648,13 @@ describe("RPG session workspace", () => {
   })
 
   it("refreshes a stale checkpoint only when the player confirms the newer version", async () => {
-    const { advance, mount, user, writes } = setup()
-    mount()
+    const { advance, mount, user, writes, failNext } = setup()
+    await mount()
     await user.click(await button("Continue in new session"))
     await user.type(await screen.findByLabelText("Session title"), "Westward")
     advance()
-    request.mockRejectedValueOnce(
+    failNext(
+      "POST /campaigns/9/sessions",
       Object.assign(new Error("conflict"), { status: 409 })
     )
     await user.click(await button("Create session"))
@@ -637,7 +672,7 @@ describe("RPG session workspace", () => {
     "keeps unsaved notes and the initial %s selection when the list reorders",
     async (label) => {
       const { mount, user, reorder } = setup()
-      mount()
+      await mount()
       const note = await screen.findByLabelText("Session note")
       await user.type(note, "Meet at dusk")
       reorder(label)
