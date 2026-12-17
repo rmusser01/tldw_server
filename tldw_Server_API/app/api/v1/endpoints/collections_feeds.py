@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import json
 import sqlite3
 from datetime import datetime, timezone
@@ -10,6 +9,8 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Path, Query
 from loguru import logger
 
+import tldw_Server_API.app.core.Personalization as _Personalization
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.Watchlists_DB_Deps import get_watchlists_db_for_user
 from tldw_Server_API.app.api.v1.schemas.collections_feeds_schemas import (
     CollectionsFeed,
@@ -19,14 +20,17 @@ from tldw_Server_API.app.api.v1.schemas.collections_feeds_schemas import (
 )
 from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, SourceRow, WatchlistJobChangedError, WatchlistsDatabase
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import (
+    JobRow,
+    SourceRow,
+    WatchlistJobChangedError,
+    WatchlistsDatabase,
+)
 from tldw_Server_API.app.core.exceptions import APIValidationError, WatchlistSourceConflictError
 from tldw_Server_API.app.core.Personalization import (
     record_watchlist_source_deleted,
 )
-import tldw_Server_API.app.core.Personalization as _Personalization
 from tldw_Server_API.app.core.Watchlists.feed_validation import feed_validation_error
 
 FEED_ORIGIN = "feed"
@@ -337,57 +341,52 @@ async def create_feed_subscription(
     if detected_type == "rss":
         if reason := await feed_validation_error(str(payload.url), getattr(current_user, "tenant_id", None) or "default"):
             raise APIValidationError(reason)
-    try:
-        source = db.create_source(
-            name=name,
-            url=str(payload.url),
-            source_type=detected_type,
-            active=payload.active,
-            settings_json=json.dumps(settings),
-            tags=tags,
-            group_ids=None,
+    output_prefs = {"collections_origin": FEED_ORIGIN}
+    if payload.schedule_expr is None:
+        output_prefs = _ensure_collections_schedule(
+            output_prefs,
+            mode="hourly_then_daily",
+            daily_expr=_DEFAULT_DAILY_CRON,
+            promote_after_hours=24,
         )
+    failure_event = "collections_feeds_create_source_failed"
+    try:
+        # URL replay can reuse an existing source. Roll back the writes together
+        # so failed job creation never deletes that source or changes its tags.
+        with db.transaction() as conn:
+            source = db.create_source(
+                name=name,
+                url=str(payload.url),
+                source_type=detected_type,
+                active=payload.active,
+                settings_json=json.dumps(settings),
+                tags=tags,
+                connection=conn,
+            )
+            failure_event = "collections_feeds_create_job_failed"
+            job = db.create_job(
+                name=f"Feed: {name}",
+                description=f"Collections feed subscription for {source.url}",
+                scope_json=json.dumps({"sources": [int(source.id)]}),
+                schedule_expr=schedule_expr,
+                schedule_timezone=schedule_timezone,
+                active=payload.active,
+                max_concurrency=None,
+                per_host_delay_ms=None,
+                retry_policy_json=json.dumps({}),
+                output_prefs_json=json.dumps(output_prefs),
+                job_filters_json=None,
+                collections_feed=source,
+                connection=conn,
+            )
+            settings["collections_feed_job_id"] = int(job.id)
+            source = db.update_source(int(source.id), {"settings_json": json.dumps(settings)}, connection=conn)
     except WatchlistSourceConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except _COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.error("collections_feeds_create_source_failed")
+    except (DatabaseError, *_COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS) as exc:
+        logger.error(failure_event)
         raise HTTPException(status_code=400, detail="feed_create_failed") from exc
 
-    try:
-        output_prefs = {"collections_origin": FEED_ORIGIN}
-        if payload.schedule_expr is None:
-            output_prefs = _ensure_collections_schedule(
-                output_prefs,
-                mode="hourly_then_daily",
-                daily_expr=_DEFAULT_DAILY_CRON,
-                promote_after_hours=24,
-            )
-        job = db.create_job(
-            name=f"Feed: {name}",
-            description=f"Collections feed subscription for {source.url}",
-            scope_json=json.dumps({"sources": [int(source.id)]}),
-            schedule_expr=schedule_expr,
-            schedule_timezone=schedule_timezone,
-            active=payload.active,
-            max_concurrency=None,
-            per_host_delay_ms=None,
-            retry_policy_json=json.dumps({}),
-            output_prefs_json=json.dumps(output_prefs),
-            job_filters_json=None,
-            collections_feed=source,
-        )
-    except _COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.error("collections_feeds_create_job_failed")
-        with contextlib.suppress(_COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS):
-            db.delete_source(int(source.id))
-        raise HTTPException(status_code=400, detail="feed_create_failed") from exc
-
-    settings["collections_feed_job_id"] = int(job.id)
-    try:
-        db.update_source(int(source.id), {"settings_json": json.dumps(settings)})
-        source = db.get_source(int(source.id))
-    except _COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS:
-        pass
     next_run = _compute_next_run(job.schedule_expr, job.schedule_timezone)
     if next_run:
         db.set_job_history(job_id=int(job.id), next_run_at=next_run)
@@ -580,6 +579,8 @@ async def update_feed_subscription(
         except (DatabaseError, *_COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS):
             logger.error("collections_feeds_schedule_sync_failed")
     else:
+        if tags is not None:
+            patch["tags"] = tags
         try:
             if payload.url is None:
                 source = db.update_source(feed_id, patch)
@@ -590,12 +591,6 @@ async def update_feed_subscription(
         except (DatabaseError, *_COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS) as exc:
             logger.error("collections_feeds_update_source_failed")
             raise HTTPException(status_code=400, detail="feed_update_failed") from exc
-        if tags is not None:
-            try:
-                db.set_source_tags(feed_id, tags)
-                source = db.get_source(feed_id)
-            except (DatabaseError, *_COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS):
-                logger.error("collections_feeds_update_tags_failed")
 
     response = _to_feed_response(source, job_row=job, settings=settings)
     if activity_patch:

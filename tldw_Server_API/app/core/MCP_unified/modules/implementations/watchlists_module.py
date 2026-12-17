@@ -2091,28 +2091,14 @@ class WatchlistsModule(BaseModule):
                     validated_settings, ensure_ascii=False
                 )
 
-            group_ids: list[int] | None = None
             if "group_ids" in args:
-                group_ids = list(dict.fromkeys(int(gid) for gid in args["group_ids"]))
-                for gid in group_ids:
-                    db.get_group(gid)
-
-            watchlist_id: int | None = None
+                patch["group_ids"] = list(dict.fromkeys(int(gid) for gid in args["group_ids"]))
             if "watchlist_id" in args:
-                watchlist_id = int(args["watchlist_id"])
-                db.get_watchlist(watchlist_id)
-
-            if patch:
-                db.update_source(source_id, patch)
+                patch["watchlist_id"] = int(args["watchlist_id"])
             if "tags" in args:
-                clean_tags = list(dict.fromkeys(str(t).strip() for t in args["tags"]))
-                db.set_source_tags(source_id, clean_tags)
-            if group_ids is not None:
-                db.set_source_groups(source_id, group_ids)
-            if watchlist_id is not None:
-                db.add_source_to_watchlist(watchlist_id, source_id)
+                patch["tags"] = list(dict.fromkeys(str(t).strip() for t in args["tags"]))
 
-            updated = db.get_source(source_id)
+            updated = db.update_source(source_id, patch)
             return self._source_to_dict(db, updated, include_settings=True)
 
         updated_dict = await asyncio.to_thread(self._run_db_sync, context, _op)

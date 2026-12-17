@@ -145,12 +145,44 @@ class SQLiteConnectionPool(ConnectionPool):
                     conn = self._create_connection()
                     self._connections[thread_id] = conn
                     self._local.connection = conn
+                    # Media can open this handle before a schema check ever sees it.
+                    self._local.opened_file = self._file_identity()
                     self._thread_refs[thread_id] = weakref.ref(threading.current_thread())
                 else:
                     self._local.connection = self._connections[thread_id]
 
         connection: sqlite3.Connection = self._local.connection
         return connection
+
+    def _file_identity(self) -> tuple[str, int, int] | None:
+        if self._is_memory:
+            return None
+        path = _sqlite_file_path_from_uri(self.db_path) if self._use_uri else Path(self.db_path)
+        if path is None:
+            return None
+        try:
+            stat = path.stat()
+        except OSError:
+            # A missing or inaccessible path cannot be used to memoize schema setup.
+            return None
+        return str(path), stat.st_dev, stat.st_ino
+
+    def verify_file_identity(self) -> tuple[str, int, int] | None:
+        """Return the current file identity, retiring a replaced handle before schema checks."""
+        if self._is_memory:
+            return None
+        connection = self.get_connection()
+        current = self._file_identity()
+        if current is not None and current == getattr(self._local, "opened_file", None):
+            return current
+        if connection.in_transaction:
+            raise DatabaseError("SQLite database was replaced during an active transaction")
+        self.clear_thread_local_connection()
+        self.get_connection()
+        current = self._file_identity()
+        if current is None or current != self._local.opened_file:
+            raise DatabaseError("SQLite database changed during connection setup")
+        return current
 
     def _create_connection(self) -> sqlite3.Connection:
         """Create a new SQLite connection with optimal settings."""

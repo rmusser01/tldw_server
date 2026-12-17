@@ -258,7 +258,8 @@ class _CapturingPostgresBackend:
         self.executed.append(query)
         return QueryResult(rows=[], rowcount=0)
 
-    def get_table_info(self, table_name: str) -> list[dict[str, Any]]:
+    def get_table_info(self, table_name: str, connection: Any = None) -> list[dict[str, Any]]:
+        assert connection is self
         if table_name == "scrape_jobs":
             return [
                 {"name": "wf_schedule_id"},

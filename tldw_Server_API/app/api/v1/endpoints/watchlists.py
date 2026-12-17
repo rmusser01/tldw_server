@@ -2239,27 +2239,20 @@ async def create_source(
             source_type=str(payload.source_type),
             active=payload.active,
             settings_json=(json.dumps(payload.settings) if payload.settings else None),
-            tags=payload.tags or [],
-            group_ids=group_ids or [],
+            tags=payload.tags,
+            group_ids=group_ids,
             watchlist_id=payload.watchlist_id,
+            replace_associations=True,
         )
-        # Ensure tags reflect payload even when source pre-exists (idempotent create)
-        if payload.tags is not None:
-            try:
-                tags = db.set_source_tags(row.id, payload.tags)
-                row.tags = tags  # type: ignore[attr-defined]
-            except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-                pass
-        if payload.group_ids is not None:
-            with contextlib.suppress(_WATCHLISTS_NONCRITICAL_EXCEPTIONS):
-                db.set_source_groups(row.id, group_ids or [])
     except HTTPException:
         # Propagate validation/HTTP errors unchanged
         raise
     except WatchlistSourceConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except _DatabaseError as exc:
+        raise HTTPException(status_code=500, detail="source_create_failed") from exc
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"create_source failed: {e}")
+        logger.error("create_source failed: error_type={}", type(e).__name__)
         raise HTTPException(status_code=400, detail="source_create_failed") from e
     source = _source_response_from_row(db, row)
     record_watchlist_source_created(user_id=current_user.id, source=source)
@@ -2947,9 +2940,8 @@ async def update_source(
             # A type-only edit can also normalize a previously stored YouTube URL.
             patch["url"] = normalized
             activity_patch["url"] = normalized
-    group_ids = patch.pop("group_ids", None)
-    if group_ids is not None:
-        group_ids = _validate_group_ids(db, group_ids)
+    if payload.group_ids is not None:
+        patch["group_ids"] = _validate_group_ids(db, payload.group_ids)
     if "settings" in patch:
         patch["settings_json"] = json.dumps(patch.pop("settings")) if patch.get("settings") is not None else None
     # Coerce pydantic types to primitives for DB layer
@@ -2960,21 +2952,12 @@ async def update_source(
         row = db.update_source(source_id, patch, expected_source=existing if editing_feed_address else None)
     except WatchlistSourceConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    # tags replacement
-    if payload.tags is not None:
-        try:
-            tags = db.set_source_tags(source_id, payload.tags)
-            row.tags = tags  # type: ignore[attr-defined]
-        except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-            pass
-    if group_ids is not None:
-        try:
-            db.set_source_groups(source_id, group_ids)
-        except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-            logger.exception(
-                "watchlists.update_source: failed to set source groups "
-                f"(source_id={source_id}, group_ids={group_ids})"
-            )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="source_not_found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="source_update_failed") from exc
+    except (_DatabaseError, RuntimeError, sqlite3.Error) as exc:
+        raise HTTPException(status_code=500, detail="source_update_failed") from exc
     source = _source_response_from_row(db, row)
     if activity_patch:
         record_watchlist_source_updated(
