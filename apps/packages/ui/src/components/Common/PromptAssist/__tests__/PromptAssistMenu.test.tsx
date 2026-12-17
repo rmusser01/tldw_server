@@ -47,6 +47,46 @@ describe("PromptAssistMenu", () => {
     expect(trigger.parentElement).not.toContainElement(actions)
   })
 
+  // Improve instructions opens this overlay from the Instructions sheet: at z-50 it sat under
+  // antd's modal layer (z-index 1000) and could not be clicked.
+  it("lifts its body-level upward overlay above an open sheet", async () => {
+    const user = userEvent.setup()
+    render(
+      <PromptAssistMenu
+        draft="Draft"
+        capability="supported"
+        modelSelection={{ selected_model: "auto" }}
+        onImproveNow={vi.fn()}
+        onReviewChanges={vi.fn()}
+        placement="top"
+      />
+    )
+    await user.click(screen.getByRole("button", { name: "Improve prompt" }))
+    const actions = screen.getByRole("group", { name: "Prompt improvement actions" })
+    expect(actions.parentElement).toBe(document.body)
+    expect(actions).toHaveClass("z-[1100]")
+    expect(actions).not.toHaveClass("z-50")
+  })
+
+  it("shows its name beside the icon when placed among labelled Tools controls", () => {
+    render(
+      <PromptAssistMenu
+        draft="Draft"
+        capability="supported"
+        modelSelection={{ selected_model: "auto" }}
+        onImproveNow={vi.fn()}
+        onReviewChanges={vi.fn()}
+        compact
+        showLabel
+        placement="top"
+      />
+    )
+
+    const trigger = screen.getByRole("button", { name: "Improve prompt" })
+    expect(trigger).toHaveTextContent("Improve prompt")
+    expect(trigger).not.toHaveClass("w-11")
+  })
+
   // CC-07 (#3101): the 44px bordered trigger outweighed Send on desktop.
   it("keeps the compact trigger a 32px ghost icon beside Send on wider screens", () => {
     render(

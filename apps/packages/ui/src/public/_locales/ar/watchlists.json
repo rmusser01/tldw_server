@@ -7840,5 +7840,422 @@
   },
   "setupWizard_startModes_starterPack": {
     "message": "البدء من حزمة مبدئية"
+  },
+  "setupWizard_dailyName": {
+    "message": "موجز يومي"
+  },
+  "setupWizard_startDaily": {
+    "message": "إنشاء موجز يومي"
+  },
+  "overview_pipelineSetup_briefing_relevance": {
+    "message": "تؤثر الإعدادات في أسلوب الكتابة. حدّد الموضوعات من المراقبات ← عوامل التصفية في الوضع المتقدم."
+  },
+  "overview_pipelineSetup_test_manualReady": {
+    "message": "اكتمل الاختبار. احفظ للتشغيل اليدوي ثم اختر التشغيل الآن من المراقبات."
+  },
+  "overview_pipelineSetup_test_manualReview": {
+    "message": "لا يبدأ الحفظ فحصًا تلقائيًا. اختر التشغيل الآن من المراقبات لإنشاء تقرير بإعدادات التسليم المحددة."
+  },
+  "overview_pipelineSetup_activate_saveFailed": {
+    "message": "تعذر حفظ المراقبة. {{message}}"
+  },
+  "overview_pipelineSetup_manualSaved": {
+    "message": "تم الحفظ للتشغيل اليدوي. اختر التشغيل الآن من المراقبات."
+  },
+  "overview_pipelineSetup_feedSearch": {
+    "message": "البحث عن موجز بالاسم أو الرابط"
+  },
+  "overview_pipelineSetup_feedCount": {
+    "message": "المعروض {{visible}} / {{total}} · المحدد {{count}}"
+  },
+  "overview_pipelineSetup_processing_text": {
+    "message": "يُحمّل القالب {{template}} بالاسم. قد تؤثر التعديلات في التقارير القادمة. قد لا يلزم نموذج لغوي."
+  },
+  "overview_pipelineSetup_processing_audio": {
+    "message": "خدمة الصوت {{provider}} · النموذج {{model}} · عينة حتى 60 ثانية. أوقف الصوت للحصول على نص فقط."
+  },
+  "overview_pipelineSetup_processing_default": {
+    "message": "إعداد الخادم الافتراضي"
+  },
+  "overview_pipelineSetup_processing_noSpeech": {
+    "message": "الاختبار النصي لا يستخدم تحويل النص إلى كلام."
+  },
+  "overview_pipelineSetup_processing_unknown": {
+    "message": "التكلفة والذاكرة غير معروفتين. لم يتم التحقق من التوفر والمعالجة المحلية. قد تتلقى خدمات خارجية محتوى المصادر."
+  },
+  "overview_pipelineSetup_manualSave": {
+    "message": "حفظ للتشغيل اليدوي"
+  },
+  "overview_manualSaved": {
+    "message": "حُفظ للتشغيل اليدوي دون فحص تلقائي. اختر «تشغيل الآن» من المراقبات لإنشاء تقرير."
+  },
+  "overview_scheduledNext": {
+    "message": "تمت جدولة الموجز. الفحص المحلي التالي {{date}}. الإصدارات متاحة في التقارير."
+  },
+  "overview_scheduledSaved": {
+    "message": "تمت جدولة الموجز. راجع المراقبات للتشغيل التالي والتقارير للإصدارات."
+  },
+  "overview_editFuture": {
+    "message": "تعديل الموجزات القادمة"
+  },
+  "overview_openMonitors": {
+    "message": "فتح المراقبات"
+  },
+  "overview_dismissReceipt": {
+    "message": "إغلاق"
+  },
+  "alerts_trial_action": {
+    "message": "اختبار على عناصر حديثة"
+  },
+  "alerts_trial_limit": {
+    "message": "يختبر حتى 50 عنصرًا جُمعت حديثًا دون إنشاء قاعدة أو إدخال في الوارد أو إشعار."
+  },
+  "alerts_trial_error": {
+    "message": "تعذر الاختبار. راجع النمط وبسّط التعبير النمطي وأعد المحاولة."
+  },
+  "alerts_trial_counts": {
+    "message": "فُحص {{checked}} · ضمن النطاق {{eligible}} · تطابق {{matched}}"
+  },
+  "alerts_trial_empty": {
+    "message": "لا مدخلات حديثة. راجع تشغيل المراقبات في النشاط."
+  },
+  "alerts_trial_scope": {
+    "message": "لا يفي أي مصدر في العينة بالقيود. راجع الوسوم ومعرّفات المصادر."
+  },
+  "alerts_trial_quiet": {
+    "message": "لا تطابقات في العينة. جرّب عبارة أقصر أو «يحتوي على»."
+  },
+  "alerts_feedIds": {
+    "message": "معرّفات المصادر"
+  },
+  "alerts_feedTypes": {
+    "message": "أنواع المصادر"
+  },
+  "alerts_urlContains": {
+    "message": "رابط المصدر يحتوي على"
+  },
+  "alerts_fixedScope": {
+    "message": "قيود المصادر (للقراءة فقط)"
+  },
+  "alerts_monitoringDescription": {
+    "message": "تُفحص العناصر الجديدة عند جمعها. توضح الخطورة مدى الأهمية دون تغيير الجدول. ظهور تطابق في الوارد لا يؤكد التسليم. يتوقف تسجيل التطابقات الجديدة حتى تعيد تمكين القاعدة."
+  },
+  "alerts_checkMonitors": {
+    "message": "مراجعة جداول المراقبات"
+  },
+  "alerts_checkActivity": {
+    "message": "مراجعة النشاط"
+  },
+  "alerts_matchHelp": {
+    "message": "الكيان والتصنيف تسميتان نصيتان. اختيار Regex في أحد الحقلين يفعّل التعبيرات النمطية. تتجاهل مطابقتا «يحتوي على» وRegex حالة الأحرف افتراضيًا. تُجمع العناوين والملخصات والمحتوى والروابط ووسوم العناصر بفواصل أسطر للمطابقة. افصل وسوم المصادر بفواصل لقبول أي منها."
+  },
+  "alerts_resume": {
+    "message": "استئناف الإشعارات"
+  },
+  "alerts_snooze": {
+    "message": "كتم لمدة ٢٤ ساعة"
+  },
+  "alerts_until": {
+    "message": "الإشعارات مكتومة حتى {{time}}"
+  },
+  "alerts_muteHint": {
+    "message": "احفظ للتطبيق. تستمر التطابقات بالظهور في الوارد أثناء الكتم."
+  },
+  "alerts_history": {
+    "message": "سجل التطابقات"
+  },
+  "jobs_form_templateResolution": {
+    "message": "تُحمّل التقارير المجدولة القالب بالاسم. تؤثر تعديلاته في التقارير القادمة حتى لو حُفظ إصدار سابق."
+  },
+  "jobs_scope_incomplete": {
+    "message": "تعذر تحميل بعض المصادر. قد تكون القائمة ناقصة."
+  },
+  "jobs_cloneReview": {
+    "message": "أُنشئت نسخة متوقفة بالنطاق والفلاتر والجدول والمخرجات نفسها. أُزيل مستلمو البريد وعُطّل التسليم بالبريد وChatbook. راجع قبل التمكين."
+  },
+  "filters_conditionalSummary": {
+    "message": "للجمع {{ingestable}}، مستبعد {{filtered}}، يعتمد {{count}} على سياسة التضمين الموروثة."
+  },
+  "filters_noMatch": {
+    "message": "لا قاعدة مطابقة"
+  },
+  "filters_dependent": {
+    "message": "تعتمد {{count}} عينة على سياسة التضمين الموروثة. اختر سياسة في الفلاتر لتحديد النتيجة."
+  },
+  "filters_includePolicy": {
+    "message": "عند وجود قواعد تضمين"
+  },
+  "filters_inherit": {
+    "message": "وراثة سياسة المؤسسة أو الخادم"
+  },
+  "filters_require": {
+    "message": "اشتراط مطابقة قاعدة تضمين"
+  },
+  "filters_optional": {
+    "message": "السماح بالعناصر غير المطابقة"
+  },
+  "filters_policyHelp": {
+    "message": "تُطبّق أول مطابقة حسب الأولوية. لا تُعد العلامة تضمينًا. تظل قواعد التضمين المعطلة مفعّلة للسياسة. يستند التقدير المحلي إلى حقول العينة فقط. قد تختلف مطابقة التواريخ والتعبيرات النمطية على الخادم."
+  },
+  "items_batch_report": {
+    "message": "تقرير من {{count}}"
+  },
+  "items_batch_pageOnly": {
+    "message": "يُمسح التحديد عند تغيير الصفحة أو الفلاتر. تبقى قائمة انتظار التقرير محفوظة."
+  },
+  "items_batch_singleRun": {
+    "message": "اختر تحديثات من تشغيل واحد لإنشاء تقرير."
+  },
+  "items_reportIncluded": {
+    "message": "أُضيف إلى قائمة انتظار التقرير."
+  },
+  "items_reportRemoved": {
+    "message": "أُزيل من قائمة انتظار التقرير."
+  },
+  "items_reportQueueError": {
+    "message": "تعذر تحديث قائمة انتظار التقرير."
+  },
+  "items_reportQueue": {
+    "message": "قائمة انتظار التقرير"
+  },
+  "items_removeFromReportQueue": {
+    "message": "إزالة من قائمة انتظار التقرير"
+  },
+  "items_addToReportQueue": {
+    "message": "إضافة إلى قائمة انتظار التقرير"
+  },
+  "items_seedAlert": {
+    "message": "إنشاء تنبيه من المقال"
+  },
+  "reports_builder_queuedCount": {
+    "message": "تحديثات في الانتظار {{count}}"
+  },
+  "reports_builder_sourceCount": {
+    "message": "عدد المصادر {{count}}"
+  },
+  "reports_builder_excludedCount": {
+    "message": "تحديثات خارج الانتظار {{count}}"
+  },
+  "reports_only": {
+    "message": "الحفظ في التقارير فقط. البريد وChatbook والصوت معطّلة."
+  },
+  "reports_templateMissing": {
+    "message": "القالب غير متاح. اختر قالبًا آخر أو استعد الإصدار المحدد."
+  },
+  "reports_uncertain": {
+    "message": "تعذر تأكيد الإنشاء. راجع التقارير قبل إعادة المحاولة."
+  },
+  "reports_changed": {
+    "message": "تغيّرت المدخلات أو تعذر تحميلها. راجع التحديد كاملًا قبل إنشاء التقرير."
+  },
+  "reports_refreshInputs": {
+    "message": "إعادة تحميل التحديثات"
+  },
+  "reports_sample": {
+    "message": "عرض {{shown}} من {{total}}"
+  },
+  "reports_less": {
+    "message": "عرض أول ثمانية"
+  },
+  "reports_all": {
+    "message": "عرض كل التحديثات"
+  },
+  "reports_fixedCount": {
+    "message": "التحديثات المحددة {{count}}"
+  },
+  "reports_coverage": {
+    "message": "النص متاح {{text}} · ملخص فقط {{summaries}} · بلا نص {{missing}} · بلا رابط {{origin}}"
+  },
+  "reports_unverified": {
+    "message": "راجع لقطة الأدلة بعد الإنشاء. لم يتم التحقق من الادعاءات."
+  },
+  "reports_basicChecks": {
+    "message": "نجحت الفحوص الأساسية"
+  },
+  "reports_otherUpdates": {
+    "message": "خارج التحديد {{count}}"
+  },
+  "outputs_audioRetry": {
+    "message": "افتح النشاط لفحص مرحلة الصوت الأصلية وإعادة المحاولة عند توفرها."
+  },
+  "outputs_openActivity": {
+    "message": "فتح النشاط"
+  },
+  "outputs_loadingOriginals": {
+    "message": "جارٍ فحص المدخلات الأصلية…"
+  },
+  "outputs_missingOriginals": {
+    "message": "المدخلات الأصلية غير متاحة. أعد تحديد التحديثات لإنشاء تقرير جديد."
+  },
+  "outputs_reselect": {
+    "message": "تحديد التحديثات"
+  },
+  "outputs_sameInputs": {
+    "message": "التحديثات الأصلية {{count}} · بلا إضافة أو حذف · {{format}} · إصدار القالب {{version}}"
+  },
+  "outputs_latest": {
+    "message": "الأحدث/الافتراضي"
+  },
+  "setup_scheduledSuccess": {
+    "message": "تمت جدولة الموجز. عدّل المصادر أو الفلاتر أو التسليم في المراقبات."
+  },
+  "setup_savedSuccess": {
+    "message": "حُفظت المراقبة. شغّلها أو عدّلها في المراقبات."
+  },
+  "items_descriptionRows": {
+    "message": "صفوف الوصف"
+  },
+  "alerts_ruleSaved": {
+    "message": "تم حفظ القاعدة · {{name}}"
+  },
+  "alerts_expired": {
+    "message": "انتهت الصلاحية · {{time}}"
+  },
+  "alerts_expires": {
+    "message": "تنتهي الصلاحية · {{time}}"
+  },
+  "alerts_stopMatching": {
+    "message": "إيقاف المطابقة (UTC)"
+  },
+  "alerts_stopHint": {
+    "message": "اتركه فارغًا للاستمرار بلا نهاية. يتوقف تسجيل التطابقات وإرسال الإشعارات عند انتهاء الصلاحية."
+  },
+  "alerts_notifier_logged": {
+    "message": "سُجّل محليًا"
+  },
+  "alerts_notifier_failed": {
+    "message": "تعذر التسجيل المحلي"
+  },
+  "alerts_notifier_skipped": {
+    "message": "تم التخطي لعدم بلوغ حد الخطورة"
+  },
+  "alerts_notifier_batched": {
+    "message": "في انتظار الملخص"
+  },
+  "alerts_notifier_error": {
+    "message": "خطأ في خدمة الإشعارات"
+  },
+  "alerts_notifier_snoozed": {
+    "message": "كان مكتومًا عند المطابقة"
+  },
+  "alerts_notifier_unknown": {
+    "message": "النتيجة غير معروفة"
+  },
+  "alerts_notifier_label": {
+    "message": "إشعار"
+  },
+  "alerts_invalidExpiry": {
+    "message": "اختر وقتًا مستقبليًا بالتوقيت العالمي أو امسح تاريخ الانتهاء."
+  },
+  "items_batch_chooseScope": {
+    "message": "اختر قائمة مراقبة قبل دمج التحديثات من عمليات تشغيل مختلفة."
+  },
+  "reports_evidence_origin": {
+    "message": "{{source}} · التشغيل رقم {{run}} · المراقبة رقم {{job}}"
+  },
+  "reports_reviewSelection": {
+    "message": "مراجعة التحديد في التحديثات"
+  },
+  "reports_combined": {
+    "message": "عدد عمليات التشغيل {{count}} ({{runs}}). يُحفظ التقرير ضمن التشغيل رقم {{primary}} ويشمل المقالات المحددة فقط."
+  },
+  "reports_itemRun": {
+    "message": "التشغيل رقم {{id}}"
+  },
+  "assist_loading": {
+    "message": "جارٍ التحقق من النماذج المهيأة…"
+  },
+  "assist_unavailable": {
+    "message": "لا يوجد نموذج مهيأ متاح. أدخل عبارة يدويًا أو راجع إعدادات النماذج."
+  },
+  "assist_retry": {
+    "message": "إعادة المحاولة"
+  },
+  "assist_privacy": {
+    "message": "أرسل السؤال أدناه فقط إلى النموذج المحدد. قد يكون المزوّد خارجيًا وقد يفرض رسومًا. تجنّب التفاصيل الخاصة."
+  },
+  "assist_model": {
+    "message": "المزوّد والنموذج"
+  },
+  "assist_choose": {
+    "message": "اختر نموذجًا"
+  },
+  "assist_question": {
+    "message": "ماذا تريد أن تتابع؟"
+  },
+  "assist_send": {
+    "message": "إرسال السؤال"
+  },
+  "assist_failed": {
+    "message": "لا يوجد اقتراح مناسب. بسّط السؤال أو اكتب عبارة بنفسك."
+  },
+  "assist_review": {
+    "message": "اختر عبارة لاستبدال النمط بكلمة مفتاحية ومطابقة «يحتوي على». لا تتوفر الاستثناءات والتوقيت والشروط المركبة. اختبر قبل الحفظ."
+  },
+  "assist_phrase": {
+    "message": "العبارة المقترحة {{number}}"
+  },
+  "assist_use": {
+    "message": "استخدام العبارة"
+  },
+  "assist_remove": {
+    "message": "إزالة"
+  },
+  "assist_close": {
+    "message": "إغلاق الاقتراحات"
+  },
+  "assist_open": {
+    "message": "اقتراح عبارة بالذكاء الاصطناعي"
+  },
+  "draft_unavailable": {
+    "message": "تخزين المسودات غير متاح. أبقِ المحرر مفتوحًا للاحتفاظ بالتغييرات."
+  },
+  "draft_unsafe": {
+    "message": "أزل بيانات الاعتماد أو الروابط الخاصة قبل حفظ المسودة."
+  },
+  "draft_invalid": {
+    "message": "انتهت صلاحية المسودة أو أصبحت غير صالحة."
+  },
+  "draft_restored": {
+    "message": "تمت استعادة المسودة. راجع التغييرات قبل الإرسال."
+  },
+  "draft_notice": {
+    "message": "تبقى المسودات المحفوظة في علامة التبويب هذه لمدة تصل إلى 24 ساعة. لا تضع فيها أسرارًا."
+  },
+  "draft_save": {
+    "message": "حفظ المسودة في علامة التبويب هذه"
+  },
+  "draft_resume": {
+    "message": "استئناف المسودة"
+  },
+  "draft_discard": {
+    "message": "حذف المسودة"
+  },
+  "draft_saved": {
+    "message": "حُفظت المسودة في {{date}}."
+  },
+  "draft_reportFields": {
+    "message": "يُحفظ العنوان وإعدادات التقرير. افتح التشغيل نفسه أو حدّد المقالات نفسها للاستئناف. راجع المدخلات الحالية قبل الإنشاء."
+  },
+  "draft_briefingFields": {
+    "message": "يُحفظ اختيار المصادر الحالية والجدول وإعدادات الكتابة. راجع المصادر بعد الاستعادة. لا تُحفظ الروابط أو إعدادات التسليم أو الأصوات أو المزوّدون أو نتائج الاختبار. راجع المسودات المختبرة في المراقبات قبل إنشاء مسودة أخرى."
+  },
+  "reports_combined_one": {
+    "message": "عدد عمليات التشغيل {{count}} ({{runs}}). يُحفظ التقرير ضمن التشغيل رقم {{primary}} ويشمل المقالات المحددة فقط."
+  },
+  "reports_sourceChoice": {
+    "message": "ما التحديثات التي تريد تضمينها في التقرير؟"
+  },
+  "alerts_exactHint": {
+    "message": "النص المجمّع بالكامل مع مراعاة حالة الأحرف"
+  },
+  "alerts_caseHint": {
+    "message": "يتجاهل حالة الأحرف تلقائيًا."
+  },
+  "reports_fixedCount_one": {
+    "message": "عدد التحديثات المحددة {{count}}"
+  },
+  "filters_policyUnknown": {
+    "message": "Depends on inherited policy"
   }
 }

@@ -47,10 +47,13 @@ from tldw_Server_API.app.core.AuthNZ.account_lock_errors import (
 from tldw_Server_API.app.core.AuthNZ.crypto_utils import (
     derive_hmac_key,
     derive_hmac_key_candidates,
-    prepare_current_hmac_keys,
-    prepare_hmac_keys,
 )
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool, reset_db_pool
+from tldw_Server_API.app.core.AuthNZ.database import (
+    DatabasePool,
+    await_cancellation_safe_cleanup,
+    get_db_pool,
+    reset_db_pool,
+)
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseConcurrencyConflict,
@@ -942,6 +945,8 @@ class SessionManager:
 
     async def _prepare_token_keys(self) -> None:
         """Warm all token sources, following settings replacement for the shared manager."""
+        from tldw_Server_API.app.core.AuthNZ.crypto_utils import prepare_current_hmac_keys, prepare_hmac_keys
+
         if getattr(self, "_provided_settings", None) is None and not getattr(self, "_external_db_pool", False):
             await prepare_current_hmac_keys()
         else:
@@ -2280,8 +2285,14 @@ async def get_session_manager() -> SessionManager:
         return services.session_manager
     async with services.session_manager_lock:
         if not services.session_manager:
-            manager = await asyncio.to_thread(SessionManager)
-            await manager.initialize()
+            # Keep the app lock until key-file access and compatibility KDFs
+            # finish, even if the caller is cancelled while the thread runs.
+            manager = await await_cancellation_safe_cleanup(asyncio.to_thread(SessionManager))
+            try:
+                await manager.initialize()
+            except BaseException:
+                await await_cancellation_safe_cleanup(manager.shutdown())
+                raise
             # Publish only after initialize() succeeds; a failure leaves nothing behind.
             services.session_manager = manager
     return services.session_manager

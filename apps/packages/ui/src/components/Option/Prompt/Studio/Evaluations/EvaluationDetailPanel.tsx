@@ -13,6 +13,7 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 import { getEvaluation, type PromptStudioEvaluation } from "@/services/prompt-studio"
 import { Badge } from "@/components/ui/primitives"
+import { UNAVAILABLE_STATE_LABEL } from "@/design-system/states"
 
 type EvaluationDetailPanelProps = {
   open: boolean
@@ -26,6 +27,7 @@ export const EvaluationDetailPanel: React.FC<EvaluationDetailPanelProps> = ({
   onClose
 }) => {
   const { t } = useTranslation(["settings", "common"])
+  const unavailableLabel = t("common:unavailable", { defaultValue: UNAVAILABLE_STATE_LABEL })
 
   // Fetch evaluation with auto-refresh for running evaluations
   const { data: evaluationResponse, isLoading } = useQuery({
@@ -270,7 +272,7 @@ export const EvaluationDetailPanel: React.FC<EvaluationDetailPanelProps> = ({
                 defaultValue: "Test Cases"
               })}
             >
-              {evaluation.test_case_ids?.length ?? "Unavailable"}
+              {evaluation.test_case_ids?.length ?? unavailableLabel}
             </Descriptions.Item>
             <Descriptions.Item
               label={t("managePrompts.studio.evaluations.created", {
@@ -288,13 +290,13 @@ export const EvaluationDetailPanel: React.FC<EvaluationDetailPanelProps> = ({
             </Descriptions.Item>
           </Descriptions>
 
-          {!hasMetrics && <p>Metrics: <span>Unavailable</span></p>}
+          {!hasMetrics && <p>Metrics: <span>{unavailableLabel}</span></p>}
 
           {/* Each recorded model has its own public names and parameters. */}
-          {configs.length === 0 ? <p>Model Configuration: <span>Unavailable</span></p> : configs.map((config, index) => {
+          {configs.length === 0 ? <p>Model Configuration: <span>{unavailableLabel}</span></p> : configs.map((config, index) => {
             const names = [
-              { key: "provider", label: "Provider", children: config.provider ?? config.api_name ?? "Unavailable" },
-              { key: "model", label: "Model", children: config.model_name ?? config.model ?? "Unavailable" }
+              { key: "provider", label: "Provider", children: config.provider ?? config.api_name ?? unavailableLabel },
+              { key: "model", label: "Model", children: config.model_name ?? config.model ?? unavailableLabel }
             ]
             const parameters = ([
               ["temperature", "Temperature"], ["max_tokens", "Max Tokens"], ["top_p", "Top P"],

@@ -336,49 +336,82 @@ def test_invalid_llamacpp_settings_disable_only_the_handler(monkeypatch: pytest.
 
 
 @pytest.mark.asyncio
-async def test_init_embeddings_dim_check_strict_mode_reraises_mismatch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    startup_heavy = _import_startup_heavy_init()
+@pytest.mark.parametrize("native", [False, True], ids=["list", "ndarray"])
+@pytest.mark.parametrize("strict", [False, True], ids=["advisory", "strict"])
+@pytest.mark.parametrize("case", ["match", "mismatch", "empty", "missing_matrix", "missing_result", "unreadable", "list_error"])
+async def test_startup_embedding_dimension_check(monkeypatch, native, strict, case):
+    import numpy as np
+    from chromadb.errors import NotFoundError
 
-    class _FakeCollection:
-        name = "docs"
-        metadata = {"embedding_dimension": 3}
+    class IndexedMatrix(np.ndarray):
+        def tolist(self):
+            raise AssertionError("startup should only inspect the first row")
 
-        def get(self, *, limit, include):
-            assert limit == 1
-            assert include == ["embeddings"]
-            return {"embeddings": [[1.0, 2.0]]}
+        def __iter__(self):
+            raise AssertionError("startup should not iterate the matrix")
 
-    class _FakeClient:
-        def list_collections(self):
-            return [_FakeCollection()]
+    startup = _import_startup_heavy_init()
+    rows = [] if case == "empty" else [[1.0, 2.0, 3.0]]
+    collection = SimpleNamespace(name="docs", metadata={"embedding_dimension": 4 if case == "mismatch" else 3})
 
-        def get_collection(self, *, name):
-            assert name == "docs"
-            return _FakeCollection()
+    def get(*, limit, include):
+        assert (limit, include) == (1, ["embeddings"])
+        if case == "unreadable":
+            raise NotFoundError("missing collection")
+        if case == "missing_result":
+            return {}
+        if case == "missing_matrix":
+            return {"ids": ["a"], "embeddings": None}
+        return {"ids": ["a"] if rows else [], "embeddings": np.array(rows).view(IndexedMatrix) if native else rows}
 
-    class _FakeChromaDBManager:
-        def __init__(self, *, user_id, user_embedding_config):
-            assert user_id == "1"
-            assert user_embedding_config["AUTH_MODE"] == "single_user"
-            self.client = _FakeClient()
+    collection.get = get
+    manager = MagicMock()
+    manager.client.list_collections.return_value = [collection]
+    if case == "list_error":
+        manager.client.list_collections.side_effect = OSError("cannot list collections")
+    manager.client.get_collection.return_value = collection
+    config = ModuleType("tldw_Server_API.app.core.config")
+    config.settings = {"AUTH_MODE": "single_user", "SINGLE_USER_FIXED_ID": "1"}
+    chroma = ModuleType("tldw_Server_API.app.core.Embeddings.ChromaDB_Library")
+    chroma.ChromaDBManager = MagicMock(return_value=manager)
+    monkeypatch.setitem(sys.modules, config.__name__, config)
+    monkeypatch.setitem(sys.modules, chroma.__name__, chroma)
+    monkeypatch.setenv("EMBEDDINGS_STARTUP_DIM_CHECK_ENABLED", "true")
+    monkeypatch.setenv("EMBEDDINGS_DIM_CHECK_STRICT", str(strict))
+    messages = []
+    monkeypatch.setattr(startup, "logger", SimpleNamespace(**dict.fromkeys(
+        ("info", "warning", "error", "exception", "debug"), messages.append
+    )))
 
-        def close(self) -> None:
-            return None
+    failed = case in {"missing_matrix", "missing_result", "unreadable", "list_error", "mismatch"}
+    if strict and failed:
+        with pytest.raises(RuntimeError, match="EMBEDDINGS_STARTUP_DIM_CHECK_FAILED"):
+            await startup._init_embeddings_dim_check(deferred=False)
+    else:
+        await startup._init_embeddings_dim_check(deferred=False)
+    chroma.ChromaDBManager.assert_called_once_with(user_id="1", user_embedding_config=config.settings)
+    manager.close.assert_called_once_with()
+    assert any("OK" in msg for msg in messages) is not failed
+    if case == "mismatch":
+        assert any("expected=4, actual=3" in msg for msg in messages)
+    if case in {"missing_matrix", "missing_result", "unreadable", "list_error"}:
+        assert any("user=1" in msg for msg in messages)
 
-    config_module = ModuleType("tldw_Server_API.app.core.config")
-    config_module.settings = {"AUTH_MODE": "single_user", "SINGLE_USER_FIXED_ID": "1"}
-    chroma_module = ModuleType("tldw_Server_API.app.core.Embeddings.ChromaDB_Library")
-    chroma_module.ChromaDBManager = _FakeChromaDBManager
-    monkeypatch.setitem(sys.modules, "tldw_Server_API.app.core.config", config_module)
-    monkeypatch.setitem(
-        sys.modules,
-        "tldw_Server_API.app.core.Embeddings.ChromaDB_Library",
-        chroma_module,
-    )
+
+@pytest.mark.asyncio
+async def test_startup_dimension_check_reads_native_collection(monkeypatch, tmp_path):
+    from tldw_Server_API.app.core import config
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+
+    config_values = {"USER_DB_BASE_DIR": str(tmp_path), "AUTH_MODE": "single_user", "SINGLE_USER_FIXED_ID": "1"}
+    monkeypatch.setattr(config, "settings", config_values)
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
     monkeypatch.setenv("EMBEDDINGS_STARTUP_DIM_CHECK_ENABLED", "true")
     monkeypatch.setenv("EMBEDDINGS_DIM_CHECK_STRICT", "true")
+    with ChromaDBManager(user_id="1", user_embedding_config=config_values) as manager:
+        collection = manager.get_or_create_collection("dimension-check", collection_metadata={"embedding_dimension": 4})
+        collection.add(ids=["first"], embeddings=[[0.0, 0.25, 0.5]])
+        assert collection.get(include=["embeddings"])["embeddings"].shape == (1, 3)
 
     with pytest.raises(RuntimeError, match="EMBEDDINGS_STARTUP_DIM_CHECK_FAILED"):
-        await startup_heavy._init_embeddings_dim_check(deferred=False)
+        await _import_startup_heavy_init()._init_embeddings_dim_check(deferred=False)

@@ -542,7 +542,11 @@ class NotesModule(BaseModule):
             raise ValueError("ChaChaNotes DB path not available in context")
         owner_user_id = str(getattr(context, "user_id", "") or "").strip()
         client_id = owner_user_id or f"mcp_notes_{self.config.name}"
-        return CharactersRAGDB(db_path=chacha_path, client_id=client_id)
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+
+        product = CharactersRAGDB(db_path=chacha_path, client_id=client_id)
+        require_existing_product_owner(product)
+        return product
 
     async def _search_notes(self, args: dict[str, Any], context: Any | None) -> dict[str, Any]:
         query: str = args.get("query")

@@ -2,6 +2,7 @@ import i18n from "i18next"
 import { formatErrorMessage } from "@/utils/format-error-message"
 import { parseBillingLimitError } from "@/utils/billing-error"
 import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
+import { getChatRequestScopeChangedCopy } from "@/utils/chat-error-copy"
 import { ChatStreamTimeoutError } from "@/services/tldw/chat-timeouts"
 import { chatProviderFailureKind } from "@/utils/chat-model-readiness"
 
@@ -213,6 +214,9 @@ export const buildFriendlyErrorMessage = (
       serverRetryRequired: rawError.serverRetryRequired
     })
   }
+
+  const scopeChanged = getChatRequestScopeChangedCopy(rawError, translateErrorText)
+  if (scopeChanged) return encodeChatErrorPayload(scopeChanged)
 
   const providerFailure = getChatProviderErrorPayload(rawError, context)
   if (providerFailure) return encodeChatErrorPayload(providerFailure)

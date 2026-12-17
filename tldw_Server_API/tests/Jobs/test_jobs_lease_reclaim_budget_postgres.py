@@ -1034,7 +1034,9 @@ def test_postgres_concurrent_maintenance_reconciles_missed_dependent_cancellatio
         queue: str | None = None,
         owner_user_id: str | None = None,
         job_type: str | None = None,
+        conn: psycopg.Connection | None = None,
     ) -> int:
+        """Skip only the post-recovery call, retaining the original tick connection."""
         nonlocal reconciliation_attempts
         reconciliation_attempts += 1
         if reconciliation_attempts == 2:
@@ -1044,6 +1046,7 @@ def test_postgres_concurrent_maintenance_reconciles_missed_dependent_cancellatio
             queue=queue,
             owner_user_id=owner_user_id,
             job_type=job_type,
+            conn=conn,
         )
 
     monkeypatch.setattr(
@@ -1058,6 +1061,7 @@ def test_postgres_concurrent_maintenance_reconciles_missed_dependent_cancellatio
         lease_seconds=30,
         worker_id="terminalizer",
     ) is None
+    assert reconciliation_attempts == 2
     assert jm.get_job(int(parent["id"]))["status"] == "failed"
     assert jm.get_job(int(child["id"]))["status"] == "queued"
     assert _counter(jobs_pg_dsn, domain="lease-dependent-reconcile", job_type="child") == (1, 0, 0)

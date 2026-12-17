@@ -80,8 +80,22 @@ def _validate_auth_rg_startup_guards(app: Any) -> None:
 
 async def _get_session_manager() -> Any:
     from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
+    from tldw_Server_API.app.core.Utils.app_services import app_services
+    from tldw_Server_API.app.services.startup_rollback import on_startup_failure
 
-    return await get_session_manager()
+    services = app_services()
+    previous = services.session_manager
+    manager = await get_session_manager()
+    if manager is not previous:
+        async def release_manager() -> None:
+            if services.session_manager is manager:
+                try:
+                    await manager.shutdown()
+                finally:
+                    services.session_manager = None
+
+        on_startup_failure(release_manager)
+    return manager
 
 
 def _get_security_alert_dispatcher() -> Any:

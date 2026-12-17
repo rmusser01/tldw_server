@@ -20,14 +20,15 @@ import numpy as np
 from fastapi import HTTPException
 from loguru import logger
 
+from tldw_Server_API.app.core.Chunking import Chunker, ChunkerConfig
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths, get_user_media_db_path
 from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
+    ABTestArm,
     EmbeddingsABTestConfig,
     SignificanceMetric,
 )
-from tldw_Server_API.app.core.Chunking import Chunker, ChunkerConfig
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import ABTestCleanupResult, EvaluationsDatabase
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
@@ -47,6 +48,7 @@ from tldw_Server_API.app.core.Evaluations.metrics_retrieval import (
     mrr,
     ndcg,
     recall_at_k,
+    resolve_hybrid_alpha,
 )
 from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import RerankingStrategy
 from tldw_Server_API.app.core.testing import env_flag_enabled
@@ -270,20 +272,15 @@ async def _embed_texts(
     model: str,
     texts: list[str],
     metadata: dict[str, Any] | None = None,
+    dimensions: int | None = None,
 ) -> list[list[float]]:
     from tldw_Server_API.app.core.Embeddings.provider_runtime import (
         create_embeddings_batch_async,
     )
-    try:
-        vectors = await create_embeddings_batch_async(
-            texts=texts,
-            provider=provider,
-            model_id=model,
-            metadata=metadata,
-        )
-    except HTTPException as exc:  # the arm build and the vector queries (TASK-13950.221)
-        _raise_if_embeddings_refusal(exc)
-        raise
+    vectors = await create_embeddings_batch_async(
+        texts=texts, provider=provider, model_id=model, metadata=metadata,
+        **({"dimensions": dimensions} if dimensions is not None else {}),
+    )
     out: list[list[float]] = []
     for v in vectors:
         arr = np.array(v, dtype=np.float32)
@@ -292,6 +289,29 @@ async def _embed_texts(
             arr = arr / nrm
         out.append(arr.tolist())
     return out
+
+
+@contextlib.contextmanager
+def _translate_embedding_refusals():
+    try:
+        yield
+    except HTTPException as exc:
+        _raise_if_embeddings_refusal(exc)
+        raise
+
+
+async def _embed_arm(arm: ABTestArm, user_id: str, texts: list[str]) -> list[list[float]]:
+    return await _embed_texts(
+        arm.provider, arm.model, texts, metadata={"user_id": str(user_id)},
+        **({"dimensions": arm.dimensions} if arm.dimensions is not None else {}),
+    )
+
+
+async def _embed_arm_query(arm: ABTestArm, user_id: str, query: str) -> list[float]:
+    vectors = await _embed_arm(arm, user_id, [query])
+    if len(vectors) != 1 or not vectors[0]:
+        raise ValueError("Incomplete hybrid query embedding")
+    return vectors[0]
 
 
 def _get_model_revision(provider: str, model: str) -> dict[str, str | None]:
@@ -507,8 +527,8 @@ async def build_collections_vector_only(
                     metadatas.append(md)
 
             # Embed and store
-            user_metadata = {"user_id": str(user_id)}
-            vectors = await _embed_texts(arm.provider, arm.model, all_texts, metadata=user_metadata) if all_texts else []
+            with _translate_embedding_refusals():
+                vectors = await _embed_arm(arm, user_id, all_texts) if all_texts else []
             emb_dim = len(vectors[0]) if vectors else (arm.dimensions or 0)
 
             publish = None
@@ -604,6 +624,7 @@ async def run_vector_search_and_score(
     arm_collections: list[dict[str, str]],
     *,
     manager_factory: Any | None = None,
+    media_db: MediaDbLike | None = None,
     execution_id: str | None = None,
 ) -> dict[str, dict[str, float]]:
     """Run vector-only search across arms and compute metrics, storing results in DB.
@@ -650,6 +671,7 @@ async def run_vector_search_and_score(
         pending = [(idx, qid) for idx, qid in enumerate(qids) if (arm_id, qid) not in completed]
         if not pending:
             continue
+        arm = config.arms[i]
         vectors = []
         if search_mode == "vector":
             if manager is None:
@@ -658,10 +680,8 @@ async def run_vector_search_and_score(
                     user_id=str(user_id), embedding_config=_resolve_abtest_embedding_config(app_settings),
                     manager_factory=manager_factory,
                 )
-            arm = config.arms[i]
-            vectors = await _embed_texts(
-                arm.provider, arm.model, [texts[idx] for idx, _ in pending], metadata={"user_id": str(user_id)}
-            )
+            with _translate_embedding_refusals():
+                vectors = await _embed_arm(arm, user_id, [texts[idx] for idx, _ in pending])
             if len(vectors) != len(pending) or any(not len(vector) for vector in vectors):
                 raise EmbeddingsABTestRunError(f"Incomplete query embeddings for arm {arm_id}")
         for position, (q_idx, qid) in enumerate(pending):
@@ -670,14 +690,26 @@ async def run_vector_search_and_score(
             distances: list[list[float]] = [[]]
             metadatas: list[list[dict[str, Any]]] = [[]]
             documents: list[list[str]] = [[]]
+            retrieval_scores: list[float] | None = None
             rerank_scores_out: list[float] | None = None
             if search_mode == 'hybrid':
                 try:
-                    from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
+                    from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import (
+                        RagRunConfig,
+                        _serialize_result_document,
+                        run_rag_pipeline,
+                    )
                     result = await run_rag_pipeline(RagRunConfig.from_kwargs(
                         query=texts[q_idx],
                         search_mode='hybrid',
-                        hybrid_alpha=float(config.retrieval.hybrid_alpha or 0.7),
+                        hybrid_alpha=resolve_hybrid_alpha(config.retrieval.hybrid_alpha),
+                        evaluation_query_embedder=functools.partial(_embed_arm_query, arm, user_id),
+                        media_db=media_db,
+                        media_db_path=get_user_media_db_path(user_id) if media_db is None else None,
+                        sources=["media_db"],
+                        enable_cache=False,
+                        enable_generation=False,
+                        enable_reranking=False,
                         top_k=k,
                         index_namespace=collection_name,
                         user_id=str(user_id),
@@ -689,13 +721,14 @@ async def run_vector_search_and_score(
                         for error in (getattr(result, "errors", None) or [])
                     ):
                         raise RuntimeError("Hybrid pipeline reported a retrieval failure")
-                    for d in docs:
-                        md = d.metadata if isinstance(getattr(d, "metadata", None), dict) else {}
-                        doc_id = getattr(d, "id", None)
+                    for hit in docs:
+                        doc = _serialize_result_document(hit)
+                        md = doc["metadata"]
+                        doc_id = doc["id"]
                         ranked.append(str(doc_id) if doc_id is not None else str(md.get("media_id") or ""))
-                        metadatas[0].append(md if isinstance(md, dict) else {})
-                        documents[0].append(str(getattr(d, "content", "")))
-                        score = getattr(d, "score", None)
+                        metadatas[0].append(md)
+                        documents[0].append(str(doc["content"] or ""))
+                        score = doc["score"]
                         distances[0].append(1.0 - float(score) if score is not None else 0.0)
                 except HTTPException as exc:  # the hybrid query's Media DB vector search (TASK-13950.221)
                     _raise_if_embeddings_refusal(exc)
@@ -722,6 +755,7 @@ async def run_vector_search_and_score(
                     ranked = [str(x) for x in (ids[0] if ids else [])]
                 except _ABTEST_NONCRITICAL_EXCEPTIONS as e:
                     raise EmbeddingsABTestRunError(f"Vector retrieval failed for arm {arm_id}, query {qid}") from e
+                retrieval_scores = [1.0 - float(value) for value in distances[0]] if distances and distances[0] else None
                 # Optional rerank controlled by toggle
                 if getattr(config.retrieval, 're_ranker', None) and bool(getattr(config.retrieval, 'apply_reranker', False)):
                     from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import (
@@ -770,21 +804,23 @@ async def run_vector_search_and_score(
                         docs.append(d)
                         orig_scores.append(score)
                     # Default to original scores if reranker fails for any reason
-                    # Ensure non-empty scores when reranker is toggled on, to surface presence in exports
-                    rerank_scores_out = list(orig_scores) if orig_scores else [0.0]
+                    rerank_scores_out = list(orig_scores)
 
                     try:
                         rr = config.retrieval.re_ranker
                         strat = _map_strategy(getattr(rr, 'provider', None), getattr(rr, 'model', None)) if rr else RerankingStrategy.FLASHRANK
                         rconf = RerankingConfig(strategy=strat, top_k=k, model_name=(getattr(rr, 'model', None) if rr else None))
                         reranker = await asyncio.to_thread(create_reranker, strat, rconf)
-                        scored = await reranker.rerank(query=texts[q_idx], documents=docs, original_scores=orig_scores)
-                        new_scores = [float(item.rerank_score) for item in scored]
-                        ranked = [str(item.document.id) for item in scored]
-                        metadatas = [[item.document.metadata or {} for item in scored]]
-                        documents = [[item.document.content for item in scored]]
-                        rerank_scores_out = new_scores
-                        distances = [[1.0 - score for score in new_scores]]
+                        scored = await reranker.rerank(query=texts[q_idx], documents=list(docs), original_scores=list(orig_scores))
+                        by_chunk = {chunk_id: index for index, chunk_id in enumerate(ranked)}
+                        selection = [(by_chunk[str(item.document.id)], float(item.rerank_score)) for item in scored]
+                        ranked = [ranked[index] for index, _ in selection]
+                        metadatas = [[docs[index].metadata for index, _ in selection]]
+                        documents = [[docs[index].content for index, _ in selection]]
+                        if retrieval_scores is not None:
+                            retrieval_scores = [retrieval_scores[index] for index, _ in selection]
+                        rerank_scores_out = [score for _, score in selection]
+                        distances = [[1.0 - score for _, score in selection]]
                     except _ABTEST_NONCRITICAL_EXCEPTIONS as e:
                         logger.warning(f"Reranking failed; using original ordering: {e}")
             elapsed = (time.time() - start) * 1000.0
@@ -831,7 +867,7 @@ async def run_vector_search_and_score(
                 arm_id=arm_id,
                 query_id=qid,
                 ranked_ids=ranked,
-                scores=None,
+                scores=retrieval_scores,
                 metrics=metrics,
                 latency_ms=elapsed,
                 ranked_distances=(distances[0] if distances and distances[0] else None),
@@ -872,7 +908,7 @@ async def run_abtest_full(
         db.set_abtest_status(
             test_id, "running", stats_json={"progress": {"phase": 0.5}}, score_run=prefix,
         )
-        aggregates = await run_vector_search_and_score(db, config, test_id, user_id, arm_info, execution_id=execution_id)
+        aggregates = await run_vector_search_and_score(db, config, test_id, user_id, arm_info, execution_id=execution_id, media_db=media_db)
         sig = compute_significance(db, test_id, metric="ndcg", result_prefix=prefix)
         published = db.set_abtest_status(test_id, "completed", score_run=prefix, stats_json={
             "aggregates": aggregates, "significance": sig, "score_run": prefix, "progress": {"phase": 1.0}

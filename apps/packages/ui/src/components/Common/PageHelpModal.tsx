@@ -26,11 +26,13 @@ import { useShortcutConfig, formatShortcut } from "@/hooks/keyboard/useShortcutC
 import { isMac } from "@/hooks/keyboard/useKeyboardShortcuts"
 import { useStartTutorial } from "@/hooks/useStartTutorial"
 import { FEATURE_FLAGS, useFeatureFlag } from "@/hooks/useFeatureFlags"
-import { useHelpModal, useTutorialStore } from "@/store/tutorials"
+import { useHelpModal, useTutorialStore, type GuidePoint } from "@/store/tutorials"
+import { GuideQuestion } from "./GuideQuestion"
 import {
   getTutorialsForRoute,
   type TutorialDefinition
 } from "@/tutorials"
+import { getTutorialHelpPath } from "@/tutorials/help-path"
 
 // Register the English fallback only when this demand-loaded help surface arrives.
 const registerTutorialTranslations = () => {
@@ -61,7 +63,7 @@ type TabKey = "tutorials" | "shortcuts" | "glossary"
 interface TutorialListProps {
   tutorials: TutorialDefinition[]
   completedTutorials: string[]
-  onStart: (tutorialId: string) => void
+  onStart: (tutorialId: string, point?: GuidePoint) => boolean
 }
 
 const TutorialList: React.FC<TutorialListProps> = ({
@@ -71,6 +73,8 @@ const TutorialList: React.FC<TutorialListProps> = ({
 }) => {
   const { t } = useTranslation(["tutorials", "common"])
   const completedSet = new Set(completedTutorials)
+  const guideEnabled = useTutorialStore((state) => state.guideEnabled)
+  const setGuideEnabled = useTutorialStore((state) => state.setGuideEnabled)
 
   if (tutorials.length === 0) {
     return (
@@ -85,6 +89,15 @@ const TutorialList: React.FC<TutorialListProps> = ({
 
   return (
     <div className="space-y-2">
+      <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-text">
+        <input
+          type="checkbox"
+          checked={guideEnabled}
+          onChange={(event) => setGuideEnabled(event.target.checked)}
+        />
+        {t("tutorials:controls.avatarGuide", "Guide tours with an avatar")}
+      </label>
+      {guideEnabled && <GuideQuestion onStart={onStart} />}
       {tutorials.map((tutorial) => {
         const isCompleted = completedSet.has(tutorial.id)
         const Icon = tutorial.icon || GraduationCap
@@ -244,7 +257,7 @@ export type PageHelpModalProps = {
   modeNavigationEnabled?: boolean
   sidebarToggleEnabled?: boolean
   quickChatEnabled?: boolean
-  onStartTutorial?: (tutorialId: string) => boolean
+  onStartTutorial?: (tutorialId: string, point?: GuidePoint) => boolean
 }
 
 export function PageHelpModal({
@@ -272,13 +285,14 @@ export function PageHelpModal({
   const [compareEnabled] = useFeatureFlag(FEATURE_FLAGS.COMPARE_MODE)
 
   // Get tutorials for current route
+  const helpPath = getTutorialHelpPath(location.pathname, location.search)
   const availableTutorials = useMemo(
     () =>
-      getTutorialsForRoute(location.pathname, {
+      getTutorialsForRoute(helpPath, {
         completedTutorialIds: completedTutorials,
         includeLocked: true
       }),
-    [location.pathname, completedTutorials]
+    [helpPath, completedTutorials]
   )
 
   // Determine default tab based on available tutorials
@@ -340,6 +354,13 @@ export function PageHelpModal({
           {
             label: t("common:shortcuts.newChat", "Start new chat"),
             keys: formatShortcut(shortcuts.newChat)
+          },
+          {
+            label: t(
+              "common:shortcuts.navigateChatTurns",
+              "Previous or next message (focus Chat messages)"
+            ),
+            keys: "Alt + ↑ / ↓"
           },
           ...(scope === "sidepanel"
             ? [
@@ -514,11 +535,12 @@ export function PageHelpModal({
   }, [close])
 
   const handleStartTutorial = useCallback(
-    (tutorialId: string) => {
+    (tutorialId: string, point?: GuidePoint) => {
       const accepted = onStartTutorial
-        ? onStartTutorial(tutorialId)
-        : startTutorial(tutorialId)
+        ? point ? onStartTutorial(tutorialId, point) : onStartTutorial(tutorialId)
+        : startTutorial(tutorialId, undefined, point)
       if (accepted) close()
+      return accepted
     },
     [close, startTutorial, onStartTutorial]
   )
