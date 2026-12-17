@@ -33,7 +33,10 @@ _TOOL_SESSION_RULES_PACKS_GET = "rpg.sessions.rules_packs.get"
 _TOOL_SESSION_RULES_PACKS_REPLACE = "rpg.sessions.rules_packs.replace"
 _TOOL_RULES_LOOKUP = "rpg.rules.lookup"
 _TOOL_CONTEXT_BUILD = "rpg.context.build"
-_ROLL_TOOLS = {"rpg.dice.roll": RollRequest, "rpg.checks.resolve": CheckRequest}
+_ROLL_TOOLS: dict[str, type[RollRequest] | type[CheckRequest]] = {
+    "rpg.dice.roll": RollRequest,
+    "rpg.checks.resolve": CheckRequest,
+}
 _TOOL_EVENTS_RECORD = "rpg.events.record"
 _TOOL_PROPOSALS_APPLY = "rpg.proposals.apply"
 _TOOL_PROPOSALS_REJECT = "rpg.proposals.reject"
@@ -664,9 +667,10 @@ class RPGModule(BaseModule):
     @staticmethod
     def _roll_request(name: str, args: dict[str, Any]) -> RollRequest | CheckRequest:
         """Strip transport fields before validating the command."""
-        return _ROLL_TOOLS[name].model_validate({
+        payload = {
             key: value for key, value in args.items() if key not in {"session_id", "idempotencyKey", "idempotency_key"}
-        })
+        }
+        return _ROLL_TOOLS[name](**payload)
 
     @staticmethod
     def _strict_tool(
@@ -749,14 +753,11 @@ class RPGModule(BaseModule):
             raise ValueError(f"{name} must be non-negative")
         return value
 
-    @staticmethod
-    def _optional_int_arg(args: dict[str, Any], name: str, default: int) -> int:
-        value = args.get(name)
-        if value is None:
+    @classmethod
+    def _optional_int_arg(cls, args: dict[str, Any], name: str, default: int) -> int:
+        if args.get(name) is None:
             return default
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise ValueError(f"{name} must be an integer")
-        return value
+        return cls._integer_arg(args, name)
 
     @classmethod
     def _optional_bounded_int_arg(

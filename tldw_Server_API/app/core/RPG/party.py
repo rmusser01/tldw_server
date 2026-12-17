@@ -50,7 +50,7 @@ class PartyService:
         session = self.gm.repo.get_session(self.owner, sid)
         campaign = self.gm.repo.get_campaign(self.owner, session.campaign_id)
         member = campaign.settings.get("party", {}).get(str(sid), {}).get(str(uid))
-        if not member or campaign.status != "active" or session.status != "active":
+        if not isinstance(member, dict) or not member or campaign.status != "active" or session.status != "active":
             raise RPGNotFoundError("shared_session_unavailable")
         return member
 

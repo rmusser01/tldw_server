@@ -93,9 +93,9 @@ class SessionContextBuilder:
         for message in snapshot.table_messages[-3:]:
             append_line(f"Table [{message['actor_id']}]: {message['text']}", "table_messages")
 
-        for item in reversed(snapshot.memory):
-            label = f"Recap (session {item['source_session_id']}, events {item['start']}–{item['end']})"
-            append_line(f"{label}: {item['text']}", "memory")
+        for recap in reversed(snapshot.memory):
+            label = f"Recap (session {recap['source_session_id']}, events {recap['start']}–{recap['end']})"
+            append_line(f"{label}: {recap['text']}", "memory")
 
         if snapshot.notes:
             notes_open = append_line("Recent notes:", "notes")

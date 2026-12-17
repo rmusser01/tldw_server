@@ -43,7 +43,8 @@ class CustomDefinition(BaseModel):
 def definition(raw: dict[str, Any]) -> dict[str, Any]:
     """Validate definitions from non-HTTP callers as well."""
     try:
-        return CustomDefinition.model_validate(raw).model_dump()
+        validated: dict[str, Any] = CustomDefinition.model_validate(raw).model_dump()
+        return validated
     except ValidationError as exc:
         raise RPGValidationError("invalid_custom_rules") from exc
 

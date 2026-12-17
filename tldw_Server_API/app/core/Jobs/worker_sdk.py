@@ -37,7 +37,7 @@ from .operations.contracts import (
 try:
     import psycopg  # type: ignore
 
-    _WORKER_SDK_BACKEND_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    _WORKER_SDK_BACKEND_EXCEPTIONS: tuple[type[Exception], ...] = (
         sqlite3.Error,
         psycopg.Error,
     )
@@ -262,7 +262,7 @@ PreparedDispositionCallback = Callable[
     Awaitable[None],
 ]
 
-_WORKER_SDK_NONCRITICAL_EXCEPTIONS = (
+_WORKER_SDK_NONCRITICAL_EXCEPTIONS: tuple[type[Exception], ...] = (
     AssertionError,
     AttributeError,
     ConnectionError,

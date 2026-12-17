@@ -62,7 +62,7 @@ def validate_actor_sheet(system: str, payload: dict[str, Any], rules: dict[str, 
 
 def attribute_modifier(system: str, actor: dict[str, Any], attribute: str) -> int:
     """Use ability scores in 5e and the stored modifiers or skill ratings in PF2e and Fate."""
-    attributes = validate_sheet(system, actor.get("sheet"))["attributes"]
+    attributes: dict[str, int] = validate_sheet(system, actor.get("sheet"))["attributes"]
     if attribute not in attributes:
         raise RPGValidationError("sheet_attribute_missing")
     score = attributes[attribute]

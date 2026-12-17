@@ -909,7 +909,7 @@ def resolve_rolls(
 ) -> RollResponse:
     """Resolve and persist session rolls with a durable retry receipt."""
     try:
-        return RollResponse.model_validate(service.resolve_roll(session_id, request, "user", idempotency_key))
+        return RollResponse(**service.resolve_roll(session_id, request, "user", idempotency_key))
     except Exception as exc:
         raise _map_error(exc) from exc
 
@@ -927,7 +927,7 @@ def resolve_checks(
 ) -> RollResponse:
     """Resolve and persist session checks with a durable retry receipt."""
     try:
-        return RollResponse.model_validate(service.resolve_roll(session_id, request, "user", idempotency_key))
+        return RollResponse(**service.resolve_roll(session_id, request, "user", idempotency_key))
     except Exception as exc:
         raise _map_error(exc) from exc
 
@@ -943,7 +943,7 @@ def draft_recap(
 ) -> RPGRecapDraft:
     """Draft a recap without modifying the session."""
     try:
-        return RPGRecapDraft.model_validate(service.draft_recap(session_id, start, end))
+        return RPGRecapDraft(**service.draft_recap(session_id, start, end))
     except Exception as exc:
         raise _map_error(exc) from exc
 
@@ -990,10 +990,16 @@ async def grant_party(
     if request.role != "revoke":
         await _party_account(request.user_id)
     try:
-        return await run_in_threadpool(
-            PartyService(service).grant, session_id, request.user_id, request.role, request.actor_ids,
-            request.expected_version, idempotency_key,
+        roster: dict[str, Any] = await run_in_threadpool(
+            PartyService(service).grant,
+            session_id,
+            request.user_id,
+            request.role,
+            request.actor_ids,
+            request.expected_version,
+            idempotency_key,
         )
+        return roster
     except Exception as exc:
         raise _map_error(exc) from exc
 

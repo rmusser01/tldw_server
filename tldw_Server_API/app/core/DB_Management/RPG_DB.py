@@ -21,7 +21,7 @@ from tldw_Server_API.app.core.RPG.constants import (
     RPG_SOURCE_TYPES,
 )
 from tldw_Server_API.app.core.RPG.custom_rules import choose_rules
-from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGNotFoundError, RPGValidationError
+from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGError, RPGNotFoundError, RPGValidationError
 from tldw_Server_API.app.core.RPG.events import canonical_request_hash
 from tldw_Server_API.app.core.RPG.models import (
     RPGCampaign,
@@ -1265,7 +1265,10 @@ class RPGRepository:
             )
             if replay is not None:
                 self._ensure_replay_hash(replay, request_hash)
-                return self._from_json(self._row_value(replay, "response_json"))
+                response = self._from_json(self._row_value(replay, "response_json"))
+                if not isinstance(response, dict):
+                    raise RPGError("invalid_roll_receipt")
+                return response
             session = self._get_session_with_conn(conn, owner_user_id, session_id)
             if session.last_event_sequence != expected_sequence:
                 raise RPGConflictError("stale_event_sequence")
