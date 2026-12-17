@@ -210,7 +210,7 @@ def _split_provider_prefix(api_name: str, value: str) -> tuple[str, str]:
 
 
 # Advanced pass-through keys accepted from a rag_pipeline spec's optional 'advanced' block.
-_RAG_PIPELINE_ALLOWED_ADV_KEYS = {
+_RAG_PIPELINE_ALLOWED_ADV_KEYS = frozenset({
     # Search/expansion/cache
     "expand_query","expansion_strategies","spell_check","enable_cache","cache_threshold","adaptive_cache",
     # Security/filters
@@ -237,7 +237,7 @@ _RAG_PIPELINE_ALLOWED_ADV_KEYS = {
     "enable_claims","claim_extractor","claim_verifier","claims_top_k","claims_conf_threshold","claims_max","nli_model","claims_concurrency",
     # Filtering/date/media type
     "enable_date_filter","date_range","filter_media_types",
-}
+})
 
 
 class EvaluationRunner:
