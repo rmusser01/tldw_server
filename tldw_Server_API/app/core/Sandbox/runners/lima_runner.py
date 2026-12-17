@@ -20,7 +20,8 @@ from tldw_Server_API.app.core.testing import is_truthy
 from ..models import RunPhase, RunSpec, RunStatus, RuntimeType
 from ..runtime_capabilities import RuntimePreflightResult
 from ..streams import get_hub
-from .guest_logs import guest_log_limit, tail_guest_log, write_entry_script
+from .guest_entry import write_guest_entry
+from .guest_logs import guest_log_limit, tail_guest_log
 from .lima_enforcer import build_lima_enforcer
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 
@@ -593,7 +594,11 @@ class LimaRunner:
                 with contextlib.suppress(_LIMA_RUNNER_NONCRITICAL_EXCEPTIONS):
                     shutil.copy2(s, t)
 
-    _write_entry_script = staticmethod(write_entry_script)
+    @staticmethod
+    def _write_entry_script(workspace: str, command: list[str]) -> None:
+        """Write the entry script that will run inside the VM."""
+        # Retain one extra byte so the host can detect truncation.
+        write_guest_entry(workspace, command, stored_log_bytes=LimaRunner._max_log_bytes() + 1)
 
     @staticmethod
     def _write_env_file(workspace: str, env: dict[str, str]) -> None:

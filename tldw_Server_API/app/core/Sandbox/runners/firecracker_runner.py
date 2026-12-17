@@ -17,12 +17,12 @@ from pathlib import Path
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Sandbox.runners.guest_logs import guest_log_limit, tail_guest_log
 from tldw_Server_API.app.core.testing import is_truthy
 
 from ..models import RunPhase, RunSpec, RunStatus
 from ..streams import get_hub
-from .guest_logs import guest_log_limit, tail_guest_log
-from .guest_logs import write_entry_script as _write_entry_script
+from .guest_entry import STATUS_FILE, read_guest_exit_code, write_guest_entry
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 
 _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS = (
@@ -155,6 +155,11 @@ def _fc_api_request(sock_path: str, method: str, path: str, payload: dict | None
     finally:
         with contextlib.suppress(_FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS):
             sock.close()
+
+
+def _write_entry_script(workspace: str, command: list[str]) -> None:
+    """Retain one extra byte so the host can report truncated guest output."""
+    write_guest_entry(workspace, command, stored_log_bytes=guest_log_limit() + 1)
 
 
 def _write_env_file(workspace: str, env: dict[str, str]) -> None:
@@ -359,7 +364,7 @@ class FirecrackerRunner:
                 tail_thread = None
 
             timeout_sec = int(spec.timeout_sec or 300)
-            status_path = os.path.join(workspace, ".sandbox_status.json")
+            status_path = Path(workspace) / STATUS_FILE
             deadline = time.time() + timeout_sec
             exit_code = None
             reason = None
@@ -367,18 +372,13 @@ class FirecrackerRunner:
                 with self._active_lock:
                     if run_id in self._cancelled:
                         break
-                if os.path.exists(status_path):
+                if status_path.exists():
                     try:
-                        with open(status_path, encoding="utf-8") as rf:
-                            payload = json.load(rf)
-                        exit_code = payload.get("exit_code")
-                        reason = payload.get("reason")
-                        payload.get("duration_ms")
-                    except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(
-                            f"Firecracker status parse failed for run_id={run_id} "
-                            f"status_path={status_path}: {e}"
-                        )
+                        exit_code = read_guest_exit_code(status_path)
+                        reason = "exit"
+                    except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS:
+                        logger.warning(f"Firecracker status parse failed for run_id={run_id}")
+                        reason = "invalid_guest_status"
                     break
                 time.sleep(0.1)
 
@@ -387,6 +387,8 @@ class FirecrackerRunner:
             if cancelled:
                 phase = RunPhase.killed
                 reason = "canceled_by_user"
+            elif reason == "invalid_guest_status":
+                phase = RunPhase.failed
             elif exit_code is None:
                 # Timeout: kill VM
                 reason = "execution_timeout"
@@ -394,7 +396,7 @@ class FirecrackerRunner:
                     fc_proc.terminate()
                 phase = RunPhase.timed_out
             else:
-                phase = RunPhase.completed if int(exit_code or 0) == 0 else RunPhase.failed
+                phase = RunPhase.completed if exit_code == 0 else RunPhase.failed
 
             stop_flag["stop"] = True
             if tail_thread is not None:

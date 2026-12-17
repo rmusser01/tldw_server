@@ -2,6 +2,8 @@ import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { LAST_NOTE_ID_SETTING } from "@/services/settings/ui-settings"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import NotesManagerPage from "../NotesManagerPage"
 
 const notesConnectionConfig = {
@@ -230,8 +232,31 @@ describe("NotesManagerPage stage 1 editor reliability follow-up", () => {
     vi.useRealTimers()
   })
 
-  it("preserves the pending last-note setting when note hydration fails", async () => {
-    mockGetSetting.mockResolvedValue("pending-note")
+  it.each([
+    {
+      reason: "the note is missing",
+      failure: Object.assign(new Error("Private note path"), { status: 404 }),
+      recovery: "Reload Notes and check whether this note is still available."
+    },
+    {
+      reason: "permission is denied",
+      failure: Object.assign(new Error("Private permission details"), { status: 403 }),
+      recovery: "Your account does not have permission for this action."
+    },
+    {
+      reason: "the connection is down",
+      failure: new TypeError("Failed to fetch"),
+      recovery: "Check the server connection and try again."
+    },
+    {
+      reason: "the active account changes",
+      failure: createServicePromptScopeChangedError("Private account details"),
+      recovery: "The active server or account changed. Reopen the page and try again."
+    }
+  ])("explains a failed automatic note open and keeps the setting when $reason", async ({ failure, recovery }) => {
+    mockGetSetting.mockImplementation(async (setting) =>
+      setting === LAST_NOTE_ID_SETTING ? "pending-note" : null
+    )
     mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
       const path = String(request.path || "")
       const method = String(request.method || "GET").toUpperCase()
@@ -252,7 +277,7 @@ describe("NotesManagerPage stage 1 editor reliability follow-up", () => {
       }
 
       if (path === "/api/v1/notes/pending-note" && method === "GET") {
-        throw new Error("load failed")
+        throw failure
       }
 
       return {}
@@ -261,9 +286,23 @@ describe("NotesManagerPage stage 1 editor reliability follow-up", () => {
     renderPage()
 
     await waitFor(() => {
-      expect(mockMessageError).toHaveBeenCalledWith("Failed to load note")
+      expect(mockMessageError).toHaveBeenCalledExactlyOnceWith(`Could not open this note. ${recovery}`)
     })
+    expect(mockBgRequest.mock.calls.filter(([request]) => request.path === "/api/v1/notes/pending-note")).toHaveLength(1)
     expect(mockClearSetting).not.toHaveBeenCalled()
+  })
+
+  it("clears the saved open hint after the note loads", async () => {
+    mockGetSetting.mockImplementation(async (setting) =>
+      setting === LAST_NOTE_ID_SETTING ? "11" : null
+    )
+
+    renderPage()
+
+    await waitFor(() => {
+      expect(mockClearSetting).toHaveBeenCalledExactlyOnceWith(LAST_NOTE_ID_SETTING)
+    })
+    expect(mockBgRequest.mock.calls.filter(([request]) => request.path === "/api/v1/notes/11")).toHaveLength(1)
   })
 
   it("blocks study-pack launch while the selected note has unsaved edits", async () => {
