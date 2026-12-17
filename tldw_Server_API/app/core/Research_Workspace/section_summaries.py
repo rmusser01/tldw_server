@@ -806,8 +806,29 @@ async def _grounded_synthesis(
     return edited
 
 
+def _requested_byline(section: dict[str, Any], request: str) -> tuple[str, str] | None:
+    """Keep an explicitly requested byline only when the chapter heading itself is cited."""
+    if not re.search(r"\b(?:authors?|contributors?|byline|who wrote)\b", request, re.I):
+        return None
+    headings = [h for h in section.get("attribution_contexts", []) if h.get("type") == "heading"]
+    if len(headings) != 1 or headings[0].get("start_char") != section.get("start_char"):
+        return None
+    title = re.sub(r"^\s*\d+[.)]\s*", "", section["title"]).strip()
+    for batch in section["batches"]:
+        for item in batch.get("evidence", []):
+            author = item.get("author") or ""
+            if item.get("start_char") != section["start_char"] or not re.fullmatch(r"[\w.'’ -]{2,100}", author):
+                continue
+            # A name in the introductory prose or an embedded source is not a byline.
+            line = f"## **{title} {author}**"
+            if line in item["quote"].splitlines() and line in (headings[0].get("heading_quote") or "").splitlines():
+                return author, item["id"]
+    return None
+
+
 async def _bound_single_brief(
     draft: str, request: str, *, overview: bool, complete: Callable[..., Awaitable[str]], section_number: int | None,
+    byline: tuple[str, str] | None = None,
 ) -> str:
     """Allow one shortening pass before Claims. Never cut through a sentence or its evidence."""
     bounds = requested_word_range(request)
@@ -821,7 +842,21 @@ async def _bound_single_brief(
         return sum(bool(re.search(r"\w", token)) for token in re.sub(r"\[E\d+\.\d+\.\d+\]", "", prose).split())
 
     count = words(draft)
-    if count <= high:
+    prefix = ""
+    if byline:
+        author, identifier = byline
+        prefix = f"The chapter names {author} as its contributor. [{identifier}]"
+        # Budget for the exact attribution independently of compression. Send the same
+        # evidence to Claims with the body even if the writer dropped the name upstream.
+        if count <= high and author in draft:
+            return draft
+        if count + words(prefix) <= high:
+            return prefix + "\n\n" + draft
+        high -= words(prefix)
+        low = max(1, low - words(prefix))
+        if high < low:
+            raise SectionGenerationError("brief_budget_failed")
+    elif count <= high:
         return draft
     if len(draft) > BATCH_CHARS:
         raise SectionGenerationError("synthesis_input_too_large")
@@ -829,7 +864,9 @@ async def _bound_single_brief(
     prompt = (
         f"Shorten this {count}-word draft. Return at most {high} words of prose. Aim for {target} words. "
         "Count prose only. Keep the requested points, contributor, central conclusions, conditions and opposing views. "
-        "Start with the contributor and requested answers. Arrange independent paragraphs in decreasing "
+        + (f"The server will prepend this verified byline: {prefix} Do not repeat or discuss it. "
+           if byline else "Keep the supplied contributor when present. ")
+        + "Start with the requested answers. Arrange independent paragraphs in decreasing "
         "priority, separated by a blank line. Keep each paragraph under 55 words. Keep each condition "
         "in the same sentence as its proposal. Omit examples before qualifications. Never merge actors. "
         "Follow each sentence with the exact evidence IDs that supported it in the draft. "
@@ -858,7 +895,7 @@ async def _bound_single_brief(
         revised = "\n\n".join(kept)
     if not low <= words(revised) <= high:
         raise SectionGenerationError("brief_budget_failed")
-    return revised
+    return prefix + "\n\n" + revised if prefix else revised
 
 
 async def _synthesize_sections(
@@ -1204,6 +1241,7 @@ async def process_section_summary(
             return await _bound_single_brief(
                 draft, settings.summary_instruction, overview=kwargs.get("stage") == "overview_synthesis",
                 complete=complete, section_number=kwargs.get("section_number"),
+                byline=_requested_byline(analysis["sections"][0], settings.summary_instruction),
             )
         return draft
 

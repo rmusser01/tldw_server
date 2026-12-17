@@ -95,6 +95,38 @@ def _index(db, media_id):
     ]
 
 
+@pytest.mark.parametrize("source", ["matching", "stale", "invalid"])
+def test_analysis_save_retains_only_exact_pdf_page_locations(version_store, source):
+    from tldw_Server_API.app.api.v1.utils.media_analysis import media_source_sha256
+    from tldw_Server_API.app.core.Media.navigation import get_media_page_map
+    from tldw_Server_API.app.core.Media.page_provenance import resolve_navigation_span
+
+    db, _, client, _, media_id, url = version_store
+    text = "First text"
+    metadata = {
+        "page_map_content_hash": media_source_sha256("other text" if source == "stale" else text),
+        "page_map": [
+            {"page_number": 1, "start_char": 0, "end_char": 6, "printed_page_label": "9"},
+            {"page_number": 2, "start_char": 5 if source == "invalid" else 6, "end_char": 10,
+             "printed_page_label": "10"},
+        ],
+    }
+    patch = client.patch(url + "/metadata", json={"safe_metadata": metadata})
+    assert patch.status_code == 200, patch.text
+    for _ in range(2):
+        response = client.post(url + "/versions", json={
+            "source_sha256": media_source_sha256(text), "prompt": "Summarize", "analysis_content": "Brief",
+        })
+        assert response.status_code == 201, response.text
+        pages = get_media_page_map({"id": media_id}, text, db)
+        if source != "matching":
+            assert not pages
+            continue
+        assert pages == metadata["page_map"]
+        chapter = {"id": "chapter", "source": "generated_toc", "target_type": "page", "target_start": 10}
+        assert resolve_navigation_span(chapter, [chapter], pages, len(text), content=text) == (6, 10)
+
+
 def test_version_routes_use_the_same_identifiers_and_keep_historical_metadata(version_store):
     db, _, client, _, media_id, url = version_store
     assert client.post(url + "/versions", json={**ORDINARY, "safe_metadata": ALIASES}).status_code == 201  # nosec B101

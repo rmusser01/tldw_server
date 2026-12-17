@@ -89,17 +89,23 @@ def jobs(roots, config):
 
 def run(args):
     """Validate for free by default. Record each isolated recheck in a new journal."""
-    from Helper_Scripts.Evals.political_pdf_eval_report import verification_metrics
+    from Helper_Scripts.common.repo_utils import configure_local_egress
     from Helper_Scripts.Evals.run_political_pdf_eval import Runner, load_plan
 
     plan = load_plan(args.config)
     cfg = plan["config"]
     if any(args.output.resolve().is_relative_to(root.resolve()) for root in args.previous):
         raise ValueError("Use a separate directory outside the original journal")
+    # Loading the report module initializes server defaults. Register the validated
+    # loopback port first, just as the main evaluator does, honoring existing policy.
+    if args.execute:
+        configure_local_egress(cfg["api"]["base_url"])
     selected = list(jobs(args.previous, cfg))
     print(len(selected), "unfinished findings", flush=True)
     if not args.execute or not selected:
         return
+    from Helper_Scripts.Evals.political_pdf_eval_report import verification_metrics
+
     plan["paid_operations"] = {"finding_retry": len(selected)}
     plan["recovery_input"] = hashlib.sha256(json.dumps(selected, sort_keys=True).encode()).hexdigest()
     with Runner(plan, args.output, resume=args.resume) as client:

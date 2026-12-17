@@ -1124,8 +1124,10 @@ def test_recovery_journal_only_rechecks_incomplete_findings(runner_module, stric
             }, local=lambda claim=claim, status=status: _strict_receipt(claim, [quote], status))
     journal = (old / "attempts.jsonl").read_bytes()
     args = Namespace(config=strict_config, previous=[old], output=target, execute=False, resume=False)
+    origins = []
+    monkeypatch.setattr("Helper_Scripts.common.repo_utils.configure_local_egress", origins.append)
     recovery.run(args)
-    assert not target.exists()
+    assert not target.exists() and not origins
     monkeypatch.setattr(runner_module.Runner, "source", lambda self: [{"outcome": "completed"}])
     current = {"source_id": "new", "navigation_version": "v2", "content": text}
     monkeypatch.setattr(runner_module.Runner, "canonical_source", lambda self: current)
@@ -1149,6 +1151,7 @@ def test_recovery_journal_only_rechecks_incomplete_findings(runner_module, stric
     args.resume = True
     recovery.run(args)
     recovery.run(args)
+    assert origins == [plan["config"]["api"]["base_url"]] * 3
     assert calls == ["Condition not_checked [P1]", "Condition error [P1]", "Condition error [P1]"]
     assert journal == (old / "attempts.jsonl").read_bytes()
     with pytest.raises(ValueError, match="source text changed"):

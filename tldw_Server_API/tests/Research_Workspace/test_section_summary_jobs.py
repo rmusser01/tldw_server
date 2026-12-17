@@ -2694,3 +2694,31 @@ async def test_brief_budget_keeps_whole_cited_paragraphs_if_compression_still_ru
         overview=True, complete=complete, section_number=None,
     )
     assert result == first
+
+
+@pytest.mark.asyncio
+async def test_brief_budget_reserves_exact_chapter_byline_when_requested():
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+
+    quote = "**3**\n\n## **FUNDING Ada Example**\n\nThe body mentions Bea Example."
+    source = {"id": "E1.1.1", "quote": quote, "author": "Ada Example", "start_char": 20}
+    section = {"title": "3. FUNDING", "start_char": 20, "batches": [{"evidence": [source]}],
+               "attribution_contexts": [{"type": "heading", "start_char": 20, "heading_quote": quote}]}
+    request = "Name the contributor. Include who approves funding."
+    byline = mod._requested_byline(section, request)
+    assert byline == ("Ada Example", "E1.1.1")
+    prefix = "The chapter names Ada Example as its contributor. [E1.1.1]"
+    assert not mod._requested_byline(section, "Summarize the budget.")
+    for change in ({"author": "Bea Example"}, {"start_char": 21}, {"author": "Example"}):
+        assert not mod._requested_byline({**section, "batches": [{"evidence": [{**source, **change}]}]}, request)
+    assert not mod._requested_byline({**section, "attribution_contexts": []}, request)
+
+    async def complete(prompt, **kwargs):
+        assert prefix in prompt
+        return "The board approves payments. [E1.1.2]"
+
+    result = await mod._bound_single_brief(
+        "The board approves payments. [E1.1.2] " * 60, request, overview=True,
+        complete=complete, section_number=None, byline=byline,
+    )
+    assert result == prefix + "\n\nThe board approves payments. [E1.1.2]"
