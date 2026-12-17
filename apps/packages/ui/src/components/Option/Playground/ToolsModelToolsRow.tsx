@@ -49,7 +49,9 @@ export const ToolsModelToolsRow: React.FC<Props> = ({
   }
   const value =
     unavailableReason ??
-    (checked
+    (loading
+      ? t("playground:composer.tools.modelToolsChecking", "Checking for tools…")
+      : checked
       ? t("playground:composer.tools.modelToolsCount", "{{count}} tools available", { count: toolCount })
       : t("playground:composer.tools.modelToolsUnchecked", "Open the menu to check for tools"))
   const characterReason = t("playground:composer.tools.modelToolsCharacter", "Character chats can't use model tools")
@@ -67,7 +69,10 @@ export const ToolsModelToolsRow: React.FC<Props> = ({
           onOpenChange(false)
         }
       }}>
-      <div role="group" aria-label={name} className="flex flex-wrap gap-1">
+      <p id={`${menuId}-help`} className="text-caption text-text-muted">
+        {t("playground:composer.mcpToolsHelp", "Uses MCP tools configured on your server")}
+      </p>
+      <div role="group" aria-label={t("playground:composer.toolChoiceLabel", "When to use tools")} aria-describedby={`${menuId}-help`} className="flex flex-wrap gap-1">
         {CHOICES.map((option) => (
           <button
             key={option}

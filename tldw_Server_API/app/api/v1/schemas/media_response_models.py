@@ -124,7 +124,7 @@ class MediaSourceDetail(BaseModel):
     """Details about the original source of the media."""
     url: Optional[str] = Field(None, description="Original URL of the media source (if applicable).", json_schema_extra={"example": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"})
     title: str = Field(..., description="Title of the media item.", json_schema_extra={"example": "Understanding AI"})
-    duration: Optional[Union[float, str]] = Field(None, description="Duration of the media (e.g., seconds or HH:MM:SS string).", json_schema_extra={"example": 3600.5})
+    duration: float | str | None = Field(None, description="Duration of the media (e.g., seconds or HH:MM:SS string).", json_schema_extra={"example": 3600.5})
     type: str = Field(..., description="Type of the media (e.g., 'video', 'audio', 'pdf').", json_schema_extra={"example": "video"})
 
 class MediaProcessingDetail(BaseModel):

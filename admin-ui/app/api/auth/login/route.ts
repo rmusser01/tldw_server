@@ -65,6 +65,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   const nextResponse = NextResponse.json(sanitizePayload(payload), { status: response.status });
+  const challenge = response.headers.get('X-CSRF-Token');
+  if (payload.mfa_required && challenge) {
+    // The login page echoes this short-lived value in the MFA request header.
+    nextResponse.cookies.set('admin_mfa_csrf', challenge, {
+      path: '/',
+      sameSite: 'strict',
+      secure: process.env.NODE_ENV === 'production',
+      maxAge: payload.expires_in ?? 300,
+    });
+  }
   if (typeof payload.access_token === 'string') {
     setJwtSessionCookies(nextResponse, {
       accessToken: payload.access_token,

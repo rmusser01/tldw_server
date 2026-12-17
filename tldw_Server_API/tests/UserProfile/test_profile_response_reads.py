@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.mfa_service import MFAService
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
+from tldw_Server_API.app.core.DB_Management import Connectors_DB
 from tldw_Server_API.app.core.External_Sources import connectors_service
 from tldw_Server_API.app.core.Usage import quota_resolver
 from tldw_Server_API.app.core.UserProfiles import service
@@ -200,7 +201,7 @@ async def test_invalid_policy_does_not_hide_other_summaries(monkeypatch):
         {"org_id": 1, "enabled_providers": 7},
         {"org_id": 2, "enabled_providers": "notion"},
     ]
-    monkeypatch.setattr(connectors_service, "fetch_org_policies", AsyncMock(return_value=rows))
+    monkeypatch.setattr(Connectors_DB, "fetch_org_policies", AsyncMock(return_value=rows))
     connection = SimpleNamespace(_is_sqlite=False)
     profile = service.UserProfileService(connection)
     summaries = await profile._build_org_policy_summaries([1, 2, 3])

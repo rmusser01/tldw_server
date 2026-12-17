@@ -11,7 +11,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.DB_Management.Connectors_DB import ensure_connectors_tables
-from tldw_Server_API.app.core.DB_Management.Connectors_DB import fetch_org_policies, fetch_owner_source_health
+from tldw_Server_API.app.core.DB_Management.Connectors_DB import fetch_owner_source_health
 from tldw_Server_API.app.core.External_Sources.gmail import GmailConnector
 from tldw_Server_API.app.core.External_Sources.google_drive import GoogleDriveConnector
 from tldw_Server_API.app.core.External_Sources.notion import NotionConnector
@@ -562,6 +562,8 @@ async def get_policies(db: Any, org_ids: list[int]) -> dict[int, dict[str, Any] 
     is_pg = _is_postgres_connection(db)
     if not is_pg:
         await _ensure_tables(db)
+    from tldw_Server_API.app.core.DB_Management.Connectors_DB import fetch_org_policies
+
     rows = await fetch_org_policies(db, org_ids, is_postgres=is_pg)
     policies: dict[int, dict[str, Any] | None] = {}
     for row in rows:
