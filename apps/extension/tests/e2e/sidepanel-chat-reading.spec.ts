@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 import path from 'node:path'
 import { launchWithExtension } from './utils/extension'
 import { grantHostPermission } from './utils/permissions'
-import { startHistoryServer, historySeedConfig, seedHistory } from './utils/history-selection'
+import { startHistoryServer, historySeedConfig, readStore, seedHistory } from './utils/history-selection'
 
 async function checkAccessibility(panel: Page) {
   const { violations } = await new AxeBuilder({ page: panel })
@@ -28,21 +28,30 @@ function observeAnnouncements(panel: Page) {
   })
 }
 
-for (const theme of ['dark', 'light'] as const) {
-  test(`side panel preserves the keyboard reading position across a long saved chat in ${theme} mode`, async () => {
-    await checkSavedChat(theme)
+type Surface = 'side panel' | 'full-page Chat'
+
+for (const surface of ['side panel', 'full-page Chat'] as const) {
+  for (const theme of ['dark', 'light'] as const) {
+    test(`${surface} preserves the keyboard reading position across a long saved chat in ${theme} mode`, async () => {
+      await checkSavedChat(surface, theme)
+    })
+  }
+
+  test(`${surface} announces only the settled follow-up after stopping a stream`, async () => {
+    await checkStreaming(surface)
   })
 }
 
-test('side panel announces only the settled follow-up after stopping a stream', async () => {
+async function checkStreaming(surface: Surface) {
   const server = await startHistoryServer()
   try {
-    const { context, extensionId, openSidepanel } = await launchWithExtension(
+    const { context, extensionId, openSidepanel, page, optionsUrl } = await launchWithExtension(
       path.resolve('build/chrome-mv3'), { seedConfig: historySeedConfig(server.url) }
     )
     try {
       expect(await grantHostPermission(context, extensionId, `${server.url}/*`)).toBe(true)
-      const panel = await openSidepanel('/chat')
+      if (surface === 'full-page Chat') await page.goto(optionsUrl + '#/chat')
+      const panel = surface === 'side panel' ? await openSidepanel('/chat') : page
       await panel.setViewportSize({ width: 390, height: 780 })
       const composer = panel.getByTestId('chat-input')
       const log = panel.getByRole('log', { name: 'Chat messages' })
@@ -54,7 +63,8 @@ test('side panel announces only the settled follow-up after stopping a stream', 
       )
       for (const stop of [true, false]) {
         const partial = stop ? 'Interrupted opening' : 'Follow-up opening'
-        const stream = server.holdNext('POST', '/api/v1/chat/completions', partial)
+        const firstDelta = stop ? partial : '# Evidence\n\n## Details\n\n' + partial
+        const stream = server.holdNext('POST', '/api/v1/chat/completions', firstDelta)
         try {
           await composer.fill(stop ? 'Start a long reply' : 'Answer again')
           await composer.press('Enter')
@@ -63,7 +73,8 @@ test('side panel announces only the settled follow-up after stopping a stream', 
           await expect(composer).toBeFocused()
           expect(await completionCount()).toBe(0)
           if (stop) {
-            await panel.getByTestId('chat-stop-streaming').click()
+            const stopId = surface === 'side panel' ? 'chat-stop-streaming' : 'chat-message-stop-streaming'
+            await panel.getByTestId(stopId).click()
             await expect(log).toContainText('Stopped')
           } else {
             await composer.fill('Keep this draft')
@@ -72,7 +83,20 @@ test('side panel announces only the settled follow-up after stopping a stream', 
           stream.release()
         }
         await expect(log).not.toHaveAttribute('aria-busy', 'true')
-        if (stop) expect(await completionCount()).toBe(0)
+        await stream.responseSettled
+        if (stop) {
+          // A fresh full-page chat attaches its saved history after Stop clears aria-busy.
+          if (surface === 'full-page Chat') {
+            await expect.poll(async () => {
+              const saved = (await readStore(panel, 'messages')).find(row => row.content?.trim() === partial)
+              return !!saved && (await readStore(panel, 'historySelections')).some(row =>
+                row.conversation_id === saved.history_id && row.view.cursor.message_id === saved.id
+              )
+            }).toBe(true)
+            await expect(log.getByRole('button', { name: 'Retry same model' })).toBeEnabled()
+          }
+          expect(await completionCount()).toBe(0)
+        }
       }
       await expect(log).toContainText('Follow-up opening H1 deterministic reply')
       await expect(log.getByText(/H1 deterministic reply/)).toHaveCount(1)
@@ -80,6 +104,14 @@ test('side panel announces only the settled follow-up after stopping a stream', 
       expect(await region.ariaSnapshot()).toContain('Response complete')
       await expect(composer).toBeFocused()
       await expect(composer).toHaveValue('Keep this draft')
+      const reply = log.getByRole('article').filter({ hasText: 'H1 deterministic reply' })
+      await expect(reply.getByRole('heading', { level: 2 })).toHaveCount(1)
+      await expect(reply.getByRole('heading', { level: 3, name: 'Evidence' })).toBeVisible()
+      await expect(reply.getByRole('heading', { level: 4, name: 'Details' })).toBeVisible()
+      await expect(log).toHaveAttribute('aria-live', 'polite')
+      await expect(log).toHaveAttribute('aria-relevant', 'additions')
+      await expect(composer).toBeFocused()
+      expect(await completionCount()).toBe(1)
       await announcements.evaluate(state => state.observer.disconnect())
     } finally {
       await context.close()
@@ -87,9 +119,9 @@ test('side panel announces only the settled follow-up after stopping a stream', 
   } finally {
     await server.close()
   }
-})
+}
 
-async function checkSavedChat(theme: 'dark' | 'light') {
+async function checkSavedChat(surface: Surface, theme: 'dark' | 'light') {
   const server = await startHistoryServer()
   try {
     const { context, page, optionsUrl, extensionId, openSidepanel } = await launchWithExtension(
@@ -110,7 +142,8 @@ async function checkSavedChat(theme: 'dark' | 'light') {
         }
       })
       await context.addInitScript(value => localStorage.setItem('theme', value), theme)
-      const panel = await openSidepanel('/chat')
+      if (surface === 'full-page Chat') await page.reload()
+      const panel = surface === 'side panel' ? await openSidepanel('/chat') : page
       await panel.setViewportSize({ width: 390, height: 780 })
       await panel.emulateMedia({ reducedMotion: 'reduce' })
       await expect(panel.getByTestId('chat-input')).toBeEditable()
@@ -134,7 +167,11 @@ async function checkSavedChat(theme: 'dark' | 'light') {
 
       const last = log.getByRole('article', { name: 'Assistant message 120 of 120, model recorded', exact: true })
       await expect(last).toHaveCount(0)
-      await panel.getByTestId('chat-messages').evaluate(el => { el.scrollTop = el.scrollHeight })
+      await log.evaluate(element => {
+        const viewport = element.closest('[data-testid="chat-messages"], .overflow-y-auto')
+        if (!viewport) throw new Error('Missing transcript scroll container')
+        viewport.scrollTop = viewport.scrollHeight
+      })
       await expect(last).toBeInViewport()
       await expect(first).toBeFocused()
       await panel.keyboard.press('Alt+ArrowDown')

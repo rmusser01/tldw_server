@@ -1,6 +1,6 @@
 # Chat screen reader smoke test
 
-Use this check for [#3132](https://github.com/rmusser01/tldw_server/issues/3132) and [AX-11 and AX-14](../Design/2026-10-02-notes-chat-ux-review.md). Run it separately on WebUI `/chat` and in the extension side panel. Record one result per client and screen reader combination.
+Use this check for [#3132](https://github.com/rmusser01/tldw_server/issues/3132) and [AX-11 and AX-14](../Design/2026-10-02-notes-chat-ux-review.md). Run it separately on WebUI `/chat`, in full-page extension Chat and in the extension side panel. Record one result per client and screen reader combination.
 
 Use a test account and a streaming model. Start a screen reader such as VoiceOver or NVDA and listen with speech enabled. Use the reader's heading navigation for the outline check. For application shortcuts, pass keys through to the browser if the reader intercepts them. On macOS, use Option for Alt.
 
@@ -16,4 +16,12 @@ Use a test account and a streaming model. Start a screen reader such as VoiceOve
 
 Record the build, client, OS, browser and screen reader versions, locale, input mode and any shortcut pass-through used. For each step record **pass**, **fail** or **untested**, the words heard, where focus landed and any defect link. Use synthetic text and omit private chat content.
 
-The [WebUI keyboard smoke test](../../apps/tldw-frontend/e2e/smoke/chat-message-views.spec.ts), [packaged extension smoke test](../../apps/extension/tests/e2e/sidepanel-chat-reading.spec.ts) and [side panel component tests](../../apps/packages/ui/src/components/Sidepanel/Chat/__tests__/body.message-memo.test.tsx) check browser or DOM behavior. The extension test opens the bundled panel page in a Chromium tab with a local fixture. Leave listening checks marked **untested** until someone hears the output.
+The [WebUI keyboard smoke test](../../apps/tldw-frontend/e2e/smoke/chat-message-views.spec.ts), [packaged extension smoke test](../../apps/extension/tests/e2e/sidepanel-chat-reading.spec.ts) and [side panel component tests](../../apps/packages/ui/src/components/Sidepanel/Chat/__tests__/body.message-memo.test.tsx) check browser or DOM behavior. Leave listening checks marked **untested** until someone hears the output.
+
+The extension test opens the packaged full-page and side panel views in Chromium tabs against a local fixture. It checks keyboard navigation across 120 saved turns in both themes, then exercises interruption and a streamed Markdown follow-up in each view.
+
+```sh
+cd apps/extension
+bun run build:chrome:prod
+TLDW_E2E_EXTENSION_HEADLESS=1 TLDW_E2E_SKIP_EXTENSION_BUILD=1 ./node_modules/.bin/playwright test tests/e2e/sidepanel-chat-reading.spec.ts --workers=1 --retries=0
+```
