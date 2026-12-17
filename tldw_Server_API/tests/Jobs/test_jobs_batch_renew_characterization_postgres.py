@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -11,6 +10,7 @@ import psycopg
 import pytest
 from psycopg import sql as psycopg_sql
 
+from tldw_Server_API.app.core.Jobs import manager as manager_module
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 
 pytestmark = [pytest.mark.integration, pytest.mark.pg_jobs]
@@ -144,14 +144,10 @@ def test_batch_renew_empty_batch_reads_the_clock_without_lease_cap_lookup_postgr
     jobs_pg_dsn: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original_getenv = os.getenv
+    def guarded_lease_max_seconds_env() -> str:
+        raise AssertionError("empty batch must not read the lease cap")
 
-    def guarded_getenv(key: str, default: Any = None) -> Any:
-        if key == "JOBS_LEASE_MAX_SECONDS":
-            raise AssertionError("empty batch must not read the lease cap")
-        return original_getenv(key, default)
-
-    monkeypatch.setattr(os, "getenv", guarded_getenv)
+    monkeypatch.setattr(manager_module, "jobs_lease_max_seconds_env", guarded_lease_max_seconds_env)
     clock = RecordingClock(NOW)
     manager = _manager(jobs_pg_dsn, clock, monkeypatch)
 
