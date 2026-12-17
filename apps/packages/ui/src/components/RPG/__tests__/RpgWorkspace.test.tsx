@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest"
 import React from "react"
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { MemoryRouter } from "react-router-dom"
@@ -27,7 +27,11 @@ vi.mock("@/services/chat-account-boundary", () => ({
       window.removeEventListener("tldw:auth-principal-changed", listener)
   }
 }))
-vi.mock("../RpgTurnComposer", () => ({ RpgTurnComposer: () => null }))
+vi.mock("../RpgTurnComposer", () => ({
+  RpgTurnComposer: ({ onRefresh }: { onRefresh: () => void }) => (
+    <button onClick={onRefresh}>GM reply saved</button>
+  )
+}))
 
 const campaign = {
   id: 9,
@@ -313,6 +317,45 @@ describe("RPG session workspace", () => {
     await waitFor(() => expect(signal?.aborted).toBe(false), { timeout: 5000 })
     unmount()
     expect(signal?.aborted).toBe(true)
+  })
+
+  it("finishes an owner poll then refreshes once for GM updates during that poll", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    try {
+      const { mount, advance } = setup()
+      const respond = request.getMockImplementation()!
+      const reads: AbortSignal[] = []
+      let finish!: () => void
+      request.mockImplementation(async (input) => {
+        if (input.method !== "GET" || !input.path.endsWith("/sessions/2"))
+          return respond(input)
+        reads.push(input.abortSignal)
+        const result = { ...(await respond(input)), linked_chat_id: "chat/A" }
+        if (reads.length === 2) {
+          await new Promise<void>((resolve) => {
+            finish = resolve
+          })
+        }
+        return result
+      })
+      mount()
+      await screen.findByText(/Snapshot 3/, {}, { timeout: 5000 })
+      const receipt = await button("GM reply saved")
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000)
+      })
+      expect(reads).toHaveLength(2)
+      advance()
+      fireEvent.click(receipt)
+      fireEvent.click(receipt)
+      expect(reads[1].aborted).toBe(false)
+      expect(reads).toHaveLength(2)
+      await act(async () => finish())
+      expect(await screen.findByText(/Snapshot 4/)).toBeVisible()
+      expect(reads).toHaveLength(3)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("receives a newer snapshot while the GM is watching the map", async () => {

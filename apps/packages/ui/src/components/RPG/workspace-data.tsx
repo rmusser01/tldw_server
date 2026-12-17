@@ -1,5 +1,6 @@
 import React from "react"
 import {
+  isCancelledError,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -74,7 +75,43 @@ export function useRpgList<T>(
 export function useRpgRefresh() {
   const client = useQueryClient()
   const revision = getAuthConnectionRevision()
-  return () => client.invalidateQueries({ queryKey: ["rpg", revision] })
+  return async () => {
+    const queryKey = ["rpg", revision]
+    // A poll already in flight can return pre-write state. Let it settle, then
+    // refresh that same active session without waiting for the next interval.
+    const polls = client.getQueryCache().findAll({
+      queryKey,
+      type: "active",
+      fetchStatus: "fetching",
+      predicate: ({ queryKey: [, , kind] }) =>
+        kind === "session" || kind === "shared"
+    })
+    await Promise.all([
+      client.invalidateQueries({
+        queryKey,
+        predicate: (query) => !polls.includes(query)
+      }),
+      ...polls.map(async (poll) => {
+        try {
+          await poll.promise
+        } catch (error) {
+          // A network failure still needs a fresh read. Leaving the scope does not.
+          if (isCancelledError(error)) return
+        }
+        // A null shared view means access was revoked.
+        if (
+          poll.state.data === null ||
+          revision !== getAuthConnectionRevision()
+        )
+          return
+        await client.refetchQueries(
+          { type: "active", predicate: (query) => query === poll },
+          // Concurrent writes during this poll share the same follow-up read.
+          { cancelRefetch: false }
+        )
+      })
+    ])
+  }
 }
 
 function statusOf(error: unknown) {

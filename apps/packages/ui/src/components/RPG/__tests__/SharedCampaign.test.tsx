@@ -276,6 +276,55 @@ describe("Shared session", () => {
     await waitFor(() => expect(request).toHaveBeenCalledTimes(2))
   })
 
+  it.each(["old data", "network error", "revoked", "left"])(
+    "keeps a poll pending across a player action and handles %s",
+    async (outcome) => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+      try {
+        await join()
+        let finish!: () => void
+        request.mockImplementationOnce(
+          () =>
+            new Promise((resolve, reject) => {
+              finish = () => {
+                if (outcome === "revoked") reject({ status: 404 })
+                else if (outcome === "network error")
+                  reject(new Error("offline"))
+                else resolve(shared)
+              }
+            })
+        )
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5000)
+        })
+        const poll = request.mock.calls[1][0].abortSignal as AbortSignal
+        request
+          .mockResolvedValueOnce({ sequence_number: 18 })
+          .mockResolvedValue({ ...shared, last_event_sequence: 18 })
+        change("Public action", "Cross the bridge.")
+        fireEvent.click(button("Send action"))
+        await waitFor(() =>
+          expect(screen.getByLabelText("Public action")).toHaveValue("")
+        )
+        expect(poll.aborted).toBe(false)
+        expect(request).toHaveBeenCalledTimes(3)
+        if (outcome === "left") fireEvent.click(button("Leave"))
+        await act(async () => finish())
+        if (outcome === "left" || outcome === "revoked") {
+          if (outcome === "left") expect(poll.aborted).toBe(true)
+          else await screen.findByText(/This session is unavailable/)
+          expect(screen.queryByText("You reach the bridge.")).toBeNull()
+          expect(request).toHaveBeenCalledTimes(3)
+        } else {
+          expect(await screen.findByText("Board 18")).toBeVisible()
+          expect(request).toHaveBeenCalledTimes(4)
+        }
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it("polls during play and stops on leaving the session", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
     try {
