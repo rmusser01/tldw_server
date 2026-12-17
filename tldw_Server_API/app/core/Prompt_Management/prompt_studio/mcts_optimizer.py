@@ -11,7 +11,6 @@ import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from typing import Any, Optional
-from uuid import uuid4
 
 from loguru import logger
 
@@ -986,13 +985,6 @@ class MCTSOptimizer:
             FROM prompt_studio_prompts
             WHERE project_id = ? AND name = ?
         """
-        insert_sql = """
-            INSERT INTO prompt_studio_prompts (
-                uuid, project_id, signature_id, name, system_prompt,
-                user_prompt, version_number, parent_version_id, client_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            RETURNING id
-        """
         with self.db.transaction() as conn:
             cursor = self.db._cursor_exec(conn, select_sql, (base_prompt["project_id"], new_name))
             row = cursor.fetchone()
@@ -1001,31 +993,16 @@ class MCTSOptimizer:
             else:
                 next_version = int(base_prompt.get("version_number") or 0) + 1
 
-            cursor = self.db._cursor_exec(
-                conn,
-                insert_sql,
-                (
-                    str(uuid4()),
-                    base_prompt["project_id"],
-                    base_prompt.get("signature_id"),
-                    new_name,
-                    system_text,
-                    user_text,
-                    next_version,
-                    base_prompt.get("id"),
-                    self.db.client_id,
-                ),
+            candidate = self.db.create_prompt(
+                base_prompt["project_id"],
+                new_name,
+                signature_id=base_prompt.get("signature_id"),
+                system_prompt=system_text,
+                user_prompt=user_text,
+                version_number=next_version,
+                parent_version_id=base_prompt["id"],
             )
-            row = cursor.fetchone()
-            if row is None:
-                new_id = getattr(cursor, "lastrowid", None)
-            elif isinstance(row, dict):
-                new_id = row.get("id")
-            else:
-                new_id = row[0]
-            if new_id is None:
-                raise RuntimeError("Failed to create MCTS prompt version")
-            return int(new_id)
+            return candidate["id"]
 
     async def _evaluate_prompt(
         self,

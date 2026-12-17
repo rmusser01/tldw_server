@@ -24,8 +24,8 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_strat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strategy", ["iterative", "genetic", "mipro", "bootstrap", "mcts"])
-async def test_generated_candidate_is_publicly_readable(isolated_db, strategy):
-    db = isolated_db
+async def test_generated_candidate_is_publicly_readable(prompt_studio_dual_backend_db, strategy):
+    _, db = prompt_studio_dual_backend_db
     project = db.create_project(name="Public generated candidates", user_id="1")
     base = db.create_prompt(
         project_id=project["id"], name="Director", system_prompt="Use the source.", user_prompt="{{source}}"
@@ -50,6 +50,7 @@ async def test_generated_candidate_is_publicly_readable(isolated_db, strategy):
         )
     public = await get_prompt(candidate_id, db=db, user_context={"user_id": "1", "is_admin": False})
     assert public.success and public.data.id == candidate_id  # nosec B101 - Public candidate roundtrip regression.
+    assert db.get_prompt(candidate_id)["family_uuid"] == base["family_uuid"]
     assert public.data.parent_version_id == base["id"]  # nosec B101 - Preserve immutable lineage.
     assert db.get_prompt(base["id"]) == base  # nosec B101 - Generation must not overwrite the original.
 

@@ -274,12 +274,23 @@ def test_upgrade_preserves_every_review_row_and_native_ownership(open_db, monkey
         assert {item["uuid"] for item in other.get_flashcard_reviewed_cards(b_new)} >= {a_card, b_card}  # nosec B101
 
 
-def test_failed_history_migration_rolls_back_and_reopening_retries(open_db, monkeypatch):
-    db = _previous_catalog(open_db, monkeypatch)
+@pytest.mark.parametrize("catalog", ["legacy", "current"])
+def test_failed_history_migration_rolls_back_and_reopening_retries(open_db, monkeypatch, catalog):
+    if catalog == "legacy":
+        db = _previous_catalog(open_db, monkeypatch)
+    else:
+        db = open_db()
+        with db.transaction() as conn:
+            conn.execute("DROP INDEX uq_flashcard_active_review_scope")
     deck = db.flashcard_store.add_deck("Retry")
     first, old = _historic_review(db, "First", deck)
     _, winner = _historic_review(db, "Second", deck)
     pg = db.backend_type == BackendType.POSTGRESQL
+    index_query = (
+        "SELECT indexname FROM pg_indexes WHERE schemaname=current_schema() AND indexname=?"
+        if pg else "SELECT name FROM sqlite_master WHERE type='index' AND name=?"
+    )
+    index_name = ("uq_flashcard_active_review_scope",)
     with db.transaction() as conn:
         if pg:
             conn.execute(
@@ -295,14 +306,17 @@ def test_failed_history_migration_rolls_back_and_reopening_retries(open_db, monk
     with pytest.raises((CharactersRAGDBError, DatabaseError, sqlite3.Error)):
         open_db()
     with db.transaction() as conn:
-        row = conn.execute("SELECT version FROM db_schema_version WHERE schema_name=?", (db._SCHEMA_NAME,)).fetchone()
-        assert row["version"] == (92 if pg else 86)  # nosec B101
+        # This additive repair records completion in the index, independently of numbered migrations.
+        assert conn.execute(index_query, index_name).fetchone() is None  # nosec B101
         conn.execute(
             "DROP TRIGGER refuse_retirement ON flashcard_review_sessions" if pg else "DROP TRIGGER refuse_retirement"
         )
     assert db.flashcard_store.get_latest_flashcard_review(first)["review_session_id"] == old  # nosec B101
     assert db.flashcard_store.get_flashcard_review_session(old)["status"] == "active"  # nosec B101
-    final = open_db().flashcard_store
+    repaired = open_db()
+    with repaired.transaction() as conn:
+        assert conn.execute(index_query, index_name).fetchone() is not None  # nosec B101
+    final = repaired.flashcard_store
     assert final.get_latest_flashcard_review(first)["review_session_id"] == winner  # nosec B101
     assert final.get_flashcard_review_session(winner)["cards_reviewed"] == 2  # nosec B101
 

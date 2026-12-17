@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from tldw_Server_API.app.core.Character_Chat.emote_directives import validate_emote_events_for_text
 from tldw_Server_API.app.core.Character_Chat.character_behavior_snapshot import (
     build_behavior_snapshot,
     is_credential_key,
@@ -212,6 +213,8 @@ _UNSUPPORTED_SETTINGS = {
     "deepResearchPinnedAttachment",
 }
 _METADATA_FIELDS = {
+    "emote_events",
+    "mood_label",
     "sender_role",
     "sender_name",
     "tool_name",
@@ -538,6 +541,14 @@ def _project_messages(
             generation = validate_generation_metadata(generation)
         except GenerationMetadataError:
             _unsupported("metadata")
+        events = []
+        if "emote_events" in extra or "mood_label" in extra:
+            try:
+                events = validate_emote_events_for_text(extra.pop("emote_events", None), text)
+            except ValueError:
+                _unsupported("metadata")
+            if not events or extra.get("mood_label") != events[-1].state:
+                _unsupported("metadata")
         if any(
             not isinstance(value, str) for key, value in extra.items() if key not in {"rag_context", "image_details"}
         ):
@@ -563,6 +574,10 @@ def _project_messages(
             role = map_sender_to_role(sender, accepted_names[0] if accepted_names else None)
         if role not in {"user", "assistant", "system", "tool"}:
             _unsupported("role")
+        if events:
+            if role != "assistant":
+                _unsupported("metadata")
+            extra["emote_events"] = [event.model_dump() for event in events]
         if extra.get("status") not in {None, "complete", "completed", "stopped", "failed"}:
             raise HistorySelectionError("unsettled_message")
         images = _wire_json(row.get("images", []))

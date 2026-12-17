@@ -67,6 +67,7 @@ Set `provide_feedback` to `true` for a short explanation in each result. Omittin
 ### State And Data
 
 - Definitions, versions, runs, step runs, events, artifacts, idempotency keys, cancellation flags, and run metadata are workflow DB state.
+- Saved and ad-hoc runs share idempotency keys within a tenant and user. Concurrent submissions with a live key return the same run ID and count once toward the daily quota. After a failed scheduler handoff, retrying with the key reuses the published run. Supply the required per-run secrets again on retry. Once the in-process scheduler acknowledges a handoff, its queue lasts for the lifetime of that process.
 - Per-run secrets are held in memory by the engine and expire with the configured TTL; they are intentionally absent from persisted definition, run, and event rows.
 - Events are the audit trail for operators and clients. New adapters should record enough evidence to explain side effects without storing secrets or large provider payloads.
 
@@ -94,6 +95,9 @@ Set `provide_feedback` to `true` for a short explanation in each result. Omittin
 - Recurring schedules
   - Service: tldw_Server_API/app/services/workflows_scheduler.py:1; DB: tldw_Server_API/app/core/DB_Management/Workflows_Scheduler_DB.py:1
   - Endpoints: `/api/v1/scheduler/workflows` provide CRUD + dry-run + run-now.
+  - Recurring schedules with `require_online` submit only after confirming an active session for the owner.
+    Schedule history records `skipped_offline` after a successful lookup with no live sessions and
+    `skipped_presence_unavailable` when the session store cannot be checked.
   - Presence gating, concurrency mode (skip vs queue), jitter, misfire/coalesce, next‑run persistence handled in service.
 - Security & RBAC
   - Endpoint gates: claim-first dependencies (`RequirePermission(...)`) plus token scope (`TokenScopeGuard("workflows", ...)`) on scheduler routes; per‑user scoping for definitions/runs.

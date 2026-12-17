@@ -146,6 +146,7 @@ def test_retry_reuses_durable_rag_evidence_and_report_context(tmp_path, monkeypa
 def test_each_registered_executor_persists_one_copy_and_reuses_its_report(tmp_path, monkeypatch, recipe_id):
     from contextlib import nullcontext
 
+    from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import abtest_result_prefix
     from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_execution as answer
     from tldw_Server_API.tests.Evaluations import test_persona_dialogue_tree_recipe_jobs_worker as persona
     from tldw_Server_API.tests.Evaluations import test_recipe_runs_jobs_worker as fixtures
@@ -162,10 +163,17 @@ def test_each_registered_executor_persists_one_copy_and_reuses_its_report(tmp_pa
     db, service, owner = _service(tmp_path)
     record = service.create_run(recipe_id, dataset=dataset, run_config=config)
 
-    async def fake_abtest(db, config, test_id, owner, media_db):
+    async def fake_abtest(db, config, test_id, owner, media_db, *, execution_id):
+        assert execution_id == f"recipe:{record.run_id}"
+        prefix = abtest_result_prefix(execution_id)
+        assert db.set_abtest_status(test_id, "running", score_run=prefix, admit_run=True)
         for arm in db.get_abtest_arms(test_id):
             for query in db.get_abtest_queries(test_id):
-                db.insert_abtest_result(test_id, arm["arm_id"], query["query_id"], ["1"], latency_ms=9)
+                arm_id, query_id = arm["arm_id"], query["query_id"]
+                db.insert_abtest_result(
+                    test_id, arm_id, query_id, ["1"], latency_ms=9, result_id=f"{prefix}{arm_id}:{query_id}",
+                )
+        assert db.set_abtest_status(test_id, "completed", score_run=prefix, stats_json={"score_run": prefix})
 
     async def fake_retrieve(**kwargs):
         documents = [{"id": "1", "text": "retrieved"}]

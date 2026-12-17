@@ -291,6 +291,84 @@ def test_patching_latest_waits_for_an_uncommitted_version_write(version_store, m
     assert [(row["pmid"], row["pmcid"]) for row in rows] == expected  # nosec B101
 
 
+@pytest.mark.parametrize("operation", ["create", "delete", "delete_other"])
+def test_competing_version_mutations_preserve_active_history(version_store, monkeypatch, operation):
+    db, other, client, concurrent, media_id, url = version_store
+    deleting = operation != "create"
+    delete_url = url
+    if deleting:
+        assert client.post(url + "/versions", json=ORDINARY).status_code == 201  # nosec B101
+        first_uuid = DocumentVersionsRepository(db).get(media_id, 1)["uuid"]
+    if operation == "delete_other":
+        sibling_id, _, _ = MediaRepository(db).add_text_media(
+            title="Other document", media_type="document", content="Other first text", owner_user_id=401,
+        )
+        delete_url = f"/api/v1/media/{sibling_id}"
+        assert client.post(delete_url + "/versions", json=ORDINARY).status_code == 201  # nosec B101
+
+    entered = Event()
+    identified = Event()
+    postgres = db.backend_type.value == "postgresql"
+    pids: list[int] = []
+    original = other.transaction
+
+    @contextmanager
+    def observe_transaction(*, immediate=True):
+        if immediate:
+            entered.set()
+        with original(immediate=immediate) as conn:
+            if immediate and postgres and not identified.is_set():
+                pids.append(conn.info.backend_pid)
+                identified.set()
+            yield conn
+
+    monkeypatch.setattr(other, "transaction", observe_transaction)
+    waited = False
+    with ThreadPoolExecutor(1) as worker:
+        with db.transaction() as first:
+            if deleting:
+                assert db.soft_delete_document_version(first_uuid)  # nosec B101
+                pending = worker.submit(concurrent.delete, delete_url + "/versions/2")
+            else:
+                assert db.create_document_version(media_id, **ORDINARY)["version_number"] == 2  # nosec B101
+                pending = worker.submit(
+                    concurrent.post, url + "/versions", json={**ORDINARY, "content": "Third text"}
+                )
+            assert entered.wait(10), pending.result().text if pending.done() else "Write did not start"  # nosec B101
+            if postgres:
+                assert identified.wait(10)  # nosec B101
+                deadline = monotonic() + 10
+                # Let the second transaction finish or wait on the uncommitted
+                # first mutation. Separate snapshots expose competing counts.
+                while not pending.done():
+                    blockers = db.execute_query(
+                        "SELECT pg_backend_pid() = ANY(pg_blocking_pids(?)) AS waiting",
+                        (pids[0],),
+                        connection=first,
+                    ).fetchone()
+                    if blockers["waiting"]:
+                        waited = True
+                        break
+                    assert monotonic() < deadline  # nosec B101
+                    sleep(0.01)
+        response = pending.result(timeout=10)
+
+    rows = _index(db, media_id)
+    if deleting:
+        assert [(row["version_number"], row["deleted"]) for row in rows] == [(1, 1), (2, 0)]  # nosec B101
+        if operation == "delete":
+            assert response.status_code == 400, response.text  # nosec B101
+            assert response.json()["detail"] == "Cannot delete the only active version of the document."  # nosec B101
+        else:
+            assert response.status_code == 204, response.text  # nosec B101
+            assert [row["deleted"] for row in _index(db, sibling_id)] == [0, 1]  # nosec B101
+    else:
+        assert response.status_code == 201, response.text  # nosec B101
+        assert [row["version_number"] for row in rows] == [1, 2, 3]  # nosec B101
+    if postgres:
+        assert waited == (operation != "delete_other")  # nosec B101
+
+
 def test_identifier_write_failure_rolls_back_all_version_routes(version_store):
     db, _, client, _, media_id, url = version_store
     assert client.patch(url + "/metadata", json={"safe_metadata": {"pmcid": "69"}}).status_code == 200  # nosec B101

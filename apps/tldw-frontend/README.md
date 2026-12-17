@@ -130,6 +130,15 @@ Ship the complete `.next/standalone` directory. The documentation API reads serv
 
 The all-pages smoke gate waits for `/api/documentation/manifest`, the selected document response and rendered content. A manifest or content HTTP500 fails the check, including responses that finish after the initial page shell appears.
 
+### Personal collections
+
+Open **Home → Workspace Hub → Personal collections** or visit
+`/personal-collections` on your connected home. Create a collection and add
+labeled references to notes, media, conversations, or Reading List bookmarks.
+Use **Save collection** after renaming, editing the description, or changing
+member order. **Archive collection** and **Restore collection** act on the
+collection while preserving its members and their sources.
+
 ### repo2txt Route
 
 The web app exposes the shared repo2txt options UI at:

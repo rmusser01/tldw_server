@@ -27,8 +27,6 @@ import React from "react"
 import useDynamicTextareaSize from "~/hooks/useDynamicTextareaSize"
 import { useMessage } from "~/hooks/useMessage"
 import {
-  Checkbox,
-  Dropdown,
   Input,
   InputNumber,
   Modal,
@@ -40,6 +38,8 @@ import {
   Tooltip,
   message
 } from "antd"
+import { MenuButton } from "@/components/a11y/MenuButton"
+import { menuCheckboxItem } from "@/components/a11y/menu-checkbox-item"
 import { SidepanelPersistenceSwitch } from "./SidepanelPersistenceSwitch"
 import { useWebUI } from "~/store/webui"
 import { defaultEmbeddingModelForRag } from "~/services/tldw-server"
@@ -130,9 +130,9 @@ import {
 import { ConnectionPhase } from "@/types/connection"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus"
+import { useLegacyTtsSelection } from "@/hooks/useTtsCatalogScope"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import {
-  normalizeVoiceConversationRuntimeError,
   isVoiceConversationAuthReady,
   resolveVoiceConversationAvailability,
   resolveVoiceConversationTtsConfig,
@@ -180,6 +180,12 @@ import {
 } from "@/utils/chat-model-availability"
 import { createSafeStorage } from "@/utils/safe-storage"
 import {
+  describeAttachmentCheckError,
+  describeChatRequestError,
+  describeVoiceConversationError,
+  describeVoiceConversationWarning
+} from "@/utils/server-error-message"
+import {
   isFreshChatState,
   resolveCharacterSelectionId,
   shouldApplyDefaultCharacter,
@@ -193,7 +199,7 @@ import {
 import { useComposerEnabledPreference } from "@/components/Chat/composer/hooks/useComposerEnabledPreference"
 import { browser } from "wxt/browser"
 import type { Character } from "@/types/character"
-import type { QueuedRequest } from "@/utils/chat-request-queue"
+import { QueuedRequestBlockedError, type QueuedRequest } from "@/utils/chat-request-queue"
 import { AudioSourcePicker } from "@/components/Common/AudioSourcePicker"
 import { CharacterControlsSheet } from "@/components/Sidepanel/Chat/CharacterControlsSheet"
 import { getSidepanelOverlayResumeMarkerKey } from "@/utils/sidepanel-overlay-resume"
@@ -207,6 +213,7 @@ import {
   prepareChatDocumentAttachmentsForSend,
   withDefaultDocumentDecision
 } from "@/services/chat-document-processing"
+import { documentProcessingRecoveryHint, documentProcessingStatusLabel } from "@/components/Common/Playground/document-processing-labels"
 import {
   isChatSubmitSuccess,
   normalizeChatSubmitResult, shouldRestoreDraftAfterSubmit,
@@ -372,10 +379,9 @@ export const SidepanelForm = ({
     [canonicalConnectionConfig, canonicalConnectionLoading]
   )
   const [ttsProvider] = useStorage("ttsProvider", "browser")
-  const [tldwTtsModel] = useStorage("tldwTtsModel", "kokoro")
-  const [tldwTtsVoice] = useStorage("tldwTtsVoice", "af_heart")
+  const { model: tldwTtsModel, voice: tldwTtsVoice, format: tldwTtsResponseFormat } =
+    useLegacyTtsSelection(ttsProvider === "tldw" || ttsProvider === "browser")
   const [tldwTtsSpeed] = useStorage("tldwTtsSpeed", 1)
-  const [tldwTtsResponseFormat] = useStorage("tldwTtsResponseFormat", "mp3")
   const [openAITTSModel] = useStorage("openAITTSModel", "tts-1")
   const [openAITTSVoice] = useStorage("openAITTSVoice", "alloy")
   const [elevenLabsModel] = useStorage("elevenLabsModel", "")
@@ -763,8 +769,14 @@ export const SidepanelForm = ({
   const voiceChat = useBoundVoiceChatStream({
     active: voiceChatEnabled && voiceChatAvailable,
     voiceChatMessages,
-    onErrorToast: (description) => notification.error({ message: t("playground:voiceChat.errorTitle", "Voice chat error"), description }),
-    onWarningToast: (description) => notification.warning({ message: t("playground:voiceChat.warningTitle", "Voice chat warning"), description }),
+    onErrorToast: (error, cause) => notification.error({
+      message: t("playground:voiceChat.errorTitle", "Voice chat error"),
+      description: describeVoiceConversationError(error, cause, t)
+    }),
+    onWarningToast: (warningType) => notification.warning({
+      message: t("playground:voiceChat.warningTitle", "Voice chat warning"),
+      description: describeVoiceConversationWarning(warningType, t)
+    }),
     onDisableVoiceChat: () => setVoiceChatEnabled(false)
   })
 
@@ -1788,17 +1800,14 @@ export const SidepanelForm = ({
                   normalizeDocumentPreflightResponse(response, prev)
                 )
               } catch (error) {
-                console.error("Sidepanel document preflight failed:", error)
+                const processingBlockedReason = describeAttachmentCheckError(error, t)
                 setContextFiles((prev) =>
                   prev.map((file) =>
                     batchFileIds.has(file.id)
                       ? {
                           ...file,
                           processingStatus: "blocked",
-                          processingBlockedReason: t(
-                            "sidepanel:composer.documentPreflightFailed",
-                            "Document preflight failed. Try again or remove the file."
-                          )
+                          processingBlockedReason
                         }
                       : file
                   )
@@ -1821,10 +1830,10 @@ export const SidepanelForm = ({
             })
           })
         }
-      } catch (error: any) {
+      } catch {
         notification.error({
           message: t("sidepanel:composer.fileAddError", "Failed to add file"),
-          description: error?.message || ""
+          description: t("sidepanel:composer.fileReadRetry", "Choose the file again to retry.")
         })
       } finally {
         event.target.value = ""
@@ -2349,17 +2358,12 @@ export const SidepanelForm = ({
           )
         }
         notification.error({
-          message: t(
-            "playground:documentProcessing.sendBlockedTitle",
-            "Document processing blocked"
-          ),
-          description:
-            firstBlockedOrFailed?.processingBlockedReason ||
-            firstBlockedOrFailed?.processingError ||
-            t(
-              "playground:documentProcessing.sendBlockedBody",
-              "Resolve the document processing issue before sending."
-            )
+          message: documentProcessingStatusLabel("blocked", t),
+          description: documentProcessingRecoveryHint(
+            firstBlockedOrFailed?.processingRecoveryActions ?? preparedDocumentAttachments.recoveryActions,
+            t,
+            preparedDocumentAttachments.turnMetadata.status
+          )
         })
         return
       }
@@ -2444,7 +2448,7 @@ export const SidepanelForm = ({
             markPromptAssistAttemptSaved(promptAssistAttemptId, true)
             clearDraft(promptAssistAttemptId)
           } else if (shouldRestoreDraftAfterSubmit(outcome)) {
-            restorePromptAssistAttempt(promptAssistAttemptId)
+            restorePromptAssistAttempt(promptAssistAttemptId, outcome.status === "failed" ? outcome.restoreDraftIsCurrent : undefined)
           }
         },
         onSendError: () => {
@@ -3055,7 +3059,7 @@ export const SidepanelForm = ({
       const validationError = validateQueuedRequest(item)
       if (validationError) {
         form.setFieldError("message", validationError)
-        throw new Error(validationError)
+        throw new QueuedRequestBlockedError(validationError)
       }
 
       const sourceContext = (item.sourceContext ?? null) as SidepanelQueuedSourceContext | null
@@ -3064,7 +3068,7 @@ export const SidepanelForm = ({
       const assertPreparationCurrent = () => {
         assertQueuedDispatchCurrent()
         assertDispatchReady()
-        if (dispatchIsCurrent?.() === false || sceneCapture?.isCurrent() === false) throw new Error(t(
+        if (dispatchIsCurrent?.() === false || sceneCapture?.isCurrent() === false) throw new QueuedRequestBlockedError(t(
           "playground:composer.queueChatChanged", "This chat or setup changed. Review the queued request before running it again."
         ))
       }
@@ -3080,7 +3084,7 @@ export const SidepanelForm = ({
           item.snapshot.selectedSystemPrompt ||
           item.snapshot.toolChoice === "required"
         )
-          throw new Error(
+          throw new QueuedRequestBlockedError(
             t(
               "playground:composer.roleplayResumeContext",
               "This conversation uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
@@ -3105,7 +3109,7 @@ export const SidepanelForm = ({
       assertPreparationCurrent()
       modelSettings.setActiveSettingsScope(queuedModelSelection.settingsScope ?? null)
       assertPreparationCurrent()
-      if (useStoreChatModelSettings.getState().activeSettingsScope !== (queuedModelSelection.settingsScope ?? undefined)) throw new Error(t(
+      if (useStoreChatModelSettings.getState().activeSettingsScope !== (queuedModelSelection.settingsScope ?? undefined)) throw new QueuedRequestBlockedError(t(
         "playground:composer.queueChatChanged", "This chat or setup changed. Review the queued request before running it again."
       ))
       dispatchIsCurrent = captureChatDispatchSource({
@@ -3260,12 +3264,14 @@ export const SidepanelForm = ({
         )
       : null
 
+  const describeDispatchError = React.useCallback((error: unknown) => describeChatRequestError(error, t), [t])
   const queue = useComposerQueue({
     isConnectionReady: isConnectionReady && conversationMetadata.isReady,
     isStreaming: isSending,
     queuedMessages,
     setQueuedMessages,
     sendQueuedRequest,
+    describeDispatchError,
     canCommitDispatchResult: () => queuedCompletionIsCurrent() && conversationMetadata.isQueuedCompletionCurrent(),
     stopStreamingRequest,
     resolveConversationId: resolveQueueConversationId,
@@ -3483,6 +3489,10 @@ export const SidepanelForm = ({
   const primaryActionLabel = primaryAction.label
   const primaryActionTitle = primaryAction.title
   const primaryActionAriaLabel = primaryAction.ariaLabel
+  const deliveryOptionsLabel = t(
+    "playground:composer.sendOptions",
+    "Open message delivery options"
+  )
   const v5DocumentProcessingFacet = React.useMemo(() => {
     if (contextFiles.length === 0) return null
 
@@ -4243,9 +4253,9 @@ export const SidepanelForm = ({
                                     ) : null}
                                     {primaryActionLabel}
                                   </button>
-                                  <Dropdown
-                                    trigger={["click"]}
+                                  <MenuButton
                                     menu={{
+                                      "aria-label": deliveryOptionsLabel,
                                       items: [
                                         {
                                           key: "send-section",
@@ -4255,18 +4265,12 @@ export const SidepanelForm = ({
                                             "Send options"
                                           ),
                                           children: [
-                                            {
-                                              key: 1,
-                                              label: (
-                                                <Checkbox
-                                                  checked={sendWhenEnter}
-                                                  onChange={(e) =>
-                                                    setSendWhenEnter(e.target.checked)
-                                                  }>
-                                                  {t("sendWhenEnter")}
-                                                </Checkbox>
-                                              )
-                                            }
+                                            menuCheckboxItem(
+                                              "send-when-enter",
+                                              t("sendWhenEnter"),
+                                              sendWhenEnter,
+                                              setSendWhenEnter
+                                            )
                                           ]
                                         },
                                         {
@@ -4281,71 +4285,48 @@ export const SidepanelForm = ({
                                             "Conversation options"
                                           ),
                                           children: [
-                                            {
-                                              key: 2,
-                                              label: (
-                                                <Checkbox
-                                                  checked={chatMode === "rag"}
-                                                  onChange={(e) => {
-                                                    setChatMode(
-                                                      e.target.checked
-                                                        ? "rag"
-                                                        : "normal"
-                                                    )
-                                                  }}>
-                                                  {t("common:chatWithCurrentPage")}
-                                                </Checkbox>
-                                              )
-                                            },
-                                            {
-                                              key: 3,
-                                              label: (
-                                                <Checkbox
-                                                  checked={useOCR}
-                                                  onChange={(e) =>
-                                                    setUseOCR(e.target.checked)
-                                                  }>
-                                                  {t("useOCR")}
-                                                </Checkbox>
-                                              )
-                                            }
+                                            menuCheckboxItem(
+                                              "search-context",
+                                              t("common:chatWithCurrentPage"),
+                                              chatMode === "rag",
+                                              (checked) => setChatMode(checked ? "rag" : "normal")
+                                            ),
+                                            menuCheckboxItem(
+                                              "ocr",
+                                              t("useOCR"),
+                                              useOCR,
+                                              setUseOCR
+                                            )
                                           ]
                                         }
                                       ]
                                     }}
                                   >
-                                    <button
-                                      type="button"
-                                      aria-label={
-                                        t(
-                                          "playground:composer.sendOptions",
-                                          "Open message delivery options"
-                                        ) as string
-                                      }
-                                      title={
-                                        t(
-                                          "playground:composer.sendOptions",
-                                          "Open message delivery options"
-                                        ) as string
-                                      }
-                                      className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-r-md border border-l-0 border-border bg-surface px-2 text-text transition-colors hover:bg-surface2"
-                                    >
-                                      <svg
-                                        xmlns="http://www.w3.org/2000/svg"
-                                        fill="none"
-                                        viewBox="0 0 24 24"
-                                        strokeWidth={1.5}
-                                        stroke="currentColor"
-                                        className="w-4 h-4"
+                                    {(triggerProps) => (
+                                      <button
+                                        {...triggerProps}
+                                        type="button"
+                                        aria-label={deliveryOptionsLabel}
+                                        title={deliveryOptionsLabel}
+                                        className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-r-md border border-l-0 border-border bg-surface px-2 text-text transition-colors hover:bg-surface2"
                                       >
-                                        <path
-                                          strokeLinecap="round"
-                                          strokeLinejoin="round"
-                                          d="m19.5 8.25-7.5 7.5-7.5-7.5"
-                                        />
-                                      </svg>
-                                    </button>
-                                  </Dropdown>
+                                        <svg
+                                          xmlns="http://www.w3.org/2000/svg"
+                                          fill="none"
+                                          viewBox="0 0 24 24"
+                                          strokeWidth={1.5}
+                                          stroke="currentColor"
+                                          className="w-4 h-4"
+                                        >
+                                          <path
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            d="m19.5 8.25-7.5 7.5-7.5-7.5"
+                                          />
+                                        </svg>
+                                      </button>
+                                    )}
+                                  </MenuButton>
                                   </Space.Compact>
                                 </SidepanelComposerControlArea>
                                 <Tooltip

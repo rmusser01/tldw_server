@@ -5,6 +5,7 @@ import { Button, Collapse, Empty, Modal, Spin, Tag } from "antd"
 import { ExternalLink } from "lucide-react"
 
 import { Alert as DSAlert } from "@/components/ui/primitives"
+import { useWorkspaceStore } from "@/store/workspace"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
 import {
   getWorkspaceTaskDetail,
@@ -296,11 +297,11 @@ const WorkspaceACPRunCard: React.FC<WorkspaceRunCardProps> = ({
       </div>
 
       {sessionId && (
-        <div className="mt-2 text-xs text-muted-foreground">{sessionId}</div>
+        <div className="mt-2 text-xs text-text-muted">{sessionId}</div>
       )}
 
       <div
-        className="mt-3 grid grid-cols-4 gap-2 text-xs text-muted-foreground"
+        className="mt-3 grid grid-cols-4 gap-2 text-xs text-text-muted"
         aria-label={observableActivityLabel}
       >
         <span>
@@ -334,7 +335,7 @@ const WorkspaceACPRunCard: React.FC<WorkspaceRunCardProps> = ({
       </div>
 
       {failureMessage && (
-        <div className="mt-3 rounded border border-red-200 bg-red-50 p-2 text-sm text-red-700 dark:border-red-900/40 dark:bg-red-950/20 dark:text-red-300">
+        <div className="mt-3 rounded border border-danger/30 bg-danger/10 p-2 text-sm text-danger">
           {failureMessage}
         </div>
       )}
@@ -766,20 +767,24 @@ export const WorkspaceACPHistoryModal: React.FC<
     (run: RunItem, view?: string) => {
       const sessionId = getSessionId(run)
       if (!sessionId) return
+      useWorkspaceStore.getState().saveCurrentWorkspace()
+      onCancel()
       const params = new URLSearchParams({ session: sessionId })
       if (view) params.set("view", view)
       navigate(`/acp-playground?${params.toString()}`)
     },
-    [navigate]
+    [navigate, onCancel]
   )
 
   const openDirectSessionRoute = React.useCallback(
     (sessionId: string, view?: string) => {
+      useWorkspaceStore.getState().saveCurrentWorkspace()
+      onCancel()
       const params = new URLSearchParams({ session: sessionId })
       if (view) params.set("view", view)
       navigate(`/acp-playground?${params.toString()}`)
     },
-    [navigate]
+    [navigate, onCancel]
   )
 
   const errorDescription =
@@ -796,6 +801,7 @@ export const WorkspaceACPHistoryModal: React.FC<
       title={t("playground:workspace.acpRunHistory", "ACP run history")}
       open={open}
       onCancel={onCancel}
+      destroyOnHidden
       footer={[
         <Button key="agent-tasks" onClick={onOpenAgentTasks}>
           {t("playground:workspace.openAgentTasks", "Open Agent Tasks")}
@@ -807,7 +813,7 @@ export const WorkspaceACPHistoryModal: React.FC<
       width={760}
     >
       <div className="space-y-4">
-        <div className="text-sm text-muted-foreground">
+        <div className="text-sm text-text-muted">
           {t("playground:workspace.acpRunHistoryWorkspace", {
             defaultValue: "Recent agent runs linked to {{workspace}}.",
             workspace: workspaceName?.trim() || workspaceId || "this workspace"
@@ -863,7 +869,7 @@ export const WorkspaceACPHistoryModal: React.FC<
                             <div className="text-sm font-medium">
                               {displayTask.title}
                             </div>
-                            <div className="text-xs text-muted-foreground">
+                            <div className="text-xs text-text-muted">
                               {project.name}
                             </div>
                           </div>
@@ -872,7 +878,7 @@ export const WorkspaceACPHistoryModal: React.FC<
                               {displayTask.status}
                             </Tag>
                             {formatTaskTimestamp(displayTask) && (
-                              <span className="text-xs text-muted-foreground">
+                              <span className="text-xs text-text-muted">
                                 {formatTaskTimestamp(displayTask)}
                               </span>
                             )}
@@ -953,7 +959,7 @@ export const WorkspaceACPHistoryModal: React.FC<
                           <div className="text-sm font-medium">
                             {session.name || session.session_id}
                           </div>
-                          <div className="text-xs text-muted-foreground">
+                          <div className="text-xs text-text-muted">
                             {session.session_id}
                           </div>
                         </div>
@@ -965,7 +971,7 @@ export const WorkspaceACPHistoryModal: React.FC<
                         </div>
                       </div>
 
-                      <div className="mt-3 grid grid-cols-3 gap-2 text-xs text-muted-foreground">
+                      <div className="mt-3 grid grid-cols-3 gap-2 text-xs text-text-muted">
                         <span>
                           {formatCountLabel(
                             session.message_count ?? 0,

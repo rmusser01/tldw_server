@@ -41,6 +41,26 @@ export const notesGraphWorkspaceQueryKey = ["notes-graph-workspace"] as const
 
 export type NotesGraphLayout = "dagre" | "circle" | "grid" | "concentric"
 
+/** The Updated filter's windows, in days back from when one is picked (#3558). */
+export const NOTES_GRAPH_RECENCY_DAYS = {
+  week: 7,
+  month: 30,
+  quarter: 90,
+  year: 365
+} as const
+
+export type NotesGraphRecency = keyof typeof NOTES_GRAPH_RECENCY_DAYS
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** Thrown for a windowed request that an older server answered unfiltered. */
+class NotesGraphRecencyUnsupportedError extends Error {
+  constructor() {
+    super("This server does not filter the Notes graph by time.")
+    this.name = "NotesGraphRecencyUnsupportedError"
+  }
+}
+
 export type UseNotesGraphWorkspaceOptions = {
   authorityScope: string | null
   enabled: boolean
@@ -59,6 +79,12 @@ type NavigationState = {
   scope: "focused" | "all"
   /** A tag that narrows the All-notes graph; null in the focused scope. */
   tag: string | null
+  /**
+   * An Updated window that narrows the All-notes graph (#3558); null in the
+   * focused scope. Its start is fixed when it is picked, so the request and
+   * its cache key stay stable until the reader picks again.
+   */
+  recency: { preset: NotesGraphRecency; start: string } | null
 }
 
 type GraphInfiniteData = InfiniteData<NotesGraphResponse, string | undefined>
@@ -194,7 +220,8 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
       inputIdentity,
       focusNoteId: options.initialFocusNoteId,
       scope: "focused",
-      tag: null
+      tag: null,
+      recency: null
     }),
     [inputIdentity, options.initialFocusNoteId]
   )
@@ -223,6 +250,17 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
       : undefined
   const libraryScope = effectiveNavigation.scope === "all"
   const tagFilter = libraryScope ? effectiveNavigation.tag : null
+  const recency = libraryScope ? effectiveNavigation.recency : null
+  const recencyStart = recency?.start ?? null
+  // Per authority: a server that ignored a window, or one that has honored one.
+  const [recencyUnsupportedAuthority, setRecencyUnsupportedAuthority] =
+    React.useState<string | null>(null)
+  const recencySupportedAuthorityRef = React.useRef<string | null>(null)
+  const recencyUnsupported = Boolean(
+    authorityScope && recencyUnsupportedAuthority === authorityScope
+  )
+  // Where clearing an unsupported window lands; set from the latest graph below.
+  const recencyFallbackEligibleRef = React.useRef(false)
   // Every note is a seed in a library graph, so a second ring adds nothing and
   // the server's radius-2 caps would refuse a library over 200 notes.
   const radius = libraryScope ? 1 : options.radius ?? 1
@@ -265,7 +303,8 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
         requestedEdgeTypes,
         semanticQueryEnabled ? semanticThreshold : null,
         semanticQueryEnabled ? semanticTopK : null,
-        tagFilter
+        tagFilter,
+        recencyStart
       ] as const,
     [
       authorityScope,
@@ -276,6 +315,7 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
       maxNodes,
       options.datasetId,
       radius,
+      recencyStart,
       requestedEdgeTypes,
       semanticQueryEnabled,
       semanticThreshold,
@@ -284,6 +324,26 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
     ]
   )
   const queryIdentity = JSON.stringify(queryKey)
+  /**
+   * An older server ignores time_start (#3558): it answers unfiltered, or
+   * refuses a library over the cap. Either way the window is dropped and the
+   * filter reported unsupported, so the graph never looks filtered when it
+   * is not.
+   */
+  const markRecencyUnsupported = React.useCallback(() => {
+    if (!authorityScope || activeAuthorityRef.current !== authorityScope) return
+    setRecencyUnsupportedAuthority(authorityScope)
+    const eligible = recencyFallbackEligibleRef.current
+    setNavigation((current) =>
+      current.recency
+        ? {
+            ...current,
+            recency: null,
+            scope: current.tag || eligible ? "all" : "focused"
+          }
+        : current
+    )
+  }, [authorityScope])
   const fetchPage = React.useCallback(
     async (
       pageParam: string | undefined,
@@ -291,12 +351,14 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
       signal: AbortSignal
     ) => {
       const includeSemantic = semanticQueryEnabled && pageParam === undefined
+      const timeStart = recencyStart ?? undefined
       try {
-        return await fetchNotesGraph({
+        const page = await fetchNotesGraph({
           centerNoteId,
           datasetId: options.datasetId,
           radius,
           tag: tagFilter ?? undefined,
+          timeStart,
           // "Linked notes only" reads the server's link status (NL-11 review).
           includeLinkStatus: true,
           edgeTypes: includeSemantic ? requestedEdgeTypes : ORDINARY_EDGE_TYPES,
@@ -307,7 +369,23 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
           semanticTopK: includeSemantic ? semanticTopK : undefined,
           signal
         })
+        if (timeStart) {
+          if (!page.time_filter) {
+            if (!signal.aborted) markRecencyUnsupported()
+            throw new NotesGraphRecencyUnsupportedError()
+          }
+          recencySupportedAuthorityRef.current = authorityScope
+        }
+        return page
       } catch (error) {
+        if (
+          timeStart &&
+          !signal.aborted &&
+          Number((error as { status?: number } | null)?.status) === 400 &&
+          recencySupportedAuthorityRef.current !== authorityScope
+        ) {
+          markRecencyUnsupported()
+        }
         if (isPermissionError(error) && !signal.aborted) {
           const reportingQuery = queryClient.getQueryCache().find({
             queryKey: requestKey,
@@ -339,11 +417,13 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
     [
       authorityScope,
       centerNoteId,
+      markRecencyUnsupported,
       maxEdges,
       maxNodes,
       options.datasetId,
       queryClient,
       radius,
+      recencyStart,
       requestedEdgeTypes,
       semanticQueryEnabled,
       semanticThreshold,
@@ -398,6 +478,7 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
     effectiveNavigation.focusNoteId,
     centerNoteId ?? null,
     tagFilter,
+    recencyStart,
     radius,
     maxNodes,
     maxEdges
@@ -514,6 +595,7 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
     ? allNotes.eligible
     : lastEligibilityRef.current.authorityScope === authorityScope &&
       lastEligibilityRef.current.eligible
+  recencyFallbackEligibleRef.current = eligibleNow
 
   const searchResults = React.useMemo(() => {
     const needle = search.trim().toLocaleLowerCase()
@@ -600,7 +682,8 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
         inputIdentity,
         focusNoteId: noteId,
         scope: "focused",
-        tag: null
+        tag: null,
+        recency: null
       })
     },
     [inputIdentity]
@@ -615,7 +698,8 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
           ? current.focusNoteId
           : options.initialFocusNoteId,
       scope: "all",
-      tag: null
+      tag: null,
+      recency: null
     }))
     return true
   }, [allNotes.eligible, inputIdentity, options.initialFocusNoteId])
@@ -623,25 +707,70 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
   /**
    * Narrows the library graph to one tag, which works however large the
    * library is. Clearing it returns to All notes when the library is under
-   * the cap, otherwise to the focus note.
+   * the cap or an Updated window still narrows it, otherwise to the focus note.
    */
   const filterByTag = React.useCallback(
     (tag: string | null) => {
       const nextTag = tag?.trim() || null
       setNavigation((current) => {
-        const focusNoteId =
-          current.inputIdentity === inputIdentity
-            ? current.focusNoteId
-            : options.initialFocusNoteId
+        const sameInput = current.inputIdentity === inputIdentity
+        const focusNoteId = sameInput
+          ? current.focusNoteId
+          : options.initialFocusNoteId
+        const currentRecency = sameInput ? current.recency : null
         return {
           inputIdentity,
           focusNoteId,
-          scope: nextTag || eligibleNow ? "all" : "focused",
-          tag: nextTag
+          scope: nextTag || currentRecency || eligibleNow ? "all" : "focused",
+          tag: nextTag,
+          recency: currentRecency
         }
       })
     },
     [eligibleNow, inputIdentity, options.initialFocusNoteId]
+  )
+
+  /**
+   * Narrows the library graph to notes updated in a recent window (#3558),
+   * however large the library is; it keeps any tag. Clearing it returns to
+   * All notes when a tag still narrows it or the library is under the cap,
+   * otherwise to the focus note. Returns false on a server that ignores it.
+   */
+  const filterByRecency = React.useCallback(
+    (preset: NotesGraphRecency | null): boolean => {
+      if (recencyUnsupported) return false
+      const start = preset
+        ? new Date(
+            Date.now() - NOTES_GRAPH_RECENCY_DAYS[preset] * DAY_MS
+          ).toISOString()
+        : null
+      setNavigation((current) => {
+        const sameInput = current.inputIdentity === inputIdentity
+        const focusNoteId = sameInput
+          ? current.focusNoteId
+          : options.initialFocusNoteId
+        const currentTag = sameInput ? current.tag : null
+        if (!preset || !start) {
+          if (!sameInput || !current.recency) return current
+          return {
+            inputIdentity,
+            focusNoteId,
+            scope: currentTag || eligibleNow ? "all" : "focused",
+            tag: currentTag,
+            recency: null
+          }
+        }
+        return {
+          inputIdentity,
+          focusNoteId,
+          scope: "all",
+          tag: currentTag,
+          recency: { preset, start }
+        }
+      })
+      return true
+    },
+    [eligibleNow, inputIdentity, options.initialFocusNoteId, recencyUnsupported]
   )
 
   const toggleEdgeType = React.useCallback((edgeType: NotesGraphEdgeType) => {
@@ -743,6 +872,9 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
     scope: effectiveNavigation.scope,
     tagFilter,
     filterByTag,
+    recencyFilter: recency?.preset ?? null,
+    recencyUnsupported,
+    filterByRecency,
     layout,
     setLayout,
     search,
