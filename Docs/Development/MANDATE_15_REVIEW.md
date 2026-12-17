@@ -2,7 +2,7 @@
 
 The [panel](../../Helper_Scripts/Evals/configs/mandate_15.v1.json) carries the original questions, page fingerprints, expected facts and **frozen, assistant-reviewed grades** for NotebookLM and Luna. The prior Luna run used `e56cabec342`. The file contains no original responses. This familiar panel measures regressions. It cannot establish general superiority, validate new NotebookLM behavior or substitute for independent review.
 
-See the [17 December scorecard](MANDATE_15_SCORECARD.md) for the latest first-attempt comparison and the [multi-PDF guide](PDF_CORPUS_REVIEW.md) for a separate panel.
+See the [fresh Luna and DeepSeek comparison](PDF_QA_SCOPE_REVIEW.md#fresh-comparison) for the latest results, the [previous scorecard](MANDATE_15_SCORECARD.md) for the original regression and the [multi-PDF guide](PDF_CORPUS_REVIEW.md) for a separate panel.
 
 ## Start a new trial
 
@@ -40,7 +40,7 @@ python -m Helper_Scripts.Evals.paired_pdf_review trial > packet.json
 
 Review the first answer, the cited passages in the request and the PDF. Check omissions even when Claims passes. `review_parts_not_found` highlights concepts whose common phrasings were absent from answer prose. Inspect paraphrases and negation manually. The hints never grant a pass. Strict QA separately records `citation_review` offsets for missing or unknown IDs, orphan citations and independent assertions sharing one trailing citation. A format warning does not cancel the semantic Claims check.
 
-Copy the `grades` object from the packet to `grades.json`. Retain each fingerprint. Fill each score with a five-character string of ones and zeros. Use the columns in order.
+Copy the `grades` object from the packet to `grades.json`. Retain each fingerprint. Fill each score with a five-character string of ones and zeros. A recorded first attempt without a complete, parseable answer gets `00000` and appears in `comparison.unanswered`. Retain the original fingerprint and record the HTTP status or finish reason in the note. Do not substitute a later answer or drop that case. If there is no generation attempt on record, investigate the incomplete run before grading. Use the columns in order.
 
 1. Is the answer factually correct, including attribution and scope?
 2. Is every requested part present?

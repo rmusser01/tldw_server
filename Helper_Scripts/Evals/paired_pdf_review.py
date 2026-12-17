@@ -51,12 +51,17 @@ def compare_grades(rows: list[dict], grades: dict) -> dict:
     if set(grades) != {row["id"] for row in rows}:
         raise ValueError("Grade every first attempt exactly once")
     scores = []
+    unanswered = []
     for row in rows:
         grade = grades[row["id"]]
-        if grade["fingerprint"] != row["fingerprint"] or not row["answer"]:
+        if grade["fingerprint"] != row["fingerprint"]:
             raise ValueError("Mismatched or missing first attempt")
+        if not row["answer"].strip():
+            if grade["score"] != "00000":
+                raise ValueError("Mismatched grade for unanswered first attempt")
+            unanswered.append(row["id"])
         scores.append(grade["score"])
-    result = {"current": totals(scores)}
+    result = {"current": totals(scores), "unanswered": unanswered}
     for system in ("notebooklm", "previous_luna"):
         result[system] = totals([row[system] for row in rows])
         for bit, label in (("1", "gains"), ("0", "losses")):

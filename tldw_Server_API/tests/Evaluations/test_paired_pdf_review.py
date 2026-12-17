@@ -116,3 +116,19 @@ def test_continuation_hint_requires_exact_canonical_adjacency(change, linked):
     assert "Survey functions" not in context
     assert ("cite both" if linked else "missing") in context
     assert len(context) <= 16_000
+
+
+def test_absent_first_answer_counts_as_a_loss_with_a_bound_zero_grade():
+    rows = [{"id": "a", "answer": "", "fingerprint": "new", "notebooklm": "11111", "previous_luna": "11111"}]
+    grades = {"a": {"fingerprint": "new", "score": "00000"}}
+    result = review.compare_grades(rows, grades)
+    assert result["current"] == [0, 0, 0, 0, 0]
+    assert result["notebooklm_losses"] == ["a"]
+    assert result["unanswered"] == ["a"]
+
+
+@pytest.mark.parametrize(("fingerprint", "score"), [("old", "00000"), ("new", "10000"), ("new", "11111")])
+def test_absent_first_answer_rejects_stale_grades_and_partial_credit(fingerprint, score):
+    rows = [{"id": "a", "answer": "", "fingerprint": "new", "notebooklm": "11111", "previous_luna": "11111"}]
+    with pytest.raises(ValueError, match="Mismatched"):
+        review.compare_grades(rows, {"a": {"fingerprint": fingerprint, "score": score}})
