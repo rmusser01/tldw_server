@@ -22,6 +22,7 @@ from .citation_protocol import (
     NAMED_FUND,
     ORDERED_COUNTS,
     PRONOUN,
+    REBUTTAL,
     WRITER_VERB,
     needs_confirmation,
     passage_guidance,
@@ -740,16 +741,22 @@ async def _confirm_scope(
     unit: dict[str, Any], documents: list[Document], attribution_context: str, *,
     provider: str, model: str, analyze_fn: ClaimsAnalyzeCallable, reading_order: str = "",
 ) -> dict[str, Any]:
-    """Use a blind second assessment for complex prose and break only approval ties."""
+    """Use a blind second assessment for complex prose or rebuttals and break only approval ties."""
     async def assess(instruction: str) -> dict[str, Any]:
         return await _verify_unit(unit, documents, attribution_context, provider=provider, model=model,
                                   analyze_fn=analyze_fn, review_instruction=(reading_order + "\n" + instruction).strip())
 
+    rebuttal = any(REBUTTAL.search(doc.content) for doc in documents)
     first = await assess("")
-    if first["status"] == "error" or not needs_confirmation(unit["text"]):
+    if first["status"] == "error" or not (rebuttal or needs_confirmation(unit["text"])):
         return first
+    contrast = (
+        "Read from right to left. Quote the exact alternative after 'instead' in the evidence field. "
+        "Identify which preceding proposition it contrasts with. A missing earlier argument cannot "
+        "be reconstructed by reversing the stated alternative. Check the speaker independently. "
+    ) if rebuttal else ""
     second = await assess(
-        "Start with the cited source. For each assertion identify the shortest passage establishing "
+        contrast + "Start with the cited source. For each assertion identify the shortest passage establishing "
         "the exact object, actor, scope and condition. A cut-off reference cannot supply a missing name. "
         "Test a concrete counterexample before accepting or rejecting a paraphrase."
     )

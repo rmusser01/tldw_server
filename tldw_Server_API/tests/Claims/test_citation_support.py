@@ -1827,3 +1827,37 @@ def test_rebuttal_cue_requires_backward_reference_and_contrast():
     assert "before the colon" in judge._judge_prompt("It replaces jobs.", quote)
     assert "before the colon" not in judge._judge_prompt("It adds jobs.", quote.replace("This", "The following"))
     assert "before the colon" not in judge._judge_prompt("It adds jobs.", quote.split(";")[0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("votes", "status"), [
+    (["refuted", "supported", "supported"], "supported"),
+    (["supported", "refuted", "refuted"], "contradicted"),
+    (["nei", "nei"], "unsupported"),
+])
+async def test_short_rebuttal_gets_independent_readings_in_both_directions(votes, status):
+    prompts = []
+    quote = "We have evidence that this argument is false: lending does not add jobs; instead, it shifts them."
+
+    def analyze(provider, text, prompt, *args, **kwargs):
+        prompts.append(prompt)
+        return response(votes[len(prompts) - 1])
+
+    result = await verify_cited_text(
+        "It argues that lending shifts jobs. [P1]", {"P1": {"text": quote}}, provider="openai",
+        model="test", analyze_fn=analyze,
+    )
+    assert result["findings"][0]["status"] == status
+    assert len(set(prompts)) == len(votes)
+    assert all(quote in prompt for prompt in prompts)
+    assert "after 'instead'" in prompts[1]
+
+
+def test_rebuttal_upgrade_is_limited_to_its_own_passage():
+    from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import compatible_finding
+
+    text = "It argues for a change. [P1]"
+    assert compatible_finding("propositions-v27", text, {"P1": {"text": "Change the policy."}})
+    assert not compatible_finding("propositions-v27", text, {
+        "P1": {"text": "This argument is false: nothing changes; instead, the problem persists."},
+    })

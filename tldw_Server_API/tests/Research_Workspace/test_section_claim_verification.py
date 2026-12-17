@@ -336,6 +336,7 @@ def test_v20_receipts_recheck_both_v21_rule_families(claim: str, current: bool) 
     ("propositions-v25", {2, 4}),
     ("propositions-v26", {4}),
     ("propositions-v27", {4}),
+    ("propositions-v28", {4}),
     ("propositions-v19", {0, 1, 2, 3, 4, 5}),
 ])
 async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version, expected, monkeypatch):
@@ -363,7 +364,9 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
     rows = saved["findings"]
     assert len(rows) == 6
     identity = {"provider": "openai", "model": "test"}
-    assert checks.verification_is_current(saved, text, evidence, **identity) is (version in {"propositions-v26", "propositions-v27"})
+    assert checks.verification_is_current(saved, text, evidence, **identity) is (
+        version in {"propositions-v26", "propositions-v27", "propositions-v28"}
+    )
     rows[4].update(status="error", reason="judge_timeout")
     saved["coverage"].update(evaluated=5, supported=4, uncovered=1, complete=False)
     calls.clear()
@@ -381,7 +384,7 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
         return sorted(rows[i]["text"] for i in indices for _ in range(2 if i == 2 else 1))
 
     assert sorted(calls) == expected_calls(expected)
-    assert result["context"]["support_protocol"] == "propositions-v27"
+    assert result["context"]["support_protocol"] == "propositions-v28"
     for i in set(range(6)) - expected:
         assert result["findings"][i] == rows[i]
     calls.clear()
@@ -842,6 +845,7 @@ async def test_precision_upgrade_rechecks_only_cited_changes(monkeypatch):
         text, evidence, settings=SimpleNamespace(**identity), provider_credentials=None, chat_fn=None,
         previous_report=saved,
     )
-    assert sorted(calls) == [f"claim-{i}" for i in range(2, 7)]
+    # Only the rebuttal gets a second independent assessment.
+    assert sorted(calls) == [f"claim-{i}" for i in (2, 3, 4, 5, 5, 6)]
     updated["evidence_sha256"] = checks.evidence_digest(evidence)
     assert checks.verification_is_current(updated, text, evidence, **identity)

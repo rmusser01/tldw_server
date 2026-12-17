@@ -6,7 +6,7 @@ from typing import Any
 
 from .citation_syntax import CITATION_RUN
 
-SUPPORT_PROTOCOL = "propositions-v27"
+SUPPORT_PROTOCOL = "propositions-v28"
 JOINED_RATE = re.compile(r"(\$\s*\d[\d,.]*\s+(?:thousand|million|billion|trillion))per(?=-year\b)", re.I)
 REBUTTAL = re.compile(
     r"\b(?:this|that) (?:claim|argument|assertion) is (?:false|wrong|incorrect)\s*:"
@@ -96,12 +96,16 @@ def compatible_finding(protocol: str | None, text: str, cited: Mapping[str, Any]
     """Admit only known protocols and only outside all subsequent change sets."""
     if protocol == SUPPORT_PROTOCOL:
         return True
+    if cited and any(REBUTTAL.search(row.get("text") or "") for row in cited.values()):
+        return False
+    if protocol == "propositions-v27":
+        return True
     if re.search(r"\bchapter\s+\d+\b", text, re.I) or any(
         PRONOUN.match(part.strip()) for part in re.split(r"[.!?\n]|Attributed to:|,\s+(?:while|whereas)\s+", text)
     ):
         return False
     if cited and (passage_guidance(cited) or any(
-        REBUTTAL.search(row.get("text") or "") or JOINED_RATE.search(row.get("text") or "")
+        JOINED_RATE.search(row.get("text") or "")
         for row in cited.values()
     )):
         return False
