@@ -1,3 +1,4 @@
+import { ChatErrorDetails } from "./ChatErrorDetails"
 import { MARKDOWN_BASE_CLASSES } from "./turn-presentation"
 import React from "react"
 import { Image } from "antd"
@@ -33,50 +34,33 @@ const ErrorBubble: React.FC<{
     onClick: () => void
   }>
 }> = ({ payload, toggleLabels, recoveryActions = [] }) => {
-  const [showDetails, setShowDetails] = React.useState(false)
-
   return (
     <div
-      role="alert"
-      aria-live="assertive"
       className="rounded-md border border-danger/30 bg-danger/10 p-3 text-sm text-text">
-      <p className="font-semibold">{payload.summary}</p>
-      {payload.hint && (
-        <p className="mt-1 text-xs text-text">
-          {payload.hint}
-        </p>
-      )}
+      <div role="alert" aria-live="assertive">
+        <p className="font-semibold">{payload.summary}</p>
+        {payload.hint && <p className="mt-1 text-xs text-text">{payload.hint}</p>}
+        {recoveryActions.length > 0 && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <span className="sr-only">
+              Recommended next actions:{" "}
+              {recoveryActions.map((action) => action.label).join(", ")}
+            </span>
+            {recoveryActions.map((action) => (
+              <button
+                key={action.id}
+                type="button"
+                onClick={action.onClick}
+                className="min-h-11 rounded-lg border border-danger/40 bg-surface px-2 py-1 text-control font-medium text-text transition hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
       {payload.detail && (
-        <button
-          type="button"
-          onClick={() => setShowDetails((prev) => !prev)}
-          title={showDetails ? toggleLabels.hide : toggleLabels.show}
-          className="mt-2 min-h-11 rounded-lg text-control font-medium text-text underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8">
-          {showDetails ? toggleLabels.hide : toggleLabels.show}
-        </button>
-      )}
-      {showDetails && payload.detail && (
-        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-danger/10 p-2 text-xs text-text">
-          {payload.detail}
-        </pre>
-      )}
-      {recoveryActions.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          <span className="sr-only">
-            Recommended next actions:{" "}
-            {recoveryActions.map((action) => action.label).join(", ")}
-          </span>
-          {recoveryActions.map((action) => (
-            <button
-              key={action.id}
-              type="button"
-              onClick={action.onClick}
-              className="min-h-11 rounded-lg border border-danger/40 bg-surface px-2 py-1 text-control font-medium text-text transition hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
-            >
-              {action.label}
-            </button>
-          ))}
-        </div>
+        <ChatErrorDetails key={payload.detail} detail={payload.detail} labels={toggleLabels} />
       )}
     </div>
   )

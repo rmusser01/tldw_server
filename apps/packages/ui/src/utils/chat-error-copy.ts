@@ -14,7 +14,9 @@ export const getChatRequestScopeChangedCopy = (
   }
 }
 
-export const formatChatErrorActionText = ({ summary, hint, detail }: ChatErrorPayload) => {
-  const publicDetail = detail === scopeChangedCode ? "" : detail
-  return [summary, hint, publicDetail].filter(Boolean).join("\n")
-}
+// Reply, clipboard and speech actions must never include the diagnostics.
+export const formatChatErrorActionText = (
+  { summary, hint }: ChatErrorPayload,
+  t: (key: string, fallback: string) => string
+) => [summary, hint].filter(Boolean).join("\n").trim() ||
+  t("common:requestError.chatRequestFailed", "Could not complete the chat request.")

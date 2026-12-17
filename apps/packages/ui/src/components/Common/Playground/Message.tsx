@@ -1,3 +1,4 @@
+import { ChatErrorDetails } from "./ChatErrorDetails"
 import { borderRadius } from "@/styles/tokens/borders"
 import { SavedChatFiles } from "./SavedChatFiles"
 import type { ChatMessageView } from "@/services/settings/ui-settings"
@@ -207,45 +208,28 @@ const ErrorBubble: React.FC<{
   toggleLabels: { show: string; hide: string }
   recoveryActions?: MessageRecoveryAction[]
 }> = ({ payload, toggleLabels, recoveryActions = [] }) => {
-  const [showDetails, setShowDetails] = React.useState(false)
-
   return (
     <div
-      role="alert"
-      aria-live="assertive"
       data-chat-error-bubble=""
       className="rounded-md border border-danger/30 bg-danger/10 p-3 text-sm text-text">
-      <p className="font-semibold">{payload.summary}</p>
-      {payload.hint && (
-        <p className="mt-1 text-xs text-text">
-          {payload.hint}
-        </p>
-      )}
-      {payload.provider && <ChatProviderEndpoint provider={payload.provider} />}
+      <div role="alert" aria-live="assertive">
+        <p className="font-semibold">{payload.summary}</p>
+        {payload.hint && <p className="mt-1 text-xs text-text">{payload.hint}</p>}
+        {payload.provider && <ChatProviderEndpoint provider={payload.provider} />}
+        {recoveryActions.length > 0 && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            {recoveryActions.map((action) => (
+              <RecoveryActionButton
+                key={action.id}
+                action={action}
+                className="min-h-11 rounded-lg border border-danger/40 bg-surface px-2 py-1 text-control font-medium text-text transition hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
+              />
+            ))}
+          </div>
+        )}
+      </div>
       {payload.detail && (
-        <button
-          type="button"
-          onClick={() => setShowDetails((prev) => !prev)}
-          title={showDetails ? toggleLabels.hide : toggleLabels.show}
-          className="mt-2 min-h-11 rounded-lg text-control font-medium text-text underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8">
-          {showDetails ? toggleLabels.hide : toggleLabels.show}
-        </button>
-      )}
-      {showDetails && payload.detail && (
-        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-danger/10 p-2 text-xs text-text">
-          {payload.detail}
-        </pre>
-      )}
-      {recoveryActions.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          {recoveryActions.map((action) => (
-            <RecoveryActionButton
-              key={action.id}
-              action={action}
-              className="min-h-11 rounded-lg border border-danger/40 bg-surface px-2 py-1 text-control font-medium text-text transition hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
-            />
-          ))}
-        </div>
+        <ChatErrorDetails key={payload.detail} detail={payload.detail} labels={toggleLabels} />
       )}
     </div>
   )
@@ -640,7 +624,7 @@ const PlaygroundMessageImpl = (props: Props) => {
   const responsePending = Boolean(props.isPending) && !detachedResponse
 
   const errorPayload = decodeChatErrorPayload(props.message)
-  const errorFriendlyText = errorPayload ? formatChatErrorActionText(errorPayload) : null
+  const errorFriendlyText = errorPayload ? formatChatErrorActionText(errorPayload, t) : null
   const savedGeneration = React.useMemo(
     () =>
       props.isBot &&

@@ -99,12 +99,16 @@ vi.mock("@/components/Sidepanel/Chat/ToolCallBlock", () => ({
 }))
 
 vi.mock("../MessageActionsBar", () => ({
-  MessageActionsBar: ({ onDelete, onReply, canReply }: {
+  MessageActionsBar: ({ onDelete, onReply, canReply, onCopy, onToggleTts }: {
+    onCopy: () => void
+    onToggleTts: () => void
     onDelete?: () => void
     onReply: () => void
     canReply: boolean
   }) => (
     <div data-testid="message-actions">
+      <button onClick={onCopy}>Copy turn</button>
+      <button onClick={onToggleTts}>Read turn</button>
       {onDelete && <button onClick={onDelete}>Delete message</button>}
       {canReply && <button onClick={onReply}>Reply to message</button>}
     </div>
@@ -616,6 +620,43 @@ describe("PlaygroundMessage error recovery integration", () => {
     })
     view.rerender(<PlaygroundMessage {...baseProps} message="failed response" />)
     expect(screen.queryByText("Response complete")).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ["Video unavailable.", "Try again.", "Video unavailable.\nTry again."],
+    ["", "", "Could not complete the chat request."]
+  ])("keeps technical details out of Chat actions for %j", async (summary, hint, expected) => {
+    const detail = "unsupported_file_type /api/v1/files/create"
+    decodeChatErrorPayloadMock.mockReturnValue({ summary, hint, detail })
+    render(<PlaygroundMessage {...baseProps} messageId="failed-turn" message="__tldw_error__:encoded" />)
+    fireEvent.click(screen.getByRole("button", { name: "Reply to message" }))
+    expect(setReplyTargetMock).toHaveBeenCalledWith(expect.objectContaining({
+      preview: expected.replace("\n", " ")
+    }))
+    fireEvent.click(screen.getByRole("button", { name: "Copy turn" }))
+    await waitFor(() => expect(automaticActions.copy).toHaveBeenCalledWith(expect.objectContaining({ text: expected })))
+    fireEvent.click(screen.getByRole("button", { name: "Read turn" }))
+    expect(automaticActions.speak).toHaveBeenCalledWith(expect.objectContaining({ utterance: expected }))
+  })
+
+  it("keeps technical details keyboard accessible outside the error announcement", () => {
+    const detail = "provider_code /api/v1/files"
+    decodeChatErrorPayloadMock.mockReturnValue({ summary: "Request failed.", hint: "Retry.", detail })
+    const view = render(<PlaygroundMessage {...baseProps} message="failure" />)
+    const button = screen.getByRole("button", { name: "Show technical details" })
+    expect(button).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(button)
+    const content = screen.getByText(detail)
+    expect(content).toHaveAttribute("tabindex", "0")
+    expect(button).toHaveAttribute("aria-expanded", "true")
+    expect(button).toHaveAttribute("aria-controls", content.id)
+    expect(screen.getByRole("alert")).not.toHaveTextContent(detail)
+    fireEvent.click(button)
+    expect(screen.queryByText(detail)).toBeNull()
+    fireEvent.click(button)
+    decodeChatErrorPayloadMock.mockReturnValue({ summary: "New error.", hint: "", detail: "next_detail" })
+    view.rerender(<PlaygroundMessage {...baseProps} message="next failure" />)
+    expect(screen.queryByText("next_detail")).toBeNull()
   })
 
   it("keeps the scope code in technical details when making a reply preview", async () => {
