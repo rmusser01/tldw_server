@@ -69,7 +69,9 @@ def _event_payload(event: Mapping[str, Any]) -> dict[str, Any]:
     return {}
 
 
-def _apply_scene_state_changed(state: SceneState, payload: Mapping[str, Any]) -> None:
+def _apply_backdrop(state: SceneState, payload: Mapping[str, Any]) -> None:
+    """Retain depth across dialogue updates but reset it on a background change."""
+    previous_background = state.current_background_item_id
     _apply_int_field(
         state,
         "current_background_item_id",
@@ -77,6 +79,8 @@ def _apply_scene_state_changed(state: SceneState, payload: Mapping[str, Any]) ->
         "current_background_item_id",
         "background_item_id",
     )
+    if state.current_background_item_id != previous_background:
+        state.current_depth_item_id = None
     _apply_int_field(
         state,
         "current_depth_item_id",
@@ -84,6 +88,10 @@ def _apply_scene_state_changed(state: SceneState, payload: Mapping[str, Any]) ->
         "current_depth_item_id",
         "depth_item_id",
     )
+
+
+def _apply_scene_state_changed(state: SceneState, payload: Mapping[str, Any]) -> None:
+    _apply_backdrop(state, payload)
     _apply_list_field(state, "active_sprite_items", payload, "active_sprite_items")
     _apply_text_field(state, "location_key", payload)
     _apply_text_field(state, "mood", payload)
@@ -113,6 +121,8 @@ def _apply_visual_directive_applied(state: SceneState, payload: Mapping[str, Any
     asset_type = _asset_type_from_payload(payload, item_payload)
     if asset_type == "background" and isinstance(item_id, int):
         state.current_background_item_id = item_id
+        companion = item_payload.get("depth_companion_item_id")
+        state.current_depth_item_id = companion if isinstance(companion, int) else None
     elif asset_type == "depth_companion" and isinstance(item_id, int):
         state.current_depth_item_id = item_id
     elif asset_type == "sprite":
@@ -122,20 +132,7 @@ def _apply_visual_directive_applied(state: SceneState, payload: Mapping[str, Any
 
 
 def _apply_scene_snapshot(state: SceneState, snapshot: Mapping[str, Any]) -> None:
-    _apply_int_field(
-        state,
-        "current_background_item_id",
-        snapshot,
-        "current_background_item_id",
-        "background_item_id",
-    )
-    _apply_int_field(
-        state,
-        "current_depth_item_id",
-        snapshot,
-        "current_depth_item_id",
-        "depth_item_id",
-    )
+    _apply_backdrop(state, snapshot)
     _apply_list_field(state, "active_sprite_items", snapshot, "active_sprite_items")
     _apply_text_field(state, "location_key", snapshot)
     _apply_text_field(state, "mood", snapshot)

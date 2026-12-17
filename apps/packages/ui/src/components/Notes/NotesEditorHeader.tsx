@@ -70,6 +70,7 @@ interface NotesEditorHeaderProps {
   onChatAboutNote?: () => void
   onCreateStudyPack?: () => void
   onOpenNotesStudio?: () => void
+  onInsertUploadedAttachment?: () => void
   onExport: (format: 'md' | 'json' | 'print') => void
   onSave: () => void
   onSaveAndNew?: () => void
@@ -123,6 +124,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   onChatAboutNote,
   onCreateStudyPack,
   onOpenNotesStudio,
+  onInsertUploadedAttachment,
   onExport,
   onSave,
   onSaveAndNew,
@@ -293,6 +295,16 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         })
       }
 
+      if (onInsertUploadedAttachment) {
+        organizeChildren.push({
+          key: 'insert-uploaded-attachment',
+          label: t('option:notesSearch.insertUploadedAttachment', {
+            defaultValue: 'Insert uploaded attachment'
+          }),
+          disabled: selectedId == null
+        })
+      }
+
       if (organizeChildren.length > 0) {
         items.push({
           type: 'group' as const,
@@ -414,6 +426,8 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
     onSaveAndNew,
     onApplyTemplate,
     onTogglePin,
+    onInsertUploadedAttachment,
+    selectedId,
     onChatAboutNote,
     onGenerateQuiz,
     studyMenuItems,
@@ -458,6 +472,9 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
       case 'notes-studio':
         onOpenNotesStudio?.()
         break
+      case 'insert-uploaded-attachment':
+        onInsertUploadedAttachment?.()
+        break
       case 'copy-content':
         onCopy('content')
         break
@@ -495,7 +512,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
             {displayTitle}
           </Typography.Title>
           {studioBadgeLabel ? (
-            <span className="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+            <span className="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-caption font-medium text-primary">
               {studioBadgeLabel}
             </span>
           ) : null}
@@ -522,7 +539,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         )}
         {sourceLinks.length > 0 && (
           <div className="mt-1 flex flex-wrap items-center gap-1">
-            <span className="text-[11px] text-text-muted">
+            <span className="text-caption text-text-muted">
               {t('option:notesSearch.linkedSourcesLabel', {
                 defaultValue: 'Sources'
               })}
@@ -732,7 +749,8 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         <MenuButton
           menu={{
             items: overflowMenuItems,
-            onClick: handleOverflowMenuClick
+            onClick: handleOverflowMenuClick,
+            triggerSubMenuAction: 'click'
           }}
         >
           {(triggerProps) => (

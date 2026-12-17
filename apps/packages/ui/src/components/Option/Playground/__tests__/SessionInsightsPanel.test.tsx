@@ -68,6 +68,8 @@ describe("SessionInsightsPanel", () => {
       />
     )
 
+    expect(screen.getByTestId("session-insights-panel")).toHaveClass("text-caption")
+    expect(screen.getByText("900")).toHaveClass("text-body")
     expect(screen.getByText("gpt-4o-mini")).toBeInTheDocument()
     expect(screen.getByText("claude-3-5-sonnet")).toBeInTheDocument()
 

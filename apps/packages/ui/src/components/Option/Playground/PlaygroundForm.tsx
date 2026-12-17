@@ -1,5 +1,7 @@
 import { SavedChatFileComposer } from "@/components/Common/Playground/SavedChatFileComposer"
 import type { ChatDropResult } from "@/components/Chat/composer/hooks/useComposerAttachments";
+import { useCompareFromPicker } from "./hooks/useCompareFromPicker";
+import { webSearchSupport } from "./tools-rows";
 import { useCasualComposerDisclosure } from "./hooks/useCasualComposerDisclosure";
 import { useModelSelectorOpenRequests } from "./hooks/useModelSelectorOpenRequests";
 import { useModelSettingsOverlayState } from "@/hooks/useModelSettingsOverlayState"
@@ -143,12 +145,16 @@ import {
   type MediaChatHandoffPayload,
 } from "@/services/tldw/media-chat-handoff";
 import {
-  normalizeVoiceConversationRuntimeError,
   isVoiceConversationAuthReady,
   resolveVoiceConversationAvailability,
   resolveVoiceConversationTtsConfig,
   shouldProbeVoiceConversationAudioHealth,
 } from "@/services/tldw/voice-conversation";
+import {
+  describeFollowUpResearchError,
+  describeVoiceConversationError,
+  describeVoiceConversationWarning,
+} from "@/utils/server-error-message";
 import {
   WatchlistChatHandoffBanner,
   useWatchlistChatHandoff,
@@ -1083,8 +1089,14 @@ export const PlaygroundForm = ({
     active: voiceChatEnabled && voiceChatAvailable,
     voiceChatMessages,
     systemPrompt: systemPrompt ?? null,
-    onErrorToast: (description) => notificationApi.error({ message: t("playground:voiceChat.errorTitle", "Voice chat error"), description }),
-    onWarningToast: (description) => notificationApi.warning({ message: t("playground:voiceChat.warningTitle", "Voice chat warning"), description }),
+    onErrorToast: (error, cause) => notificationApi.error({
+      message: t("playground:voiceChat.errorTitle", "Voice chat error"),
+      description: describeVoiceConversationError(error, cause, t),
+    }),
+    onWarningToast: (warningType) => notificationApi.warning({
+      message: t("playground:voiceChat.warningTitle", "Voice chat warning"),
+      description: describeVoiceConversationWarning(warningType, t),
+    }),
     onDisableVoiceChat: () => setVoiceChatEnabled(false),
   });
   const [documentGeneratorOpen, setDocumentGeneratorOpen] =
@@ -3368,10 +3380,13 @@ export const PlaygroundForm = ({
   );
 
   // Compare starts from the model picker; while it is on, its control sits beside the picker.
-  const [compareAutoOpen, setCompareAutoOpen] = React.useState(false);
-  React.useEffect(() => { if (!compareModeActive) setCompareAutoOpen(false); }, [compareModeActive]);
-  const compareBlocked = isSavedRoleplayConversation(historySelection);
-  const renderCompareControl = (extra?: { compact?: boolean; autoOpenAddModels?: boolean }) => (
+  const compareFromPicker = useCompareFromPicker({
+    active: compareModeActive,
+    toggle: toggleCompareMode,
+    announce: () => setModeAnnouncement(toText(t("playground:composer.modeCompareEnabled", "Compare mode enabled."))),
+  });
+  const savedRoleplayChat = isSavedRoleplayConversation(historySelection);
+  const renderCompareControl = (extra?: { compact?: boolean; openAddModelsRequest?: number }) => (
     <CompareToggle
       featureEnabled={compareFeatureEnabled}
       active={compareModeActive}
@@ -3414,17 +3429,13 @@ export const PlaygroundForm = ({
       footerAction={compareFeatureEnabled ? {
         label: toText(t("playground:compare.withAnotherModel", "Compare with another model…")),
         // A saved role-play chat refuses Compare at Send; an option already on can still be managed.
-        disabled: compareBlocked && !compareModeActive,
-        reason: compareBlocked ? toText(t("playground:composer.tools.savedRoleplayBlocked",
+        disabled: savedRoleplayChat && !compareModeActive,
+        reason: savedRoleplayChat ? toText(t("playground:composer.tools.savedRoleplayBlocked",
           "A saved role-play chat can't send this. Start a new chat to use it.")) : undefined,
-        onClick: () => {
-          if (!compareModeActive) toggleCompareMode();
-          setCompareAutoOpen(true);
-          setModeAnnouncement(toText(t("playground:composer.modeCompareEnabled", "Compare mode enabled.")));
-        },
+        onClick: compareFromPicker.start,
       } : undefined}
     />
-    {compareModeActive ? renderCompareControl({ compact: isMobileViewport, autoOpenAddModels: compareAutoOpen }) : null}
+    {compareModeActive ? renderCompareControl({ compact: isMobileViewport, openAddModelsRequest: compareFromPicker.addModelsRequest }) : null}
     </>
   );
 
@@ -4055,11 +4066,11 @@ export const PlaygroundForm = ({
       });
     } catch (error) {
       notificationApi.error({
-        message: t(
-          "playground:actions.followUpResearchFailed",
-          "Unable to start follow-up research.",
+        message: t("playground:actions.followUpResearch", "Follow-up Research"),
+        description: describeFollowUpResearchError(
+          error,
+          (key, { defaultValue }) => t(key, defaultValue),
         ),
-        description: error instanceof Error ? error.message : undefined,
       });
     } finally {
       followUpResearchPendingRef.current = false;
@@ -5729,7 +5740,6 @@ export const PlaygroundForm = ({
           ? t("playground:composer.toolRunDone", "Done")
           : t("playground:composer.toolRunIdle", "Idle");
   // Tools: rows grouped by how long their values last (Stage 4).
-  const savedRoleplayChat = isSavedRoleplayConversation(historySelection);
   const chatStyle = useChatStyle({
     modelId: selectedModel,
     serverChatId,
@@ -5741,7 +5751,7 @@ export const PlaygroundForm = ({
   const toolsSources = { pinned: ragPinnedResults.length, tabs: selectedDocuments.length, files: uploadedFiles.length, sourcesOnly: chatMode === "rag" };
   const toggleInteractiveResponse = () => { openUIRequestRevisionRef.current++; setOpenUIRequestMode((current) => !current); };
   const toolsRows = useComposerToolsRows({
-    hasWebSearch: !!capabilities?.hasWebSearch,
+    hasWebSearch: webSearchSupport(capsLoading, capabilities),
     webSearch,
     onToggleWebSearch: handleToggleWebSearch,
     sources: toolsSources,
@@ -5914,7 +5924,7 @@ export const PlaygroundForm = ({
       setSelectedSystemPrompt={setSelectedSystemPrompt} setSelectedQuickPrompt={setSelectedQuickPrompt} />
   </>);
   const modelCatalogSubmitDisabledReason = composerModelsLoading && !activeImageCommand &&
-    !isSavedRoleplayConversation(historySelection)
+    !savedRoleplayChat
     ? toText(t("playground:composer.modelsLoading", "Loading models…")) : null;
   const sendControl = (
     <PlaygroundSendControl

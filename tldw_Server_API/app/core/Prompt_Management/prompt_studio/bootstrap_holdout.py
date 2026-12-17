@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections import defaultdict
 from typing import Any
 
@@ -89,7 +90,44 @@ def _grading_contract(case: dict, program_enabled: bool) -> tuple[str | None, st
     return mode or "response_overlap", None
 
 
-def build_bootstrap_preview(snapshot: dict, exclusions: list[dict], prior_examples: list[dict]) -> dict:
+def has_training_provenance(example: dict) -> bool:
+    """A manual API example has a null source ID. Even a partial digest requires verification."""
+    return (
+        example.get("source_case_id") is not None or "source_task_digest" in example or "source_task_digests" in example
+    )
+
+
+class IncompleteTrainingProvenance(ValueError):
+    """A measured example lacks enough evidence for a safe new partition."""
+
+
+def prior_training(examples: list[dict]) -> tuple[set[int], set[str]]:
+    """Collect case identity and both generations of recorded task fingerprints."""
+    ids: set[int] = set()
+    tasks: set[str] = set()
+    for example in examples:
+        if (
+            not isinstance(example, dict)
+            or type(example.get("source_case_id")) is not int
+            or example["source_case_id"] <= 0
+        ):
+            raise IncompleteTrainingProvenance("Incomplete training provenance")
+        ids.add(example["source_case_id"])
+        pair = example.get("source_task_digests", [])
+        if not isinstance(pair, list) or ("source_task_digests" in example and len(pair) != 2):
+            raise IncompleteTrainingProvenance("Incomplete training provenance")
+        digests = [*pair]
+        if "source_task_digest" in example:
+            digests.append(example["source_task_digest"])
+        if not digests or not all(isinstance(d, str) and re.fullmatch("[a-f0-9]{64}", d) for d in digests):
+            raise IncompleteTrainingProvenance("Incomplete training provenance")
+        tasks.update(digests)
+    return ids, tasks
+
+
+def build_bootstrap_preview(
+    snapshot: dict, exclusions: list[dict], prior_examples: list[dict], *, native_tasks: dict[int, str] | None = None
+) -> dict:
     """Group equal provider requests, exclude disagreement, and split one vote per group."""
     groups: dict[bytes, list[int]] = defaultdict(list)
     for key in snapshot["graders"]:
@@ -99,8 +137,8 @@ def build_bootstrap_preview(snapshot: dict, exclusions: list[dict], prior_exampl
     aliases = {}
     ranked = []
     project_id = snapshot["prompt"]["project_id"]
-    prior_ids = {example["source_case_id"] for example in prior_examples}
-    prior_tasks = {e["source_task_digest"] for e in prior_examples if isinstance(e.get("source_task_digest"), str)}
+    prior_ids, prior_tasks = prior_training(prior_examples)
+    prior_ids.update(i for i, task in (native_tasks or {}).items() if task in prior_tasks)
     for request, ids in groups.items():
         ids.sort()
         if prior_ids.intersection(ids) or any(snapshot["task_digests"][str(i)] in prior_tasks for i in ids):
@@ -144,7 +182,7 @@ def freeze_bootstrap(
     def select(record: dict, fields: tuple[str, ...]) -> dict:
         return _normalized({field: record[field] for field in fields if field in record})
 
-    snapshot = {
+    snapshot: dict = {
         "renderer_version": RENDERER_VERSION,
         "protocol": PROTOCOL,
         "actor": actor,
@@ -157,11 +195,13 @@ def freeze_bootstrap(
         "messages": {},
     }
     examples = snapshot["prompt"].get("few_shot_examples") or []
-    prior_examples = [e for e in examples if isinstance(e, dict) and type(e.get("source_case_id")) is int]
+    prior_examples = [e for e in examples if isinstance(e, dict) and has_training_provenance(e)]
+    prior_examples.extend(prompt.get("inherited_examples") or [])
     task_prompt = snapshot["prompt"]
     if prior_examples:
         # Strip measured demonstrations only for recognizing previously seen tasks across rounds.
         task_prompt = {**task_prompt, "few_shot_examples": [e for e in examples if e not in prior_examples]}
+    native_tasks = {}
     exclusions = []
     for row in sorted(cases, key=lambda item: item["id"]):
         key = str(row["id"])
@@ -180,6 +220,13 @@ def freeze_bootstrap(
                     if prior_examples
                     else request
                 )
+                # Four-way examples preserve native numbers and object order. Also check that
+                # rendering without changing paired execution or its persisted fingerprints.
+                if prior_examples:
+                    native = PromptExecutor._build_prompt_request(
+                        {**prompt, "few_shot_examples": task_prompt["few_shot_examples"]}, signature, row["inputs"]
+                    )
+                    native_tasks[row["id"]] = fingerprint(split_system_message(native["assembled_messages"]))
                 snapshot["task_digests"][key] = fingerprint(split_system_message(task["assembled_messages"]))
                 snapshot["messages"][key] = request["assembled_messages"]
                 snapshot["graders"][key] = mode
@@ -189,5 +236,5 @@ def freeze_bootstrap(
             exclusions.append({"case_id": row["id"], "reason": reason})
     if "python" in snapshot["graders"].values():
         snapshot["program_settings"] = ProgramEvaluator().execution_settings()
-    snapshot["preview"] = build_bootstrap_preview(snapshot, exclusions, prior_examples)
+    snapshot["preview"] = build_bootstrap_preview(snapshot, exclusions, prior_examples, native_tasks=native_tasks)
     return snapshot
