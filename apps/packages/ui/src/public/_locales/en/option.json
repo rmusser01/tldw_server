@@ -1475,6 +1475,12 @@
   "notesSearch_saveTitleRequired": {
     "message": "Add a title to save."
   },
+  "notesSearch_historyOtherLibrary": {
+    "message": "Other library"
+  },
+  "notesSearch_historyUnknownWarning": {
+    "message": "Notes could not interpret all the recorded warnings."
+  },
   "notesSearch_linkedConversation": {
     "message": "Linked to chat"
   },

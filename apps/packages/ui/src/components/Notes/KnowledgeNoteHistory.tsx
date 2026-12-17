@@ -2,6 +2,7 @@ import { CopyStatus, useCopyFailedHint } from "@/components/Common/CopyStatus";
 import { useCopyFeedback } from "@/components/Common/useCopyFeedback";
 import { useTranslation } from "react-i18next";
 import { resolveKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance";
+import { getRagSourceLabel, getRagSourceTranslationKey, isRagSource } from "@/services/rag/sourceMetadata";
 import {
   getKnowledgeAnswerTrustLabel,
   getKnowledgeTrustReasonMessage,
@@ -34,13 +35,22 @@ function CopySourceUrl({ url }: { url: string }) {
 
 /** Retained references are descriptive text, never authority to fetch a source. */
 export function KnowledgeNoteHistory({ note }: { note: unknown }) {
-  const { t } = useTranslation("option");
+  const { t } = useTranslation(["option", "sidepanel"]);
   const { provenance } = resolveKnowledgeNoteProvenance(note);
   if (!provenance) return null;
   const sources =
     provenance.sources ??
     provenance.research?.sources.flatMap((source) => source.evidence.sources) ??
     [];
+  const libraries = new Set(provenance.scope?.sources?.map(source =>
+    isRagSource(source)
+      ? t(getRagSourceTranslationKey(source), getRagSourceLabel(source))
+      : t("notesSearch.historyOtherLibrary", "Other library")
+  ));
+  const warnings = new Set(provenance.trust_reason_codes?.map(reason =>
+    getKnowledgeTrustReasonMessage(reason) ??
+      t("notesSearch.historyUnknownWarning", "Notes could not interpret all the recorded warnings.")
+  ));
 
   return (
     <details className="mt-2 text-caption text-text-muted">
@@ -63,17 +73,11 @@ export function KnowledgeNoteHistory({ note }: { note: unknown }) {
         {isKnowledgeAnswerTrustState(provenance.trust_state) && (
           <p>{getKnowledgeAnswerTrustLabel(provenance.trust_state)}</p>
         )}
-        {provenance.trust_reason_codes?.map((reason, index) => (
-          <p key={index}>
-            {getKnowledgeTrustReasonMessage(
-              reason as Parameters<typeof getKnowledgeTrustReasonMessage>[0],
-            ) || reason}
-          </p>
-        ))}
-        {provenance.scope?.sources?.length ? (
+        {Array.from(warnings, warning => <p key={warning}>{warning}</p>)}
+        {libraries.size > 0 ? (
           <p>
             {t("notesSearch.historyLibraries", "Library sources:")}{" "}
-            {provenance.scope.sources.join(", ")}
+            {Array.from(libraries).join(", ")}
           </p>
         ) : null}
         {provenance.scope?.include_media_ids?.length ? (

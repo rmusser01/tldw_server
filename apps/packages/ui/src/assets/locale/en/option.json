@@ -1684,6 +1684,8 @@
     "toolbarSave": "Save",
     "saveTitleRequired": "Add a title to save.",
     "offlineSaveUnavailable": "Offline saving is unavailable until your account and local storage are confirmed. Your changes remain unsaved.",
+    "historyOtherLibrary": "Other library",
+    "historyUnknownWarning": "Notes could not interpret all the recorded warnings.",
     "linkedConversation": "Linked to chat",
     "linkedChatUnresolved": "Linked chat",
     "fromChatLink": "From chat",

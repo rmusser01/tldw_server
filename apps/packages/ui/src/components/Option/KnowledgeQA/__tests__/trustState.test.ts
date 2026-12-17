@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest"
-import { normalizeKnowledgeAnswerTrust } from "../trustState"
+import { getKnowledgeTrustReasonMessage, normalizeKnowledgeAnswerTrust } from "../trustState"
+
+it("returns no explanation for unrecognized reason names", () => {
+  expect(getKnowledgeTrustReasonMessage("constructor")).toBeNull()
+  expect(getKnowledgeTrustReasonMessage("future_warning")).toBeNull()
+})
 
 describe("normalizeKnowledgeAnswerTrust", () => {
   it("fails closed for older payloads without trust metadata", () => {

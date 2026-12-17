@@ -5,6 +5,24 @@ import { KnowledgeNoteHistory } from "../KnowledgeNoteHistory"
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (_key: string, fallback: string) => fallback }) }))
 
+it("explains recorded libraries and warnings without reading out internal identifiers", async () => {
+  const user = userEvent.setup()
+  render(<KnowledgeNoteHistory note={{
+    knowledge_provenance_state: "active",
+    knowledge_provenance: {
+      origin: "knowledge_qa",
+      scope: { sources: ["media_db", "notes", "world_books", "future_collection"] },
+      trust_reason_codes: ["missing_citations", "future_warning", "another_warning"]
+    }
+  }} />)
+  await user.click(screen.getByText("Original source history"))
+  const region = screen.getByRole("region", { name: "Original source history" })
+  expect(region).toHaveTextContent("Library sources: Documents & Media, Notes, World Books, Other library")
+  expect(region).toHaveTextContent("Generated answer is missing citations that map to returned sources.")
+  expect(within(region).getAllByText("Notes could not interpret all the recorded warnings.")).toHaveLength(1)
+  expect(region).not.toHaveTextContent(/media_db|world_books|future_|another_warning/)
+})
+
 it("lets keyboard users focus the named history scroll region while references remain inert", async () => {
   const user = userEvent.setup()
   render(<KnowledgeNoteHistory note={{
