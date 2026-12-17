@@ -278,6 +278,7 @@ async def generate_embeddings_for_media(
     *,
     media_generation: int | None = None,
     replace_media: bool = True,
+    on_batch: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
     """Generate embeddings for media content"""
     unimplemented = unimplemented_provider_message(embedding_provider, embedding_model)
@@ -302,7 +303,7 @@ async def generate_embeddings_for_media(
         media_generation = reserve_media_generation(user_id, config)
     result = await _generate_media_vectors(
         media_id, media_content, embedding_model, embedding_provider, chunk_size, chunk_overlap,
-        user_id, config, media_generation)
+        user_id, config, media_generation, on_batch)
     if media_generation is not None and result.get("status") == "error":
         with media_status_current(user_id, config, media_id, media_generation) as superseded:
             if superseded is not None:
@@ -311,8 +312,9 @@ async def generate_embeddings_for_media(
 
 
 async def _generate_media_vectors(media_id, media_content, embedding_model, embedding_provider, chunk_size,
-                                  chunk_overlap, user_id, config, media_generation):
+                                  chunk_overlap, user_id, config, media_generation, on_batch=None):
     request_metadata = {"user_id": str(user_id)}
+    progress = {"on_batch": on_batch} if on_batch is not None else {}
     try:
         from tldw_Server_API.app.core.Embeddings.provider_runtime import (
             _is_embeddings_credential_http_exception,
@@ -455,6 +457,7 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
                 provider=embedding_provider,
                 model_id=embedding_model,
                 metadata=request_metadata,
+                **progress,
             )
         except Exception:
             if embedding_model != FALLBACK_EMBEDDING_MODEL:
@@ -467,6 +470,7 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
                         provider="huggingface",
                         model_id=FALLBACK_EMBEDDING_MODEL,
                         metadata=request_metadata,
+                        **progress,
                     )
                 except Exception as exc:
                     if isinstance(exc, HTTPException) and _is_embeddings_credential_http_exception(exc):

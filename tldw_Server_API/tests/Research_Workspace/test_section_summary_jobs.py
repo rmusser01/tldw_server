@@ -1239,6 +1239,7 @@ async def test_hierarchical_reduction_honors_output_budget_and_preserves_complet
     assert "AUTHORITATIVE COVERAGE" not in reduction_prompt
     assert "600–1200" not in reduction_prompt
     assert "Compress only the supplied portions" in reduction_prompt
+    assert "Final-only detailed report request" in calls[4]["messages_payload"][0]["content"]
     assert "Final-only detailed report request" in calls[-1]["messages_payload"][0]["content"]
     assert "reference lists may be shared across a chapter" in calls[0]["messages_payload"][0]["content"]
     assert all("Cited names and bibliographic links do not establish" in call["system_message"] for call in calls)
@@ -2623,3 +2624,15 @@ def test_extraction_and_saved_synthesis_bind_each_verb_to_its_own_group():
         assert "separate sentence for each group" in prompt
         assert "collaborators" in prompt
         assert "complete provision" in prompt
+
+
+def test_single_section_overview_distills_the_chapter_and_retains_requested_topics():
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+
+    topic = "Include who approves funding and who releases funds."
+    prompt = mod.build_section_overview_instruction("summary", topic, {"selected_sections": 1})
+    assert topic in prompt and "120–200 words" in prompt and "600–1200" not in prompt
+    assert "120–200 words" not in mod.build_section_overview_instruction("summary", "Use 30–40 words.", {"selected_sections": 1})
+    assert topic in mod.build_section_reduction_prompt(["Alpha [E1.1.1]"], focus=topic)
+    qa, _ = mod.build_section_extraction_prompt("Delegates", "Compare the two bodies.", "Text.", focused_qa=True)
+    assert "diagnosis" in qa and "whose position" in qa and "trigger for escalation" in qa

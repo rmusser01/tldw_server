@@ -1473,7 +1473,7 @@ async def test_pdf_ingest_worker_reports_progress_and_stops_at_cancellation(monk
                 "perform_chunking": True,
                 "perform_analysis": True,
                 "summarize_recursively": True,
-                "generate_embeddings": False,
+                "generate_embeddings": stop_at is None,
             },
         },
     )
@@ -1547,6 +1547,14 @@ async def test_pdf_ingest_worker_reports_progress_and_stops_at_cancellation(monk
     monkeypatch.setattr(persistence, "_resolve_media_writer", lambda _: SimpleNamespace(add_media_with_keywords=save))
     monkeypatch.setattr(persistence, "_enforce_chunk_consistency_after_persist", AsyncMock())
 
+    async def run_embeddings(*, on_batch, **_kwargs):
+        for done in (2, 4, 5):
+            on_batch(done, 5)
+            observe("index")
+        return True
+
+    monkeypatch.setattr(worker, "_schedule_embeddings", run_embeddings)
+
     if stop_at == "refused_save":
         original_update = jm.update_job_progress
 
@@ -1606,7 +1614,11 @@ async def test_pdf_ingest_worker_reports_progress_and_stops_at_cancellation(monk
             "Analyzing chunk 3 of 3",
             "Combining PDF analysis",
             "Saving media",
+            "Indexing for search: 2 of 5 passages",
+            "Indexing for search: 4 of 5 passages",
+            "Saving search index: 5 of 5 passages",
         ]
+        assert 95 < progress[-3][0] < progress[-2][0] < progress[-1][0] < 100
         percentages = [percent for percent, _ in progress]
         assert percentages == sorted(percentages)
         assert len(set(percentages)) == len(percentages)

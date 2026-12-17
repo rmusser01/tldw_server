@@ -247,8 +247,11 @@ class MediaLookupRepository:
 
         query = (
             "SELECT id, uuid, title, type, url, chunking_status, vector_processing, version, "
-            "CASE WHEN content IS NOT NULL AND content <> '' THEN 1 ELSE 0 END AS has_content "
-            "FROM Media WHERE id = ? AND system_operation_id IS NULL"
+            "CASE WHEN content IS NOT NULL AND content <> '' THEN 1 ELSE 0 END AS has_content, "
+            "COALESCE((SELECT CASE WHEN TRIM(dv.analysis_content) <> '' THEN 1 ELSE 0 END "
+            "FROM DocumentVersions dv WHERE dv.media_id = m.id AND dv.deleted = 0 "
+            "ORDER BY dv.version_number DESC, dv.id DESC LIMIT 1), 0) AS has_analysis "
+            "FROM Media m WHERE id = ? AND system_operation_id IS NULL"
         )
         params = [media_id]
         if not include_deleted:

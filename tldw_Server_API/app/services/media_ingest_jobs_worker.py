@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -470,6 +471,7 @@ async def _schedule_embeddings(
     user_id: str,
     db,
     form_data: AddMediaForm,
+    on_batch: Callable[[int, int], None] | None = None,
 ) -> bool:
     """Report whether storage and the media readiness update both succeeded."""
     try:
@@ -497,6 +499,7 @@ async def _schedule_embeddings(
             chunk_size=form_data.chunk_size or 1000,
             chunk_overlap=getattr(form_data, "overlap", None) or 200,
             user_id=user_id,
+            on_batch=on_batch,
         )
         allow_zero = bool(result.get("allow_zero_embeddings"))
         if result.get("status") == "success" or allow_zero:
@@ -808,9 +811,23 @@ async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _P
             # readiness write lets that write immediately stale the outline.
             if is_pdf and not publish_progress(95, "embedding"):
                 raise _MediaIngestStopped()
+
+            def index_progress(done: int, total: int) -> None:
+                # Reserve the last point for vector publication and the readiness write.
+                # A provider fallback can restart the batch counter.
+                percent = 95.0 + 4.0 * done / total
+                if percent <= (progress.percent or 0):
+                    return
+                stage = "Saving search index" if done == total else "Indexing for search"
+                try:
+                    publish_progress(percent, f"{stage}: {done} of {total} passages")
+                except Exception:
+                    logger.warning("Cannot publish PDF indexing progress for job {}", job_id)
+
             with llm_call_context(**FRESH_ROOT):
                 indexing = _schedule_embeddings(
                     media_id=int(media_id), user_id=user_id, db=db, form_data=form_data,
+                    **({"on_batch": index_progress} if is_pdf else {}),
                 )
                 if not is_pdf:
                     asyncio.create_task(indexing)

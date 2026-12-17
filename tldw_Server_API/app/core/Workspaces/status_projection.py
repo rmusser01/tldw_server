@@ -268,7 +268,9 @@ def _status_from_media(
         "fts_ready": text_ready,
         "vector_ready": vector_ready,
         "citation_ready": text_ready,
-        "summary_ready": bool(media.get("summary") or media.get("analysis") or media.get("analysis_content")),
+        "summary_ready": _coerce_bool(media.get("has_analysis")) if "has_analysis" in media else bool(
+            media.get("summary") or media.get("analysis") or media.get("analysis_content")
+        ),
         "tool_accessible": True,
     }
 

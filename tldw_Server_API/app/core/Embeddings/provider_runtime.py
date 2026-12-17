@@ -12,6 +12,7 @@ import threading
 import time
 import weakref
 from asyncio import Lock
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import Enum
@@ -1101,8 +1102,11 @@ async def create_embeddings_batch_async(
     cache_scope_sensitive: bool = False,
     *,
     credentials: ProviderCallCredentials | None = None,
+    on_batch: Callable[[int, int], None] | None = None,
 ) -> list[list[float]]:
     """Async wrapper for embeddings with caching and circuit breaker.
+
+    on_batch receives the completed and total number of uncached inputs after validation.
 
     ``credentials`` is a runtime-issued handle: its key and endpoint replace the caller's (which must then be None),
     and the call bypasses the shared cache and circuit breaker.
@@ -1271,6 +1275,9 @@ async def create_embeddings_batch_async(
                         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                         detail=EMBEDDING_SERVICE_FAILED_DETAIL,
                     ) from e
+
+                if on_batch is not None:
+                    on_batch(batch_end, len(uncached_texts))
 
         if len(all_new_embeddings) != len(uncached_texts):
             raise HTTPException(
