@@ -64,7 +64,7 @@ I checked 74 statements against their cited passages, covering every rejection i
 | 387 | Chapter 11 | False rejection. The chapter advocates a specific congressional amendment through the administration. The summary describes the advocated change. |
 | 597 | Chapter 17 | False rejection. The heading supports the broader description of requests for investigations. The paragraph discusses threats. |
 | 643 | Chapter 18 | False rejection. The additional premium changes continue the same congressional reform proposal. |
-| 708–709 | Reference answer H02 | False rejection. The heading recommends transferring survey functions. The following passage gives the efficiency rationale. |
+| 708–709 | Retrieved answer H02 | False rejection. The heading recommends transferring survey functions. The following passage gives the efficiency rationale. |
 | 881–882 | Overview | False rejection. The summary retains consideration of potential authority for transparency rules. |
 
 ## Export and engineering checks

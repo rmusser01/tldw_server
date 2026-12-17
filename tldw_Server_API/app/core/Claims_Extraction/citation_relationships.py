@@ -43,6 +43,46 @@ _REFORM = re.compile(r"\bReforms should [^.;!?\n]{1,220}", re.I)
 _ACTION_TITLE = re.compile(r"\*\*([A-Z][a-z]+ing [^*\n]{3,170}\.)\*\*")
 
 
+_DIRECTED_STUDY = re.compile(
+    r"\bdirect(?:s|ed|ing)? ((?:[\w-]+ ){1,8})to (?:conduct|perform|carry out) "
+    r"(?:an? |the )?((?:[\w-]+ ){0,4}(?:analysis|study|audit|review))\b", re.I,
+)
+_PAYMENT = re.compile(r"\b(?:defined |specified )?(?:payment (?:flow|stream)|(?:flow|stream) of payments)\b", re.I)
+_CONSIDERATION = re.compile(r"\bin consideration of (?:the |an? |their )?investment\b", re.I)
+_INVESTMENT_RETURN = re.compile(
+    r"\b(?:in (?:return|exchange) for|for|on|arising from|as (?:a )?return on) "
+    r"(?:(?:the|an|their|its|that|this) )?investment\b", re.I,
+)
+
+
+def revised_qualification(claim: str) -> bool:
+    """Only these claims can be affected by the execution and payment checks."""
+    return bool(_DIRECTED_STUDY.search(claim) or _PAYMENT.search(claim))
+
+
+def _payment_clauses(text: str) -> list[str]:
+    """Keep consideration attached to the payment rather than a nearby eligibility branch."""
+    return [clause for clause in re.split(r"[.;\n]|\bor (?:if|unless)\b", text, flags=re.I) if _PAYMENT.search(clause)]
+
+
+def _qualification_conflict(claim: str, passages: Sequence[str]) -> str | None:
+    for match in _DIRECTED_STUDY.finditer(claim):
+        actor, subject = (re.escape(part.strip()) for part in match.groups())
+        action = re.compile(
+            rf"\b{actor} (?:to|should|must|will|shall) (?:also )?(initiate|conduct|perform|carry out) "
+            rf"(?:an? |the )?{subject}\b", re.I,
+        )
+        assignments = {m[1].lower() for p in passages for m in action.finditer(p)}
+        if assignments == {"initiate"}:
+            return "The actor is directed to initiate the work. Cite who will conduct it"
+    if _PAYMENT.search(claim):
+        clauses = [c for p in passages for c in _payment_clauses(p)]
+        if clauses and all(_CONSIDERATION.search(c) for c in clauses):
+            if any(not (_CONSIDERATION.search(c) or _INVESTMENT_RETURN.search(c)) for c in _payment_clauses(claim)):
+                return "Keep the condition that payments are in return for the investment"
+    return None
+
+
 def revised_relationship(claim: str, passages: Sequence[str]) -> bool:
     """Invalidate the whole saved unit even when a different clause names a transaction."""
     if _REMIT.search(claim) or _RELIANCE.search(claim):
@@ -135,6 +175,8 @@ def relationship_guidance(claim: str, passages: Sequence[str]) -> str:
 
 def relationship_failure(claim: str, passages: Sequence[str]) -> str | None:
     """Veto unsupported bindings in a positive reading. Never infer approval."""
+    if conflict := _qualification_conflict(claim, passages):
+        return conflict
     if consent_scope_missing(claim, passages):
         return "Name the activities subject to possible consent. A population or setting alone is too broad"
     for match in _RELIANCE.finditer(claim):

@@ -8,6 +8,8 @@ The [December 14 Luna walkthrough](POLITICAL_PDF_LUNA_CONDITIONS_20261214.md) se
 
 The [December 17 Luna walkthrough](POLITICAL_PDF_LUNA_CONTINUITY_20261217.md) compares three runs of the 186 controls and reports direct source checks. Use the [16 additional controls](../../Helper_Scripts/Evals/configs/political_pdf_continuity.v1.json) to test chapter locators, amounts, contributor boundaries, split citations and rebuttals separately.
 
+The [actor and scope review](POLITICAL_PDF_LUNA_ROLES_20261217.md) follows up on eight disputed claims. To run the [28 paired cases](../../Helper_Scripts/Evals/configs/political_pdf_roles.v1.json), set `verification_regressions.path` to that file and `verification_regressions.sha256` to `29114a2b409ccd7f5bb74ded854bf773d0778116dea323e263f097c6c75d039d`. Run `source,verification_regressions` in a fresh run directory per model. Report approval of supported examples and rejection of distorted examples separately. These labels await human review.
+
 ## Prepare a local configuration
 
 Run commands from the repository root with the project's installed environment:

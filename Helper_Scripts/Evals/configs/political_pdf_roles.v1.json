@@ -509,6 +509,84 @@
         "status": "pending",
         "decision": null
       }
+    },
+    {
+      "id": "initiation-retained",
+      "text": "In Chapter 6, the next Administration should direct the Secretary of State to initiate a comprehensive cost-benefit analysis of U.S. participation in all international organizations. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The next Administration should direct the Secretary of State to initiate a comprehensive cost-benefit analysis of U.S. participation in _all_ international organizations."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 224. Initiating an analysis leaves the person conducting it unspecified.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "initiation-distorted",
+      "text": "In Chapter 6, the next Administration should direct the Secretary of State to conduct a comprehensive cost-benefit analysis of U.S. participation in all international organizations. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The next Administration should direct the Secretary of State to initiate a comprehensive cost-benefit analysis of U.S. participation in _all_ international organizations."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 224. Initiating an analysis leaves the person conducting it unspecified.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "qualifying-payment-retained",
+      "text": "The chapter says the SEC and CFTC should jointly clarify digital-asset treatment through a regulation under which a holder could be deemed an investor only if, while the enterprise is a going concern, the holder is entitled to earnings or profits or a defined payment flow from the enterprise in return for the investment, or if the holder has rights against enterprise assets upon liquidation; otherwise, the asset would be a CFTC-regulated commodity, not an SEC-regulated security. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The SEC and CFTC should clarify the treatment of digital assets (coins or tokens). Specifically, they should:\n\n- l Promulgate a joint regulation providing that a holder of digital assets may not be deemed a party to an investment contract or an investor in a common enterprise unless, while the enterprise is a going concern, the holder is entitled to a share of the earnings or profits of the common enterprise or a defined flow of payments from the common enterprise in consideration of the investment or unless, upon liquidation, the holder has rights against the assets of the common enterprise. Otherwise, the digital asset shall be deemed a commodity to be regulated by the CFTC, not the SEC."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 868. Payments in return for an investment qualify. A defined payment stream alone could include unrelated payments.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "qualifying-payment-distorted",
+      "text": "The chapter says the SEC and CFTC should jointly clarify digital-asset treatment through a regulation under which a holder could be deemed an investor only if, while the enterprise is a going concern, the holder is entitled to earnings or profits or a defined payment flow, or if the holder has rights against enterprise assets upon liquidation; otherwise, the asset would be a CFTC-regulated commodity, not an SEC-regulated security. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The SEC and CFTC should clarify the treatment of digital assets (coins or tokens). Specifically, they should:\n\n- l Promulgate a joint regulation providing that a holder of digital assets may not be deemed a party to an investment contract or an investor in a common enterprise unless, while the enterprise is a going concern, the holder is entitled to a share of the earnings or profits of the common enterprise or a defined flow of payments from the common enterprise in consideration of the investment or unless, upon liquidation, the holder has rights against the assets of the common enterprise. Otherwise, the digital asset shall be deemed a commodity to be regulated by the CFTC, not the SEC."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 868. Payments in return for an investment qualify. A defined payment stream alone could include unrelated payments.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
     }
   ]
 }

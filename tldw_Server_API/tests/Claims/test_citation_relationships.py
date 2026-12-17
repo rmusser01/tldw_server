@@ -167,3 +167,30 @@ async def test_another_offices_mandate_cannot_supply_an_exclusive_role():
     await check("The plan would limit ABC’s mandate to reporting costs.",
                 ["ABC should report costs.", "Consider XYZ. We should limit its mandate to reporting costs."],
                 "unsupported")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action,extra,status", [
+    ("conduct", "", "unsupported"),
+    ("initiate", "", "supported"),
+    ("conduct", " The Minister should also conduct a comprehensive impact analysis.", "supported"),
+    ("conduct", " The Minister should conduct a separate salary analysis.", "unsupported"),
+])
+async def test_initiating_an_analysis_does_not_establish_execution(action, extra, status):
+    claim = f"The cabinet should direct the Minister to {action} a comprehensive impact analysis."
+    quote = "The cabinet should direct the Minister to initiate a comprehensive impact analysis." + extra
+    await check(claim, [quote], status)
+    if action == "conduct":
+        assert not compatible_finding("propositions-v33", claim, {"P1": {"text": quote}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("qualifier,status", [
+    ("", "unsupported"), (" in exchange for the investment", "supported"),
+    (" in consideration of the investment", "supported"), (" for consulting services", "unsupported"),
+])
+async def test_qualifying_payment_requires_the_cited_exchange(qualifier, status):
+    claim = f"The holder qualifies only if entitled to a defined payment flow{qualifier}."
+    quote = "A holder qualifies only if entitled to a defined flow of payments in consideration of the investment."
+    await check(claim, [quote], status)
+    assert not compatible_finding("propositions-v33", claim, {"P1": {"text": quote}})
