@@ -1152,8 +1152,6 @@ class CharactersRAGDB:
 
         def get_message_rag_context(self, message_id: str) -> dict[str, Any] | None: ...
 
-        def get_recent_tagging_messages(self, conversation_id: str, limit: int) -> list[dict[str, str]]: ...
-
         def get_messages_for_conversation(
             self,
             conversation_id: str,
@@ -12077,7 +12075,6 @@ for _conversation_store_method in (
     "_ensure_conversation_settings_table",
     "upsert_conversation_settings",
     "get_conversation_settings",
-    "get_conversation_settings_for_ids",
     "_normalize_conversation_state",
     "_normalize_conversation_character_scope",
     "_conversation_character_scope_clause",
@@ -12095,7 +12092,6 @@ for _conversation_store_method in (
     "get_conversations_for_character",
     "count_conversations_for_user",
     "count_conversations_for_user_by_character",
-    "count_conversations_grouped",
     "get_conversations_for_user",
     "get_conversations_for_user_and_character",
     "get_conversation_cluster",
@@ -12179,9 +12175,7 @@ for _message_store_method in (
     "get_message_images",
     "get_message_conversation_id",
     "get_message_by_id",
-    "get_recent_tagging_messages",
     "get_messages_for_conversation",
-    "get_recent_memory_messages",
     "count_root_messages_for_conversation",
     "get_root_messages_for_conversation",
     "get_messages_for_conversation_by_parent_ids",
@@ -12213,11 +12207,9 @@ for _message_store_method in (
 for _note_store_method in (
     "add_note",
     "get_note_by_id",
-    "get_notes_by_ids",
     "create_note_studio_document",
     "ensure_note_studio_document",
     "upsert_note_studio_document",
-    "lock_note_studio_document",
     "update_note_studio_diagram_manifest",
     "list_notes",
     "list_deleted_notes",
@@ -12323,8 +12315,6 @@ for _keyword_store_method in (
     "get_keywords_for_conversations",
     "count_conversation_keyword_links",
     "list_conversation_keyword_links",
-    "list_conversation_keyword_links_for_ids",
-    "count_conversation_keyword_links_for_ids",
     "get_conversations_for_keyword",
     "link_collection_to_keyword",
     "unlink_collection_from_keyword",
@@ -12416,7 +12406,6 @@ for _persona_state_store_method in (
     "create_persona_visual_candidate",
     "get_persona_visual_candidate",
     "list_persona_visual_candidates",
-    "accept_persona_visual_candidate",
     "update_persona_visual_candidate_status",
     "list_persona_scope_rules",
     "replace_persona_scope_rules",
@@ -12429,7 +12418,6 @@ for _persona_state_store_method in (
     "list_focused_persona_sessions",
     "update_persona_session",
     "add_persona_memory_entry",
-    "add_persona_memory_entries",
     "list_persona_memory_entries",
     "get_persona_memory_entry_by_id",
     "count_persona_memory_entries",

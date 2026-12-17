@@ -287,7 +287,7 @@ async def extract_character_memories_endpoint(
     persona_id = get_or_create_character_persona_profile(db, character_id, char_name, user_id)
 
     # Load messages
-    messages = db.get_recent_memory_messages(body.chat_id, body.message_limit, conversation_client_id=stored_client_id)
+    messages = db.message_store.get_recent_memory_messages(body.chat_id, body.message_limit, conversation_client_id=stored_client_id)
     if not messages:
         return CharacterMemoryExtractResponse(extracted=0, skipped_duplicates=0, memories=[])
 

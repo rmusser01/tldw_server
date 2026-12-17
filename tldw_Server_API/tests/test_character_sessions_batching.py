@@ -154,6 +154,29 @@ def test_include_settings_one_batched_query(tmp_path: Path) -> None:
         db.close_all_connections()
 
 
+def test_session_list_reads_settings_in_one_batch(tmp_path: Path) -> None:
+    """A two-conversation list asks the conversation store for settings once."""
+    db = CharactersRAGDB(db_path=str(tmp_path / "chacha-spy.db"), client_id="user-1")
+    try:
+        _seed_conversations(db, 2)
+        app = _build_app(db)
+        store = db.conversation_store
+        with mock.patch.object(
+            store,
+            "get_conversation_settings_for_ids",
+            wraps=store.get_conversation_settings_for_ids,
+        ) as spy:
+            response = app.get("/api/v1/chats/", params={"include_settings": "true"})
+
+        assert response.status_code == 200, response.text
+        assert spy.call_count == 1
+        assert sorted(spy.call_args.args[0]) == ["conv-0", "conv-1"]
+        by_id = {chat["id"]: chat for chat in response.json()["chats"]}
+        assert by_id["conv-0"]["settings"] == {"temperature": 0.5}
+    finally:
+        db.close_all_connections()
+
+
 def test_count_fallback_never_materializes_messages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -221,7 +244,7 @@ def test_settings_map_constant_statements_at_store_level(tmp_path: Path) -> None
         conversation_ids = _seed_conversations(db, CONVERSATION_COUNT)
         conn = db.get_connection()
         with count_statements(conn) as counter:
-            settings_map = db.get_conversation_settings_for_ids(conversation_ids)
+            settings_map = db.conversation_store.get_conversation_settings_for_ids(conversation_ids)
     finally:
         db.close_all_connections()
 
@@ -240,7 +263,7 @@ def test_settings_map_empty_input_issues_no_query(tmp_path: Path) -> None:
     try:
         conn = db.get_connection()
         with count_statements(conn) as counter:
-            assert db.get_conversation_settings_for_ids([]) == {}
+            assert db.conversation_store.get_conversation_settings_for_ids([]) == {}
     finally:
         db.close_all_connections()
 

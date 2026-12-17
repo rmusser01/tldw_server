@@ -400,7 +400,7 @@ class NotesStudioService:
     ) -> dict[str, Any]:
         """Keep a committed diagram only while its exact selected sources still match."""
         content_hash = stable_content_hash(markdown)
-        current = self.db.lock_note_studio_document(
+        current = self.db.note_store.lock_note_studio_document(
             note_id,
             conn=conn,
             expected_note_version=note_version,

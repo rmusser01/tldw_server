@@ -655,6 +655,10 @@ class TestCharacterMemoryEndpointDbErrorMapping:
         from tldw_Server_API.app.core.Character_Chat.modules import character_memory_extraction
 
         class _PersistFailDb:
+            def __init__(self):
+                self.message_store = SimpleNamespace(get_recent_memory_messages=self.get_recent_memory_messages)
+                self.persona_state_store = SimpleNamespace(add_persona_memory_entries=self.add_persona_memory_entries)
+
             def get_character_card_by_id(self, character_id: int):
                 return {"id": character_id, "name": "Luna"}
 
