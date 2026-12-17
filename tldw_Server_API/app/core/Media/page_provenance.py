@@ -109,10 +109,16 @@ def resolve_navigation_span(
             return " ".join(value.strip("*_`").split())
 
         title = heading_text(str(item.get("title", "")))
+        # Some PDF renderers put a byline on the same line as a punctuated
+        # title. Require explicit heading markup and a middle initial so a
+        # title prefix in ordinary prose or a longer subtitle cannot match.
+        with_byline = re.compile(
+            rf"^#{{1,6}}\s+\*\*{re.escape(title)}\s+[A-Z][a-z]+ [A-Z]\. [A-Z][a-z]+\*\*$"
+        ) if title.endswith(("!", "?")) else None
         offsets = []
         offset = page["start_char"]
         for line in content[page["start_char"] : page["end_char"]].splitlines(keepends=True):
-            if title and heading_text(line) == title:
+            if title and (heading_text(line) == title or (with_byline and with_byline.fullmatch(line.strip()))):
                 offsets.append(offset)
             offset += len(line)
         # A page location is not an author boundary. Never guess when the exact

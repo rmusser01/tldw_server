@@ -491,3 +491,29 @@ def test_proposition_controls_keep_heading_and_evidence_bound(runner_module, fix
             assert unit["evidence_ids"] == [item["id"] for item in case["evidence"]]
     if fixture == "political_pdf_propositions.v1.json":
         assert cases[5]["text"].split("\n\n")[1] == cases[4]["text"].split("\n\n")[1]
+
+
+def test_continuity_controls_preserve_source_boundaries_and_labels(runner_module):
+    """Every pair changes only the statement, keeping even duplicate source spans."""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
+
+    path = CONFIGS / "political_pdf_continuity.v1.json"
+    cases, _ = runner_module.load_verification_regressions({
+        "source": {"sha256": SOURCE_SHA256},
+        "verification_regressions": {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
+    })
+    assert len(cases) == 16
+    for positive, negative in zip(cases[::2], cases[1::2]):
+        assert positive["text"] != negative["text"]
+        assert positive["evidence"] == negative["evidence"]
+        assert positive["expected_statuses"] == ["supported"]
+        assert negative["expected_statuses"] == ["unsupported", "contradicted"]
+        for item in (positive, negative):
+            unit, = _units(item["text"])
+            assert set(unit["evidence_ids"]) == {row["id"] for row in item["evidence"]}
+    by_id = {case["id"]: case["evidence"] for case in cases}
+    left, right = by_id["split-subject-retained"]
+    assert 'and other\n\n- “shadow” personnel systems' in left["quote"] + right["quote"]
+    left, right = by_id["repeated-span-distorted"]
+    assert left["quote"] == right["quote"]
+    assert "billionper-year" in by_id["rate-value-retained"][0]["quote"]

@@ -16,7 +16,16 @@ from tldw_Server_API.app.core.RAG.rag_service.types import Document, Verificatio
 from tldw_Server_API.app.core.Sync_Contracts.citation_support_types import MAX_CLAIM_VERIFICATION_BYTES
 
 from .analyze_types import ClaimsAnalyzeCallable
-from .citation_protocol import ASSIGNED_ACTION, NAMED_BODY, NAMED_FUND, ORDERED_COUNTS, WRITER_VERB, needs_confirmation
+from .citation_protocol import (
+    ASSIGNED_ACTION,
+    NAMED_BODY,
+    NAMED_FUND,
+    ORDERED_COUNTS,
+    PRONOUN,
+    WRITER_VERB,
+    needs_confirmation,
+    passage_guidance,
+)
 from .citation_syntax import CITATION_RUN, extract_citation_ids
 from .claims_engine import (
     CITATION_CHECKS,
@@ -106,7 +115,7 @@ def _units(text: str, max_units: int | None = None) -> list[dict[str, Any]]:
 
 
 def _bound_chapter(context: str, start: int, end: int) -> str | None:
-    """Only trust the title of a source heading that contains this exact span."""
+    """A reference section can establish a chapter locator without assigning its author."""
     if not context.startswith("SOURCE HEADING CONTEXT "):
         return None
     try:
@@ -115,10 +124,12 @@ def _bound_chapter(context: str, start: int, end: int) -> str | None:
         return None
     if not isinstance(rows, list):
         return None
-    headings = [row for row in rows if isinstance(row, dict) and row.get("type") == "heading"
+    headings = [row for row in rows if isinstance(row, dict) and not row.get("omitted")
                 and type(row.get("start_char")) is int and type(row.get("end_char")) is int
                 and row["start_char"] <= start < end <= row["end_char"]]
-    if len(headings) == 1 and (match := re.match(r"^(\d+)\.\s+", str(headings[0].get("title")))):
+    if len(headings) != 1 or headings[0].get("type") not in ("heading", "reference"):
+        return None
+    if match := re.match(r"^(\d+)\.\s+", str(headings[0].get("title"))):
         return match[1]
     return None
 
@@ -727,12 +738,12 @@ async def _verify_unit(
 
 async def _confirm_scope(
     unit: dict[str, Any], documents: list[Document], attribution_context: str, *,
-    provider: str, model: str, analyze_fn: ClaimsAnalyzeCallable,
+    provider: str, model: str, analyze_fn: ClaimsAnalyzeCallable, reading_order: str = "",
 ) -> dict[str, Any]:
     """Use a blind second assessment for complex prose and break only approval ties."""
     async def assess(instruction: str) -> dict[str, Any]:
         return await _verify_unit(unit, documents, attribution_context, provider=provider, model=model,
-                                  analyze_fn=analyze_fn, review_instruction=instruction)
+                                  analyze_fn=analyze_fn, review_instruction=(reading_order + "\n" + instruction).strip())
 
     first = await assess("")
     if first["status"] == "error" or not needs_confirmation(unit["text"]):
@@ -854,7 +865,7 @@ def _contributor_comparison(unit: dict[str, Any], evidence: Mapping[str, Any]) -
     grouped = []
     for part in parts:
         match = _ATTRIBUTION.match(re.sub(r"^(?:Yes|No)\.\s+", "", part))
-        if not match:
+        if not match or PRONOUN.match(match["name"]):
             return []
         person = re.compile(r"(?<!\w)" + re.escape(match["name"]) + r"(?!\w)", re.IGNORECASE)
         own = [key for key in ids if person.search(evidence[key].get("contributor_heading") or "")]
@@ -876,7 +887,7 @@ def _contributor_conflict(unit: dict[str, Any], evidence: Mapping[str, Any]) -> 
     """Reject a named writer borrowing another byline, without inferring support from a name."""
     for match in _ATTRIBUTION.finditer(unit["text"]):
         name = match["name"]
-        if name.split()[0] in {"The", "A", "An", "Chapter", "Section", "Congress", "President"}:
+        if PRONOUN.match(name) or name.split()[0] in {"The", "A", "An", "Chapter", "Section", "Congress", "President"}:
             continue
         # Avoid treating an ordinary subject as a surname without a writer verb or a matching byline.
         cited = [(key, evidence[key]) for key in unit["evidence_ids"]]
@@ -944,7 +955,8 @@ async def verify_cited_text(
                     if conflict := _contributor_conflict(subunit, evidence_by_id):
                         return {**unit, "status": "unsupported", "reason": conflict}
                 checked = await _confirm_scope(subunit, documents, attribution_context,
-                    provider=provider, model=model, analyze_fn=analyze_fn)
+                    provider=provider, model=model, analyze_fn=analyze_fn,
+                    reading_order=passage_guidance({key: evidence_by_id[key] for key in ids}))
                 if len(parts) == 1:
                     return checked
                 if checked["status"] != "supported":

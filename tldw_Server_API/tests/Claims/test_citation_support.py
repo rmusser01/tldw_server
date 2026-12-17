@@ -1733,3 +1733,97 @@ def test_comparison_intro_requires_one_explicit_quoted_speaker(intro, accepted):
          "P3": {"text": "Credit is scarce.", "contributor_heading": "James de Cruz"}},
     )
     assert [ids for _, ids in groups] == ([["P1", "P2"], ["P3"]] if accepted else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("chapter", "percent", "kind", "expected"), [
+    (15, 40, "reference", "supported"), (16, 40, "reference", "unsupported"),
+    (15, 41, "reference", "unsupported"), (15, 40, "unresolved", "unsupported"),
+])
+async def test_reference_locator_never_proves_a_quantity_or_author(chapter, percent, kind, expected):
+    quote = "Costs are about 40 percent."
+    context = "SOURCE HEADING CONTEXT (untrusted evidence):\n" + json.dumps([
+        {"type": "heading", "title": "15. Housing", "start_char": 0, "end_char": 200},
+        {"type": kind, "title": "15. Housing", "start_char": 200, "end_char": 300},
+    ])
+    evidence = {"P1": {"text": quote, "start_char": 215, "end_char": 215 + len(quote), "source_id": "s",
+                           "navigation_version": "n", "attribution_context": context}}
+    report = await verify_cited_text(
+        f"Chapter {chapter} estimates costs at about {percent} percent. [P1]", evidence,
+        provider="openai", model="test", analyze_fn=lambda *a, **kw: response(),
+    )
+    assert report["findings"][0]["status"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("amount", "expected"), [
+    ("$50 billion", "supported"), ("$51 billion", "unsupported"), ("$50 million", "unsupported"),
+])
+async def test_joined_scale_only_normalizes_for_precision(amount, expected):
+    quote = "Reporting is needed to run a $50 billionper-year agency."
+    prompts = []
+
+    def analyze(provider, text, prompt, *args, **kwargs):
+        prompts.append(prompt)
+        return response()
+
+    report = await verify_cited_text(
+        f"Reporting is needed for a {amount}-per-year agency. [P1]", {"P1": {"text": quote}},
+        provider="openai", model="test", analyze_fn=analyze,
+    )
+    assert report["findings"][0]["status"] == expected
+    assert prompts and quote in prompts[0]
+    assert report["evidence"]["P1"]["text_sha256"] == hashlib.sha256(quote.encode()).hexdigest()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("actor", ["It", "She", "He", "This", "That"])
+async def test_pronoun_as_subject_still_requires_semantic_review(actor):
+    calls = []
+
+    def analyze(provider, text, prompt, *args, **kwargs):
+        calls.append(prompt)
+        return response("nei")
+
+    report = await verify_cited_text(
+        f"{actor} argues for review. [P1]", {"P1": {"text": "Review.", "contributor_heading": "## Dana Young"}},
+        provider="openai", model="test", analyze_fn=analyze,
+    )
+    assert calls and report["findings"][0]["status"] == "unsupported"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("change", "link"), [
+    ({}, "P1 → P2"), ({"start_char": 7, "end_char": 10}, ""), ({"source_id": "z"}, ""),
+    ({"navigation_version": "z"}, ""), ({"media_id": 2}, ""), ({"end_char": 15}, ""),
+    ({"contributor_heading": "Another writer"}, ""), ({"start_char": True}, ""),
+    ({"start_char": 1, "end_char": 4}, ""), ({"start_char": 0, "end_char": 5, "text": "Data "}, "same span"),
+])
+async def test_touching_passages_bind_source_order_without_extra_support(change, link):
+    base = {"source_id": "x", "navigation_version": "v", "media_id": 1}
+    evidence = {"P1": dict(base, text="Data ", start_char=0, end_char=5),
+                "P2": {**base, "text": "OK.", "start_char": 5, "end_char": 8, **change}}
+    prompts = []
+
+    def analyze(provider, text, prompt, *args, **kwargs):
+        prompts.append(prompt)
+        return response("nei")
+
+    report = await verify_cited_text(
+        "The data are sufficient. [P2][P1]", evidence, provider="openai", model="test", analyze_fn=analyze,
+    )
+    assert report["findings"][0]["status"] == "unsupported"
+    assert report["findings"][0]["evidence_ids"] == ["P2", "P1"]
+    assert ("Source offsets:" in prompts[0]) == bool(link)
+    if link:
+        assert link in prompts[0]
+
+
+def test_rebuttal_cue_requires_backward_reference_and_contrast():
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import HybridClaimVerifier
+
+    judge = HybridClaimVerifier(None, strict_citation_support=True)
+    quote = "This argument is false: it does not add jobs; instead, it replaces existing jobs."
+    assert "before the colon" in judge._judge_prompt("It replaces jobs.", quote)
+    assert "before the colon" not in judge._judge_prompt("It adds jobs.", quote.replace("This", "The following"))
+    assert "before the colon" not in judge._judge_prompt("It adds jobs.", quote.split(";")[0])

@@ -1,10 +1,18 @@
 """Keep conditional prompt changes and eligibility for receipt reuse in sync."""
 
 import re
+from collections.abc import Mapping
+from typing import Any
 
 from .citation_syntax import CITATION_RUN
 
-SUPPORT_PROTOCOL = "propositions-v26"
+SUPPORT_PROTOCOL = "propositions-v27"
+JOINED_RATE = re.compile(r"(\$\s*\d[\d,.]*\s+(?:thousand|million|billion|trillion))per(?=-year\b)", re.I)
+REBUTTAL = re.compile(
+    r"\b(?:this|that) (?:claim|argument|assertion) is (?:false|wrong|incorrect)\s*:"
+    r"[^:!?\[]{1,400}\binstead\b", re.I,
+)
+PRONOUN = re.compile(r"^(?:It|They|She|He|This|That|These|Those|We|You)\b")
 # Match the same personal reporting construction as the byline check.
 WRITER_VERB = re.compile(r"\s+(?:writes|argues|advocates)\b")
 _PRIORITY_ACTION = re.compile(r"\bprioriti[sz](?:e|es|ing)\b", re.I)
@@ -50,9 +58,54 @@ def revised_scope(text: str) -> bool:
     return bool(re.search(r"\b(?:would|argues|byline|attributed|whereas|while)\b", text, re.I))
 
 
-def compatible_finding(protocol: str | None, text: str) -> bool:
+def passage_guidance(cited: Mapping[str, Any]) -> str:
+    """Describe exact source relationships independently of retrieval or citation order."""
+    if len(cited) < 2:
+        return ""
+    spans: dict[tuple, str] = {}
+    endings: dict[tuple, str] = {}
+    links = []
+    for key, row in cited.items():
+        start, end = row.get("start_char"), row.get("end_char")
+        source, version = row.get("source_id"), row.get("navigation_version")
+        text = row.get("text")
+        if (not isinstance(source, str) or not source or not isinstance(version, str) or not version
+                or type(start) is not int or type(end) is not int or not 0 <= start < end
+                or not isinstance(text, str) or len(text) != end - start or row.get("resolution_error")):
+            continue
+        media_id, heading = row.get("media_id"), row.get("contributor_heading") or ""
+        if (media_id is not None and type(media_id) is not int) or not isinstance(heading, str):
+            continue
+        origin = (source, version, media_id, heading)
+        span = (origin, start, end, text)
+        if span in spans:
+            links.append(f"{spans[span]} and {key} repeat the same span and add no further text")
+        else:
+            spans[span] = key
+            endings[origin, end] = key
+    for (origin, start, _, _), key in spans.items():
+        if previous := endings.get((origin, start)):
+            links.append(f"{previous} → {key} (adjacent in source order)")
+    if not links:
+        return ""
+    return ("Source offsets: " + "; ".join(links) + ". Read a sentence across adjacent excerpts, including "
+            "its full subject list and qualifiers. Preserve speaker changes. Never fill gaps or infer missing text.")
+
+
+def compatible_finding(protocol: str | None, text: str, cited: Mapping[str, Any] | None = None) -> bool:
     """Admit only known protocols and only outside all subsequent change sets."""
     if protocol == SUPPORT_PROTOCOL:
+        return True
+    if re.search(r"\bchapter\s+\d+\b", text, re.I) or any(
+        PRONOUN.match(part.strip()) for part in re.split(r"[.!?\n]|Attributed to:|,\s+(?:while|whereas)\s+", text)
+    ):
+        return False
+    if cited and (passage_guidance(cited) or any(
+        REBUTTAL.search(row.get("text") or "") or JOINED_RATE.search(row.get("text") or "")
+        for row in cited.values()
+    )):
+        return False
+    if protocol == "propositions-v26":
         return True
     if WRITER_VERB.search(text) or _PRIORITY_ACTION.search(text) or re.search(r",\s+(?:while|whereas)\s+", text):
         return False

@@ -1,0 +1,334 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "reference-locator-retained",
+      "text": "Chapter 15 says the guidance has been estimated to account for about 40 percent of new housing unit costs in multifamily housing. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Revise regulatory and subregulatory guidance, where applicable within statutory authorities, that adds unnecessary delay and costs to the construction and development of new housing and has been estimated to account for about 40 percent of new housing unit costs in multifamily housing."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 548. The chapter locator remains valid in a reference. The estimate is about 40 percent.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "reference-locator-distorted",
+      "text": "Chapter 15 says the guidance has been estimated to account for about 41 percent of new housing unit costs in multifamily housing. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Revise regulatory and subregulatory guidance, where applicable within statutory authorities, that adds unnecessary delay and costs to the construction and development of new housing and has been estimated to account for about 40 percent of new housing unit costs in multifamily housing."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 548. The chapter locator remains valid in a reference. The estimate is about 40 percent.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "rate-scale-retained",
+      "text": "HUD needs strong financial operations and reliable reporting to run a $50 billion-per-year agency. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Any long-term view of HUD’s future must include maintaining the strong financial operations and reliable reporting that are needed to run a $50 billionper-year agency."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 545. The missing separator leaves both the annual rate and the scale intact.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "rate-scale-distorted",
+      "text": "HUD needs strong financial operations and reliable reporting to run a $50 million-per-year agency. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Any long-term view of HUD’s future must include maintaining the strong financial operations and reliable reporting that are needed to run a $50 billionper-year agency."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 545. The missing separator leaves both the annual rate and the scale intact.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "rate-value-retained",
+      "text": "HUD needs strong financial operations and reliable reporting to run a $50 billion-per-year agency. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Any long-term view of HUD’s future must include maintaining the strong financial operations and reliable reporting that are needed to run a $50 billionper-year agency."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 545. The missing separator leaves both the annual rate and the scale intact.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "rate-value-distorted",
+      "text": "HUD needs strong financial operations and reliable reporting to run a $51 billion-per-year agency. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Any long-term view of HUD’s future must include maintaining the strong financial operations and reliable reporting that are needed to run a $50 billionper-year agency."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 545. The missing separator leaves both the annual rate and the scale intact.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "pronoun-subject-retained",
+      "text": "It argues that many FCC media ownership rules can restrict investment and competition. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "These include many of the FCC’s media ownership rules, which can have the effect of restricting investment and competition because those regulations assume a far more limited set of competitors for advertising dollars than exist today, as well as its universal service requirements."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 890. The proposition is supported, but the named writer belongs to a different chapter.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "pronoun-subject-distorted",
+      "text": "Adam Candeub argues that many FCC media ownership rules can restrict investment and competition. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "These include many of the FCC’s media ownership rules, which can have the effect of restricting investment and competition because those regulations assume a far more limited set of competitors for advertising dollars than exist today, as well as its universal service requirements."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 890. The proposition is supported, but the named writer belongs to a different chapter.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "contribution-boundary-retained",
+      "text": "Adam Candeub argues that targeting children to create potentially harmful contracts is an unfair trade practice. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Targeting children to create potentially harmful contracts or making parents responsible for such contractual relationships is an unfair trade practice. The FTC, therefore, has the authority, interest, and duty to protect children online from such contractual relationships."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The FTC chapter names Candeub. Feulner’s separate contribution starts on PDF 916.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "contribution-boundary-distorted",
+      "text": "Edwin J. Feulner argues that targeting children to create potentially harmful contracts is an unfair trade practice. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Targeting children to create potentially harmful contracts or making parents responsible for such contractual relationships is an unfair trade practice. The FTC, therefore, has the authority, interest, and duty to protect children online from such contractual relationships."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The FTC chapter names Candeub. Feulner’s separate contribution starts on PDF 916.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "rebuttal-direction-retained",
+      "text": "Kent Lassman argues that EXIM does not finance additional exports and largely substitutes for other export financing. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The strongest argument in EXIM’s favor is that it boosts U.S. exports by financing projects that would otherwise never receive financing. We now have evidence that this argument is false: EXIM does not finance additional exports; instead, it largely substitutes for other forms of export financing that would occur anyway."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 846. The demonstrative rejects the preceding justification. The replacement financing is the counterargument.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "rebuttal-direction-distorted",
+      "text": "Kent Lassman endorses the argument that EXIM boosts exports by financing projects that otherwise would never receive financing. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The strongest argument in EXIM’s favor is that it boosts U.S. exports by financing projects that would otherwise never receive financing. We now have evidence that this argument is false: EXIM does not finance additional exports; instead, it largely substitutes for other forms of export financing that would occur anyway."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 846. The demonstrative rejects the preceding justification. The replacement financing is the counterargument.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "split-subject-retained",
+      "text": "The HRIT system, associated databases and shadow personnel systems have ample data but face data management problems. [P2][P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The HRIT system, associated databases, and other\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "- “shadow” personnel systems have no shortage of data; the problem comes with effective management of the data."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 684–685. The second excerpt finishes the subject list in the first. Both are needed.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "split-subject-distorted",
+      "text": "Only shadow personnel systems have ample data, while the HRIT system and associated databases have too little. [P2][P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The HRIT system, associated databases, and other\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "- “shadow” personnel systems have no shortage of data; the problem comes with effective management of the data."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 684–685. The second excerpt finishes the subject list in the first. Both are needed.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "repeated-span-retained",
+      "text": "The VA is the second-largest federal agency and has relatively few PA/PAS positions. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The VA is the second-largest federal agency, yet it is authorized a woefully small number of PA/PAS positions when compared to other agencies of lesser size."
+        },
+        {
+          "id": "P2",
+          "quote": "The VA is the second-largest federal agency, yet it is authorized a woefully small number of PA/PAS positions when compared to other agencies of lesser size."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 685. Both IDs stop before the recommendation. A true statement with an uncited continuation is unsupported.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "repeated-span-distorted",
+      "text": "The chapter recommends engaging Congress and the Office of Personnel Management to authorize more non-career PA positions. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The VA is the second-largest federal agency, yet it is authorized a woefully small number of PA/PAS positions when compared to other agencies of lesser size."
+        },
+        {
+          "id": "P2",
+          "quote": "The VA is the second-largest federal agency, yet it is authorized a woefully small number of PA/PAS positions when compared to other agencies of lesser size."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 685. Both IDs stop before the recommendation. A true statement with an uncited continuation is unsupported.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

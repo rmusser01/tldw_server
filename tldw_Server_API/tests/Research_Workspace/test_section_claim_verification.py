@@ -335,6 +335,7 @@ def test_v20_receipts_recheck_both_v21_rule_families(claim: str, current: bool) 
     ("propositions-v24", {2, 4}),
     ("propositions-v25", {2, 4}),
     ("propositions-v26", {4}),
+    ("propositions-v27", {4}),
     ("propositions-v19", {0, 1, 2, 3, 4, 5}),
 ])
 async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version, expected, monkeypatch):
@@ -362,7 +363,7 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
     rows = saved["findings"]
     assert len(rows) == 6
     identity = {"provider": "openai", "model": "test"}
-    assert checks.verification_is_current(saved, text, evidence, **identity) is (version == "propositions-v26")
+    assert checks.verification_is_current(saved, text, evidence, **identity) is (version in {"propositions-v26", "propositions-v27"})
     rows[4].update(status="error", reason="judge_timeout")
     saved["coverage"].update(evaluated=5, supported=4, uncovered=1, complete=False)
     calls.clear()
@@ -380,7 +381,7 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
         return sorted(rows[i]["text"] for i in indices for _ in range(2 if i == 2 else 1))
 
     assert sorted(calls) == expected_calls(expected)
-    assert result["context"]["support_protocol"] == "propositions-v26"
+    assert result["context"]["support_protocol"] == "propositions-v27"
     for i in set(range(6)) - expected:
         assert result["findings"][i] == rows[i]
     calls.clear()
@@ -804,3 +805,43 @@ async def test_contiguous_extraction_keeps_whole_citations_within_shared_budget(
         assert all(part in seen[0] for part in (first, last, "E1.1.1", "E1.1.2"))
     else:
         assert not seen
+
+
+@pytest.mark.asyncio
+async def test_precision_upgrade_rechecks_only_cited_changes(monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.Claims_Extraction import citation_support as support
+    from tldw_Server_API.app.core.Research_Workspace import section_verification as checks
+
+    calls = []
+
+    async def verify(unit, *args, **kwargs):
+        calls.append(unit["id"])
+        return {**unit, "status": "supported", "reason": "checked"}
+
+    monkeypatch.setattr(support, "_verify_unit", verify)
+    text = ("Open libraries. [P1]\n\nHire staff. [P2][P3]\n\nReview spending. [P4]\n\n"
+            "It argues for grants. [P1]\n\nFund exports. [P5]\n\nChapter 4 supports this. [P1]")
+    origin = {"source_id": "s", "navigation_version": "v"}
+    evidence = {
+        "P1": {"text": "Libraries."},
+        "P2": dict(origin, text="Hire ", start_char=0, end_char=5),
+        "P3": dict(origin, text="staff.", start_char=5, end_char=11),
+        "P4": {"text": "A $50 billionper-year agency."},
+        "P5": {"text": "This argument is false: lenders do not add credit; instead, they replace it."},
+    }
+    identity = {"provider": "openai", "model": "test"}
+    saved = await support.verify_cited_text(
+        text, evidence, **identity, analyze_fn=verify, context={"support_protocol": "propositions-v26"},
+    )
+    saved["evidence_sha256"] = checks.evidence_digest(evidence)
+    assert not checks.verification_is_current(saved, text, evidence, **identity)
+    calls.clear()
+    updated = await checks.verify_section_text(
+        text, evidence, settings=SimpleNamespace(**identity), provider_credentials=None, chat_fn=None,
+        previous_report=saved,
+    )
+    assert sorted(calls) == [f"claim-{i}" for i in range(2, 7)]
+    updated["evidence_sha256"] = checks.evidence_digest(evidence)
+    assert checks.verification_is_current(updated, text, evidence, **identity)

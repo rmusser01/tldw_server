@@ -657,3 +657,22 @@ async def test_long_endnote_context_keeps_exact_bindings_and_reopens_only_eligib
     for index, (key, passage) in enumerate(passages.items()):
         assert f"Note {index}." in calls[1] and key in calls[1] and str(passage["start_char"]) in calls[1]
     assert checks.verification_is_current(current, text, passages, provider="openai", model="test")
+
+
+@pytest.mark.parametrize(("line", "resolved"), [
+    ("## **REVIEW! Bert A. Sample**", True),
+    ("REVIEW! Bert A. Sample", False),
+    ("## **REVIEW! Additional Policy Changes**", False),
+    ("## **REVIEW! Bert A. Sample**\n## **REVIEW! Dana A. Other**", False),
+    ("## **REVIEW! Bert A. Sample**\n## **REVIEW!**", False),
+])
+def test_run_in_byline_requires_unique_contribution_heading(line, resolved):
+    section, snapshot = fixture(second_heading=line)
+    snapshot["nodes"][2]["title"] = "REVIEW!"
+    contexts = module().build_section_attribution_contexts(section, snapshot)
+    source = snapshot["content"]
+    assert bool(author_at("Bert A. Sample", "The agency should change.", source, contexts)) is resolved
+    assert not author_at("Ada Example", "The agency should change.", source, contexts)
+    if resolved:
+        assert author_at("Ada Example", "The first contributor's final sentence.", source, contexts)
+        assert not author_at("Bert A. Sample", "The first contributor's final sentence.", source, contexts)

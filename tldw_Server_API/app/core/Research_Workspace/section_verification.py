@@ -168,9 +168,15 @@ def _terminal(finding: dict[str, Any], evidence: dict[str, Any]) -> bool:
     )
 
 
-def _compatible_report(report: dict[str, Any]) -> bool:
+def _compatible_unit(protocol: str | None, row: dict[str, Any], evidence: dict[str, Any]) -> bool:
+    return compatible_finding(protocol, row["text"], {
+        key: evidence[key] for key in row["evidence_ids"] if key in evidence
+    })
+
+
+def _compatible_report(report: dict[str, Any], evidence: dict[str, Any]) -> bool:
     protocol = report.get("context", {}).get("support_protocol")
-    return all(compatible_finding(protocol, row["text"]) for row in report["findings"])
+    return all(_compatible_unit(protocol, row, evidence) for row in report["findings"])
 
 
 def verification_is_current(
@@ -179,7 +185,7 @@ def verification_is_current(
     """Skip an entire receipt only if all findings are terminal for these inputs."""
     return (
         _matches_inputs(report, text, evidence, provider=provider, model=model)
-        and _compatible_report(report) and all(_terminal(finding, evidence) for finding in report["findings"])
+        and _compatible_report(report, evidence) and all(_terminal(finding, evidence) for finding in report["findings"])
     )
 
 
@@ -192,7 +198,7 @@ def can_resume_verification(
         return False
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import matching_receipt_units
 
-    return (allow_partial_upgrade or _compatible_report(report)) and matching_receipt_units(report, text, evidence)
+    return (allow_partial_upgrade or _compatible_report(report, evidence)) and matching_receipt_units(report, text, evidence)
 
 
 def unavailable_verification(text: str, *, provider: str | None, model: str | None) -> dict[str, Any]:
@@ -239,7 +245,7 @@ async def verify_section_text(
         protocol = previous_report.get("context", {}).get("support_protocol")
         retained = {
             i: row for i, row in enumerate(previous_report["findings"])
-            if _terminal(row, evidence_by_id) and compatible_finding(protocol, row["text"])
+            if _terminal(row, evidence_by_id) and _compatible_unit(protocol, row, evidence_by_id)
         }
 
     result = await verify_cited_text(
@@ -247,7 +253,7 @@ async def verify_section_text(
         context={**(context or {}), "support_protocol": SUPPORT_PROTOCOL},
         retained_findings=retained,
     )
-    if (previous_report and retained and _compatible_report(previous_report)
+    if (previous_report and retained and _compatible_report(previous_report, evidence_by_id)
             and any(row["reason"] == "report_size_limit" for row in result["findings"])):
         return previous_report
     return result

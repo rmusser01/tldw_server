@@ -40,6 +40,8 @@ from tldw_Server_API.app.core.Claims_Extraction.budget_guard import (
 )
 from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import (
     DESIGN_CONDITION,
+    JOINED_RATE,
+    REBUTTAL,
     needs_scope_comparison,
     revised_scope,
 )
@@ -1388,6 +1390,13 @@ class HybridClaimVerifier:
                     "choice of attribution. When an author rejects an argument, distinguish the rejected "
                     "position from the explanation that follows. Verify the author's own position."
                 )
+            if REBUTTAL.search(evidence_text):
+                prompt += (
+                    "\nIdentify the antecedent of 'this/that argument' before the colon. If it points back "
+                    "to an earlier justification, the colon introduces the writer's reasons for rejecting it. "
+                    "Read the negative clause and the 'instead' alternative together as the rebuttal. "
+                    "Compare each position separately. Check quotation boundaries and who is speaking."
+                )
             if self._review_instruction:
                 prompt += "\n" + self._review_instruction
             agency_actions = shared_agency_actions(claim_text)
@@ -1589,6 +1598,10 @@ class HybridClaimVerifier:
 
                         numeric_text = expand_units(numeric_text)
                         numeric_docs = [replace(doc, content=expand_units(doc.content)) for doc in candidate_docs]
+                    if JOINED_RATE.search(source):
+                        # PDF line joining can fuse the scale and rate. Never edit judge evidence or offsets.
+                        numeric_docs = [replace(doc, content=JOINED_RATE.sub(r"\1-per", doc.content))
+                                        for doc in numeric_docs]
                     if "|" in source:
                         expanded = [replace(doc, content=_expand_dollar_rows(doc.content)) for doc in numeric_docs]
                         if any(a.content != b.content for a, b in zip(expanded, numeric_docs)):
