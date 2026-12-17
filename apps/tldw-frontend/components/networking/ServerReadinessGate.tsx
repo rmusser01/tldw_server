@@ -642,7 +642,8 @@ export const ServerReadinessGate: React.FC<{
   }
 
   if (bypass || gate === "ready") {
-    return <>{children}</>
+    // The non-blocking shell without its banner: a session starting or ending does not remount children.
+    return <div className="contents">{null}<div className="contents">{children}</div></div>
   }
 
   if (gate === "degraded") {

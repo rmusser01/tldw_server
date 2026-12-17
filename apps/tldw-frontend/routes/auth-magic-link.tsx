@@ -1,6 +1,7 @@
 import React from "react"
 import Head from "next/head"
 import Link from "next/link"
+import { useRouter } from "next/router"
 
 import { EMAIL_SHAPE, EmailLinkForm } from "@web/components/auth/EmailLinkForm"
 import { HostedOnlyRoutePlaceholder } from "@web/components/navigation/HostedOnlyRoutePlaceholder"
@@ -159,6 +160,15 @@ const NewLinkForm = () => (
 const MagicLinkLanding = ({ ready, token, replacementPending, setRequestPending }: LinkFlow) => {
   const claims = React.useMemo(() => (token ? decodeJwtPayload(token) : null), [token])
   const isUnlock = claims?.purpose === "account_unlock"
+  // Only `replace` is used: it calls the live router, so it still works after an unmount.
+  const router = useRouter()
+  const mounted = React.useRef(false)
+  React.useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const [session, setSession] = React.useState<string | null>(null)
   const [refusal, setRefusal] = React.useState<Refusal | null>(null)
   const [pending, setPending] = React.useState(false)
@@ -230,6 +240,12 @@ const MagicLinkLanding = ({ ready, token, replacementPending, setRequestPending 
       await (sentCode
         ? tldwAuth.verifyMagicLink(token, connection, sentCode)
         : tldwAuth.verifyMagicLink(token, connection))
+      // Signing in to another account remounts the app, so this page may be gone: land from here.
+      if (!mounted.current) {
+        if (isUnlock) noteUnlockLanding(claims.restore_email === true ? "taken_back" : "unlocked")
+        void router.replace(isUnlock ? "/settings/sessions" : "/").catch(() => undefined)
+        return
+      }
       setCode("")
       setSignedIn(true)
     } catch (error) {
