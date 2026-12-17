@@ -27,12 +27,14 @@ async def get_process_code_form(
     legacy and modular endpoints share the same semantics.
     """
     try:
-        return ProcessCodeForm(
-            urls=urls,
-            perform_chunking=perform_chunking,
-            chunk_method=chunk_method,
-            chunk_size=chunk_size,
-            **({"chunk_overlap": chunk_overlap} if chunk_overlap is not None else {}),
+        return ProcessCodeForm.model_validate(
+            {
+                "urls": urls,
+                "perform_chunking": perform_chunking,
+                "chunk_method": chunk_method,
+                "chunk_size": chunk_size,
+                **({"chunk_overlap": chunk_overlap} if chunk_overlap is not None else {}),
+            }
         )
     except ValidationError as exc:
         serializable_errors = []
@@ -40,10 +42,7 @@ async def get_process_code_form(
             err = error.copy()
             ctx = err.get("ctx")
             if isinstance(ctx, dict):
-                err["ctx"] = {
-                    k: (str(v) if isinstance(v, Exception) else v)
-                    for k, v in ctx.items()
-                }
+                err["ctx"] = {k: (str(v) if isinstance(v, Exception) else v) for k, v in ctx.items()}
             serializable_errors.append(err)
         raise HTTPException(
             status_code=HTTP_422_UNPROCESSABLE,
