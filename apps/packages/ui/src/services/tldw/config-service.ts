@@ -800,7 +800,9 @@ export class TldwConfigService {
       return
     }
     const firstConnection = hadNoAccount(
-      previousConfig, await this.storage.get<TldwConfig>("tldwConfig").catch(() => null)
+      previousConfig,
+      // An unreadable stored config cannot prove there is no account, so it counts as one.
+      await this.storage.get<TldwConfig>("tldwConfig").catch(() => ({ refreshToken: "unreadable" }))
     )
 
     const authModeChanged = Boolean(

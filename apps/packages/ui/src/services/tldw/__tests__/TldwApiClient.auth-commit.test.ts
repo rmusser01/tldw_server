@@ -74,6 +74,24 @@ describe("an account boundary from a browser with no account", () => {
     expect(before.getQueryData(key)).toBeUndefined();
   });
 
+  it("replaces the query client when the stored config cannot be read before a sign-in", async () => {
+    const client = new TldwApiClient();
+    const internal = client.configService as unknown as {
+      storage: { get: (key: string) => Promise<unknown> };
+    };
+    vi.spyOn(client, "initialize").mockResolvedValue(undefined);
+    vi.spyOn(client, "getConfig").mockResolvedValue(target);
+    // With initialize and getConfig stubbed, the first read is the pre-write account check.
+    vi.spyOn(internal.storage, "get").mockRejectedValueOnce(new Error("storage unavailable"));
+    const before = getQueryClient();
+    const generation = getQueryAccountGeneration();
+    before.setQueryData(key, "anonymous");
+    await client.updateConfig({ accessToken: jwt("7"), refreshToken: "fixture-refresh-7", orgId: 7 });
+    expect(getQueryClient()).not.toBe(before);
+    expect(getQueryAccountGeneration()).toBe(generation + 1);
+    expect(before.getQueryData(key)).toBeUndefined();
+  });
+
   it("keeps the query client when another account signs in after a sign-out", async () => {
     mocks.storage.set("tldwConfig", { ...target, accessToken: jwt("7"), refreshToken: "fixture-refresh-7", orgId: 7 });
     await tldwClient.initialize();
