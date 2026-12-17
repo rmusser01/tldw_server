@@ -359,7 +359,7 @@ describe("Playground send owns only its captured composer draft", () => {
     } finally { owner.resolve(); view.unmount(); }
   });
 
-  it.each(["unchanged", "new draft", "cleared newer draft", "explicit reset", "image ABA", "changed owner"] as const)(
+  it.each(["unchanged", "new draft", "cleared newer draft", "explicit reset", "image ABA", "changed owner", "obsolete request"] as const)(
     "B03 preflight rejection restores only its unchanged optimistic reset (%s)",
     async boundary => {
       const response = deferred<ChatSubmitResult>();
@@ -386,7 +386,12 @@ describe("Playground send owns only its captured composer draft", () => {
           await waitFor(() => expect(view.result.current.composer.draftReady).toBe(true));
         }
         await act(async () => {
-          response.resolve({ status: "failed", errorMessage: "Chat details unavailable", restoreDraft: true } as ChatSubmitResult);
+          response.resolve({
+            status: "failed",
+            errorMessage: "Chat details unavailable",
+            restoreDraft: true,
+            ...(boundary === "obsolete request" ? { restoreDraftIsCurrent: () => false } : {})
+          });
           await Promise.all(view.result.current.submissions.current);
         });
         await waitFor(() => expect(view.result.current.composer.form.values.message).toBe(

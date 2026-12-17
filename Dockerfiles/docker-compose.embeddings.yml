@@ -59,8 +59,8 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - ../tldw_Server_API:/app
-      - ../Config_Files:/app/Config_Files
+      - ../tldw_Server_API:/app/tldw_Server_API
+      - ../tldw_Server_API/Config_Files:/app/Config_Files
       - app-data:/app/Databases
       - chroma-data:/app/Databases/user_databases
     command: python -m tldw_Server_API.app.core.Embeddings.services.redis_worker --stage chunking
@@ -93,8 +93,8 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - ../tldw_Server_API:/app
-      - ../Config_Files:/app/Config_Files
+      - ../tldw_Server_API:/app/tldw_Server_API
+      - ../tldw_Server_API/Config_Files:/app/Config_Files
       - app-data:/app/Databases
       - chroma-data:/app/Databases/user_databases
       - ../models:/app/Models  # For model caching
@@ -125,8 +125,8 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - ../tldw_Server_API:/app
-      - ../Config_Files:/app/Config_Files
+      - ../tldw_Server_API:/app/tldw_Server_API
+      - ../tldw_Server_API/Config_Files:/app/Config_Files
       - app-data:/app/Databases
       - chroma-data:/app/Databases/user_databases
     command: python -m tldw_Server_API.app.core.Embeddings.services.redis_worker --stage storage
@@ -153,8 +153,8 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - ../tldw_Server_API:/app
-      - ../Config_Files:/app/Config_Files
+      - ../tldw_Server_API:/app/tldw_Server_API
+      - ../tldw_Server_API/Config_Files:/app/Config_Files
       - app-data:/app/Databases
       - chroma-data:/app/Databases/user_databases
     command: python -m tldw_Server_API.app.core.Embeddings.services.redis_worker --stage content

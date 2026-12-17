@@ -14,47 +14,46 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 from loguru import logger
-from pydantic import UUID4, BaseModel, Field
+from pydantic import BaseModel, Field, UUID4
 from starlette.responses import JSONResponse
-
-import tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing as _input_sourcing
+from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import try_get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
-    RequirePermission,
-    User,
     check_rate_limit,
     get_auth_principal,
     get_request_user,
     rbac_rate_limit,
+    RequirePermission,
+    User,
 )
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import require_within_limit
-from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import try_get_collections_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.storage_quota_guard import guard_storage_quota
+from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
 from tldw_Server_API.app.api.v1.API_Deps.media_add_deps import get_add_media_form
 from tldw_Server_API.app.api.v1.API_Deps.media_processing_deps import media_analysis_requested
-from tldw_Server_API.app.api.v1.API_Deps.storage_quota_guard import guard_storage_quota
 from tldw_Server_API.app.api.v1.API_Deps.validations_deps import file_validator_instance
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.media_request_models import AddMediaForm
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.exceptions import BadRequestError
-from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import PDF_SAVE_PROGRESS_PERCENT
 from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
     bound_upload_source,
     cleanup_cancelled_upload,
     upload_staging_directory,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import PDF_SAVE_PROGRESS_PERCENT
 from tldw_Server_API.app.core.Jobs.manager import JobCancellationTooLate, JobManager, MediaUploadConflict
+from tldw_Server_API.app.core.Utils.jobs_operation_contracts import IdempotentOperationUnavailableError
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent
 from tldw_Server_API.app.core.Streaming.streams import SSEStream
+from tldw_Server_API.app.core.exceptions import BadRequestError
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode
-from tldw_Server_API.app.core.Utils.jobs_operation_contracts import IdempotentOperationUnavailableError
-from tldw_Server_API.app.services.app_lifecycle import assert_may_start_work
 from tldw_Server_API.app.services.worker_startup_policy import media_ingest_heavy_worker_available
+from tldw_Server_API.app.services.app_lifecycle import assert_may_start_work
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
+import tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing as _input_sourcing
 
 router = APIRouter()
 
