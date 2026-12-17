@@ -64,11 +64,18 @@ function mount(props: React.ComponentProps<typeof TabletopScene>) {
     )
   })
 }
-const button = (name: string) => screen.getByRole("button", { name })
+function button(name: string) {
+  const control =
+    screen.queryByText(name, { selector: "button" }) ??
+    screen.getByLabelText(name, { selector: "button" })
+  expect(control).toHaveAccessibleName(name)
+  return control
+}
 const click = (name: string) => fireEvent.click(button(name))
 const change = (name: string, value: string) =>
   fireEvent.change(screen.getByLabelText(name), { target: { value } })
-const cell = (name: RegExp) => screen.getByRole("gridcell", { name })
+const cell = (name: RegExp) =>
+  screen.getByLabelText(name, { selector: '[role="gridcell"]' })
 async function saved(event_type: string, event_payload: object) {
   await waitFor(() =>
     expect(request).toHaveBeenCalledWith(

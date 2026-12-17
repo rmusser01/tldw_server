@@ -62,8 +62,11 @@ function mount(
   return () => rerender(view(8))
 }
 
-const click = (name: string) =>
-  fireEvent.click(screen.getByRole("button", { name }))
+function click(name: string) {
+  const control = screen.getByText(name, { selector: "button" })
+  expect(control).toHaveAccessibleName(name)
+  fireEvent.click(control)
+}
 const set = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } })
 const expand = () => fireEvent.click(screen.getByText("Morgan"))

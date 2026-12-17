@@ -242,9 +242,12 @@ function setup({ empty = false, adapter = "fate" } = {}) {
   }
 }
 
-// Campaign, session and snapshot requests finish in separate render cycles.
-const button = (name: string) =>
-  screen.findByRole("button", { name }, { timeout: 5000 })
+// During cascading query renders, compute the name only for the matching button.
+async function button(name: string) {
+  const control = await screen.findByText(name, { selector: "button" })
+  expect(control).toHaveAccessibleName(name)
+  return control
+}
 beforeEach(() => vi.resetAllMocks())
 
 describe("RPG session workspace", () => {
@@ -252,7 +255,8 @@ describe("RPG session workspace", () => {
     const { mount } = setup()
     mount()
     expect(await button("Play Solo")).toHaveAttribute("aria-pressed", "true")
-    await screen.findByRole("heading", { name: "Foggy harbor" })
+    const heading = await screen.findByText("Foggy harbor", { selector: "h2" })
+    expect(heading).toHaveAccessibleName("Foggy harbor")
     expect(await button("Link chat")).toBeEnabled()
     expect(await button("Create map")).toBeEnabled()
     expect(screen.queryByLabelText("Public message")).toBeNull()
@@ -389,8 +393,9 @@ describe("RPG session workspace", () => {
     const { mount, writes, user } = setup()
     mount()
     await user.click(await button("Archive session"))
+    const restore = await button("Restore session")
     expect(screen.queryByLabelText("Session note")).toBeNull()
-    await user.click(await button("Restore session"))
+    await user.click(restore)
     await screen.findByLabelText("Session note")
     await user.click(await button("Archive campaign"))
     await button("Restore campaign")
@@ -495,9 +500,12 @@ describe("RPG session workspace", () => {
     const { mount, user, writes } = setup()
     mount()
     await user.click(await button("Link chat"))
-    await screen.findByRole("option", { name: /Navigator/ })
-    await user.selectOptions(screen.getByLabelText("Character chat"), "chat/A")
-    await user.click(await button("Link to session"))
+    const picker = await screen.findByLabelText("Character chat")
+    await within(picker).findByRole("option", { name: /Navigator/ })
+    await user.selectOptions(picker, "chat/A")
+    const link = await button("Link to session")
+    await waitFor(() => expect(link).toBeEnabled())
+    await user.click(link)
     expect(
       await screen.findByRole("link", { name: "Open chat" })
     ).toHaveAttribute("href", "/chat?chat=chat%2FA")
@@ -612,7 +620,7 @@ describe("RPG session workspace", () => {
       const note = await screen.findByLabelText("Session note")
       await user.type(note, "Meet at dusk")
       reorder(label)
-      await user.click(await button("Refresh workspace"))
+      await user.click(screen.getByLabelText("Refresh workspace"))
       await screen.findByRole("option", { name: "New arrival" })
       expect(screen.getByLabelText("Campaign")).toHaveValue("9")
       expect(screen.getByLabelText("Session")).toHaveValue("2")
