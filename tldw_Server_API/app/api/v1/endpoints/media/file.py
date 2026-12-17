@@ -9,7 +9,6 @@ from collections.abc import AsyncIterator
 import hashlib
 import hmac
 import json
-import os
 import time
 from typing import Any
 from urllib.parse import quote
@@ -24,6 +23,7 @@ import tldw_Server_API.app.core.Storage as _Storage
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
+from tldw_Server_API.app.core.config_sections.auth import jwt_secret_key_env, single_user_api_key_env
 from tldw_Server_API.app.core.Storage.storage_interface import StorageBackend, StorageError
 
 router = APIRouter(tags=["Media Files"])
@@ -94,9 +94,9 @@ def _get_stream_token_secret() -> bytes:
 
     candidates: tuple[Any, ...] = (
         getattr(auth_settings, "JWT_SECRET_KEY", None) if auth_settings is not None else None,
-        os.getenv("JWT_SECRET_KEY"),
+        jwt_secret_key_env(),
         getattr(auth_settings, "SINGLE_USER_API_KEY", None) if auth_settings is not None else None,
-        os.getenv("SINGLE_USER_API_KEY"),
+        single_user_api_key_env(),
     )
     for configured in candidates:
         if isinstance(configured, str):

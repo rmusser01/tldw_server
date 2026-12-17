@@ -63,3 +63,8 @@ def speculative_voice_turn_config(
     except (TypeError, ValueError):
         rollout_pct = default_rollout_percent
     return server_enabled, max(0, min(100, rollout_pct))
+
+
+def voice_assistant_max_audio_bytes_env(env: Mapping[str, str] | None = None) -> str | None:
+    """The live ``VOICE_ASSISTANT_MAX_AUDIO_BYTES`` text, blank kept, ``None`` when unset."""
+    return resolve(("VOICE_ASSISTANT_MAX_AUDIO_BYTES",), env=env, blank_env=True).value

@@ -190,3 +190,8 @@ def load_jobs_config(
         retention_days_cancelled=retention_days_cancelled,
         retention_days_quarantined=retention_days_quarantined,
     )
+
+
+def jobs_lease_max_seconds_env(env: Mapping[str, str] | None = None) -> str | None:
+    """The environment layer alone: the live ``JOBS_LEASE_MAX_SECONDS`` text, blank kept, ``None`` when unset."""
+    return resolve(("JOBS_LEASE_MAX_SECONDS",), env=env, blank_env=True).value

@@ -162,6 +162,7 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
     auth_subprotocol,
 )
 from tldw_Server_API.app.core.AuthNZ.websocket_session_auth import cookie_websocket_rejection_code
+from tldw_Server_API.app.core.config_sections.persona import persona_visual_portability_worker_enabled_env
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
@@ -3574,7 +3575,7 @@ def _video_job_response(job: dict[str, Any], persona_id: str) -> PersonaVideoJob
 
 
 def _video_creator_blockers(*, check_tools: bool = True) -> list[str]:
-    if os.getenv("PERSONA_VISUAL_PORTABILITY_WORKER_ENABLED", "").strip().lower() not in {"1", "true", "yes", "on"}:
+    if (persona_visual_portability_worker_enabled_env() or "").strip().lower() not in {"1", "true", "yes", "on"}:
         return ["enable_persona_visual_portability_worker"]
     return visual_conversion_blockers() if check_tools else []
 

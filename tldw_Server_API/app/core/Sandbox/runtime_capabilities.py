@@ -822,6 +822,7 @@ def collect_runtime_preflights(
     )
     from .runners.firecracker_runner import (
         firecracker_available,
+        firecracker_fake_exec_env,
         firecracker_real_enabled,
     )
     from .runners.lima_runner import LimaRunner
@@ -836,7 +837,7 @@ def collect_runtime_preflights(
     firecracker_ok = bool(firecracker_available())
     firecracker_reasons: list[str] = []
     firecracker_real = firecracker_real_enabled() and not is_truthy(
-        os.getenv("TLDW_SANDBOX_FIRECRACKER_FAKE_EXEC")
+        firecracker_fake_exec_env()
     )
     if firecracker_real:
         firecracker_reasons = firecracker_preflight_errors()

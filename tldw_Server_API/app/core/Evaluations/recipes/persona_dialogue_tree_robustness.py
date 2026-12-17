@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from typing import Any
 
+from tldw_Server_API.app.core.config_sections.evaluations import evaluations_persona_dialogue_max_work_env
 from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import RecipeManifest
 from tldw_Server_API.app.core.Evaluations.recipes.base import RecipeDefinition
 from tldw_Server_API.app.core.Persona.dialogue_tree_context import redact_sensitive_payload
@@ -26,7 +26,8 @@ class PersonaWorkLimitError(ValueError):
 def check_persona_work(run_config: Mapping[str, Any], dataset: list[Any] | None = None) -> None:
     """Check lengths before walking rows, copying candidates or expanding target aliases."""
     try:
-        limit = max(1, int(os.environ.get("EVALUATIONS_PERSONA_DIALOGUE_MAX_WORK", "4096")))
+        raw_limit = evaluations_persona_dialogue_max_work_env()
+        limit = max(1, int("4096" if raw_limit is None else raw_limit))
     except ValueError:
         limit = 4096
 
