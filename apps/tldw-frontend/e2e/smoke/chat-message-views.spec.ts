@@ -204,10 +204,7 @@ test('compatibility headings stay below the speaker across message views', async
   }
 });
 
-test('keyboard readers can enter either end of a virtualized chat and follow its outline', async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await prepare(page, 'light');
+async function seedLongChat(page: Page) {
   await page.evaluate(() => {
     const store = (window as unknown as { __tldw_useStoreMessageOption: typeof useStoreMessageOption }).__tldw_useStoreMessageOption;
     const [question, answer] = store.getState().messages;
@@ -220,6 +217,13 @@ test('keyboard readers can enter either end of a virtualized chat and follow its
       metadataExtra: index % 2 ? { model_id: 'tldw:recorded-model' } : undefined
     })));
   });
+}
+
+test('keyboard readers can enter either end of a virtualized chat and follow its outline', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await prepare(page, 'light');
+  await seedLongChat(page);
 
   const skip = page.getByRole('link', { name: 'Skip to messages' });
   const log = page.getByRole('log', { name: 'Chat messages' });
@@ -267,13 +271,8 @@ test('keyboard readers can enter either end of a virtualized chat and follow its
   await expect(composer).toHaveValue('Keep this draft');
 });
 
-test('only a settled answer announces completion and the draft keeps focus', async ({ page }) => {
-  await prepare(page, 'light');
-  const composer = page.getByTestId('chat-input');
-  const log = page.getByRole('log', { name: 'Chat messages' });
-  await composer.fill('Keep this draft');
-  const polite = page.getByTestId('live-announcer-polite');
-  const cues = await polite.evaluateHandle(region => {
+function observeCompletions(page: Page) {
+  return page.getByTestId('live-announcer-polite').evaluateHandle(region => {
     const messages: string[] = [];
     const observer = new MutationObserver(records => {
       for (const record of records) {
@@ -285,6 +284,55 @@ test('only a settled answer announces completion and the draft keeps focus', asy
     observer.observe(region, { childList: true });
     return { messages, observer };
   });
+}
+
+test('reading earlier turns during a stream keeps focus and announces completion once', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await prepare(page, 'light');
+  await seedLongChat(page);
+  const log = page.getByRole('log', { name: 'Chat messages' });
+  const first = log.getByRole('article', { name: 'User message 1 of 120', exact: true });
+  const announcements = await observeCompletions(page);
+  const completions = () => announcements.evaluate(state => state.messages.length);
+  const updateReply = (streaming: boolean) => page.evaluate(active => {
+    const store = (window as unknown as { __tldw_useStoreMessageOption: typeof useStoreMessageOption }).__tldw_useStoreMessageOption;
+    const messages = [...store.getState().messages];
+    messages[119] = { ...messages[119], message: active ? 'Streaming answer' : 'Final answer' };
+    store.setState({ streaming: active, messages });
+  }, streaming);
+
+  await log.focus();
+  await page.keyboard.press('Alt+ArrowUp');
+  await updateReply(true);
+  await expect(log.getByText('Streaming answer', { exact: true })).toBeInViewport();
+  await log.focus();
+  await page.keyboard.press('Alt+ArrowDown');
+  await expect(first).toBeFocused();
+  await expect(first).toBeInViewport();
+  await expect(log.getByText('Streaming answer', { exact: true })).toBeAttached();
+  await expect(log.getByText('Streaming answer', { exact: true })).not.toBeInViewport();
+  expect(await completions()).toBe(0);
+
+  await updateReply(false);
+  await expect.poll(completions).toBe(1);
+  await expect(log.getByText('Final answer', { exact: true })).toHaveCount(0);
+  await expect(first).toBeFocused();
+  await expect(first).toBeInViewport();
+  await log.focus();
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect(log.getByText('Final answer', { exact: true })).toBeInViewport();
+  expect(await completions()).toBe(1);
+  await announcements.evaluate(state => state.observer.disconnect());
+});
+
+test('only a settled answer announces completion and the draft keeps focus', async ({ page }) => {
+  await prepare(page, 'light');
+  const composer = page.getByTestId('chat-input');
+  const log = page.getByRole('log', { name: 'Chat messages' });
+  await composer.fill('Keep this draft');
+  const polite = page.getByTestId('live-announcer-polite');
+  const cues = await observeCompletions(page);
   for (const outcome of ['empty', 'sources', 'stopped', 'answer'] as const) {
     await page.evaluate(id => {
       const store = (window as unknown as { __tldw_useStoreMessageOption: typeof useStoreMessageOption }).__tldw_useStoreMessageOption;

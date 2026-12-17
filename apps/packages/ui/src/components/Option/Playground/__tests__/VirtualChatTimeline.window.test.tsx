@@ -15,13 +15,25 @@ const scrollDescriptor = Object.getOwnPropertyDescriptor(
   "scrollTo"
 )
 
+const resize = new WeakMap<Element, () => void>()
+
 beforeAll(() => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
+      private targets = new Set<Element>()
+      constructor(private callback: () => void) {}
+      observe(target: Element) {
+        this.targets.add(target)
+        resize.set(target, this.callback)
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target)
+        resize.delete(target)
+      }
+      disconnect() {
+        this.targets.forEach(target => this.unobserve(target))
+      }
     }
   )
   Object.defineProperty(HTMLElement.prototype, "scrollTo", {
@@ -77,13 +89,13 @@ const MESSAGE_COUNT = 1000
 type Harness = {
   parent: HTMLElement
   renderedIndexes: Set<number>
-  refreshMessages: () => void
+  refreshMessages: (busy?: boolean) => void
 }
 
 const renderTimeline = (count = MESSAGE_COUNT): Harness => {
   applyLayoutStubs()
   const renderedIndexes = new Set<number>()
-  function Case() {
+  function Case({ busy = false }: { busy?: boolean }) {
     const parent = React.useRef<HTMLDivElement>(null)
     const blocks = React.useMemo(
       () => Array.from({ length: count }, (_unused, index) => `row-${index}`),
@@ -100,7 +112,7 @@ const renderTimeline = (count = MESSAGE_COUNT): Harness => {
             scrollParentRef={parent}
             log={{
               label: "Chat messages",
-              busy: false,
+              busy,
               formatTurnLabel: (position: number) => `Chat turn ${position} of ${count}`
             }}
             renderBlock={(block, index) => {
@@ -129,11 +141,24 @@ const renderTimeline = (count = MESSAGE_COUNT): Harness => {
   return {
     parent: page.getByTestId("timeline-parent"),
     renderedIndexes,
-    refreshMessages: () => page.rerender(<Case />)
+    refreshMessages: busy => page.rerender(<Case busy={busy} />)
   }
 }
 
 describe("VirtualChatTimeline windowed rendering (Stage 3, WP-03)", () => {
+  it("keeps the streaming turn through settlement while the reader stays at the start", () => {
+    const { parent, refreshMessages, renderedIndexes } = renderTimeline()
+    const first = screen.getByText("row-0")
+    first.focus()
+    refreshMessages(true)
+    const answer = screen.getByText("row-999")
+    refreshMessages(false)
+    expect(screen.getByText("row-999")).toBe(answer)
+    expect(first).toHaveFocus()
+    expect(parent.scrollTop).toBe(0)
+    expect(renderedIndexes.size).toBeLessThan(60)
+  })
+
   it("mounts a bounded window for a 1,000-block transcript without a parent update", async () => {
     const { parent, renderedIndexes } = renderTimeline()
 
@@ -332,6 +357,29 @@ describe("Chat turn keyboard navigation", () => {
     screen.getByRole("button", { name: "Outside transcript" }).focus()
     refreshMessages()
     await waitFor(() => expect(focused).not.toBeInTheDocument())
+  })
+
+  it.each(["reading", "left", "scrolled"])("checks late row measurements only for the current reader (%s)", async state => {
+    const { parent } = renderTimeline()
+    const log = screen.getByRole("log")
+    log.focus()
+    fireEvent.keyDown(log, { altKey: true, key: "ArrowUp" })
+    fireEvent.scroll(parent)
+    const article = await within(log).findByText("row-999")
+    await waitFor(() => expect(article).toHaveFocus())
+    const align = vi.fn()
+    article.scrollIntoView = align
+    resize.get(log)?.()
+    expect(align).not.toHaveBeenCalled()
+    if (state === "left") screen.getByRole("button", { name: "Outside transcript" }).focus()
+    if (state === "scrolled") parent.scrollTop -= 500
+    // Preceding rows can grow after focus, shifting the destination below the viewport.
+    article.getBoundingClientRect = () => new DOMRect(0, 500, 800, 160)
+    resize.get(log)?.()
+    if (state === "reading") expect(align).toHaveBeenCalledWith({ block: "nearest" })
+    else expect(align).not.toHaveBeenCalled()
+    resize.get(log)?.()
+    expect(align).toHaveBeenCalledTimes(state === "reading" ? 1 : 0)
   })
 
   it("keeps outside focus if the reader leaves before the destination mounts", async () => {

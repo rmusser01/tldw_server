@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { PageAssistContext } from "@/context"
@@ -515,6 +515,41 @@ describe("SidePanelBody keyboard reading (N23)", () => {
     expect(fireEvent.keyDown(editor, { key: "ArrowDown", altKey: true })).toBe(true)
     expect(editor).toHaveFocus()
     expect(onTranscriptNavigate).not.toHaveBeenCalled()
+  })
+
+  it("keeps the offscreen reply until its completion cue clears", () => {
+    vi.useFakeTimers()
+    try {
+      virtualWindow.indexes = [0]
+      const { rerenderTranscript } = renderTranscript()
+      const first = screen.getByRole("article")
+      first.focus()
+      sidepanelMessageState.value.streaming = true
+      rerenderTranscript()
+      const reply = screen.getByText("final assistant reply")
+      expect(screen.getAllByRole("article")).toHaveLength(2)
+      sidepanelMessageState.value.streaming = false
+      rerenderTranscript()
+      expect(screen.getByText("final assistant reply")).toBe(reply)
+      act(() => vi.advanceTimersByTime(2500))
+      expect(reply).not.toBeInTheDocument()
+      expect(first).toHaveFocus()
+      expect(virtualWindow.scrollToIndex).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("does not retain an offscreen reply in another chat with the same row IDs", () => {
+    virtualWindow.indexes = [0]
+    const { rerenderTranscript } = renderTranscript()
+    sidepanelMessageState.value.streaming = true
+    rerenderTranscript()
+    expect(screen.getAllByRole("article")).toHaveLength(2)
+    sidepanelMessageState.value = { ...sidepanelMessageState.value, streaming: false, serverChatId: "chat-2" }
+    rerenderTranscript()
+    expect(screen.getAllByRole("article")).toHaveLength(1)
+    expect(screen.queryByText("final assistant reply")).toBeNull()
   })
 
   it("retains a focused message while scrolling and lets the next shortcut return to the reading position", () => {

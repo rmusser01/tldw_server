@@ -1,6 +1,7 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { WorkspaceSkipLink } from "./WorkspaceFrame"
+import { ANNOUNCEMENT_CLEAR_MS } from "./Playground/ChatReplyAnnouncer"
 
 const TranscriptTarget = React.createContext<React.Dispatch<React.SetStateAction<string | null>> | null>(null)
 
@@ -36,14 +37,31 @@ export function ChatTranscriptNavigation({ children, onSkip }: {
   )
 }
 
-/** Keep editing and keyboard focus attached to their original virtual rows. */
+/** The reply row observes the transition from streaming to settled, even offscreen. */
+export function useRetainedReplyRow(busy: boolean, index: number | undefined, key: string | undefined) {
+  const [activeKey, setActiveKey] = React.useState<string>()
+  React.useEffect(() => {
+    if (busy || key !== activeKey) {
+      setActiveKey(busy ? key : undefined)
+      return
+    }
+    if (activeKey === undefined) return
+    const timer = setTimeout(() => setActiveKey(undefined), ANNOUNCEMENT_CLEAR_MS)
+    return () => clearTimeout(timer)
+  }, [busy, key, activeKey])
+  return busy || (key !== undefined && key === activeKey) ? index : undefined
+}
+
+/** Keep editing, keyboard focus and a settling reply attached to their virtual rows. */
 export function retainTranscriptRows(
   container: HTMLElement | null,
   visible: number[],
   count: number,
-  getKey: (index: number) => string
+  getKey: (index: number) => string,
+  replyIndex?: number
 ) {
   const indexes = new Set(visible)
+  if (replyIndex !== undefined) indexes.add(replyIndex)
   const movedKeys = new Set<string>()
   const retain = (element: Element | null) => {
     const row = element?.closest<HTMLElement>("[data-timeline-key]")

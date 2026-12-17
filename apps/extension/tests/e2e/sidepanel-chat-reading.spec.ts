@@ -205,6 +205,39 @@ async function checkSavedChat(surface: Surface, theme: 'dark' | 'light') {
       await composer.press('Alt+ArrowUp')
       await expect(composer).toBeFocused()
       await expect(composer).toHaveValue('Keep this draft')
+
+      const cues = await observeAnnouncements(panel)
+      const completions = () => cues.evaluate(({ messages }) =>
+        messages.filter(text => text.trim() === 'Response complete').length
+      )
+      const stream = server.holdNext('POST', '/api/v1/chat/completions', 'Offscreen opening')
+      const start = log.getByRole('article', { name: 'User message 1 of 122', exact: true })
+      try {
+        await composer.fill('Summarize the earlier turns')
+        await composer.press('Enter')
+        await expect(log).toContainText('Offscreen opening')
+        await expect(log).toHaveAttribute('aria-busy', 'true')
+        await skip.press('Enter')
+        await panel.keyboard.press('Alt+ArrowDown')
+        await expect(start).toBeFocused()
+        await expect(start).toBeInViewport()
+        await expect(log.getByText('Offscreen opening', { exact: true })).not.toBeInViewport()
+        expect(await completions()).toBe(0)
+      } finally {
+        stream.release()
+      }
+      await stream.responseSettled
+      await expect.poll(completions).toBe(1)
+      await expect(log).not.toContainText('H1 deterministic reply')
+      await expect(start).toBeFocused()
+      await expect(start).toBeInViewport()
+      await skip.press('Enter')
+      await panel.keyboard.press('Alt+ArrowUp')
+      const finished = log.getByRole('article').filter({ hasText: 'H1 deterministic reply' })
+      await expect(finished).toBeFocused()
+      await expect(finished.getByText(/H1 deterministic reply/)).toBeInViewport()
+      expect(await completions()).toBe(1)
+      await cues.evaluate(state => state.observer.disconnect())
     } finally {
       await context.close()
     }

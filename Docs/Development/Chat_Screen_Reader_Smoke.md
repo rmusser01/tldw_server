@@ -11,6 +11,7 @@ Use a test account and a streaming model. Start a screen reader such as VoiceOve
 3. **Outline.** Navigate the mounted messages by heading. Expect a level-two speaker heading per turn with a time when available. The reply's Markdown headings start at level three or deeper, below the speaker heading.
 4. **Long history.** Open a test chat with more than 100 messages. From **Chat messages**, Alt+Up enters at the last message. Re-enter the log and use Alt+Down to reach the first. Scroll to the end without clicking another control, then press Alt+Down. The second message should come into view with focus and its original position. Flag any replay of old replies as new completions.
 5. **Draft and interruption.** Type a draft and press Alt+Up in the composer. Check that focus and text stay there. Send a request for a long answer and stop it mid-stream. Listen for any false completion cue. Send a short follow-up and verify the completion cue returns once.
+6. **Reading during generation.** In the long chat, send a follow-up. While the answer streams, use **Skip to messages** and Alt+Down to read the first turn. Listen for one completion cue when the answer settles. Check that focus and the viewport stay at the first turn. Re-enter the log and use Alt+Up to reach the reply. Listen for a repeated completion cue and flag it if heard.
 
 ## Release evidence
 

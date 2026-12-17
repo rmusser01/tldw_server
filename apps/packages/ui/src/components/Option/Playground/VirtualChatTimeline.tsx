@@ -1,4 +1,4 @@
-import { retainTranscriptRows, useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
+import { retainTranscriptRows, useRetainedReplyRow, useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
 import React from "react"
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual"
 import { isEditableTarget } from "@/utils/editable-target"
@@ -23,7 +23,7 @@ const focusTurn = (turn: HTMLElement, direction: number) => {
   const edge = nextMessage(turn, direction)
   if (edge) {
     edge.focus()
-    return
+    return edge
   }
   // Unmarked custom turns may contain a single article alongside a macro card.
   const messages = turn.querySelectorAll<HTMLElement>(
@@ -31,6 +31,7 @@ const focusTurn = (turn: HTMLElement, direction: number) => {
   )
   const target = messages.length === 1 && messages[0].hasAttribute("tabindex") ? messages[0] : turn
   target.focus()
+  return target
 }
 
 /** Window rendering only. Selection, search and provider input retain every row. */
@@ -85,13 +86,17 @@ export function VirtualChatTimeline<T>({
     return { turnIndices, turnPositions }
   }, [blocks, isTurn])
   const enabled = Boolean(scrollParentRef) && blocks.length > 100
+  const lastTurn = turnIndices.at(-1)
+  const replyIndex = useRetainedReplyRow(
+    enabled && Boolean(log?.busy), lastTurn, lastTurn === undefined ? undefined : getKey(lastTurn)
+  )
   const virtualizer = useVirtualizer({
     count: blocks.length,
     enabled,
     getScrollElement: () => scrollParentRef?.current ?? null,
     getItemKey: getKey,
     rangeExtractor: range => retainTranscriptRows(
-      container, defaultRangeExtractor(range), blocks.length, getKey
+      container, defaultRangeExtractor(range), blocks.length, getKey, replyIndex
     ),
     estimateSize: () => 160,
     overscan: 4,
@@ -114,7 +119,9 @@ export function VirtualChatTimeline<T>({
     if (element.parentElement) observer.observe(element.parentElement)
     return () => observer.disconnect()
   }, [container, enabled, scrollParentRef])
+  const stopAlignment = React.useRef<(() => void) | null>(null)
   const cancelPendingReveal = React.useCallback(() => {
+    stopAlignment.current?.()
     pending.current?.resolve(false)
     pending.current = null
   }, [])
@@ -159,7 +166,7 @@ export function VirtualChatTimeline<T>({
       navigationRef.current = null
       // The message index can change while a reply streams. A keyboard
       // reveal is tied to the turn's key and can survive that refresh.
-      if (pending.current?.blockKey === undefined) cancelPendingReveal()
+      if (pending.current && pending.current.blockKey === undefined) cancelPendingReveal()
     }
   }, [cancelPendingReveal, messageBlocks, navigationRef, revealBlock])
 
@@ -219,7 +226,32 @@ export function VirtualChatTimeline<T>({
       // the reader moved focus somewhere else.
       if (activeElement !== origin && (origin.isConnected || activeElement !== body)) return
       const destination = transcript.querySelector<HTMLElement>(blockSelector(index))
-      if (destination?.dataset.timelineKey === key) focusTurn(destination, direction)
+      if (destination?.dataset.timelineKey !== key) return
+      const focused = focusTurn(destination, direction)
+      const parent = scrollParentRef?.current
+      if (!parent || focused.ownerDocument.activeElement !== focused) return
+      // Late measurements can push the focused reply past the old scroll limit.
+      // Follow its first position correction only while the reader stays put.
+      const { scrollTop } = parent
+      const observer = new ResizeObserver(() => {
+        if (parent.scrollTop !== scrollTop || focused.ownerDocument.activeElement !== focused) {
+          stop()
+          return
+        }
+        const bounds = parent.getBoundingClientRect()
+        const row = focused.getBoundingClientRect()
+        if (row.top < bounds.bottom && row.bottom > bounds.top) return
+        stop()
+        focused.scrollIntoView({ block: "nearest" })
+      })
+      const stop = () => {
+        observer.disconnect()
+        focused.removeEventListener("blur", stop)
+        stopAlignment.current = null
+      }
+      stopAlignment.current = stop
+      focused.addEventListener("blur", stop)
+      observer.observe(transcript)
     })
   }
 

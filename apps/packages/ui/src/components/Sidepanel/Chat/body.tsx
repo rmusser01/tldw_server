@@ -1,4 +1,4 @@
-import { retainTranscriptRows, useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
+import { retainTranscriptRows, useRetainedReplyRow, useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
 import { useExplicitStopFocus } from "@/hooks/useExplicitStopFocus"
 import { resolveCharacterMessageType } from "@/utils/character-greetings"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
@@ -391,6 +391,10 @@ export const SidePanelBody = ({
   const owner = JSON.stringify([conversationInstanceId, historyId, serverChatId])
   const renderedOwner = React.useRef(owner)
   const rowKey = (index: number) => messages[index].id || messages[index].serverMessageId || String(index)
+  const lastReply = messages.at(-1)?.isBot ? messages.length - 1 : undefined
+  const replyIndex = useRetainedReplyRow(
+    streaming || requestPending, lastReply, lastReply === undefined ? undefined : JSON.stringify([owner, rowKey(lastReply)])
+  )
   const parentEl = scrollParentRef?.current || null
   const rowVirtualizer = useVirtualizer({
     count: messages.length,
@@ -399,7 +403,8 @@ export const SidePanelBody = ({
       renderedOwner.current === owner ? transcript : null,
       defaultRangeExtractor(range),
       messages.length,
-      rowKey
+      rowKey,
+      replyIndex
     ),
     getScrollElement: () => parentEl,
     estimateSize: () => 120,
