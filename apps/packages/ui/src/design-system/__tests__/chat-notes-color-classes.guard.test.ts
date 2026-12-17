@@ -146,7 +146,7 @@ const collectCandidates = (source: string, file = "packages/ui/src/fixture.tsx")
   if (failure) throw new Error(file + ": " + failure.message)
   const scaleViolations = findings
     .filter(item => {
-      if (item.rule === "arbitrary-font-size") return true
+      if (item.rule === "arbitrary-font-size" || item.rule === "control-radius") return true
       // Larger targets include avatar previews and artwork. Keep those in the advisory report.
       if (item.rule !== "control-height") return false
       const height = controlHeightPx(item.value)
@@ -541,5 +541,28 @@ it("checks the shared Button through default, named and relative imports", () =>
   ].join("\n")
   expect(collectCandidates(source, file).scaleViolations).toEqual([
     file + ":5 min-h-9", file + ":6 rounded-md"
+  ])
+})
+
+it("keeps fixed corner styles from overriding the theme on workspace controls", () => {
+  const source = [
+    'import { Button } from "antd"',
+    'const borderRadius = 8',
+    'const flat = { borderRadius: "0px" }',
+    'const view = <>',
+    '<Button style={{ borderRadius }} />',
+    '<button style={flat} />',
+    '<select style={{ borderStartEndRadius: compact ? ".375rem" : 0 }} />',
+    '<input type="search" className="sm:![border-radius:0_4px_4px_0]" />',
+    '<button style={{ ...flat, borderRadius: "var(--radius)" }} />',
+    '<button style={{ borderRadius: "var(--radius) 0 0 var(--radius)", borderTopRightRadius: 0 }} />',
+    '<button className="rounded-lg [border-left-color:red] [&>svg]:[border-radius:4px]" />',
+    '<button style={{ borderRadius: "50%" }}><span style={flat} /></button>',
+    '<input type="radio" style={flat} />',
+    '</>'
+  ].join("\n")
+  const file = "packages/ui/src/fixture.tsx"
+  expect(collectCandidates(source, file).scaleViolations).toEqual([
+    file + ":2 8px", file + ":3 0px", file + ":7 .375rem", file + ":8 sm:![border-radius:0_4px_4px_0]"
   ])
 })

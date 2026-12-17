@@ -8,7 +8,7 @@ import { JSDOM } from "jsdom"
 /** @typedef {"shared-ui" | "webui" | "extension" | "admin-ui"} Surface */
 /** @typedef {{path:string, code:string, message:string, severity:"error"|"coverage", line?:number, column?:number}} Diagnostic */
 /** @typedef {{path:string, start:number, end:number, owner:string, kind:string}} Definition */
-/** @typedef {{path:string, surface:Surface, line:number, column:number, rule:"literal-color"|"palette-color"|"custom-radius"|"layout-value"|"arbitrary-font-size"|"control-height", value:string, owner:string|null, classification:"token-review"|"radius-review"|"layout-review", reason:string, suggestion?:string}} Finding */
+/** @typedef {{path:string, surface:Surface, line:number, column:number, rule:"literal-color"|"palette-color"|"custom-radius"|"layout-value"|"arbitrary-font-size"|"control-height"|"control-radius", value:string, owner:string|null, classification:"token-review"|"radius-review"|"layout-review", reason:string, suggestion?:string}} Finding */
 /** @typedef {{findings:Finding[], definitions:Definition[], diagnostics:Diagnostic[]}} Analysis */
 /** @typedef {{surfaces:Record<Surface, {semanticColors:Set<string>, semanticTextColors?:Set<string>, declaredColorNames?:Set<string>, nonColorUtilityNames?:Set<string>, cssVariables:Set<string>, radiusClasses:Set<string>, radiusValues:Set<string>, definitionPaths:string[]}>, definitionScopes:Definition[], diagnostics:Diagnostic[]}} Authority */
 
@@ -51,6 +51,7 @@ const isControl = (tag, type) =>
   tag === "button" || tag === "select" || tag === "a" || tag === "summary" ||
   (tag === "input" && inputTypes.has(type?.toLowerCase()))
 const findingReasons = {
+  "control-radius": "Use the theme radius (rounded-lg) on controls. Flatten only joined edges.",
   "control-height": "Review against the 28, 32 and 40px control scale. Preserve larger touch targets.",
   "literal-color": "Literal color needs semantic token review.",
   "palette-color": "Direct palette color bypasses semantic color tokens.",
@@ -176,7 +177,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
     const key = `${rule}:${offset}:${value}`
     if (seen.has(key)) return
     seen.add(key)
-    const classification = rule === "layout-value" ? "layout-review" : rule === "custom-radius" ? "radius-review" : "token-review"
+    const classification = rule === "layout-value" ? "layout-review" : rule.endsWith("-radius") ? "radius-review" : "token-review"
     result.findings.push({ path, surface, ...location(offset), rule, value, owner, classification, reason: findingReasons[rule] })
   }
   const radii = new Set([...tokens.radiusValues].map(normalizeRadius))
@@ -253,9 +254,18 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
     }
   }
 
-  function radius(value, offset, owner, utility) {
+  function radius(value, offset, owner, utility, controlProperty) {
     const at = positionAt(offset)
-    for (const part of split(value, /[\s/]/)) {
+    const parts = split(value, /[\s/]/)
+    if (controlProperty && parts.length) {
+      // A literal 8px still overrides custom themes. Zero can join adjacent controls.
+      const lengths = parts.map(part => normalizeRadius(part.value))
+      const flat = controlProperty === "border-radius" && lengths.every(length => length === "0")
+      if (flat || lengths.some(length => fixedLength.test(length))) {
+        finding("control-radius", utility ?? value.trim(), at(utility ? 0 : parts[0].start), owner)
+      }
+    }
+    for (const part of parts) {
       const normalized = normalizeRadius(part.value)
       if (radii.has(normalized) || allowed.has(normalized.toLowerCase())) continue
       const variable = normalized.match(/^var\(\s*(--[\w-]+)\s*\)$/)
@@ -270,11 +280,11 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
     }
   }
 
-  function declaration(property, value, offset, owner, utility) {
+  function declaration(property, value, offset, owner, utility, control = controlContext) {
     if (!property.startsWith("--")) property = property.toLowerCase()
     if (property.startsWith("--")) colorsIn(value, offset, owner, utility, false)
     else if (colorProperty.test(property)) colorsIn(value, offset, owner, utility)
-    else if (radiusProperty.test(property)) radius(value, offset, owner, utility)
+    else if (radiusProperty.test(property)) radius(value, offset, owner, utility, control && property)
     else if (property === "font-size" && (utility || ast
       ? fixedLength.test(value.trim())
       : /^(?:\d*\.)?\d+px$/i.test(value.trim()))) {
@@ -326,7 +336,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       if (base.startsWith("[") && base.endsWith("]")) {
         const body = base.slice(1, -1)
         const colon = body.indexOf(":")
-        if (colon > 0) declaration(body.slice(0, colon), body.slice(colon + 1).replace(/_/g, " "), offset, owner, raw)
+        if (colon > 0) declaration(body.slice(0, colon), body.slice(colon + 1).replace(/_/g, " "), offset, owner, raw, control)
         continue
       }
       const match = base.match(colorUtility)

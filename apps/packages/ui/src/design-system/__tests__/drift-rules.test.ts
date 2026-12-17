@@ -712,3 +712,20 @@ it("checks concatenated class strings without treating dynamic fragments as comp
   ])
   expect(result.diagnostics.map(d => d.code)).toEqual(["dynamic-styling"])
 })
+
+it("distinguishes fixed control corners from general radius drift", () => {
+  const source = [
+    'const view = <>',
+    '<button style={{ borderRadius: "0 0 / 0 0" }} />',
+    '<summary style={{ borderBottomLeftRadius: " 6px " }} />',
+    '<div style={{ borderRadius: 13 }} />',
+    '<button className="[border-top-left-radius:0] before:[border-radius:2px]" />',
+    '<button style={{ borderRadius: "var(--radius, 8px)" }} />',
+    '</>'
+  ].join("\n")
+  expect(analyze(source).findings.map(f => [f.rule, f.value, f.line])).toEqual([
+    ["control-radius", "0 0 / 0 0", 2],
+    ["control-radius", "6px", 3],
+    ["custom-radius", "13px", 4]
+  ])
+})
