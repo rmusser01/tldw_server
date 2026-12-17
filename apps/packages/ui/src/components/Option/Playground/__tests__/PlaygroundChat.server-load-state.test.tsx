@@ -42,6 +42,7 @@ const useMessageOptionState = vi.hoisted(() => ({
     serverChatCharacterId: null,
     serverChatLoadState: "failed",
     serverChatLoadError: "Failed to load conversation.",
+    serverChatLoadRecovery: null as string | null,
     stopStreamingRequest: vi.fn(),
     isEmbedding: false,
     compareMode: false,
@@ -233,12 +234,14 @@ describe("PlaygroundChat selected server chat load state", () => {
       ...useMessageOptionState.value,
       serverChatId: "chat-1",
       serverChatLoadState: "failed",
-      serverChatLoadError: rawError
+      serverChatLoadError: rawError,
+      serverChatLoadRecovery: "Wait a moment and try again."
     }
     useStoreMessageOption.setState({
       serverChatId: "chat-1",
       serverChatLoadState: "failed",
-      serverChatLoadError: rawError
+      serverChatLoadError: rawError,
+      serverChatLoadRecovery: "Wait a moment and try again."
     })
     usePlaygroundSessionStore.setState({ serverChatSelectionIntent: null })
     const openSidebar = vi.fn()
@@ -252,8 +255,8 @@ describe("PlaygroundChat selected server chat load state", () => {
 
     const panel = screen.getByRole("alert")
     expect(panel).toHaveClass("text-body", "border-danger/30", "bg-danger/5")
-    expect(panel).toHaveTextContent("Couldn't load this conversation.")
-    expect(panel).toHaveTextContent("Your messages are safe on the server.")
+    expect(panel).toHaveTextContent("Could not load this chat.")
+    expect(panel).toHaveTextContent("Wait a moment and try again.")
     const details = within(panel).getByText("Technical details").closest("details")
     expect(details).toHaveClass("text-caption")
     expect(details).not.toHaveAttribute("open")
@@ -274,6 +277,7 @@ describe("PlaygroundChat selected server chat load state", () => {
     ).toBe("chat-1")
     expect(useStoreMessageOption.getState().serverChatLoadState).toBe("loading")
     expect(useStoreMessageOption.getState().serverChatLoadError).toBeNull()
+    expect(useStoreMessageOption.getState().serverChatLoadRecovery).toBeNull()
   })
 
   it("does not show the no-provider setup banner when usable chat models are present", () => {

@@ -4,11 +4,11 @@ This document defines the required pull-request gates and server CI tiers.
 
 ## Server CI tiers
 
-[ADR-106](../ADR/106-dev-pr-sanity-only.md) defines the `dev` sanity checks. [ADR-096](../ADR/096-tiered-development-and-release-ci.md) defines full server qualification.
+[ADR-106](../ADR/106-dev-pr-sanity-only.md) (amended by [ADR-324](../ADR/324-dev-pr-backend-static-ratchets.md)) defines the `dev` sanity checks. [ADR-096](../ADR/096-tiered-development-and-release-ci.md) defines full server qualification.
 
 | Event | Validation |
 | --- | --- |
-| `dev` PR, including forks | Trusted license status, backlog ID and format validation, and path-scoped Python syntax and guardrails, frontend lint and type checking, and static security. Pre-commit and workflow lint retain their existing PR scopes. |
+| `dev` PR, including forks | Trusted license status, backlog ID and format validation, path-scoped Python syntax, HTTP client patch guard, embeddings call-graph check, blocking diff-gated `ruff` and `mypy` ratchets, bare-Python pure-AST static lint suite (`Helper_Scripts/ci/static_lint_suite.py`), frontend lint and type checking, and static security. Pre-commit and workflow lint retain their existing PR scopes. |
 | Nightly on `dev` | Existing broad Linux 3.12 shards and the `TEST_MODE=0` rate-limit lane, at the regression run's immutable event SHA |
 | PR into `main` | Complete existing Linux/macOS/Windows matrices and checked wheel/sdist, including a clean wheel install and import. The five-image build check and path-scoped browser and coverage suites retain their existing routes. Require `Main PR release qualification` at the current base. |
 | `main` push, tagged Docker publication or manual server publication | The same full validation at the actual event SHA before eligible PyPI or GHCR jobs can publish |
@@ -435,6 +435,10 @@ Tracked as TASK-13462, decided in [ADR-063](../ADR/063-in-repo-merge-queue.md), 
 
 Strict enforcement means one merge puts every other ready PR behind. The queue serializes that work by updating and
 testing the armed PR at the front of the line.
+
+The queue reads all open PRs targeting `dev`, including drafts, in pages of 25. It can read up to 80 pages
+(2,000 PRs). If another page remains or a read fails after retries, the run stops before selecting a candidate.
+When a run reports a partial line, check the total open PR count against this limit.
 
 The shortened `dev` lane reduces the work after a rebase. Avoid rebasing waiting PRs in bulk. If the
 maintainer changes the `dev` ruleset to loose required checks, GitHub can accept checks on a head that no
