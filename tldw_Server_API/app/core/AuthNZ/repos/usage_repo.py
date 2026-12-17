@@ -1088,7 +1088,7 @@ class AuthnzUsageRepo:
                         request_id,
                     )
         except Exception as exc:  # pragma: no cover - surfaced via callers
-            logger.error(f"AuthnzUsageRepo.insert_llm_usage_log failed: {exc}")
+            logger.error("AuthnzUsageRepo.insert_llm_usage_log failed ({})", type(exc).__name__)
             raise
 
     async def get_api_key_name(self, *, key_id: int) -> str | None:
@@ -1109,7 +1109,7 @@ class AuthnzUsageRepo:
             text = str(val).strip()
             return text or None
         except Exception as exc:
-            logger.debug(f"AuthnzUsageRepo.get_api_key_name skipped/failed: {exc}")
+            logger.debug("AuthnzUsageRepo.get_api_key_name skipped/failed ({})", type(exc).__name__)
             return None
 
     def _rollup_window(self, start: date, end: date) -> tuple[datetime | str, datetime | str, date | str, date | str]:
