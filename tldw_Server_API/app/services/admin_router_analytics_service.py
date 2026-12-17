@@ -1187,8 +1187,6 @@ async def get_router_analytics_access(
             limit=100,
         )
 
-        columns_sql = router_access.POSTGRES_ACCESS_COLUMNS if is_pg else router_access.SQLITE_ACCESS_COLUMNS
-        columns = {_row_value(row, "name", 0) for row in await _fetch_rows(db, columns_sql, [])}
         summary_sql = router_access.access_summary_sql(columns, join_clause, where_clause)
         (summary_row,) = await _fetch_rows(db, summary_sql, params)
 
