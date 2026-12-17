@@ -36,6 +36,9 @@ def document_api(request, credentialed_test_client, tmp_path, monkeypatch, auth_
 
 def activate_document_sync_profile(monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise the real Sync enrollment check with a device that selected both Chat domains."""
+    from tldw_Server_API.app.core.Sync.v2.factory import default_sync_v2_registry
+    from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
+
     device = SimpleNamespace(
         device_id="pdf-client", client_type="chatbook", status="active",
         capabilities={"requested_domains": list(CHAT_DOMAINS)},
@@ -47,20 +50,16 @@ def activate_document_sync_profile(monkeypatch: pytest.MonkeyPatch) -> None:
             PRODUCT_SELECTIONS: {device.device_id: list(CHAT_DOMAINS)},
         },
     )
-    manager = SimpleNamespace(
-        _default_personal_dataset=lambda user_id, *, check_notes: dataset if user_id == "1" else None,
-    )
-    service = SimpleNamespace(
-        _profile_manager=lambda: manager,
-        store=SimpleNamespace(list_devices_for_user=lambda user_id: [device] if user_id == "1" else []),
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Sync.v2.factory.sync_v2_storage_exists_for_user",
-        lambda user_id: user_id == "1",
+    service = SyncV2Service(
+        adapters=default_sync_v2_registry(),
+        store=SimpleNamespace(
+            list_datasets_for_user=lambda owner: [dataset] if owner == "1" else [],
+            list_devices_for_user=lambda owner: [device] if owner == "1" else [],
+        ),
     )
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Sync.v2.factory.sync_v2_service_for_user",
-        lambda _: service,
+        "tldw_Server_API.app.core.Sync.v2.factory.existing_sync_v2_service_for_user",
+        lambda user_id: service if user_id == "1" else None,
     )
 
 
