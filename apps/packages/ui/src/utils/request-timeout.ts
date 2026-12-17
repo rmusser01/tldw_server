@@ -47,7 +47,11 @@ export const resolveRequestTimeout = (
 ): number => {
   if (override && override > 0) return override
   const p = path
-  if (p.includes("/api/v1/chat/completions")) {
+  // Saved character turns (including the RPG GM) also wait for model generation.
+  if (
+    p.includes("/api/v1/chat/completions") ||
+    /\/api\/v1\/chats\/[^/]+\/complete-v2\/?$/.test(p.split(/[?#]/, 1)[0])
+  ) {
     return Number(cfg?.chatRequestTimeoutMs) > 0
       ? Number(cfg?.chatRequestTimeoutMs)
       : Number(cfg?.requestTimeoutMs) > 0

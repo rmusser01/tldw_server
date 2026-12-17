@@ -108,6 +108,15 @@ through the existing roleplay input route. Supply `rpg_session_id` inside
 include committed session data in that turn. This shares gameplay state with
 the character's selected provider. Ordinary turns omit it.
 
+On llama.cpp, an explicit RPG turn requests `enable_thinking=false` in
+`chat_template_kwargs` to avoid waiting for hidden reasoning. Support depends
+on the model template. This request leaves server defaults and ordinary chat
+turns unchanged. The WebUI uses the configured chat generation timeout for
+`complete-v2` (120 seconds in the balanced preset). Session reads and message
+writes retain the standard request timeout (10 seconds). If a GM completion
+times out, the composer still checks for the matching saved reply.
+The GM must include `events: []` for a conclusion without proposed changes.
+
 To record a suggestion, send `chat_id`, `assistant_message_id`, `events` and
 `expected_last_event_sequence` with an Idempotency-Key to
 `POST /api/v1/rpg/sessions/{session_id}/chat/proposals`. Only saved replies

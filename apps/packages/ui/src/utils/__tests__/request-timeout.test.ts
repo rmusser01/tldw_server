@@ -18,6 +18,31 @@ describe("request-timeout", () => {
   })
 })
 
+describe("saved character generation timeout", () => {
+  const settings = { requestTimeoutMs: 10000, chatRequestTimeoutMs: "75000" }
+
+  it.each([
+    "/api/v1/chats/42/complete-v2",
+    "/api/v1/chats/chat%2FA/complete-v2/",
+    "https://example.org/api/v1/chats/abc/complete-v2?scope=global"
+  ])("uses the configured chat deadline for %s and respects overrides", (path) => {
+    expect(resolveRequestTimeout(settings, path)).toBe(75000)
+    expect(resolveRequestTimeout(null, path)).toBe(120000)
+    expect(resolveRequestTimeout({ requestTimeoutMs: 4000 }, path)).toBe(4000)
+    expect(resolveRequestTimeout(settings, path, 1500)).toBe(1500)
+  })
+
+  it.each([
+    "/api/v1/chats/42",
+    "/api/v1/chats/42/roleplay/messages",
+    "/api/v1/chats/42/complete-v2-other",
+    "/api/v1/chats/42/complete-v2/status",
+    "/api/v1/rpg/sessions/42",
+    "/api/v1/rpg/sessions/42?next=/api/v1/chats/42/complete-v2"
+  ])("keeps the ordinary request deadline for %s", (path) => {
+    expect(resolveRequestTimeout(settings, path)).toBe(10000)
+  })
+})
 
 describe("managed model startup timeout", () => {
   it.each([
