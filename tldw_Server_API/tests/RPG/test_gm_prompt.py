@@ -4,7 +4,7 @@ import json
 from copy import deepcopy
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.RPG.gm_prompt import attach_game_context
@@ -34,12 +34,14 @@ def test_first_action_uses_a_single_json_example_after_state() -> None:
     assert text.index("Fresh tide") < text.index("Describe the outcome here.")  # nosec B101
 
 
-# Exercise JSON escaping and multi-byte action text without generating an
-# unrestricted Unicode character set for every turn in a long history.
-_ACTION_TEXT = st.text(alphabet='abc 012{}[]":\\\n\r\t\u0000é潮🎲', max_size=40)
+# Draw directly from the escaping cases instead of searching the server's
+# loaded string constants for values that fit this small alphabet.
+_ACTION_CHAR = st.sampled_from(tuple('abc 012{}[]":\\\n\r\t\u0000é潮🎲'))
+_ACTION_TEXT = st.lists(_ACTION_CHAR, max_size=40).map("".join)
 
 
 @given(st.lists(_ACTION_TEXT, min_size=2, max_size=12))
+@example(actions=['"潮"\n🎲', "\\\r\t\x00", ""])
 @settings(max_examples=30)
 def test_each_extra_action_preserves_data_but_does_not_repeat_the_schema(actions: list[str]) -> None:
     messages = [_action(action) for action in actions]
