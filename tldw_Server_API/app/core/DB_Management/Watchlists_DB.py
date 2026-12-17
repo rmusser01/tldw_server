@@ -4152,11 +4152,10 @@ class WatchlistsDatabase:
                 )
         return self._count_source_error_runs_batched(run_where_sql, run_params)
 
-    def get_overview_summary(self, watchlist_id: int | None = None) -> dict[str, Any]:
-        """Return server-aggregated source, job, run, alert, and unread-item counts."""
-        wl_id = int(watchlist_id) if watchlist_id is not None else None
-
-        # 1. Sources grouped by (active, status, has_errors, is_deferred) — ADR-116 checks paused before inactive.
+    def _overview_sources_summary(
+        self, wl_id: int | None
+    ) -> tuple[dict[str, int], list[dict[str, Any]]]:
+        """Return the overview source counts and the paused-source list."""
         now_iso = _utcnow_iso()
         src_where = ["s.user_id = ?"]
         src_params: list[Any] = [self.user_id]
@@ -4247,6 +4246,14 @@ class WatchlistsDatabase:
             }
             for row in paused_source_rows
         ]
+        return sources_summary, paused_sources
+
+    def get_overview_summary(self, watchlist_id: int | None = None) -> dict[str, Any]:
+        """Return server-aggregated source, job, run, alert, and unread-item counts."""
+        wl_id = int(watchlist_id) if watchlist_id is not None else None
+
+        # 1. Sources grouped by (active, status, has_errors, is_deferred) — ADR-116 checks paused before inactive.
+        sources_summary, paused_sources = self._overview_sources_summary(wl_id)
 
         # 2. Jobs summary
         job_where = ["user_id = ?"]
