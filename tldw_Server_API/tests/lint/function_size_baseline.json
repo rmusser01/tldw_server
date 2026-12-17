@@ -275,7 +275,7 @@
     "reason": "moved from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB:ACPSessionsDB._ensure_schema (TASK-15721.1268)"
   },
   "tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase._create_schema_tables": {
-    "lines": 1231,
+    "lines": 943,
     "params": 1,
     "reason": "moved from tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase.ensure_schema (TASK-15721.1345)"
   },
@@ -420,7 +420,7 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Evaluations.eval_runner:EvaluationRunner._execute_rag_pipeline_run": {
-    "lines": 460,
+    "lines": 448,
     "params": 6,
     "reason": null
   },
@@ -635,7 +635,7 @@
     "reason": "moved from tldw_Server_API.app.core.AuthNZ.byok_runtime:resolve_byok_credentials (TASK-13950.17); TASK-2294.3.2 adds explicit authoritative_scope and fail-closed validation without changing the 12 legacy parameters; retain the security checks rather than hiding typed authority in kwargs."
   },
   "tldw_Server_API.app.core.RAG.rag_service.agentic_chunker:agentic_rag_pipeline": {
-    "lines": 857,
+    "lines": 779,
     "params": 39,
     "reason": "user_id binds retrieval to the owning principal (TASK-15721.2556, security)"
   },
