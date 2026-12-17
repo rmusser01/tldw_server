@@ -1046,6 +1046,46 @@ async def audio_chat_turn(
 
 ######################################################################################################################
 
+class _BareStream:
+    """Minimal stream adapter used when the metrics-aware WebSocketStream cannot start."""
+
+    def __init__(self, ws: WebSocket):
+        self.ws = ws
+
+    async def start(self) -> None:
+        try:
+            already_accepted = False
+            try:
+                state = getattr(self.ws, "application_state", None)
+                if state is not None and str(state).upper().endswith("CONNECTED"):
+                    already_accepted = True
+            except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS:
+                already_accepted = False
+            if hasattr(self.ws, "accept") and not already_accepted:
+                await self.ws.accept()
+        except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 -- fallback stream must not raise while accepting
+            logger.debug(f"_BareStream.start failed: {exc}")
+
+    async def send_json(self, payload: dict[str, Any]) -> None:
+        try:
+            await self.ws.send_json(payload)
+        except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:
+            logger.debug(f"_BareStream.send_json failed: {exc}")
+
+    async def error(self, code: str, message: str, *, data: Optional[dict[str, Any]] = None) -> None:
+        p = _audio_ws_error_payload(code=code, message=message, data=data)
+        await self.send_json(p)
+
+    async def done(self) -> None:
+        await self.send_json({"type": "done"})
+
+    def mark_activity(self) -> None:
+        return
+
+    async def stop(self) -> None:
+        return
+
+
 # Create a separate router for WebSocket endpoints to avoid authentication conflicts
 ws_router = APIRouter()
 
@@ -1092,43 +1132,6 @@ async def websocket_transcribe(
     except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS:
         _outer_stream = None
     if _outer_stream is None:
-        class _BareStream:
-            def __init__(self, ws: WebSocket):
-                self.ws = ws
-
-            async def start(self) -> None:
-                try:
-                    already_accepted = False
-                    try:
-                        state = getattr(self.ws, "application_state", None)
-                        if state is not None and str(state).upper().endswith("CONNECTED"):
-                            already_accepted = True
-                    except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS:
-                        already_accepted = False
-                    if hasattr(self.ws, "accept") and not already_accepted:
-                        await self.ws.accept()
-                except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
-                    logger.debug(f"_BareStream.start failed: {exc}")
-
-            async def send_json(self, payload: dict[str, Any]) -> None:
-                try:
-                    await self.ws.send_json(payload)
-                except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.debug(f"_BareStream.send_json failed: {exc}")
-
-            async def error(self, code: str, message: str, *, data: Optional[dict[str, Any]] = None) -> None:
-                p = _audio_ws_error_payload(code=code, message=message, data=data)
-                await self.send_json(p)
-
-            async def done(self) -> None:
-                await self.send_json({"type": "done"})
-
-            def mark_activity(self) -> None:
-                return
-
-            async def stop(self) -> None:
-                return
-
         _outer_stream = _BareStream(websocket)
 
     # Correlate via request id (header or generated)
