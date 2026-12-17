@@ -47,11 +47,11 @@ class InMemoryFilesystemLockManager:
         """Acquire a new lease or renew the current lease when the token matches."""
 
         key = (workspace_key, path)
-        now = time.time()
         ttl = max(1, ttl_seconds)
-        expires_at = now + ttl
         with self._lock:
-            self._sweep.run(self._leases, now=now)
+            now = time.time()
+            expires_at = now + ttl
+            self._maybe_sweep_expired_locked(now=now)
             active = self._active_lease_locked(key, now=now)
             if active is not None:
                 if lease_id != active.lease_id:
@@ -91,7 +91,7 @@ class InMemoryFilesystemLockManager:
         key = (workspace_key, path)
         with self._lock:
             now = time.time()
-            self._sweep.run(self._leases, now=now)
+            self._maybe_sweep_expired_locked(now=now)
             active = self._active_lease_locked(key, now=now)
             if active is None:
                 return None
@@ -106,7 +106,7 @@ class InMemoryFilesystemLockManager:
         key = (workspace_key, path)
         with self._lock:
             now = time.time()
-            self._sweep.run(self._leases, now=now)
+            self._maybe_sweep_expired_locked(now=now)
             active = self._active_lease_locked(key, now=now)
             if active is None:
                 raise FilesystemLockMissing()
@@ -122,6 +122,10 @@ class InMemoryFilesystemLockManager:
             del self._leases[key]
             return None
         return lease
+
+    def _maybe_sweep_expired_locked(self, *, now: float) -> None:
+        """Use the same clock reading for cleanup and the current lease decision."""
+        self._sweep.run(self._leases, now=now)
 
 
 def create_filesystem_lock_manager(settings: Mapping[str, Any] | None = None) -> FilesystemLockManager:
