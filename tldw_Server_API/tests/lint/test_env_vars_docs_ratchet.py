@@ -33,6 +33,8 @@ ALLOWLIST: dict[str, str] = {
     "FORCE_COLOR": "Set by the terminal or CI convention (force-color.org), not an app setting (TASK-13950.21)",
     "GITHUB_ACTIONS": "Set by GitHub Actions runners; the app only detects CI (TASK-13950.21)",
     "PYTEST_XDIST_WORKER": "Set by pytest-xdist in each worker; the app only detects test workers (TASK-13950.21)",
+    "DOCKER_HOST": "Set by the Docker CLI's environment; the sandbox only hashes it into a host fingerprint (TASK-13950.231)",
+    "DOCKER_CONTEXT": "Set by the Docker CLI's environment; the sandbox only hashes it into a host fingerprint (TASK-13950.231)",
 }
 
 _PLACEHOLDER = re.compile(r"(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]*(?:(?:\{[^}]+\}|<[^>]+>|\*)[A-Z0-9_]*)+")
