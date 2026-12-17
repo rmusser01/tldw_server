@@ -1857,9 +1857,11 @@ def _build_output_context(
     *,
     groups: list[dict[str, Any]] | None = None,
     briefing_summary: str | None = None,
+    llm_summaries: dict[int, str] | None = None,
 ) -> dict[str, Any]:
-    markdown_lines = _items_to_markdown_lines(items, {})
-    html_entries = _items_to_html_entries(items, {})
+    summaries = llm_summaries or {}
+    markdown_lines = _items_to_markdown_lines(items, summaries)
+    html_entries = _items_to_html_entries(items, summaries)
     items_payload: list[dict[str, Any]] = []
     for idx, itm in enumerate(items, 1):
         if hasattr(itm, "model_dump"):
@@ -7385,7 +7387,7 @@ async def create_output(
             source_name_map=source_name_map,
         )
 
-    context = _build_output_context(title, job, run, item_models, groups=output_groups)
+    context = _build_output_context(title, job, run, item_models, groups=output_groups, llm_summaries=llm_summaries)
     context["report"] = {
         "preset": effective_report_preset,
         "readiness": report_snapshot.get("readiness", {}),
@@ -7423,13 +7425,10 @@ async def create_output(
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
             logger.error(f"Watchlists template render failed: {exc}")
             raise HTTPException(status_code=400, detail=f"template_render_failed: {exc}") from exc
+    elif output_format == "html":
+        content = "\n".join([f"<h1>{escape(title)}</h1>", "<ol>", *context["items_html"], "</ol>"])
     else:
-        if output_format == "html":
-            entries = _items_to_html_entries(item_models, llm_summaries) if llm_summaries else context["items_html"]
-            content = "\n".join([f"<h1>{escape(title)}</h1>", "<ol>", *entries, "</ol>"])
-        else:
-            lines = _items_to_markdown_lines(item_models, llm_summaries) if llm_summaries else context["items_markdown"]
-            content = "\n".join([f"# {title}", "", *lines])
+        content = "\n".join([f"# {title}", "", *context["items_markdown"]])
 
     metadata: dict[str, Any] = {}
     if payload.metadata:

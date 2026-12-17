@@ -1890,7 +1890,7 @@ def test_output_summaries_return_a_quota_refusal_as_402(client_with_user, monkey
     assert r.json()["total"] == 0
 
 
-@pytest.mark.parametrize("layout", ["template", "grouped", "md", "html"])
+@pytest.mark.parametrize("layout", ["template", "grouped", "formatted", "md", "html"])
 def test_output_renders_article_fallback_then_an_uncached_provider_answer(client_with_user, monkeypatch, layout):
     from types import SimpleNamespace
 
@@ -1951,11 +1951,16 @@ def test_output_renders_article_fallback_then_an_uncached_provider_answer(client
         "llm_provider": "openai",
         "llm_model": "article-model",
     }
-    if layout in {"template", "grouped"}:
+    if layout in {"template", "grouped", "formatted"}:
         template = "{{ items[0].llm_summary or items[0].summary }}"
         if layout == "grouped":
             payload["grouping"] = {"group_by": "tag"}
             template = "{% set row = groups[0]['items'][0] %}{{ row.llm_summary or row.summary }}"
+        elif layout == "formatted":
+            template = (
+                "{{ items_markdown[0] }} | {{ items_html[0] }} | "
+                "{{ items[0].markdown_line }} | {{ items[0].html_entry }} | {{ items[0].summary }}"
+            )
         CollectionsDatabase.for_user(555).create_output_template(
             "summary-proof", "briefing", "md", template, None, False
         )
@@ -1970,6 +1975,10 @@ def test_output_renders_article_fallback_then_an_uncached_provider_answer(client
         assert file.status_code == 200, file.text
         if layout in {"template", "grouped"}:
             assert file.text == expected
+        elif layout == "formatted":
+            *entries, original = file.text.split(" | ")
+            assert original == "Display excerpt."
+            assert len(entries) == 4 and all(expected in entry for entry in entries)
         else:
             assert expected in file.text
             assert ("Display excerpt." in file.text) == (expected == "Display excerpt.")
