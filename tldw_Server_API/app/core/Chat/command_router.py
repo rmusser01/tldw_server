@@ -22,6 +22,7 @@ Env flags:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import inspect
 import os
@@ -654,7 +655,7 @@ async def _resolve_skills_runtime(ctx: CommandContext) -> tuple[int, Path, Any]:
     elif isinstance(raw_base_path, str) and raw_base_path.strip():
         base_path = Path(raw_base_path)
     else:
-        base_path = DatabasePaths.get_user_base_directory(user_id)
+        base_path = await asyncio.to_thread(DatabasePaths.get_user_base_directory, user_id)
 
     db = meta.get("chat_db")
     if db is None:
@@ -686,7 +687,7 @@ async def _list_invocable_skills(ctx: CommandContext, filter_text: str | None = 
     from tldw_Server_API.app.core.Skills.skills_service import SkillsService
 
     user_id, base_path, db = await _resolve_skills_runtime(ctx)
-    service = SkillsService(user_id=user_id, base_path=base_path, db=db)
+    service = await asyncio.to_thread(SkillsService, user_id=user_id, base_path=base_path, db=db)
     payload = await service.get_context_payload_async()
     skills = [
         skill
@@ -757,7 +758,7 @@ async def _execute_skill(ctx: CommandContext, skill_name: str, skill_args: str) 
 
     try:
         user_id, base_path, db = await _resolve_skills_runtime(ctx)
-        service = SkillsService(user_id=user_id, base_path=base_path, db=db)
+        service = await asyncio.to_thread(SkillsService, user_id=user_id, base_path=base_path, db=db)
         skill_data = await service.get_skill(normalized_name)
     except ContextIntegrityBlocked:
         return {"success": False, "error": "context_integrity_blocked"}
