@@ -33,8 +33,14 @@ new barrier cases. Ruff, changed-section formatting, Bandit and whitespace check
 **Success criteria** Keep the restricted fixture, real Jobs operations, both owners, sentinel
 row and existing five-second deadline for both termination paths with and without the outbox.
 **Tests** Run the complete PostgreSQL media scope suite, including all four worker scenarios.
-**Status** In progress. The previous observer repeatedly opened two connections while the
-worker repeated schema setup. A trace measured 4.854 s in that second setup alone.
+**Status** Complete. All four worker cases timed out initially. The observer repeatedly
+opened two connections while the worker repeated schema setup. A trace measured 4.854 s
+in that second setup alone. Reuse the fixture's initialized PostgreSQL manager and wait
+for the real settlement callback, then verify each stored outcome as its owner. All 13
+scope tests and the six polling regressions passed together in 158.64 s. The six also
+ran in stage 2, for 299 distinct passing tests. Ruff and changed-section formatting
+passed. Bandit reported the same three existing pytest assertion findings in the
+unrelated recovery test and no new findings.
 
 ## Stage 4. Verify PostgreSQL cold startup
 
