@@ -108,6 +108,7 @@ import {
   resolveImageGenerationMetadata,
   type ImageGenerationRequestSnapshot
 } from "@/utils/image-generation-chat"
+import { isLocalRagDiagnosticInfo } from "@/utils/local-rag-diagnostic"
 import { hasVisibleAssistantResponse } from "./message-visibility"
 import { isDeepResearchCompletionMetadata } from "@/components/Option/Playground/research-chat-context"
 import {
@@ -747,26 +748,6 @@ const PlaygroundMessageImpl = (props: Props) => {
     partialResponseSaved &&
     !interruptedGeneration &&
     !errorPayload
-  // A reply that finished cleanly is announced once. In a transcript with an
-  // announcer (/chat, side panel), "Response complete" comes from outside the
-  // log; elsewhere the message keeps its own (AX-11).
-  const replyAnnouncer = useChatReplyAnnouncer()
-  const observedReplyId = props.isBot && isLastMessage && !detachedResponse
-    ? JSON.stringify([
-        props.conversationInstanceId,
-        props.serverChatId ?? props.historyId,
-        props.messageId ?? props.serverMessageId ?? props.currentMessageIndex
-      ])
-    : null
-  const completionKey = useChatReplyCompletion({
-    replyId: observedReplyId,
-    variant: props.activeVariantIndex ?? 0,
-    generating: responseStreaming || responseProcessing,
-    successful: !interruptedGeneration && !showPartialSaveMarker && !savedPartialCopy && !errorPayload
-  })
-  useEffect(() => {
-    if (completionKey) replyAnnouncer?.announceComplete(completionKey)
-  }, [completionKey, replyAnnouncer])
   const hasVisibleAssistantResponseContent = hasVisibleAssistantResponse({
     message: props.message,
     message_type: props.message_type,
@@ -2087,17 +2068,37 @@ const PlaygroundMessageImpl = (props: Props) => {
     : "flex opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
   const showInlineActions = !props.isProcessing && !editMode && reasoningEditIndex === null
   const canEditReasoning = showInlineActions && !props.hideEditAndRegenerate && !responseStreaming
+  const incompleteResponse = Boolean(errorPayload || interruptedGeneration || showPartialSaveMarker || savedPartialCopy)
   const showEmptyAssistantResponse =
     props.isBot &&
     !isSystemMessage &&
     !responseStreaming &&
     !responseProcessing &&
-    !errorPayload &&
-    !interruptedGeneration &&
-    !showPartialSaveMarker &&
-    !savedPartialCopy &&
+    !incompleteResponse &&
     !isImageGenerationAssistantEvent &&
     !hasVisibleAssistantResponseContent
+
+  const localSourceNotice = !props.serverMessageId && isLocalRagDiagnosticInfo(props.generationInfo)
+  // A reply that finished cleanly is announced once. In a transcript with an
+  // announcer (/chat, side panel), "Response complete" comes from outside the
+  // log; elsewhere the message keeps its own (AX-11).
+  const replyAnnouncer = useChatReplyAnnouncer()
+  const observedReplyId = props.isBot && !isSystemMessage && isLastMessage && !detachedResponse
+    ? JSON.stringify([
+        props.conversationInstanceId,
+        props.serverChatId ?? props.historyId,
+        props.messageId ?? props.serverMessageId ?? props.currentMessageIndex
+      ])
+    : null
+  const completionKey = useChatReplyCompletion({
+    replyId: observedReplyId,
+    variant: props.activeVariantIndex ?? 0,
+    generating: responseStreaming || responseProcessing,
+    successful: !incompleteResponse && !showEmptyAssistantResponse && !localSourceNotice
+  })
+  useEffect(() => {
+    if (completionKey) replyAnnouncer?.announceComplete(completionKey)
+  }, [completionKey, replyAnnouncer])
 
   const handleThumbUp = React.useCallback(() => {
     void submitThumb("up")

@@ -551,6 +551,42 @@ describe("PlaygroundMessage error recovery integration", () => {
     expect(screen.queryByText("Generating response...")).not.toBeInTheDocument()
   })
 
+  it.each([
+    ["empty", "   ", undefined],
+    ["cursor only", "▋", undefined],
+    ["retrieval failure", "Check the server connection.", "selected_source_retrieval_failed"],
+    ["no evidence", "Try different sources.", "selected_source_evidence_not_found"]
+  ] as const)("withholds the completion cue for %s and announces the next answer", (_, message, reason) => {
+    const row = (active: boolean, next = false) => (
+      <ChatReplyAnnouncerProvider>
+        <PlaygroundMessage
+          {...baseProps}
+          messageId={next ? "next" : "first"}
+          message={active ? "" : next ? "A real answer" : message}
+          isProcessing={active}
+          generationInfo={!active && !next && reason ? { mode: "rag", grounded: false, reason } : undefined}
+        />
+      </ChatReplyAnnouncerProvider>
+    )
+    const view = render(row(true))
+    const announcer = screen.getByTestId("chat-reply-announcer")
+    view.rerender(row(false))
+    expect(announcer).toBeEmptyDOMElement()
+    if (!reason) expect(screen.getByRole("status")).toHaveTextContent("No response text was returned.")
+    view.rerender(row(true, true))
+    view.rerender(row(false, true))
+    expect(announcer.textContent).toBe("Response complete")
+  })
+
+  it("withholds standalone completion for an empty stream but keeps image-only completion", () => {
+    const view = render(<PlaygroundMessage {...baseProps} message="" isStreaming />)
+    view.rerender(<PlaygroundMessage {...baseProps} message="" />)
+    expect(screen.queryByText("Response complete")).not.toBeInTheDocument()
+    view.rerender(<PlaygroundMessage {...baseProps} message="" isStreaming />)
+    view.rerender(<PlaygroundMessage {...baseProps} message="" images={["data:image/png;base64,AA=="]} />)
+    expect(screen.getByText("Response complete")).toBeInTheDocument()
+  })
+
   it.each(["isStreaming", "isProcessing"] as const)("announces successful completion after %s ends", activeFlag => {
     const view = render(<PlaygroundMessage {...baseProps} {...{ [activeFlag]: true }} />)
     view.rerender(<PlaygroundMessage {...baseProps} />)

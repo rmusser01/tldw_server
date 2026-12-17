@@ -267,6 +267,51 @@ test('keyboard readers can enter either end of a virtualized chat and follow its
   await expect(composer).toHaveValue('Keep this draft');
 });
 
+test('only a settled answer announces completion and the draft keeps focus', async ({ page }) => {
+  await prepare(page, 'light');
+  const composer = page.getByTestId('chat-input');
+  const log = page.getByRole('log', { name: 'Chat messages' });
+  await composer.fill('Keep this draft');
+  const polite = page.getByTestId('live-announcer-polite');
+  const cues = await polite.evaluateHandle(region => {
+    const messages: string[] = [];
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.textContent === 'Response complete') messages.push(node.textContent);
+        }
+      }
+    });
+    observer.observe(region, { childList: true });
+    return { messages, observer };
+  });
+  for (const outcome of ['empty', 'sources', 'stopped', 'answer'] as const) {
+    await page.evaluate(id => {
+      const store = (window as unknown as { __tldw_useStoreMessageOption: typeof useStoreMessageOption }).__tldw_useStoreMessageOption;
+      const [question, reply] = store.getState().messages;
+      store.setState({ streaming: true, messages: [question, { ...reply, id, message: '▋', generationInfo: undefined }] });
+    }, outcome);
+    await expect(log).toHaveAttribute('aria-busy', 'true');
+    const message = { empty: '', sources: 'Check the selected sources.', stopped: 'Partial answer', answer: 'Finished answer' }[outcome];
+    await page.evaluate(({ outcome, message }) => {
+      const store = (window as unknown as { __tldw_useStoreMessageOption: typeof useStoreMessageOption }).__tldw_useStoreMessageOption;
+      const [question, reply] = store.getState().messages;
+      const generationInfo = outcome === 'sources'
+        ? { mode: 'rag', grounded: false, reason: 'selected_source_retrieval_failed' }
+        : outcome === 'stopped' ? { interrupted: true, stopped: true } : undefined;
+      store.setState({ streaming: false, messages: [question, { ...reply, message, generationInfo }] });
+    }, { outcome, message });
+    await expect(log).not.toHaveAttribute('aria-busy', 'true');
+    await expect(log).toContainText(message || 'No response text was returned.');
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveValue('Keep this draft');
+    if (outcome !== 'answer') expect(await cues.evaluate(state => state.messages)).toEqual([]);
+  }
+  await expect.poll(() => cues.evaluate(state => state.messages)).toEqual(['Response complete']);
+  expect(await polite.ariaSnapshot()).toContain('Response complete');
+  await cues.evaluate(state => state.observer.disconnect());
+});
+
 test('composing a search keeps the chat search field open until the candidate is committed', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await prepare(page, 'light');
