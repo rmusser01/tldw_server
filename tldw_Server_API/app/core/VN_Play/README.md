@@ -71,3 +71,18 @@ VN_Play implements visual novel runtime behavior: save slots, scripted and gener
 - Runtime behavior spans DB state, script snapshots, asset readiness, and policy profiles; tests should set up all required adjacent state explicitly.
 - Scripted and generated flows share service boundaries but have different invariants around parser output and provider output.
 - Branch and gate changes can alter save-slot replay behavior.
+
+## Turn sources
+
+The chat adapter receives a read-only snapshot when a turn or retry begins.
+The snapshot includes the primary card and the first four supporting selections
+in session order, with duplicate IDs removed. Each card contributes up to 96
+characters of name, 512 of description and 256 of personality.
+
+For a linked personal chat in read-only mode, the adapter receives the eight
+most recent eligible messages in chat history order (timestamp, last modified,
+then message ID), with at most 64 characters
+of sender and 512 of text each. Workspace chats, unavailable records, unsettled
+messages, system, developer and tool messages are excluded. The runtime leaves
+the linked conversation unchanged. Source excerpts are prompt inputs and are
+not copied into the VN event log.

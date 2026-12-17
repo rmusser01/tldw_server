@@ -1,4 +1,5 @@
 import inspect
+import json
 from collections.abc import Generator, Mapping, Sequence
 from typing import Any
 
@@ -2104,6 +2105,50 @@ async def test_submit_turn_preserves_fresh_active_turn_lock(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failing_read", ["history", "recent", "sources"])
+async def test_context_failure_releases_submit_and_retry(
+    service: VNPlayService, ready_session, monkeypatch: pytest.MonkeyPatch, failing_read: str
+) -> None:
+    """A context read outage must leave the admitted turn retryable."""
+    session_id = ready_session.id
+    repo = service.repo
+    read_events = repo.list_events
+
+    def fail_read(*args, **kwargs):
+        raise RuntimeError("cannot read /private/context.db")
+
+    def events(*args, **kwargs):
+        if service.get_session(session_id).active_turn_request_id is not None:
+            if (kwargs.get("limit") is None) == (failing_read == "history"):
+                fail_read()
+        return read_events(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        if failing_read == "sources":
+            patch.setattr(repo, "read_turn_sources", fail_read)
+        else:
+            patch.setattr(repo, "list_events", events)
+        for key in ("submit", "retry"):
+            with pytest.raises(VNPlayTurnError, match="model_failed"):
+                if key == "submit":
+                    await service.submit_turn(
+                        session_id, input_text="Look around", client_scene_version=0, idempotency_key=key
+                    )
+                else:
+                    await service.retry_last_turn(session_id, client_scene_version=0, idempotency_key=key)
+            assert service.get_session(session_id).active_turn_request_id is None
+            request = repo.get_turn_request_by_key(
+                session_id=session_id, owner_user_id=service.owner_user_id, idempotency_key=key
+            )
+            assert request["status"] == "model_failed"
+            assert "/private/context.db" not in str(request["error"])
+
+    response = await service.retry_last_turn(session_id, client_scene_version=0, idempotency_key="recovered")
+    assert response.status == "completed"
+    assert "/private/context.db" not in str(repo.list_events(session_id))
+
+
+@pytest.mark.asyncio
 async def test_model_failure_marks_turn_failed_and_clears_lock(
     service_with_failing_adapter: VNPlayService,
     failing_ready_session,
@@ -2203,3 +2248,189 @@ def test_saved_scene_requires_matching_depth_parent(
 
     assert scene["background"]["item_id"] == 1
     assert scene.get("depth") == (depth if parent_id == 1 else None)
+
+
+@pytest.fixture
+def linked_context(monkeypatch, tmp_path):
+    """Exercise the real chat adapter and the owner-bound SQLite repository."""
+    db = CharactersRAGDB(str(tmp_path / "linked.db"), client_id="42", owner_user_id="42")
+    captured = []
+
+    async def fake_chat_call(**kwargs):
+        captured.append(json.loads(kwargs["messages"][0]["content"]))
+        return {"choices": [{"message": {"content": '{"narration":"Hello.","summary":"Greeting"}'}}]}
+
+    monkeypatch.setattr(vn_play_adapters, "perform_chat_api_call_async", fake_chat_call)
+    service = VNPlayService(
+        repo=VNPlayRepository.initialized(db),
+        owner_user_id=42,
+        adapter=vn_play_adapters.ChatVNPlayTurnAdapter(provider="fake", model="local"),
+    )
+    try:
+        yield db, service, captured
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.asyncio
+async def test_selected_sources_reach_chat_without_modifying_linked_context(linked_context):
+    db, service, captured = linked_context
+    main = db.add_character_card({"name": "Mira", "description": "A librarian", "system_prompt": "PRIVATE"})
+    for name in ("Sol", "Luna"):
+        other = db.add_character_card({"name": name, "personality": "Patient", "description": "D" * 5000})
+        chat = db.add_conversation({"title": name, "character_id": main})
+        for index in range(10):
+            db.add_message(
+                {
+                    "conversation_id": chat,
+                    "sender": "user",
+                    "content": f"{name}-{index} " + "X" * 5000,
+                    "timestamp": f"2025-01-01T00:00:{index:02d}Z",
+                }
+            )
+        session = service.create_session(
+            mode="freeform",
+            title="Test",
+            primary_character_id=main,
+            vn_asset_pack_id=1,
+            additional_character_ids=[other, main, other],
+            linked_chat_id=chat,
+        )
+        before = db.get_conversation_by_id(chat)
+        conn = db.get_connection()
+        statements: list[str] = []
+        conn.set_trace_callback(statements.append)
+        try:
+            response = await service.submit_turn(
+                session.id, input_text="Hello", client_scene_version=0, idempotency_key="first"
+            )
+        finally:
+            conn.set_trace_callback(None)
+        assert response.status == "completed"
+        assert before == db.get_conversation_by_id(chat)
+        assert not any(
+            sql.lower().lstrip().startswith(("insert into messages", "update messages", "delete from messages"))
+            for sql in statements
+        )
+        sources = captured[-1]["sources"]
+        assert [card["name"] for card in sources["characters"]] == ["Mira", name]
+        assert sources["characters"][0]["description"] == "A librarian"
+        assert sources["characters"][1]["personality"] == "Patient"
+        assert len(sources["characters"][1]["description"]) == 512
+        assert "PRIVATE" not in json.dumps(sources)
+        messages = sources["linked_chat"]
+        assert [message["content"].split()[0] for message in messages] == [f"{name}-{i}" for i in range(2, 10)]
+        assert all(len(message["content"]) == 512 for message in messages)
+        assert f"{name}-9" not in str(response.events)
+    assert captured[0]["sources"] != captured[1]["sources"]
+
+
+@pytest.mark.asyncio
+async def test_retry_refreshes_linked_context_and_omits_deleted_sources(linked_context):
+    db, service, captured = linked_context
+    card = db.add_character_card({"name": "Expired"})
+    chat = db.add_conversation({"title": "Original", "character_id": 1})
+    db.add_message({"conversation_id": chat, "sender": "user", "content": "Original text"})
+    session = service.create_session(
+        mode="freeform",
+        title="Retry",
+        primary_character_id=1,
+        vn_asset_pack_id=1,
+        additional_character_ids=[card, 999999],
+        linked_chat_id=chat,
+    )
+    failing = VNPlayService(repo=service.repo, owner_user_id=42, adapter=FailingStoryAdapter())
+    with pytest.raises(VNPlayTurnError):
+        await failing.submit_turn(session.id, input_text="Hello", client_scene_version=0, idempotency_key="fail")
+    db.soft_delete_character_card(card, expected_version=1)
+    db.add_message({"conversation_id": chat, "sender": "user", "content": "New text"})
+    await service.retry_last_turn(session.id, client_scene_version=0, idempotency_key="retry")
+    sources = captured[-1]["sources"]
+    assert [card["id"] for card in sources["characters"]] == [1]
+    assert {message["content"] for message in sources["linked_chat"]} == {"Original text", "New text"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["none", "deleted", "workspace", "foreign", "missing", "wrong_db"])
+async def test_unavailable_linked_context_is_omitted(linked_context, scope):
+    db, service, captured = linked_context
+    chat = db.add_conversation({"title": "Personal", "character_id": 1})
+    db.add_message({"conversation_id": chat, "sender": "user", "content": "Excluded"})
+    if scope == "deleted":
+        db.soft_delete_conversation(chat, expected_version=db.get_conversation_by_id(chat)["version"])
+    elif scope == "workspace":
+        db.workspace_store.upsert_workspace("w", "Workspace")
+        with db.transaction() as conn:
+            conn.execute("UPDATE conversations SET scope_type='workspace', workspace_id='w' WHERE id=?", (chat,))
+    elif scope == "foreign":
+        with db.transaction() as conn:
+            conn.execute("UPDATE conversations SET client_id='80' WHERE id=?", (chat,))
+    elif scope == "wrong_db":
+        service = VNPlayService(repo=service.repo, owner_user_id=80, adapter=service.adapter)
+    elif scope == "missing":
+        chat = "unavailable"
+    else:
+        chat = None
+    session = service.create_session(
+        mode="freeform",
+        title="Test",
+        primary_character_id=1,
+        vn_asset_pack_id=1,
+        linked_chat_id=chat,
+    )
+    await service.submit_turn(session.id, input_text="Hello", client_scene_version=0, idempotency_key="unavailable")
+    assert "Excluded" not in json.dumps(captured)
+    sources = captured[-1]["sources"]
+    assert not sources["linked_chat"]
+    assert bool(sources["characters"]) == (scope != "wrong_db")
+
+
+@pytest.mark.asyncio
+async def test_linked_context_limits_cast_and_skips_non_dialogue(linked_context):
+    db, service, captured = linked_context
+    cards = [db.add_character_card({"name": f"Actor {index}"}) for index in range(7)]
+    chat = db.add_conversation({"title": "Draft", "character_id": 1})
+    for role in ("system", "developer", "tool", "assistant", "user"):
+        msg = db.add_message({"conversation_id": chat, "sender": role, "content": "Excluded"})
+        if role == "assistant":
+            db.soft_delete_message(msg, expected_version=1)
+        elif role == "user":
+            with db.transaction() as conn:
+                conn.execute("UPDATE messages SET history_admission_json=? WHERE id=?", ('{"settled":false}', msg))
+    session = service.create_session(
+        mode="freeform",
+        title="Cast",
+        primary_character_id=1,
+        vn_asset_pack_id=1,
+        additional_character_ids=cards,
+        linked_chat_id=chat,
+    )
+    await service.submit_turn(session.id, input_text="Hello", client_scene_version=0, idempotency_key="limited")
+    sources = captured[-1]["sources"]
+    assert [card["id"] for card in sources["characters"]] == [1, *cards[:4]]
+    assert sources["linked_chat"] == []
+
+
+@pytest.mark.asyncio
+async def test_linked_chat_window_matches_chat_history_for_tied_timestamps(linked_context):
+    """A timestamp shared by an imported batch must not reorder its dialogue by UUID."""
+    db, service, captured = linked_context
+    chat = db.add_conversation({"title": "Import", "character_id": 1})
+    for index in range(10):
+        db.add_message(
+            {
+                "id": f"00000000-0000-4000-8000-{10 - index:012d}",
+                "conversation_id": chat,
+                "sender": "user" if index % 2 == 0 else "assistant",
+                "content": f"Line {index}",
+                "timestamp": "2025-01-01T00:00:00Z",
+            }
+        )
+    recent = db.get_messages_for_conversation(chat, limit=8, order_by_timestamp="DESC")
+    expected = [message["content"] for message in reversed(recent)]
+    assert expected == [f"Line {index}" for index in range(2, 10)]
+    session = service.create_session(
+        mode="freeform", title="Story", primary_character_id=1, vn_asset_pack_id=1, linked_chat_id=chat
+    )
+    await service.submit_turn(session.id, input_text="Continue", client_scene_version=0, idempotency_key="tied")
+    assert [row["content"] for row in captured[-1]["sources"]["linked_chat"]] == expected
