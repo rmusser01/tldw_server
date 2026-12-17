@@ -891,7 +891,12 @@ _PLATFORM_ADMIN_AUTHORITY_LOCK_SQL = (
     _ROLE_PERMISSION_AUTHORITY_LOCK_SQL,
     _USER_PERMISSION_AUTHORITY_LOCK_SQL,
 )
-_ACTIVE_MEMBERSHIP_SQL = "LOWER(TRIM(COALESCE(status, ''))) = 'active'"
+# SQL TRIM defaults to ASCII spaces. Match str.strip() in the locked membership checks.
+_MEMBERSHIP_WHITESPACE = (
+    "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
 
 
 def _membership_statement(
@@ -2449,17 +2454,18 @@ class MembershipWriter:
     ) -> tuple[int, ...]:
         if self._backend is MembershipLockBackend.POSTGRESQL:
             rows = await conn.fetch(
-                "SELECT user_id FROM public.org_members WHERE org_id = $1 "  # nosec B608
-                "AND LOWER(TRIM(role)) = 'owner' "
-                f"AND {_ACTIVE_MEMBERSHIP_SQL} ORDER BY user_id",
+                "SELECT user_id FROM public.org_members WHERE org_id = $1 "
+                "AND LOWER(BTRIM(role, $2)) = 'owner' "
+                "AND LOWER(BTRIM(COALESCE(status, ''), $2)) = 'active' ORDER BY user_id",
                 org_id,
+                _MEMBERSHIP_WHITESPACE,
             )
         else:
             cursor = await conn.execute(
-                "SELECT user_id FROM main.org_members WHERE org_id = ? "  # nosec B608
-                "AND LOWER(TRIM(role)) = 'owner' "
-                f"AND {_ACTIVE_MEMBERSHIP_SQL} ORDER BY user_id",
-                (org_id,),
+                "SELECT user_id FROM main.org_members WHERE org_id = ? "
+                "AND LOWER(TRIM(role, ?)) = 'owner' "
+                "AND LOWER(TRIM(COALESCE(status, ''), ?)) = 'active' ORDER BY user_id",
+                (org_id, _MEMBERSHIP_WHITESPACE, _MEMBERSHIP_WHITESPACE),
             )
             rows = await cursor.fetchall()
         return tuple(int(_row_value(row, "user_id", 0)) for row in rows)

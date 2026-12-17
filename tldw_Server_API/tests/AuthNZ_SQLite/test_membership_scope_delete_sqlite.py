@@ -730,7 +730,10 @@ async def test_concurrent_transfers_commit_only_one_owner(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("case", "expected_status"),
-    [("missing_org", 404), ("nonmember", 400), ("inactive", 409), ("legacy", 200)],
+    [
+        ("missing_org", 404), ("nonmember", 400), ("inactive", 409),
+        ("legacy", 200), ("legacy_tabs", 200), ("legacy_unicode", 200),
+    ],
 )
 async def test_transfer_checks_locked_organization_and_successor(
     tmp_path: Path,
@@ -747,12 +750,18 @@ async def test_transfer_checks_locked_organization_and_successor(
     from tldw_Server_API.app.core.AuthNZ.profile_user_write_guard import _execute_membership_scope_sql
 
     pool, repo, ids = await _create_sqlite_fixture(tmp_path, monkeypatch)
-    if case in {"inactive", "legacy"}:
+    statuses = {
+        "inactive": "inactive",
+        "legacy": " AcTiVe ",
+        "legacy_tabs": "\tAcTiVe\t",
+        "legacy_unicode": "\u2003AcTiVe\u00a0",
+    }
+    if case in statuses:
         async with pool.transaction() as conn:
             await _execute_membership_scope_sql(
                 conn,
                 "UPDATE main.org_members SET status = ? WHERE org_id = ? AND user_id = ?",
-                (" AcTiVe " if case == "legacy" else "inactive", ids["org"], ids["first"]),
+                (statuses[case], ids["org"], ids["first"]),
                 backend="sqlite",
             )
     touched = await _record_touches(monkeypatch)

@@ -1721,6 +1721,14 @@ class DownloadError(Exception):
     """Raised when a download fails or post-download validation fails (checksum, size)."""
 
 
+class DownloadChecksumError(DownloadError):
+    """Raised when the complete staged download fails its digest check."""
+
+
+class DownloadQuotaError(DownloadError):
+    """A partial or complete download exceeds the permitted destination size."""
+
+
 class TranscriptionCancelled(RuntimeError):
     """Raised when transcription/conversion is cancelled."""
 
@@ -1951,6 +1959,10 @@ class InvalidStorageUserIdError(StoragePathValidationError):
 
 class UnsafeUserPathError(StoragePathValidationError):
     """Raised when a user-derived path escapes an allowed base directory."""
+
+
+class FirstRunStateReadError(OSError):
+    """The setup state could not be read from storage."""
 
 
 class InvalidFirstRunTransition(ValueError):
