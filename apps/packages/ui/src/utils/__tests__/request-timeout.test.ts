@@ -44,6 +44,37 @@ describe("saved character generation timeout", () => {
   })
 })
 
+describe("character chat generation", () => {
+  const completion = "/api/v1/chats/harbor-guide/complete-v2"
+
+  it.each([
+    completion,
+    "/api/v1/chats/13/complete-v2?scope_type=global",
+    "http://localhost:8000/api/v1/chats/boat%2Fcrew/complete-v2/"
+  ])("gives %s time to generate with a default browser profile", (path) => {
+    expect(resolveRequestTimeout(null, path)).toBe(120000)
+    expect(resolveRequestTimeout({ requestTimeoutMs: 10000 }, path)).toBe(120000)
+  })
+
+  it("honors a dedicated chat timeout and an explicit per-call override", () => {
+    const config = { requestTimeoutMs: 10000, chatRequestTimeoutMs: "45000" }
+    expect(resolveRequestTimeout(config, completion)).toBe(45000)
+    expect(resolveRequestTimeout(config, completion, 2000)).toBe(2000)
+    expect(resolveRequestTimeout({ requestTimeoutMs: 180000 }, completion)).toBe(180000)
+  })
+
+  it.each([
+    "/api/v1/chats/13/messages",
+    "/api/v1/chats/13/roleplay/messages",
+    "/api/v1/chats/13/complete-v2/retry",
+    "/api/v1/chats/13/complete-v20",
+    "/api/v1/rpg/sessions/13",
+    "/api/v1/search?q=/api/v1/chats/13/complete-v2"
+  ])("keeps the ordinary deadline for %s", (path) => {
+    expect(resolveRequestTimeout(null, path)).toBe(10000)
+  })
+})
+
 describe("managed model startup timeout", () => {
   it.each([
     "/api/v1/llamacpp/profiles/cold/start",

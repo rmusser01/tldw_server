@@ -1,13 +1,16 @@
 import { rpg, type RpgEvent, type RpgSession } from "@/services/tldw/rpg"
 import { newUuid } from "@/utils/uuid"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Send } from "lucide-react"
 import {
   loadServicePromptSnapshot,
   type ServicePromptSnapshot
 } from "@/services/service-prompts"
 import { getServerCapabilities } from "@/services/tldw/server-capabilities"
-import { tldwClient } from "@/services/tldw/TldwApiClient"
+import {
+  tldwClient,
+  type ServerChatMessage
+} from "@/services/tldw/TldwApiClient"
 import {
   buildRoleplayResumeCompletion,
   parseRoleplayResumeCompletionReceipt,
@@ -25,18 +28,27 @@ import {
   gmEvidence,
   gmInput,
   parseGmReply,
+  savedMessage,
   type GmCheck,
   type GmEvidence
 } from "./gm-turn"
 
 type Turn = {
+  messageIds?: string[]
   action?: string
   reply: string
   saved: boolean
   evidence?: GmEvidence
   roll?: Record<string, unknown>
 }
-type Props = { sessionId: number; chatId: string; onRefresh: () => void }
+type Props = {
+  defaultGm?: boolean
+  history?: ServerChatMessage[]
+  readOnly?: boolean
+  sessionId: number
+  chatId: string
+  onRefresh: () => void
+}
 type GmContext = { session: RpgSession; evidence: GmEvidence }
 type Pending = RoleplayResumeRecovery & {
   owner: string
@@ -113,17 +125,41 @@ function submitLabel(step: Step | undefined, retry: boolean) {
 }
 
 /** The parent remounts this component on account, session or conversation changes. */
-export function RpgTurnComposer({ sessionId, chatId, onRefresh }: Props) {
+export function RpgTurnComposer({
+  sessionId,
+  chatId,
+  onRefresh,
+  history,
+  readOnly,
+  defaultGm = false
+}: Props) {
   const [draft, setDraft] = useState("")
   const [turns, setTurns] = useState<Turn[]>([])
   const [busy, setBusy] = useState(false)
   const [watching, setWatching] = useState(false)
   const [error, setError] = useState("")
-  const [gmMode, setGmMode] = useState(false)
+  const [gmMode, setGmMode] = useState(defaultGm)
   const [step, setStep] = useState<Step>()
   const [notice, setNotice] = useState("")
   const transport = useRef<AbortController | null>(null)
   const pending = useRef<Pending | null>(null)
+  const transcript = useRef<HTMLDivElement>(null)
+  const visible = useMemo(() => {
+    // Keep live receipts (including unsaved replies) through background refreshes.
+    const liveIds = new Set(turns.flatMap((turn) => turn.messageIds ?? []))
+    const saved: Turn[] = []
+    for (const message of history ?? []) {
+      if (liveIds.has(message.id)) continue
+      const row = savedMessage(message)
+      if (row) saved.push({ ...row, messageIds: [message.id], saved: true })
+    }
+    return [...saved, ...turns]
+  }, [history, turns])
+
+  useEffect(() => {
+    const element = transcript.current
+    if (element) element.scrollTop = element.scrollHeight
+  }, [visible.length])
 
   useEffect(() => () => transport.current?.abort(), [])
 
@@ -219,6 +255,9 @@ export function RpgTurnComposer({ sessionId, chatId, onRefresh }: Props) {
       ...previous,
       {
         action: current ? undefined : draft,
+        messageIds: result.assistant_message_id
+          ? [result.user_message_id, result.assistant_message_id]
+          : [result.user_message_id],
         reply: reply?.narration ?? result.assistant_content,
         evidence: current ? undefined : gm?.evidence,
         saved: result.saved
@@ -441,6 +480,55 @@ export function RpgTurnComposer({ sessionId, chatId, onRefresh }: Props) {
     }
   }
 
+  const conversation = (
+    <div
+      ref={transcript}
+      aria-live="polite"
+      className="max-h-96 space-y-3 overflow-y-auto"
+    >
+      {visible.map((turn, index) => (
+        <div
+          key={turn.messageIds?.[0] ?? index}
+          className="space-y-2 whitespace-pre-wrap break-words text-sm"
+        >
+          {turn.action && (
+            <p className="ml-auto w-fit max-w-[90%] rounded-lg bg-primary/10 px-3 py-2">
+              {turn.action}
+            </p>
+          )}
+          {turn.roll && <Roll result={turn.roll} />}
+          {turn.reply && <p>{turn.reply}</p>}
+          {turn.evidence &&
+            (turn.evidence.length ? (
+              <details className="text-xs text-text-muted">
+                <summary className="cursor-pointer">
+                  Rules shared with the GM ({turn.evidence.length})
+                </summary>
+                {turn.evidence.map((rule) => (
+                  <div key={rule.snippet_id} className="mt-2">
+                    <strong>
+                      {rule.source_title} · {rule.snippet_id}
+                    </strong>
+                    <p>{rule.text}</p>
+                  </div>
+                ))}
+              </details>
+            ) : (
+              <p className="text-xs text-text-muted">
+                No matching rules found.
+              </p>
+            ))}
+          {!turn.saved && (
+            <p role="alert">
+              This reply was not saved. Copy it before leaving.
+            </p>
+          )}
+        </div>
+      ))}
+      {notice && <p className="text-sm">{notice}</p>}
+    </div>
+  )
+  if (readOnly) return conversation
   return (
     <form
       className="space-y-3"
@@ -449,48 +537,7 @@ export function RpgTurnComposer({ sessionId, chatId, onRefresh }: Props) {
         void send()
       }}
     >
-      <div aria-live="polite" className="space-y-3">
-        {turns.map((turn, index) => (
-          <div
-            key={index}
-            className="space-y-2 whitespace-pre-wrap break-words text-sm"
-          >
-            {turn.action && (
-              <p className="ml-auto w-fit max-w-[90%] rounded-lg bg-primary/10 px-3 py-2">
-                {turn.action}
-              </p>
-            )}
-            {turn.roll && <Roll result={turn.roll} />}
-            {turn.reply && <p>{turn.reply}</p>}
-            {turn.evidence &&
-              (turn.evidence.length ? (
-                <details className="text-xs text-text-muted">
-                  <summary className="cursor-pointer">
-                    Rules shared with the GM ({turn.evidence.length})
-                  </summary>
-                  {turn.evidence.map((rule) => (
-                    <div key={rule.snippet_id} className="mt-2">
-                      <strong>
-                        {rule.source_title} · {rule.snippet_id}
-                      </strong>
-                      <p>{rule.text}</p>
-                    </div>
-                  ))}
-                </details>
-              ) : (
-                <p className="text-xs text-text-muted">
-                  No matching rules found.
-                </p>
-              ))}
-            {!turn.saved && (
-              <p role="alert">
-                This reply was not saved. Copy it before leaving.
-              </p>
-            )}
-          </div>
-        ))}
-        {notice && <p className="text-sm">{notice}</p>}
-      </div>
+      {conversation}
       {step?.kind === "check" && (
         <div className="space-y-1 rounded-lg bg-surface2 p-3 text-sm">
           <strong>{checkSummary(step.check)}</strong>

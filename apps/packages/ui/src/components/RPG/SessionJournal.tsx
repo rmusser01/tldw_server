@@ -19,18 +19,24 @@ import {
 import { EventContent } from "./SessionTools"
 
 type Props = { session: RpgSession; readOnly: boolean }
+const historyLimit = 50
 
-export function SessionJournal(props: Props) {
+export function SessionJournal(props: Props & { hosting: boolean }) {
   const { session, readOnly } = props
   return (
     <div className="min-w-0 space-y-4">
-      <CharacterChat {...props} />
       {session.pending_proposal_count > 0 && <PendingChanges {...props} />}
       <section className={panel}>
         <h3 className={heading}>
           <NotebookPen size={17} aria-hidden />
-          Session journal
+          {props.hosting ? "Private DM journal" : "Session journal"}
         </h3>
+        {props.hosting && (
+          <p className="text-sm text-text-muted">
+            Notes and scene changes stay in the owner workspace. Use table chat
+            to share narration.
+          </p>
+        )}
         {!readOnly && <NoteForm session={session} />}
         {session.last_event_sequence > 0 ? (
           <JournalEntries key={session.last_event_sequence} session={session} />
@@ -44,7 +50,7 @@ export function SessionJournal(props: Props) {
   )
 }
 
-function CharacterChat({ session, readOnly }: Props) {
+export function CharacterChat({ session, readOnly }: Props) {
   const [choosing, setChoosing] = useState(false)
   const write = useRpgWrite()
   const refresh = useRpgRefresh()
@@ -54,6 +60,18 @@ function CharacterChat({ session, readOnly }: Props) {
     ["chat", id],
     (signal) => tldwClient.getChat(id, { scope: { type: "global" }, signal }),
     !!id
+  )
+  const linked = !!id && detail.data?.id === id
+  const offset = Math.max(0, (detail.data?.message_count ?? 0) - historyLimit)
+  const history = useRpgRead(
+    ["chat-messages", id, offset],
+    (signal) =>
+      tldwClient.listChatMessages(
+        id,
+        { limit: historyLimit, offset, render_placeholders: false },
+        { scope: { type: "global" }, signal, fresh: true }
+      ),
+    linked
   )
   const link = (linked_chat_id: string | null) =>
     write.save(
@@ -65,7 +83,7 @@ function CharacterChat({ session, readOnly }: Props) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className={heading}>
           <MessageSquare size={17} aria-hidden />
-          Character chat
+          Game Master chat
         </h3>
         {id ? (
           <div className="flex flex-wrap items-center gap-3">
@@ -105,14 +123,16 @@ function CharacterChat({ session, readOnly }: Props) {
               {detail.data.title}
             </p>
           )}
-          {!readOnly && (
-            <RpgTurnComposer
-              key={`${session.id}-${session.linked_chat_id}`}
-              sessionId={session.id}
-              chatId={id}
-              onRefresh={refresh}
-            />
-          )}
+          {linked && <ReadStatus query={history} label="chat history" />}
+          <RpgTurnComposer
+            key={`${session.id}-${id}`}
+            defaultGm
+            readOnly={readOnly}
+            history={linked ? history.data : undefined}
+            sessionId={session.id}
+            chatId={id}
+            onRefresh={refresh}
+          />
         </>
       ) : choosing && !readOnly ? (
         <ChatPicker
@@ -124,7 +144,7 @@ function CharacterChat({ session, readOnly }: Props) {
         <p className="text-text-muted">
           {readOnly
             ? "No linked chat."
-            : "Link a saved roleplay to play in this session, or use the journal and dice on their own."}
+            : "Link a saved character chat to play with the AI GM, or play manually with the journal and dice. This view leaves any existing party access unchanged."}
         </p>
       )}
     </section>

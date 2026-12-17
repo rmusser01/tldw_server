@@ -1328,7 +1328,10 @@ async def lifespan(app: FastAPI):
         from tldw_Server_API.app.services.startup_openapi import warm_openapi_schema
 
         if app.openapi_url:
-            await warm_openapi_schema(app)
+            if app.openapi is custom_openapi and not (_MINIMAL_TEST_APP or _ULTRA_MINIMAL_APP):
+                await warm_openapi_schema(app, large_schema=True)
+            else:
+                await warm_openapi_schema(app)
         await refresh_provider_override_snapshot(services.db_pool)
         app.state.personalization_consolidation_lifespan = consolidation_lifespan
         consolidation_lifespan.activate()

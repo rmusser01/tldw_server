@@ -8,7 +8,8 @@ import {
   type PartyRoster,
   type PartyView
 } from "@/services/tldw/rpg"
-import { newUuid } from "@/utils/uuid"
+import { TableConversation, PublicMessage } from "./TableConversation"
+import { PlayColumns, SceneHeader } from "./PlayLayout"
 import { record } from "./Roll"
 import {
   field,
@@ -74,23 +75,7 @@ function PartySettings({
     <>
       <ReadStatus query={query} label="party members" />
       {query.data && !accessLost(query.error) && (
-        <>
-          <AccessEditor roster={query.data} names={names} />
-          <PublicMessage
-            prepare={(text) => {
-              const event_payload = {
-                message_id: newUuid(),
-                actor_id: "GM",
-                text
-              }
-              return (key) =>
-                rpg.record(key, session, {
-                  event_type: "table.message",
-                  event_payload
-                })
-            }}
-          />
-        </>
+        <AccessEditor roster={query.data} names={names} />
       )}
     </>
   )
@@ -232,44 +217,53 @@ type SharedProps = {
   ) => React.ReactNode
 }
 
-export function SharedCampaign(props: SharedProps) {
-  return (
-    <Disclosure title="Join shared session">
-      <JoinSession {...props} />
-    </Disclosure>
-  )
-}
-
-function JoinSession({ renderBoard }: SharedProps) {
+export function SharedCampaign({ renderBoard }: SharedProps) {
   const [code, setCode] = useState("")
   const [joined, setJoined] = useState(false)
   const parts = code.trim().split("/")
   const valid = parts.length === 2 && parts.every(validId)
   return (
     <>
-      <form
-        className="flex flex-wrap items-end gap-2"
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (valid) {
-            setJoined(!joined)
-          }
-        }}
+      <div
+        className={
+          joined
+            ? "flex flex-wrap items-center justify-between gap-2"
+            : panel + " mx-auto max-w-lg sm:mt-10 sm:p-7"
+        }
       >
-        <label className="min-w-0">
-          Join code
-          <input
-            className={field}
-            placeholder="Owner ID/session ID"
-            value={code}
-            disabled={joined}
-            onChange={(e) => setCode(e.target.value)}
-          />
-        </label>
-        <Button type="submit" disabled={!valid}>
-          {joined ? "Leave" : "Join"}
-        </Button>
-      </form>
+        {!joined && (
+          <>
+            <h2 className="text-xl font-semibold">Join a shared table</h2>
+            <p className="text-text-muted">
+              Sign in with the account your GM invited. Enter the two numbers
+              from Manage party, including the slash.
+            </p>
+          </>
+        )}
+        <form
+          className="flex flex-wrap items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (valid) {
+              setJoined(!joined)
+            }
+          }}
+        >
+          <label className="min-w-0">
+            Join code
+            <input
+              className={field}
+              placeholder="Owner ID/session ID"
+              value={code}
+              disabled={joined}
+              onChange={(e) => setCode(e.target.value)}
+            />
+          </label>
+          <Button type="submit" disabled={!valid}>
+            {joined ? "Leave" : "Join"}
+          </Button>
+        </form>
+      </div>
       {joined && (
         <SharedView
           owner={Number(parts[0])}
@@ -318,114 +312,79 @@ function SharedView({
     id === "GM" ? "GM" : (view.actors[id]?.name ?? id)
   const assigned = view.actor_ids.filter((id) => Object.hasOwn(view.actors, id))
   return (
-    <>
+    <PlayColumns
+      navigation={
+        <section className={panel}>
+          <h3 className="font-semibold">Your seat</h3>
+          <p className="font-medium">
+            {view.role === "player" ? "Player" : "Spectator"}
+            {view.round !== null && " · Round " + view.round}
+            {view.current && " · " + nameOf(view.current) + " to act"}
+          </p>
+          <p className="text-text-muted">
+            {view.role === "spectator"
+              ? "You can follow the conversation and the visible map."
+              : assigned.length
+                ? "Post actions as an assigned character. Everyone at this table can read them."
+                : "Ask the GM to assign a character."}
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void query.refetch()}
+          >
+            Refresh table
+          </Button>
+        </section>
+      }
+      tools={
+        <aside aria-label="Visible characters" className={panel}>
+          <h3 className="font-semibold">At the table</h3>
+          <ul className="space-y-3">
+            <li className="text-text-muted">Game Master</li>
+            {Object.entries(view.actors).map(([id, actor]) => (
+              <li
+                key={id}
+                className="flex flex-wrap items-center justify-between gap-1"
+              >
+                {actor.name}
+                {view.role === "player" && assigned.includes(id) && (
+                  <span className="text-xs text-primary">Your character</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </aside>
+      }
+    >
       {status}
-      <p className="font-medium">
-        {view.role === "player" ? "Player" : "Spectator"}
-        {view.round !== null && " · Round " + view.round}
-        {view.current && " · " + nameOf(view.current) + " to act"}
-      </p>
-      {renderBoard?.(view, () => void query.refetch(), action)}
-      <ol
-        aria-label="Table messages"
-        aria-live="polite"
-        className="max-h-64 space-y-2 overflow-y-auto"
-      >
-        {view.messages.map((message) => (
-          <li key={message.message_id}>
-            <strong>{nameOf(message.actor_id)}</strong>
-            <p className="whitespace-pre-wrap">{message.text}</p>
-          </li>
-        ))}
-      </ol>
-      {!view.messages.length && (
-        <p className="text-text-muted">No public messages yet.</p>
-      )}
-      {view.role === "player" && assigned.length > 0 && (
-        <PublicMessage
-          key={JSON.stringify(assigned)}
-          actors={assigned.map((id) => ({ id, name: nameOf(id) }))}
-          prepare={(text, actor) => async (key) => {
-            try {
-              const pending = rpg.action(key, view, actor, text)
-              setAction(pending)
-              await pending
-            } catch (error) {
-              setAction(undefined)
-              // A read-only account may still be a valid participant.
-              if (record(error) && Number(error.status) === 403) {
-                void query.refetch()
-              } else if (accessLost(error)) setDenied(true)
-              throw error
-            }
-          }}
-        />
-      )}
-    </>
-  )
-}
-
-function PublicMessage({
-  actors,
-  prepare
-}: {
-  actors?: { id: string; name: string }[]
-  prepare: (text: string, actor: string) => (key: string) => Promise<unknown>
-}) {
-  const [actor, setActor] = useState(actors?.[0]?.id ?? "GM")
-  const [text, setText] = useState("")
-  const write = useRpgWrite()
-  const valid =
-    text.trim().length > 0 &&
-    text.length <= 1000 &&
-    (!actors || actors.some((item) => item.id === actor))
-  return (
-    <>
-      <fieldset
-        className="min-w-0 space-y-2 border-t border-border pt-3"
-        disabled={write.busy}
-      >
-        {actors && (
-          <label className="block">
-            Act as
-            <select
-              className={field}
-              value={actor}
-              onChange={(e) => {
-                setActor(e.target.value)
-                setText("")
-                write.clearError()
-              }}
-            >
-              {actors.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <label className="block">
-          {actors ? "Public action" : "Public message"}
-          <textarea
-            className={field}
-            rows={3}
-            maxLength={1000}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
+      <SceneHeader
+        title={view.board?.name || "Shared table"}
+        caption={view.role === "player" ? "Player" : "Spectator"}
+      />
+      <TableConversation messages={view.messages} nameOf={nameOf}>
+        {view.role === "player" && assigned.length > 0 && (
+          <PublicMessage
+            key={JSON.stringify(assigned)}
+            actors={assigned.map((id) => ({ id, name: nameOf(id) }))}
+            prepare={(text, actor) => async (key) => {
+              try {
+                const pending = rpg.action(key, view, actor, text)
+                setAction(pending)
+                await pending
+              } catch (error) {
+                setAction(undefined)
+                // A read-only account may still be a valid participant.
+                if (record(error) && Number(error.status) === 403) {
+                  void query.refetch()
+                } else if (accessLost(error)) setDenied(true)
+                throw error
+              }
+            }}
           />
-        </label>
-        <Button
-          size="sm"
-          disabled={!valid}
-          onClick={() =>
-            write.save(prepare(text.trim(), actor), () => setText(""))
-          }
-        >
-          {actors ? "Send action" : "Send message"}
-        </Button>
-      </fieldset>
-      {write.issue}
-    </>
+        )}
+      </TableConversation>
+      {renderBoard?.(view, () => void query.refetch(), action)}
+    </PlayColumns>
   )
 }

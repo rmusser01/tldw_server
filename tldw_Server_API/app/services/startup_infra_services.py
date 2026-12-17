@@ -243,6 +243,16 @@ async def _maybe_ensure_pg_rls(run_pg_rls_auto_ensure: Callable[[Any], Any]) -> 
         )
         return
 
+    from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
+
+    # Schema migrations and the cross-process install lock can outlast an
+    # in-flight rollup's command deadline. Keep startup gated while the loop
+    # services those commands, and drain the installer before rollback.
+    await await_owned_worker(asyncio.to_thread(_install_or_verify_pg_rls, run_pg_rls_auto_ensure, required=required))
+
+
+def _install_or_verify_pg_rls(run_pg_rls_auto_ensure: Callable[[Any], Any], *, required: bool) -> None:
+    """Keep synchronous backend resolution, policy installation and checks on one worker."""
     if required:
         from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
         from tldw_Server_API.app.core.DB_Management.media_db.runtime.defaults import get_content_backend_instance
@@ -251,7 +261,7 @@ async def _maybe_ensure_pg_rls(run_pg_rls_auto_ensure: Callable[[Any], Any]) -> 
         # pool the content stores will use before accepting owner requests.
         backend = get_content_backend_instance()
         if backend is None or backend.backend_type != BackendType.POSTGRESQL:
-            raise RuntimeError("PostgreSQL content backend unavailable. Refusing to start.")
+            raise RuntimeError("The configured content backend is unavailable or is not PostgreSQL. Refusing to start.")
     else:
         # Explicit operator opt-in ahead of a migration from SQLite.
         from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig

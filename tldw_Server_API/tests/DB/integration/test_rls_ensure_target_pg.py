@@ -6,6 +6,7 @@ import pytest
 
 from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.media_db.runtime import defaults
 from tldw_Server_API.app.services import startup_infra_services as infra
 
 pytestmark = pytest.mark.integration
@@ -30,7 +31,6 @@ def content_backend_env(monkeypatch, pg_temp_db):
     monkeypatch.setattr(config, "load_comprehensive_config", lambda: parser)
 
     from tldw_Server_API.app.core.DB_Management import content_backend
-    from tldw_Server_API.app.core.DB_Management.media_db.runtime import defaults
 
     # Exercise real content selection with the fixture's temporary database.
     # Keep its pool isolated from the rest of the test process.
@@ -50,21 +50,27 @@ def content_backend_env(monkeypatch, pg_temp_db):
 
 
 @pytest.mark.asyncio
-async def test_rls_ensure_target_ignores_authnz_database_url(monkeypatch, pg_temp_db, content_backend_env):
-    monkeypatch.setattr(infra, "_postgres_content_mode_active", lambda: True)
+@pytest.mark.parametrize("auth_override", [False, True])
+async def test_rls_ensure_target_ignores_authnz_database_url(
+    monkeypatch, pg_temp_db, content_backend_env, pg_restricted_backend, auth_override: bool
+) -> None:
+    """Both config and environment AuthNZ settings leave the runtime content target unchanged."""
+    if auth_override:
+        monkeypatch.setenv("DATABASE_URL", "sqlite:///:memory:")
+    monkeypatch.setattr(defaults, "postgres_content_mode", True)
+    monkeypatch.setattr(defaults, "content_db_backend", pg_restricted_backend)
 
     seen: list = []
-    await infra._maybe_ensure_pg_rls(lambda backend: seen.append(backend.config))
+    await infra._maybe_ensure_pg_rls(seen.append)
 
-    assert seen[0].backend_type == BackendType.POSTGRESQL
-    assert seen[0].pg_database == pg_temp_db["database"]
+    assert seen == [pg_restricted_backend]  # nosec B101
+    assert seen[0].config.backend_type == BackendType.POSTGRESQL
+    assert seen[0].config.pg_database == pg_temp_db["database"]
 
 
 @pytest.mark.asyncio
 async def test_split_auth_url_prepares_the_shared_content_pool(monkeypatch, content_backend_env):
     """An explicit AuthNZ URL must not divert the installer from the live content backend."""
-    from tldw_Server_API.app.core.DB_Management.media_db.runtime import defaults
-
     monkeypatch.setenv("DATABASE_URL", "sqlite:///:memory:")
     seen = []
     await infra._maybe_ensure_pg_rls(seen.append)

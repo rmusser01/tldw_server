@@ -1,6 +1,13 @@
 import "@testing-library/jest-dom/vitest"
 import React from "react"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import {
   defaultScheduler,
@@ -21,6 +28,7 @@ vi.mock("@/services/background-proxy", () => ({ bgRequest: request }))
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
     listChatsWithMeta: chats,
+    listChatMessages: async () => [],
     getChat
   }
 }))
@@ -168,12 +176,29 @@ function setup({ empty = false, adapter = "fate" } = {}) {
         return { ...active, current_snapshot_version: currentSnapshot }
       case "/sessions/2/proposals":
         return results(proposals)
+      case "/shared/15/sessions/2":
+        return {
+          owner_id: 15,
+          session_id: 2,
+          role: "player",
+          actor_ids: ["r"],
+          actors: { r: { name: "Rowan" } },
+          messages: [
+            { message_id: "hello", actor_id: "GM", text: "Welcome aboard" }
+          ],
+          round: 2,
+          current: "r",
+          last_event_sequence: 17
+        }
       case "/sessions/2/snapshot":
         return {
           snapshot_version: 3,
           last_event_sequence: 4,
           snapshot: {
             scene: { title: "Foggy harbor" },
+            table_messages: [
+              { actor_id: "a", text: "Can you see the ship?", message_id: "m1" }
+            ],
             actors: { a: { name: "Morgan", hp: 9 } }
           }
         }
@@ -246,8 +271,12 @@ function setup({ empty = false, adapter = "fate" } = {}) {
 const changeField = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } })
 
-const button = (name: string) =>
-  screen.findByRole("button", { name }, { timeout: 5000 })
+// During cascading query renders, compute the name only for the matching button.
+async function button(name: string) {
+  const control = await screen.findByText(name, { selector: "button" })
+  expect(control).toHaveAccessibleName(name)
+  return control
+}
 
 // Flush the dependent campaign, session and snapshot notifications inside act.
 // Polling intervals and deferred requests still run under each test's control.
@@ -323,7 +352,7 @@ describe("RPG session workspace", () => {
       {},
       { timeout: 5000 }
     )
-    await user.click(await button("Refresh workspace"))
+    await user.click(screen.getByRole("button", { name: "Refresh workspace" }))
     expect(await screen.findByText("Follow the tide")).toBeVisible()
   })
 
@@ -381,6 +410,89 @@ describe("RPG session workspace", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it("opens Solo with the saved scene and gameplay tools and no public composer", async () => {
+    const { mount } = setup()
+    await mount()
+    expect(await button("Play Solo")).toHaveAttribute("aria-pressed", "true")
+    const heading = await screen.findByText("Foggy harbor", { selector: "h2" })
+    expect(heading).toHaveAccessibleName("Foggy harbor")
+    expect(await button("Link chat")).toBeEnabled()
+    expect(await button("Create map")).toBeEnabled()
+    expect(screen.queryByLabelText("Public message")).toBeNull()
+    expect(screen.queryByText("Manage party")).toBeNull()
+    expect(screen.queryByText("Can you see the ship?")).toBeNull()
+  })
+  it("hosts from the active campaign and only publishes explicit narration", async () => {
+    const { mount, user, writes } = setup()
+    await mount()
+    await user.click(await button("Host a Game"))
+    const feed = await screen.findByRole("list", { name: "Table messages" })
+    expect(within(feed).getByText("Can you see the ship?")).toBeVisible()
+    expect(within(feed).getByText("Morgan")).toBeVisible()
+    expect(within(feed).queryByText("Follow the tide")).toBeNull()
+    expect(screen.queryByRole("button", { name: "Link chat" })).toBeNull()
+    expect(screen.getByText("Manage party")).toBeVisible()
+    fireEvent.change(screen.getByLabelText("Public message"), {
+      target: { value: "All aboard" }
+    })
+    await user.click(await button("Send message"))
+    await waitFor(() => expect(writes).toHaveLength(1))
+    expect(writes[0]).toMatchObject({
+      path: "/sessions/2/events",
+      body: {
+        expected_last_event_sequence: 4,
+        events: [
+          {
+            event_type: "table.message",
+            event_payload: { actor_id: "GM", text: "All aboard" }
+          }
+        ]
+      }
+    })
+  })
+  it("removes public narration and party editing after archiving a hosted session", async () => {
+    const { mount, user } = setup()
+    await mount()
+    await user.click(await button("Host a Game"))
+    await screen.findByLabelText("Public message")
+    await user.click(await button("Archive session"))
+    await button("Restore session")
+    expect(screen.queryByLabelText("Public message")).toBeNull()
+    expect(screen.queryByText("Manage party")).toBeNull()
+  })
+  it("replaces all owner tools with the invited player's table and drops it on leave", async () => {
+    const { mount, user, writes } = setup()
+    await mount()
+    await screen.findByText("Follow the tide")
+    await user.click(await button("Join a Game"))
+    expect(screen.queryByLabelText("Campaign")).toBeNull()
+    expect(screen.queryByText("Follow the tide")).toBeNull()
+    expect(screen.queryByLabelText("Session note")).toBeNull()
+    fireEvent.change(screen.getByLabelText("Join code"), {
+      target: { value: "15/2" }
+    })
+    await user.click(await button("Join"))
+    await screen.findByText("Welcome aboard")
+    expect(screen.getByLabelText("Act as")).toHaveValue("r")
+    fireEvent.change(screen.getByLabelText("Public action"), {
+      target: { value: "On deck" }
+    })
+    await user.click(await button("Send action"))
+    await waitFor(() =>
+      expect(writes[0]).toMatchObject({
+        path: "/shared/15/sessions/2/actions",
+        body: {
+          expected_last_event_sequence: 17,
+          actor_id: "r",
+          text: "On deck"
+        }
+      })
+    )
+    await user.click(await button("Leave"))
+    expect(screen.queryByText("Welcome aboard")).toBeNull()
+    expect(screen.queryByLabelText("Public action")).toBeNull()
   })
 
   it("receives a newer snapshot while the GM is watching the map", async () => {
@@ -443,8 +555,9 @@ describe("RPG session workspace", () => {
     const { mount, writes, user } = setup()
     await mount()
     await user.click(await button("Archive session"))
+    const restore = await button("Restore session")
     expect(screen.queryByLabelText("Session note")).toBeNull()
-    await user.click(await button("Restore session"))
+    await user.click(restore)
     await screen.findByLabelText("Session note")
     await user.click(await button("Archive campaign"))
     await button("Restore campaign")
@@ -553,14 +666,15 @@ describe("RPG session workspace", () => {
   })
 
   it("links the selected character chat and unlinks it with the new session version", async () => {
-    const { mount, writes } = setup()
+    const { mount, user, writes } = setup()
     await mount()
-    fireEvent.click(screen.getByRole("button", { name: "Link chat" }))
-    await screen.findByRole("option", { name: /Navigator/ })
-    changeField("Character chat", "chat/A")
-    const link = screen.getByRole("button", { name: "Link to session" })
+    await user.click(await button("Link chat"))
+    const picker = await screen.findByLabelText("Character chat")
+    await within(picker).findByRole("option", { name: /Navigator/ })
+    await user.selectOptions(picker, "chat/A")
+    const link = await button("Link to session")
     await waitFor(() => expect(link).toBeEnabled())
-    fireEvent.click(link)
+    await user.click(link)
     expect(
       await screen.findByRole("link", { name: "Open chat" })
     ).toHaveAttribute("href", "/chat?chat=chat%2FA")
@@ -676,7 +790,7 @@ describe("RPG session workspace", () => {
       const note = await screen.findByLabelText("Session note")
       await user.type(note, "Meet at dusk")
       reorder(label)
-      await user.click(await button("Refresh workspace"))
+      await user.click(screen.getByLabelText("Refresh workspace"))
       await screen.findByRole("option", { name: "New arrival" })
       expect(screen.getByLabelText("Campaign")).toHaveValue("9")
       expect(screen.getByLabelText("Session")).toHaveValue("2")
