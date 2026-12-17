@@ -61,6 +61,7 @@ from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 from tldw_Server_API.app.core.AuthNZ.sqlite_profile_version_schema import (
     validate_sqlite_profile_version_database,
 )
+from tldw_Server_API.app.core.AuthNZ.workspace_integration_schema import ensure_workspace_integration_schema
 from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import USAGE_ROLLUP_RETENTION_DDL
 from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
     POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
@@ -1279,6 +1280,7 @@ class DatabasePool:
                     await conn.execute(USAGE_ROLLUP_RETENTION_DDL)
                     for statement in native_quota_schema_statements(postgres=True):
                         await conn.execute(statement)
+                    await ensure_workspace_integration_schema(conn, postgres=True)
                     await ensure_postgres_profile_version_on_connection(conn)
                     await repair_postgres_profile_candidate_timestamps(conn)
                     await validate_postgres_profile_candidate_schema(conn)
@@ -1338,6 +1340,7 @@ class DatabasePool:
                 await conn.execute(USAGE_ROLLUP_RETENTION_DDL)
                 for statement in native_quota_schema_statements(postgres=False):
                     await conn.execute(statement)
+                await ensure_workspace_integration_schema(conn, postgres=False)
                 await conn.commit()
 
             # Ensure AuthNZ migrations are up to date (handles legacy columns)
