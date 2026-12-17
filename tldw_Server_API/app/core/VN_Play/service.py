@@ -957,7 +957,15 @@ class VNPlayService:
 
         depth_id = enriched.get("current_depth_item_id")
         if isinstance(depth_id, int):
-            enriched["depth"] = items_by_id.get(depth_id)
+            depth = items_by_id.get(depth_id)
+            enriched["depth"] = (
+                depth
+                if depth is not None
+                and depth.get("asset_type") == "depth_companion"
+                and enriched.get("background") is not None
+                and depth.get("parent_item_id") == background_id
+                else None
+            )
 
         active_sprites: list[dict[str, Any]] = []
         for sprite in _list_of_dicts(enriched.get("active_sprite_items")):
@@ -4826,8 +4834,7 @@ def _merge_visual_item_scene_update(
     if asset_type == "background" and isinstance(item_id, int):
         scene_updates["current_background_item_id"] = item_id
         depth_item_id = item.get("depth_companion_item_id")
-        if isinstance(depth_item_id, int):
-            scene_updates["current_depth_item_id"] = depth_item_id
+        scene_updates["current_depth_item_id"] = depth_item_id if isinstance(depth_item_id, int) else None
     elif asset_type == "depth_companion" and isinstance(item_id, int):
         scene_updates["current_depth_item_id"] = item_id
     elif asset_type == "sprite":

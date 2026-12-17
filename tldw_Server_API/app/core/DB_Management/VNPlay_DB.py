@@ -721,27 +721,6 @@ class VNPlayRepository:
         row = cursor.fetchone()
         return _decode_event(row) if row is not None else None
 
-    def list_events(
-        self,
-        session_id: int,
-        *,
-        after_sequence: int | None = None,
-        limit: int | None = None,
-    ) -> list[dict[str, Any]]:
-        self._ensure_schema_initialized()
-        cursor = self.db.execute_query(
-            """
-            SELECT *
-            FROM vn_play_events
-            WHERE session_id = ?
-              AND (? IS NULL OR sequence_number > ?)
-            ORDER BY sequence_number ASC
-            LIMIT COALESCE(?, -1)
-            """,
-            (session_id, after_sequence, after_sequence, limit),
-        )
-        return [_decode_event(row) for row in cursor.fetchall()]
-
     def branch_navigation_events(
         self, session_id: int, *, replay_limit: int
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
@@ -792,6 +771,27 @@ class VNPlayRepository:
             (session_id, untagged["latest_sequence_number"], limit),
         ).fetchall()
         return tagged, [dict(row) for row in prefix], capped
+
+    def list_events(
+        self,
+        session_id: int,
+        *,
+        after_sequence: int | None = None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        self._ensure_schema_initialized()
+        cursor = self.db.execute_query(
+            """
+            SELECT *
+            FROM vn_play_events
+            WHERE session_id = ?
+              AND (? IS NULL OR sequence_number > ?)
+            ORDER BY sequence_number ASC
+            LIMIT COALESCE(?, -1)
+            """,
+            (session_id, after_sequence, after_sequence, limit),
+        )
+        return [_decode_event(row) for row in cursor.fetchall()]
 
     def can_filter_branch_events_by_tags(self, session_id: int) -> bool:
         """Return true when explicit branch tags can satisfy branch event filtering."""
