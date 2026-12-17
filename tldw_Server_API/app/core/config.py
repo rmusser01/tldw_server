@@ -11,13 +11,14 @@ import json
 import os
 import platform
 import threading
+import typing
 from collections.abc import Iterator, Mapping, MutableMapping
 from contextvars import ContextVar
 from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, NoReturn, Optional
+from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import urlparse
 
 import yaml
@@ -5706,7 +5707,7 @@ def _build_and_log_configs(
         return None
 
 
-def _reject_snapshot_write(*args: Any, **kwargs: Any) -> NoReturn:
+def _reject_snapshot_write(*args: Any, **kwargs: Any) -> typing.NoReturn:
     raise TypeError("Shared configuration is read-only. Use copy.deepcopy() for mutable settings.")
 
 
