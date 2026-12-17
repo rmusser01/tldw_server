@@ -12,8 +12,10 @@ import {
 import { useQueuedRequests } from "@/hooks/chat/useQueuedRequests"
 import {
   buildQueuedRequest,
+  QueuedRequestBlockedError,
   type QueuedRequest
 } from "@/utils/chat-request-queue"
+import { describeChatRequestError } from "@/utils/server-error-message"
 
 import { captureActorSceneSend } from "@/hooks/chat/actor-scene-source"
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
@@ -68,12 +70,13 @@ const code = ts.transpileModule(
   `return function useCompactQueue(scope) {
   const { sendMessage, setQueue, queue, isConnectionReady = true, stopListening = async () => {}, setters = {} } = scope;
   const captureQueuedDispatchGuard = () => { const source = captureChatDraftSource(); const guard = () => { if (!source.isCurrent()) throw new Error("chat_source_changed"); }; guard.isSourceCurrent = source.isCurrent; return guard; };
-  const validateQueuedRequest = () => null, chatModels = [], t = (key, fallback) => fallback ?? key;
+  const validateQueuedRequest = () => null, chatModels = [], t = (key, fallback) => typeof fallback === "string" ? fallback : fallback?.defaultValue ?? key;
   const form = { setFieldError: () => {} };
   const { setSelectedModel = () => {}, setChatMode = () => {}, setWebSearch = () => {}, setSelectedSystemPrompt = () => {}, setToolChoice = () => {}, setUseOCR = () => {} } = setters;
   const stopServerDictation = () => {};
   const sendQueuedRequest = ${callback.getText(ast)};
-  return useQueuedRequests({ isConnectionReady, isStreaming: false, queue, setQueue, sendQueuedRequest, stopStreamingRequest: () => {} });
+  return useQueuedRequests({ isConnectionReady, isStreaming: false, queue, setQueue, sendQueuedRequest,
+    describeDispatchError: (error) => describeChatRequestError(error, t), stopStreamingRequest: () => {} });
 }`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
 ).outputText
@@ -81,6 +84,8 @@ const useCompactQueue = new Function(
   "React",
   "useQueuedRequests",
   "throwIfChatSubmitUnsuccessful",
+  "QueuedRequestBlockedError",
+  "describeChatRequestError",
   "captureActorSceneSend",
   "captureChatDraftSource",
   "greetingHistorySelection",
@@ -89,7 +94,7 @@ const useCompactQueue = new Function(
   "resolveModelSelectorSelection",
   "isSavedRoleplayConversation",
   code
-)(React, useQueuedRequests, throwIfChatSubmitUnsuccessful, captureActorSceneSend, captureChatDraftSource, greetingHistorySelection, captureChatDispatchSource, useStoreChatModelSettings, resolveModelSelectorSelection, isSavedRoleplayConversation) as (scope: {
+)(React, useQueuedRequests, throwIfChatSubmitUnsuccessful, QueuedRequestBlockedError, describeChatRequestError, captureActorSceneSend, captureChatDraftSource, greetingHistorySelection, captureChatDispatchSource, useStoreChatModelSettings, resolveModelSelectorSelection, isSavedRoleplayConversation) as (scope: {
   sendMessage: (payload: unknown) => Promise<ChatSubmitResult>
   isConnectionReady?: boolean
   stopListening?: () => Promise<void>
@@ -104,9 +109,10 @@ describe("actual compact queued submission outcome", () => {
   it.each([
     {
       status: "failed",
-      errorMessage: "Outcome not confirmed; review recovery"
+      errorMessage: "GET /api/v1/chats/private/messages",
+      recoveryMessage: "The reply could not be confirmed. Review the saved chat before trying again."
     },
-    { status: "skipped", reason: "Choose an available model" }
+    { status: "skipped", reason: "Request scope changed" }
   ] as const)(
     "retains $status text instead of treating a resolved promise as completion",
     async (outcome) => {
@@ -133,8 +139,8 @@ describe("actual compact queued submission outcome", () => {
           id: first.id,
           promptText: "KEEP FIRST",
           status: "blocked",
-          blockedReason:
-            outcome.status === "failed" ? outcome.errorMessage : outcome.reason
+          blockedReason: outcome.status === "failed" ? "dispatch_failed" : "request_config_scope_changed",
+          blockedRecovery: outcome.status === "failed" ? outcome.recoveryMessage : undefined
         },
         { id: second.id, promptText: "NEXT", status: "queued" }
       ])

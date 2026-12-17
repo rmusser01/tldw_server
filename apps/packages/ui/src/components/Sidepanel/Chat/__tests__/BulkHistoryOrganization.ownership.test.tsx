@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event"
 import { ConfigProvider, message } from "antd"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string, fallback?: string) => typeof fallback === "string" ? fallback : key }) }))
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string, fallback?: string | { defaultValue?: string }) =>
+  typeof fallback === "string" ? fallback : fallback?.defaultValue ?? key }) }))
 vi.mock("@/services/folder-api", () => ({ fetchFolders: vi.fn(), fetchKeywords: vi.fn(),
   fetchFolderKeywordLinks: vi.fn(), fetchConversationKeywordLinks: vi.fn(), createFolder: vi.fn(),
   updateFolder: vi.fn(), deleteFolder: vi.fn(), createKeyword: vi.fn(), deleteKeyword: vi.fn(),
@@ -73,13 +74,38 @@ describe("actual history organization dialogs retire nested operations", () => {
   it("shows a retryable owned read error instead of unqualified cached options", async () => {
     const user = userEvent.setup(); const op = operation()
     useFolderStore.setState({ keywords: [{ id: 42, keyword: "Cached private tag", deleted: false }] } as never)
-    vi.mocked(api.fetchFolders).mockResolvedValueOnce({ ok: false, error: "Offline", status: 503 } as never)
+    vi.mocked(api.fetchFolders).mockResolvedValueOnce({ ok: false, error: "Private request detail", status: 401 } as never)
     renderModal(<BulkTagPickerModal {...{ operation: op }} open conversationIds={["owned-chat"]} onClose={vi.fn()} />)
-    await waitFor(() => expect(screen.getByText("Unable to load folders and tags for this account.")).toBeVisible())
+    await waitFor(() => expect(screen.getByText("Could not load tags. Sign in again or check your API key in Settings.")).toBeVisible())
+    expect(screen.queryByText("Private request detail")).not.toBeInTheDocument()
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Retry" }))
     expect(await screen.findByRole("combobox")).toBeVisible()
     expect(api.fetchFolders).toHaveBeenCalledTimes(2)
+  })
+
+  it("retains no options after an account refusal and reads again only for a fresh picker", async () => {
+    const first = operation()
+    const next = operation()
+    const close = vi.fn()
+    const picker = (op: typeof first) => <ConfigProvider theme={{ token: { motion: false } }}>
+      <BulkTagPickerModal operation={op} open conversationIds={["owned-chat"]} onClose={close} />
+    </ConfigProvider>
+    vi.mocked(api.fetchFolders).mockResolvedValueOnce({ ok: false, error: "Private account detail", status: 412 } as never)
+    const view = render(picker(first))
+    await waitFor(() => expect(screen.getByText(
+      "Could not load tags. The active server or account changed. Reopen the page and try again."
+    )).toBeVisible())
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled()
+    expect(useFolderStore.getState().serverDataScope).toBeNull()
+
+    first.isCurrent.mockReturnValue(false)
+    view.rerender(picker(next))
+    expect(await screen.findByRole("combobox")).toBeVisible()
+    expect(api.fetchFolders).toHaveBeenCalledTimes(2)
+    expect(api.fetchFolders).toHaveBeenLastCalledWith(expect.objectContaining({ requestScope: next.requestScope }))
   })
   it("current tag apply retains normal success and captured-account writes", async () => {
     const user = userEvent.setup(); const op = operation(); const close = vi.fn(); const success = vi.fn()
@@ -106,7 +132,10 @@ describe("actual history organization dialogs retire nested operations", () => {
   })
   it("partial tag apply retains selection and retry avoids already acknowledged links", async () => {
     const user = userEvent.setup(); const op = operation(); const close = vi.fn(); const success = vi.fn()
-    vi.mocked(api.linkKeywordToConversation).mockResolvedValueOnce(ok(undefined) as never)
+    vi.mocked(api.linkKeywordToConversation).mockImplementationOnce(async (conversation_id, keyword_id) => {
+      vi.mocked(api.fetchConversationKeywordLinks).mockResolvedValue(ok([{ conversation_id, keyword_id }]) as never)
+      return ok(undefined) as never
+    })
       .mockResolvedValueOnce({ ok: false, status: 503, error: "Try again" } as never)
       .mockResolvedValue(ok(undefined) as never)
     renderModal(<BulkTagPickerModal operation={op} open conversationIds={["good-chat", "retry-chat"]} onClose={close} onSuccess={success} />)
@@ -138,7 +167,7 @@ describe("actual history organization dialogs retire nested operations", () => {
     const input = screen.getByPlaceholderText("New folder name")
     await user.type(input, "Keep this name"); await user.click(screen.getByRole("button", { name: "Add" }))
     await waitFor(() => expect(api.createFolder).toHaveBeenCalledTimes(1))
-    expect(message.error).toHaveBeenCalledWith("Unable to create the folder. Try again.")
+    expect(message.error).toHaveBeenCalledWith("Could not confirm that the folder was created. Check the folder list before trying again.")
     expect(input).toHaveValue("Keep this name")
   })
 

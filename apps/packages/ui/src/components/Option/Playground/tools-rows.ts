@@ -23,8 +23,13 @@ export function sourcesValueLine(
   return { value: parts.join(" · "), reason: i.savedRoleplay && attached ? savedRoleplayBlocked(t) : null }
 }
 
-export function webSearchRowState(i: { on: boolean; sourcesOnly: boolean; savedRoleplay: boolean }, t: TFunction): RowState {
-  const reason = i.sourcesOnly
+export function webSearchRowState(
+  i: { on: boolean; sourcesOnly: boolean; savedRoleplay: boolean; unavailable?: boolean },
+  t: TFunction
+): RowState {
+  const reason = i.unavailable
+    ? t("playground:composer.tools.webSearchUnavailable", "This server doesn't offer web search")
+    : i.sourcesOnly
     ? t("playground:composer.tools.webSearchSourcesOnly", "Can't search the web while answers come only from your sources")
     : i.savedRoleplay
       ? savedRoleplayBlocked(t)
@@ -36,6 +41,11 @@ export function webSearchRowState(i: { on: boolean; sourcesOnly: boolean; savedR
     canTurnOn: i.on || reason === null,
     reason
   }
+}
+
+/** Whether the server offers web search: null only while capabilities load; a failed load counts as no. */
+export function webSearchSupport(loading: boolean, capabilities: { hasWebSearch?: boolean } | null | undefined): boolean | null {
+  return loading ? null : Boolean(capabilities?.hasWebSearch)
 }
 
 export function characterValueLine(i: { name: string | null; sceneOn: boolean }, t: TFunction): string {

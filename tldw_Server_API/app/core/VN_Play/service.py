@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
@@ -128,6 +129,17 @@ _CONFLICT_REPLAY_ERROR_CODES = {
     ERROR_STALE_SCENE_VERSION,
     ERROR_TURN_IN_PROGRESS,
 }
+
+
+@asynccontextmanager
+async def _model_deadline(seconds: int) -> AsyncIterator[None]:
+    """Reject late results even if the adapter suppresses cancellation."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    async with asyncio.timeout_at(deadline) as timeout:
+        yield
+    if timeout.expired() or loop.time() >= deadline:
+        raise TimeoutError
 
 
 class VNPlayTurnAdapter(Protocol):
@@ -846,7 +858,7 @@ class VNPlayService:
     async def _call_turn_model(self, context: VNPlayTurnContext) -> TurnResult:
         """Keep submission and retry on the same budget and failure path."""
         try:
-            async with asyncio.timeout(context.model_timeout_seconds):
+            async with _model_deadline(context.model_timeout_seconds):
                 response = await self.adapter.generate_turn(context)
         except TimeoutError as exc:
             raise VNPlayModelError("model_timeout") from exc
@@ -2611,7 +2623,7 @@ class VNPlayService:
                 usage_context=usage_context,
             )
             try:
-                async with asyncio.timeout(call.model_timeout_seconds):
+                async with _model_deadline(call.model_timeout_seconds):
                     provider_result = await self.generation_adapter.generate(call)
             except TimeoutError as exc:
                 raise VNGenerationAdapterError("model_timeout") from exc

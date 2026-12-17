@@ -54,7 +54,8 @@ is 120 seconds, including when the value is invalid or outside that range.
 
 Each model turn, retry and scripted generation gets a fresh budget. The runtime
 cancels the pending adapter call on expiry and passes the same timeout to the
-chat provider. A remote provider may continue working after local cancellation.
+chat provider. It discards results returned after expiry, even if an adapter
+suppresses cancellation. A remote provider may continue working after local cancellation.
 
 - A timed-out turn releases the session lock and returns retryable HTTP 502
   with `model_failed`. Use `retry-last-turn` with a new idempotency key.

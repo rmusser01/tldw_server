@@ -452,7 +452,9 @@ def _create_story_session_with_completed_branch(
     return story_session_id, branch_id
 
 
+@pytest.mark.parametrize("late_result", [False, True])
 def test_turn_and_retry_deadlines_release_lock_and_allow_fast_retry(
+    late_result: bool,
     client: TestClient,
     chacha_db: CharactersRAGDB,
     session_id: int,
@@ -470,7 +472,8 @@ def test_turn_and_retry_deadlines_release_lock_and_allow_fast_retry(
                 await asyncio.sleep(3)
             except asyncio.CancelledError:
                 cancellations += 1
-                raise
+                if not late_result:
+                    raise
         return {"choices": [{"message": {"content": '{"narration":"Back in the library."}'}}]}
 
     monkeypatch.setattr(vn_play_adapters, "perform_chat_api_call_async", chat)
@@ -504,8 +507,9 @@ def test_turn_and_retry_deadlines_release_lock_and_allow_fast_retry(
     assert timeouts == [1, 1, 1]
 
 
+@pytest.mark.parametrize("late_result", [False, True])
 def test_scripted_deadline_finalizes_attempt_without_advancing(
-    chacha_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch
+    late_result: bool, chacha_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("VN_RUNTIME_MODEL_TIMEOUT_SECONDS", "1")
     cancelled = False
@@ -518,7 +522,8 @@ def test_scripted_deadline_finalizes_attempt_without_advancing(
             await asyncio.sleep(3)
         except asyncio.CancelledError:
             cancelled = True
-            raise
+            if not late_result:
+                raise
         content = '{"schema":"narrative_dialogue","narrative":[{"text":"Too late."}]}'
         return {"choices": [{"message": {"content": content}}]}
 
