@@ -33,22 +33,35 @@ async def _unread_suffix(client: Any, stream: str, after: str, stop_at: int | No
     Redis 6 lacks lag and later versions can report null after trimming.
     Fix the upper bound before paging so producers cannot prolong this read.
     """
-    tail = await client.xrevrange(stream, count=1)
-    if not tail:
-        return 0, None
-    upper = _text(tail[0][0])
     first = None
     total = 0
-    while after != upper and (stop_at is None or total < stop_at):
-        page = await client.xrange(stream, min=next_stream_id(after), max=upper, count=_PAGE_SIZE)
-        if not page:
-            break
-        first = first or _text(page[0][0])
-        total += len(page)
-        after = _text(page[-1][0])
-        if len(page) < _PAGE_SIZE:
-            break
+    try:
+        tail = await client.xrevrange(stream, count=1)
+        if not tail:
+            return 0, None
+        upper = _text(tail[0][0])
+        while after != upper and (stop_at is None or total < stop_at):
+            page = await client.xrange(stream, min=next_stream_id(after), max=upper, count=_PAGE_SIZE)
+            if not page:
+                break
+            first = first or _text(page[0][0])
+            total += len(page)
+            after = _text(page[-1][0])
+            if len(page) < _PAGE_SIZE:
+                break
+    except _READ_ERRORS as exc:
+        logger.debug("Incomplete embedding queue suffix ({})", type(exc).__name__)
     return total, first
+
+
+async def _first_entry(client: Any, stream: str, start: str) -> str | None:
+    """An unavailable age must not discard an already measured depth."""
+    try:
+        entries = await client.xrange(stream, min=start, max="+", count=1)
+        return _text(entries[0][0]) if entries else None
+    except _READ_ERRORS as exc:
+        logger.debug("Embedding queue age unavailable ({})", type(exc).__name__)
+        return None
 
 
 async def _outstanding(client: Any, stream: str, group: str, stop_at: int | None) -> tuple[int, str | None]:
@@ -64,17 +77,20 @@ async def _outstanding(client: Any, stream: str, group: str, stop_at: int | None
     if state is None:
         # Workers create their group at ID 0. Before then every entry is unread.
         depth = await client.xlen(stream)
-        entries = await client.xrange(stream, min="-", max="+", count=1)
-        return depth, _text(entries[0][0]) if entries else None
+        return depth, await _first_entry(client, stream, "-")
 
     pending = int(state["pending"])
     oldest = None
     if pending:
-        summary = await client.xpending(stream, group)
-        # Deliveries after XINFO were already included in its lag.
-        pending = min(pending, int(summary["pending"]))
-        if summary["min"] is not None:
-            oldest = _text(summary["min"])
+        try:
+            summary = await client.xpending(stream, group)
+            # Deliveries after XINFO were already included in its lag.
+            pending = min(pending, int(summary["pending"]))
+            if summary["min"] is not None:
+                oldest = _text(summary["min"])
+        except _READ_ERRORS as exc:
+            # XINFO still supplies a pending count even if XPENDING fails.
+            logger.debug("Embedding pending age unavailable ({})", type(exc).__name__)
 
     after = _text(state["last-delivered-id"])
     if state.get("lag") is None:
@@ -88,9 +104,7 @@ async def _outstanding(client: Any, stream: str, group: str, stop_at: int | None
 
     unread = int(state["lag"])
     if unread and oldest is None:
-        entries = await client.xrange(stream, min=next_stream_id(after), max="+", count=1)
-        if entries:
-            oldest = _text(entries[0][0])
+        oldest = await _first_entry(client, stream, next_stream_id(after))
     return pending + unread, oldest
 
 
