@@ -432,6 +432,7 @@ def _build_standard_request_bundle(
 ) -> ResolvedRequestBundle:
     """Resolve a standard request once and attach endpoint-owned pipeline resources."""
     if current_user is not None or request.strategy == "agentic":
+        # Guard only (401 for an unusable principal); the resolver binds the owner itself.
         _authenticated_retrieval_owner(current_user)
     return rag_transport.build_standard_request_bundle(
         request=request,

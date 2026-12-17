@@ -201,7 +201,10 @@ def resolve_rag_request(
     Resolve a request into a canonical internal payload.
 
     Precedence for profile defaults is explicit request fields over profile values.
-    User IDs are normalized to avoid legacy single-user alias path issues.
+    With an authenticated principal, its id is the storage and feedback owner and the
+    request's user_id/feedback_user_id are ignored; internal callers with no principal
+    keep explicit scoping. User IDs are normalized to avoid legacy single-user alias
+    path issues.
     """
 
     payload = model_dump_compat(request)
