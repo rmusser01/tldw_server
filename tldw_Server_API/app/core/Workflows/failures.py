@@ -19,6 +19,7 @@ _NON_RETRIABLE_REASONS: set[str] = {
 _POLICY_REASONS: set[str] = {
     "acp_governance_blocked",
     "authz_error",
+    LLMPolicyRefusal.failure_code,
     "session_access_denied",
 }
 

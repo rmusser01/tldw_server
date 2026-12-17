@@ -2162,8 +2162,15 @@ class WorkflowEngine:
                         self.db.complete_step_run(step_run_id=str(s["step_run_id"]), status="failed", error="orphan_reaped")
                 except _WF_NONCRITICAL_EXCEPTIONS:
                     pass
-            # terminate_process sleeps its grace: run them side by side, off the event loop (TASK-13920)
-            forced_kills = await asyncio.gather(*(_terminate(s) for s in stale))
+            # terminate_process sleeps its grace: run them side by side, off the event loop (TASK-13920).
+            # ponytail: one default-executor thread per orphan for its grace; a bounded pool if orphans pile up
+            interrupted: asyncio.CancelledError | None = None
+            try:
+                forced_kills = await asyncio.gather(*(_terminate(s) for s in stale))
+            except asyncio.CancelledError as cancel:
+                # The claims hide these rows from every later pass: requeue their runs before stopping
+                # (the worker threads still finish the kills, so whether one was forced is unknown)
+                interrupted, forced_kills = cancel, [False] * len(stale)
 
             for s, forced in zip(stale, forced_kills):
                 sid = s.get("step_run_id")
@@ -2256,6 +2263,8 @@ class WorkflowEngine:
                     self._append_event(rid, "run_requeued", {"step_id": step_id, "step_run_id": target.get("step_run_id")})
                 with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
                     asyncio.create_task(self.continue_run(rid, after_step_id=str(after_step_id), last_outputs=last_outputs, next_step_id=str(step_id)))
+            if interrupted is not None:
+                raise interrupted
         except _WF_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Orphan reaper failed: {e}")
 

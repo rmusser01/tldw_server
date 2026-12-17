@@ -4,6 +4,7 @@ from fastapi import HTTPException
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.Workflows import engine as engine_mod
 from tldw_Server_API.app.core.Workflows.engine import _is_retriable_error, _reason_code_from_error
+from tldw_Server_API.app.core.Workflows.failures import build_failure_envelope
 from tldw_Server_API.app.core.exceptions import AdapterError, LLMPolicyRefusal, LLMQuotaExceededError
 
 
@@ -206,3 +207,8 @@ async def test_only_a_policy_refusal_among_400s_skips_retries(tmp_path, monkeypa
     assert db.get_run(run_id).status == "failed"
     rows = db.list_step_attempts(run_id=run_id, step_id="s1")
     assert [(r["reason_code_core"], bool(r["retryable"])) for r in rows] == [(reason_code, attempts > 1)] * attempts
+
+
+def test_a_refusal_is_a_policy_failure():
+    envelope = build_failure_envelope(LLMPolicyRefusal("Input violates moderation policy"), step_type="prompt")
+    assert (envelope.category, envelope.blame_scope, envelope.retryable) == ("policy", "policy", False)
