@@ -53,6 +53,11 @@ async def test_polling_uses_scoped_read_only_snapshots(
 
     stopped = False
     try:
+        await writer.log_event(
+            event_type=AuditEventType.SECURITY_SCAN,
+            context=AuditContext(user_id="7", ip_address="192.0.2.99"),
+            result="success",
+        )
         await write_event(7)
         if mode == "shared":
             await write_event(8)
@@ -70,15 +75,16 @@ async def test_polling_uses_scoped_read_only_snapshots(
                 response = await client.get("/health/security")
                 assert response.status_code == 200
                 summary = response.json()["summary"]
-                assert summary["total_events"] == summary["failure_events"] == 1
+                assert (summary["total_events"], summary["failure_events"]) == (2, 1)
                 assert summary["top_failing_ips"] == ["192.0.2.7"]
             queries = [s.strip().upper() for s in traced]
+            assert sum(s.startswith("SELECT") for s in queries) == 4
             assert queries and all(s.startswith(("BEGIN", "SELECT", "ROLLBACK", "COMMIT")) for s in queries)
             assert not any("CHAIN_HASH" in s or "EVENT_HASH" in s for s in queries)
 
             during_write, _ = await asyncio.gather(client.get("/health/security"), write_event(7))
             current = during_write.json()["summary"]
-            assert current["total_events"] == current["failure_events"] in (1, 2)
+            assert (current["total_events"], current["failure_events"]) in {(2, 1), (3, 2)}
             during_stop, _ = await asyncio.gather(client.get("/health/security"), writer.stop())
             stopped = True
             assert during_stop.json()["summary"]["failure_events"] == 2

@@ -61,8 +61,8 @@ class _PgSummaryFallbackDb:
 
     async def fetch(self, query: str, *params: object) -> list[dict[str, object]]:
         self.fetch_calls.append((str(query), params))
-        if len(self.fetch_calls) == 1:
-            raise RuntimeError("cache columns missing")
+        if "pg_catalog.pg_attribute" in query:
+            return [{"name": "prompt_tokens"}, {"name": "estimated"}]
         return [
             {
                 "group_value": "openai",
