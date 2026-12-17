@@ -214,11 +214,11 @@ class CharacterRateLimiter:
             pass
         return payload
 
-    def validate_character_limit(self, user_id: int, current_count: int) -> bool:
-        """Check active cards synchronously inside the insert transaction."""
+    def validate_character_limit(self, user_id: int | str, current_count: int) -> bool:
+        """Check active cards synchronously inside the write transaction."""
         return _check_character_limit(user_id, current_count, self._limits)
 
-    async def check_character_limit(self, user_id: int, current_count: int) -> bool:
+    async def check_character_limit(self, user_id: int | str, current_count: int) -> bool:
         return self.validate_character_limit(user_id, current_count)
 
     def check_import_size(self, file_size_bytes: int) -> bool:

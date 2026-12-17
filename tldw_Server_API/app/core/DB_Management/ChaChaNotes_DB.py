@@ -912,6 +912,15 @@ class CharactersRAGDB:
             validate_character_count: Callable[[int], object] | None = None,
         ) -> int | None: ...
 
+        def restore_character_card(
+            self,
+            character_id: int,
+            expected_version: int,
+            *,
+            retention_days: int | None = None,
+            validate_character_count: Callable[[int], object] | None = None,
+        ) -> bool | None: ...
+
         def get_character_card_by_name(self, name: str, *, include_deleted: bool = False) -> dict[str, Any] | None: ...
 
         def add_conversation(

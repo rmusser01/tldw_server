@@ -502,3 +502,29 @@ def test_character_limit_above_ten_thousand_counts_without_loading_cards(
         assert len(reads) == 1 and reads[0].startswith("select count(*)"), reads
     finally:
         db.close_all_connections()
+
+
+def test_restore_requires_a_free_active_slot_after_import(owners, monkeypatch, character_upload):
+    """A refused restore keeps its deleted version until the owner frees capacity."""
+    db = owners.second
+    deleted = db.add_character_card({"name": "Original"})
+    assert db.soft_delete_character_card(deleted, expected_version=1)
+    maximum = len(db.list_character_cards()) + 1
+    db.close_connection()
+    limiter = CharacterRateLimiter(enabled=False, max_characters=maximum)
+    monkeypatch.setattr(character_rate_limiter, "get_character_rate_limiter", lambda: limiter)
+    restore = f"/api/v1/characters/{deleted}/restore"
+    with _client(db, monkeypatch) as client:
+        imported = client.post("/api/v1/characters/import", files=character_upload)
+        assert imported.status_code == 201, imported.text
+        stale = client.post(restore, params={"expected_version": 1})
+        assert stale.status_code == 409, stale.text
+        denied = client.post(restore, params={"expected_version": 2})
+        assert denied.status_code == 403, denied.text
+        assert denied.json()["detail"] == f"Character limit exceeded. Maximum {maximum} characters allowed."
+        removed = client.delete(f"/api/v1/characters/{imported.json()['id']}", params={"expected_version": 1})
+        assert removed.status_code == 200, removed.text
+        restored = client.post(restore, params={"expected_version": 2})
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["version"] == 3
+    assert len(db.list_character_cards()) == maximum

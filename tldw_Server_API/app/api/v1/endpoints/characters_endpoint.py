@@ -1881,7 +1881,8 @@ async def restore_character_endpoint(
         character_id: int = FastAPIPath(..., description="ID of the character to restore.", gt=0),
         expected_version: int = Query(...,
                                       description="Expected current version of the character for optimistic locking."),
-        db: CharactersRAGDB = Depends(get_chacha_db_for_user)
+        db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+        current_user: User = Depends(get_request_user),
 ):
     """
     Restore a soft-deleted character.
@@ -1889,14 +1890,17 @@ async def restore_character_endpoint(
     This endpoint undoes a soft delete, making the character visible and usable again.
     The expected_version must match the current version of the soft-deleted character.
     Restore eligibility is enforced by `CHARACTERS_RESTORE_RETENTION_DAYS` (default: 30).
+    A restore requires a free active character slot under `MAX_CHARACTERS_PER_USER`.
     """
     try:
         retention_days = _get_characters_restore_retention_days()
+        rate_limiter = _character_rate_limiter.get_character_rate_limiter()
         success = restore_character_from_db(
             db,
             character_id,
             expected_version,
             retention_days=retention_days,
+            validate_character_count=lambda count: rate_limiter.validate_character_limit(current_user.id, count),
         )
 
         if not success:

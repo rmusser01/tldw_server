@@ -325,19 +325,26 @@ def restore_character_from_db(
     expected_version: int,
     *,
     retention_days: int | None = None,
+    validate_character_count: CharacterCountValidator | None = None,
 ) -> bool:
     """Restore a soft-deleted character from the database."""
 
     try:
-        success = db.restore_character_card(
-            character_id,
-            expected_version,
-            retention_days=retention_days,
-        )
+        if validate_character_count is None:
+            success = db.restore_character_card(character_id, expected_version, retention_days=retention_days)
+        else:
+            success = db.restore_character_card(
+                character_id,
+                expected_version,
+                retention_days=retention_days,
+                validate_character_count=validate_character_count,
+            )
         if success:
             logger.info("Character ID {} restored successfully.", character_id)
             _invalidate_default_character_cache(db)
         return bool(success)
+    except HTTPException:
+        raise
     except (ConflictError, CharactersRAGDBError) as exc:
         logger.error("Error restoring character {}: {}", character_id, exc)
         raise
