@@ -159,3 +159,17 @@ async def test_claims_reflect_user_allow_deny_overrides_sqlite(tmp_path, monkeyp
     perms = set(principal.permissions or [])
     assert "perm.override.allow" in perms
     assert "perm.base" not in perms
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("auth_kind", ["jwt", "api-key"])
+async def test_effective_permission_resolution_sqlite(tmp_path, monkeypatch, fresh_services, auth_kind):
+    """Check complete and partial revocation through both SQLite authentication paths."""
+    from tldw_Server_API.tests.helpers.effective_permissions import check_permission_resolution
+
+    _base_env(tmp_path, monkeypatch)
+    reset_settings()
+    pool = await get_db_pool()
+    ensure_authnz_tables(Path(pool.db_path))
+    assert pool.pool is None
+    await check_permission_resolution(pool, auth_kind, monkeypatch)
