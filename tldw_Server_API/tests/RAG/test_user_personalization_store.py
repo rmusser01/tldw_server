@@ -87,18 +87,14 @@ def test_personalization_store_save_failure_log_is_sanitized(tmp_path, monkeypat
     store = UserPersonalizationStore("user-1")
     secret_path = store.path
     messages, sink_id = _capture_personalization_logs("DEBUG")
-    original_open = Path.open
 
-    def _raise_open(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
-        _ = (args, kwargs)
-        if self == secret_path:
-            raise OSError(f"cannot write {secret_path}?token=secret-token")
-        return original_open(self, *args, **kwargs)
+    def _raise_replace(_source: str, _target: Path) -> None:
+        raise OSError(f"cannot write {secret_path}?token=secret-token")
 
-    monkeypatch.setattr(Path, "open", _raise_open)
+    monkeypatch.setattr(personalization_store.os, "replace", _raise_replace)
 
     try:
-        store._save()
+        assert store.record_event(event_type="click", doc_id="doc") is False
     finally:
         personalization_store.logger.remove(sink_id)
 
