@@ -39,7 +39,7 @@ const radiusProperty = /^border-(?:(?:top-left|top-right|bottom-left|bottom-righ
 const colorProperty = /^(?:color|background(?:-color|-image)?|(?:border(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?|outline|text-decoration|column-rule)(?:-color)?|(?:box|text)-shadow|fill|stroke|(?:caret|accent|stop|flood|lighting)-color|text-emphasis(?:-color)?)$/
 const colorUtility = /^(text|bg|border(?:-[trblxyse])?|ring(?:-offset)?|outline|divide(?:-[xy])?|placeholder|decoration|fill|stroke|shadow|from|via|to)-(.+)$/
 const layoutUtility = /^(?:-)?(?:[mp][trblxyse]?|space-[xy]|gap(?:-[xy])?|(?:min-|max-)?[wh]|size|inset(?:-[xy])?|top|right|bottom|left|start|end|z|grid-cols|grid-rows|auto-cols|auto-rows)-\[/
-const arbitraryFontSize = /^(?:\d*\.)?\d+(?:px|rem)$/i
+const fixedLength = /^((?:\d*\.)?\d+)(px|rem)$/i
 // Default controls are 28/32/40px. Preserve the 44px touch target (AX-16).
 const controlHeights = new Set([28, 32, 40, 44])
 const controlsByModule = new Map([
@@ -80,15 +80,24 @@ function split(value, separators = /\s/) {
   return parts
 }
 
-/** Compare Tailwind spacing and rem at the design scale's 16px root. */
-export function controlHeightPx(utility) {
-  const base = split(utility, /:/).at(-1)?.value.replace(/^!|!$/g, "") ?? ""
+function fixedLengthPx(value) {
+  const fixed = fixedLength.exec(value)
+  if (!fixed) return undefined
+  return Number(fixed[1]) * (fixed[2].toLowerCase() === "rem" ? 16 : 1)
+}
+
+function utilityHeightPx(base) {
   const step = /^(?:h|min-h|size)-(\d+(?:\.\d+)?)$/.exec(base)?.[1]
   if (step && Object.hasOwn(defaultTheme.spacing, step)) return Number(step) * 4
 
-  const fixed = /^(?:(?:h|min-h|size)-\[(?:length:)?|\[(?:min-)?height:)((?:\d*\.)?\d+)(px|rem)\]$/i.exec(base)
-  if (!fixed) return undefined
-  return Number(fixed[1]) * (fixed[2].toLowerCase() === "rem" ? 16 : 1)
+  const length = /^(?:(?:h|min-h|size)-\[(?:length:)?|\[(?:min-)?height:)(.+)\]$/i.exec(base)?.[1]
+  return length && fixedLengthPx(length)
+}
+
+/** Compare inline lengths and Tailwind spacing at the design scale's 16px root. */
+export function controlHeightPx(value) {
+  const base = split(value, /:/).at(-1)?.value.replace(/^!|!$/g, "") ?? ""
+  return fixedLengthPx(value) ?? utilityHeightPx(base)
 }
 
 function isNamedColor(value) {
@@ -267,12 +276,16 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
     else if (colorProperty.test(property)) colorsIn(value, offset, owner, utility)
     else if (radiusProperty.test(property)) radius(value, offset, owner, utility)
     else if (property === "font-size" && (utility || ast
-      ? arbitraryFontSize.test(value.trim())
+      ? fixedLength.test(value.trim())
       : /^(?:\d*\.)?\d+px$/i.test(value.trim()))) {
       const start = utility ? 0 : value.length - value.trimStart().length
       finding("arbitrary-font-size", utility ?? value.trim(), positionAt(offset)(start), owner)
     }
     else if (layoutProperty.test(property)) {
+      if (controlContext && !utility && (property === "height" || property === "min-height")) {
+        const length = value.trim()
+        checkControlHeight(fixedLengthPx(length), length, positionAt(offset)(value.length - value.trimStart().length), owner)
+      }
       variables(value, offset)
       if (!allowed.has(value.toLowerCase()) && !/^var\(\s*--[\w-]+\s*\)$/.test(value)) finding("layout-value", utility ?? value, positionAt(offset)(0), owner)
     }
@@ -280,6 +293,9 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
 
   // Class expressions can resolve to declarations outside the consuming JSX element.
   let controlContext = false
+  function checkControlHeight(height, value, offset, owner) {
+    if (height && !controlHeights.has(height)) finding("control-height", value, offset, owner)
+  }
   function classes(value, offsetAt, owner, separators = classWhitespace, skip) {
     const parts = split(value, separators)
     for (const part of parts) {
@@ -291,12 +307,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       const control = controlContext &&
         !variants.slice(0, -1).some(part => /^(?:\[|\*|before$|after$|file$)/.test(part.value))
       onUtility?.(base, location(offset).line, control, parts, raw.slice(0, variants.at(-1)?.start ?? 0))
-      if (control) {
-        const height = controlHeightPx(base)
-        if (height && !controlHeights.has(height)) {
-          finding("control-height", raw, offset, owner)
-        }
-      }
+      if (control) checkControlHeight(utilityHeightPx(base), raw, offset, owner)
       if (layoutUtility.test(base)) {
         const value = base.slice(base.indexOf("[") + 1, base.lastIndexOf("]")).replace(/_/g, " ")
         variables(value, () => offset)
@@ -321,7 +332,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       const match = base.match(colorUtility)
       if (!match) continue
       const color = split(match[2], /\//)[0]?.value ?? ""
-      if (match[1] === "text" && arbitraryFontSize.test(color.match(/^\[(?:length:)?(.+)\]$/)?.[1] ?? "")) {
+      if (match[1] === "text" && fixedLength.test(color.match(/^\[(?:length:)?(.+)\]$/)?.[1] ?? "")) {
         finding("arbitrary-font-size", raw, offset, owner)
         continue
       }
@@ -715,10 +726,10 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
         if (name === undefined) { unresolved(prop, "style key"); return null }
         if (overwritten.has(name)) continue
         overwritten.add(name)
-        if (!ts.isPropertyAssignment(prop)) { unresolved(prop, "style property"); continue }
+        if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) { unresolved(prop, "style property"); continue }
         const property = name.startsWith("--") ? name : kebab(name)
         if (property !== "font-size" && !property.startsWith("--") && !colorProperty.test(property) && !radiusProperty.test(property) && !layoutProperty.test(property)) continue
-        styleValue(prop.initializer, property, nextVisited)
+        styleValue(ts.isShorthandPropertyAssignment(prop) ? prop.name : prop.initializer, property, nextVisited)
       }
       return overwritten
     }
@@ -791,13 +802,11 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
         } else if (ts.isPropertyAssignment(prop)) value = prop.initializer
         else if (ts.isShorthandPropertyAssignment(prop)) value = prop.name
         else { unresolved(prop, "JSX prop"); continue }
+        controlContext = (name === "style" || name === "className" || name === "class") && (isControl(tag, type) || importedControl(node.parent.tagName))
         if (name === "style") styleExpression(value)
         else if (name === "classNames") classExpression(value, new Set(), "slots")
-        else {
-          controlContext = (name === "className" || name === "class") && (isControl(tag, type) || importedControl(node.parent.tagName))
-          classExpression(value)
-          controlContext = false
-        }
+        else classExpression(value)
+        controlContext = false
       }
     }
     const compositionCalls = []

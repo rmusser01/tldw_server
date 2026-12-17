@@ -361,6 +361,46 @@ it("checks inline rem sizes without flagging relative, themed or overridden styl
   ])
 })
 
+it("checks fixed React heights on controls after resolving spreads and overrides", () => {
+  const source = [
+    'import { Button as Action } from "antd"',
+    'const compact = { minHeight: 26 }',
+    'const field = { type: "search", style: compact }',
+    'const view = <>',
+    '<span style={compact} />',
+    '<input {...field} />',
+    '<Action style={{ height: dense ? " 2.25rem " : 40 }} />',
+    '<button style={{ ...compact, minHeight: 32, height: "30px" }} />',
+    '<select style={{ height: 28, minHeight: "2.5rem" }} />',
+    '<button style={{ height: 44, minHeight: 48, maxHeight: 24 }} />',
+    '<button style={{ height: "var(--size)", minHeight: "80%" }} />',
+    '<input type="checkbox" style={{ height: 16 }} />',
+    '<div style={{ height: 22 }}><svg style={{ height: 14 }} /></div>',
+    '</>'
+  ].join("\n")
+  expect(collectCandidates(source).scaleViolations).toEqual([
+    "packages/ui/src/fixture.tsx:2 26px",
+    "packages/ui/src/fixture.tsx:7 2.25rem",
+    "packages/ui/src/fixture.tsx:8 30px"
+  ])
+})
+
+it("checks shorthand style properties without confusing CSS values and utility classes", () => {
+  const source = [
+    'const height = 30',
+    'const minHeight = "1.5rem"',
+    'const view = <>',
+    '<button style={{ height, minHeight: 32 }} />',
+    '<select style={{ minHeight }} />',
+    '<button className="24px" style={{ height: "h-9" }} />',
+    '</>'
+  ].join("\n")
+  expect(collectCandidates(source).scaleViolations).toEqual([
+    "packages/ui/src/fixture.tsx:1 30px",
+    "packages/ui/src/fixture.tsx:2 1.5rem"
+  ])
+})
+
 it("checks explicit compact heights against the same scale as spacing utilities", () => {
   const source = [
     'const action = "min-h-[26px]"',

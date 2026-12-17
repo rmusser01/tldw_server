@@ -50,6 +50,23 @@ describe("syntax-aware drift rules", () => {
     ])
   })
 
+  it("reports inline control heights alongside layout findings only on control roots", () => {
+    const source = [
+      'const view = <>',
+      '  <button style={{ height: 24 }} />',
+      '  <summary style={{ minHeight: "1.5rem" }} />',
+      '  <span style={{ height: 24 }} />',
+      '  <button className="[&>svg]:[height:16px]" />',
+      '</>'
+    ].join("\n")
+    const findings = analyze(source).findings
+    expect(findings.filter(f => f.rule === "control-height").map(f => [f.value, f.line])).toEqual([
+      ["24px", 2],
+      ["1.5rem", 3]
+    ])
+    expect(findings.filter(f => f.rule === "layout-value").map(f => f.line)).toEqual([2, 3, 4, 5])
+  })
+
   it("reviews HTML control heights while preserving touch targets and existing layout findings", () => {
     const html = [
       '<input class="h-9"><input type="radio" class="size-5">',
