@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -166,6 +167,54 @@ def test_computed_default_model_settings_survive_reload(studio, provider, run_as
     assert created["config"] == expected and created["model_configs"] == [expected]  # nosec B101
     assert reads(studio, created["id"]) == (created, created)  # nosec B101
     assert all(call["model"] == expected["model"] for call in provider) and len(provider) == 2  # nosec B101
+
+
+@pytest.mark.parametrize("run_async", [False, True])
+def test_manual_only_public_evaluation_preserves_null_grades(studio, provider, monkeypatch, run_async):
+    if run_async:
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.setattr(endpoint._testing, "is_test_mode", lambda: False)
+    manual = studio.db.create_reviewed_case(
+        studio.identity["project_id"],
+        {"name": "Review answer", "inputs": {"word": "red"}},
+        {
+            "capture_uuid": str(uuid4()),
+            "source_prompt_id": studio.identity["prompt_id"],
+            "grading_mode": "human_review",
+        },
+        creator="1",
+        limit=10,
+    )
+    response = studio.client.post(
+        URL,
+        json={
+            **studio.identity,
+            "test_case_ids": [manual["id"]],
+            "run_async": run_async,
+            "config": {"provider": "ollama", "model": "local-model"},
+        },
+    )
+    assert response.status_code == 200, response.text
+    created = response.json()
+    assert created["status"] == ("running" if run_async else "completed")
+    detail, listed = reads(studio, created["id"])
+    assert listed == detail
+    assert detail["status"] == "completed"
+    assert (
+        detail["metrics"]
+        == detail["aggregate_metrics"]
+        == {
+            "average_score": None,
+            "total_tests": 1,
+            "passed": 0,
+            "failed": 0,
+            "unscored": 1,
+            "pass_rate": None,
+        }
+    )
+    if not run_async:
+        assert created == detail
+    assert len(provider) == len(detail["test_run_ids"]) == 1
 
 
 @pytest.mark.parametrize("mode", ["sync", "background", "inline-background"])

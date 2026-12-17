@@ -1,6 +1,6 @@
 # Chat composer Tools: rows that show value and lifetime
 
-Date: 2026-12-11. Status: approved as the next stepping stone; more iteration is expected after it ships.
+Date: 2026-12-11. Status: all four stages built (Stage 4 on `feat/chat-composer-tools-stage4`); more iteration is expected after it ships.
 
 Mockups: `assets/chat-composer-tools-rows/` (`mockup.html` is the source; the PNGs are its renders, and `0-today.png` is the panel as it ships today).
 
@@ -133,17 +133,31 @@ Sections, applied together, with Saved setups in the footer:
 
 1. **Which values are sent.** Order becomes: this chat's value, then saved per-model settings (`modelSettings:<id>`), then device defaults, then built-in defaults, all with `??`. Saved per-model settings act as the starting point, not an override, so the "override" value line is not needed. In saved character chats the Style row writes the chat's existing generation override (`chatGenerationOverride`), so it stays one setting.
 2. **A new chat's Style.** No preset is applied. Users who never touch Style send exactly what they send today; the row shows "Model default" and no chip.
-3. **Instructions are per chat.** A new chat starts from the existing default prompt (`systemPromptForNonRagOption`), shown as "Default" and edited under Defaults for new chats. Save in the sheet writes only to this chat. Today's typed prompt lives in an in-memory, per-model store, so nothing saved is lost. Other Advanced fields keep their current scopes, which that window already labels. In saved character chats the sheet notes "Sent after Ada's character prompt".
+3. **Instructions are per chat.** A new chat starts from the existing default prompt (`systemPromptForNonRagOption`), shown as "Default" and edited under Defaults for new chats. Save in the sheet writes only to this chat. Today's typed prompt lives in an in-memory, per-model store, so nothing saved is lost. Other Advanced fields keep their current scopes, which that window already labels. In saved character chats the instructions replace the character's own prompt, and the sheet says so (Stage 3, plan call 10).
 4. **Stage order.** The sheets ship before the panel rows. Each sheet replaces today's window behind today's button, so nothing is half-moved between PRs, and CC-08 and the Playwright specs change once per home.
 5. **Chips.** See "Status chips".
 6. **Web search note.** The result count comes from each message's stored sources, so it survives a reload. The failure flag is stored with the message locally; server-synced copies don't carry it.
 
 ## Stages
 
-1. Bugs 1 to 6.
-2. Instructions sheet and Insert saved prompt. The sheet replaces the System prompts window, and the Prompt picker leaves the panel.
-3. Character & scene sheet. It replaces the Role-play setup drawer, and Avatar moves into it.
-4. Panel rows, lifetimes, chips, Modes removal, inline Style, and the remaining moves.
+1. Bugs 1 to 6. Shipped in PR #4636.
+2. Instructions sheet and Insert saved prompt. The sheet replaces the System prompts window, and the Prompt picker leaves the panel. Shipped in PR #4729.
+3. Character & scene sheet. It replaces the Role-play setup drawer, and Avatar moves into it. Shipped in PR #4821.
+4. Panel rows, lifetimes, chips, Modes removal, inline Style, and the remaining moves. Built on `feat/chat-composer-tools-stage4`, together with Stage 3's ten deferred review findings. Plan: `plans/2026-12-11-chat-composer-tools-rows-stage-4.md`.
+
+### Stage 4 as built: where it differs from this document
+
+The plan's "Calls made for this stage" (calls 1 to 19) settle what this document left open. The ones that change or sharpen a decision above:
+
+- **Per-chat values** (calls 1 to 5). Web search, Model tools and Style are kept per chat in a local `chatToolStates` table, keyed like Compare's. They don't sync, so another device opens that chat with defaults. Chats saved before Stage 4 open with web search off, Model tools Off and Style at the model default.
+- **Style** (call 6). A segment shows as selected only when this chat's values match a preset. Saved character chats write the chat's generation override, and read "Character default" while it is off.
+- **Sources** (call 7). "Answer only from my sources" is the existing answer mode (`chatMode === "rag"`). While it is on, Web search can't be turned on and its chip hides.
+- **Blocked options** (call 8). An option that Send would refuse in this chat is disabled where it is turned on, with the reason. One that is already on can always be turned off.
+- **Moves** (calls 9 to 12, 18). The token meter sits in the bottom bar. Markdown formatting and Default instructions join Settings › Chat, which gets a Default instructions editor. Compare starts from the model picker's footer. /chat titles the Advanced window "Advanced model settings"; the side panel keeps its title.
+- **Answer notes and Retry with search** (calls 13 and 14). Retry asks the question again as a new message with web search on (the user chose this on 2026-12-12). While web search is on, Regenerate is disabled and says why. The notes show only in /chat.
+- **Copy** (call 15 and the repo's copy check). The tool choices read Off, Auto and Always. Labels can't say "MCP", so the Model tools line reads "12 tools available" and the chip reads "Model tools · Auto".
+- **Model tools menu.** It keeps the old popover's "Tool run: …" line (pending approval, running, done), so /chat still says when a tool call waits for approval.
+- **Unchanged storage** (call 17). Sources, Character & scene and Compare keep their current storage.
 
 ## Left to the builder
 

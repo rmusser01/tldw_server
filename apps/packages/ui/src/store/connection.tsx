@@ -15,6 +15,7 @@ import {
 } from "@/services/tldw/browser-networking"
 import { getRuntimeSingleUserApiKeyOverride, isCookieSessionConfigInvalidated } from "@/services/tldw/runtime-auth-override"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
+import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
 import { resolveBrowserRequestTransport } from "@/services/tldw/request-core"
 import { isPlaceholderApiKey } from "@/utils/api-key"
 import {
@@ -452,7 +453,7 @@ type ConnectionStore = {
   enableOfflineBypass: () => Promise<void>
   disableOfflineBypass: () => Promise<void>
   beginOnboarding: () => Promise<void>
-  restartOnboarding: () => Promise<void>
+  restartOnboarding: () => Promise<void | "speech-preferences-not-cleared">
   setConfigPartial: (config: Partial<TldwConfig>) => Promise<void>
   testConnectionFromOnboarding: () => Promise<void>
   setDemoMode: () => void
@@ -1096,8 +1097,22 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
 
   async restartOnboarding() {
     invalidateConnectionAuthority()
+    const revision = getAuthConnectionRevision()
     const prev = get().state
+    const { captureTtsPreferenceScope, removeCurrentTtsBackendPreferences } =
+      await import("@/services/settings/tts-backend-preferences")
+    const outgoing = await captureTtsPreferenceScope().catch(() => null)
+    if (revision !== getAuthConnectionRevision()) return
+    const speechCleanupSucceeded = outgoing
+      ? await removeCurrentTtsBackendPreferences(outgoing).then(() => true, () => false)
+      : false
+    const ownerUnverified = speechCleanupSucceeded && !outgoing?.[1] &&
+      !isHostedTldwDeployment() && (await tldwConfigService.getConfig().catch(() => undefined)) !== null
+    if (revision !== getAuthConnectionRevision()) return
     await tldwConfigService.clearManualSingleUserCredentials()
+    if (typeof window !== "undefined" && revision === getAuthConnectionRevision()) {
+      window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed", { detail: { kind: "onboarding-reset" } }))
+    }
     await setFirstRunCompleteFlag(false)
     set({
       state: {
@@ -1118,6 +1133,7 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
         knowledgeError: null
       }
     })
+    if (!speechCleanupSucceeded || ownerUnverified) return "speech-preferences-not-cleared"
   },
 
   async setConfigPartial(config: Partial<TldwConfig>) {
@@ -1329,12 +1345,12 @@ if (typeof window !== "undefined") {
   })
 
   // Expose for Playwright tests and debugging only.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_useConnectionStore = useConnectionStore
 
   // Optional helper so tests can derive the UX state from a raw
   // ConnectionState snapshot without re‑implementing the logic.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_deriveUx = (state: any) => {
     try {
       return deriveConnectionUxState(state as ConnectionState)
@@ -1344,7 +1360,7 @@ if (typeof window !== "undefined") {
   }
 
   // Allow tests to flip the offline bypass without rebuilding the extension.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_enableOfflineBypass = async () => {
     try {
       await useConnectionStore.getState().enableOfflineBypass()
@@ -1354,7 +1370,7 @@ if (typeof window !== "undefined") {
     }
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_disableOfflineBypass = async () => {
     try {
       await useConnectionStore.getState().disableOfflineBypass()
@@ -1365,7 +1381,7 @@ if (typeof window !== "undefined") {
   }
 
   // Allow tests to force the unconfigured/waiting state without network calls.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_forceUnconfigured = async () => {
     try {
       if (typeof chrome !== "undefined" && chrome?.storage?.local) {

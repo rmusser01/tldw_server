@@ -3,6 +3,7 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 import { useNavigate } from "react-router-dom"
 
+import { markdownLineToPlainText } from "@/utils/plain-text-preview"
 import {
   buildServerChatPath,
   planServerChatNavigation
@@ -28,18 +29,24 @@ const readNoteRows = (response: unknown): Array<Record<string, unknown>> => {
 
 const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "")
 
-/** A search snippet's segments as one line of plain text (NL-07). */
-const snippetText = (snippet: unknown): string =>
-  Array.isArray(snippet)
-    ? snippet
-        .map((segment) => {
-          const value = segment && typeof segment === "object" ? (segment as { text?: unknown }).text : null
-          return typeof value === "string" ? value : ""
-        })
-        .join("")
-        .replace(/\s+/g, " ")
-        .trim()
-    : ""
+/** Format the server's search excerpt while keeping its matched text visible (NL-07). */
+const snippetText = (snippet: unknown): string => {
+  if (!Array.isArray(snippet)) return ""
+
+  const segments = snippet as Array<{ text?: unknown; match?: unknown } | null>
+  const excerpt = segments
+    .map((segment) => typeof segment?.text === "string" ? segment.text : "")
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim()
+
+  const plain = markdownLineToPlainText(excerpt)
+  const hidesMatch = segments.some(
+    (segment) => segment?.match === true && !plain.includes(text(segment.text))
+  )
+
+  return plain && !hidesMatch ? plain : excerpt
+}
 
 /**
  * The web palette's content providers (XP-06 slice 1): saved chats and notes

@@ -13,10 +13,15 @@ from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
 
+def casefold_keyword_spelling(display: str) -> str:
+    """Fold the given display spelling for protocols that preserve its Unicode form."""
+    return display.casefold()
+
+
 def normalize_keyword_identity(display: str) -> str:
     """Return the portable keyword identity used by every database backend: NFC plus casefold."""
 
-    return unicodedata.normalize("NFC", display.strip()).casefold()
+    return casefold_keyword_spelling(unicodedata.normalize("NFC", display.strip()))
 
 
 def dedupe_keywords(values: Iterable[object]) -> list[str]:

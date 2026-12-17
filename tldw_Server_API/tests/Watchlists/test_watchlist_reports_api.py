@@ -276,6 +276,43 @@ def test_same_second_report_sidecars_keep_their_own_evidence(client_with_user, m
         assert client.get(f"/api/v1/watchlists/outputs/{output_id}/evidence").json() == snapshot
 
 
+def test_overlapping_output_requests_for_one_run_get_distinct_versions(client_with_user, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from tldw_Server_API.app.api.v1.endpoints import watchlists
+
+    seed = _seed_report_case(client_with_user)
+    # Initialize the dependency databases and verify rejected input consumes no number.
+    invalid = client_with_user.post(
+        "/api/v1/watchlists/outputs", json={"run_id": seed["run_id"], "template_version": 1}
+    )
+    assert invalid.status_code == 400
+    render = watchlists._render_default_markdown
+    both_rendering = Barrier(2)
+
+    def overlapping_render(*args, **kwargs):
+        both_rendering.wait(timeout=10)
+        return render(*args, **kwargs)
+
+    def publish(_):
+        # Each connection owns an event loop; the fixture runs the single app lifespan.
+        client = TestClient(client_with_user.app)
+        try:
+            result = client.post("/api/v1/watchlists/outputs", json={"run_id": seed["run_id"], "format": "md"})
+            assert result.status_code == 200, result.text
+            return result.json()
+        finally:
+            client.close()
+
+    monkeypatch.setattr(watchlists, "_render_default_markdown", overlapping_render)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outputs = list(pool.map(publish, range(2)))
+    assert sorted(o["metadata"]["version"] for o in outputs) == [1, 2]
+    assert all(o["title"].endswith(f"-Output-{o['metadata']['version']}") for o in outputs)
+    assert len({o["id"] for o in outputs}) == 2
+
+
 def test_create_output_persists_immutable_report_evidence_and_readiness_endpoints(client_with_user):
     client = client_with_user
     seeded = _seed_report_case(client)
@@ -425,3 +462,81 @@ def test_output_evidence_rejects_non_watchlists_and_cross_user_artifacts(client_
     user_state["id"] = 888
     cross_user_response = client.get(f"/api/v1/watchlists/outputs/{int(foreign.id)}/evidence")
     assert cross_user_response.status_code == 404, cross_user_response.text
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_explicit_selection_never_falls_back_or_drops_missing_items(
+    client_with_user: TestClient, empty: bool
+) -> None:
+    """An empty or partially unavailable selection cannot produce a different report."""
+    seeded = _seed_report_case(client_with_user)
+    response = client_with_user.post(
+        "/api/v1/watchlists/outputs",
+        json={
+            "run_id": seeded["run_id"],
+            "item_ids": [] if empty else [*seeded["included_item_ids"], 987654321],
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "items_not_found"
+
+
+def test_combined_report_preserves_order_scope_and_private_evidence(
+    client_with_user: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explicit multi-run selection cannot inherit a monitor's delivery or enrichment."""
+    from unittest.mock import AsyncMock, Mock
+
+    from tldw_Server_API.app.api.v1.endpoints import watchlists
+    from tldw_Server_API.app.core.Watchlists import audio_briefing_workflow
+
+    client = client_with_user
+    seeded = _seed_report_case(client)
+    scope = seeded["watchlist"]["id"]
+    db = WatchlistsDatabase.for_user(888)
+    source = _create_source(client, label="third", watchlist_id=scope)
+    job = _create_job(client, watchlist_id=scope, source_ids=[source["id"]])
+    run = db.create_run(job["id"], status="finished")
+    extra = db.record_scraped_item(
+        run_id=run.id, job_id=job["id"], source_id=source["id"], media_id=None, media_uuid=None,
+        url="https://third.example/story", title="Third story", summary="Another article",
+        content="Article body", published_at=None, tags=[], status="ingested",
+    )
+    notify = Mock()
+    audio = AsyncMock()
+    monkeypatch.setattr(watchlists, "NotificationsService", notify)
+    monkeypatch.setattr(audio_briefing_workflow, "trigger_audio_briefing", audio)
+    db.update_job(seeded["job"]["id"], {"output_prefs_json": json.dumps({
+        "generate_audio": True, "tts_brief": {"enabled": True},
+        "deliveries": {"email": {"enabled": True}, "chatbook": {"enabled": True}},
+        "template_name": "unavailable-template",
+    })})
+    ids = [extra.id, seeded["included_item_ids"][0]]
+    path = "/api/v1/watchlists/outputs"
+    legacy = {"run_id": seeded["run_id"], "item_ids": ids}
+    assert client.post(path, json=legacy).json()["detail"] == "items_must_belong_to_run"
+    request = {**legacy, "selection_watchlist_id": scope}
+    created = client.post(path, json=request)
+    assert created.status_code == 200, created.text
+    output = created.json()
+    assert output["title"] == f"Combined report {output['version']}"
+    assert output["metadata"]["item_ids"] == ids
+    assert "delivery_plan" not in output["metadata"]
+    notify.return_value.deliver_email.assert_not_called()
+    notify.return_value.deliver_chatbook.assert_not_called()
+    audio.assert_not_called()
+    snapshot = client.get(f"{path}/{output['id']}/evidence").json()["snapshot"]
+    assert snapshot["excluded_items"] == []
+    assert [(item["id"], item["run_id"], item["job_id"]) for item in snapshot["included_items"]] == [
+        (extra.id, run.id, job["id"]),
+        (ids[1], seeded["run_id"], seeded["job"]["id"]),
+    ]
+    assert snapshot["included_items"][0]["source_name"] == "third feed"
+    for patch in (
+        {"item_ids": None}, {"item_ids": [extra.id]}, {"item_ids": ids * 2},
+        {"generate_audio": True}, {"summarize": True}, {"deliveries": {"email": {"enabled": True}}},
+    ):
+        assert client.post(path, json={**request, **patch}).status_code in {400, 422}
+    other = _create_watchlist(client, domain="news")
+    db.update_job(job["id"], {"watchlist_id": other["id"]})
+    assert client.post(path, json=request).status_code == 400

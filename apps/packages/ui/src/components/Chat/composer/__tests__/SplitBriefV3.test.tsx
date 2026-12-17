@@ -36,7 +36,7 @@ describe("SplitBriefV3", () => {
 
   it("renders the brief section label at desktop density", () => {
     render(<SplitBriefV3 {...minimalProps} density="desktop" />)
-    expect(screen.getByText("Brief")).toBeTruthy()
+    expect(screen.getByText("Brief")).toHaveClass("text-label")
   })
 
   it("hides the brief section label at compact density", () => {
@@ -96,7 +96,7 @@ describe("SplitBriefV3", () => {
     expect(screen.getByRole("button", { name: "Attach" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "Mention" })).toBeTruthy()
     expect(screen.getByLabelText(/of 8K tokens used/i)).toBeTruthy()
-    expect(screen.getByText(/\$0\.003/)).toBeTruthy()
+    expect(screen.getByText(/\$0\.003/)).toHaveClass("text-caption")
   })
 
   it("hides the cost label at compact density to save space", () => {

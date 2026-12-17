@@ -80,6 +80,8 @@ export interface UseComposerQueueOptions {
    * state on the queue head item.
    */
   sendQueuedRequest: (item: QueuedRequest, assertDispatchReady: () => void) => Promise<void>
+  /** Convert a request failure to localized recovery for the blocked row. */
+  describeDispatchError?: (error: unknown) => string
   /** Refuse a late result that belongs to a replaced composer/conversation. */
   canCommitDispatchResult?: () => boolean
 
@@ -168,6 +170,7 @@ export function useComposerQueue(
     queuedMessages,
     setQueuedMessages,
     sendQueuedRequest,
+    describeDispatchError,
     canCommitDispatchResult,
     stopStreamingRequest,
     resolveConversationId,
@@ -185,6 +188,7 @@ export function useComposerQueue(
     queue: queuedMessages,
     setQueue: setQueuedMessages,
     sendQueuedRequest,
+    describeDispatchError,
     canCommitDispatchResult,
     stopStreamingRequest
   })

@@ -303,9 +303,7 @@ from tldw_Server_API.app.core.Research.service import ResearchService
 
 # Completion schemas centralized in schemas/chat_session_schemas.py
 from tldw_Server_API.app.core.Streaming.streams import SSEStream
-from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
-    conversation_sync_payload as _conversation_sync_payload,  # the old name, kept for its importers
-)
+from tldw_Server_API.app.core.Sync.v2.chat_first_link import conversation_payload as _conversation_sync_payload
 from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
     conversation_tombstone_payload,
 )
@@ -321,9 +319,11 @@ from tldw_Server_API.app.core.Sync.v2.server_origin import (
     capture_applied_server_origin_write,
     capture_server_origin_mutation,
     delete_unenrolled_server_origin_objects,
-    get_active_server_origin_sync_service_for_user,
     server_origin_object_id,
     server_origin_stable_key,
+)
+from tldw_Server_API.app.core.Sync.v2.server_origin import (
+    get_active_chat_server_origin_sync_service_for_user as get_active_server_origin_sync_service_for_user,
 )
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.testing import is_test_context, is_truthy
@@ -6779,6 +6779,7 @@ async def _complete_roleplay_resume(
     db: CharactersRAGDB,
     current_user: User,
     http_request: Request | None,
+    http_response: Response | None,
 ) -> CharacterChatCompletionV2Response:
     """Dispatch saved behavior, then retain the reply even when its commit is refused."""
     from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
@@ -6801,6 +6802,8 @@ async def _complete_roleplay_resume(
             owner_client_id=str(current_user.id),
         )
         if "completed" in prepared:
+            if http_response is not None:
+                http_response.headers["Idempotency-Replayed"] = "true"
             return CharacterChatCompletionV2Response.model_validate(prepared["completed"])
         if _active_chat_sync_service(current_user, ConversationScopeParams()) is not None:
             raise RoleplayResumeConflictError("resume_sync_unsupported")
@@ -6894,8 +6897,9 @@ async def _complete_roleplay_resume(
         )
         if _is_character_lazy_stream(result):
             await _close_character_provider_stream(result, owned_cleanup=True)
-        content = _roleplay_nonstream_text(result)
-        if content is None:
+        completion = resolve_character_emote_completion(_roleplay_nonstream_text(result) or "")
+        content = completion.clean_text
+        if not content.strip():
             raise HTTPException(
                 status_code=502,
                 detail="The provider returned no usable assistant text.",
@@ -6916,7 +6920,7 @@ async def _complete_roleplay_resume(
         unsaved_reason = "reply_too_large" if len(content) > MAX_PERSIST_CONTENT_LENGTH else None
         if unsaved_reason is None:
             try:
-                receipt = await await_owned_worker(
+                receipt, replayed = await await_owned_worker(
                     run_in_threadpool(
                         db.conversation_resume_store.commit_roleplay_resume_generation,
                         chat_id,
@@ -6924,6 +6928,7 @@ async def _complete_roleplay_resume(
                         content,
                         owner_client_id=str(current_user.id),
                         validate_message_count=validate_persist,
+                        emote_events=completion.emote_events,
                     )
                 )
             except RoleplayResumeConflictError as exc:
@@ -6941,6 +6946,8 @@ async def _complete_roleplay_resume(
                 )
                 unsaved_reason = "persistence_unavailable"
             else:
+                if http_response is not None:
+                    http_response.headers["Idempotency-Replayed"] = "true" if replayed else "false"
                 return CharacterChatCompletionV2Response.model_validate(receipt)
         context = prepared["context"]
         return CharacterChatCompletionV2Response.model_validate(
@@ -6953,6 +6960,7 @@ async def _complete_roleplay_resume(
                 "user_message_id": contract["input_message_id"],
                 "assistant_message_id": None,
                 "assistant_content": content,
+                "mood_label": completion.mood_label,
                 "speaker_character_id": context["character_id"],
                 "speaker_character_name": context["card"]["name"],
                 "lorebook_diagnostics": context.get("lorebook_diagnostics"),
@@ -6993,6 +7001,7 @@ async def character_chat_completion(
     current_user: User = Depends(get_request_user),
     background_tasks: BackgroundTasks = None,
     http_request: Request = None,
+    http_response: Response = None,
 ):
     """Perform a character chat completion using configured providers and persist results optionally.
 
@@ -7023,6 +7032,7 @@ async def character_chat_completion(
                 db,
                 current_user,
                 http_request,
+                http_response,
             )
 
         # Validate and ownership

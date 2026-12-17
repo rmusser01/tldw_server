@@ -1,10 +1,10 @@
 # Shared visual states for character emotes and Persona Buddy
 
-Status: Proposed
+Status: First slice implemented in TASK-16415, shell and provider support in TASK-16459
 Date: 2026-12-12
 Backlog: TASK-15084
 
-## Current behavior
+## Behavior before implementation
 
 The two character-chat hooks use [the same streaming parser](../../../apps/packages/ui/src/hooks/chat/character-emote-stream.ts). It removes standalone `Emote:` directives outside code fences, drops consecutive duplicate labels and emits up to five requests per response. The hooks store the cleaned text, final mood and event offsets. The [message portrait](../../../apps/packages/ui/src/components/Common/Playground/Message.tsx) prefers the resolved Visual Identity image, then the character mood image, then the base avatar. Explicit mood takes precedence over text inference.
 
@@ -51,8 +51,23 @@ Keep one presentation transport per turn. A turn that advertises the tool uses a
 2. Connect the native turn producer to the independent Buddy through an in-memory subscriber in the same UI instance. Match the subscriber's exact owned attachment and revision for every event and settlement. Check missing and reserved states, the most recent cue, busy-to-idle timing, delayed raster loads, Stop, retry, account and route changes, and a new turn replacing an earlier pending cue.
 3. Exercise native streaming and saved Roleplay completion through the mounted message portrait, Visual Identity stage and independent Buddy on WebUI and extension Options. Check one eligible conversation attachment and controls for an unrelated character, a workspace attachment and an unbound Persona shell. Prove that raw directives do not enter native saved content and that focus, position and normal Buddy output stay intact. Keep raster and video fallback tests on the existing Persona shell as compatibility controls.
 
-This design task ends with the proposal and plan. Runtime changes belong in their own implementation change.
+## Implementation notes
+
+TASK-16415 implements the text directive path. Native Chat streams the original deltas for local parsing. The server cleans complete and interrupted replies and stores UTF-16 offsets with the selected message. The client checks the terminal success signal, saved message, owner, input parent and event sequence before releasing a cue.
+
+Saved Roleplay writes the emote metadata in the same transaction as the answer. A fresh saved response carries an explicit false value in the Idempotency-Replayed header. Replayed receipts carry true. An absent header leaves live playback disabled. The response body and recovery journal carry no reusable playback permission.
+
+A fork uses its own conversation-bound snapshot address. The receipt’s historical source card cannot receive the fork’s cue. Regenerate and Continue keep the selected reply visible until settlement and clean character recovery text without playing a new reaction.
+
+TASK-16449 adds a [browser regression and recovery guide](../../Code_Documentation/Buddy_Legacy_Emote_Recovery.md) for the versioned edit and strict fork behavior from TASK-16432. The browser test covers WebUI and extension Options against saved Roleplay with a deterministic provider.
+
+## Optional reactions in TASK-16459
+
+- The [Persona shell](../plans/2026-12-14-persona-shell-character-emotes.md) receives ephemeral reactions only after the owner links that Persona to the open character conversation. A fork requires its own link.
+- The [provider tool](../plans/2026-12-14-scoped-set-visual-state.md) requires both server enablement and a separate user choice to share the displayed expression names. Eligible Playground messages then use native streaming. The active turn keeps its negotiated mode through settlement.
 
 ## ADR check
 
-ADR required: no for this design. The proposed slice uses the existing owner-bound history and emote metadata contracts. [ADR-049](../../ADR/049-chat-history-selection-ownership.md) governs native settlement, [ADR-046](../../ADR/046-persona-live-conversation-and-voice-runtime.md) governs Live, and [ADR-149](../../ADR/149-persona-video-packs-require-reviewed-raster-fallback.md) governs media fallback. A change to native history ownership or a provider-facing tool requires a separate ADR assessment.
+The original slice reused existing contracts. ADR required: yes for the follow-up. [ADR-334](../../ADR/334-persona-shell-links.md) governs the temporary link and [ADR-333](../../ADR/333-visual-state-tool.md) governs provider negotiation.
+
+[ADR-049](../../ADR/049-chat-history-selection-ownership.md) governs native settlement, [ADR-046](../../ADR/046-persona-live-conversation-and-voice-runtime.md) governs Live, and [ADR-149](../../ADR/149-persona-video-packs-require-reviewed-raster-fallback.md) governs media fallback.

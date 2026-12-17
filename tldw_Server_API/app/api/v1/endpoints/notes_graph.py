@@ -2,16 +2,18 @@ import asyncio
 import uuid as _uuid_mod
 from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Optional, TypeVar
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from loguru import logger
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.Notes_Graph.graph_service as _graph_service
+import tldw_Server_API.app.core.Sync.v2.notes_link_coordinator as _notes_link_coordinator
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -22,7 +24,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     rbac_rate_limit,
 )
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.utils.notes_sync_errors import notes_sync_http_error
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesRecoveryRoute, require_product_notes_admission
 from tldw_Server_API.app.api.v1.schemas.notes_graph import (
     EdgeType,
     GraphFormat,
@@ -33,6 +35,7 @@ from tldw_Server_API.app.api.v1.schemas.notes_graph import (
     NoteLinkUpdate,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.notes_sync_errors import notes_sync_http_error
 from tldw_Server_API.app.core.AuthNZ.permissions import (
     NOTES_GRAPH_ADMIN,
     NOTES_GRAPH_READ,
@@ -83,9 +86,6 @@ from tldw_Server_API.app.core.Sync.v2.notes_link_coordinator import (
 from tldw_Server_API.app.services.notes_semantic_audit import (
     emit_semantic_audit_event,
 )
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.core.Notes_Graph.graph_service as _graph_service
-import tldw_Server_API.app.core.Sync.v2.notes_link_coordinator as _notes_link_coordinator
 
 
 def _semantic_edge_requested(request: Request) -> bool:
@@ -160,7 +160,7 @@ def _invalid_edge_type(request: Request) -> str | None:
     return None
 
 
-class _NotesGraphRoute(APIRoute):
+class _NotesGraphRoute(NotesRecoveryRoute):
     """Map semantic graph validation failures to the stable feature contract."""
 
     def get_route_handler(self) -> Callable[[Request], Any]:
@@ -196,7 +196,7 @@ class _NotesGraphRoute(APIRoute):
         return handler
 
 
-router = APIRouter(route_class=_NotesGraphRoute)
+router = APIRouter(dependencies=[Depends(require_product_notes_admission)], route_class=_NotesGraphRoute)
 _GRAPH_CACHE = GraphCache()
 
 
@@ -216,6 +216,24 @@ _enforce_graph_request_rate_limit._tldw_rate_limit_resources = (
 )
 
 
+_GraphRead = TypeVar("_GraphRead")
+
+
+async def _read_graph_off_loop(read: Callable[[], _GraphRead], db: CharactersRAGDB) -> _GraphRead:
+    """Run a blocking graph read while preserving request-owned connection state."""
+
+    def run() -> _GraphRead:
+        try:
+            return read()
+        finally:
+            try:
+                _release_worker_checkout(db)
+            except Exception:  # noqa: BLE001 - a failed release must not fail a completed read
+                logger.warning("Notes graph worker database release failed")
+
+    return await run_in_threadpool(run)
+
+
 async def _generate_graph_off_loop(
     service: NoteGraphService,
     req: NoteGraphRequest,
@@ -223,16 +241,7 @@ async def _generate_graph_off_loop(
 ) -> NoteGraphResponse:
     """Build the graph on a worker thread so its database reads do not block the event loop (W7-2)."""
 
-    def build() -> NoteGraphResponse:
-        try:
-            return service.generate_graph(req)
-        finally:
-            try:
-                _release_worker_checkout(db)
-            except Exception:  # noqa: BLE001 - a failed release must not fail a built graph
-                logger.warning("Notes graph worker database release failed")
-
-    return await run_in_threadpool(build)
+    return await _read_graph_off_loop(lambda: service.generate_graph(req), db)
 
 
 def _release_worker_checkout(db: CharactersRAGDB) -> None:
@@ -681,6 +690,36 @@ async def list_orphan_notes(
                 "message": str(exc),
             },
         ) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - use the established graph/link mapping.
+        raise _link_error(exc) from exc
+
+
+@router.get(
+    "/graph/hub",
+    summary="The live note with the most note-to-note relationships",
+    tags=["notes", "notes-graph"],
+)
+async def get_graph_hub_note(
+    dataset_id: str | None = Query(default=None),
+    current_user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    _: None = Depends(rbac_rate_limit("notes.graph.read")),
+    __: None = Depends(RequirePermission(NOTES_GRAPH_READ)),
+    ___: None = Depends(TokenScopeGuard("notes", require_if_present=True, endpoint_id="notes.graph.read")),
+) -> dict[str, str | None]:
+    """Where the graph opens when no note is open; null when nothing is linked or the projection rebuilds."""
+
+    try:
+        owner_id = str(current_user.id_str)
+        service = NoteGraphService(
+            user_id=owner_id,
+            dataset_id=_graph_dataset_key(user_id=owner_id, dataset_id=dataset_id),
+            db=db,
+            cache=_GRAPH_CACHE,
+        )
+        return {"note_id": await _read_graph_off_loop(service.most_linked_note_id, db)}
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001 - use the established graph/link mapping.
