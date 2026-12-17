@@ -46,7 +46,10 @@ Recheck the call-count and parity tests when upgrading FastAPI.
 field discovery, check both databases, usage rollup, worker threads and
 shutdown. Separate import time, readiness and heartbeat intervals.
 **Tests** Run the affected suites and cold processes with isolated fixtures.
-**Status** In progress.
+**Status** Complete. Every process finished usage rollup, database policy
+setup, shutdown and teardown of both PostgreSQL fixtures. All 165 media
+polls and 75 polls from the five affected workers in the three optimized
+runs took place off the main thread.
 
 ### Verification method
 
@@ -90,3 +93,30 @@ the earlier targets of 20 s after import and a 250 ms maximum heartbeat gap.
 The 485 ms interval occurred in MCP initialization before schema generation.
 These results establish elimination of duplicate discovery and schema parity.
 They cannot establish an overall startup speedup.
+
+### Same-process comparison
+
+After the last 0.165.2 lifespan shut down, clear the app's schema cache,
+collect garbage and force a complete schema build on the same routes.
+Use the same large-schema GC scope and compare the full digest after each
+build. The table excludes import, database initialization and digest checks.
+
+| Order | Generator | Builder thread CPU (s) | Elapsed (s) |
+| ---: | --- | ---: | ---: |
+| 1 | Native | 17.19 | 37.97 |
+| 2 | Field reuse | 12.09 | 26.30 |
+| 3 | Field reuse | 11.75 | 23.47 |
+| 4 | Native | 15.64 | 33.85 |
+
+All four digests matched. Mean builder CPU time fell from 16.41 s to 11.92 s
+(27.4%) and mean elapsed time fell from 35.91 s to 24.89 s (30.7%).
+These are two samples per generator on one busy host.
+
+### Checks
+
+The 45 targeted tests passed in 74.42 s with default timeouts. They cover
+discovery counts, recursive and computed fields, concurrent builds, fallback
+hooks, schema caching, application reload, cancellation and startup rollback.
+Ruff passed on both new files and the modified import was formatted. The
+nine existing findings in `main.py` were unchanged. Bandit reported no
+findings across the three Python files.
