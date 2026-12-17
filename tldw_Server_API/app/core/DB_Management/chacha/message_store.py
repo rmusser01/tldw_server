@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.chat_search_scope import chat_scope_filters
+from tldw_Server_API.app.core.DB_Management.chacha.quiz_evidence_read import STRIP_CHARS
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     _CHACHA_NONCRITICAL_EXCEPTIONS,
     BackendType,
@@ -2688,13 +2689,13 @@ class MessageStore:
         """Project only the first live text excerpt, skipping attachment-only turns."""
         row = self._ctx.execute_query(
             """
-            SELECT SUBSTR(m.content, 1, ?) AS excerpt
+            SELECT SUBSTR(LTRIM(m.content, ?), 1, ?) AS excerpt
             FROM messages m JOIN conversations c ON c.id = m.conversation_id
             WHERE m.conversation_id = ? AND c.deleted = FALSE AND m.deleted = FALSE
-              AND m.content <> ''
+              AND LTRIM(m.content, ?) <> ''
             ORDER BY m.timestamp, m.last_modified, m.id LIMIT 1
             """,
-            (length, conversation_id),
+            (STRIP_CHARS, length, conversation_id, STRIP_CHARS),
             read_only=True,
         ).fetchone()
         return row["excerpt"] if row else None
@@ -3370,7 +3371,7 @@ class MessageStore:
         if client_id is not None:
             filters.append("c.client_id = ?")
             values.append(client_id)
-        if sender:
+        if sender is not None:
             if postgres:
                 filters.append("LOWER(m.sender) = LOWER(?)")
             else:

@@ -56,6 +56,19 @@ async def test_filtered_search_pages_beyond_unrelated_prefix(chats):
     assert (denied["results"], denied["has_more"], denied["next_offset"]) == ([], False, None)
 
 
+async def test_explicit_empty_sender_is_a_filter_before_paging(chats):
+    module, db, _ = chats
+    for mid, sender in (("anonymous", ""), ("named", "User")):
+        db.add_message({"id": mid, "conversation_id": "a", "sender": sender, "content": "Lantern"})
+
+    options = {"query": "Lantern", "by": "message", "limit": 1}
+    unfiltered = await module.execute_tool("chats.search", options, context())
+    assert unfiltered["has_more"]
+    filtered = await module.execute_tool("chats.search", dict(options, sender=""), context())
+    assert [row["id"] for row in filtered["results"]] == ["anonymous"]
+    assert (filtered["has_more"], filtered["next_offset"]) == (False, None)
+
+
 async def test_title_and_message_lookahead_and_scope(chats):
     module, db, characters = chats
     for cid in ("a", "b"):
@@ -90,7 +103,7 @@ async def test_disjoint_client_and_persona_requests_terminate(chats):
     assert result["content"] == "Lantern"
 
 
-async def test_long_window_and_explicit_full_continuation(chats):
+async def test_long_window_and_explicit_full_continuation(chats, monkeypatch):
     module, db, _ = chats
     with db.transaction() as conn:
         for index in range(1005):
@@ -106,12 +119,26 @@ async def test_long_window_and_explicit_full_continuation(chats):
     result = await module.execute_tool("chats.get", {"conversation_id": "a", "retrieval": limited}, context())
     assert [row["content"] for row in result["attachments"]] == ["1002", "1003", "1004"]
 
+    image_ids: list[str] = []
+    load = db.message_store.get_message_images_map
+
+    def record(ids):
+        image_ids.extend(ids)
+        return load(ids)
+
+    monkeypatch.setattr(db.message_store, "get_message_images_map", record)
     first = await module.execute_tool("chats.get", {"conversation_id": "a", "retrieval": {"mode": "full"}}, context())
     assert (first["has_more"], first["next_offset"]) == (True, 1000)
+    assert image_ids == [row["id"] for row in first["attachments"]]
     page = {"mode": "full", "offset": first["next_offset"]}
     last = await module.execute_tool("chats.get", {"conversation_id": "a", "retrieval": page}, context())
     assert (last["has_more"], last["next_offset"]) == (False, None)
     assert [row["content"] for row in first["attachments"] + last["attachments"]] == [str(i) for i in range(1005)]
+    exact = await module.execute_tool(
+        "chats.get", {"conversation_id": "a", "retrieval": dict(page, offset=5)}, context()
+    )
+    assert len(exact["attachments"]) == 1000
+    assert (exact["has_more"], exact["next_offset"]) == (False, None)
 
 
 async def test_reject_missing_or_foreign_anchor_and_preserve_scope(chats):
@@ -150,3 +177,14 @@ async def test_snippet_uses_only_first_text_and_no_images(chats, monkeypatch):
     reads = [q for q in queries if "from messages " in q]
     assert len(reads) == 1 and "limit 1" in reads[0]
     assert not any("image_data" in q or "message_images" in q or "m.*" in q for q in queries)
+
+
+async def test_snippet_skips_blank_turns_and_leading_whitespace(chats):
+    module, db, _ = chats
+    db.add_message({"conversation_id": "a", "sender": "User", "content": " \r\n\t\u00a0"})
+    args = {"conversation_id": "a", "retrieval": {"mode": "snippet", "snippet_length": 50}}
+    fallback = await module.execute_tool("chats.get", args, context())
+    assert fallback["content"] == "Lantern"
+    db.add_message({"conversation_id": "a", "sender": "User", "content": " " * 60 + "Actual text"})
+    result = await module.execute_tool("chats.get", args, context())
+    assert result["content"] == "Actual text"

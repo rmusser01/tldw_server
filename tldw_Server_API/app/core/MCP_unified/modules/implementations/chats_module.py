@@ -438,15 +438,19 @@ class ChatsModule(BaseModule):
             }
 
             if mode == "full":
-                page = db.get_messages_for_conversation(conversation_id, limit=1001, offset=offset)
-                messages = page[:1000]
+                page_size = 1000
+                messages = db.get_messages_for_conversation(conversation_id, limit=page_size, offset=offset)
+                # Check for a next row without loading that turn's text or attachments.
+                has_more = len(messages) == page_size and bool(
+                    db.message_store.message_text_lengths(conversation_id, limit=1, offset=offset + page_size)
+                )
                 body = "\n".join(f"{m.get('sender')}: {m.get('content', '')}" for m in messages)
                 return {
                     "meta": meta,
                     "content": body,
                     "attachments": messages,
-                    "has_more": len(page) > 1000,
-                    "next_offset": offset + 1000 if len(page) > 1000 else None,
+                    "has_more": has_more,
+                    "next_offset": offset + page_size if has_more else None,
                 }
 
             if mode == "chunk_with_siblings":
