@@ -29,7 +29,8 @@ helper's only definition is `browser-networking.ts`. Source-scanning guard tests
 pattern in this package (`chat-request-queue.imports.guard.test.ts`, `split-entrypoint-i18n.guard.test.ts`).
 **Success Criteria**: red on the unmodified tree with the ten local definitions listed; green after
 Stage 2.
-**Status**: Not Started
+**Status**: Complete (2e94619727). Red on the unmodified tree, listing the six and the four copies;
+green after Stage 2.
 
 ## Stage 2 — Delete the copies
 **Goal**: The six modules import the helpers and drop their local definitions, including imports
@@ -38,7 +39,14 @@ the deletion leaves unused.
 and boundaries unchanged.
 **Tests**: suites for `browser-networking`, `useCanonicalConnectionConfig`, `tldw-server`,
 `recipe-request-snapshot`, `browser-websocket`, the connection store, and `runtime-bootstrap`.
-**Status**: Not Started
+**Status**: Complete (2e94619727). 196 lines deleted, 14 added. `packages/ui`: the store test
+directory and the named suites, 77 files, 846 tests, all pass. WebUI: both `runtime-bootstrap`
+suites, 86 tests, pass (the cross-tab suite with a 60 s timeout). All six static gates pass; import
+ratchet 6,813 files, 4 cycles against 4 baselined; boundaries 2 entries, 0 violations.
+
+One correction during review: the first edit left `getCurrentBrowserSurface` imported twice in
+`browser-websocket.ts` and unused in four files where only the deleted copy had called it. A usage
+count caught both before commit.
 
 ## Out of scope
 - `getCurrentBrowserOrigin` and the store's other local origin helpers: they are used beyond the
