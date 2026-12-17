@@ -386,6 +386,28 @@ describe("Server chat history list (CS-08, CS-10)", () => {
     expect(row).toHaveClass("py-2")
   })
 
+  it("exposes the open server chat independently of bulk selection", () => {
+    mocks.realRow = true
+    showHistory([
+      createChat({ id: "chat-1", title: "Field notes" }),
+      createChat({ id: "chat-2", title: "Trip plan" })
+    ])
+    storeState.value.serverChatId = "chat-1"
+    const view = render(<ServerChatList searchQuery="" selectionMode />)
+    const first = screen.getByText("Field notes").closest("button")
+    const second = screen.getByText("Trip plan").closest("button")!
+    expect(first).toHaveAttribute("aria-current", "true")
+    fireEvent.click(second)
+    expect(screen.getByRole("checkbox", { name: /Trip plan/ })).toBeChecked()
+    expect(second).not.toHaveAttribute("aria-current")
+    expect(first).toHaveAttribute("aria-current", "true")
+
+    storeState.value.serverChatId = "chat-2"
+    view.rerender(<ServerChatList searchQuery="" compact />)
+    expect(screen.getByText("Field notes").closest("button")).not.toHaveAttribute("aria-current")
+    expect(screen.getByText("Trip plan").closest("button")).toHaveAttribute("aria-current", "true")
+  })
+
   it("groups chats under Today, This week and Older (CS-08)", () => {
     vi.useFakeTimers({ toFake: ["Date"] })
     vi.setSystemTime(NOW)

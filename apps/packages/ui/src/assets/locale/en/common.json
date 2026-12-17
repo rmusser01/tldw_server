@@ -929,6 +929,9 @@
     "folderCreated": "Folder created successfully",
     "deletedDeviceCopyRetained": "Removed from server history. A cached copy remains on this device because it could not be removed.",
     "navigation": "Navigation",
+    "filter": {
+      "archived": "Archived"
+    },
     "state": {
       "inProgress": "In progress",
       "resolved": "Resolved",

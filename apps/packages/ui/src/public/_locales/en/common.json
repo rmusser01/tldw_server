@@ -3148,5 +3148,8 @@
   },
   "modelSettings_scopeHelpChat": {
     "message": "Temperature, top-p, top-k and penalties are saved with this chat. Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately. Chat controls save separately to this chat."
+  },
+  "chatSidebar_filter_archived": {
+    "message": "Archived"
   }
 }

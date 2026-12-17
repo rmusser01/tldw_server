@@ -69,6 +69,8 @@ Keep the menu off by default pending participant feedback.
 
 TASK-16582 · #3132 S6. ADR required: no. The trial uses each list’s existing filter state and changes no storage or API contract.
 
+The [WebUI keyboard check](../../../apps/tldw-frontend/e2e/smoke/workspace-trials.spec.ts) for TASK-16699 uses two sample server results and seeds the open chat in the client. Run `./node_modules/.bin/playwright test e2e/smoke/workspace-trials.spec.ts --project=chromium --workers=1 -g 'saved Chat keeps'` from `apps/tldw-frontend`. At 1440 and 390 px it checks that **Archived** hides the open chat, removing the filter returns focus to the selector and restores the current row, and the search and compact spacing stay selected.
+
 In a disposable WebUI profile, run `localStorage.setItem("ff_workspaceFilterChips", "true")` and reload. Remove the setting with `localStorage.removeItem("ff_workspaceFilterChips")` and reload after the trial.
 
 - In Notes, search and pick two tags. Collapse Filters. Ask the participant to drop one tag while keeping the search and the other tag. Check focus after removing the first and last chip. Try a saved filter and verify its required tags stay in place.

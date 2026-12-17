@@ -129,6 +129,54 @@ test('Notes preview keeps long lines inside the highlighted code block', async (
 });
 
 for (const width of [1440, 390]) {
+  test(`saved Chat keeps the current result through filter and density changes at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await setup(page);
+    const items = [
+      { id: 'trip', title: 'Trip plan', state: 'in-progress' },
+      { id: 'old-trip', title: 'Archived trip', state: 'archived' },
+    ].map(item => ({ ...item, created_at: '2026-09-11T00:00:00Z', matched_in: ['content'], match_snippet: '**Trip** details' }));
+    await page.route('**/api/v1/chats/conversations**', route =>
+      route.fulfill({ json: { items, total: items.length } }));
+    await page.goto('/chat', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('chat-input')).toBeEditable({ timeout: 60_000 });
+    await page.evaluate(() => {
+      const store = (window as unknown as { __tldw_useStoreMessageOption: typeof useStoreMessageOption }).__tldw_useStoreMessageOption;
+      store.getState().setServerChatId('trip');
+    });
+    await page.getByRole('button', { name: 'Expand sidebar', exact: true }).click();
+    const sidebar = page.getByTestId('chat-sidebar');
+    const search = sidebar.getByRole('textbox', { name: 'Find chats' });
+    await expect(search).toBeEditable();
+    await search.fill('trip');
+    const current = sidebar.getByRole('button', { name: /^Trip plan/ });
+    await expect(current).toHaveAttribute('aria-current', 'true');
+    await expect(current.getByTestId('server-chat-match-snippet')).toHaveText('Trip details');
+    const density = sidebar.getByRole('button', { name: 'Compact rows' });
+    await density.press('Space');
+    await expect(density).toBeFocused();
+    await expect(density).toHaveAttribute('aria-pressed', 'true');
+    await expect(current).toHaveAttribute('aria-current', 'true');
+
+    const filter = sidebar.getByRole('combobox', { name: 'Chat type filter' });
+    await filter.press('Enter');
+    await expect(filter).toHaveAttribute('aria-expanded', 'true');
+    for (let step = 0; step < 3; step++) await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    const remove = sidebar.getByRole('button', { name: 'Remove filter Archived' });
+    await expect(remove).toBeVisible();
+    const archived = sidebar.getByRole('button', { name: /^Archived trip/ });
+    await expect(archived.getByTestId('server-chat-row-meta')).toContainText('Archived');
+    await expect(archived).not.toHaveAttribute('aria-current');
+    await expect(current).toHaveCount(0);
+    await remove.press('Enter');
+    await expect(current).toHaveAttribute('aria-current', 'true');
+    await expect(filter).toBeFocused();
+    await expect(search).toHaveValue('trip');
+    await expect(density).toHaveAttribute('aria-pressed', 'true');
+    await expect(remove).toHaveCount(0);
+  });
+
   test(`combined workspace trials support keyboard navigation at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     const errors: string[] = [];
