@@ -90,7 +90,10 @@ describe("VerifiedFeedCard & VerifiedFeedCardList", () => {
       />
     )
 
-    expect(screen.getByText("Already in watchlist")).toBeInTheDocument()
+    expect(screen.getByText("Already in watchlist")).toHaveAttribute(
+      "data-ds-variant",
+      "secondary"
+    )
     const disabledAddBtn = screen.getByRole("button", {
       name: /add to watchlist/i
     })
@@ -105,7 +108,9 @@ describe("VerifiedFeedCard & VerifiedFeedCardList", () => {
       />
     )
 
-    expect(screen.getByText("Added")).toBeInTheDocument()
+    const addedBadge = screen.getByText("Added")
+    expect(addedBadge).toHaveAttribute("data-ds-component", "Badge")
+    expect(addedBadge).toHaveAttribute("data-ds-variant", "success")
     expect(
       screen.getByRole("button", { name: /added to watchlist/i })
     ).toBeDisabled()

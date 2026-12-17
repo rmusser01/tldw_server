@@ -21,6 +21,7 @@ import { useConfirmModal } from "@/hooks/useConfirmModal"
 import { useSelectedCharacter } from "@/hooks/useSelectedCharacter"
 import { collectGreetings } from "@/utils/character-greetings"
 import { createImageDataUrl, safeImageUrl } from "@/utils/image-utils"
+import { describeCharacterChangeError, describeCharacterImportError, getCharacterPortraitFailureNotice } from "@/utils/server-error-message"
 import {
   CHARACTER_MOOD_OPTIONS,
   getCharacterMoodImagesFromExtensions,
@@ -34,6 +35,7 @@ import {
   normalizeMessageSteeringPrompts
 } from "@/utils/message-steering"
 import { useClearChat } from "@/hooks/chat/useClearChat"
+import { usePersonaImageActions } from "@/hooks/chat/usePersonaImageActions"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import { captureChatDraftSource, hasTemporaryChatContent } from "@/hooks/chat/chat-draft-transition"
 import { useStoreMessageOption } from "@/store/option"
@@ -111,7 +113,6 @@ type CharacterSelection = {
 
 type CharacterSortMode = "favorites" | "az"
 
-const MAX_PERSONA_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_MOOD_IMAGE_BYTES = 5 * 1024 * 1024
 
 const normalizeCharacter = (
@@ -188,9 +189,10 @@ export const CharacterSelect: React.FC<Props> = ({
     "chatUserDisplayName",
     ""
   )
-  const [userPersonaImage, setUserPersonaImage] = useStorage(
-    "chatUserPersonaImage",
-    ""
+  const { userPersonaImage, handlePersonaImageFile, removePersonaImage } = usePersonaImageActions(
+    t,
+    notification,
+    "option:characters"
   )
   const [showCharacterPortraits, setShowCharacterPortraits] = useStorage(
     "chatShowCharacterPortraits",
@@ -463,89 +465,6 @@ export const CharacterSelect: React.FC<Props> = ({
     personaImageInputRef.current.click()
   }, [])
 
-  const handlePersonaImageFile = React.useCallback(
-    async (event: React.ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0]
-      if (!file) return
-
-      try {
-        if (!file.type.startsWith("image/")) {
-          notification.error({
-            message: t("settings:manageCharacters.notification.error", {
-              defaultValue: "Error"
-            }),
-            description: t("common:upload.imageRequired", {
-              defaultValue: "Please select an image file."
-            })
-          })
-          return
-        }
-
-        if (file.size > MAX_PERSONA_IMAGE_BYTES) {
-          notification.error({
-            message: t("settings:manageCharacters.notification.error", {
-              defaultValue: "Error"
-            }),
-            description: t("common:upload.imageTooLarge", {
-              defaultValue:
-                "Please choose a smaller image (around 5 MB or less)."
-            })
-          })
-          return
-        }
-
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader()
-          reader.onload = () => {
-            const result = reader.result
-            if (typeof result === "string" && result.startsWith("data:image/")) {
-              resolve(result)
-              return
-            }
-            reject(new Error("Invalid image payload"))
-          }
-          reader.onerror = () => {
-            reject(reader.error || new Error("Failed to read image"))
-          }
-          reader.readAsDataURL(file)
-        })
-
-        await setUserPersonaImage(dataUrl)
-        await setShowCharacterPortraits(true)
-        notification.success({
-          message: t("option:characters.personaImageSaved", {
-            defaultValue: "Persona image updated"
-          })
-        })
-      } catch (error) {
-        const messageText =
-          error instanceof Error ? error.message : String(error)
-        notification.error({
-          message: t("settings:manageCharacters.notification.error", {
-            defaultValue: "Error"
-          }),
-          description:
-            messageText ||
-            t("settings:manageCharacters.notification.someError", {
-              defaultValue: "Something went wrong. Please try again later"
-            })
-        })
-      } finally {
-        event.target.value = ""
-      }
-    },
-    [notification, setShowCharacterPortraits, setUserPersonaImage, t]
-  )
-
-  const clearPersonaImage = React.useCallback(() => {
-    void setUserPersonaImage("")
-    notification.success({
-      message: t("option:characters.personaImageRemoved", {
-        defaultValue: "Persona image removed"
-      })
-    })
-  }, [notification, setUserPersonaImage, t])
-
   const openDisplayNameFromIdentityMenu = React.useCallback(() => {
     setDropdownOpen(false)
     openDisplayNameModal()
@@ -563,8 +482,8 @@ export const CharacterSelect: React.FC<Props> = ({
 
   const clearImageFromIdentityMenu = React.useCallback(() => {
     setDropdownOpen(false)
-    clearPersonaImage()
-  }, [clearPersonaImage, setDropdownOpen])
+    void removePersonaImage()
+  }, [removePersonaImage, setDropdownOpen])
 
   const handleMoodImageUploadClick = React.useCallback(
     (mood: CharacterMoodLabel) => {
@@ -593,6 +512,7 @@ export const CharacterSelect: React.FC<Props> = ({
         (option) => option.key === pendingMood
       )
       const moodLabel = moodOption?.label ?? pendingMood ?? "mood"
+      let saved = false
 
       try {
         if (!file || !pendingMood || !activeCharacterId) {
@@ -638,7 +558,16 @@ export const CharacterSelect: React.FC<Props> = ({
             reject(reader.error || new Error("Failed to read image"))
           }
           reader.readAsDataURL(file)
-        })
+        }).catch(() => null)
+        if (!dataUrl) {
+          notification.error({
+            message: t("common:error.label", { defaultValue: "Error" }),
+            description: t("common:requestError.portraitImageReadFailed", {
+              defaultValue: "Could not read this image. Choose another image and try again."
+            })
+          })
+          return
+        }
 
         await tldwClient.initialize().catch(() => null)
         const fetchedCharacter = (await tldwClient.getCharacter(
@@ -662,6 +591,7 @@ export const CharacterSelect: React.FC<Props> = ({
           },
           expectedVersion
         )) as CharacterSummary
+        saved = true
         const normalized = normalizeCharacter(
           updatedCharacter || {
             ...(baseCharacter || {}),
@@ -672,7 +602,7 @@ export const CharacterSelect: React.FC<Props> = ({
           await setSelectedCharacter(preserveSelectionMode(normalized))
         }
         await setShowCharacterPortraits(true)
-        await refetch({ cancelRefetch: true })
+        await refetch({ cancelRefetch: true, throwOnError: true })
 
         notification.success({
           message: t("option:characters.moodPortraitSaved", {
@@ -681,18 +611,8 @@ export const CharacterSelect: React.FC<Props> = ({
           })
         })
       } catch (error) {
-        const messageText =
-          error instanceof Error ? error.message : String(error)
-        notification.error({
-          message: t("settings:manageCharacters.notification.error", {
-            defaultValue: "Error"
-          }),
-          description:
-            messageText ||
-            t("settings:manageCharacters.notification.someError", {
-              defaultValue: "Something went wrong. Please try again later"
-            })
-        })
+        const { severity, ...notice } = getCharacterPortraitFailureNotice(error, t, saved)
+        notification[severity](notice)
       } finally {
         pendingMoodUploadRef.current = null
         event.target.value = ""
@@ -723,6 +643,7 @@ export const CharacterSelect: React.FC<Props> = ({
         (option) => option.key === mood
       )
       const moodLabel = moodOption?.label ?? mood
+      let saved = false
       try {
         await tldwClient.initialize().catch(() => null)
         const fetchedCharacter = (await tldwClient.getCharacter(
@@ -748,6 +669,7 @@ export const CharacterSelect: React.FC<Props> = ({
           { extensions: nextExtensions },
           expectedVersion
         )) as CharacterSummary
+        saved = true
         const normalized = normalizeCharacter(
           updatedCharacter || {
             ...(baseCharacter || {}),
@@ -757,7 +679,7 @@ export const CharacterSelect: React.FC<Props> = ({
         if (normalized) {
           await setSelectedCharacter(preserveSelectionMode(normalized))
         }
-        await refetch({ cancelRefetch: true })
+        await refetch({ cancelRefetch: true, throwOnError: true })
         notification.success({
           message: t("option:characters.moodPortraitRemoved", {
             defaultValue: "{{mood}} mood portrait removed",
@@ -765,18 +687,8 @@ export const CharacterSelect: React.FC<Props> = ({
           })
         })
       } catch (error) {
-        const messageText =
-          error instanceof Error ? error.message : String(error)
-        notification.error({
-          message: t("settings:manageCharacters.notification.error", {
-            defaultValue: "Error"
-          }),
-          description:
-            messageText ||
-            t("settings:manageCharacters.notification.someError", {
-              defaultValue: "Something went wrong. Please try again later"
-            })
-        })
+        const { severity, ...notice } = getCharacterPortraitFailureNotice(error, t, saved)
+        notification[severity](notice)
       }
     },
     [
@@ -1075,17 +987,17 @@ export const CharacterSelect: React.FC<Props> = ({
 
       const importCharacter = (allowImageOnly = false) =>
         tldwClient.importCharacterFile(file, { allowImageOnly })
+      const showImportError = (error: unknown) =>
+        notification.error({
+          message: t("settings:manageCharacters.notification.error", {
+            defaultValue: "Error"
+          }),
+          description: describeCharacterImportError(error, t)
+        })
 
       try {
         setIsImporting(true)
-        try {
-          await tldwClient.initialize()
-        } catch (error) {
-          const errorMessage = error instanceof Error ? error.message : String(error)
-          throw new Error(
-            `Failed to initialize character service: ${errorMessage}`
-          )
-        }
+        await tldwClient.initialize()
         const imported = await importCharacter()
         handleImportSuccess(imported)
       } catch (error) {
@@ -1099,36 +1011,12 @@ export const CharacterSelect: React.FC<Props> = ({
               const imported = await importCharacter(true)
               handleImportSuccess(imported)
             } catch (retryError) {
-              const messageText =
-                retryError instanceof Error
-                  ? retryError.message
-                  : String(retryError)
-              notification.error({
-                message: t("settings:manageCharacters.notification.error", {
-                  defaultValue: "Error"
-                }),
-                description:
-                  messageText ||
-                  t("settings:manageCharacters.notification.someError", {
-                    defaultValue: "Something went wrong. Please try again later"
-                  })
-              })
+              showImportError(retryError)
             }
           }
           return
         }
-        const messageText =
-          error instanceof Error ? error.message : String(error)
-        notification.error({
-          message: t("settings:manageCharacters.notification.error", {
-            defaultValue: "Error"
-          }),
-          description:
-            messageText ||
-            t("settings:manageCharacters.notification.someError", {
-              defaultValue: "Something went wrong. Please try again later"
-            })
-        })
+        showImportError(error)
       } finally {
         setIsImporting(false)
         event.target.value = ""
@@ -1258,17 +1146,9 @@ export const CharacterSelect: React.FC<Props> = ({
             // noop
           }
         }
-        const messageText =
-          error instanceof Error ? error.message : String(error)
         notification.error({
-          message: t("settings:manageCharacters.notification.error", {
-            defaultValue: "Error"
-          }),
-          description:
-            messageText ||
-            t("settings:manageCharacters.notification.someError", {
-              defaultValue: "Something went wrong. Please try again later"
-            })
+          message: t("common:error.label", { defaultValue: "Error" }),
+          description: describeCharacterChangeError(error, t, "favorite")
         })
       }
     },

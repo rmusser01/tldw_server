@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { executeSlashCommand, useSlashCommands } from "../useSlashCommands"
 import { useConnectionStore } from "@/store/connection"
 import { OPEN_PROMPT_SELECT_EVENT } from "@/utils/prompt-select-events"
+import { recordNotesReadFailure } from "@/hooks/chat/notes-read-access"
 
 const commandIo = vi.hoisted(() => ({
   listChatCommands: vi.fn<() => Promise<unknown>>(async () => ({ commands: [] })),
@@ -43,6 +44,11 @@ afterEach(() => {
   queryClient.clear()
   useConnectionStore.setState({ state: connectedState })
 })
+
+const localCommandNames = [
+  "search", "web", "vision", "generate-image", "model", "new", "prompt", "note",
+  "steer", "redirect", "stop", "dispatch-hold", "skill", "mcp", "cli", "lesson"
+]
 
 const baseParams = {
   chatMode: "normal",
@@ -127,7 +133,7 @@ describe("playground useSlashCommands", () => {
     expect(commandIo.openModelSelector).toHaveBeenCalledOnce()
   })
 
-  it("leaves plain messages and unknown commands unhandled", () => {
+  it("sends plain messages and requires confirmation for an unknown command", () => {
     const { result } = renderHook(() =>
       useSlashCommands({
         ...baseParams,
@@ -139,7 +145,12 @@ describe("playground useSlashCommands", () => {
     const unknown = result.current.resolveSubmissionIntent("/unknown thing")
     expect(plain).toMatchObject({ handled: false, message: "hello" })
     expect(plain.slashCommand).toBeUndefined()
-    expect(unknown).toMatchObject({ handled: false, message: "/unknown thing" })
+    expect(unknown).toMatchObject({
+      handled: true,
+      message: "/unknown thing",
+      unknownSlashCommand: "unknown",
+      requiresSecondEnterConfirm: true
+    })
     expect(() => executeSlashCommand(unknown)).not.toThrow()
   })
 
@@ -216,6 +227,41 @@ describe("playground useSlashCommands: /new, /prompt and server commands", () =>
     expect(setField).toHaveBeenCalledWith("message", "/note ")
   })
 
+  // W7-9b: an account refused Notes isn't offered /note, until the account changes.
+  it("stops offering /note once the account is refused Notes", async () => {
+    const { result, rerender } = renderHook(() => useSlashCommands({ ...baseParams, currentMessage: "/no" }))
+    expect(result.current.filteredSlashCommands.map((item) => item.command)).toContain("note")
+    const typed = result.current.resolveSubmissionIntent("/note release")
+    act(() => { recordNotesReadFailure(Object.assign(new Error("Forbidden"), { status: 403 })) })
+    rerender()
+    expect(result.current.filteredSlashCommands.map((item) => item.command)).not.toContain("note")
+    // Only the menu changes: a typed "/note" resolves as before.
+    expect(result.current.resolveSubmissionIntent("/note release")).toEqual(typed)
+    act(() => { window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed")) })
+    rerender()
+    expect(result.current.filteredSlashCommands.map((item) => item.command)).toContain("note")
+  })
+
+  // W7-9b review: access can be granted without an account change (a token
+  // refresh, or a re-login as the same user), so a refusal lapses on its own.
+  it("offers /note again five minutes after a refusal", () => {
+    vi.useFakeTimers()
+    try {
+      const { result, rerender } = renderHook(() => useSlashCommands({ ...baseParams, currentMessage: "/no" }))
+      act(() => { recordNotesReadFailure(Object.assign(new Error("Forbidden"), { status: 403 })) })
+      rerender()
+      expect(result.current.filteredSlashCommands.map((item) => item.command)).not.toContain("note")
+      act(() => { vi.advanceTimersByTime(5 * 60 * 1000 - 1) })
+      rerender()
+      expect(result.current.filteredSlashCommands.map((item) => item.command)).not.toContain("note")
+      act(() => { vi.advanceTimersByTime(1) })
+      rerender()
+      expect(result.current.filteredSlashCommands.map((item) => item.command)).toContain("note")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("clears the chat's saved draft before a standalone command runs, then places the text after it", () => {
     const calls: string[] = []
     const { result } = renderHook(() =>
@@ -262,7 +308,7 @@ describe("playground useSlashCommands: /new, /prompt and server commands", () =>
     // Server commands follow the local ones, so the highlighted row stays put.
     await waitFor(() =>
       expect(result.current.filteredSlashCommands.map((item) => item.command)).toEqual([
-        "search", "web", "vision", "generate-image", "model", "new", "prompt", "note", "time", "weather"
+        ...localCommandNames, "time", "weather"
       ])
     )
     const time = result.current.filteredSlashCommands.find((item) => item.command === "time")!
@@ -272,10 +318,9 @@ describe("playground useSlashCommands: /new, /prompt and server commands", () =>
     })
     expect(time.action).toBeUndefined()
     // No local action: the draft goes to the server, which runs the command.
-    expect(result.current.resolveSubmissionIntent("/time UTC")).toMatchObject({
-      handled: false,
-      message: "/time UTC"
-    })
+    const intent = result.current.resolveSubmissionIntent("/time UTC")
+    expect(intent).toMatchObject({ handled: false, message: "/time UTC" })
+    expect(intent.unknownSlashCommand).toBeUndefined()
     // Picking it from the menu leaves "/time " in the composer for its arguments.
     const setField = vi.fn()
     act(() => {
@@ -292,9 +337,7 @@ describe("playground useSlashCommands: /new, /prompt and server commands", () =>
     const { result } = renderHook(() => useSlashCommands(baseParams))
     await waitFor(() => expect(commandIo.listChatCommands).toHaveBeenCalled())
     await act(async () => {})
-    expect(result.current.filteredSlashCommands.map((item) => item.command)).toEqual([
-      "search", "web", "vision", "generate-image", "model", "new", "prompt", "note"
-    ])
+    expect(result.current.filteredSlashCommands.map((item) => item.command)).toEqual(localCommandNames)
   })
 
   // Review: /chat makes no commands request on load; the first "/" asks once.

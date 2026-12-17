@@ -6,9 +6,13 @@ import hashlib
 import json
 import unicodedata
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from uuid import UUID, uuid4
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 from .topic_aliases import (
     NORMALIZATION_VERSION,
@@ -618,6 +622,43 @@ def is_pending_generation_target_id(target_id: object) -> bool:
     return str(target_id or "").startswith(PENDING_GENERATION_TARGET_PREFIX)
 
 
+# A lost process cannot hold an action indefinitely. The store writes last_modified
+# on every claim, including the historical pending:<fingerprint> format.
+_GENERATION_LEASE = timedelta(minutes=10)
+_ATTEMPT_PREFIX = f"{PENDING_GENERATION_TARGET_PREFIX}attempt-v1:"
+
+
+def generation_reservation_is_live(link: Mapping[str, Any]) -> bool:
+    started = parse_iso_utc(link.get("last_modified"))
+    return started is not None and datetime.now(timezone.utc) - started < _GENERATION_LEASE
+
+
+def previous_generation_target(marker: str, fingerprint: str) -> str | None:
+    """Only a versioned attempt can carry a previously published local target."""
+    if marker == build_pending_generation_target_id(fingerprint) or not marker.startswith(_ATTEMPT_PREFIX):
+        return None
+    attempt, _, previous = marker.removeprefix(_ATTEMPT_PREFIX).partition(":")
+    try:
+        owner = UUID(hex=attempt)
+    except ValueError:
+        return None
+    if owner.version != 4 or owner.hex != attempt:
+        return None
+    if not (previous.isascii() and previous.isdecimal() and len(previous) <= 19):
+        return None
+    return previous if 0 < int(previous) < 2**63 else None
+
+
+@dataclass(frozen=True)
+class GenerationReservation:
+    snapshot_id: int
+    target_service: str
+    target_type: str
+    selection_fingerprint: str
+    marker: str
+    retired_fingerprints: tuple[str, ...]
+
+
 def reserve_generation_link(
     note_db: CharactersRAGDB,
     *,
@@ -625,45 +666,47 @@ def reserve_generation_link(
     target_service: str,
     target_type: str,
     selection_fingerprint: str,
-) -> int:
-    """Claim one in-progress generation slot for a selection fingerprint."""
-
-    return note_db.flashcard_store.create_suggestion_generation_link(
-        snapshot_id=int(snapshot_id),
-        target_service=_normalize_text(target_service),
-        target_type=_normalize_text(target_type),
-        target_id=build_pending_generation_target_id(selection_fingerprint),
+    previous_target_id: str | None,
+    retired_fingerprints: tuple[str, ...],
+) -> GenerationReservation:
+    """Claim the locked fingerprint and retain its prior completed target for failure recovery."""
+    marker = f"{_ATTEMPT_PREFIX}{uuid4().hex}:{previous_target_id or ''}"
+    note_db.flashcard_store.replace_suggestion_generation_link(
+        snapshot_id=snapshot_id,
+        target_service=target_service,
+        target_type=target_type,
+        target_id=marker,
         selection_fingerprint=selection_fingerprint,
+    )
+    return GenerationReservation(
+        snapshot_id, target_service, target_type, selection_fingerprint, marker, retired_fingerprints
     )
 
 
 def finalize_generation_link(
-    note_db: CharactersRAGDB,
-    *,
-    snapshot_id: int,
-    target_service: str,
-    target_type: str,
-    selection_fingerprint: str,
-    final_target_id: str,
+    note_db: CharactersRAGDB, reservation: GenerationReservation, final_target_id: str
 ) -> None:
-    """Replace an in-progress reservation target id with the real durable target id."""
-
-    final_target_id = str(final_target_id).strip()
-    if not final_target_id:
-        raise ValueError("final_target_id must not be empty")
-
+    """Publish the target under the exact attempt that created it."""
     updated = note_db.flashcard_store.finalize_suggestion_generation_link(
-        snapshot_id=int(snapshot_id),
-        target_service=_normalize_text(target_service),
-        target_type=_normalize_text(target_type),
-        selection_fingerprint=selection_fingerprint,
+        snapshot_id=reservation.snapshot_id,
+        target_service=reservation.target_service,
+        target_type=reservation.target_type,
+        selection_fingerprint=reservation.selection_fingerprint,
+        expected_target_id=reservation.marker,
         final_target_id=final_target_id,
     )
-    if updated == 0:
-        raise ConflictError(  # noqa: TRY003
-            "Suggestion generation reservation not found",
+    if not updated:
+        raise ConflictError(
+            "Study action reservation changed",
             entity="suggestion_generation_links",
-            identifier=f"{snapshot_id}:{selection_fingerprint}",
+            identifier=reservation.selection_fingerprint,
+        )
+    for fingerprint in reservation.retired_fingerprints:
+        note_db.flashcard_store.soft_delete_suggestion_generation_link(
+            snapshot_id=reservation.snapshot_id,
+            target_service=reservation.target_service,
+            target_type=reservation.target_type,
+            selection_fingerprint=fingerprint,
         )
 
 
@@ -674,15 +717,21 @@ def release_generation_link_reservation(
     target_service: str,
     target_type: str,
     selection_fingerprint: str,
+    expected_target_id: str,
 ) -> None:
-    """Soft-delete an in-progress reservation after generation failure."""
-
-    note_db.flashcard_store.release_suggestion_generation_link_reservation(
-        snapshot_id=int(snapshot_id),
-        target_service=_normalize_text(target_service),
-        target_type=_normalize_text(target_type),
-        selection_fingerprint=selection_fingerprint,
-    )
+    """Restore the previous target or retire an empty claim if this attempt still owns it."""
+    key = {
+        "snapshot_id": snapshot_id,
+        "target_service": target_service,
+        "target_type": target_type,
+        "selection_fingerprint": selection_fingerprint,
+        "expected_target_id": expected_target_id,
+    }
+    previous = previous_generation_target(expected_target_id, selection_fingerprint)
+    if previous is not None:
+        note_db.flashcard_store.finalize_suggestion_generation_link(**key, final_target_id=previous)
+    else:
+        note_db.flashcard_store.release_suggestion_generation_link_reservation(**key)
 
 
 def soft_delete_deck(note_db: CharactersRAGDB, *, deck_id: int) -> None:
@@ -733,6 +782,8 @@ __all__ = [
     "canonicalize_follow_up_action",
     "cleanup_generated_action_target",
     "finalize_generation_link",
+    "GenerationReservation",
+    "generation_reservation_is_live",
     "find_generation_link_by_fingerprint",
     "is_pending_generation_target_id",
     "normalize_selected_topics",

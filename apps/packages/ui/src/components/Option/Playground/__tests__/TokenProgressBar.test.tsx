@@ -14,7 +14,7 @@ vi.mock("antd", () => ({
 }))
 
 describe("TokenProgressBar", () => {
-  it("invokes onClick when interactive", () => {
+  it("uses shared typography for the full reading and opens context settings", () => {
     const onClick = vi.fn()
 
     render(
@@ -26,6 +26,9 @@ describe("TokenProgressBar", () => {
         onClick={onClick}
       />
     )
+
+    expect(screen.getByText("31% used")).toHaveClass("text-caption")
+    expect(screen.getByText("This message: ~80")).toHaveClass("text-caption")
 
     fireEvent.click(
       screen.getByRole("button", { name: "Configure context window size" })
@@ -81,7 +84,7 @@ describe("TokenProgressBar", () => {
       />
     )
 
-    expect(screen.getByText("500 + ~100 = 600 tokens")).toBeInTheDocument()
+    expect(screen.getByText("500 + ~100 = 600 tokens")).toHaveClass("text-caption")
   })
 
   it("shows conversation token count when context window is unavailable", () => {
@@ -94,6 +97,8 @@ describe("TokenProgressBar", () => {
       />
     )
 
-    expect(screen.getByText("1,280 + ~0 = 1,280 tokens")).toBeInTheDocument()
+    expect(
+      screen.getByText("1,280 + ~0 = 1,280 tokens").parentElement
+    ).toHaveClass("text-caption")
   })
 })

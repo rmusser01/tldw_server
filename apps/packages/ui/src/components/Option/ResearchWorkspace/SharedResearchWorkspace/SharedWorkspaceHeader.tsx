@@ -43,7 +43,7 @@ export const SharedWorkspaceHeader: React.FC<SharedWorkspaceHeaderProps> = ({
     <header className="flex min-h-[3.75rem] min-w-0 shrink-0 items-center gap-3 border-b border-border bg-surface px-3 py-2 sm:px-4">
       <Tooltip title={t("sharedWorkspace.back", "Back to Shared with me")}>
         <Link
-          to="/shared-with-me"
+          to="/shared"
           aria-label={t("sharedWorkspace.back", "Back to Shared with me")}
           className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-text-muted outline-none transition-colors hover:bg-surface2 hover:text-text focus-visible:ring-2 focus-visible:ring-focus sm:h-9 sm:w-9"
         >

@@ -1102,7 +1102,7 @@ def test_outputs_generate_variants_and_ingest(client_with_user, monkeypatch):
     client = client_with_user
 
     class DummyTTS:
-        async def generate_speech(self, req):  # noqa: ARG002 - signature used by TTS service
+        async def generate_speech(self, req, **_kwargs):  # noqa: ARG002 - signature used by TTS service
             yield b"FAKEAUDIO"
 
     async def _fake_get_tts_service_v2(*args, **kwargs):  # noqa: ARG002

@@ -260,6 +260,14 @@ async def test_admin_endpoints_pg(test_db_pool):
         arr = r.json()
         assert len(arr) == 1 and arr[0]["id"] == vk["id"]
 
+        # Revoke the scoped key through the admin delete
+        r = client.delete(f"/api/v1/admin/users/{user_id}/virtual-keys/{vk_scoped['id']}")
+        assert (r.status_code, r.json()["message"]) == (200, f"Virtual key {vk_scoped['id']} revoked")
+        r = client.delete(f"/api/v1/admin/users/{user_id}/virtual-keys/{vk_scoped['id']}")
+        assert r.status_code == 404
+        r = client.get(f"/api/v1/admin/users/{user_id}/virtual-keys", params={"status": "revoked"})
+        assert {k["id"] for k in r.json()} == {vk["id"], vk_scoped["id"]}
+
         # Fetch user details via admin endpoint (AuthnzUsersRepo-backed)
         r = client.get(f"/api/v1/admin/users/{user_id}")
         assert r.status_code == 200, r.text

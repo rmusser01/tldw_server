@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections import deque
 
 from loguru import logger
@@ -131,3 +132,31 @@ class SessionEventBus:
                     event.sequence,
                     consumer_id,
                 )
+
+
+# ---------------------------------------------------------------------------
+# Per-session event bus registry (shared across SSE, WS, and ACP runtime)
+# ---------------------------------------------------------------------------
+
+_SESSION_EVENT_BUSES: dict[str, SessionEventBus] = {}
+_SESSION_EVENT_BUSES_LOCK = threading.Lock()
+
+
+def get_session_event_bus(session_id: str) -> SessionEventBus | None:
+    """Return the event bus registered for *session_id*, or ``None``."""
+    with _SESSION_EVENT_BUSES_LOCK:
+        return _SESSION_EVENT_BUSES.get(session_id)
+
+
+def get_or_create_session_event_bus(session_id: str) -> SessionEventBus:
+    """Return the SessionEventBus for *session_id*, creating one if needed.
+
+    Falls back to creating a standalone bus so that SSE consumers work even
+    if the ACP runtime has not yet created one.
+    """
+    with _SESSION_EVENT_BUSES_LOCK:
+        bus = _SESSION_EVENT_BUSES.get(session_id)
+        if bus is None:
+            bus = SessionEventBus(session_id=session_id)
+            _SESSION_EVENT_BUSES[session_id] = bus
+        return bus

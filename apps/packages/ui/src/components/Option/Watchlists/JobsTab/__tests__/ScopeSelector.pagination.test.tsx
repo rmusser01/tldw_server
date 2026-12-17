@@ -98,6 +98,18 @@ describe("ScopeSelector source pagination", () => {
     servicesMock.fetchWatchlistTags.mockResolvedValue({ items: [], total: 0 })
   })
 
+  it("includes feed 501 in the same scoped catalog", async () => {
+    servicesMock.fetchWatchlistSources
+      .mockResolvedValueOnce({ items: makeSources(200), total: 501 })
+      .mockResolvedValueOnce({ items: makeSources(200, 201), total: 501 })
+      .mockResolvedValueOnce({ items: makeSources(101, 401), total: 501 })
+    const view = render(<ScopeSelector watchlistId={9} value={{}} onChange={vi.fn()} />)
+    await waitFor(() => expect(view.getByTestId("select")).toHaveTextContent("Source 501"))
+    expect(servicesMock.fetchWatchlistSources).toHaveBeenLastCalledWith(
+      { page: 3, size: 200, watchlist_id: 9 }, expect.any(AbortSignal)
+    )
+  })
+
   it("loads sources with backend-safe page size", async () => {
     servicesMock.fetchWatchlistSources
       .mockResolvedValueOnce({ items: makeSources(200, 1), total: 250 })

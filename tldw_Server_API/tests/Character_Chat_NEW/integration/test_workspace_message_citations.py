@@ -267,3 +267,22 @@ def test_unsupported_metadata_siblings_are_not_persisted(message_api, sibling):
     assert response.status_code == 201  # nosec B101 -- pytest compatible save assertion.
     assert db.get_message_by_id(response.json()["id"])["content"] == payload["content"]  # nosec B101 -- pytest text preservation assertion.
     assert db.get_message_metadata(response.json()["id"])["extra"] == expected  # nosec B101 -- only validated references may be retained.
+
+
+@pytest.mark.parametrize("fail_metadata", [False, True])
+def test_workspace_message_commits_original_and_citations_atomically(message_api, monkeypatch, fail_metadata):
+    client, db, chat, scope = message_api
+    payload = citation_payload()
+    payload["attachments"] = [{"mime_type": "text/plain", "display_name": "source.txt", "data_base64": "YWJj"}]
+    if fail_metadata:
+        monkeypatch.setattr(db, "set_message_metadata_extra", lambda *_args, **_kwargs: False)
+    route = f"/api/v1/chats/{chat}/messages"
+    response = client.post(route, params=scope, json=payload)
+    if fail_metadata:
+        assert response.status_code == 400
+        assert db.count_messages_for_conversation(chat) == 0
+        return
+    assert response.status_code == 201
+    message = client.get(route, params={**scope, "include_metadata": True}).json()["messages"][0]
+    assert message["metadata_extra"] == payload["metadata_extra"]
+    assert client.get(f"{route}/{message['id']}/attachments/0", params=scope).content == b"abc"

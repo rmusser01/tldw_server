@@ -9,16 +9,16 @@ import os
 from collections.abc import Iterator
 from typing import Any, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from loguru import logger
 from pydantic import BaseModel, ValidationError
 
-import tldw_Server_API.app.core.Chunking.templates as _templates
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 
 # Dependencies for user-specific database access
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.endpoints import chunking as _chunking
 from tldw_Server_API.app.api.v1.schemas.chunking_templates_schemas import (
     ApplyTemplateRequest,
     ApplyTemplateResponse,
@@ -30,12 +30,7 @@ from tldw_Server_API.app.api.v1.schemas.chunking_templates_schemas import (
     TemplateValidationError,
     TemplateValidationResponse,
 )
-from tldw_Server_API.app.core.Chunking.templates import (
-    ChunkingTemplate,
-    TemplateClassifier,
-    TemplateLearner,
-    TemplateStage,
-)
+from tldw_Server_API.app.core.Chunking.templates import TemplateClassifier, TemplateLearner
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError, TemplateNameConflict
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.chunking_templates import (
     CREATE,
@@ -405,6 +400,7 @@ async def apply_template(
     current_user: User = Depends(get_request_user),
     db: Any = Depends(get_media_db_for_user),
     response: Response = None,
+    http_request: Request = None,
 ) -> ApplyTemplateResponse:
     """
     Apply a chunking template to text.
@@ -433,54 +429,8 @@ async def apply_template(
         # Parse template JSON
         template_config = json.loads(template_data['template_json'])
 
-        # Create ChunkingTemplate object
-        stages = []
-
-        # Add preprocessing stage if exists
-        if 'preprocessing' in template_config:
-            stages.append(TemplateStage(
-                name='preprocess',
-                operations=template_config['preprocessing'],
-                enabled=True
-            ))
-
-        # Add chunking stage
-        stages.append(TemplateStage(
-            name='chunk',
-            operations=[template_config['chunking']],
-            enabled=True
-        ))
-
-        # Add postprocessing stage if exists
-        if 'postprocessing' in template_config:
-            stages.append(TemplateStage(
-                name='postprocess',
-                operations=template_config['postprocessing'],
-                enabled=True
-            ))
-
-        template = ChunkingTemplate(
-            name=template_data['name'],
-            description=template_data['description'] or "",
-            base_method=template_config['chunking']['method'],
-            stages=stages,
-            default_options=template_config['chunking'].get('config', {}),
-            metadata={'tags': template_data['tags']}
-        )
-
-        # Apply template using TemplateProcessor
-        processor = _templates.TemplateProcessor()
-
-        # Override options if provided
-        options = {}
-        if request.override_options:
-            options.update(request.override_options)
-
-        chunks = processor.process_template(
-            text=request.text,
-            template=template,
-            **options
-        )
+        template, options = _chunking._prepare_saved_template(template_data, template_config, request.override_options or {})
+        chunks = await _chunking._execute_saved_template(request.text, template, options, http_request, current_user)
         # Format according to include_metadata
         if include_metadata:
             out_chunks = chunks  # already List[Dict]

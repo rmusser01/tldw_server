@@ -7,22 +7,23 @@ import {
   getRemoveReasoningTagTTS,
   getSpeechPlaybackSpeed,
   getTTSProvider,
-  getTldwTTSBackend,
-  getTldwTTSModel,
-  getTldwTTSResponseFormat,
+  getTldwTTSSelection,
   getTldwTTSSpeed,
-  getTldwTTSVoice,
   getVoice,
   isSSMLEnabled,
   isSupportedTldwTtsResponseFormat,
   normalizeTldwTtsResponseFormat
 } from "@/services/tts"
+import { isCanonicalTtsGateway, LEGACY_TTS_SELECTION, restoreTtsBackendSelection } from "@/services/settings/tts-backend-preferences"
+import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
+import { readTtsCatalog, runTtsCatalogAction } from "@/hooks/useTtsCatalogScope"
 import { markdownToSSML } from "@/utils/markdown-to-ssml"
 import { removeReasoning } from "@/libs/reasoning"
 import { markdownToText } from "@/utils/markdown-to-text"
 import { generateSpeech } from "@/services/elevenlabs"
 import { generateOpenAITTS } from "@/services/openai-tts"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { fetchTtsProviders, type TldwTtsModelCapabilities } from "@/services/tldw/audio-providers"
 import { inferProviderFromModel } from "@/utils/provider-registry"
 import {
   TTS_PROVIDER_VALUES,
@@ -39,6 +40,7 @@ export type TtsProviderOverrides = {
   tldwModel?: string
   tldwVoice?: string
   tldwBackend?: string
+  tldwGatewayCapabilities?: Pick<TldwTtsModelCapabilities, "supports_speed" | "supports_language">
   tldwAllowFallback?: boolean
   tldwResponseFormat?: string
   tldwSpeed?: number
@@ -222,6 +224,7 @@ export const resolveTtsProviderContext = async (
   text: string,
   overrides?: TtsProviderOverrides
 ): Promise<TtsProviderContext> => {
+  const revision = getAuthConnectionRevision()
   const rawProvider = overrides?.provider ?? (await getTTSProvider())
   const provider = String(rawProvider || '').trim().toLowerCase()
   const normalizeText = await resolveTtsTextNormalizer()
@@ -321,21 +324,38 @@ export const resolveTtsProviderContext = async (
     }
   }
 
-  const backendPreference =
-    overrides?.tldwBackend !== undefined
-      ? overrides.tldwBackend
-      : await getTldwTTSBackend()
-  const requestedBackend = String(backendPreference || "").trim()
-  const allowFallback = overrides?.tldwAllowFallback ?? true
-  const baseModel = await getTldwTTSModel()
-  const baseVoice = await getTldwTTSVoice()
-  const rawResponseFormat =
-    overrides?.tldwResponseFormat || (await getTldwTTSResponseFormat())
+  const explicitBackend = overrides?.tldwBackend
+  let defaults = explicitBackend === "" ? await getTldwTTSSelection("legacy") : await getTldwTTSSelection()
+  let requestedBackend = explicitBackend ?? (defaults.backend === "legacy" ? "" : defaults.backend)
+  let gatewayCaps = overrides?.tldwGatewayCapabilities
+  if (explicitBackend === undefined && isCanonicalTtsGateway(requestedBackend)) {
+    const catalog = await readTtsCatalog(revision, () => fetchTtsProviders({ throwOnError: true }))
+    if (!catalog) throw new Error("Could not verify the saved speech backend.")
+    const capability = catalog.supports_explicit_backend === true ? catalog.providers[requestedBackend] : undefined
+    if (capability) {
+      defaults = restoreTtsBackendSelection(defaults, { ...LEGACY_TTS_SELECTION, backend: requestedBackend }, capability)
+      gatewayCaps = capability.model_capabilities?.[overrides?.tldwModel ?? defaults.model]
+    } else {
+      requestedBackend = ""
+      defaults = await getTldwTTSSelection("legacy")
+    }
+  }
+  if ((requestedBackend || "legacy") !== defaults.backend) defaults = LEGACY_TTS_SELECTION
+  const isGateway = isCanonicalTtsGateway(requestedBackend)
+  const allowFallback = overrides?.tldwAllowFallback ?? defaults.allowFallback
+  const rawResponseFormat = overrides?.tldwResponseFormat ?? defaults.format
   const responseFormat = normalizeTldwTtsResponseFormat(rawResponseFormat)
-  const model = overrides?.tldwModel || baseModel
-  const voice = overrides?.tldwVoice || baseVoice
+  const model = overrides?.tldwModel ?? defaults.model
+  const voice = overrides?.tldwVoice ?? defaults.voice
   let speed = overrides?.tldwSpeed ?? (await getTldwTTSSpeed())
   const language = overrides?.tldwLanguage
+  if (isGateway && explicitBackend !== undefined && !gatewayCaps &&
+      (overrides?.tldwSpeed !== undefined || language)) {
+    const catalog = await readTtsCatalog(revision, () => fetchTtsProviders())
+    if (catalog?.supports_explicit_backend === true) {
+      gatewayCaps = catalog.providers[requestedBackend]?.model_capabilities?.[model]
+    }
+  }
   const normalizationOptions = overrides?.tldwNormalizationOptions
   const extraParams = overrides?.tldwExtraParams
   if (inferTldwProviderFromModel(model) === "kokoro" && Number.isFinite(speed)) {
@@ -367,19 +387,20 @@ export const resolveTtsProviderContext = async (
       language
     },
     synthesize: async (segment: string, options?: TtsSynthesizeOptions) => {
-      const result = await tldwClient.synthesizeSpeechDetailed(segment, {
+      const result = await runTtsCatalogAction(revision, (signal) => tldwClient.synthesizeSpeechDetailed(segment, {
         model,
         voice,
         responseFormat,
-        speed,
-        language,
+        ...(!isGateway || gatewayCaps?.supports_speed ? { speed } : {}),
+        ...(!isGateway || gatewayCaps?.supports_language ? { language } : {}),
         normalizationOptions,
         extraParams,
         backend: requestedBackend || undefined,
+        requireExplicitBackend: isGateway,
         allowFallback,
         stream: false,
-        signal: options?.signal
-      })
+        signal
+      }), options?.signal)
       return {
         buffer: result.buffer,
         format: responseFormat,

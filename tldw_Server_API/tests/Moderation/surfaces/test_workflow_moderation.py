@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
@@ -17,10 +19,10 @@ STEP = {"provider": PROVIDER, "model": "m"}
 
 @pytest.fixture
 def spy(stub_llm_registry):
-    """A test pre-hook recording ``call.surface`` for every gateway call."""
-    surfaces: list[str | None] = []
-    remove = gateway.add_policy_hooks(pre_call=lambda call: surfaces.append(call.surface))
-    yield surfaces
+    """Record each call before moderation can refuse it."""
+    calls: list[gateway.GatewayCall] = []
+    remove = gateway.add_policy_hooks(pre_call=calls.append)
+    yield calls
     remove()
 
 
@@ -42,11 +44,62 @@ async def test_workflow_llm_step_output_redact(moderation_hooks, stub_llm_regist
     assert (await _llm())["text"] == "the [X] reply"
 
 
+@pytest.mark.parametrize("entry", ["start", "resume"])
+async def test_workflow_moderation_uses_the_stored_owner_after_an_early_read_failure(
+    entry, make_service, spy, stub_llm_registry, tmp_path, monkeypatch,
+):
+    from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
+    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+    from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_user_id, llm_call_context
+    from tldw_Server_API.app.core.Workflows.engine import WorkflowEngine
+
+    moderation = make_service(enabled=False)
+    assert moderation.set_user_override("7", {"enabled": True, "input_action": "block"})["ok"]
+    register_moderation_gateway_hooks()
+    db = WorkflowsDatabase(str(tmp_path / "workflow-owner.db"))
+    steps = [{"id": "provider", "type": "llm", "config": {**STEP, "prompt": "forbidden words"}}]
+    if entry == "resume":
+        steps.insert(0, {"id": "previous", "type": "log", "config": {}})
+    owners = {"restricted": "7", "unrestricted": "8"}
+    for run_id, owner in owners.items():
+        db.create_run(
+            run_id=run_id, tenant_id="default", user_id=owner, inputs={}, workflow_id=None,
+            definition_version=1,
+            definition_snapshot={"name": "owner policy", "version": 1, "steps": steps},
+        )
+    first_reads = set(owners)
+    get_run = db.get_run
+
+    def read_run(run_id, *args, **kwargs):
+        if run_id in first_reads:
+            first_reads.remove(run_id)
+            raise sqlite3.OperationalError("database is locked")
+        return get_run(run_id, *args, **kwargs)
+
+    monkeypatch.setattr(db, "get_run", read_run)
+    engine = WorkflowEngine(db)
+    with llm_call_context(user_id=3):
+        for run_id in owners:
+            if entry == "start":
+                await engine.start_run(run_id)
+            else:
+                await engine.continue_run(run_id, after_step_id="previous")
+            assert current_llm_user_id() == 3
+
+    restricted = db.get_run("restricted")
+    assert not first_reads
+    assert restricted.status == "failed"
+    assert "Input violates moderation policy" in (restricted.error or "")
+    assert db.get_run("unrestricted").status == "succeeded"
+    assert [call.user_id for call in spy] == [7, 8]
+    assert len(stub_llm_registry.requests) == 1
+
+
 async def test_workflow_step_config_cannot_set_llm_surface(stub_llm_registry, spy, moderation_hooks):
     """R10: a step config carrying llm_surface is not a surface; the step is still moderated."""
     with pytest.raises(LLMPolicyRefusal):
         await _llm(prompt="forbidden words", llm_surface="internal.byok_probe", call_args={"llm_surface": "internal.byok_probe"})
-    assert spy == ["workflows.step"]
+    assert [call.surface for call in spy] == ["workflows.step"]
     assert stub_llm_registry.requests == []
 
 
@@ -77,7 +130,7 @@ async def test_translate_reaches_gateway(spy):
     from tldw_Server_API.app.core.Workflows.adapters.llm.translate import run_translate_adapter
 
     out = await run_translate_adapter({"input": "hello", "target_lang": "fr"}, CONTEXT)
-    assert spy == ["workflows.step"]
+    assert [call.surface for call in spy] == ["workflows.step"]
     assert out["text"] == "provider reply" and out["provider"] == "openai"
 
 

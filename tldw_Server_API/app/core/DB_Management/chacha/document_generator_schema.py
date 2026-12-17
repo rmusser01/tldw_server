@@ -219,20 +219,26 @@ def ensure_document_schema(db: CharactersRAGDB) -> None:
             verify_postgres_document_schema(backend, conn, normalize)
             return
     with postgres_schema_migration(backend, _POSTGRES_SCHEMA_BOOTSTRAP_LOCK_TIMEOUT) as conn:
-        if not _needs_migration(backend.execute(query, (SCHEMA_NAME,), connection=conn).first):
-            verify_postgres_document_schema(backend, conn, normalize)
-            return
-        for stmt in (*_tables(postgres=True), *_indexes(postgres=True)):
-            backend.execute(stmt, connection=conn)
-        for table in _TABLES:
-            backend.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY", connection=conn)
-            backend.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY", connection=conn)
-            backend.execute(
-                f"CREATE POLICY document_owner ON {table} "
-                f"USING ({_OWNER_PREDICATE}) WITH CHECK ({_OWNER_PREDICATE})",
-                connection=conn,
-            )
+        ensure_postgres_in_transaction(backend, conn, normalize)
+
+
+def ensure_postgres_in_transaction(backend: Any, conn: Any, normalize: Callable[[Any], str]) -> None:
+    """Publish the document schema in the same locked transaction as its native database upgrade."""
+    query = _VERSION_QUERY + "%s"
+    if not _needs_migration(backend.execute(query, (SCHEMA_NAME,), connection=conn).first):
         verify_postgres_document_schema(backend, conn, normalize)
+        return
+    for stmt in (*_tables(postgres=True), *_indexes(postgres=True)):
+        backend.execute(stmt, connection=conn)
+    for table in _TABLES:
+        backend.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY", connection=conn)
+        backend.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY", connection=conn)
         backend.execute(
-            "INSERT INTO db_schema_version(schema_name,version) VALUES (%s,%s)", (SCHEMA_NAME, VERSION), connection=conn
+            f"CREATE POLICY document_owner ON {table} "
+            f"USING ({_OWNER_PREDICATE}) WITH CHECK ({_OWNER_PREDICATE})",
+            connection=conn,
         )
+    verify_postgres_document_schema(backend, conn, normalize)
+    backend.execute(
+        "INSERT INTO db_schema_version(schema_name,version) VALUES (%s,%s)", (SCHEMA_NAME, VERSION), connection=conn
+    )
