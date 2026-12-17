@@ -591,3 +591,54 @@ def test_superscript_backlink_requires_one_complete_marker(marker, linked):
     else:
         assert note["status"] == "unresolved"
         assert "body_marker" not in note
+
+
+@pytest.mark.parametrize("gap", [0, 2000])
+@pytest.mark.asyncio
+async def test_long_endnote_context_keeps_exact_bindings_and_reopens_only_eligible_limits(gap, monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.Claims_Extraction import citation_support as support
+    from tldw_Server_API.app.core.Research_Workspace import section_verification as checks
+    from tldw_Server_API.tests.Claims.test_citation_support import response
+
+    common = {"type": "heading", "start_char": 0, "end_char": 900, "heading_quote": "TITLE" + "x" * 700}
+    passages = {}
+    for index in range(14):
+        start = 900 + index * 800 + (gap if index > 6 else 0)
+        note = {"start_char": start, "end_char": start + 800, "label_quote": f"Note {index}."}
+        context = [common, {"type": "reference", "start_char": 900, "end_char": 18000, "footnotes": [note]}]
+        passages[f"E1.1.{index + 1}"] = {
+            "text": "q" * 800, "source_id": "s", "navigation_version": "v",
+            "start_char": start, "end_char": start + 800,
+            "attribution_context": module()._CONTEXT_INSTRUCTION + module()._FOOTNOTE_INSTRUCTION + json.dumps(context),
+        }
+    text = "An ordinary claim [E1.1.1]\n\nThe notes list sources. " + "".join(f"[{k}]" for k in passages)
+    settings = SimpleNamespace(provider="openai", model="test", max_tokens=1000)
+    calls = []
+
+    async def chat(**kwargs):
+        calls.append(kwargs["messages_payload"][0]["content"])
+        return response()
+
+    async def verify(previous=None):
+        report = await checks.verify_section_text(text, passages, settings=settings,
+                                                   provider_credentials=None, chat_fn=chat, previous_report=previous)
+        report["evidence_sha256"] = checks.evidence_digest(passages)
+        return report
+
+    with monkeypatch.context() as tiny:
+        tiny.setitem(support.LIMITS, "max_evidence_chars", 6000)
+        first = await verify()
+    first["limits"] = dict(support.LIMITS)
+    assert first["findings"][1]["reason"] == "cited_evidence_limit"
+    assert len(calls) == 1
+    assert not checks.verification_is_current(first, text, passages, provider="openai", model="test")
+    current = await verify(first)
+    assert current["findings"][0] == first["findings"][0]
+    assert current["findings"][1]["status"] == "supported"
+    assert len(calls) == 2 and calls[1].count("TITLE") == 1
+    assert calls[1].count("q" * 800) == 14
+    for index, (key, passage) in enumerate(passages.items()):
+        assert f"Note {index}." in calls[1] and key in calls[1] and str(passage["start_char"]) in calls[1]
+    assert checks.verification_is_current(current, text, passages, provider="openai", model="test")

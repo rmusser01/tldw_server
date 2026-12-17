@@ -151,8 +151,14 @@ def _matches_inputs(
     return not any(character.isalnum() for character in text[previous_end:])
 
 
-def _terminal(finding: dict[str, Any]) -> bool:
+def _terminal(finding: dict[str, Any], evidence: dict[str, Any]) -> bool:
     """Keep negative decisions and unchanged input limits as well as approvals."""
+    if finding["status"] == "not_checked" and finding["reason"] == "cited_evidence_limit":
+        from tldw_Server_API.app.core.Claims_Extraction.citation_support import _evidence_for_unit
+
+        # Reopen old limits only when the exact cited group now fits.
+        if len(finding["evidence_ids"]) > 1:
+            return _evidence_for_unit(finding, evidence)[2] is not None
     return finding["status"] in {"supported", "unsupported", "contradicted", "uncited"} or (
         finding["status"] == "not_checked" and finding["reason"] in {
             "text_or_unit_limit", "cited_evidence_limit", "report_size_limit",
@@ -171,7 +177,7 @@ def verification_is_current(
     """Skip an entire receipt only if all findings are terminal for these inputs."""
     return (
         _matches_inputs(report, text, evidence, provider=provider, model=model)
-        and _compatible_report(report) and all(_terminal(finding) for finding in report["findings"])
+        and _compatible_report(report) and all(_terminal(finding, evidence) for finding in report["findings"])
     )
 
 
@@ -231,7 +237,7 @@ async def verify_section_text(
         protocol = previous_report.get("context", {}).get("support_protocol")
         retained = {
             i: row for i, row in enumerate(previous_report["findings"])
-            if _terminal(row) and compatible_finding(protocol, row["text"])
+            if _terminal(row, evidence_by_id) and compatible_finding(protocol, row["text"])
         }
 
     result = await verify_cited_text(

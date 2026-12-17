@@ -123,6 +123,37 @@ def _bound_chapter(context: str, start: int, end: int) -> str | None:
     return None
 
 
+def _reference_bindings(contexts: dict[str, dict[str, list[int] | None]]) -> str | None:
+    """Factor repeated heading records, retaining each cited ID, exact range and own notes."""
+    header = ""
+    bindings = []
+    records: list[dict[str, Any]] = []
+    for context, ids in contexts.items():
+        prefix, _, body = context.rpartition("\n")
+        if not prefix.startswith("SOURCE HEADING CONTEXT ") or (header and header != prefix):
+            return None
+        header = prefix
+        try:
+            rows = json.loads(body)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            return None
+        if not any(row.get("type") == "reference" and row.get("footnotes") for row in rows):
+            return None
+        references = []
+        for row in rows:
+            if row not in records:
+                records.append(row)
+            references.append(records.index(row))
+        bindings.append({"source_ranges": ids, "context_indices": references})
+    # The table is only an encoding of the original per-passage projections.
+    # Never merge the ranges, even when two notes share a contributor.
+    return (header + "\nUse only the zero-based context_indices assigned to each cited ID. "
+            "source_ranges maps those IDs to [start, end) source offsets.\n"
+            + json.dumps({"bindings": bindings, "contexts": records}, ensure_ascii=False, separators=(",", ":")))
+
+
 def _evidence_for_unit(unit: dict[str, Any], evidence: Mapping[str, Any]) -> tuple[list[Document], str, str | None]:
     documents = []
     contexts: dict[str, dict[str, list[int] | None]] = {}
@@ -155,7 +186,13 @@ def _evidence_for_unit(unit: dict[str, Any], evidence: Mapping[str, Any]) -> tup
     # the client's passage budget. Never truncate a quote or detach its context.
     passage_chars = sum(len(document.content) for document in documents)
     if passage_chars + len(context_text) > LIMITS["max_evidence_chars"]:
-        return [], "", "cited_evidence_limit"
+        if (len(contexts) < 2 or passage_chars > LIMITS["max_passage_chars"]
+                or not all(doc.metadata and doc.id.startswith("E") for doc in documents)):
+            return [], "", "cited_evidence_limit"
+        compact = _reference_bindings(contexts)
+        if not compact or passage_chars + len(compact) > LIMITS["max_evidence_chars"]:
+            return [], "", "cited_evidence_limit"
+        context_text = compact
     # Only a server-resolved contiguous extraction group can share unused
     # context space. Individual spans and interactive QA keep the passage cap.
     if passage_chars > LIMITS["max_passage_chars"] and not all(
