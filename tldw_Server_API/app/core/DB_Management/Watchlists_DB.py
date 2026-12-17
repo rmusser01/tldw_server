@@ -116,15 +116,15 @@ def _normalize_run_status_filter(status: str | Iterable[str] | None) -> list[str
             raw_items.extend(str(entry).split(","))
     normalized: list[str] = []
     for item in raw_items:
-        token = item.strip().lower()
-        if not token:
+        status_value = item.strip().lower()
+        if not status_value:
             continue
-        if token == "completed":
+        if status_value == "completed":
             for alias in ("completed", "succeeded"):
                 if alias not in normalized:
                     normalized.append(alias)
-        elif token not in normalized:
-            normalized.append(token)
+        elif status_value not in normalized:
+            normalized.append(status_value)
     return normalized
 
 
