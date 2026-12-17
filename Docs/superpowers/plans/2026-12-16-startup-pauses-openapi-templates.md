@@ -77,4 +77,41 @@ including cancellation, deferred startup and lifecycle ordering.
 **Success criteria** Verify database setup, policies, rollups, media polling, schema
 readiness and clean shutdown. Record residual stalls and attribution limits.
 **Tests** Use separate AuthNZ and restricted content fixtures, recording 50 ms heartbeats.
-**Status** In progress. The default-timeout test runs completed before the cold trace.
+**Status** Complete. TASK-16500.13 used a new Python 3.12.13 interpreter and
+entered the real FastAPI lifespan after the test runs finished. The repository
+fixtures supplied separate PostgreSQL databases for multi-user AuthNZ and the
+restricted content role. As in TASK-16500.9, the jobs queue used its default
+SQLite backend and `DISABLE_HEAVY_STARTUP=1`. The running AuthNZ pool reported
+5 to 20 connections and a 60 s command timeout. No application timeout changed.
+
+| Measurement | Fresh baseline | After fixes |
+| --- | ---: | ---: |
+| Full collection during type adapter construction | 903 ms | 17 ms |
+| Full collection in jsonable_encoder | 888 ms | 160 ms |
+| Template initialization, longest loop interval | 391 ms | 62 ms |
+| Worker discovery, longest loop interval | 101 ms | 59 ms |
+| Longest interval in the whole lifespan trace | 964 ms | 606 ms |
+| Schema warmup duration | 20.60 s | 15.63 s |
+| Lifespan entry to ready, approximately | 44.7 s | 33.8 s |
+
+The intervals within template and worker setup are bounded by the phase edges.
+The new phases took 241 and 125 ms with five and three intervening heartbeats.
+The initial database and webhook window had 32 beats with a 62 ms maximum.
+The content database policy check completed against the restricted fixture.
+The LLM rollup completed in 176 ms. All 36 media polls (24 low, 12 default)
+ran on worker threads, including a 593 ms poll. There were no media errors.
+
+The schema cache was populated at admission and reused, with 2,376 paths and
+3,601 component schemas. Sorted JSON SHA-256 matched the baseline exactly,
+`b0359c482f6d82046726d6208c1bb197f76e12cc886824b29e23e635c0cc8e24`.
+The collector was thawed with unchanged enablement and thresholds before
+readiness. Shutdown completed and both disposable databases were released.
+
+The remaining 606 ms interval overlapped study-pack job polling. Other samples
+included privilege and module loading and audio-studio job polling. No measured
+gap reached one second. These are individual runs under varying machine load.
+The original 7.724 s and 6.472 s intervals remain retrospectively uncertain.
+
+The two pytest groups passed 72 and 166 cases using their default timeouts.
+Bandit reported zero findings in the seven Python files. Ruff passed on the
+changed sections. The same nine preexisting diagnostics remain in main.py.
