@@ -222,3 +222,44 @@ def test_unverified_lineage_never_falls_back_to_name_or_allows_derivation(studio
         assert invalid.status_code == 400
         assert client.post(f"{BASE}/revert/{root['id']}/1").status_code == 400
     assert len(db.list_prompts(project)["prompts"]) == 1
+
+
+def test_revert_from_earlier_legacy_anchor_keeps_unlinked_history(studio):
+    """Writing against version one must not make version two disappear."""
+    db, project = studio
+    first = db.create_prompt(project, "Legacy", user_prompt="First")
+    second = db.create_prompt(project, "Legacy", version_number=2, user_prompt="Second")
+    with _client(db, "1") as client:
+        assert _history(client, first["id"]) == [second["id"], first["id"]]
+        response = client.post(f"{BASE}/revert/{first['id']}/2")
+        assert response.status_code == 200, response.text
+        result = response.json()["data"]
+        assert result["parent_version_id"] == first["id"]
+        assert result["version_number"] == 3
+        assert result["user_prompt"] == "Second"
+        for anchor in (first, second, result):
+            assert _history(client, anchor["id"]) == [result["id"], second["id"], first["id"]]
+        stale = client.put(f"{BASE}/update/{second['id']}", json={"name": "Other", "change_description": "Late"})
+        assert stale.status_code == 409, stale.text
+
+
+def test_new_same_name_root_does_not_absorb_preexisting_branch(studio):
+    """A high-numbered child predating the apparent legacy run is not a continuation."""
+    db, project = studio
+    root = db.create_prompt(project, "Legacy", user_prompt="First")
+    branch = db.create_prompt(project, "Fork", version_number=3, parent_version_id=root["id"])
+    other = db.create_prompt(project, "Legacy", version_number=2, user_prompt="Other")
+    with _client(db, "1") as client:
+        assert _history(client, branch["id"]) == [branch["id"], root["id"]]
+        assert _history(client, other["id"]) == [other["id"]]
+
+
+def test_later_explicit_branch_overlapping_legacy_versions_stays_separate(studio):
+    """Matching revision numbers make a legacy join ambiguous regardless of insertion order."""
+    db, project = studio
+    root = db.create_prompt(project, "Shared", user_prompt="First")
+    other = db.create_prompt(project, "Shared", version_number=2, user_prompt="Other")
+    branch = db.create_prompt(project, "Fork", version_number=2, parent_version_id=root["id"])
+    with _client(db, "1") as client:
+        assert _history(client, root["id"]) == [branch["id"], root["id"]]
+        assert _history(client, other["id"]) == [other["id"]]
