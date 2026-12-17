@@ -266,7 +266,7 @@ from tldw_Server_API.app.core.Persona.runtime_explorer import (
     RuntimeExplorerConfig,
     RuntimeScorer,
 )
-from tldw_Server_API.app.core.Persona.session_manager import get_session_manager
+from tldw_Server_API.app.core.Persona.session_manager import get_session_manager as get_session_manager
 from tldw_Server_API.app.core.Persona.session_materialization import (
     ensure_default_persona_profile,
     materialize_persona_session,
@@ -330,7 +330,7 @@ from tldw_Server_API.app.core.Personalization.companion_activity import (
 from tldw_Server_API.app.core.Skills.context_integration import (
     handle_skill_tool_call,  # noqa: F401  read through _PersonaStreamDeps
 )
-from tldw_Server_API.app.core.Streaming.streams import WebSocketStream
+from tldw_Server_API.app.core.Streaming.streams import WebSocketStream as WebSocketStream
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.VoiceAssistant import (
@@ -7504,7 +7504,8 @@ async def persona_stream(
     st.persona_live_stt_state_by_session: dict[str, dict[str, Any]] = {}
     st.persona_live_voice_configs: dict[str, dict[str, Any]] = {}
     st.voice_connection_id = str(uuid.uuid4())
-    st.owned_turn_tasks: set[asyncio.Task] = set()
+    st.active_sessions = {}
+    st.owned_turn_tasks = {}
     st.turn_locks: dict[str, asyncio.Lock] = {}
     # One per session: held across each read-then-save of the session's preferences.
     st.preference_locks: dict[str, asyncio.Lock] = {}
@@ -7572,10 +7573,6 @@ async def persona_stream(
 
         _live_state.read_persona_stream_limits(st)
 
-        _cleanup_persona_live_stt_state = st._cleanup_persona_live_stt_state
-
-        _upsert_persona_live_session_summary_safe = st._upsert_persona_live_session_summary_safe
-
         while True:
             raw = await st.stream.receive_text()
             try:
@@ -7625,6 +7622,7 @@ async def persona_stream(
                     message="Connect an owned session or use the temporary session ID offered by this connection.",
                 )
                 continue
+            await st._touch_live_session(admission_session_id)
             if st.mtype == "user_message":
                 if await st._on_user_message():
                     break
@@ -7685,25 +7683,21 @@ async def persona_stream(
                     persona_live_stream_registry.mark_disconnected(
                         user_id=st.live_control_stream_user_id, session_id=session_id, connection_id=st.voice_connection_id,
                     )
-            cleanup_tasks = list(st.owned_control_tasks | st.owned_turn_tasks | st.persona_voice_prepare_tasks)
+                    st.observed_live_control_session_ids.discard(session_id)
+            cleanup_tasks = list(st.owned_control_tasks | set(st.owned_turn_tasks) | st.persona_voice_prepare_tasks)
             for task in cleanup_tasks:
                 task.cancel()
             if cleanup_tasks:
                 await asyncio.gather(*cleanup_tasks, return_exceptions=True)
             # Finalize last: the owned turn tasks, which also write summaries, are done.
-            for session_id in list(st.persona_live_summary_sessions_seen):
-                await _upsert_persona_live_session_summary_safe(
-                    session_id=session_id, voice_runtime=None, finalize=True,
-                )
+            for session_id in list(st.active_sessions):
+                await st._retire_live_session(session_id)
             if st.auth_watchdog_stop is not None:
                 st.auth_watchdog_stop.set()
             if st.auth_watchdog_task is not None:
                 st.auth_watchdog_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await st.auth_watchdog_task
-            for session_id in list(st.persona_live_stt_state_by_session.keys()):
-                _cleanup_persona_live_stt_state(session_id)
-            st.persona_live_wake_state_by_session.clear()
             if st.stream is not None:
                 with contextlib.suppress(Exception):
                     await st.stream.stop()

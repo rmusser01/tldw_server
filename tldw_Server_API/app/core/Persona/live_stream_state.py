@@ -44,6 +44,7 @@ PARAMS: tuple[str, ...] = (
 )
 
 LOCALS: tuple[str, ...] = (
+    "active_sessions",
     "allow_delete",
     "allow_export",
     "allowed_audio_formats",
@@ -101,6 +102,9 @@ class PersonaLiveStream:
     which sets only the parameters. ``deps`` is set by the handler after the prologue (the endpoint's deps proxy).
     """
 
+    active_sessions: dict[str, float]
+    owned_turn_tasks: dict[asyncio.Task[Any], str]
+
     PARAMS = PARAMS
     LOCALS = LOCALS
     __slots__ = (*PARAMS, *LOCALS, "deps", "__weakref__")
@@ -121,6 +125,8 @@ class PersonaLiveStream:
     _cancel_persona_live_processing_notice = _events._cancel_persona_live_processing_notice
     _mark_persona_live_processing_progress = _events._mark_persona_live_processing_progress
     _schedule_persona_live_processing_notice = _events._schedule_persona_live_processing_notice
+    _touch_live_session = _voice._touch_live_session
+    _retire_live_session = _voice._retire_live_session
     _mark_live_control_stream_connected = _voice._mark_live_control_stream_connected
     _record_turn = _voice._record_turn
     _emit_persona_live_tts_for_assistant_text = _voice._emit_persona_live_tts_for_assistant_text
