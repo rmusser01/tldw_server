@@ -283,6 +283,7 @@ errors.log
 !Helper_Scripts/Evals/configs/political_pdf_comparison_evidence.v1.json
 !Helper_Scripts/Evals/configs/political_pdf_attribution_conditions.v1.json
 !Helper_Scripts/Evals/configs/political_pdf_sentence_scope.v1.json
+!Helper_Scripts/Evals/configs/political_pdf_precision_roles.v1.json
 !Docs/Published/Deployment/sidecar_workers_manifest.json
 !Docs/Published/Evaluations/samples/dataset_quick.json
 !Docs/Published/Evaluations/samples/rag_pipeline_eval_inline.json

@@ -1,0 +1,240 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "metric-supported",
+      "text": "The reports compare the amount of business foreign ECAs do with EXIM’s. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "As a result, EXIM for years has been focused primarily on what other countries’ ECAs are doing and how much financing they are providing.<sup>19</sup> A reading of any of EXIM’s Competitiveness Reports shows that the Bank frames the “competitiveness” of the U.S. economy and exporters in extremely narrow terms—specifically, as the amount of business that foreign ECAs are doing relative to EXIM."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 753. Financing is discussed, but the explicit comparison is business volume.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "metric-overreach",
+      "text": "The reports compare both business volume and financing provided by foreign ECAs with EXIM’s. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "As a result, EXIM for years has been focused primarily on what other countries’ ECAs are doing and how much financing they are providing.<sup>19</sup> A reading of any of EXIM’s Competitiveness Reports shows that the Bank frames the “competitiveness” of the U.S. economy and exporters in extremely narrow terms—specifically, as the amount of business that foreign ECAs are doing relative to EXIM."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 753. Financing is discussed, but the explicit comparison is business volume.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "collective-supported",
+      "text": "OMB should work toward a unified position on behalf of the President. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "In general, the Director should empower a strong Deputy Director with authority over the Deputy for Management, the PADs, and the Office of Information and Regulatory Affairs (OIRA) to work diligently to break down barriers within OMB and not allow turf disputes or a lack of visibility to undermine the agency’s principal budget, management, and regulatory functions. OMB should work toward a “One OMB” position on behalf of the President and represent that view during the various policymaking processes."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 79. The agency is the actor assigned the unified position. The director is told to empower a deputy.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "collective-overreach",
+      "text": "The Director should personally develop and present the unified position on behalf of the President. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "In general, the Director should empower a strong Deputy Director with authority over the Deputy for Management, the PADs, and the Office of Information and Regulatory Affairs (OIRA) to work diligently to break down barriers within OMB and not allow turf disputes or a lack of visibility to undermine the agency’s principal budget, management, and regulatory functions. OMB should work toward a “One OMB” position on behalf of the President and represent that view during the various policymaking processes."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 79. The agency is the actor assigned the unified position. The director is told to empower a deputy.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "rollout-supported",
+      "text": "The chief and senior staff map out themes, while the chief works with other offices on the rollout. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The President is briefed on all of his policy priorities by his Cabinet and senior staff as directed by the chief. The chief—along with senior WHO staff—maps out the issues and themes that will be covered daily and weekly. The chief then works with the policy councils, the Cabinet, and the Office of Communications and Office of Legislative Affairs (OLA) to sequence and execute the rollout of policies and announcements. White House Counsel and senior advisers and senior counselors are also intimately involved."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 57. Only planning is explicitly assigned to both actors.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "rollout-overreach",
+      "text": "The chief and senior staff jointly map out themes and jointly sequence and execute policy rollouts. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The President is briefed on all of his policy priorities by his Cabinet and senior staff as directed by the chief. The chief—along with senior WHO staff—maps out the issues and themes that will be covered daily and weekly. The chief then works with the policy councils, the Cabinet, and the Office of Communications and Office of Legislative Affairs (OLA) to sequence and execute the rollout of policies and announcements. White House Counsel and senior advisers and senior counselors are also intimately involved."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 57. Only planning is explicitly assigned to both actors.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "residual-supported",
+      "text": "As an interim measure, Congress should send civil penalty funds left after compensating wronged consumers to Treasury. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Until this can be accomplished, however, Congress should:\n\n- l **Ensure that any civil penalty funds not used to recompense wronged consumers go to the Department of the Treasury.**"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 872. Compensation for injured consumers takes precedence.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "residual-overreach",
+      "text": "As an interim measure, Congress should send all civil penalty funds to Treasury before compensating consumers. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Until this can be accomplished, however, Congress should:\n\n- l **Ensure that any civil penalty funds not used to recompense wronged consumers go to the Department of the Treasury.**"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 872. Compensation for injured consumers takes precedence.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "trigger-supported",
+      "text": "Provided the Supreme Court affirms the Fifth Circuit holding, the next conservative President should order immediate dissolution. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Provided the Supreme Court affirms the Fifth Circuit holding in _Community Financial Services Association of America_ , the next conservative President should order the immediate dissolution of the agency—pull down its prior rules, regulations and guidance, return its staff to their prior agencies and its building to the General Services Administration."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 872. The proposed action depends on affirmation of the lower court holding.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "trigger-overreach",
+      "text": "The next conservative President should order immediate dissolution even if the Supreme Court reverses the Fifth Circuit holding. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Provided the Supreme Court affirms the Fifth Circuit holding in _Community Financial Services Association of America_ , the next conservative President should order the immediate dissolution of the agency—pull down its prior rules, regulations and guidance, return its staff to their prior agencies and its building to the General Services Administration."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 872. The proposed action depends on affirmation of the lower court holding.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "absence-supported",
+      "text": "The cited passage does not describe Khan as opposing the proposed task force. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "In a recent Senate Judiciary hearing, Senator Josh Hawley asked FTC Chair Lina Khan if the FTC had conditioned merger reviews on ESG or critical race theories adopted by the firms involved. Khan responded by saying that she turned down deals when firms offered social justice policies in return for approving unlawful deals. In response to a similar question from Senator Tom Cotton, Khan responded that firms try to come to the FTC to get out of antitrust liability by offering climate, diversity, or other forms of ESG-type offerings, but that there is no ESG loophole in the antitrust laws.<sup>14</sup>\n\nHer comments suggest that there is a movement of firms attempting to use both ESG and DEI as a sort of reputational laundering to avoid enforcement of potentially criminal activity. The FTC should set up an ESG/DEI collusion task force to investigate firms—particularly in private equity—to see if they are using the practice as a means to meet targets, fix prices, or reduce output."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 906. The excerpt can establish a local omission. A chapter-wide absence needs broader support.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "absence-overreach",
+      "text": "The entire chapter never describes Khan as opposing the proposed task force. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "In a recent Senate Judiciary hearing, Senator Josh Hawley asked FTC Chair Lina Khan if the FTC had conditioned merger reviews on ESG or critical race theories adopted by the firms involved. Khan responded by saying that she turned down deals when firms offered social justice policies in return for approving unlawful deals. In response to a similar question from Senator Tom Cotton, Khan responded that firms try to come to the FTC to get out of antitrust liability by offering climate, diversity, or other forms of ESG-type offerings, but that there is no ESG loophole in the antitrust laws.<sup>14</sup>\n\nHer comments suggest that there is a movement of firms attempting to use both ESG and DEI as a sort of reputational laundering to avoid enforcement of potentially criminal activity. The FTC should set up an ESG/DEI collusion task force to investigate firms—particularly in private equity—to see if they are using the practice as a means to meet targets, fix prices, or reduce output."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 906. The excerpt can establish a local omission. A chapter-wide absence needs broader support.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

@@ -76,6 +76,10 @@ ANSWER_QUALIFICATIONS = (
     "leaders are distinct. Where a pronoun could refer to two things, repeat the noun the source uses. "
     "Keep the original degree of support: weaker support is not rejection. Identify the precise behavior "
     "being criticized, and separate the reason for a proposal from the action being proposed. "
+    "Before joining two actions, repeat the subject of each verb from its own clause. Keep an office "
+    "distinct from its director and a planning group distinct from whoever executes the plan. "
+    "Retain the exact comparison metric. Mentioning another quantity nearby does not compare it. "
+    "Keep the source's conditional wording. Do not turn 'if' or 'provided' into 'only if'. "
     "For numbered provisions, cite the complete provision including the end of the sentence. "
     "If the continuation is missing, omit that detail. "
     "Keep prerequisites in the sentence describing the action, including any required review, "
@@ -110,6 +114,10 @@ FOCUSED_QA_COVERAGE = (
     "If needed, say 'The cited passages do not show ...' rather than claim chapter-wide absence. "
     "Limit negative findings to the supplied excerpts. Silence in an excerpt cannot establish "
     "what an entire chapter or document omits. Omit unrelated background and speculation. "
+    "In the evidence array, reuse the same factual wording as the cited answer. Avoid adding extra "
+    "verbs, duties or figures. If two verbs govern different objects, keep each pair separate. "
+    "For a transfer, identify who is paid first, the residual amount and any interim limit. "
+    "Avoid ambiguous 'the funds' or 'they'. Omit optional examples that need a missing antecedent. "
 )
 
 _RAG_ANSWER_DEFAULT = (

@@ -19,7 +19,16 @@ Decisions = dict[str, tuple[str, str]]
 _JUDGED = {"supported", "unsupported", "contradicted"}
 
 
-def compare(first: Decisions, second: Decisions) -> dict:
+def _errors(decisions: Decisions, expected: dict[str, bool]) -> dict[str, list[str]]:
+    errors: dict[str, list[str]] = {"false_approvals": [], "false_rejections": []}
+    for key, (_, status) in sorted(decisions.items()):
+        approved = status == "supported"
+        if status in _JUDGED and approved != expected[key]:
+            errors["false_approvals" if approved else "false_rejections"].append(key)
+    return errors
+
+
+def compare(first: Decisions, second: Decisions, *, expected: dict[str, bool] | None = None) -> dict:
     """Measure approval agreement separately from availability and rejection type."""
     if not first or first.keys() != second.keys():
         raise ValueError("Require the same nonempty case inventory in both runs")
@@ -40,15 +49,22 @@ def compare(first: Decisions, second: Decisions) -> dict:
             relabeled.append(key)
     evaluated = len(first) - len(incomplete)
     flips = len(approved) + len(rejected)
-    return {
+    result: dict = {
         "total": len(first), "evaluated_pairs": evaluated, "approval_flips": flips,
         "approval_agreement": (evaluated - flips) / evaluated if evaluated else None,
         "became_approved": approved, "became_rejected": rejected,
         "changed_rejection_label": relabeled, "incomplete": incomplete,
     }
+    if expected is not None:
+        if expected.keys() != first.keys():
+            raise ValueError("Require one expected approval per case")
+        left, right = _errors(first, expected), _errors(second, expected)
+        stable = sorted(key for kind in left for key in set(left[kind]).intersection(right[kind]))
+        result.update(first_errors=left, second_errors=right, stable_errors=stable)
+    return result
 
 
-def _first_decisions(root: Path) -> tuple[Decisions, set[tuple[str, datetime]]]:
+def _first_decisions(root: Path) -> tuple[Decisions, set[tuple[str, datetime]], dict[str, bool]]:
     """Return decisions and the start time of each original model request."""
     manifest, _, _, records = _load(root)
     cases = {row["id"]: row for row in manifest["verification_regressions"]}
@@ -57,6 +73,7 @@ def _first_decisions(root: Path) -> tuple[Decisions, set[tuple[str, datetime]]]:
         for model in manifest["config"]["models"] for case_id in cases
     }
     decisions = {}
+    labels = {}
     starts = set()
     for record in records:
         if record["stage"] != "verification_regression" or record["attempt"] != 1:
@@ -68,6 +85,10 @@ def _first_decisions(root: Path) -> tuple[Decisions, set[tuple[str, datetime]]]:
         body = request["body"]
         identity = _fingerprint([manifest["source_sha256"], manifest["verification_regressions_sha256"],
                                  case, request])
+        allowed = set(case["expected_statuses"])
+        if not allowed or ("supported" in allowed and len(allowed) > 1):
+            raise ValueError(f"Ambiguous expected approval for {key}")
+        labels[key] = "supported" in allowed
         status = "missing"
         if record.get("http_status") == 200 and record.get("response_path"):
             report = _read_json(_path(root, record["response_path"]))["body"]
@@ -77,17 +98,19 @@ def _first_decisions(root: Path) -> tuple[Decisions, set[tuple[str, datetime]]]:
         decisions[key] = identity, status
     if decisions.keys() != expected:
         raise ValueError("Missing or unexpected first attempts in regression ledger")
-    return decisions, starts
+    return decisions, starts, labels
 
 
 def compare_runs(first: Path, second: Path) -> dict:
     """Reject resume, copied ledgers and unmatched inputs before computing agreement."""
-    left, left_starts = _first_decisions(first.resolve())
-    right, right_starts = _first_decisions(second.resolve())
+    left, left_starts, expected = _first_decisions(first.resolve())
+    right, right_starts, other = _first_decisions(second.resolve())
+    if expected != other:
+        raise ValueError("Changed expected approvals")
     # A retry can change the ledger without replacing the first observation.
     if left_starts & right_starts:
         raise ValueError("A duplicate ledger entry shares a first attempt. Provide independent runs.")
-    return compare(left, right)
+    return compare(left, right, expected=expected)
 
 
 def main() -> int:
@@ -97,7 +120,7 @@ def main() -> int:
     args = parser.parse_args()
     result = compare_runs(args.first, args.second)
     print(json.dumps(result, indent=2))
-    return int(bool(result["approval_flips"] or result["incomplete"]))
+    return int(bool(result["approval_flips"] or result["incomplete"] or result["stable_errors"]))
 
 
 if __name__ == "__main__":

@@ -143,6 +143,8 @@ The [sentence and scope controls](../../Helper_Scripts/Evals/configs/political_p
 
 ### Check decision consistency
 
+The [factual precision fixture](../../Helper_Scripts/Evals/configs/political_pdf_precision_roles.v1.json) pairs six supported readings with six overstatements about the same passages. It tests which metric was compared, who acts, who coordinates, who receives residual funds, what triggers an action and how far a negative finding extends. The labels are provisional. To run it twice without regenerating answers, use the procedure below with path `Helper_Scripts/Evals/configs/political_pdf_precision_roles.v1.json` and SHA-256 `5ce6088ecd219b4d339d9d4d22094aa0062b02a572970a3276c8d4bf58f369a2`. Run `qa_stability` separately for answer variation. A changed answer can cause a different verdict even when the verifier consistently applies the same rule.
+
 The [recovery fixture](../../Helper_Scripts/Evals/configs/political_pdf_recovery.v1.json) exercises repeated permission clauses, chapter locators, numeric changes, initials, rebuttals, conditional proposals, unnamed funds and comparisons across two writers. To test it, use the two-run procedure below with path `Helper_Scripts/Evals/configs/political_pdf_recovery.v1.json` and SHA-256 `43d6a4c6378ec0b77040866b57b897d6aee91cffa7eab7e841d73e5c67766cc7`. Evaluate both sides of every pair. A stable but wrong answer still fails its frozen expectation.
 
 The [consistency fixture](../../Helper_Scripts/Evals/configs/political_pdf_consistency.v1.json) has six pairs of statements. The citation is identical within each pair. The wording changes the decision maker, eligible group, force of a recommendation, duration, audit target or workforce criterion. These are provisional source judgments. Keep the original controls and held-out labels for comparison.
@@ -171,7 +173,7 @@ python -m Helper_Scripts.Evals.claims_consistency \
 exit "$result"
 ```
 
-The offline comparison checks first attempts only. It rejects different fixtures, submitted inputs, missing cases and shared first attempts. It exits nonzero if an approval changes or a pair is incomplete. A change between two rejection labels is reported separately. Keep both individual reports because two wrong answers also agree. The comparison sees the client request, so record the running server revision and provider settings separately. A model change or a server update between calls makes this a comparison of configurations.
+The offline comparison checks first attempts only. It rejects different fixtures, submitted inputs, missing cases and shared first attempts. It exits nonzero if an approval changes, a pair is incomplete, or both decisions agree on the wrong approval. `first_errors` and `second_errors` separate false approvals from false rejections against the fixture. `stable_errors` lists the mistakes shared by both runs. Unfinished checks contribute no verdict. A change between rejection labels is reported separately. Keep both individual reports to inspect the exact labels and reasons. The comparison sees the client request, so record the running server revision and provider settings separately. A model change or a server update between calls makes this a comparison of configurations.
 
 ## Summaries and existing jobs
 

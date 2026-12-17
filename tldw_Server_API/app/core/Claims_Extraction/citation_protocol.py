@@ -7,7 +7,7 @@ from typing import Any
 
 from .citation_syntax import CITATION_RUN
 
-SUPPORT_PROTOCOL = "propositions-v30"
+SUPPORT_PROTOCOL = "propositions-v31"
 _OPEN_LIST = re.compile(r"\b(?:and|or|including)(?: other)?\s*$", re.I)
 JOINED_RATE = re.compile(r"(\$\s*\d[\d,.]*\s+(?:thousand|million|billion|trillion))per(?=-year\b)", re.I)
 _BACKWARD_REJECTION = r"\b(?:this|that) (?:claim|argument|assertion) is (?:false|wrong|incorrect)\s*:"
@@ -49,12 +49,35 @@ def needs_scope_comparison(text: str) -> bool:
     return bool(_SCOPE.search(text))
 
 
+_PRECISION_RULES = (
+    (re.compile(r"\b(?:only if|provided that|provided the|unless)\b", re.I),
+     "Check the direction of the condition. A plain 'if' introduces a trigger, not a necessary condition. "
+     "Read 'provided' as a condition on the specific proposed action. It does not prohibit other actions "
+     "or establish what actually happened."),
+    (re.compile(r"\b(?:compar(?:e[ds]?|ing|ison[s]?)|relative to|measured against)\b", re.I),
+     "Check each comparison metric separately. Which exact quantities are measured against a baseline? "
+     "A nearby discussion of a quantity does not mean it was compared."),
+    (re.compile(r"\b(?:and (?:senior )?(?:[\w-]+ )?staff|(?:director|chair|chief) (?:should|must|would|is to|is expected))\b", re.I),
+     "Identify the subject of each verb separately. An institution and its leader are distinct. "
+     "A person who helps plan an activity does not automatically participate in its execution."),
+    (re.compile(r"\b(?:funds|proceeds|penalties|revenue)\b", re.I),
+     "Trace the amount and recipient back to a complete clause. If only a residual amount is transferred, "
+     "preserve the prior payment and interim limit. A clipped title followed by 'the funds' cannot "
+     "establish which money goes where."),
+)
+
+
+def precision_guidance(text: str) -> str:
+    """Use the same comparison criteria on every reading of the affected claim."""
+    return " ".join(rule for pattern, rule in _PRECISION_RULES if pattern.search(text))
+
+
 def needs_confirmation(text: str) -> bool:
     """Double-check complex summary prose, not short claims or structured extraction fields."""
     if any(field in text for field in ("Attributed to:", "Interpretation:", "Limitations:")):
         return False
     prose = CITATION_RUN.sub("", text).strip()
-    if _PRIORITY_ACTION.search(prose):
+    if _PRIORITY_ACTION.search(prose) or precision_guidance(prose):
         return True
     return needs_scope_comparison(prose) and (len(prose) >= 120 or bool(re.search(r"\b(?:every|any)\b", prose)))
 
@@ -126,6 +149,10 @@ def rebuttal_clauses(quote: str) -> dict[str, str] | None:
 def compatible_finding(protocol: str | None, text: str, cited: Mapping[str, Any] | None = None) -> bool:
     """Admit only known protocols and only outside all subsequent change sets."""
     if protocol == SUPPORT_PROTOCOL:
+        return True
+    if precision_guidance(text):
+        return False
+    if protocol == "propositions-v30":
         return True
     if cited and _passage_links(cited)[1]:
         return False

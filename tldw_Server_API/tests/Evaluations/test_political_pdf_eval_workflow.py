@@ -664,7 +664,7 @@ def _strict_receipt(text, evidence, status="supported"):
         "evidence": {row["id"]: {"text_sha256": hashlib.sha256(row["quote"].encode()).hexdigest()} for row in evidence}, "limits": {}, "context": {}}
 
 
-@pytest.mark.parametrize("name,count", [("consistency", 12), ("recovery", 16), ("paired_pilot", 8), ("comparison_evidence", 8), ("attribution_conditions", 8), ("sentence_scope", 8)])
+@pytest.mark.parametrize("name,count", [("consistency", 12), ("recovery", 16), ("paired_pilot", 8), ("comparison_evidence", 8), ("attribution_conditions", 8), ("sentence_scope", 8), ("precision_roles", 12)])
 def test_consistency_panel_has_distinct_paired_controls(name, count):
     from pathlib import Path
 
@@ -707,6 +707,23 @@ def test_repeated_qa_separates_input_changes_from_decision_changes_and_unfinishe
     with pytest.raises(ValueError, match="subset"):
         compare(first, {"extra": second["a"]})
     assert compare(first, {"c": second["c"]})["agreement"] is None
+
+
+def test_consistency_reports_stable_errors_and_keeps_incomplete_pairs_separate():
+    from Helper_Scripts.Evals.claims_consistency import compare
+
+    a = {"pass": ("p", "supported"), "fail": ("f", "unsupported"), "flip": ("x", "unsupported"),
+         "miss": ("m", "error"), "right": ("r", "unsupported")}
+    b = {**a, "fail": ("f", "contradicted"), "flip": ("x", "supported"), "miss": ("m", "supported")}
+    expected = {key: key in {"fail", "flip"} for key in a}
+    result = compare(a, b, expected=expected)
+    assert result["incomplete"] == ["miss"]
+    assert result["approval_flips"] == 1
+    assert result["stable_errors"] == ["fail", "pass"]
+    assert result["first_errors"] == {"false_approvals": ["pass"], "false_rejections": ["fail", "flip"]}
+    assert result["second_errors"] == {"false_approvals": ["miss", "pass"], "false_rejections": ["fail"]}
+    with pytest.raises(ValueError, match="expected"):
+        compare(a, b, expected={})
 
 
 def test_consistency_counts_approval_flips_separately_from_errors_and_label_changes():
@@ -895,6 +912,9 @@ def test_fixed_source_audited_regression_uses_actual_verifier_without_generation
     comparison = compare_runs(tmp_path / "run", tmp_path / "second")
     assert comparison["evaluated_pairs"] == int(status in {"supported", "unsupported", "contradicted"})
     assert comparison["approval_flips"] == 0
+    assert len(comparison["stable_errors"]) == int(status == "supported")
+    assert comparison["stable_errors"] == comparison["first_errors"]["false_approvals"]
+    assert comparison["first_errors"] == comparison["second_errors"]
 
     # A copied first attempt is still the same observation after reserialization or a retry.
     first_log = tmp_path / "run" / "attempts.jsonl"

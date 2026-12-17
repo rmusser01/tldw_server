@@ -1819,6 +1819,30 @@ async def test_touching_passages_bind_source_order_without_extra_support(change,
         assert link in prompts[0]
 
 
+@pytest.mark.parametrize(("claim", "passage", "cue"), [
+    ("Act only if the council votes.", "If the council votes, act.", "necessary condition"),
+    ("The study compares revenue and cost.", "It compares revenue. Costs rose.", "each comparison"),
+    ("The board and staff plan and execute events.", "Both plan. The board executes.", "each verb"),
+    ("The department should receive the funds.", "The funds are limited to refunds.", "residual amount"),
+])
+@pytest.mark.asyncio
+async def test_precision_checks_are_independent_and_specific_to_affected_receipts(claim, passage, cue):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import compatible_finding
+
+    calls = []
+    def analyze(provider, text, prompt, *args, **kwargs):
+        calls.append(prompt)
+        return response("nei" if len(calls) == 1 else "supported")
+
+    result = await verify_cited_text(claim + " [P1]", {"P1": {"text": passage}},
+                                     provider="openai", model="test", analyze_fn=analyze)
+    assert len(calls) == len(set(calls)) == 3
+    assert all(cue in prompt for prompt in calls)
+    assert result["findings"][0]["status"] == "supported"
+    assert not compatible_finding("propositions-v30", claim)
+    assert compatible_finding("propositions-v30", "The report covers schools.")
+
+
 def test_rebuttal_cue_requires_backward_reference_and_contrast():
     from tldw_Server_API.app.core.Claims_Extraction.claims_engine import HybridClaimVerifier
 

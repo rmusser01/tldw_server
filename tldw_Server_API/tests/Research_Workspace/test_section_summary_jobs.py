@@ -2680,6 +2680,17 @@ def test_condition_and_actor_instructions_survive_reduction():
         assert "passive voice" in prompt
         assert "repeat the noun" in prompt
         assert "weaker support" in prompt
+        assert "only if" in prompt and "comparison metric" in prompt
+        assert "repeat the subject" in prompt
+
+
+def test_focused_precision_constrains_the_evidence_array_as_well_as_prose():
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+
+    prompt, _ = mod.build_section_extraction_prompt("Council", "Compare staffing.", "Text", focused_qa=True)
+    assert "reuse the same factual wording" in prompt
+    assert "residual amount" in prompt
+    assert "cited passages" in prompt
 
 
 def test_focused_comparison_checks_role_coverage_before_background():

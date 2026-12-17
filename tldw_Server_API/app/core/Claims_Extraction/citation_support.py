@@ -26,6 +26,7 @@ from .citation_protocol import (
     WRITER_VERB,
     needs_confirmation,
     passage_guidance,
+    precision_guidance,
     rebuttal_clauses,
 )
 from .citation_syntax import CITATION_RUN, extract_citation_ids
@@ -747,6 +748,8 @@ async def _confirm_scope(
         return await _verify_unit(unit, documents, attribution_context, provider=provider, model=model,
                                   analyze_fn=analyze_fn, review_instruction=(reading_order + "\n" + instruction).strip())
 
+    if guidance := precision_guidance(unit["text"]):
+        reading_order += "\n" + guidance
     rebuttal = any(REBUTTAL.search(doc.content) for doc in documents)
     clauses = {doc.id: pair for doc in documents if (pair := rebuttal_clauses(doc.content))}
     if clauses:
