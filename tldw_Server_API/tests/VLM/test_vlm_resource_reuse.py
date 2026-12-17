@@ -1,6 +1,5 @@
 """Exercise registry-selected VLMs without downloading models."""
 
-import gc
 import io
 import sys
 import weakref
@@ -172,7 +171,6 @@ def test_failure_releases_partial_load_and_same_adapter_can_retry(providers):
     providers.fail = True
     with pytest.raises(OSError, match="load failed"):
         backend.process_image(providers.png)
-    gc.collect()  # Collect exception tracebacks from the failed provider.
     assert providers.processors[0]() is None
     providers.fail = False
     backend.process_image(providers.png)
@@ -281,3 +279,50 @@ def test_listing_does_not_import_provider_runtimes(monkeypatch, providers):
     monkeypatch.setattr(builtins, "__import__", guard)
     assert list_backends()[HF]["available"]
     assert list_backends()["docling"]["available"]
+
+
+def test_listing_does_not_initialize_unloaded_provider_package(monkeypatch, tmp_path):
+    package = tmp_path / "docling"
+    package.mkdir()
+    (package / "__init__.py").write_text('raise RuntimeError("provider initialized")')
+    (package / "document_converter.py").touch()
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "docling", raising=False)
+    monkeypatch.delitem(sys.modules, "docling.document_converter", raising=False)
+
+    assert list_backends()["docling"]["available"]
+    assert "docling" not in sys.modules
+
+
+def test_failed_load_wakes_peers_without_sharing_provider_traceback(monkeypatch):
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.VLM import resource_cache
+
+    loading = Event()
+    joined = Event()
+    reserve = resource_cache._reserve
+
+    def observe_reservation(key):
+        entry, owner = reserve(key)
+        if not owner:
+            joined.set()
+        return entry, owner
+
+    monkeypatch.setattr(resource_cache, "_reserve", observe_reservation)
+
+    def load():
+        loading.set()
+        assert joined.wait(10)
+        raise OSError("provider failed")
+
+    def request():
+        with resource_cache.use_resource(("failed",), load):
+            pytest.fail("inference started after a failed load")
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        owner = threads.submit(request)
+        assert loading.wait(10)
+        peer = threads.submit(request)
+        with pytest.raises(OSError, match="provider failed"):
+            owner.result(timeout=10)
+        with pytest.raises(RuntimeError, match="VLM model load failed"):
+            peer.result(timeout=10)

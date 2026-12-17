@@ -13,6 +13,7 @@ from typing import Any, TypeVar
 _T = TypeVar("_T")
 # Keep one default detector and one converter warm per worker.
 _CAPACITY = 2
+_LOAD_FAILED = object()
 
 
 @dataclass
@@ -61,15 +62,19 @@ def use_resource(key: tuple, load: Callable[[], _T]) -> Iterator[_T]:
         if owner:
             try:
                 entry.ready.set_result(load())
-            except BaseException as exc:
+            except BaseException:
                 # Wake all callers of this attempt, but let the next request retry.
                 with _changed:
                     if _entries.get(key) is entry:
                         del _entries[key]
                     _changed.notify_all()
-                entry.ready.set_exception(exc)
+                # A stored exception would pin the failed loader's frames and
+                # partially built model, and share its traceback across requests.
+                entry.ready.set_result(_LOAD_FAILED)
                 raise
         resource = entry.ready.result()
+        if resource is _LOAD_FAILED:
+            raise RuntimeError("VLM model load failed in another request")
         with entry.inference:
             yield resource
     finally:

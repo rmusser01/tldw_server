@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next"
 import { Button } from "@/components/Common/Button"
 import { useStoreMessageOption } from "@/store/option"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
+import { describeChatHistoryLoadError } from "@/utils/server-error-message"
 
 /**
  * Ask the server chat loader to load the selected chat again. A new selection
@@ -22,6 +23,7 @@ type ServerChatLoadFailurePanelProps = {
   serverChatId: string
   /** The raw loader error (often a request line); shown only as a detail. */
   technicalDetail: string | null | undefined
+  recovery?: string | null
 }
 
 /**
@@ -31,10 +33,12 @@ type ServerChatLoadFailurePanelProps = {
  */
 export const ServerChatLoadFailurePanel: React.FC<ServerChatLoadFailurePanelProps> = ({
   serverChatId,
-  technicalDetail
+  technicalDetail,
+  recovery
 }) => {
-  const { t } = useTranslation(["playground"])
+  const { t } = useTranslation(["playground", "common"])
   const detail = technicalDetail?.trim() || null
+  const feedback = describeChatHistoryLoadError(detail, t)
 
   return (
     <div className="mt-32 w-full px-3 sm:px-6">
@@ -44,16 +48,10 @@ export const ServerChatLoadFailurePanel: React.FC<ServerChatLoadFailurePanelProp
         className="mx-auto max-w-xl rounded-xl border border-danger/30 bg-danger/5 px-3 py-4 text-center text-body text-text [overflow-wrap:anywhere] sm:px-5"
       >
         <p className="font-medium">
-          {t(
-            "playground:serverChatLoadFailure.title",
-            "Couldn't load this conversation."
-          )}
+          {feedback.message}
         </p>
         <p className="mt-1 text-text-muted">
-          {t(
-            "playground:serverChatLoadFailure.body",
-            "Your messages are safe on the server."
-          )}
+          {recovery || feedback.description}
         </p>
         <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
           <Button

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from importlib.machinery import PathFinder
 from importlib.util import find_spec
 
 from .base import VLMBackend
@@ -55,6 +56,21 @@ def get_backend(name: str | None = None) -> VLMBackend | None:
     return None
 
 
+def _module_installed(module: str) -> bool:
+    if module in sys.modules:
+        return sys.modules[module] is not None
+    # find_spec on a dotted name imports the parent package. Walk its
+    # search locations instead so listing cannot run provider startup code.
+    package, *children = module.split(".")
+    spec = find_spec(package)
+    for child in children:
+        if spec is None or spec.submodule_search_locations is None:
+            return False
+        package = f"{package}.{child}"
+        spec = PathFinder.find_spec(package, spec.submodule_search_locations)
+    return spec is not None
+
+
 def list_backends() -> dict[str, dict[str, bool]]:
     """
     Report installed providers. Selection still verifies their runtime imports.
@@ -68,10 +84,7 @@ def list_backends() -> dict[str, dict[str, bool]]:
         ok = False
         try:
             if cls.provider_modules:
-                ok = all(
-                    sys.modules[module] is not None if module in sys.modules else find_spec(module) is not None
-                    for module in cls.provider_modules
-                )
+                ok = all(_module_installed(module) for module in cls.provider_modules)
             else:
                 ok = bool(cls.available())
         except _BACKEND_NONCRITICAL_EXCEPTIONS:
