@@ -2,6 +2,7 @@
 import { mountEmoteSurfaces, visualScope } from "./mounted-emote-surfaces"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { subscribeCharacterVisualHost } from "@/services/character-visual-state"
+import { permitVisualStates } from "@/services/visual-state-permission"
 import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
 import { formatSelectedHistory } from "@/db/dexie/helpers"
 import { act, waitFor } from "@testing-library/react"
@@ -626,6 +627,16 @@ describe("saved Roleplay user workflow", () => {
       const [entry] = await loadHistoryTurnRecoveries({ profile_id: "profile", client_session_id: "cold-held-read" }, mounted.view)
       expect(entry.turn.state).toBe("unknown")
       await expect(sendNativeHistoryCharacter(mounted.params)).rejects.toMatchObject({ cause: { message: "roleplay_resume_review_required" } })
+      useStoreMessageOption.setState({serverChatAssistantId: "12", serverChatCharacterId: 12})
+      const revoke = permitVisualStates({
+        ownerKey: chatDraftOwnerKey(mounted.owner.request_scope),
+        characterId: "12", conversationId: mounted.view.conversation_id, isCurrent: () => true
+      }, ["happy"], "gpt-4o-mini")
+      try {
+        await expect(sendNativeHistoryCharacter({
+          ...mounted.params, characterId: "12", model: "openai:gpt-4o-mini", settings: {apiProvider:"openai"}
+        })).rejects.toMatchObject({ cause: { message: "roleplay_resume_review_required" } })
+      } finally { revoke() }
       expect(io.complete).toHaveBeenCalledOnce()
       expect(io.append).toHaveBeenCalledOnce()
     } finally {

@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.DB_Management.authnz_account_indexes import (
     migrate_sqlite_account_indexes,
     rollback_sqlite_account_indexes,
 )
+from tldw_Server_API.app.core.DB_Management.authnz_router_analytics import ensure_router_time_indexes
 from tldw_Server_API.app.core.DB_Management.authnz_session_schema import (
     create_sqlite_sessions_table,
     ensure_sqlite_session_last_activity,
@@ -2684,6 +2685,7 @@ def migration_015_create_llm_usage_tables(conn: sqlite3.Connection) -> None:
 
     # Helpful indexes for common queries
     conn.execute("CREATE INDEX IF NOT EXISTS idx_llm_usage_log_ts ON llm_usage_log(ts)")
+    ensure_router_time_indexes(conn)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_llm_usage_log_user ON llm_usage_log(user_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_llm_usage_log_user_ts ON llm_usage_log(user_id, ts)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_llm_usage_log_provider_model ON llm_usage_log(provider, model)")
@@ -7105,6 +7107,9 @@ def ensure_authnz_tables(db_path: Path) -> None:
         conn.execute(USAGE_ROLLUP_RETENTION_DDL)
         validate_sqlite_profile_version_readiness(conn)
         validate_sqlite_profile_candidate_schema(conn)
+        # Existing ledgers already ran the original usage-table migration.
+        if _sqlite_table_exists(conn, "llm_usage_log"):
+            ensure_router_time_indexes(conn)
 
 
 #
