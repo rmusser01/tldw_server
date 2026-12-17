@@ -4,11 +4,16 @@ with pattern matching, dedup, escalation, cooldown, and crisis resources.
 """
 from __future__ import annotations
 
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from threading import Barrier, Event
 from types import SimpleNamespace
 
 import pytest
 
+import tldw_Server_API.app.core.DB_Management.Guardian_DB as guardian_module
 import tldw_Server_API.app.core.Monitoring.self_monitoring_service as selfmon_module
 from tldw_Server_API.app.core.DB_Management.Guardian_DB import GuardianDB
 from tldw_Server_API.app.core.Monitoring.self_monitoring_service import (
@@ -259,6 +264,166 @@ class TestDedup:
 # ── Escalation ──────────────────────────────────────────────
 
 
+@pytest.fixture
+def fixed_clock(monkeypatch):
+    class Clock(datetime):
+        instant = datetime(2026, 8, 5, 12, tzinfo=timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.instant.astimezone(tz) if tz else cls.instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(guardian_module, "datetime", Clock)
+    monkeypatch.setattr(selfmon_module, "datetime", Clock)
+    return Clock
+
+
+def test_simultaneous_threshold_crossing_includes_both_alerts(db, svc, monkeypatch, fixed_clock):
+    rule = _create_rule(
+        db, patterns=["orchard"], escalation_window_days=1,
+        escalation_window_threshold=4, escalation_window_action="block", cooldown_minutes=0,
+    )
+    other = SelfMonitoringService(GuardianDB(db.db_path))
+    for _ in range(2):
+        assert svc.check_text("orchard", "user1", session_id="s").action == "notify"
+
+    at_insert, resume = Event(), Event()
+    insert = db.create_self_monitoring_alert
+
+    def pause_first_insert(*args, **kwargs):
+        at_insert.set()
+        assert resume.wait(timeout=10)
+        return insert(*args, **kwargs)
+
+    monkeypatch.setattr(db, "create_self_monitoring_alert", pause_first_insert)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(svc.check_text, "orchard", "user1", session_id="s")
+        try:
+            assert at_insert.wait(timeout=10)
+            with closing(sqlite3.connect(db.db_path, timeout=0)) as observer:
+                try:
+                    observer.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError as exc:
+                    assert "locked" in str(exc)
+                    holds_writer = True
+                else:
+                    observer.rollback()
+                    holds_writer = False
+            second = pool.submit(other.check_text, "orchard", "user1", session_id="s")
+            if not holds_writer:
+                # Force the second decision into the old gap between the counter and alert commits.
+                second.result(timeout=10)
+        finally:
+            resume.set()
+        results = [first.result(timeout=10), second.result(timeout=10)]
+    assert [item.action for item in results] == ["notify", "block"]
+    assert holds_writer
+    state = db.get_escalation_state(rule.id, "user1")
+    assert (state.session_trigger_count, state.window_trigger_count) == (4, 4)
+    assert len(db.list_self_monitoring_alerts("user1", rule.id)) == 4
+
+
+@pytest.mark.parametrize("action", ["block", "redact"])
+@pytest.mark.parametrize("frequency", ["once_per_day", "once_per_session", "once_per_conversation"])
+def test_duplicate_enforcement_keeps_one_alert_and_count(db, svc, fixed_clock, action, frequency):
+    rule = _create_rule(
+        db, patterns=["orchard"], action=action, notification_frequency=frequency,
+        escalation_session_threshold=4, escalation_session_action="block",
+    )
+    for admitted in (True, False):
+        result = svc.check_text("orchard", "user1", conversation_id="c", session_id="s")
+        assert result.triggered and result.action == action
+        assert bool(result.alerts) == admitted
+        if action == "redact":
+            assert result.redacted_text == "[SELF-REDACTED]"
+    assert len(db.list_self_monitoring_alerts("user1", rule.id)) == 1
+    assert db.get_escalation_state(rule.id, "user1").session_trigger_count == 1
+
+
+def test_only_the_effective_redact_rules_replace_original_text(db, svc):
+    _create_rule(db, patterns=["pear"], action="redact", phase="output")
+    _create_rule(db, patterns=["lime"], except_patterns=["plum"], action="redact")
+    _create_rule(db, patterns=["plum"], min_context_length=100, action="redact")
+    _create_rule(db, patterns=["berry"], action="redact")
+    _create_rule(db, patterns=["apple"], action="notify",
+                 escalation_session_threshold=1, escalation_session_action="redact")
+    text = "pear lime plum berry apple"
+    result = svc.check_text(text, "user1", session_id="session")
+    assert result.redacted_text == "pear lime plum [SELF-REDACTED] [SELF-REDACTED]"
+
+
+def test_concurrent_duplicate_keeps_effective_escalation_and_one_notification(db, fixed_clock):
+    rule = _create_rule(
+        db, patterns=["apple"], notification_frequency="once_per_session", action="notify",
+        escalation_session_threshold=1, escalation_session_action="redact", cooldown_minutes=10,
+        crisis_resources_enabled=True,
+    )
+    services = [SelfMonitoringService(GuardianDB(db.db_path)) for _ in range(2)]
+    entrants = Barrier(2)
+
+    def match(service):
+        entrants.wait(timeout=10)
+        return service.check_text("apple", "user1", session_id="s")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(match, services))
+    assert all(item.redacted_text == "[SELF-REDACTED]" for item in results)
+    assert sum(bool(item.alerts) for item in results) == 1
+    assert sum(bool(item.crisis_resources) for item in results) == 1
+    assert len(db.list_self_monitoring_alerts("user1", rule.id)) == 1
+    state = db.get_escalation_state(rule.id, "user1")
+    assert state.session_trigger_count == 1
+    fixed_clock.instant += timedelta(minutes=11)
+    duplicate = services[0].check_text("apple", "user1", session_id="s")
+    assert not duplicate.triggered and duplicate.action == "pass"
+    assert db.get_escalation_state(rule.id, "user1").cooldown_until == state.cooldown_until
+
+
+def test_overlapping_redactions_and_block_precedence(db, svc):
+    _create_rule(db, patterns=["berry", "berry pie", "pie"], action="redact")
+    _create_rule(db, patterns=["SELF", "tree"], action="redact")
+    assert svc.check_text("berry pie tree", "user1").redacted_text == "[SELF-REDACTED] [SELF-REDACTED]"
+    _create_rule(db, patterns=["pie"], action="block")
+    svc.invalidate_cache("user1")
+    blocked = svc.check_text("berry pie", "user1")
+    assert blocked.action == "block" and blocked.redacted_text is None
+
+
+def test_alert_failure_rolls_back_counts_and_allows_retry(db, svc, monkeypatch, fixed_clock):
+    rule = _create_rule(db, patterns=["orchard"], escalation_session_threshold=2,
+                        escalation_session_action="block", cooldown_minutes=0)
+    svc.check_text("orchard", "user1", session_id="s")
+    with monkeypatch.context() as fault:
+        def fail(*args, **kwargs):
+            raise RuntimeError("simulated alert write failure")
+        fault.setattr(db, "create_self_monitoring_alert", fail)
+        svc.check_text("orchard", "user1", session_id="s")
+    assert db.get_escalation_state(rule.id, "user1").session_trigger_count == 1
+    assert len(db.list_self_monitoring_alerts("user1", rule.id)) == 1
+    assert svc.check_text("orchard", "user1", session_id="s").action == "block"
+    assert db.get_escalation_state(rule.id, "user1").session_trigger_count == 2
+
+
+def test_expiry_session_change_and_scopes_use_actual_window_alerts(db, svc, fixed_clock):
+    settings = {
+        "patterns": ["orchard"], "escalation_window_days": 1, "escalation_window_threshold": 2,
+        "escalation_window_action": "block", "cooldown_minutes": 10,
+    }
+    rule = _create_rule(db, **settings)
+    other_rule = _create_rule(db, user_id="other", **settings)
+    independent = _create_rule(db, **(settings | {"patterns": ["pear"]}))
+    svc.check_text("orchard", "user1", session_id="old")
+    assert svc.check_text("orchard", "user1", session_id="old").action == "block"
+    assert svc.check_text("orchard", "other", session_id="old").action == "notify"
+    assert svc.check_text("pear", "user1", session_id="old").action == "notify"
+    fixed_clock.instant += timedelta(days=2)
+    assert svc.check_text("orchard", "user1", session_id="new").action == "notify"
+    state = db.get_escalation_state(rule.id, "user1")
+    assert (state.session_trigger_count, state.window_trigger_count, state.cooldown_until) == (1, 1, None)
+    assert db.get_escalation_state(other_rule.id, "other").window_trigger_count == 1
+    assert db.get_escalation_state(independent.id, "user1").window_trigger_count == 1
+
+
 class TestEscalation:
     def test_session_escalation(self, db, svc):
         _create_rule(
@@ -324,7 +489,7 @@ class TestEscalation:
         )
         calls: list[tuple[str, str, str | None]] = []
 
-        def _fake_update(rule_arg, user_id, session_id):
+        def _fake_update(rule_arg, user_id, session_id, **kwargs):
             calls.append((rule_arg.id, user_id, session_id))
             return {
                 "escalated": True,

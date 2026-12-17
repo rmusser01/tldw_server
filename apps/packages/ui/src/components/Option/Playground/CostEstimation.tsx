@@ -123,7 +123,7 @@ export const CostEstimation: React.FC<Props> = ({
             </div>
           </div>
         </div>
-        <div className="mt-2 text-[10px] text-text-subtle">
+        <div className="mt-2 text-caption text-text-subtle">
           {t(
             "playground:cost.disclaimer",
             "Estimates are approximate and may vary based on actual API usage."
@@ -176,7 +176,7 @@ export const CostEstimation: React.FC<Props> = ({
             </span>
             {tier && tier !== "free" && (
               <span
-                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                className={`rounded px-1.5 py-0.5 text-caption font-medium ${
                   TIER_BG_COLORS[tier]
                 } ${TIER_COLORS[tier]}`}>
                 {tier.charAt(0).toUpperCase() + tier.slice(1)}

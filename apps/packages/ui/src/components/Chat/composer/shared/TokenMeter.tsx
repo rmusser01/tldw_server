@@ -43,7 +43,7 @@ export const TokenMeter: React.FC<TokenMeterProps> = ({
 
   return (
     <span
-      className={`inline-flex items-center font-mono text-[11px] text-text-subtle${
+      className={`inline-flex items-center font-mono text-caption text-text-subtle${
         className ? ` ${className}` : ""
       }`}
       aria-label={`${used} of ${formatCount(max)} tokens used`}
