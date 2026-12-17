@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from dataclasses import dataclass
 
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Workflows.capabilities import StepCapability, get_step_capability
 
 _NON_RETRIABLE_REASONS: set[str] = {
@@ -11,7 +12,7 @@ _NON_RETRIABLE_REASONS: set[str] = {
     "acp_governance_blocked",
     "session_access_denied",
     "invariant_violation",
-    "400",  # an LLM policy refusal (LLMPolicyRefusal): the same input is refused again
+    LLMPolicyRefusal.failure_code,  # the same input is refused again; any other 400 keeps its retries
     "402",  # an LLM quota refusal (LLMQuotaExceededError): the limit does not reset between attempts
 }
 
@@ -46,6 +47,8 @@ class FailureEnvelope:
 def normalize_reason_code(error: BaseException | str | None) -> str:
     if error is None:
         return ""
+    if isinstance(error, LLMPolicyRefusal):
+        return LLMPolicyRefusal.failure_code  # its text starts with "400", as every HTTPException(400)'s does
     text = str(error).strip().lower()
     if not text:
         return ""

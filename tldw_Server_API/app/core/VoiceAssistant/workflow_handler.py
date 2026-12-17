@@ -398,7 +398,7 @@ class VoiceWorkflowHandler:
             return False
 
         try:
-            self._engine.cancel(run_id)
+            await asyncio.to_thread(self._engine.cancel, run_id)  # its subprocess terminations sleep a grace (TASK-13920)
             return True
         except Exception as e:
             logger.error(f"Failed to cancel workflow {run_id}: {e}")

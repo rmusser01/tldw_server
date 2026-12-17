@@ -146,6 +146,38 @@ async def test_control_run_cancel_duplicate_returns_already_applied(tmp_path):
     assert second.get("result") == "already_applied"
 
 
+async def test_control_run_cancel_terminates_the_subprocess_off_the_event_loop(tmp_path, monkeypatch):
+    """terminate_process sleeps a 5 s grace; on dev the cancel route ran it on the event loop (TASK-13920)."""
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-cancel-off-loop"
+    _create_owned_run(db, run_id, [_log("a")], user_id="42")
+    db.update_run_status(run_id, status="running")
+    step_run_id = f"{run_id}:a"
+    db.create_step_run(step_run_id=step_run_id, tenant_id="default", run_id=run_id, step_id="a", name="a",
+                       step_type="process")
+    db.update_step_subprocess(step_run_id=step_run_id, pid=4242, workdir=str(tmp_path))
+    on_loop = []
+
+    def _terminate(task, grace_ms=5000):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_loop.append(False)  # a worker thread: its grace's sleep does not stall the event loop
+        else:
+            on_loop.append(True)
+        return True, True
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Workflows.subprocess_utils.terminate_process", _terminate)
+    request = type("Req", (), {"headers": {}})()
+    user = User(id=42, username="tester", email="t@e.com", is_active=True, is_admin=True, tenant_id="default")
+
+    result = await workflows_ep.control_run(run_id=run_id, action="cancel", request=request, current_user=user, db=db)
+
+    assert (result["result"], on_loop) == ("applied", [False])
+    kills = [e["payload_json"] for e in db.get_events(run_id, types=["step_cancelled"])]
+    assert kills == [{"step_run_id": step_run_id, "forced_kill": True}]
+
+
 # A run of a locked or deactivated owner is cancelled at its next step boundary (TASK-15851).
 
 _REAL_GET_ADAPTER = engine_mod.get_adapter

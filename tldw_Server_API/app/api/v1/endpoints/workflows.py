@@ -3425,7 +3425,7 @@ async def control_run(
     elif action == "resume":
         result = engine.resume(run_id)
     elif action == "cancel":
-        result = engine.cancel(run_id)
+        result = await asyncio.to_thread(engine.cancel, run_id)  # its subprocess terminations sleep a grace (TASK-13920)
     elif action == "retry":
         result = engine.retry(run_id)
     else:
