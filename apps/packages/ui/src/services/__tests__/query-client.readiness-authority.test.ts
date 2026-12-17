@@ -97,6 +97,36 @@ describe("shared Chat readiness query cache", () => {
     }
   })
 
+  it("rejects publication from a held read across a first-connection boundary", async () => {
+    const { key, old, current } = readiness[0]
+    const queryClient = getQueryClient()
+    let release!: (value: unknown) => void
+    const held = new Promise(resolve => { release = resolve })
+    const queryFn = vi.fn().mockReturnValueOnce(held).mockResolvedValue(current)
+    const shown: unknown[] = []
+    const { result, unmount } = renderHook(() => {
+      const query = useQuery({ queryKey: [key], queryFn, staleTime: 60_000, retry: false })
+      shown.push(query.data)
+      return query
+    }, { wrapper: AccountQueryClientProvider })
+    try {
+      act(() => { window.dispatchEvent(new CustomEvent("tldw:config-updated", {
+        detail: { authorityChanged: true, firstConnection: true }
+      })) })
+      await waitFor(() => expect(result.current.data).toEqual(current))
+      release(old)
+      await held
+      await Promise.resolve()
+      expect(result.current.data).toEqual(current)
+      expect(queryFn).toHaveBeenCalledTimes(2)
+      expect(shown).not.toContainEqual(old)
+      expect(getQueryClient()).toBe(queryClient)
+    } finally {
+      release(old)
+      unmount()
+    }
+  })
+
   it("preserves unrelated data on ordinary updates and releases it when its owner signs out", () => {
     const key = ["serverChatHistory", "existing-owner"]
     getQueryClient().setQueryData(key, [{ id: "owned-chat" }])
