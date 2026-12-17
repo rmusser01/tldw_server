@@ -27,18 +27,18 @@ def test_tesseract_cli_ocr_invocation(monkeypatch):
     # Ensure registry thinks tesseract is present
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/tesseract" if name == "tesseract" else None)
 
-    # Mock subprocess.run used by backend
+    # Capture the command assembled by the backend
     class DummyCompleted:
         def __init__(self, stdout: str):
             self.stdout = stdout
 
-    def fake_run(cmd, capture_output, text, check):
+    def fake_run(cmd, *, timeout):
 
         assert cmd[0] == "tesseract"  # nosec B101
         assert "stdout" in cmd  # nosec B101
         return DummyCompleted(stdout="Hello OCR")
 
-    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.backends.tesseract_cli.run_ocr_command", fake_run)
 
     backend = get_backend("tesseract")
     assert backend is not None  # nosec B101

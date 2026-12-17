@@ -1075,9 +1075,20 @@ def process_pdf(
                                         OCRResult,
                                         normalize_ocr_format,
                                     )
-                                    fmt = normalize_ocr_format(ocr_output_format)
-                                    if fmt == "unknown":
+                                    page_formats = {
+                                        normalize_ocr_format(p.get("format"))
+                                        for p in structured_pages
+                                        if isinstance(p, dict) and p.get("format") is not None
+                                    }
+                                    page_formats.discard("unknown")
+                                    if len(page_formats) == 1:
+                                        fmt = next(iter(page_formats))
+                                    elif "text" in page_formats:
                                         fmt = "text"
+                                    else:
+                                        fmt = normalize_ocr_format(ocr_output_format)
+                                        if fmt == "unknown":
+                                            fmt = "text"
                                     details["structured"] = OCRResult(
                                         text=ocr_text or "",
                                         format=fmt,

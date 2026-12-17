@@ -11,7 +11,9 @@ from threading import RLock
 from typing import Any
 from urllib.parse import urlparse
 
+from tldw_Server_API.app.core.config_sections.ocr import ocr_cli_timeout
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.base import OCRBackend
+from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.cli import run_ocr_command, timed_out_page
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.runtime_support import (
     cleanup_managed_process,
     get_managed_process_record,
@@ -25,8 +27,8 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import (
     OCRResult,
     normalize_ocr_format,
 )
-from tldw_Server_API.app.core.Utils.Utils import logging
 from tldw_Server_API.app.core.Utils.coercion import env_bool
+from tldw_Server_API.app.core.Utils.Utils import logging
 
 _CHATLLM_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -414,13 +416,7 @@ def _ocr_via_cli(image_bytes: bytes, prompt: str) -> str:
             host=None,
             port=None,
         )]
-        completed = subprocess.run(  # nosec B603
-            command,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=_env_int("CHATLLM_OCR_TIMEOUT_SEC", 60),
-        )
+        completed = run_ocr_command(command, timeout=ocr_cli_timeout("chatllm"))
     return completed.stdout or ""
 
 
@@ -507,6 +503,10 @@ class ChatLLMOCRBackend(OCRBackend):
             else:
                 logging.warning("ChatLLM OCR mode is unsupported.")
                 return OCRResult(text="", format=fmt, meta={"backend": self.name, "mode": mode})
+        except subprocess.TimeoutExpired as exc:
+            result = timed_out_page(self.name, exc.timeout, mode=mode)
+            result.format = fmt
+            return result
         except _CHATLLM_NONCRITICAL_EXCEPTIONS as exc:
             if mode == "managed" and isinstance(exc, RuntimeError):
                 raise
