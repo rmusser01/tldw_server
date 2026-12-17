@@ -6,7 +6,7 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from typing import Any
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
@@ -21,11 +21,11 @@ from tldw_Server_API.app.api.v1.API_Deps.chat_workflows_deps import (
 from tldw_Server_API.app.api.v1.schemas.chat_workflows import (
     ChatWorkflowRoundResponse,
     ChatWorkflowRunResponse,
-    ChatWorkflowTranscriptResponse,
     ChatWorkflowTemplateCreate,
     ChatWorkflowTemplateDraft,
     ChatWorkflowTemplateResponse,
     ChatWorkflowTemplateUpdate,
+    ChatWorkflowTranscriptResponse,
     ContinueChatResponse,
     GenerateDraftRequest,
     GenerateDraftResponse,
@@ -38,26 +38,26 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
     CHAT_WORKFLOWS_RUN,
     CHAT_WORKFLOWS_WRITE,
 )
-from tldw_Server_API.app.core.Chat_Workflows.question_renderer import (
-    ChatWorkflowQuestionRenderer,
+from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import (
+    ensure_default_character,
 )
 from tldw_Server_API.app.core.Chat_Workflows.dialogue_orchestrator import (
     ChatWorkflowDialogueOrchestrator,
+)
+from tldw_Server_API.app.core.Chat_Workflows.question_renderer import (
+    ChatWorkflowQuestionRenderer,
 )
 from tldw_Server_API.app.core.Chat_Workflows.service import (
     ChatWorkflowConflictError,
     ChatWorkflowService,
 )
-from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import (
-    ensure_default_character,
-)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
+    ConflictError,
 )
 from tldw_Server_API.app.core.DB_Management.ChatWorkflows_DB import (
     ChatWorkflowsDatabase,
 )
-
 
 router = APIRouter(prefix="/api/v1/chat-workflows", tags=["chat-workflows"])
 
@@ -95,13 +95,11 @@ async def _get_chacha_db(
     user_context: dict[str, Any] = Depends(_get_user_context),
 ) -> CharactersRAGDB:
     """Expose the caller's ChaChaNotes DB for real free-chat handoff materialization."""
-    raw_user_id = user_context.get("user_id", 1)
     try:
-        user_id = int(raw_user_id)
-    except (TypeError, ValueError):
-        user_id = 1
-    client_id = str(user_context.get("client_id") or "chat_workflows")
-    return await get_chacha_db_for_user_id(user_id, client_id)
+        user_id = int(user_context["user_id"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=401, detail="Authenticated user required") from exc
+    return await get_chacha_db_for_user_id(user_id)
 
 
 async def _get_service(
@@ -674,7 +672,7 @@ async def answer_run_step(
     service: ChatWorkflowService = Depends(_get_service),
 ) -> dict[str, Any]:
     """Submit an answer for the run's current step."""
-    run = _require_run_access(
+    _require_run_access(
         await _db_call_async(db, "get_run", run_id),
         user_context=user_context,
     )
@@ -783,11 +781,35 @@ def _materialize_workflow_conversation(
 ) -> str:
     """Persist a real ChaChaNotes conversation & transcript for a completed workflow run."""
     run_id = str(run["run_id"])
-    existing_id = run.get("free_chat_conversation_id")
-    if isinstance(existing_id, str) and existing_id.strip():
-        existing_conv = chacha_db.get_conversation_by_id(existing_id.strip())
-        if existing_conv is not None:
-            return existing_id.strip()
+    # Native Chat treats client_id as the authenticated owner, unlike the
+    # optional browser/device identifier supplied to the workflow API.
+    client_id = str(user_context["user_id"])
+    external_ref = f"chat_workflow_run:{run_id}"
+    # The native primary key arbitrates competing workers and survives a
+    # crash after the chat commits but before the workflow link commits.
+    conv_id = str(uuid5(NAMESPACE_URL, f"tldw:workflow:{run['tenant_id']}:{client_id}:{run_id}"))
+
+    def belongs_to_run(existing: dict[str, Any] | None) -> bool:
+        return bool(
+            existing
+            and not existing["deleted"]
+            and str(existing["client_id"]) == client_id
+            and existing["scope_type"] == "global"
+            and existing["source"] == "chat_workflow"
+            and existing["external_ref"] == external_ref
+        )
+
+    existing_id = str(run.get("free_chat_conversation_id") or "").strip()
+    if existing_id and existing_id != conv_id:
+        existing = chacha_db.get_conversation_by_id(existing_id, include_deleted=True)
+        if existing is None:
+            # Early versions published a random ID without creating the chat.
+            conv_id = existing_id
+        elif belongs_to_run(existing):
+            return existing_id
+
+    if belongs_to_run(chacha_db.get_conversation_by_id(conv_id)):
+        return conv_id
 
     character_id = ensure_default_character(chacha_db)
     if character_id is None:
@@ -799,70 +821,58 @@ def _materialize_workflow_conversation(
     template_snapshot = _json_loads(run.get("template_snapshot_json"), default={})
     template_title = str(template_snapshot.get("title") or "Workflow Chat").strip()
     title = f"{template_title} (Workflow)"
-    client_id = str(user_context.get("client_id") or user_context.get("user_id") or "chat_workflows")
-    conv_id = str(uuid4())
-
-    created_id = chacha_db.add_conversation(
-        {
-            "id": conv_id,
-            "character_id": character_id,
-            "title": title,
-            "root_id": conv_id,
-            "client_id": client_id,
-            "version": 1,
-            "source": "chat_workflow",
-            "external_ref": f"chat_workflow_run:{run_id}",
-            "scope_type": "global",
-        }
-    )
-    if not created_id:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to create free-chat conversation for workflow handoff",
-        )
-
-    parent_message_id: str | None = None
-    for entry in transcript_messages:
-        content = str(entry.get("content") or "").strip()
-        if not content:
-            continue
-        raw_role = str(entry.get("role") or "assistant").strip().lower()
-        sender = "user" if raw_role == "user" else "assistant"
-        msg_id = chacha_db.add_message(
-            {
-                "conversation_id": created_id,
-                "parent_message_id": parent_message_id,
-                "sender": sender,
-                "content": content,
-                "client_id": client_id,
-            }
-        )
-        if msg_id:
-            parent_message_id = msg_id
-            chacha_db.add_message_metadata(
-                msg_id,
-                extra={
-                    "chat_workflow": {
-                        "run_id": run_id,
-                        "workflow_role": raw_role,
-                        "step_index": entry.get("step_index"),
-                    }
+    try:
+        with chacha_db.transaction() as conn:
+            created_id = chacha_db.add_conversation(
+                {
+                    "id": conv_id,
+                    "character_id": character_id,
+                    "title": title,
+                    "root_id": conv_id,
+                    "client_id": client_id,
+                    "version": 1,
+                    "source": "chat_workflow",
+                    "external_ref": external_ref,
+                    "scope_type": "global",
                 },
+                conn=conn,
             )
+            if not created_id:
+                raise HTTPException(status_code=500, detail="Failed to create workflow chat")
 
-    return created_id
-
-
-_CONTINUE_CHAT_LOCKS: dict[str, asyncio.Lock] = {}
-
-
-def _get_continue_chat_lock(run_id: str) -> asyncio.Lock:
-    """Return a per-run asyncio.Lock serializing continue-chat materialization."""
-    lock = _CONTINUE_CHAT_LOCKS.get(run_id)
-    if lock is None:
-        lock = asyncio.Lock()
-        _CONTINUE_CHAT_LOCKS[run_id] = lock
-    return lock
+            parent_message_id: str | None = None
+            for entry in transcript_messages:
+                content = str(entry.get("content") or "")
+                if not content.strip():
+                    continue
+                raw_role = str(entry.get("role") or "assistant").strip().lower()
+                msg_id = chacha_db.add_message(
+                    {
+                        "conversation_id": created_id,
+                        "parent_message_id": parent_message_id,
+                        "sender": "user" if raw_role == "user" else "assistant",
+                        "content": content,
+                        "client_id": client_id,
+                    },
+                    conn=conn,
+                )
+                if not msg_id or not chacha_db.add_message_metadata(
+                    msg_id,
+                    extra={
+                        "chat_workflow": {
+                            "run_id": run_id,
+                            "workflow_role": raw_role,
+                            "step_index": entry.get("step_index"),
+                        }
+                    },
+                    conn=conn,
+                ):
+                    raise HTTPException(status_code=500, detail="Failed to store workflow transcript")
+                parent_message_id = msg_id
+    except ConflictError as exc:
+        if not belongs_to_run(chacha_db.get_conversation_by_id(conv_id)):
+            raise HTTPException(status_code=409, detail="Workflow chat unavailable") from exc
+    return conv_id
 
 
 @router.post(
@@ -878,46 +888,26 @@ async def continue_chat(
     chacha_db: CharactersRAGDB = Depends(_get_chacha_db),
 ) -> dict[str, Any]:
     """Create or return the free-chat handoff conversation for a completed run."""
-    async with _get_continue_chat_lock(run_id):
-        run = _require_run_access(
-            await _db_call_async(db, "get_run", run_id),
-            user_context=user_context,
-        )
-        if run.get("status") != "completed":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Workflow must be completed before continuing to free chat",
-            )
-
-        existing_id = run.get("free_chat_conversation_id")
-        if isinstance(existing_id, str) and existing_id.strip():
-            existing_conv = await asyncio.to_thread(
-                chacha_db.get_conversation_by_id, existing_id.strip()
-            )
-            if existing_conv is not None:
-                return {"conversation_id": existing_id.strip()}
-
-        transcript_messages = await _project_transcript_messages(
-            db=db,
-            service=service,
-            run=run,
-        )
-        conversation_id = await asyncio.to_thread(
-            _materialize_workflow_conversation,
-            chacha_db,
-            run=run,
-            transcript_messages=transcript_messages,
-            user_context=user_context,
-        )
-        await _db_call_async(
-            db, "update_run", run_id, free_chat_conversation_id=conversation_id
-        )
-        await _db_call_async(
-            db,
-            "append_event",
-            run_id,
-            "continued_to_free_chat",
-            {"conversation_id": conversation_id},
+    run = _require_run_access(
+        await _db_call_async(db, "get_run", run_id),
+        user_context=user_context,
+    )
+    # Even an administrator must not link a run to another user's Chat store.
+    if str(run["user_id"]) != str(user_context["user_id"]) or run["tenant_id"] != _tenant_id_for(user_context):
+        raise HTTPException(status_code=404, detail="Run not found")
+    if run.get("status") != "completed":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Workflow must be completed before continuing to free chat",
         )
 
-        return {"conversation_id": conversation_id}
+    transcript_messages = await _project_transcript_messages(db=db, service=service, run=run)
+    conversation_id = await asyncio.to_thread(
+        _materialize_workflow_conversation,
+        chacha_db,
+        run=run,
+        transcript_messages=transcript_messages,
+        user_context=user_context,
+    )
+    await _db_call_async(db, "publish_chat_handoff", run_id, conversation_id)
+    return {"conversation_id": conversation_id}

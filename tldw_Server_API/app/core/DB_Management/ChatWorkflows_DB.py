@@ -11,15 +11,18 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 from uuid import uuid4
 
 from loguru import logger
 
 from .sqlite_policy import configure_sqlite_connection
+
+DIALOGUE_LEASE_SECONDS = 120
 
 
 def _utcnow_iso() -> str:
@@ -73,6 +76,11 @@ class ChatWorkflowsDatabase:
             except Exception:
                 self._conn.rollback()
                 raise
+
+    @staticmethod
+    def _lease_cutoff(now: str) -> str:
+        """Old pending rows also carry UTC updated_at, so they can expire on upgrade."""
+        return (datetime.fromisoformat(now) - timedelta(seconds=DIALOGUE_LEASE_SECONDS)).isoformat()
 
     def _create_schema(self) -> None:
         with self._lock:
@@ -166,6 +174,7 @@ class ChatWorkflowsDatabase:
                 next_user_prompt TEXT,
                 status TEXT NOT NULL,
                 idempotency_key TEXT,
+                claim_token TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY (run_id) REFERENCES chat_workflow_runs(run_id) ON DELETE CASCADE,
@@ -189,28 +198,30 @@ class ChatWorkflowsDatabase:
             ON chat_workflow_rounds(run_id, idempotency_key)
             WHERE idempotency_key IS NOT NULL;
             """)
-            self._ensure_column(
-                "chat_workflow_template_steps",
-                "step_type",
-                "TEXT NOT NULL DEFAULT 'question_step'",
-            )
-            self._ensure_column(
-                "chat_workflow_template_steps",
-                "dialogue_config_json",
-                "TEXT",
-            )
-            self._ensure_column(
-                "chat_workflow_runs",
-                "active_round_index",
-                "INTEGER NOT NULL DEFAULT 0",
-            )
-            self._ensure_column(
-                "chat_workflow_runs",
-                "step_runtime_state_json",
-                "TEXT NOT NULL DEFAULT '{}'",
-            )
-            self._ensure_round_idempotency_index()
-            self._conn.commit()
+            # Serialize check-then-alter upgrades across worker connections.
+            with self.transaction():
+                self._ensure_column(
+                    "chat_workflow_template_steps",
+                    "step_type",
+                    "TEXT NOT NULL DEFAULT 'question_step'",
+                )
+                self._ensure_column(
+                    "chat_workflow_template_steps",
+                    "dialogue_config_json",
+                    "TEXT",
+                )
+                self._ensure_column(
+                    "chat_workflow_runs",
+                    "active_round_index",
+                    "INTEGER NOT NULL DEFAULT 0",
+                )
+                self._ensure_column(
+                    "chat_workflow_runs",
+                    "step_runtime_state_json",
+                    "TEXT NOT NULL DEFAULT '{}'",
+                )
+                self._ensure_column("chat_workflow_rounds", "claim_token", "TEXT")
+                self._ensure_round_idempotency_index()
 
     def _ensure_round_idempotency_index(self) -> None:
         """Ensure dialogue round idempotency keys are unique within each run."""
@@ -620,49 +631,6 @@ class ChatWorkflowsDatabase:
             ).fetchone()
         return dict(row) if row is not None else None
 
-    def _restart_failed_dialogue_round(
-        self,
-        conn: sqlite3.Connection,
-        *,
-        run_id: str,
-        step_index: int,
-        round_index: int,
-        user_message: str,
-        now: str,
-    ) -> dict[str, Any] | None:
-        """Reset a failed dialogue round row to pending for the same retry attempt."""
-        conn.execute(
-            """
-            UPDATE chat_workflow_rounds
-            SET user_message = ?,
-                debate_llm_message = NULL,
-                moderator_decision = NULL,
-                moderator_summary = NULL,
-                next_user_prompt = NULL,
-                status = 'pending',
-                updated_at = ?
-            WHERE run_id = ? AND step_index = ? AND round_index = ?
-            """,
-            (
-                user_message,
-                now,
-                run_id,
-                step_index,
-                round_index,
-            ),
-        )
-        round_row = conn.execute(
-            """
-            SELECT id, run_id, step_index, round_index, user_message, debate_llm_message,
-                   moderator_decision, moderator_summary, next_user_prompt, status,
-                   idempotency_key, created_at, updated_at
-            FROM chat_workflow_rounds
-            WHERE run_id = ? AND step_index = ? AND round_index = ?
-            """,
-            (run_id, step_index, round_index),
-        ).fetchone()
-        return dict(round_row) if round_row is not None else None
-
     def begin_dialogue_round(
         self,
         *,
@@ -673,8 +641,8 @@ class ChatWorkflowsDatabase:
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """Claim a dialogue round before executing LLM calls."""
-        now = _utcnow_iso()
         with self.transaction() as conn:
+            now = _utcnow_iso()
             run_row = conn.execute(
                 """
                 SELECT run_id, current_step_index, active_round_index, status
@@ -686,109 +654,93 @@ class ChatWorkflowsDatabase:
             if run_row is None:
                 raise ValueError(f"run not found: {run_id}")
 
-            if run_row["status"] != "active":
-                return {"outcome": "stale", "run": dict(run_row)}
-            if int(run_row["current_step_index"]) != step_index:
-                return {"outcome": "stale", "run": dict(run_row)}
-            if int(run_row["active_round_index"]) != round_index:
-                return {"outcome": "stale", "run": dict(run_row)}
-
-            if idempotency_key is not None:
-                existing_by_key = conn.execute(
-                    """
-                    SELECT id, run_id, step_index, round_index, user_message, debate_llm_message,
-                           moderator_decision, moderator_summary, next_user_prompt, status,
-                           idempotency_key, created_at, updated_at
-                    FROM chat_workflow_rounds
-                    WHERE run_id = ? AND idempotency_key = ?
-                    """,
-                    (run_id, idempotency_key),
-                ).fetchone()
-                if existing_by_key is not None:
-                    existing_round = dict(existing_by_key)
-                    same_round = (
-                        int(existing_round["step_index"]) == step_index
-                        and int(existing_round["round_index"]) == round_index
-                    )
-                    if not same_round or existing_round.get("user_message") != user_message:
-                        return {"outcome": "conflict", "round": existing_round, "run": dict(run_row)}
-                    existing_status = str(existing_round.get("status") or "").strip().lower()
-                    if existing_status == "failed":
-                        return {
-                            "outcome": "claimed",
-                            "round": self._restart_failed_dialogue_round(
-                                conn,
-                                run_id=run_id,
-                                step_index=step_index,
-                                round_index=round_index,
-                                user_message=user_message,
-                                now=now,
-                            ),
-                            "run": dict(run_row),
-                        }
-                    return {"outcome": "replayed", "round": existing_round, "run": dict(run_row)}
-
+            # Check both unique identities under BEGIN IMMEDIATE. A different
+            # message or key cannot take over even an expired attempt.
             existing = conn.execute(
                 """
-                SELECT id, run_id, step_index, round_index, user_message, debate_llm_message,
-                       moderator_decision, moderator_summary, next_user_prompt, status,
-                       idempotency_key, created_at, updated_at
-                FROM chat_workflow_rounds
-                WHERE run_id = ? AND step_index = ? AND round_index = ?
+                SELECT * FROM chat_workflow_rounds
+                WHERE run_id = ? AND ((step_index = ? AND round_index = ?) OR idempotency_key = ?)
                 """,
-                (run_id, step_index, round_index),
+                (run_id, step_index, round_index, idempotency_key),
             ).fetchone()
-            if existing is not None:
-                existing_round = dict(existing)
-                existing_status = str(existing_round.get("status") or "").strip().lower()
-                same_attempt = (
-                    existing_round.get("idempotency_key") == idempotency_key
-                    and existing_round.get("user_message") == user_message
-                )
-                if existing_status == "failed" and same_attempt:
-                    return {
-                        "outcome": "claimed",
-                        "round": self._restart_failed_dialogue_round(
-                            conn,
-                            run_id=run_id,
-                            step_index=step_index,
-                            round_index=round_index,
-                            user_message=user_message,
-                            now=now,
-                        ),
-                        "run": dict(run_row),
-                    }
-                if idempotency_key is not None and existing_round.get("idempotency_key") == idempotency_key:
-                    if existing_round.get("user_message") != user_message:
-                        return {"outcome": "conflict", "round": existing_round, "run": dict(run_row)}
-                    return {"outcome": "replayed", "round": existing_round, "run": dict(run_row)}
-                return {"outcome": "conflict", "round": existing_round, "run": dict(run_row)}
-
-            conn.execute(
-                """
-                INSERT INTO chat_workflow_rounds (
-                    run_id, step_index, round_index, user_message, debate_llm_message,
-                    moderator_decision, moderator_summary, next_user_prompt, status,
-                    idempotency_key, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, 'pending', ?, ?, ?)
-                """,
-                (run_id, step_index, round_index, user_message, idempotency_key, now, now),
+            # A matching request can finish after the caller read the run but
+            # before this transaction. Only a keyed completion may replay here.
+            current = (
+                run_row["status"] == "active"
+                and int(run_row["current_step_index"]) == step_index
+                and int(run_row["active_round_index"]) == round_index
             )
-            round_row = conn.execute(
+            if not current and (idempotency_key is None or existing is None or existing["status"] != "completed"):
+                return {"outcome": "stale", "run": dict(run_row)}
+
+            token = str(uuid4())
+            if existing is not None:
+                result = {"round": dict(existing), "run": dict(run_row)}
+                if (
+                    existing["step_index"] != step_index
+                    or existing["round_index"] != round_index
+                    or existing["idempotency_key"] != idempotency_key
+                    or existing["user_message"] != user_message
+                ):
+                    return {"outcome": "conflict", **result}
+                if existing["status"] == "completed":
+                    return {"outcome": "replayed", **result}
+                if existing["status"] == "pending" and existing["updated_at"] > self._lease_cutoff(now):
+                    return {"outcome": "in_progress", **result}
+                if existing["status"] not in ("failed", "pending"):
+                    return {"outcome": "conflict", **result}
+                conn.execute(
+                    """
+                    UPDATE chat_workflow_rounds SET status = 'pending', claim_token = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (token, now, existing["id"]),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO chat_workflow_rounds (
+                        run_id, step_index, round_index, user_message, status,
+                        idempotency_key, created_at, updated_at, claim_token
+                    ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+                    """,
+                    (run_id, step_index, round_index, user_message, idempotency_key, now, now, token),
+                )
+            return {
+                "outcome": "claimed",
+                "claim_token": token,
+                "round": self.get_round(run_id, step_index, round_index),
+                "run": dict(run_row),
+            }
+
+    def renew_dialogue_round(self, *, run_id: str, step_index: int, round_index: int, claim_token: str) -> bool:
+        """Extend only the unexpired attempt still executing on an active run."""
+        with self.transaction() as conn:
+            now = _utcnow_iso()
+            cursor = conn.execute(
                 """
-                SELECT id, run_id, step_index, round_index, user_message, debate_llm_message,
-                       moderator_decision, moderator_summary, next_user_prompt, status,
-                       idempotency_key, created_at, updated_at
-                FROM chat_workflow_rounds
+                UPDATE chat_workflow_rounds SET updated_at = ?
                 WHERE run_id = ? AND step_index = ? AND round_index = ?
+                  AND status = 'pending' AND claim_token = ? AND updated_at > ?
+                  AND EXISTS (
+                      SELECT 1 FROM chat_workflow_runs
+                      WHERE run_id = ? AND status = 'active'
+                        AND current_step_index = ? AND active_round_index = ?
+                  )
                 """,
-                (run_id, step_index, round_index),
-            ).fetchone()
-        return {
-            "outcome": "claimed",
-            "round": dict(round_row) if round_row is not None else None,
-            "run": dict(run_row),
-        }
+                (
+                    now,
+                    run_id,
+                    step_index,
+                    round_index,
+                    claim_token,
+                    self._lease_cutoff(now),
+                    run_id,
+                    step_index,
+                    round_index,
+                ),
+            )
+            return cursor.rowcount == 1
 
     def get_round_by_idempotency_key(
         self,
@@ -817,6 +769,7 @@ class ChatWorkflowsDatabase:
         run_id: str,
         step_index: int,
         round_index: int,
+        claim_token: str,
         debate_llm_message: str,
         moderator_decision: str,
         moderator_summary: str | None,
@@ -833,8 +786,8 @@ class ChatWorkflowsDatabase:
             if isinstance(step_runtime_state_json, str) or step_runtime_state_json is None
             else _json_dumps(step_runtime_state_json)
         )
-        now = _utcnow_iso()
         with self.transaction() as conn:
+            now = _utcnow_iso()
             run_row = conn.execute(
                 """
                 SELECT run_id, tenant_id, user_id, template_id, template_version, source_mode, status,
@@ -856,31 +809,17 @@ class ChatWorkflowsDatabase:
             ):
                 return {"outcome": "stale", "run": dict(run_row)}
 
-            round_row = conn.execute(
-                """
-                SELECT id, status
-                FROM chat_workflow_rounds
-                WHERE run_id = ? AND step_index = ? AND round_index = ?
-                """,
-                (run_id, step_index, round_index),
-            ).fetchone()
-            if round_row is None:
-                raise ValueError(
-                    f"dialogue round not found: run_id={run_id} step_index={step_index} round_index={round_index}"
-                )
-            if round_row["status"] == "completed":
-                return {"outcome": "replayed", "run": dict(run_row)}
-
-            conn.execute(
+            cursor = conn.execute(
                 """
                 UPDATE chat_workflow_rounds
                 SET debate_llm_message = ?,
                     moderator_decision = ?,
                     moderator_summary = ?,
                     next_user_prompt = ?,
-                    status = 'completed',
+                    status = 'completed', claim_token = NULL,
                     updated_at = ?
                 WHERE run_id = ? AND step_index = ? AND round_index = ?
+                  AND status = 'pending' AND claim_token = ? AND updated_at > ?
                 """,
                 (
                     debate_llm_message,
@@ -891,8 +830,12 @@ class ChatWorkflowsDatabase:
                     run_id,
                     step_index,
                     round_index,
+                    claim_token,
+                    self._lease_cutoff(now),
                 ),
             )
+            if cursor.rowcount != 1:
+                return {"outcome": "stale", "run": dict(run_row)}
             conn.execute(
                 """
                 UPDATE chat_workflow_runs
@@ -936,17 +879,19 @@ class ChatWorkflowsDatabase:
         run_id: str,
         step_index: int,
         round_index: int,
+        claim_token: str,
     ) -> None:
         """Mark a pending round as failed without advancing the workflow."""
         with self.transaction() as conn:
             conn.execute(
                 """
                 UPDATE chat_workflow_rounds
-                SET status = 'failed',
+                SET status = 'failed', claim_token = NULL,
                     updated_at = ?
                 WHERE run_id = ? AND step_index = ? AND round_index = ?
+                  AND status = 'pending' AND claim_token = ?
                 """,
-                (_utcnow_iso(), run_id, step_index, round_index),
+                (_utcnow_iso(), run_id, step_index, round_index, claim_token),
             )
 
     def get_answer_by_idempotency_key(
@@ -1140,25 +1085,55 @@ class ChatWorkflowsDatabase:
                 "answer": dict(inserted_answer_row) if inserted_answer_row is not None else None,
             }
 
+    def publish_chat_handoff(self, run_id: str, conversation_id: str) -> None:
+        """Publish the chat ID and its single event in the same workflow transaction."""
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE chat_workflow_runs SET free_chat_conversation_id = ?
+                WHERE run_id = ? AND status = 'completed'
+                """,
+                (conversation_id, run_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("Workflow must be completed before continuing to free chat")
+            event_type = "continued_to_free_chat"
+            payload = {"conversation_id": conversation_id}
+            # Also repair a pre-existing event when replacing a legacy inaccessible chat.
+            updated = conn.execute(
+                """
+                UPDATE chat_workflow_run_events SET payload_json = ?
+                WHERE run_id = ? AND event_type = ?
+                """,
+                (_json_dumps(payload), run_id, event_type),
+            )
+            if not updated.rowcount:
+                self._append_event(conn, run_id, event_type, payload)
+
     def append_event(self, run_id: str, event_type: str, payload: dict[str, Any]) -> int:
         with self.transaction() as conn:
-            row = conn.execute(
-                """
-                SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq
-                FROM chat_workflow_run_events
-                WHERE run_id = ?
-                """,
-                (run_id,),
-            ).fetchone()
-            next_seq = int(row["next_seq"]) if row is not None else 1
-            conn.execute(
-                """
-                INSERT INTO chat_workflow_run_events (
-                    run_id, seq, event_type, payload_json, created_at
-                ) VALUES (?, ?, ?, ?, ?)
-                """,
-                (run_id, next_seq, event_type, _json_dumps(payload), _utcnow_iso()),
-            )
+            return self._append_event(conn, run_id, event_type, payload)
+
+    @staticmethod
+    def _append_event(conn: sqlite3.Connection, run_id: str, event_type: str, payload: dict[str, Any]) -> int:
+        """Allocate the next event sequence inside the caller's write transaction."""
+        row = conn.execute(
+            """
+            SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq
+            FROM chat_workflow_run_events
+            WHERE run_id = ?
+            """,
+            (run_id,),
+        ).fetchone()
+        next_seq = int(row["next_seq"]) if row is not None else 1
+        conn.execute(
+            """
+            INSERT INTO chat_workflow_run_events (
+                run_id, seq, event_type, payload_json, created_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (run_id, next_seq, event_type, _json_dumps(payload), _utcnow_iso()),
+        )
         return next_seq
 
     def list_events(
