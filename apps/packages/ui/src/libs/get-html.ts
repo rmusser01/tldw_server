@@ -1,4 +1,5 @@
 import { isGoogleDocs, parseGoogleDocs } from "@/parser/google-docs"
+import { isTweet, isTwitterTimeline } from "@/parser/url-predicates"
 import { cleanUnwantedUnicode } from "@/utils/clean"
 import { isChromiumTarget, isFirefoxTarget } from "@/config/platform"
 
@@ -83,9 +84,8 @@ export const getDataFromCurrentTab = async () => {
   // Twitter parsing pulls cheerio into its module; load it only when the
   // URL could actually be a tweet/timeline so ordinary pages never pay for
   // it in the eagerly loaded sidepanel chunk.
-  if (/twitter\.com|x\.com/.test(url)) {
-    const { isTwitterTimeline, isTweet, parseTwitterTimeline, parseTweet } =
-      await import("@/parser/twitter")
+  if (isTwitterTimeline(url) || isTweet(url)) {
+    const { parseTwitterTimeline, parseTweet } = await import("@/parser/twitter")
     if (isTwitterTimeline(url)) {
       const data = parseTwitterTimeline(content)
       return {

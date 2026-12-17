@@ -1,5 +1,11 @@
 import { ChatDocuments } from "@/models/ChatTypes"
 import { getMaxContextSize } from "@/services/kb"
+import {
+    isAmazonURL,
+    isTwitterProfile,
+    isTwitterTimeline,
+    isWikipedia
+} from "@/parser/url-predicates"
 
 const formatDocumentHeader = (title: string, url: string) => {
     const hostname = new URL(url).hostname
@@ -55,26 +61,18 @@ export const getTabContents = async (documents: ChatDocuments) => {
             // The specialized parsers each drag cheerio into their module;
             // load them only when the URL could actually match so ordinary
             // documents never pull them into the eager sidepanel chunk.
-            if (/wikipedia\.org\/wiki\//.test(doc.url)) {
-                const { isWikipedia, parseWikipedia } = await import("@/parser/wiki")
-                if (isWikipedia(doc.url)) {
-                    extractedContent = parseWikipedia(content.html)
-                }
-            } else if (/amazon\.[a-z]{2,}/i.test(doc.url)) {
-                const { isAmazonURL, parseAmazonWebsite } = await import("@/parser/amazon")
-                if (isAmazonURL(doc.url)) {
-                    extractedContent = parseAmazonWebsite(content.html)
-                }
-            } else if (/twitter\.com|x\.com/.test(doc.url)) {
-                const {
-                    isTwitterProfile,
-                    isTwitterTimeline,
-                    parseTweetProfile,
-                    parseTwitterTimeline
-                } = await import("@/parser/twitter")
+            if (isWikipedia(doc.url)) {
+                const { parseWikipedia } = await import("@/parser/wiki")
+                extractedContent = parseWikipedia(content.html)
+            } else if (isAmazonURL(doc.url)) {
+                const { parseAmazonWebsite } = await import("@/parser/amazon")
+                extractedContent = parseAmazonWebsite(content.html)
+            } else if (isTwitterProfile(doc.url) || isTwitterTimeline(doc.url)) {
+                const { parseTweetProfile, parseTwitterTimeline } =
+                    await import("@/parser/twitter")
                 if (isTwitterProfile(doc.url)) {
                     extractedContent = parseTweetProfile(content.html)
-                } else if (isTwitterTimeline(doc.url)) {
+                } else {
                     extractedContent = parseTwitterTimeline(content.html)
                 }
             }
