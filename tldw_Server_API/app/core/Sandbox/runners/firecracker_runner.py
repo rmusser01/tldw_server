@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import socket
-import stat
 import subprocess  # nosec B404 # Required for operator-configured Firecracker and virtiofsd tools.
 import sys
 import tempfile
@@ -21,7 +20,7 @@ from tldw_Server_API.app.core.testing import is_truthy
 
 from ..models import RunPhase, RunSpec, RunStatus
 from ..streams import get_hub
-from .guest_entry import guest_command, validate_env_names
+from .guest_entry import STATUS_FILE, read_guest_exit_code, validate_env_names, write_guest_entry
 from .guest_entry import write_env_file as _write_env_file
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 
@@ -37,7 +36,6 @@ _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS = (
     subprocess.SubprocessError,
 )
 
-_OWNER_EXEC_ONLY_FILE_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
 
 
 def _truthy(v: str | None) -> bool:
@@ -68,7 +66,7 @@ def _virtiofsd_bin() -> str:
 
 
 def _tool_path(program: str) -> str:
-    # Resolve before Firecracker changes its working directory to the run directory.
+    """Resolve the host tool before Firecracker changes its working directory."""
     path = shutil.which(program)
     if path is None:
         raise FileNotFoundError(program)
@@ -169,29 +167,8 @@ def _fc_api_request(sock_path: str, method: str, path: str, payload: dict | None
 
 
 def _write_entry_script(workspace: str, command: list[str]) -> None:
-    log_path = "/workspace/run.log"
-    status_path = "/workspace/.sandbox_status.json"
-    script = f"""#!/bin/sh
-set -e
-start_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-start_ms=$(date +%s%3N 2>/dev/null || date +%s)
-# Run command, capture stdout/stderr
-set +e
-{guest_command(command)} > {log_path} 2>&1
-exit_code=$?
-set -e
-end_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-end_ms=$(date +%s%3N 2>/dev/null || date +%s)
-duration_ms=$((end_ms - start_ms))
-cat > {status_path} <<EOF_STATUS
-{{\"exit_code\": $exit_code, \"reason\": \"exit\", \"duration_ms\": $duration_ms, \"timestamp\": \"$end_ts\"}}
-EOF_STATUS
-sync {status_path} 2>/dev/null || true
-exit $exit_code
-    """
-    entry = Path(workspace) / "entry.sh"
-    entry.write_text(script, encoding="utf-8")
-    os.chmod(entry, _OWNER_EXEC_ONLY_FILE_MODE)
+    """Write the guest init script with direct log output."""
+    write_guest_entry(workspace, command)
 
 
 def _copy_tree(src: str, dst: str) -> None:
@@ -396,7 +373,7 @@ class FirecrackerRunner:
                 tail_thread = None
 
             timeout_sec = int(spec.timeout_sec or 300)
-            status_path = os.path.join(workspace, ".sandbox_status.json")
+            status_path = Path(workspace) / STATUS_FILE
             deadline = time.time() + timeout_sec
             exit_code = None
             reason = None
@@ -404,18 +381,13 @@ class FirecrackerRunner:
                 with self._active_lock:
                     if run_id in self._cancelled:
                         break
-                if os.path.exists(status_path):
+                if status_path.exists():
                     try:
-                        with open(status_path, encoding="utf-8") as rf:
-                            payload = json.load(rf)
-                        exit_code = payload.get("exit_code")
-                        reason = payload.get("reason")
-                        payload.get("duration_ms")
-                    except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(
-                            f"Firecracker status parse failed for run_id={run_id} "
-                            f"status_path={status_path}: {e}"
-                        )
+                        exit_code = read_guest_exit_code(status_path)
+                        reason = "exit"
+                    except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS:
+                        logger.warning(f"Firecracker status parse failed for run_id={run_id}")
+                        reason = "invalid_guest_status"
                     break
                 time.sleep(0.1)
 
@@ -424,6 +396,8 @@ class FirecrackerRunner:
             if cancelled:
                 phase = RunPhase.killed
                 reason = "canceled_by_user"
+            elif reason == "invalid_guest_status":
+                phase = RunPhase.failed
             elif exit_code is None:
                 # Timeout: kill VM
                 reason = "execution_timeout"
@@ -431,7 +405,7 @@ class FirecrackerRunner:
                     fc_proc.terminate()
                 phase = RunPhase.timed_out
             else:
-                phase = RunPhase.completed if int(exit_code or 0) == 0 else RunPhase.failed
+                phase = RunPhase.completed if exit_code == 0 else RunPhase.failed
 
             stop_flag["stop"] = True
             if tail_thread is not None:

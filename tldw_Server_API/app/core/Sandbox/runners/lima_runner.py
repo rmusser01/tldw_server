@@ -5,13 +5,11 @@ import hashlib
 import json
 import os
 import shutil
-import stat
 import subprocess  # nosec B404 # Required for the host limactl CLI.
 import tempfile
 import threading
 import time
 from datetime import datetime
-from pathlib import Path
 
 from loguru import logger
 
@@ -20,7 +18,7 @@ from tldw_Server_API.app.core.testing import is_truthy
 from ..models import RunPhase, RunSpec, RunStatus, RuntimeType
 from ..runtime_capabilities import RuntimePreflightResult
 from ..streams import get_hub
-from .guest_entry import guest_command, guest_env, validate_env_names, write_env_file
+from .guest_entry import guest_env, validate_env_names, write_env_file, write_guest_entry
 from .lima_enforcer import build_lima_enforcer
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 
@@ -43,7 +41,6 @@ _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS = (
     subprocess.SubprocessError,
 )
 
-_OWNER_EXEC_ONLY_FILE_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
 
 
 def _truthy(v: str | None) -> bool:
@@ -59,6 +56,7 @@ def lima_available() -> bool:
 
 
 def _run_limactl(*args: str, timeout: int, check: bool = False) -> subprocess.CompletedProcess[str]:
+    """Run the resolved host tool with a fixed timeout and separate arguments."""
     path = shutil.which("limactl")
     if path is None:
         raise FileNotFoundError("limactl")
@@ -571,38 +569,8 @@ class LimaRunner:
     @staticmethod
     def _write_entry_script(workspace: str, command: list[str]) -> None:
         """Write the entry script that will run inside the VM."""
-        log_path = "/workspace/run.log"
-        status_path = "/workspace/.sandbox_status.json"
-        stored_log_bytes = LimaRunner._max_log_bytes() + 1
-
-        script = f"""#!/bin/sh
-set -e
-start_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-start_ms=$(date +%s%3N 2>/dev/null || date +%s)
-# Retain one extra byte so the host can report truncation; drain the rest.
-log_dir=$(mktemp -d)
-log_pipe="$log_dir/output"
-mkfifo "$log_pipe"
-{{ head -c {stored_log_bytes}; cat >/dev/null; }} < "$log_pipe" > {log_path} &
-log_pid=$!
-set +e
-{guest_command(command)} > "$log_pipe" 2>&1
-exit_code=$?
-wait "$log_pid"
-rm -rf "$log_dir"
-set -e
-end_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-end_ms=$(date +%s%3N 2>/dev/null || date +%s)
-duration_ms=$((end_ms - start_ms))
-cat > {status_path} <<EOF_STATUS
-{{"exit_code": $exit_code, "reason": "exit", "duration_ms": $duration_ms, "timestamp": "$end_ts"}}
-EOF_STATUS
-sync {status_path} 2>/dev/null || true
-exit $exit_code
-        """
-        entry = Path(workspace) / "entry.sh"
-        entry.write_text(script, encoding="utf-8")
-        os.chmod(entry, _OWNER_EXEC_ONLY_FILE_MODE)
+        # Retain one extra byte so the host can detect truncation.
+        write_guest_entry(workspace, command, stored_log_bytes=LimaRunner._max_log_bytes() + 1)
 
     _write_env_file = staticmethod(write_env_file)
 

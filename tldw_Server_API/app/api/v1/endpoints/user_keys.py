@@ -897,22 +897,6 @@ async def _openai_oauth_token_exchange(
         await _close_http_response(response)
 
 
-async def _touch_user_last_used_if_match(
-    repo: AuthnzUserProviderSecretsRepo,
-    *,
-    user_id: int,
-    provider: str,
-    api_key: str,
-) -> None:
-    row = await repo.fetch_secret_for_user(user_id, provider)
-    payload = _extract_payload_from_row(row)
-    if not payload:
-        return
-    if _payload_runtime_api_key(payload) != api_key:
-        return
-    await repo.touch_last_used(user_id, provider, datetime.now(timezone.utc))
-
-
 def _user_row_openai_auth_source(user_row: dict[str, Any] | None) -> str | None:
     payload = _extract_payload_from_row(user_row)
     if not payload:
@@ -1366,11 +1350,9 @@ async def test_user_provider_key(
                 )
             )
 
-    await _touch_user_last_used_if_match(
-        repo,
-        user_id=user_id,
-        provider=provider_norm,
-        api_key=api_key,
+    await repo.touch_last_used(
+        user_id, str(row.get("provider") or provider_norm),
+        datetime.now(timezone.utc), row["encrypted_blob"],
     )
 
     return ProviderKeyTestResponse(

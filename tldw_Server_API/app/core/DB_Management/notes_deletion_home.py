@@ -387,15 +387,15 @@ def _existing_owner_rows(owner_id: str, config: DatabaseConfig) -> list[dict]:
 
 def require_owner_notes_reads(owner_id: str) -> bool:
     """Check every relevant Sync enrollment before opening an owner's shared product Notes DB."""
-    from tldw_Server_API.app.core.Sync.v2.factory import _default_sync_v2_path_for_user
-
-    from .Sync_DB import SyncDatabase
+    from .Sync_DB import SyncDatabase, _reject_shared_sync_store_in_multi_user_mode
+    from .sync_storage_target import sync_storage_target_for_user
 
     try:
         bindings = _bindings(owner_id)
-        config = SyncDatabase._build_config(
-            sqlite_path=None, user_id=owner_id, existing_default_path=_default_sync_v2_path_for_user(owner_id)
-        )
+        target = sync_storage_target_for_user(owner_id)
+        if target.configured:
+            _reject_shared_sync_store_in_multi_user_mode()
+        config = target.database_config()
         rows = {row["dataset_id"]: row for row in _existing_owner_rows(owner_id, config)}
         for dataset_id in rows.keys() | bindings.keys():
             row = rows.get(dataset_id)
@@ -406,7 +406,7 @@ def require_owner_notes_reads(owner_id: str) -> bool:
             if page.scope_has_barrier:
                 # A product-only restore can roll back the owner reservation with the
                 # home stamp still current. Reconcile before letting any route read it.
-                home_store = SyncDatabase(user_id=owner_id, initialize=False)
+                home_store = SyncDatabase(user_id=owner_id, storage_target=target, initialize=False)
                 NotesDeletionHome(home_store).require_ready(owner_id, dataset_id)
                 continue
             if page.head != home:
