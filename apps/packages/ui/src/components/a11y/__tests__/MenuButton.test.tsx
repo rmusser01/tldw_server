@@ -1,6 +1,6 @@
 import React from "react"
 import { ConfigProvider } from "antd"
-import { createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { MenuButton } from "../MenuButton"
@@ -26,6 +26,32 @@ const renderMenu = (disabled = false) => (
 )
 
 describe("MenuButton", () => {
+  it.each(["click", "hover"] as const)("backs out of Export before dismissing the root menu on Escape (%s)", async triggerSubMenuAction => {
+    const user = userEvent.setup()
+    const items = [{ key: "export", label: "Export", children: [{ key: "json", label: "JSON" }] }]
+    render(
+      <MenuButton menu={{ items, triggerSubMenuAction }}>
+        {props => <button {...props} type="button">Actions</button>}
+      </MenuButton>
+    )
+    const trigger = screen.getByRole("button", { name: "Actions" })
+    await user.click(trigger)
+    const parent = await screen.findByRole("menuitem", { name: "Export" })
+    await waitFor(() => expect(parent).toHaveFocus())
+    if (triggerSubMenuAction === "click") fireEvent.click(parent)
+    else fireEvent.mouseEnter(parent)
+    const child = await screen.findByRole("menuitem", { name: "JSON" })
+    act(() => child.focus())
+    expect(child).toHaveFocus()
+    fireEvent.keyDown(child, { key: "Escape", keyCode: 27, which: 27 })
+    expect(trigger).toHaveAttribute("aria-expanded", "true")
+    await waitFor(() => expect(parent).toHaveFocus())
+    expect(parent).toHaveAttribute("aria-expanded", "false")
+    await user.keyboard("{Escape}")
+    expect(trigger).toHaveFocus()
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+  })
+
   it.each([false, true])("selects once on Space and respects a focus transfer (moves: %s)", async moves => {
     const user = userEvent.setup()
     const select = vi.fn(() => {

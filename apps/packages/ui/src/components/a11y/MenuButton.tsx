@@ -108,6 +108,14 @@ export function MenuButton({
         onKeyDown: (event) => {
           menu.onKeyDown?.(event)
           activateOnSpace(event)
+          // Ant moves focus up one level. Keep the dropdown's window listener
+          // from closing the root as the same Escape bubbles out of the portal.
+          if (event.key === "Escape" && event.target instanceof Element &&
+              event.target.closest('[role="menu"]') !== event.currentTarget) {
+            event.preventDefault()
+            event.stopPropagation()
+            return
+          }
           dismissMenuOnKeyDown(event, () => {
             focusTrigger()
             changeOpen(false)
