@@ -327,6 +327,25 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
     return editor
   }
 
+  it.each(["Markdown", "Rich"])("%s identifies the eighth option when the ninth has the same title", async mode => {
+    const client = new QueryClient()
+    const editor = await openWikilink(mode, "[[weekly", client)
+    const list = await screen.findByTestId("notes-wikilink-suggestions")
+    await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(2))
+    client.setQueriesData({ queryKey: ["notes-wikilink-suggest"] }, [
+      ...Array.from({ length: 7 }, (_, i) => ({ id: String(i + 1), title: `Weekly agenda ${i}` })),
+      ...LIBRARY.filter(note => note.title === "Weekly sync")
+    ])
+    await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(8))
+    fireEvent.keyDown(editor, { key: "ArrowUp" })
+    const chosen = within(list).getByRole("option", { selected: true })
+    expect(chosen).toHaveAccessibleName(`Weekly sync (${WEEKLY_OLD_ID})`)
+    fireEvent.keyDown(editor, { key: "Tab" })
+    const link = `[[id:${WEEKLY_OLD_ID}]]`
+    if (mode === "Markdown") expect(editor).toHaveValue(link)
+    else expect(editor).toHaveTextContent(link)
+  })
+
   it.each(["Markdown", "Rich"])("%s keeps the chosen wikilink when library results reorder", async mode => {
     const client = new QueryClient()
     const editor = await openWikilink(mode, "[[weekly", client)

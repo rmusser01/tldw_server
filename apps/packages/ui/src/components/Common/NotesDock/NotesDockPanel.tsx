@@ -40,7 +40,7 @@ import TaskChecklistPreview, {
 import TaskActivityNotice from "@/components/Notes/TaskActivityNotice"
 import { NotesConflictDiffModal } from "@/components/Notes/NotesConflictDiffModal"
 import { WikilinkSuggestionList } from "@/components/Notes/WikilinkSuggestionList"
-import { getActiveWikilinkQuery, insertWikilinkAtCursor, type WikilinkCandidate } from "@/components/Notes/wikilinks"
+import { getActiveWikilinkQuery, getWikilinkSuggestions, insertWikilinkAtCursor, type WikilinkCandidate } from "@/components/Notes/wikilinks"
 import { handleSuggestionKey, isComposerComposing, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
 import { fetchNoteDetailSummary, searchNotesByTitle } from "@/services/notes-workspace"
 import { toggleChecklistItemMarker } from "@/components/Notes/task-markdown"
@@ -961,16 +961,11 @@ export const NotesDockPanel: React.FC = () => {
     }, 200)
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [captureDockOperation, linkQuery, linkScope])
-  const linkSuggestions = (activeLink
-    ? (linkQuery ? linkMatches : notesList.map(({ note }) => ({ id: String(note.id), title: String(note.title || "") })))
-    : []
-  ).filter((candidate) => candidate.title && candidate.id !== String(activeNote?.id) &&
-    candidate.title.toLowerCase().includes(linkQuery.toLowerCase())).slice(0, 8)
-  const linkTitleCounts = new Map<string, number>()
-  for (const candidate of linkSuggestions) {
-    const key = candidate.title.toLowerCase()
-    linkTitleCounts.set(key, (linkTitleCounts.get(key) || 0) + 1)
-  }
+  const linkSuggestions = activeLink ? getWikilinkSuggestions(
+    linkQuery ? linkMatches : notesList.map(({ note }) => ({ id: String(note.id), title: String(note.title || "") })),
+    linkQuery,
+    activeNote?.id == null ? null : String(activeNote.id)
+  ) : []
   const [linkIndex, setLinkIndex] = useSuggestionSelection(
     linkSuggestions, activeLink ? linkKey : null, { loading: !linkQuery && loadingList }
   )
@@ -981,9 +976,7 @@ export const NotesDockPanel: React.FC = () => {
   })
   const applyDockLink = (candidate: WikilinkCandidate) => {
     if (!activeNote || !activeLink) return
-    // A title shared by several notes is ambiguous, so link the picked note by id.
-    const ambiguous = (linkTitleCounts.get(candidate.title.toLowerCase()) || 0) > 1
-    const next = insertWikilinkAtCursor(activeNote.content, activeLink, candidate.title, ambiguous ? candidate.id : null)
+    const next = insertWikilinkAtCursor(activeNote.content, activeLink, candidate.title, candidate.ambiguous ? candidate.id : null)
     updateNote(activeNote.localId, { content: next.content })
     setEditorCursor(next.cursor)
     window.requestAnimationFrame(() => {
@@ -1529,7 +1522,6 @@ export const NotesDockPanel: React.FC = () => {
                 open={linkSuggestions.length > 0}
                 listboxId={linkCombobox.listboxId}
                 suggestions={linkSuggestions}
-                displayCounts={linkTitleCounts}
                 selectionIndex={linkIndex}
                 onApply={applyDockLink}
                 activeQuery={activeLink?.query}

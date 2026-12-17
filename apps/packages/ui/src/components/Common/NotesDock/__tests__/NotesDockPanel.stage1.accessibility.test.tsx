@@ -184,6 +184,27 @@ describe("NotesDockPanel stage 1 accessibility", () => {
     expect(screen.queryByRole("option", { name: /Launch plan/ })).not.toBeInTheDocument()
   })
 
+  it("identifies a dock link when the matching title is outside the first eight results", async () => {
+    const chosen = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    const items = [
+      { id: chosen, title: "Launch plan" },
+      ...Array.from({ length: 7 }, (_, i) => ({ id: i + 1, title: `Launch ${i}` })),
+      { id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", title: "Launch  Plan" }
+    ]
+    mockBgRequest.mockImplementation(async ({ path }) =>
+      String(path).includes("title_only=true") ? { items } : { items: [] }
+    )
+    render(<NotesDockPanel />)
+    const body = screen.getByRole("textbox", { name: "Note content" })
+    body.focus()
+    fireEvent.change(body, { target: { value: "See [[Launch" } })
+    const options = await screen.findAllByRole("option")
+    expect(options).toHaveLength(8)
+    expect(options[0]).toHaveAccessibleName(`Launch plan (${chosen})`)
+    fireEvent.keyDown(body, { key: "Enter" })
+    expect(body).toHaveValue(`See [[id:${chosen}]]`)
+  })
+
   it("keeps modified and IME keys out of link selection and dismisses only the suggestions", async () => {
     mockBgRequest.mockImplementation(async ({ path }) =>
       String(path).includes("title_only=true")

@@ -33,6 +33,7 @@ import type { ActiveWikilinkQuery, WikilinkCandidate } from '@/components/Notes/
 import {
   MISSING_WIKILINK_PREVIEW_CLASSES,
   getActiveWikilinkQuery,
+  getWikilinkSuggestions,
   insertWikilinkAtCursor,
 } from '@/components/Notes/wikilinks'
 import { WikilinkSuggestionList } from '@/components/Notes/WikilinkSuggestionList'
@@ -250,7 +251,6 @@ export interface NotesEditorPaneProps {
   /** Server title matches for the current [[query, beyond the loaded list page. */
   wikilinkServerCandidates?: WikilinkCandidate[]
   onRichWikilinkQueryChange?: (query: string) => void
-  wikilinkSuggestionDisplayCounts: Map<string, number>
   wikilinkSelectionIndex: number
   onCreateNoteFromWikilink?: (title: string) => void
 
@@ -472,7 +472,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   wikilinkCandidates = [],
   wikilinkServerCandidates,
   onRichWikilinkQueryChange,
-  wikilinkSuggestionDisplayCounts,
   wikilinkSelectionIndex,
   onCreateNoteFromWikilink,
   attachmentsSlot,
@@ -686,38 +685,17 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
 
   const richWikilinkSuggestions = React.useMemo(() => {
     if (!activeRichWikilink) return [] as WikilinkCandidate[]
-    const q = activeRichWikilink.query.trim().toLowerCase()
-    const currentId = selectedId != null ? String(selectedId) : null
     const pool = [
       ...(wikilinkCandidates.length > 0 ? wikilinkCandidates : wikilinkSuggestions),
       ...(wikilinkServerCandidates ?? [])
     ]
-    const seen = new Set<string>()
-    return pool
-      .filter((candidate) => {
-        if (!candidate.title) return false
-        if (currentId && candidate.id === currentId) return false
-        if (seen.has(candidate.id)) return false
-        if (q && !candidate.title.toLowerCase().includes(q)) return false
-        seen.add(candidate.id)
-        return true
-      })
-      .slice(0, 8)
+    return getWikilinkSuggestions(pool, activeRichWikilink.query, selectedId == null ? null : String(selectedId))
   }, [activeRichWikilink, selectedId, wikilinkCandidates, wikilinkServerCandidates, wikilinkSuggestions])
 
   const richWikilinkQueryText = activeRichWikilink?.query.trim() ?? ''
   React.useEffect(() => {
     onRichWikilinkQueryChange?.(richWikilinkQueryText)
   }, [onRichWikilinkQueryChange, richWikilinkQueryText])
-
-  const richWikilinkDisplayCounts = React.useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const candidate of richWikilinkSuggestions) {
-      const key = candidate.title.toLowerCase()
-      counts.set(key, (counts.get(key) || 0) + 1)
-    }
-    return counts
-  }, [richWikilinkSuggestions])
 
   const [richWikilinkIndex, setRichWikilinkIndex] = useSuggestionSelection(
     richWikilinkSuggestions, activeRichWikilink ? JSON.stringify([selectedId, richWikilinkKey]) : null
@@ -733,8 +711,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         return
       }
       const text = anchorNode.textContent || ''
-      const ambiguous = (richWikilinkDisplayCounts.get(candidate.title.toLowerCase()) || 0) > 1
-      const next = insertWikilinkAtCursor(text, activeRichWikilink, candidate.title, ambiguous ? candidate.id : null)
+      const next = insertWikilinkAtCursor(text, activeRichWikilink, candidate.title, candidate.ambiguous ? candidate.id : null)
       anchorNode.textContent = next.content
       const range = document.createRange()
       range.setStart(anchorNode, next.cursor)
@@ -745,7 +722,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       setRichWikilinkDismissedKey(null)
       handleWysiwygInput({ currentTarget: container } as React.FormEvent<HTMLDivElement>)
     },
-    [activeRichWikilink, handleWysiwygInput, richEditorRef, richWikilinkDisplayCounts]
+    [activeRichWikilink, handleWysiwygInput, richEditorRef]
   )
   // Close the typed [[Title before leaving for the new note's draft (R2-LNK-05).
   // flushSync renders the closed link first, so the save on leaving includes it.
@@ -1739,7 +1716,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       open={richWikilinkSuggestionsOpen}
                       listboxId={richWikilinkCombobox.listboxId}
                       suggestions={richWikilinkSuggestions}
-                      displayCounts={richWikilinkDisplayCounts}
                       selectionIndex={richWikilinkIndex}
                       onApply={applyRichWikilinkSuggestion}
                       activeQuery={activeRichWikilink?.query}
@@ -1775,7 +1751,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       open={wikilinkSuggestionsOpen}
                       listboxId={wikilinkCombobox.listboxId}
                       suggestions={wikilinkSuggestions}
-                      displayCounts={wikilinkSuggestionDisplayCounts}
                       selectionIndex={wikilinkSelectionIndex}
                       onApply={applyWikilinkSuggestion}
                       activeQuery={activeWikilinkQuery?.query}
@@ -1890,7 +1865,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     open={richWikilinkSuggestionsOpen}
                     listboxId={richWikilinkCombobox.listboxId}
                     suggestions={richWikilinkSuggestions}
-                    displayCounts={richWikilinkDisplayCounts}
                     selectionIndex={richWikilinkIndex}
                     onApply={applyRichWikilinkSuggestion}
                     activeQuery={activeRichWikilink?.query}
@@ -1925,7 +1899,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     open={wikilinkSuggestionsOpen}
                     listboxId={wikilinkCombobox.listboxId}
                     suggestions={wikilinkSuggestions}
-                    displayCounts={wikilinkSuggestionDisplayCounts}
                     selectionIndex={wikilinkSelectionIndex}
                     onApply={applyWikilinkSuggestion}
                     activeQuery={activeWikilinkQuery?.query}

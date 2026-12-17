@@ -15,6 +15,7 @@ import {
   buildWikilinkIndex,
   collectWikilinkTargets,
   getActiveWikilinkQuery,
+  getWikilinkSuggestions,
   insertWikilinkAtCursor,
   parseWikilinkResolutions,
   renderContentWithResolvedWikilinks,
@@ -27,7 +28,6 @@ import {
   LARGE_NOTE_PREVIEW_DELAY_MS,
 } from '../notes-manager-utils'
 
-const WIKILINK_SUGGESTION_LIMIT = 8
 const WIKILINK_SERVER_SUGGESTION_LIMIT = 20
 const WIKILINK_SUGGEST_DEBOUNCE_MS = 200
 const WIKILINK_RESOLVE_DEBOUNCE_MS = 250
@@ -276,44 +276,15 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
 
   const wikilinkSuggestions = React.useMemo(() => {
     if (!activeWikilinkQuery) return [] as WikilinkCandidate[]
-    const queryLower = activeWikilinkQuery.query.trim().toLowerCase()
-    const selectedNormalized = normalizeGraphNoteId(selectedId)
-    const seenIds = new Set<string>()
-    const pool = queryLower
-      ? [...wikilinkCandidates, ...(serverLookupsEnabled ? serverWikilinkCandidates ?? [] : [])]
+    const pool = activeWikilinkQuery.query.trim() && serverLookupsEnabled
+      ? [...wikilinkCandidates, ...(serverWikilinkCandidates ?? [])]
       : wikilinkCandidates
-    const filtered = pool.filter((candidate) => {
-      if (!candidate.title) return false
-      if (selectedNormalized && candidate.id === selectedNormalized) return false
-      if (seenIds.has(candidate.id)) return false
-      if (queryLower && !candidate.title.toLowerCase().includes(queryLower)) return false
-      seenIds.add(candidate.id)
-      return true
-    })
-    return filtered
-      .sort((a, b) => {
-        const aTitle = a.title.toLowerCase()
-        const bTitle = b.title.toLowerCase()
-        const aStarts = queryLower.length > 0 && aTitle.startsWith(queryLower)
-        const bStarts = queryLower.length > 0 && bTitle.startsWith(queryLower)
-        if (aStarts !== bStarts) return aStarts ? -1 : 1
-        return a.title.localeCompare(b.title) || a.id.localeCompare(b.id)
-      })
-      .slice(0, WIKILINK_SUGGESTION_LIMIT)
+    return getWikilinkSuggestions(pool, activeWikilinkQuery.query, normalizeGraphNoteId(selectedId), 'title')
   }, [activeWikilinkQuery, selectedId, serverLookupsEnabled, serverWikilinkCandidates, wikilinkCandidates])
 
   const [wikilinkSelectionIndex, setWikilinkSelectionIndex] = useSuggestionSelection(
     wikilinkSuggestions, activeWikilinkQuery ? JSON.stringify([selectedId, rawWikilinkKey]) : null
   )
-
-  const wikilinkSuggestionDisplayCounts = React.useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const candidate of wikilinkSuggestions) {
-      const key = candidate.title.toLowerCase()
-      counts.set(key, (counts.get(key) || 0) + 1)
-    }
-    return counts
-  }, [wikilinkSuggestions])
 
   // The server resolves each link the same way it builds backlinks, so a link
   // opens the note its backlink points to, even beyond the loaded list page.
@@ -388,14 +359,11 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
   const applyWikilinkSuggestion = React.useCallback(
     (candidate: WikilinkCandidate) => {
       if (!activeWikilinkQuery) return
-      // A title shared by several notes is ambiguous, so link the picked note by id.
-      const titleIsAmbiguous =
-        (wikilinkSuggestionDisplayCounts.get(candidate.title.toLowerCase()) || 0) > 1
       const next = insertWikilinkAtCursor(
         content,
         activeWikilinkQuery,
         candidate.title,
-        titleIsAmbiguous ? candidate.id : null
+        candidate.ambiguous ? candidate.id : null
       )
       setContentDirty(next.content)
       setEditorCursorIndex(next.cursor)
@@ -407,7 +375,7 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
         resizeEditorTextarea()
       })
     },
-    [activeWikilinkQuery, content, contentTextareaRef, resizeEditorTextarea, setContentDirty, setEditorCursorIndex, wikilinkSuggestionDisplayCounts]
+    [activeWikilinkQuery, content, contentTextareaRef, resizeEditorTextarea, setContentDirty, setEditorCursorIndex]
   )
 
   const handleEditorKeyDown = React.useCallback(
@@ -473,7 +441,6 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
     wikilinkIndex,
     activeWikilinkQuery,
     wikilinkSuggestions,
-    wikilinkSuggestionDisplayCounts,
     previewContent,
     tocEntries,
     shouldShowToc,

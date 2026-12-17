@@ -44,7 +44,7 @@ for (const mode of ['Markdown', 'Rich']) {
     await setup(page);
     const chosenId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
     const matches = [
-      { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', title: 'Weekly sync' },
+      { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', title: 'Weekly agenda' },
       { id: chosenId, title: 'Weekly sync' },
     ];
     let release!: () => void;
@@ -54,9 +54,12 @@ for (const mode of ['Markdown', 'Rich']) {
       if (params.get('title_only') !== 'true') return route.fallback();
       const updated = params.get('query') === 'weekly';
       if (updated) await pending;
-      const items = updated
-        ? [{ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', title: 'Weekly agenda' }, ...matches]
-        : matches;
+      // The choice moves to the last visible row. Its duplicate is just outside the list.
+      const items = updated ? [
+        ...Array.from({ length: 6 }, (_, i) => ({ id: String(i + 1), title: `Weekly action ${i}` })),
+        ...matches,
+        { id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', title: 'Weekly sync' },
+      ] : matches;
       await route.fulfill({ json: { items, total: items.length } });
     });
     await page.goto('/notes', { waitUntil: 'domcontentloaded' });
@@ -67,6 +70,7 @@ for (const mode of ['Markdown', 'Rich']) {
     const chosen = list.getByTestId('notes-wikilink-suggestion-' + chosenId);
     try {
       await expect(list.getByRole('option')).toHaveCount(2);
+      await expect(chosen).toHaveAccessibleName('Weekly sync');
       await editor.press('ArrowDown');
       await expect(chosen).toHaveAttribute('aria-selected', 'true');
       await editor.pressSequentially('ly');
@@ -76,7 +80,9 @@ for (const mode of ['Markdown', 'Rich']) {
     } finally {
       release();
     }
-    await expect(list.getByRole('option')).toHaveCount(3);
+    await expect(list.getByRole('option')).toHaveCount(8);
+    await expect(chosen).toHaveAccessibleName(`Weekly sync (${chosenId})`);
+    await expect(chosen).toBeInViewport();
     await expect(chosen).toHaveAttribute('aria-selected', 'true');
     await expect(editor).toHaveAttribute('aria-activedescendant', await chosen.evaluate(el => el.id));
     await expect(editor).toBeFocused();
@@ -85,6 +91,38 @@ for (const mode of ['Markdown', 'Rich']) {
     else await expect(editor).toHaveValue(`[[id:${chosenId}]]`);
   });
 }
+
+test('Quick note distinguishes a duplicate beyond the wikilink menu', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setup(page);
+  await page.route('**/openapi.json', route => route.fulfill({ json: {
+    openapi: '3.1.0',
+    info: { title: 'Notes fixture', version: '1' },
+    paths: { '/api/v1/notes/': {}, '/api/v1/notes/search/': {}, '/api/v1/chats/': {} },
+  } }));
+  const chosenId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const items = [
+    { id: chosenId, title: 'Launch plan' },
+    ...Array.from({ length: 7 }, (_, i) => ({ id: String(i + 1), title: `Launch task ${i}` })),
+    { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', title: 'Launch plan' },
+  ];
+  await page.route('**/api/v1/notes/search/**', route =>
+    route.request().url().includes('title_only=true')
+      ? route.fulfill({ json: { items, total: items.length } })
+      : route.fallback()
+  );
+  await page.goto('/chat', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Quick note', exact: true }).click();
+  const dock = page.getByRole('dialog', { name: 'Quick note' });
+  await dock.getByRole('button', { name: 'New note' }).click();
+  const editor = dock.getByRole('textbox', { name: 'Note content' });
+  await editor.pressSequentially('See [[Launch');
+  await expect(dock.getByRole('option')).toHaveCount(8);
+  await expect(dock.getByRole('option', { selected: true })).toHaveAccessibleName(`Launch plan (${chosenId})`);
+  await editor.press('Enter');
+  await expect(editor).toHaveValue(`See [[id:${chosenId}]]`);
+  await expect(editor).toBeFocused();
+});
 
 test('mobile Notes keeps whole characters in long row titles and previews', async ({ page }) => {
   const title = 'A'.repeat(79) + '👩🏽‍💻 Research';

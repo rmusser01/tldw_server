@@ -8,7 +8,6 @@ type WikilinkSuggestionListProps = {
   open: boolean
   listboxId: string
   suggestions: WikilinkCandidate[]
-  displayCounts: Map<string, number>
   selectionIndex: number
   onApply: (candidate: WikilinkCandidate) => void
   activeQuery?: string
@@ -57,7 +56,6 @@ export const WikilinkSuggestionList = ({
   open,
   listboxId,
   suggestions,
-  displayCounts,
   selectionIndex,
   onApply,
   activeQuery,
@@ -131,9 +129,7 @@ export const WikilinkSuggestionList = ({
             data-testid="notes-wikilink-suggestions"
           >
             {suggestions.map((candidate, index) => {
-              const duplicateCount = displayCounts.get(candidate.title.toLowerCase()) || 0
-              const label =
-                duplicateCount > 1 ? `${candidate.title} (${candidate.id})` : candidate.title
+              const label = candidate.ambiguous ? `${candidate.title} (${candidate.id})` : candidate.title
               return (
                 <div
                   key={`${candidate.id}-${candidate.title}`}
