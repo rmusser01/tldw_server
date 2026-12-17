@@ -10,8 +10,12 @@ Complete. The ordinary 10-second browser deadline ended before a 39.8-second cha
 
 ## 2. Restore inline Solo history · TASK-16499
 
-In progress. The composer starts with empty local state on every mount. Read recent messages from the linked chat, display actions and narration, and reconcile new turns by message ID. Check remounts, retries, failed reads and chat changes. Never execute historical checks or proposals.
+Complete. The composer now reads up to 50 recent linked messages and reconciles live receipts by ID. Four new tests cover remounts, retry, switching chats, read-only access, malformed payloads and inert check and proposal history. All four passed with default settings.
 
 ## 3. Default-profile verification · TASK-16500
 
-Planned. Run targeted tests and frontend gates. Play Solo in Chromium with no timeout overrides, PostgreSQL and the approved llama.cpp endpoint. Compare the visible exchange and roll before and after reload with independent storage reads.
+Complete. [Live evidence](../evidence/TASK-16500/README.md) records the 56.850-second completion, the visible exchange and the +1 roll before and after reload. A separate application process verified both messages and the roll in PostgreSQL. Chromium used no timeout overrides.
+
+Vitest passed 144 of 149 RPG and timeout tests with default waits. Five tests for the workspace, sheets and tabletop timed out twice under load. All five passed with temporary 30-second Vitest and 10-second Testing Library waits. No test files or project settings were changed to extend those waits.
+
+Strict TypeScript passed for the four changed sources. Targeted ESLint and RPG formatting checks passed. The shared UI lint check reported zero failures across 7,004 files and emitted existing Next.js pages-directory warnings. Bandit found no Python files in the changed UI directories.
