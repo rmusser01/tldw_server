@@ -543,6 +543,30 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       return ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken
     }
 
+    // Expand runtime selections only at class use sites. A later .title, for
+    // example, must still filter out sibling labels in every size variant.
+    function* classAlternatives(node, visited) {
+      node = unwrap(node)
+      if (!node || visited.has(node) || mutated.has(node)) return
+      const next = new Set([...visited, node])
+      if (ts.isIdentifier(node)) {
+        yield* classAlternatives(lookup(node), next)
+      } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+        const key = ts.isPropertyAccessExpression(node) ? node.name : resolve(node.argumentExpression, next)
+        const name = key && (ts.isPropertyAccessExpression(node) || ts.isStringLiteralLike(key) || ts.isNumericLiteral(key)) ? key.text : null
+        for (const object of classAlternatives(node.expression, next)) {
+          if (!ts.isObjectLiteralExpression(object)) continue
+          for (const [field, prop] of effectiveProperties(object, next).properties) {
+            if (name !== null && field !== name) continue
+            if (ts.isPropertyAssignment(prop)) yield* classAlternatives(prop.initializer, next)
+            else if (ts.isShorthandPropertyAssignment(prop)) yield* classAlternatives(prop.name, next)
+          }
+        }
+      } else {
+        yield node
+      }
+    }
+
     function classExpression(node, visited = new Set(), mode = "classes", separators = classWhitespace) {
       node = unwrap(node)
       if (!node) return
@@ -555,7 +579,12 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
         if (ts.isIdentifier(node) && node.text === "undefined") return
         const resolved = resolve(node, visited)
         if (resolved && resolved !== node) classExpression(resolved, nextVisited, mode, separators)
-        else unresolved(node, "class")
+        else {
+          unresolved(node, "class")
+          for (const value of new Set(classAlternatives(node, visited))) {
+            classExpression(value, nextVisited, mode, separators)
+          }
+        }
       } else if (ts.isCallExpression(node)) {
         const name = ts.isIdentifier(node.expression) ? node.expression.text : ""
         if (compositions.has(name)) {

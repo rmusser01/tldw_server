@@ -236,6 +236,34 @@ it("collects static class tokens without treating prose or imports as utilities"
   ])
 })
 
+it("checks selectable class fields at their definitions in the consuming control context", () => {
+  const source = [
+    'const sizes = {',
+    '  sm: { title: "text-caption", label: "text-fake" },',
+    '  lg: { title: "text-lg text-missing", label: "bg-fake" }',
+    '} as const',
+    'const style = sizes[size]',
+    'const heights = { sm: "h-7", md: "h-9" }',
+    'const view = <><h2 className={cn(style.title)} /><button className={heights[size]} /></>'
+  ].join("\n")
+  const { candidates, scaleViolations } = collectCandidates(source)
+  expect(scaleViolations.sort()).toEqual(["packages/ui/src/fixture.tsx:3 text-lg", "packages/ui/src/fixture.tsx:6 h-9"])
+  expect([...candidates.keys()].sort()).toEqual(["text-caption", "text-lg", "text-missing"])
+})
+
+it("respects constant keys, shadowing, mutation and overrides in selectable styles", () => {
+  const source = [
+    'const sizes = { sm: "text-sm", lg: "text-lg" }',
+    'const key = "sm"',
+    'const changed = { sm: "text-lg" }',
+    'changed.sm = incoming',
+    'const other = { ...sizes, lg: "text-xl" }',
+    'const shadow = sizes => <div className={sizes[size]} />',
+    'const view = <div className={cn(sizes[key], changed[size], other[size])} />'
+  ].join("\n")
+  expect([...collectCandidates(source).candidates.keys()].sort()).toEqual(["text-sm", "text-xl"])
+})
+
 it("checks nested styling props and named colors with bracketed opacity", () => {
   const source = [
     'const props = { panelClassName: "hover:bg-missing-panel/[0.06]", label: "bg-title" }',

@@ -495,6 +495,7 @@ function Badge({active}) { return <div className={cn(styles.base, styles.sizes.s
 
   it("reports coverage for dynamic local class-map keys instead of silently omitting styles", () => {
     const result = analyze('const styles = {error: "bg-red-500", ready: "bg-danger"}; const View = ({state}) => <div className={styles[state]} />')
+    expect(result.findings.map(f => f.value)).toEqual(["bg-red-500"])
     expect(result.diagnostics).toEqual([expect.objectContaining({severity: "coverage", code: "dynamic-styling"})])
   })
 
