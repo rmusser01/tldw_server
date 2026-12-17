@@ -1,4 +1,7 @@
 {
+  "chatToolsReadFailed": {
+    "message": "Chat could not load this chat’s instructions and tool settings. Check them before sending. Changes won’t be saved until you reopen the chat."
+  },
   "buddyReactions_title": {
     "message": "Buddy reactions"
   },
@@ -5529,6 +5532,9 @@
   "composer_tools_modelToolsCount": {
     "message": "{{count}} tools available"
   },
+  "composer_tools_modelToolsChecking": {
+    "message": "Checking for tools…"
+  },
   "composer_tools_modelToolsUnchecked": {
     "message": "Open the menu to check for tools"
   },
@@ -5571,8 +5577,14 @@
   "composer_tools_off": {
     "message": "Off"
   },
+  "composer_tools_loading": {
+    "message": "Loading…"
+  },
   "composer_tools_webSearchSourcesOnly": {
     "message": "Can't search the web while answers come only from your sources"
+  },
+  "composer_tools_webSearchUnavailable": {
+    "message": "This server doesn't offer web search"
   },
   "composer_tools_character": {
     "message": "Character"
