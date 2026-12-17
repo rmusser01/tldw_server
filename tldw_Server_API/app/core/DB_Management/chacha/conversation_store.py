@@ -2684,7 +2684,7 @@ class ConversationStore:
                 )
                 params.extend([tsquery, tsquery])
             joins.append(
-                "LEFT JOIN ("
+                "LEFT JOIN ("  # nosec B608 - owner_clause is a fixed predicate or empty. Both values are bound.
                 "SELECT m.conversation_id AS conversation_id, "
                 "(ARRAY_AGG(m.id ORDER BY m.timestamp ASC, m.id ASC))[1] AS match_ref "
                 "FROM messages m "
@@ -2707,7 +2707,7 @@ class ConversationStore:
                 )
                 params.append(self._resolve_sqlite_fts_match_query("conversations_fts", query))
             joins.append(
-                "LEFT JOIN ("
+                "LEFT JOIN ("  # nosec B608 - owner_clause is a fixed predicate or empty. Both values are bound.
                 "SELECT m.conversation_id AS conversation_id, MIN(m.rowid) AS match_ref "
                 "FROM messages_fts "
                 "JOIN messages m ON m.rowid = messages_fts.rowid "
