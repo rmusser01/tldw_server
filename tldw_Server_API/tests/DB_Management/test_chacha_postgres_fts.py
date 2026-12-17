@@ -3,25 +3,25 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from contextlib import contextmanager
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock, call
 
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.character_store import CharacterStore
-from tldw_Server_API.app.core.DB_Management.chacha.flashcard_store import FlashcardStore
 from tldw_Server_API.app.core.DB_Management.chacha.keyword_store import KeywordStore
+from tldw_Server_API.app.core.DB_Management.chacha.flashcard_store import FlashcardStore
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, OwnerScope
 
 
 class _CursorStub:
     """Minimal stub matching the subset of cursor API used by CharactersRAGDB."""
 
-    def __init__(self, rows: Sequence[dict[str, Any]]):
+    def __init__(self, rows: Sequence[Dict[str, Any]]):
         self._rows = list(rows)
 
-    def fetchall(self) -> list[dict[str, Any]]:
+    def fetchall(self) -> List[Dict[str, Any]]:
 
         return list(self._rows)
 
@@ -32,7 +32,7 @@ def _make_postgres_db() -> CharactersRAGDB:
 
     db.flashcard_store = FlashcardStore(db.ctx)
     db.client_id = "pg-test"
-    db._owner_user_id = "1"  # The constructor normally binds an immutable product owner.
+    db._owner_user_id = db.client_id
     db._local = SimpleNamespace(backend_ref=None)
     db._uses_shared_content_backend = False
     db._backend = MagicMock()
@@ -102,7 +102,7 @@ def test_rebuild_full_text_indexes_sqlite_executes_rebuild():
         ("notes_fts", "notes", []),
     ]
 
-    executed: list[str] = []
+    executed: List[str] = []
 
     class _Conn:
         def execute(self, sql: str, *_args: Any) -> None:
@@ -181,7 +181,7 @@ def test_manage_link_postgres_uses_on_conflict():
 
     class _Conn:
         def __init__(self) -> None:
-            self.calls: list[str] = []
+            self.calls: List[str] = []
 
         def execute(self, sql: str, params: Any = None) -> _Cursor:
             self.calls.append(sql)
@@ -213,7 +213,7 @@ def test_set_flashcard_tags_postgres_uses_on_conflict():
     db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]
 
     class _Cursor:
-        def __init__(self, *, rows: list[Any] | None = None, rowcount: int = 0):
+        def __init__(self, *, rows: Optional[List[Any]] = None, rowcount: int = 0):
             self._rows = rows or []
             self.rowcount = rowcount
 
@@ -227,7 +227,7 @@ def test_set_flashcard_tags_postgres_uses_on_conflict():
 
     class _Conn:
         def __init__(self) -> None:
-            self.calls: list[str] = []
+            self.calls: List[str] = []
 
         def execute(self, sql: str, params: Any = None) -> _Cursor:
             self.calls.append(sql)

@@ -6,7 +6,7 @@ labels:
 - rpg
 - P0
 dependencies:
-- TASK-16476
+- TASK-16517
 references:
 - Docs/superpowers/plans/2026-12-15-rpg-gameplay.md
 - Docs/Design/RPG-gameplay.md

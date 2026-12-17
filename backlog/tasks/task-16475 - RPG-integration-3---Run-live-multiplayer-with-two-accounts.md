@@ -6,7 +6,7 @@ labels:
 - rpg
 - uat
 dependencies:
-- TASK-16474
+- TASK-16516
 references:
 - Docs/superpowers/plans/2026-12-15-rpg-gameplay.md
 ---

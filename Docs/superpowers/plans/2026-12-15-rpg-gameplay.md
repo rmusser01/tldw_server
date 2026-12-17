@@ -6,7 +6,7 @@
 **Spec** — [RPG gameplay](../../Design/RPG-gameplay.md).
 **ADR check** — ADR required: yes. [ADR-336](../../ADR/336-rpg-session-continuation.md) defines the baseline required for deterministic replay. ADR-069 governs API generation.
 
-## Stage 1 — Campaign continuity (TASK-16476)
+## Stage 1 — Campaign continuity (TASK-16517)
 
 Status: Complete
 
@@ -56,7 +56,7 @@ ADR check — ADR required: yes. [ADR-337](../../ADR/337-rpg-roleplay-link.md) d
 - [x] Test a guided GM turn with a mock character, a check, rules evidence, invalid output and declined changes. Keep game changes on the pending proposal path.
 - [x] Test explicit initiative, rounds, expired conditions and resources in the reducer. Verify the journal and resumed sessions use the same order.
 
-### Campaign extensions (TASK-16469 to TASK-16472)
+### Campaign extensions (TASK-16469, TASK-16478, TASK-16515 and TASK-16472)
 
 - [x] Test a recap generated from committed event ranges, then edit, accept and carry it to the next session. Check stale versions and context limits.
 - [x] Pin validated declarative rules definitions. Verify a second version leaves existing sessions and their replay unchanged.
@@ -74,14 +74,14 @@ ADR required: no. The integration preserves the proposed RPG decisions and the a
 | Stage | Goal and verification | Status |
 | --- | --- | --- |
 | TASK-16473 | Merge the fetched dev revision into the local RPG branch and check both parents. | Complete |
-| TASK-16474 | Keep upstream decisions intact, repair RPG references and check the task IDs and API contract. | Complete |
+| TASK-16516 | Keep upstream decisions intact, repair RPG references and check the task IDs and API contract. | Complete |
 | TASK-16475 | Exercise a GM and player on a running multi-user server, including reconnection, movement and revocation. | Complete |
 
 ### Integration results
 
 The RPG branch started at `b156449d2f4`. Merge `7d072c877fe` incorporated dev at `3f645aeb7f3`. Merge `a1fb6c4355e` brought in the setup and installer changes through `7950d0180fe` that arrived during verification. Both histories are intact.
 
-The ADR index was the only textual conflict. The two accepted decisions on dev are unchanged. The RPG proposals now use ADR-336 through ADR-338, leaving 335 available to its open PR. Continuity, chat and custom rules now use TASK-16476, TASK-16477 and TASK-16478. The task ID check, canonical format check, all 15 task dependencies and the ADR links passed. Regenerating OpenAPI produced no API artifact changes. All 14 selected party, tabletop, API and chat tests passed. Bandit reported no findings in the RPG domain, repository, router or schemas.
+The ADR index was the only textual conflict. The two accepted decisions on dev are unchanged. The RPG proposals now use ADR-336 through ADR-338, leaving 335 available to its open PR. Continuity, chat and custom rules are tracked under TASK-16517, TASK-16477 and TASK-16478. The task ID check, canonical format check, all 15 task dependencies and the ADR links passed. Regenerating OpenAPI produced no API artifact changes. All 14 selected party, tabletop, API and chat tests passed. Bandit reported no findings in the RPG domain, repository, router or schemas.
 
 ### Two-account playthrough on 2026-12-15
 
@@ -92,3 +92,7 @@ Two non-admin accounts signed in independently to a local Next.js and FastAPI de
 3. The player posted and immediately tried to move to D2. The board still had the previous event sequence. The UI showed a 409 conflict and refreshed. Retrying once succeeded. The GM saw the message and move automatically. Reloading and rejoining preserved D2. The player saw the closing GM message and encounter end. The session finished with 21 events and six public messages.
 4. **Dawn at Gull Rock** inherited the map, character sheets and remaining resources at event zero. It had fresh membership and no previous messages or private notes. The original player could not join without a new invitation.
 5. The GM revoked access in the original session. The player view cleared automatically. Reads, posts, movement and replay of a previously accepted move returned 404. The GM still saw 21 events.
+
+### Draft PR integration on 2026-12-16
+
+[TASK-16513 and TASK-16514](https://github.com/rmusser01/tldw_server/pull/5832) cover the draft against dev. Preserve the newer dev search fixture at `681cfa9523d`, regenerate the combined OpenAPI fingerprint and verify the path union with `make openapi-drift-check`. Check the PostgreSQL search, RPG and saved-roleplay suites together. The integration keeps the existing ADR decisions. Multiplayer, prior conflict resolution and continuity now use TASK-16515, TASK-16516 and TASK-16517 to keep the separate dev records intact.
