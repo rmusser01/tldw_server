@@ -30,7 +30,7 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
     ProviderCallCredentials,
 )
-from tldw_Server_API.app.core.Research_Workspace.answer_constraints import requested_word_range
+from tldw_Server_API.app.core.Research_Workspace.answer_constraints import brief_plan, requested_word_range
 from tldw_Server_API.app.core.Research_Workspace.research_workspace_outputs import (
     ResearchWorkspaceOutputSettings,
     ResearchWorkspaceSectionSelection,
@@ -198,7 +198,9 @@ def build_section_overview_instruction(artifact_type: str, summary_instruction: 
             "Keep each explicitly requested topic, then choose only the central points. "
             "Do not repeat the chapter brief point by point. "
         )
-        if not requested_word_range(summary_instruction):
+        if bounds := requested_word_range(summary_instruction):
+            length += brief_plan(bounds)
+        else:
             length += "Unless a different length is requested, use 120–200 words in total. "
     return (
         ("Compare positions, agreements and disagreements" if artifact_type == "compare_sources" else "Synthesize the completed selected sections")
@@ -239,6 +241,26 @@ def _excerpt_end(text: str, start: int, stop: int, limit: int) -> int:
     return space + 1 if space >= floor and space > start else cap
 
 
+_CONTINUATION = re.compile(r"(?:These|Those|This|Such|It|They|Its|Their)\b")
+_LIST_MARKER = re.compile(r"[ \t]*\d{1,3}[.)]\s*")
+
+
+def _focused_passage_end(source: str, start: int) -> int:
+    """Move a break before the governing paragraph when a continuation would lose it."""
+    end = _excerpt_end(source, start, len(source), 1000)
+    if end == len(source):
+        return end
+    previous = source[start:end]
+    if not (_CONTINUATION.match(source, end) or re.search(r"(?:^|\s)\d{1,3}[.)]\s*$", previous)):
+        return end
+    # Never borrow text from a different retrieval hit. For long lists keep
+    # the size cap and fall back to the most recent whole sentence.
+    breaks = [m.end() for m in _TEXT_BREAK.finditer(previous)
+              if 200 <= m.end() < len(previous) and not _LIST_MARKER.match(previous, m.end())]
+    paragraphs = [index for index in breaks if previous[:index].rstrip(" \t").endswith("\n\n")]
+    return start + (paragraphs or breaks)[-1] if breaks else end
+
+
 def _section_batches(text: str, start: int, end: int) -> list[dict[str, Any]]:
     batches = []
     while start < end:
@@ -258,7 +280,7 @@ def build_section_extraction_prompt(
     passages: list[dict[str, Any]] = []
     start = 0
     while start < len(source):
-        end = _excerpt_end(source, start, len(source), 1000)
+        end = _focused_passage_end(source, start) if focused_qa else _excerpt_end(source, start, len(source), 1000)
         passages.append(
             {"id": f"P{len(passages) + 1}", "start_char": start, "end_char": end, "text": source[start:end]}
         )
@@ -271,6 +293,7 @@ def build_section_extraction_prompt(
             f"The summary field alone must contain {low}–{high} words of prose. Please aim for {(low + high) // 2}. "
             "Exclude citations, list numbers and the evidence array from the count. Count before returning "
             "and revise within the range using supported details only. Keep evidence claims concise. "
+            + brief_plan(budget)
         )
     coverage = (
         FOCUSED_QA_COVERAGE

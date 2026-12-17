@@ -24,9 +24,18 @@ def _words(text: str) -> str:
 
 def missing_parts(case: dict, answer: str) -> list[str]:
     """Literal signals for reviewer triage only. Evidence rows cannot complete missing prose."""
-    prose = _words(CITATION_RUN.sub(" ", answer))
-    return [label for label, alternatives in case["review_parts"].items()
-            if not any(_words(option) in prose for option in alternatives)]
+    plain = CITATION_RUN.sub(" ", answer)
+    prose = _words(plain)
+    clauses = [_words(s) for s in re.split(r"[.!?;\n]", plain)]
+    missing = []
+    for label, alternatives in case["review_parts"].items():
+        anchors = case.get("review_anchors", {}).get(label, [])
+        # A second actor's powers elsewhere in an answer cannot fill this slot.
+        groups = [alternatives, *anchors]
+        if not any(all(any(_words(option) in text for option in group) for group in groups)
+                   for text in (clauses if anchors else [prose])):
+            missing.append(label)
+    return missing
 
 
 def totals(grades: list[str]) -> list[int]:

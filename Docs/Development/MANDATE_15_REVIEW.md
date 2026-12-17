@@ -51,3 +51,26 @@ python -m Helper_Scripts.Evals.paired_pdf_review trial --grades grades.json > co
 ```
 
 To probe generation variance, copy the config and add `"case_ids": ["R02","R03","H01","H06","X01","S01"]` at the top level. Run again in a new directory using the same source, model and retrieval settings. Compare with `python -m Helper_Scripts.Evals.qa_stability trial repeat`. A changed draft includes changes to the submitted evidence list. The comparison exits nonzero on changed approvals, changed inputs or missing decisions. Record any recovery of an incomplete check separately from the original pair. Only compare complete decisions with identical generation inputs. Use [fixed controls](POLITICAL_PDF_MODEL_EVALS.md) to measure verifier drift independently.
+
+## Context and intent regressions
+
+Use the first-attempt instructions above for generated answers. For an independent verifier check, add the following field to a copy of the config, then run the `source,verification_regressions` stages in a separate directory.
+
+```json
+{
+  "verification_regressions": {
+    "path": "Helper_Scripts/Evals/configs/political_pdf_intent_context.v1.json",
+    "sha256": "dd578f2c253db0d8ca0b865b7dd6b8b92d0597fc2f6416d2543b7cc599aef214"
+  }
+}
+```
+
+The ten entries form five pairs. They test a missing antecedent, purpose versus effect, two staff responsibilities, who elects a representative and which office a director leads. All quotes must resolve to unique, exact spans in the owned source. A rejection or timeout on a positive is a failed check. An incomplete check never counts as a correct rejection.
+
+For the management question, review hints look for the actor and responsibility in the same clause. Manually check sentences that use pronouns or split the role across clauses. For short summaries, count prose words and verify the full office name against the cited passage. Count the first attempt even if it misses a length limit. The server's focused prompt now plans sentences within the range. It does not silently truncate or replace a completed answer.
+
+Run the offline tests with the project environment active.
+
+```bash
+python -m pytest -q tldw_Server_API/tests/Evaluations/test_paired_context_and_scope.py
+```

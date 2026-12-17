@@ -11,9 +11,10 @@ from .citation_relationships import (
     revised_qualification,
     revised_relationship,
 )
+from .citation_scope_checks import scope_conflict
 from .citation_syntax import CITATION_RUN
 
-SUPPORT_PROTOCOL = "propositions-v34"
+SUPPORT_PROTOCOL = "propositions-v35"
 _OPEN_LIST = re.compile(r"\b(?:and|or|including)(?: other)?\s*$", re.I)
 JOINED_RATE = re.compile(r"(\$\s*\d[\d,.]*\s+(?:thousand|million|billion|trillion))per(?=-year\b)", re.I)
 _BACKWARD_REJECTION = r"\b(?:this|that) (?:claim|argument|assertion) is (?:false|wrong|incorrect)\s*:"
@@ -155,6 +156,10 @@ def rebuttal_clauses(quote: str) -> dict[str, str] | None:
 def compatible_finding(protocol: str | None, text: str, cited: Mapping[str, Any] | None = None) -> bool:
     """Admit only known protocols and only outside all subsequent change sets."""
     if protocol == SUPPORT_PROTOCOL:
+        return True
+    if cited and scope_conflict(text, [row.get("text") or "" for row in cited.values()]):
+        return False
+    if protocol == "propositions-v34":
         return True
     if revised_qualification(text):
         return False

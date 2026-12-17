@@ -152,13 +152,37 @@ def _continuation_hints(evidence: dict[str, Any]) -> str:
     return "".join(hint + "\n" for hint in hints if len(hint) <= 2000)
 
 
+_ANSWER_CUES = (
+    (re.compile(r"\b[A-Z]{2,8} [Dd]irector\b"),
+     "Use the director's exact office initials. Expand only if the cited text pairs that name with the initials."),
+    (re.compile(r"\b(?:lines of authority|manag(?:es?|er of|ing) (?:the |both )?staffs?)\b", re.I),
+     "For a management and authority question, name every staff or group managed and how authority "
+     "is assigned before listing other duties."),
+    (re.compile(r"\b(?:(?:common|unified|single) position|position on behalf of)\b", re.I),
+     "For alignment questions, explain whose shared position must be represented and by whom."),
+    (re.compile(r"\b(?:aimed at|with the goal of|intended to)\b", re.I),
+     "Preserve the stated goal in the answer and every evidence row. Check separately for achieved results."),
+)
+
+
+def _answer_cues(evidence: dict[str, Any]) -> str:
+    """Point to possible governing clauses using only literal IDs and fixed instructions."""
+    lines = []
+    for pattern, instruction in _ANSWER_CUES:
+        ids = [key for key, item in evidence.items()
+               if re.fullmatch(r"P?\d{1,6}", key) and pattern.search(item.get("text") or "")]
+        if ids:
+            lines.append(f"Inspect {', '.join(ids[:12])}. {instruction}\n")
+    return "".join(lines)
+
+
 def render_answer_headings(evidence: dict[str, Any]) -> str:
     """Group identical excerpts without mixing attribution between numbered passages."""
     groups: dict[str, list[str]] = {}
     for key, item in evidence.items():
         if heading := item.get("attribution_context"):
             groups.setdefault(heading, []).append(key)
-    hints = _continuation_hints(evidence)
+    hints = _continuation_hints(evidence) + _answer_cues(evidence)
     if not groups:
         return hints
     instruction = hints + (

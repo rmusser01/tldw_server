@@ -30,6 +30,7 @@ from .citation_protocol import (
     rebuttal_clauses,
 )
 from .citation_relationships import relationship_failure, relationship_guidance, tentative_requirement
+from .citation_scope_checks import scope_conflict
 from .citation_syntax import CITATION_RUN, extract_citation_ids
 from .claims_engine import (
     CITATION_CHECKS,
@@ -491,7 +492,10 @@ def _qualification_failures(claim: str, documents: list[Document]) -> list[str]:
             return [f"Cite the passage identifying the funds as {name}"]
     if any(_reversed_counts(pair, documents) for pair in ORDERED_COUNTS.finditer(claim)):
         return ["The counts are reversed. Keep each figure with its cited organization"]
-    if conflict := relationship_failure(claim, [doc.content for doc in documents]):
+    sources = [doc.content for doc in documents]
+    if conflict := scope_conflict(claim, sources):
+        return [conflict]
+    if conflict := relationship_failure(claim, sources):
         return [conflict]
     if conflict := _role_conflict(claim, documents):
         return [conflict]

@@ -68,7 +68,8 @@
           "some conservatives",
           "less support",
           "concern",
-          "concerns"
+          "concerns",
+          "less supportive"
         ]
       },
       "notebooklm": "11111",
@@ -583,7 +584,44 @@
         ]
       },
       "notebooklm": "01000",
-      "previous_luna": "10110"
+      "previous_luna": "10110",
+      "review_anchors": {
+        "staff scope": [
+          [
+            "chief"
+          ],
+          [
+            "staff",
+            "staffs"
+          ],
+          [
+            "manages",
+            "manage",
+            "manager",
+            "managing",
+            "oversees",
+            "oversee",
+            "supervises",
+            "responsible for"
+          ],
+          [
+            "White House Office",
+            "WHO",
+            "both staffs"
+          ]
+        ],
+        "authority": [
+          [
+            "chief"
+          ]
+        ],
+        "shared position": [
+          [
+            "OMB",
+            "Office of Management and Budget"
+          ]
+        ]
+      }
     },
     {
       "id": "S01",

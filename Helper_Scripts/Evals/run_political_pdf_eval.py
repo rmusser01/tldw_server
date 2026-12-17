@@ -706,7 +706,7 @@ class Runner:
             fragments = ordered_qa_ranges(fragments)
         passages = []
         for start, end in fragments:
-            _, split = build_section_extraction_prompt(case["id"], "", content[start:end])
+            _, split = build_section_extraction_prompt(case["id"], "", content[start:end], focused_qa=True)
             for passage in split:
                 passages.append({**passage, "id": f"P{len(passages) + 1}", "start_char": start + passage["start_char"],
                     "end_char": start + passage["end_char"], "source_id": snapshot["source_id"], "navigation_version": snapshot["navigation_version"]})

@@ -18,3 +18,22 @@ def prose_words(summary: str) -> int:
     """Exclude local citation chips, punctuation and numbered list markers."""
     text = re.sub(r"\[(?:P)?\d+\]", "", summary)
     return sum(1 for word in text.split() if re.search(r"\w", word) and not re.fullmatch(r"\d+\.", word))
+
+
+def brief_plan(bounds: tuple[int, int]) -> str:
+    """Reserve room for qualifiers by targeting the middle of a short prose range."""
+    low, high = bounds
+    if low < 60 or high > 300:
+        return ""
+    target = (low + high) // 2
+    count = max(3, round(target / 30))
+    minimum = (low + count - 1) // count
+    maximum = min(high // count, target // count + 2)
+    if minimum >= maximum:
+        return ""
+    return (
+        f"Plan {count} sentences of {minimum}–{maximum} prose words each. "
+        "Include the contributor in the first substantive sentence if requested. "
+        "Use the remaining space for the requested points and qualifications. "
+        "Keep office initials from the passage. Drop optional examples before exceeding the limit. "
+    )
