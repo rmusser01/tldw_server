@@ -747,7 +747,7 @@ def _build_skill_request_context(ctx: CommandContext, user_id: int):
 
 
 async def _execute_skill(ctx: CommandContext, skill_name: str, skill_args: str) -> dict[str, Any]:
-    from tldw_Server_API.app.core.Skills.exceptions import SkillNotFoundError, SkillsError
+    from tldw_Server_API.app.core.Skills.exceptions import SkillNotFoundError, SkillsError, SkillToolBudgetExceeded
     from tldw_Server_API.app.core.Skills.skill_executor import SkillExecutor
     from tldw_Server_API.app.core.Skills.skills_service import SkillsService
 
@@ -770,9 +770,8 @@ async def _execute_skill(ctx: CommandContext, skill_name: str, skill_args: str) 
     except Exception as e:  # pragma: no cover - defensive guard for uncommon dependency errors
         return {"success": False, "error": "runtime_error", "detail": str(e)}
 
-    user_invocable = bool(skill_data.get("user_invocable", True))
-    disable_model_invocation = bool(skill_data.get("disable_model_invocation", False))
-    if not user_invocable or disable_model_invocation:
+    # This handler is reached through an authorized, explicit user command.
+    if not skill_data.get("user_invocable", True):
         return {"success": False, "error": "skill_not_invocable"}
 
     try:
@@ -789,6 +788,8 @@ async def _execute_skill(ctx: CommandContext, skill_name: str, skill_args: str) 
             "rendered_prompt": result.rendered_prompt,
             "fork_output": result.fork_output,
         }
+    except SkillToolBudgetExceeded as exc:
+        return {"success": False, "error": exc.code}
     except SkillsError as e:
         return {"success": False, "error": "execution_failed", "detail": str(e)}
     except _COMMAND_ROUTER_NONCRITICAL_EXCEPTIONS as e:
@@ -874,6 +875,8 @@ async def _skill_handler(ctx: CommandContext, args: str | None) -> CommandResult
             message = f"Skill '{skill_name}' not found."
         elif error == "skill_not_invocable":
             message = f"Skill '{skill_name}' is not invocable."
+        elif error == "skill_tool_budget_exhausted":
+            message = "The skill requested more tools after reaching its tool call limit."
         elif error == "context_integrity_blocked":
             message = "Skill is quarantined pending admin review."
         else:

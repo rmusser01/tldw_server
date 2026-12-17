@@ -140,7 +140,7 @@ async def handle_skill_tool_call(
     Returns:
         Result dict with rendered prompt and metadata
     """
-    from tldw_Server_API.app.core.Skills.exceptions import SkillNotFoundError, SkillsError
+    from tldw_Server_API.app.core.Skills.exceptions import SkillNotFoundError, SkillsError, SkillToolBudgetExceeded
 
     try:
         # The registry lookup gets its own operation, so its checkout is returned before a
@@ -149,6 +149,17 @@ async def handle_skill_tool_call(
         with chacha_operation(independent=True):
             service = await asyncio.to_thread(SkillsService, user_id=user_id, base_path=base_path, db=db)
             skill_data = await service.get_skill(skill_name)
+            # Discovery can be stale. Require both the verified file and the
+            # current registry revision to permit this model invocation.
+            denied = {"success": False, "error": "skill_not_invocable"}
+            if skill_data.get("disable_model_invocation") or not skill_data.get("user_invocable", True):
+                return denied
+            try:
+                metadata = await service.get_model_visible_skill_metadata(skill_name)
+            except SkillNotFoundError:
+                return denied
+            if metadata.version != skill_data["version"]:
+                return denied
 
         executor = SkillExecutor()
         result = await executor.execute(
@@ -178,6 +189,8 @@ async def handle_skill_tool_call(
             "success": False,
             "error": "context_integrity_blocked",
         }
+    except SkillToolBudgetExceeded as exc:
+        return {"success": False, "error": exc.code}
     except SkillsError:
         logger.error("Error executing skill '{}'", skill_name)
         return {
