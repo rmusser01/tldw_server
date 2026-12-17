@@ -103,6 +103,8 @@ export interface NotesSidebarProps {
   selectedMoodboardId: number | null
   selectedMoodboard: MoodboardSummary | null
   isMoodboardsFetching: boolean
+  moodboardListError: string | null
+  retryMoodboards: () => void
   moodboardTotalPages: number
   moodboardCanGoPrev: boolean
   moodboardCanGoNext: boolean
@@ -271,6 +273,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   selectedMoodboardId,
   selectedMoodboard,
   isMoodboardsFetching,
+  moodboardListError,
+  retryMoodboards,
   moodboardTotalPages,
   moodboardCanGoPrev,
   moodboardCanGoNext,
@@ -465,11 +469,13 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
       data-testid="notes-list-error-state"
       role="alert"
     >
-      <div className="font-medium">
-        {t('option:notesSearch.listErrorTitle', {
-          defaultValue: 'Could not load notes'
-        })}
-      </div>
+      {(listMode !== 'active' || listViewMode !== 'moodboard') && (
+        <div className="font-medium">
+          {t('option:notesSearch.listErrorTitle', {
+            defaultValue: 'Could not load notes'
+          })}
+        </div>
+      )}
       <div className="mt-1 text-text-muted">
         <NotesListErrorMessage
           message={listErrorMessage}
@@ -642,7 +648,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     />
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-text-muted">
+                    <span className="text-caption text-text-muted">
                       {t('option:notesSearch.sortLabel', { defaultValue: 'Sort' })}
                     </span>
                     <Select
@@ -820,7 +826,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     ) : null}
                     <Typography.Text
                       type="secondary"
-                      className="block text-[11px] text-text-muted"
+                      className="block text-caption text-text-muted"
                       data-testid="notes-notebook-helper-text"
                     >
                       {selectedNotebook
@@ -842,7 +848,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       // An older filter trimmed to the search's 20 tags on load (W7-4).
                       <Typography.Text
                         type="secondary"
-                        className="block text-[11px] text-text-muted"
+                        className="block text-caption text-text-muted"
                         data-testid="notes-notebook-trimmed-notice"
                       >
                         {t('option:notesSearch.notebookTrimmedNotice', {
@@ -967,7 +973,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       {availableKeywords.length > 0 && (
                         <Typography.Text
                           type="secondary"
-                          className="text-[11px] text-text-muted"
+                          className="text-caption text-text-muted"
                         >
                           {t('option:notesSearch.keywordsBrowseCount', {
                             defaultValue: '{{count}} available',
@@ -986,7 +992,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         })}
                         data-testid="notes-active-filter-summary"
                       >
-                        <div className="text-[11px] font-medium text-text">
+                        <div className="text-caption font-medium text-text">
                           {hasListError
                             ? t('option:notesSearch.headerRefreshFailed', {
                                 defaultValue: 'Refresh failed'
@@ -995,7 +1001,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         </div>
                         {activeFilterSummary.detailsText ? (
                           <div
-                            className="mt-1 text-[11px] text-text-muted"
+                            className="mt-1 text-caption text-text-muted"
                             data-testid="notes-active-filter-summary-details"
                           >
                             {activeFilterSummary.detailsText}
@@ -1005,7 +1011,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     )}
                     <Typography.Text
                       type="secondary"
-                      className="block text-[11px] text-text-muted"
+                      className="block text-caption text-text-muted"
                       data-testid="notes-in-note-search-guidance"
                     >
                       {t('option:notesSearch.inNoteSearchGuidance', {
@@ -1034,7 +1040,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       className="rounded border border-border bg-surface2 p-2"
                       data-testid="notes-recent-section"
                     >
-                      <div className="text-[11px] uppercase tracking-[0.08em] text-text-muted">
+                      <div className="text-label uppercase text-text-muted">
                         {t('option:notesSearch.recentNotesHeading', {
                           defaultValue: 'Recent notes'
                         })}
@@ -1061,7 +1067,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 <>
                   <Typography.Text
                     type="secondary"
-                    className="text-[11px] text-text-muted block"
+                    className="text-caption text-text-muted block"
                   >
                     {t('option:notesSearch.trashHelpText', {
                       defaultValue: 'Restore notes from trash to edit them again.'
@@ -1128,7 +1134,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   <div className="space-y-4">
                     {timelineSections.map((section) => (
                       <section key={section.key} data-testid={`notes-timeline-group-${section.key}`}>
-                        <h3 className="mb-2 text-[11px] uppercase tracking-[0.08em] text-text-muted">
+                        <h3 className="mb-2 text-label uppercase text-text-muted">
                           {section.label}
                         </h3>
                         <div className="space-y-2">
@@ -1159,14 +1165,14 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                                     {String(note.title || `Note ${noteId}`)}
                                   </span>
                                   {pinnedNoteIdSet.has(noteId) && (
-                                    <span className="text-[10px] uppercase tracking-[0.08em] text-primary">
+                                    <span className="text-caption uppercase tracking-[0.08em] text-primary">
                                       {t('option:notesSearch.timelinePinned', {
                                         defaultValue: 'Pinned'
                                       })}
                                     </span>
                                   )}
                                 </div>
-                                <div className="mt-1 text-[11px] text-text-muted">{updatedLabel}</div>
+                                <div className="mt-1 text-caption text-text-muted">{updatedLabel}</div>
                               </button>
                             )
                           })}
@@ -1196,6 +1202,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   selectedMoodboardId={selectedMoodboardId}
                   selectedMoodboard={selectedMoodboard}
                   isMoodboardsFetching={isMoodboardsFetching}
+                  moodboardListError={moodboardListError}
+                  retryMoodboards={retryMoodboards}
                   openNoteId={selectedId}
                   openNoteInCollection={
                     selectedId != null &&
@@ -1213,7 +1221,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 />
                 {listErrorState ? (
                   listErrorState
-                ) : selectedMoodboard == null ? (
+                ) : selectedMoodboard == null && (isMoodboardsFetching || moodboardListError) ? null : selectedMoodboard == null ? (
                   <div
                     className="space-y-3 rounded-md border border-dashed border-border bg-surface2 px-3 py-4 text-sm text-text-muted"
                     data-testid="notes-moodboard-empty-selection"
@@ -1325,13 +1333,13 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                             </button>
                             <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 pb-3">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="rounded-full bg-elevated px-2 py-0.5 text-[10px] uppercase tracking-[0.04em] text-text-muted">
+                                <span className="rounded-full bg-elevated px-2 py-0.5 text-caption uppercase tracking-[0.04em] text-text-muted">
                                   {membershipLabel}
                                 </span>
                                 {(note.keywords || []).slice(0, 2).map((keyword) => (
                                   <span
                                     key={`${noteId}-${keyword}`}
-                                    className="rounded-full border border-border px-2 py-0.5 text-[10px] text-text-muted"
+                                    className="rounded-full border border-border px-2 py-0.5 text-caption text-text-muted"
                                   >
                                     {keyword}
                                   </span>
@@ -1340,7 +1348,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                               {removeNoteFromMoodboard && membership !== 'smart' ? (
                                 <button
                                   type="button"
-                                  className="min-h-6 rounded px-1.5 py-0.5 text-[11px] text-danger hover:bg-danger/10"
+                                  className="min-h-6 rounded px-1.5 py-0.5 text-caption text-danger hover:bg-danger/10"
                                   data-testid={`notes-moodboard-remove-${noteId.replace(/[^a-z0-9_-]/gi, '_')}`}
                                   aria-label={t('option:notesSearch.moodboardRemoveNoteAria', {
                                     defaultValue: 'Remove {{title}} from collection',
@@ -1517,7 +1525,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
               className="flex-shrink-0 border-t border-border px-4 py-1.5"
               data-testid="notes-sidebar-offline-status"
             >
-              <Typography.Text className="text-[11px] text-text-muted">
+              <Typography.Text className="text-caption text-text-muted">
                 {t('option:notesSearch.sidebarOfflineDrafts', {
                   defaultValue: '{{count}} draft(s) pending sync',
                   count: queuedOfflineDraftCount
