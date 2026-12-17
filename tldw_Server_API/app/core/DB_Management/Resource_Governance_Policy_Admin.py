@@ -91,102 +91,32 @@ class AuthNZPolicyAdmin:
             raise
 
     async def upsert_policy(self, policy_id: str, payload: dict[str, Any], version: int | None = None) -> None:
+        """Create a policy or advance the stored version in a single write."""
         if not self._initialized:
             await self.initialize()
-        is_pg = self._is_postgres_backend()
+        expected = int(version) if version is not None else None
         now = datetime.now(timezone.utc)
+        timestamp = now if self._is_postgres_backend() else now.isoformat()
+        query = (
+            "INSERT INTO rg_policies (id, payload, version, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at, "
+        )
+        if expected is None:
+            # Preserve the first automatic version for rows with legacy versions below one.
+            query += "version = CASE WHEN rg_policies.version < 1 THEN 1 ELSE rg_policies.version + 1 END"
+        else:
+            query += "version = rg_policies.version + 1 WHERE rg_policies.version = excluded.version"
+
         try:
-            # When version is provided, enforce optimistic concurrency:
-            # - If a row exists and its version differs, raise PolicyVersionConflictError.
-            # - When versions match, bump to version+1 on update.
-            # - When no row exists yet, treat as a create and use the supplied version.
-            if version is not None:
-                expected = int(version)
-                if is_pg:
-                    upsert_sql = (
-                        "INSERT INTO rg_policies (id, payload, version, updated_at) "
-                        "VALUES ($1, $2::jsonb, $3, $4) "
-                        "ON CONFLICT (id) DO UPDATE SET "
-                        "payload=EXCLUDED.payload, "
-                        "version=rg_policies.version + 1, "
-                        "updated_at=EXCLUDED.updated_at "
-                        "WHERE rg_policies.version = $5"
-                    )
-                    result = await self.db_pool.execute(
-                        upsert_sql,
-                        policy_id,
-                        json.dumps(payload),
-                        expected,
-                        now,
-                        expected,
-                    )
-                    affected = self._affected_rows(result)
-                    if affected == 0:
-                        row = await self.db_pool.fetchone("SELECT version FROM rg_policies WHERE id = $1", policy_id)
-                        actual = int(row.get("version") or 0) if isinstance(row, dict) and row else None
-                        raise PolicyVersionConflictError(policy_id, expected=expected, actual=actual)
-                    return
-                else:
-                    row = await self.db_pool.fetchone("SELECT version FROM rg_policies WHERE id = ?", policy_id)
-
-                if row is None:
-                    current: int | None = None
-                    new_version = expected
-                else:
-                    current = int(row.get("version") or 0) if isinstance(row, dict) else int(row[0] or 0)
-                    if current != expected:
-                        raise PolicyVersionConflictError(policy_id, expected=expected, actual=current)
-                    new_version = expected + 1
-            else:
-                # Auto-increment when version is omitted.
-                new_version = await self._next_version(policy_id)
-                current = None
-
-            if is_pg:
-                upsert_sql = (
-                    "INSERT INTO rg_policies (id, payload, version, updated_at) "
-                    "VALUES ($1, $2::jsonb, $3, $4) "
-                    "ON CONFLICT (id) DO UPDATE SET payload=EXCLUDED.payload, version=EXCLUDED.version, updated_at=EXCLUDED.updated_at"
-                )
-                await self.db_pool.execute(upsert_sql, policy_id, json.dumps(payload), int(new_version), now)
-            else:
-                if version is not None and current is not None:
-                    result = await self.db_pool.execute(
-                        "UPDATE rg_policies SET payload = ?, version = ?, updated_at = ? WHERE id = ? AND version = ?",
-                        json.dumps(payload),
-                        int(new_version),
-                        now.isoformat(),
-                        policy_id,
-                        int(version),
-                    )
-                    affected = self._affected_rows(result)
-                    if affected == 0:
-                        row = await self.db_pool.fetchone("SELECT version FROM rg_policies WHERE id = ?", policy_id)
-                        actual = int(row.get("version") or 0) if isinstance(row, dict) and row else None
-                        raise PolicyVersionConflictError(policy_id, expected=int(version), actual=actual)
-                elif version is not None:
-                    # Avoid replacing a row that appeared after the earlier read.
-                    result = await self.db_pool.execute(
-                        "INSERT OR IGNORE INTO rg_policies (id, payload, version, updated_at) VALUES (?, ?, ?, ?)",
-                        policy_id,
-                        json.dumps(payload),
-                        int(new_version),
-                        now.isoformat(),
-                    )
-                    affected = self._affected_rows(result)
-                    if affected == 0:
-                        row = await self.db_pool.fetchone("SELECT version FROM rg_policies WHERE id = ?", policy_id)
-                        actual = int(row.get("version") or 0) if isinstance(row, dict) and row else None
-                        raise PolicyVersionConflictError(policy_id, expected=int(version), actual=actual)
-                else:
-                    # SQLite: store payload as TEXT (JSON string)
-                    await self.db_pool.execute(
-                        "INSERT OR REPLACE INTO rg_policies (id, payload, version, updated_at) VALUES (?, ?, ?, ?)",
-                        policy_id,
-                        json.dumps(payload),
-                        int(new_version),
-                        now.isoformat(),
-                    )
+            result = await self.db_pool.execute(
+                query, policy_id, json.dumps(payload), expected if expected is not None else 1, timestamp
+            )
+            if expected is not None and self._affected_rows(result) == 0:
+                row = await self.db_pool.fetchone("SELECT version FROM rg_policies WHERE id = ?", policy_id)
+                actual = None
+                if row is not None:
+                    actual = int(row["version"] if isinstance(row, dict) else row[0])
+                raise PolicyVersionConflictError(policy_id, expected=expected, actual=actual)
         except Exception as e:
             logger.error(f"AuthNZPolicyAdmin.upsert_policy failed: {e}")
             raise
@@ -225,16 +155,6 @@ class AuthNZPolicyAdmin:
         except (IndexError, TypeError, ValueError):
             return None
         return None
-
-    async def _next_version(self, policy_id: str) -> int:
-        try:
-            row = await self.db_pool.fetchone("SELECT version FROM rg_policies WHERE id = ?", policy_id)
-            if row is None:
-                return 1
-            cur = int(row["version"] if isinstance(row, dict) else row[0] or 0)
-            return max(1, cur + 1)
-        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-            return 1
 
     async def get_policy(self, policy_id: str) -> dict[str, Any] | None:
         if not self._initialized:

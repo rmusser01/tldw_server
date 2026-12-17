@@ -2,12 +2,21 @@ import { describe, expect, it } from "vitest"
 import { getHeaderActionPolicy } from "../header-action-policy"
 
 describe("getHeaderActionPolicy", () => {
-  it("enables chat session actions on the main chat route", () => {
-    expect(getHeaderActionPolicy("/chat")).toMatchObject({
+  it.each(["", "?mode=agent&workspace=ws"])("enables chat session actions on the main chat route (%s)", (search) => {
+    expect(getHeaderActionPolicy("/chat", search)).toMatchObject({
       showChatSessionActions: true,
       showChatTitle: true,
       showSessionModeBadge: true,
       showShareConversation: true,
+    })
+  })
+
+  it("does not expose global chat actions in workspace chat mode", () => {
+    expect(getHeaderActionPolicy("/chat", "?mode=workspace&workspace=ws")).toMatchObject({
+      showChatSessionActions: false,
+      showChatTitle: false,
+      showSessionModeBadge: false,
+      showShareConversation: false,
     })
   })
 

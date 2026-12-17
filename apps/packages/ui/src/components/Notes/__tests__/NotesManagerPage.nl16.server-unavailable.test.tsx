@@ -1,6 +1,6 @@
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
@@ -189,13 +189,16 @@ describe("NotesManagerPage NL-16 server unavailable", { timeout: 60_000 }, () =>
     }
   })
 
-  it("announces a new outage in the existing polite status region", async () => {
-    mockBgRequest.mockResolvedValue({ items: [], pagination: { total_items: 0, total_pages: 1 } })
+  it("announces a new outage and clears the same polite status region after retry", async () => {
+    const emptyList = { items: [], pagination: { total_items: 0, total_pages: 1 } }
+    mockBgRequest.mockResolvedValue(emptyList)
     const queryClient = renderPage()
     const announcement = screen.getByTestId("notes-server-unavailable-announcement")
     expect(announcement).toHaveAttribute("role", "status")
     expect(announcement).toHaveAttribute("aria-live", "polite")
+    expect(announcement).toHaveAttribute("aria-atomic", "true")
     expect(announcement).toBeEmptyDOMElement()
+    expect(screen.queryByTestId("notes-server-unavailable-banner")).not.toBeInTheDocument()
     await waitFor(() =>
       expect(queryClient.getQueryCache().find({ queryKey: ["notes"], exact: false })?.state.status).toBe("success")
     )
@@ -211,6 +214,12 @@ describe("NotesManagerPage NL-16 server unavailable", { timeout: 60_000 }, () =>
     expect(banner).toHaveTextContent("Tus cambios se guardan en este dispositivo.")
     expect(screen.getByTestId("notes-server-unavailable-announcement")).toBe(announcement)
     expect(announcement).toHaveTextContent("Servidor de notas no disponible. Tus cambios se guardan en este dispositivo.")
+
+    mockBgRequest.mockResolvedValue(emptyList)
+    fireEvent.click(within(banner).getByRole("button", { name: "Retry connection" }))
+    await waitFor(() => expect(banner).not.toBeInTheDocument())
+    expect(screen.getByTestId("notes-server-unavailable-announcement")).toBe(announcement)
+    expect(announcement).toBeEmptyDOMElement()
   })
 
   it("does not blame the server for a permission error", async () => {

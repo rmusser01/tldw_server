@@ -8,7 +8,6 @@ import {
   OPEN_MCP_SETTINGS_EVENT,
   OPEN_MODEL_SELECTOR_EVENT,
   OPEN_MODEL_SETTINGS_EVENT,
-  OPEN_PROMPT_SELECT_EVENT,
   SET_TEMPORARY_CHAT_EVENT,
   TOGGLE_WEB_SEARCH_EVENT,
   openActorSettings,
@@ -16,11 +15,12 @@ import {
   openMcpSettings,
   openModelSelector,
   openModelSettings,
-  openPromptSelector,
+  openInstructions,
   openSearchAndContext,
   setTemporaryChatFromCockpit,
   toggleWebSearchFromCockpit,
 } from "../playground-cockpit-actions";
+import { OPEN_INSTRUCTIONS_EVENT } from "@/utils/instructions-events";
 
 const nextCustomEvent = <TDetail = unknown>(eventName: string) =>
   new Promise<CustomEvent<TDetail>>((resolve) => {
@@ -156,18 +156,18 @@ describe("playground cockpit actions", () => {
     });
   });
 
-  it("opens the shared prompt selector from the cockpit rail", async () => {
+  it("opens Instructions from the cockpit rail", async () => {
     const event = nextCustomEvent<{
       returnFocusSelector: string;
       source: string;
-    }>(OPEN_PROMPT_SELECT_EVENT);
+    }>(OPEN_INSTRUCTIONS_EVENT);
 
-    openPromptSelector({
+    openInstructions({
       returnFocusSelector: "[data-testid='cockpit-prompt-select-trigger']",
     });
 
     await expect(event).resolves.toMatchObject({
-      type: OPEN_PROMPT_SELECT_EVENT,
+      type: OPEN_INSTRUCTIONS_EVENT,
       detail: {
         returnFocusSelector: "[data-testid='cockpit-prompt-select-trigger']",
         source: "playground-cockpit",

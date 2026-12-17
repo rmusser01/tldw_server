@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.claims_cluster_rebuild_types import ClusterRebuildStorageError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_cluster_rebuild_snapshot import lock_claim_rows
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import (
+    claim_visibility,
+    visible_claim_clusters,
+    visible_cluster_members,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
@@ -49,28 +53,29 @@ def list_claim_clusters(
         conditions.append("COALESCE(m.member_count, 0) >= ?")
         params.append(int(min_size))
 
+    clusters, cluster_params = visible_claim_clusters()
+    members, member_params = visible_cluster_members()
     sql = (
         "SELECT c.id, c.user_id, c.canonical_claim_text, c.representative_claim_id, c.summary, "  # nosec B608
         "c.cluster_version, c.watchlist_count, c.created_at, c.updated_at, "
         "COALESCE(m.member_count, 0) AS member_count "
-        "FROM claim_clusters c "
+        f"FROM ({clusters}) c "
         "LEFT JOIN (SELECT cluster_id, COUNT(*) AS member_count "
-        "FROM claim_cluster_membership GROUP BY cluster_id) m "
+        f"FROM ({members}) visible_members GROUP BY cluster_id) m "
         "ON m.cluster_id = c.id "
         f"WHERE {' AND '.join(conditions)} "
         "ORDER BY c.updated_at DESC, c.id DESC LIMIT ? OFFSET ?"
     )
     params.extend([limit, offset])
-    rows = self.execute_query(sql, tuple(params)).fetchall()
+    rows = self.execute_query(sql, (*cluster_params, *member_params, *params)).fetchall()
     return [dict(row) for row in rows]
 
 
 def get_claim_cluster(self, cluster_id: int) -> dict[str, Any]:
+    clusters, filters = visible_claim_clusters()
     row = self.execute_query(
-        "SELECT id, user_id, canonical_claim_text, representative_claim_id, summary, "
-        "cluster_version, watchlist_count, created_at, updated_at "
-        "FROM claim_clusters WHERE id = ?",
-        (int(cluster_id),),
+        f"SELECT * FROM ({clusters}) displayed WHERE id = ?",  # nosec B608
+        (*filters, int(cluster_id)),
     ).fetchone()
     return dict(row) if row else {}
 
@@ -179,43 +184,8 @@ def list_claim_cluster_members(
     include_lookahead: bool = False,
 ) -> list[dict[str, Any]]:
     limit, offset = claim_page_bounds(limit, offset, include_lookahead=include_lookahead)
-    conditions: list[str] = ["cm.cluster_id = ?", "c.media_id = m.id"]
-    params: list[Any] = [int(cluster_id)]
-
-    try:
-        scope = get_scope()
-    except _MEDIA_NONCRITICAL_EXCEPTIONS as scope_err:
-        logging.debug(
-            "Failed to resolve scope for cluster membership visibility filter: %s",
-            scope_err,
-        )
-        scope = None
-    if scope and not scope.is_admin:
-        visibility_parts: list[str] = []
-        user_id_str = str(scope.user_id) if scope.user_id is not None else ""
-        if user_id_str:
-            visibility_parts.append(
-                "(COALESCE(m.visibility, 'personal') = 'personal' "
-                "AND (COALESCE(CAST(m.owner_user_id AS TEXT), m.client_id) = ?))"
-            )
-            params.append(user_id_str)
-        if scope.team_ids:
-            team_placeholders = ",".join("?" * len(scope.team_ids))
-            visibility_parts.append(
-                f"(m.visibility = 'team' AND m.team_id IN ({team_placeholders}))"
-            )
-            params.extend(scope.team_ids)
-        if scope.org_ids:
-            org_placeholders = ",".join("?" * len(scope.org_ids))
-            visibility_parts.append(
-                f"(m.visibility = 'org' AND m.org_id IN ({org_placeholders}))"
-            )
-            params.extend(scope.org_ids)
-
-        if visibility_parts:
-            conditions.append(f"({' OR '.join(visibility_parts)})")
-        else:
-            conditions.append("(0 = 1)")
+    visible, filters = claim_visibility(get_scope())
+    params = [int(cluster_id), *filters]
 
     sql = (
         "SELECT c.id, c.media_id, c.chunk_index, c.span_start, c.span_end, c.claim_text, "  # nosec B608
@@ -230,7 +200,7 @@ def list_claim_cluster_members(
         "FROM claim_cluster_membership cm "
         "JOIN Claims c ON c.id = cm.claim_id "
         "JOIN Media m ON c.media_id = m.id "
-        f"WHERE {' AND '.join(conditions)} "
+        f"WHERE cm.cluster_id = ? AND {visible} "
         "ORDER BY cm.cluster_joined_at DESC, cm.claim_id DESC "
         "LIMIT ? OFFSET ?"
     )

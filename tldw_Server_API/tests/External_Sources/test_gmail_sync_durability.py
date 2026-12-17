@@ -71,6 +71,8 @@ async def gmail_sync(tmp_path, monkeypatch):
             ids=["m1", "m2"],
             message_fetches=[],
             start_cursors=[],
+            replay_queries=[],
+            history_failure=None,
             fault=None,
             fail_next_commit=False,
             mailbox_revision="20",
@@ -91,12 +93,18 @@ async def gmail_sync(tmp_path, monkeypatch):
         async def transport(*, method, url, params=None, **_kwargs):
             if url.endswith("/history"):
                 fixture.start_cursors.append(params["startHistoryId"])
+                if fixture.history_failure is not None:
+                    request = httpx.Request(method, url, params=params)
+                    if fixture.history_failure == "offline":
+                        raise httpx.ConnectError("offline fixture", request=request)
+                    return httpx.Response(fixture.history_failure, request=request)
                 page = int(params.get("pageToken", 0))
                 history = fixture.pages[page] if fixture.pages else []
                 result = {"history": history, "historyId": fixture.mailbox_revision}
                 if page + 1 < len(fixture.pages):
                     result["nextPageToken"] = str(page + 1)
             elif url.endswith("/messages"):
+                fixture.replay_queries.append((params or {}).get("q"))
                 result = {"messages": [{"id": mid} for mid in fixture.ids]}
             else:
                 mid = url.rsplit("/", 1)[1]
@@ -203,6 +211,47 @@ async def gmail_sync(tmp_path, monkeypatch):
 def history(record_id, message_id, kind, labels=()):
     message = {"id": message_id, "threadId": "thread"}
     return {"id": str(record_id), "messages": [message], kind: [{"message": message, "labelIds": list(labels)}]}
+
+
+async def test_real_httpx_history_404_recovers_the_gmail_cursor(gmail_sync):
+    g = gmail_sync
+    assert (await g.run())["status"] == "completed"
+    prior_cursor = g.media.get_email_sync_state(**g.scope)["cursor"]
+    g.history_failure = 404
+    g.body_revision = "30"
+    result = await g.run()
+    assert result["status"] == "completed"
+    assert result["result"]["cursor_recovery"] == "bounded_replay"
+    assert g.start_cursors == [prior_cursor]
+    assert g.replay_queries[-1].startswith("newer_than:")
+    assert g.media.get_email_sync_state(**g.scope)["cursor"] == "30"
+    state = await sources.get_source_sync_state(g.db, source_id=g.source)
+    assert state["active_job_id"] is None and not state["last_error"]
+
+
+@pytest.mark.parametrize("failure", [429, "offline"], ids=["rate-limit", "connect"])
+async def test_real_gmail_provider_failure_retries_via_durable_mailbox_backoff(gmail_sync, failure):
+    g = gmail_sync
+    assert (await g.run())["status"] == "completed"
+    prior_cursor = g.media.get_email_sync_state(**g.scope)["cursor"]
+    g.history_failure = failure
+    failed_job = await g.run()
+    assert failed_job["status"] == "failed"
+    assert failed_job["error_code"] == "gmail_sync_failed"
+    details = failed_job["error_stack"]
+    assert (json.loads(details) if isinstance(details, str) else details)["reason"] == "run_exception"
+    failed_mailbox = g.media.get_email_sync_state(**g.scope)
+    assert failed_mailbox["cursor"] == prior_cursor and failed_mailbox["retry_backoff_count"] == 1
+    state = await sources.get_source_sync_state(g.db, source_id=g.source)
+    assert state["active_job_id"] is None and state["last_error"] == "run_exception"
+
+    g.history_failure = None
+    assert (await g.run())["result"]["skipped"] == "backoff_active"
+    with g.media.transaction() as conn:
+        conn.execute("UPDATE email_sync_state SET last_run_at='2000-01-01T00:00:00+00:00'")
+    assert (await g.run())["status"] == "completed"
+    mailbox = g.media.get_email_sync_state(**g.scope)
+    assert mailbox["cursor"] == g.mailbox_revision and mailbox["retry_backoff_count"] == 0
 
 
 @pytest.mark.parametrize("split", [False, True], ids=["one-page", "two-pages"])

@@ -6,7 +6,7 @@ import { createDefaultActorSettings } from "@/types/actor"
 import { freshChatDraftAddress } from "@/utils/chat-draft-address"
 import { chatDraftAddressForReceipt } from "@/hooks/chat/chat-draft-transition"
 import { captureCurrentActorSceneTarget } from "@/hooks/chat/actor-scene-source"
-import { normalizeChatSubmitResult as toChatSubmitResult } from "@/hooks/chat/chat-action-utils"
+import { getChatSubmitIssueMessage, normalizeChatSubmitResult as toChatSubmitResult } from "@/hooks/chat/chat-action-utils"
 import type { HistoryLoadReceipt, HistorySelectionController } from "@/hooks/chat/useHistorySelection"
 import type { State } from "@/store/option/types"
 import type { Message as StoredMessage } from "@/db/dexie/types"
@@ -15,6 +15,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-li
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { useSidepanelChatFreshness } from "@/routes/sidepanel-chat-freshness"
 import { tldwModels } from "@/services/tldw/TldwModels"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import type { ForkRequestV1, HistorySelectedContentV1, HistoryViewSelectionV1 } from "@/types/history-selection"
 import { HistorySelectionReview } from "@/components/Common/Playground/HistorySelectionReview"
 import type { HistoryTurnRecoveryEntry } from "@/services/history-turn-keep"
@@ -330,6 +331,8 @@ vi.mock("@/store/model", () => {
   const state = {
     apiProvider: "provider-1", reset: vi.fn(),
     activeSettingsScope: "global",
+    // The side panel never sets chat-level keys (only /chat does).
+    chatLevelKeys: [] as string[],
     getEffectiveSettings: () => ({ apiProvider: "provider-1" })
   }
   return {
@@ -1469,7 +1472,8 @@ it("workspace H1: mounted sidepanel native character uses owner selection and AC
   ).toEqual(["u-old", "a1"])
   expect(h1.controller.followResult).toHaveBeenCalledWith(
     expect.objectContaining({ view_session_id: "origin" }),
-    "native-result"
+    "native-result",
+    expect.any(Function)
   )
   expect(h1.append).not.toHaveBeenCalled()
 })
@@ -1486,7 +1490,7 @@ const nativeAdmission = (request: any) => ({
     request.tldw_history_selection_v1.selection_revision
 })
 
-it("compact saved roleplay provider failure directs model setup and retains the original accepted input", async () => {
+it.each(["provider credentials", "rate limit"] as const)("compact saved roleplay offers %s recovery for the original accepted input", async failure => {
   installSavedRoleplayFixture()
   const current = h1.controller.getCurrent()
   const state = h1.roleplayState.get(nativeChatId)!
@@ -1498,12 +1502,14 @@ it("compact saved roleplay provider failure directs model setup and retains the 
   })
   h1.roleplayComplete.mockImplementationOnce(async (_id, _body, options) => {
     options.onDispatch?.()
+    if (failure === "rate limit") throw Object.assign(new Error("provider_limit at https://model.example/internal"), { status: 429 })
     throw Object.assign(new Error("HTTP 401"), { status: 401,
       details: { detail: { error: { code: "provider_authentication_failed", type: "provider_authentication_failed", message: "The selected provider credentials could not be authenticated." } } } })
   })
   const hook = renderHook(() => useMessage())
   try {
-    await act(async () => { await hook.result.current.onSubmit({ message: "  ORIGINAL COMPACT INPUT  ", image: "" }) })
+    let outcome!: Awaited<ReturnType<typeof hook.result.current.onSubmit>>
+    await act(async () => { outcome = await hook.result.current.onSubmit({ message: "  ORIGINAL COMPACT INPUT  ", image: "" }) })
     const receipt = await h1.roleplayAppend.mock.results[0].value
     expect(h1.recover.mock.lastCall?.[2]).toMatchObject({ state: "unknown", input_text: "  ORIGINAL COMPACT INPUT  ", input_id: receipt.message_id, roleplay_resume: { append: receipt } })
     expect(h1.roleplayAppend).toHaveBeenCalledOnce()
@@ -1511,36 +1517,59 @@ it("compact saved roleplay provider failure directs model setup and retains the 
     expect(h1.controller.getCurrent()).toBe(current)
     expect(h1.wire).not.toHaveBeenCalled()
     expect(h1.dismiss).not.toHaveBeenCalled()
-    expect(mocks.notification.error).toHaveBeenCalledWith(expect.objectContaining({
-      message: "Character chat model setup needs attention.", description: expect.stringContaining("Open model settings")
-    }))
+    const description = failure === "rate limit"
+      ? "Character chat response failed. Wait a moment and try again."
+      : "Open model settings to review the selected model and provider."
+    expect(mocks.notification.error).toHaveBeenCalledWith(expect.objectContaining({ description }))
+    expect(getChatSubmitIssueMessage(toChatSubmitResult(outcome))).toBe(description)
+    expect(outcome).not.toHaveProperty("restoreDraft")
   } finally { hook.unmount() }
 })
 
-it.each(["current", "navigation", "account", "owner lease"])("compact native settings-read feedback belongs to its %s source", async boundary => {
+it.each(["current", "navigation", "account", "owner lease", "stopped"])("compact native settings-read feedback belongs to its %s source", async boundary => {
   installSavedRoleplayFixture()
   const api = (await import("@/services/tldw/TldwApiClient")).tldwClient
   let rejectRead!: (error: Error) => void
   vi.mocked(api.getChat).mockImplementationOnce(() => new Promise((_, reject) => { rejectRead = reject }))
   const { result } = renderHook(() => useMessage())
-  let sending!: Promise<unknown>
+  const controller = new AbortController()
+  let sending!: ReturnType<typeof result.current.onSubmit>
   await act(async () => {
-    sending = result.current.onSubmit({ message: "  exact input  ", image: "" })
+    sending = result.current.onSubmit({ message: "  exact input  ", image: "", controller })
     await (await import("@testing-library/react")).waitFor(() => expect(api.getChat).toHaveBeenCalledOnce())
   })
   if (boundary === "navigation") h1.controller.navigate()
   else if (boundary === "account") h1.auth.abort()
   else if (boundary === "owner lease") h1.controller.getCurrent().owner.validate_lease = () => false
-  let submitted: unknown
-  await act(async () => { rejectRead(new Error("failed read")); submitted = await sending })
-  expect(submitted).toMatchObject({ status: "failed", errorMessage: "native_history_settings_unverified" })
+  let submitted!: Awaited<typeof sending>
+  await act(async () => {
+    if (boundary === "stopped") controller.abort()
+    rejectRead(boundary === "stopped" ? new DOMException("Stopped", "AbortError") : new Error("failed read"))
+    submitted = await sending
+  })
   expect(h1.capture).not.toHaveBeenCalled()
   expect(h1.roleplayAppend).not.toHaveBeenCalled()
   expect(h1.roleplayComplete).not.toHaveBeenCalled()
   expect(h1.wire).not.toHaveBeenCalled()
   expect(h1.recover).not.toHaveBeenCalled()
-  if (boundary === "current") expect(mocks.notification.error.mock.lastCall?.[0].description).toContain("Your message has not been sent")
-  else expect(mocks.notification.error).not.toHaveBeenCalled()
+  if (boundary === "stopped") {
+    expect(submitted).toEqual({ status: "skipped", reason: "Request cancelled" })
+    expect(mocks.notification.error).not.toHaveBeenCalled()
+    return
+  }
+  expect(submitted).toMatchObject({ status: "failed", errorMessage: "native_history_settings_unverified" })
+  if (boundary === "current") {
+    expect(mocks.notification.error.mock.lastCall?.[0].description).toContain("Your message has not been sent")
+    expect(getChatSubmitIssueMessage(toChatSubmitResult(submitted))).toContain("Your message has not been sent")
+    expect(submitted).toMatchObject({ restoreDraft: true })
+    const sourceIsCurrent = submitted?.status === "failed" ? submitted.restoreDraftIsCurrent : undefined
+    expect(sourceIsCurrent?.()).toBe(true)
+    h1.controller.navigate()
+    expect(sourceIsCurrent?.()).toBe(false)
+  } else {
+    expect(mocks.notification.error).not.toHaveBeenCalled()
+    expect(submitted).not.toHaveProperty("restoreDraft")
+  }
 })
 
 it("workspace H1: compact native admitted transport text cannot certify a failed settings read", async () => {
@@ -1883,7 +1912,8 @@ it("workspace H1: a disconnect after the native owner ACK preserves the complete
   )
   expect(h1.controller.followResult).toHaveBeenCalledWith(
     expect.anything(),
-    "owner-result"
+    "owner-result",
+    expect.any(Function)
   )
   expect(h1.append).not.toHaveBeenCalled()
 })
@@ -3143,14 +3173,22 @@ describe("compact alternate-mode preparation ownership", () => {
     }
   })
 
-  it("compact Website refuses local settlement after the admitted provider's original account retires", async () => {
+  for (const { retirement, title } of [
+    { retirement: "snapshot", title: "compact Website refuses local settlement after the admitted provider's original account retires" },
+    { retirement: "transport-before", title: "compact Website keeps an admitted question in recovery when transport refuses the scope before output" },
+    { retirement: "transport-after", title: "compact Website does not auto-save a partial reply when transport refuses the scope before the watcher" }
+  ]) it(title, async () => {
     const mounted = await mountOwnedEmissionMode("website")
+    const followResult = vi.spyOn(h1.controller, "followResult")
+    const scopeError = createServicePromptScopeChangedError()
     let release!: () => void, entered = false
     const held = new Promise<void>(resolve => { release = resolve })
     h1.wire.mockImplementationOnce(async function* () {
-      yield { choices: [{ delta: { content: "Partial original answer" } }] }
+      if (retirement !== "transport-before")
+        yield { choices: [{ delta: { content: "Partial original answer" } }] }
       entered = true
       await held
+      if (retirement !== "snapshot") throw scopeError
       yield { choices: [{ delta: { content: " completed" } }] }
     })
     let pending!: ReturnType<typeof mounted.hook.result.current.onSubmit>
@@ -3166,23 +3204,29 @@ describe("compact alternate-mode preparation ownership", () => {
       const admitted = await mounted.memory.messages.where("history_id").equals(historyId).toArray()
       expect(admitted.map((row: StoredMessage) => [row.role, row.content])).toEqual([["user", mounted.input.message]])
       expect(mounted.account.isCurrent()).toBe(true)
-      // Retire the actual captured snapshot/account without replacing the
-      // local profile or aborting the response signal as if Stop were pressed.
-      act(() => { h1.auth.abort(); mounted.hook.rerender() })
-      expect(mounted.account.isCurrent()).toBe(false)
+      if (retirement === "snapshot") {
+        // Retire the captured account without cancelling the response as if Stop were pressed.
+        act(() => { h1.auth.abort(); mounted.hook.rerender() })
+        expect(mounted.account.isCurrent()).toBe(false)
+      }
+      let outcome: unknown
       await act(async () => {
         release()
-        expect(toChatSubmitResult(await pending)).toEqual({ status: "failed", errorMessage: "The server or authenticated account changed." })
+        outcome = toChatSubmitResult(await pending)
       })
       expect(h1.wire).toHaveBeenCalledOnce()
       const retained = await mounted.memory.messages.where("history_id").equals(historyId).toArray()
       expect(retained.map((row: StoredMessage) => [row.role, row.content])).toEqual([["user", mounted.input.message]])
+      expect(followResult).not.toHaveBeenCalled()
+      expect(mounted.account.isCurrent()).toBe(retirement !== "snapshot")
+      expect(outcome).toEqual({ status: "failed", errorMessage: retirement === "snapshot"
+        ? "The server or authenticated account changed." : scopeError.message })
       expect(mounted.hook.result.current.context.getController!()).toBeNull()
       expect(mocks.chatBaseState.streaming).toBe(false)
       expect((await mounted.sceneBucket.list()).records[mounted.sourceTarget.key]).toEqual(mounted.originalScenes.records[mounted.sourceTarget.key])
     } finally {
       release()
-      try { await pending } finally { mounted.cleanup() }
+      try { await pending } finally { followResult.mockRestore(); mounted.cleanup() }
     }
   })
 
@@ -3325,7 +3369,7 @@ describe("compact submission outcomes", () => {
       state: "accepted_unsent"
     })
     expect(h1.controller.followResult).toHaveBeenCalledOnce()
-    expect(h1.controller.followResult).toHaveBeenCalledWith(expect.any(Object), h1.append.mock.calls[0][1].id)
+    expect(h1.controller.followResult).toHaveBeenCalledWith(expect.any(Object), h1.append.mock.calls[0][1].id, expect.any(Function))
     expect(h1.append).toHaveBeenCalledOnce()
   })
 
@@ -5852,7 +5896,7 @@ it.each(["character", "ordinary"])("B02 sidepanel saved-question dispatch is exp
     expect(h1.wire).toHaveBeenCalledOnce()
     expect(h1.wire.mock.calls[0][0].messages).toEqual([])
     expect(h1.wire.mock.calls[0][0].tldw_history_server_existing_input_v1.messages).toEqual([{id: "u-old", revision: "r1"}])
-    expect(h1.controller.followResult).toHaveBeenCalledWith(expect.objectContaining({view_session_id: "origin"}), "existing-answer")
+    expect(h1.controller.followResult).toHaveBeenCalledWith(expect.objectContaining({view_session_id: "origin"}), "existing-answer", expect.any(Function))
   } else expect(h1.wire).not.toHaveBeenCalled()
 })
 
@@ -5897,7 +5941,9 @@ it.each([
     expect(h1.wire).toHaveBeenCalledOnce()
     expect(h1.wire.mock.calls[0][0].messages).toEqual(sent)
     expect(h1.wire.mock.calls[0][0].tldw_history_server_existing_input_v1.messages).toEqual([{id: "u-old", revision: "r1"}])
-    expect(h1.controller.followResult).toHaveBeenCalledWith(expect.objectContaining({view_session_id: "origin"}), "existing-answer")
+    expect(h1.controller.followResult).toHaveBeenCalledWith(
+      expect.objectContaining({view_session_id: "origin"}), "existing-answer", expect.any(Function)
+    )
   } else {
     expect(outcome).toMatchObject({status: "failed"})
     expect(h1.wire).not.toHaveBeenCalled()
@@ -5958,7 +6004,7 @@ it("binds Auto native character Sidepanel sends to the current exact catalog pro
     })
     expect(catalog).toHaveBeenCalledWith(true, { requireFresh: true })
     expect(h1.wire.mock.calls[0][0].tldw_history_selection_v1.messages.map((row: { id: string }) => row.id)).toEqual(["u-old", "a1"])
-    expect(h1.controller.followResult).toHaveBeenCalledWith(expect.objectContaining({ view_session_id: "origin" }), "native-result")
+    expect(h1.controller.followResult).toHaveBeenCalledWith(expect.objectContaining({ view_session_id: "origin" }), "native-result", expect.any(Function))
     expect(h1.append).not.toHaveBeenCalled()
     expect(h1.create).not.toHaveBeenCalled()
     expect(h1.roleplayAppend).not.toHaveBeenCalled()

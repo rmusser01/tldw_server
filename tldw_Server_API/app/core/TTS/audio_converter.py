@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 #
 # Third-party Imports
+import anyio
 from loguru import logger
 
 #
@@ -46,6 +47,14 @@ _AUDIO_CONVERSION_EXCEPTIONS = (
 class AudioConversionError(TTSError):
     """Error during audio conversion"""
     pass
+
+
+class AudioConversionLimitError(AudioConversionError):
+    """Converted PCM exceeded its reservation."""
+
+
+def _pcm_options(sample_rate: int, channels: int, codec: str) -> list[str]:
+    return ['-ar', str(sample_rate), '-ac', str(channels), '-c:a', codec]
 
 
 _FFMETADATA_ESCAPES = str.maketrans({char: "\\" + char for char in "=;#\\\r\n"})
@@ -292,9 +301,7 @@ class AudioConverter:
             cmd = [
                 'ffmpeg', '-y',  # Overwrite output
                 '-i', str(input_path),  # Input file
-                '-ar', str(sample_rate),  # Sample rate
-                '-ac', str(channels),  # Audio channels
-                '-c:a', codec,  # PCM codec for WAV
+                *_pcm_options(sample_rate, channels, codec),
                 str(output_path)  # Output file
             ]
 
@@ -317,6 +324,53 @@ class AudioConverter:
         except _AUDIO_CONVERSION_EXCEPTIONS:
             logger.error("Audio conversion error")
             return False
+
+    @staticmethod
+    async def convert_to_bounded_pcm16(
+        input_path: Path,
+        output_path: Path,
+        *,
+        sample_rate: int,
+        channels: int,
+        max_output_bytes: int,
+        timeout_seconds: Any = None,
+    ) -> int:
+        """Stream WAV input to a reserved file as bounded little-endian PCM."""
+        timeout = AudioConverter._coerce_timeout(timeout_seconds)
+        async with await anyio.open_file(output_path, "xb") as output:
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    "ffmpeg", "-nostdin", "-v", "error", "-xerror",
+                    "-protocol_whitelist", "file,pipe", "-f", "wav", "-i", str(input_path),
+                    "-map", "0:a:0", *_pcm_options(sample_rate, channels, "pcm_s16le"),
+                    "-f", "s16le", "pipe:1",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+            except FileNotFoundError:
+                raise AudioConversionError("pcm_converter_unavailable") from None
+            written = 0
+            try:
+                async with asyncio.timeout(timeout):
+                    while chunk := await process.stdout.read(64 * 1024):
+                        if written + len(chunk) > max_output_bytes:
+                            raise AudioConversionLimitError("pcm_output_limit")
+                        await output.write(chunk)
+                        written += len(chunk)
+                    if await process.wait() != 0:
+                        raise AudioConversionError("pcm_conversion_failed")
+            except TimeoutError:
+                raise AudioConversionError("pcm_conversion_timeout") from None
+            finally:
+                if process.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        process.kill()
+                # Drain the bounded pipe after a failure so the subprocess can exit.
+                await process.communicate()
+
+        if not written or written % (channels * 2):
+            raise AudioConversionError("pcm_output_invalid")
+        return written
 
     @staticmethod
     async def convert_format(

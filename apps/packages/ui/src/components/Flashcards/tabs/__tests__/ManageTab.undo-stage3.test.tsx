@@ -25,8 +25,9 @@ import { getFlashcard, listFlashcards, updateFlashcard } from "@/services/flashc
 
 const showUndoNotificationMock = vi.fn()
 const updateMutationMock = vi.fn()
-const { trackErrorRecoveryTelemetryMock } = vi.hoisted(() => ({
-  trackErrorRecoveryTelemetryMock: vi.fn().mockResolvedValue(undefined)
+const { trackErrorRecoveryTelemetryMock, invalidateQueriesMock } = vi.hoisted(() => ({
+  trackErrorRecoveryTelemetryMock: vi.fn().mockResolvedValue(undefined),
+  invalidateQueriesMock: vi.fn()
 }))
 const messageSpies = {
   success: vi.fn(),
@@ -70,7 +71,7 @@ vi.mock("@tanstack/react-query", async () => {
   return {
     ...actual,
     useQueryClient: () => ({
-      invalidateQueries: vi.fn()
+      invalidateQueries: invalidateQueriesMock
     })
   }
 })
@@ -846,6 +847,39 @@ describe("ManageTab stage3 undo controls", () => {
     expect(showUndoNotificationMock).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId("flashcard-item-card-undo-1-select")).not.toBeChecked()
     expect(screen.getByTestId("flashcard-item-card-undo-2-select")).toBeChecked()
+  }, 15000)
+
+  it("refreshes the flashcard list after a partially successful move Undo", async () => {
+    const cards = buildSampleCards(2)
+    vi.mocked(useManageQuery).mockReturnValue({
+      data: { items: cards, count: cards.length, total: cards.length },
+      isFetching: false
+    } as ReturnType<typeof useManageQuery>)
+    vi.mocked(getFlashcard).mockImplementation(async uuid => {
+      const card = cards.find(item => item.uuid === uuid)
+      if (!card) throw new Error("Unexpected card")
+      return { ...card, deck_id: 1 }
+    })
+    vi.mocked(updateFlashcard).mockResolvedValue(undefined)
+    render(<ManageTab onNavigateToImport={() => {}} onReviewCard={() => {}} isActive={false} />)
+
+    for (const card of cards) fireEvent.click(screen.getByTestId(`flashcard-item-${card.uuid}-select`))
+    fireEvent.click(screen.getByRole("button", { name: "Move" }))
+    const comboboxes = screen.getAllByRole("combobox")
+    fireEvent.mouseDown(comboboxes[comboboxes.length - 1])
+    fireEvent.click(screen.getByText("Deck 2"))
+    const moveButtons = screen.getAllByRole("button", { name: "Move" })
+    fireEvent.click(moveButtons[moveButtons.length - 1])
+
+    await waitFor(() => expect(showUndoNotificationMock).toHaveBeenCalledOnce())
+    const { onUndo } = showUndoNotificationMock.mock.calls[0][0]
+    const refreshesBeforeUndo = invalidateQueriesMock.mock.calls.length
+    vi.mocked(updateFlashcard).mockRejectedValueOnce(new Error("Private restore failure"))
+
+    await expect(onUndo()).rejects.toMatchObject({ partiallyRestored: true, message: "Some cards could not be restored." })
+    expect(invalidateQueriesMock.mock.calls.slice(refreshesBeforeUndo)).toContainEqual([
+      { queryKey: ["flashcards:list"] }
+    ])
   }, 15000)
 
   it("renders large bulk delete warning with the design-system Alert", async () => {

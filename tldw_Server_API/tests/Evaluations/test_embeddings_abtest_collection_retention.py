@@ -71,8 +71,9 @@ def config(**opts):
     )
 
 
-def ready(db, vectors, name, *, shared=False, owner="17"):
-    cfg = config()
+def ready(db, vectors, name, *, shared=False, owner="17", seed_result=True, cfg=None):
+    if cfg is None:
+        cfg = config()
     test_id = db.create_abtest(name="sample", config=cfg.model_dump(), created_by=owner)
     arm_id = db.upsert_abtest_arm(
         test_id=test_id,
@@ -85,11 +86,28 @@ def ready(db, vectors, name, *, shared=False, owner="17"):
         metadata_json={"shared_collection": shared},
     )
     (query_id,) = db.insert_abtest_queries(test_id, [{"text": "ordinary text", "expected_ids": [1]}])
-    db.insert_abtest_result(test_id, arm_id, query_id, ["1"], metrics={"ndcg": 1.0})
+    if seed_result:
+        db.insert_abtest_result(test_id, arm_id, query_id, ["1"], metrics={"ndcg": 1.0})
     db.set_abtest_status(test_id, "completed")
     db.record_idempotency("emb_abtest_run", test_id, test_id, owner)
     vectors.collections.setdefault(name, ("ordinary text",))
     return test_id, arm_id
+
+
+async def score_fixture_arms(db, config, test_id, user_id, arms, *, execution_id):
+    """Publish one deterministic result per built arm using the admitted execution."""
+    prefix = service.abtest_result_prefix(execution_id)
+    (query,) = db.get_abtest_queries(test_id)
+    query_id = query["query_id"]
+    aggregates = {}
+    for rank, arm in enumerate(arms, start=1):
+        arm_id = arm["arm_id"]
+        metrics = {"ndcg": 1.0 / rank}
+        db.insert_abtest_result(
+            test_id, arm_id, query_id, [str(rank)], metrics=metrics, result_id=f"{prefix}{arm_id}:{query_id}",
+        )
+        aggregates[arm_id] = metrics
+    return aggregates
 
 
 def cleanup(db, test, *, owner="17", explicit=False):
@@ -101,33 +119,35 @@ def cleanup(db, test, *, owner="17", explicit=False):
 @pytest.mark.parametrize("policy", ["on_complete", "ttl_hours"])
 def test_automatic_cleanup_preserves_status_results_export_and_replay(db, vectors, tmp_path, monkeypatch, policy):
     name = "owned_collection"
-    test, arm = ready(db, vectors, name)
+    policy_options = {"on_complete": True} if policy == "on_complete" else {"ttl_hours": 2}
+    cfg = config(
+        arms=[
+            {"provider": "openai", "model": "text-embedding-3-small"},
+            {"provider": "openai", "model": "text-embedding-3-large"},
+        ],
+        cleanup_policy=policy_options,
+    )
+    test, arm = ready(db, vectors, name, seed_result=False, cfg=cfg)
     second_arm = db.upsert_abtest_arm(
         test_id=test,
         arm_index=1,
-        provider="openai",
-        model_id="text-embedding-3-large",
+        provider=cfg.arms[1].provider,
+        model_id=cfg.arms[1].model,
         status="ready",
         collection_name="second_collection",
     )
     vectors.collections["second_collection"] = ("second arm",)
-    (first_query,) = db.get_abtest_queries(test)
-    db.insert_abtest_result(test, second_arm, first_query["query_id"], ["2"], metrics={"ndcg": 0.5})
     svc = SimpleNamespace(db=db)
     monkeypatch.setattr(worker, "get_unified_evaluation_service_for_user", lambda owner: svc)
     monkeypatch.setattr(unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda owner: svc)
     async def built(*args):
-        return [{"arm_id": arm, "collection_name": name}]
-
-    async def scored(*args):
-        return {arm: {"ndcg": 1.0}, second_arm: {"ndcg": 0.5}}
+        return [{"arm_id": arm, "collection_name": name}, {"arm_id": second_arm, "collection_name": "second_collection"}]
 
     jobs = JobManager(db_path=tmp_path / "jobs.db", backend="sqlite")
     monkeypatch.setattr(service, "abtest_jobs_manager", lambda: jobs)
     monkeypatch.setattr(service, "build_collections_vector_only", built)
-    monkeypatch.setattr(service, "run_vector_search_and_score", scored)
-    policy_options = {"on_complete": True} if policy == "on_complete" else {"ttl_hours": 2}
-    asyncio.run(service.run_abtest_full(db, config(cleanup_policy=policy_options), test, "17", None))
+    monkeypatch.setattr(service, "run_vector_search_and_score", score_fixture_arms)
+    asyncio.run(service.run_abtest_full(db, cfg, test, "17", None))
     if policy == "ttl_hours":
         (job,) = jobs.list_jobs(domain="evaluations", job_type=worker.ABTEST_JOBS_CLEANUP_TYPE, owner_user_id="17")
         assert job["available_at"] > job["created_at"]  # nosec B101
@@ -156,7 +176,7 @@ def test_automatic_cleanup_preserves_status_results_export_and_replay(db, vector
         assert {r["arm_id"]: r["ranked_ids"] for r in exported.json()["results"]} == {arm: ["1"], second_arm: ["2"]}  # nosec B101
         assert db.lookup_idempotency("emb_abtest_run", test, "17") == test  # nosec B101
         replay = client.post(
-            address + "/run", json={"config": config().model_dump()}, headers={"Idempotency-Key": test}
+            address + "/run", json={"config": cfg.model_dump()}, headers={"Idempotency-Key": test}
         )
         assert replay.status_code == 200, replay.text  # nosec B101
         assert replay.headers["X-Idempotent-Replay"] == "true"  # nosec B101
@@ -424,7 +444,7 @@ def test_rebuilding_origin_preserves_borrowers_searchable_collection(db, vectors
 
 
 def test_immediate_failure_queues_only_cleanup_and_replays_after_reopen(db, vectors, monkeypatch):
-    test, arm = ready(db, vectors, "retry_collection")
+    test, arm = ready(db, vectors, "retry_collection", seed_result=False)
     jobs = []
     monkeypatch.setattr(
         service, "abtest_jobs_manager", lambda: SimpleNamespace(create_job=lambda **job: jobs.append(job))
@@ -437,12 +457,9 @@ def test_immediate_failure_queues_only_cleanup_and_replays_after_reopen(db, vect
     async def built(*args):
         return [{"arm_id": arm, "collection_name": "retry_collection"}]
 
-    async def scored(*args):
-        return {arm: {"ndcg": 1.0}}
-
     monkeypatch.setattr(vectors, "delete_collection", offline)
     monkeypatch.setattr(service, "build_collections_vector_only", built)
-    monkeypatch.setattr(service, "run_vector_search_and_score", scored)
+    monkeypatch.setattr(service, "run_vector_search_and_score", score_fixture_arms)
     asyncio.run(service.run_abtest_full(db, config(cleanup_policy={"on_complete": True}), test, "17", None))
     (job,) = jobs
     assert job["job_type"] == worker.ABTEST_JOBS_CLEANUP_TYPE  # nosec B101
@@ -489,13 +506,10 @@ def test_live_chroma_remains_queryable_until_the_last_reference(db, tmp_path, mo
     ],
 )
 def test_cleanup_enqueue_db_error_preserves_completed_status(db, vectors, monkeypatch, policy, jobs_exc):
-    test, arm = ready(db, vectors, "enqueue_error_collection")
+    test, arm = ready(db, vectors, "enqueue_error_collection", seed_result=False)
 
     async def built(*args):
         return [{"arm_id": arm, "collection_name": "enqueue_error_collection"}]
-
-    async def scored(*args):
-        return {arm: {"ndcg": 1.0}}
 
     def fail_create_job(**_kwargs):
         raise jobs_exc
@@ -508,7 +522,7 @@ def test_cleanup_enqueue_db_error_preserves_completed_status(db, vectors, monkey
         )
     monkeypatch.setattr(service, "abtest_jobs_manager", lambda: SimpleNamespace(create_job=fail_create_job))
     monkeypatch.setattr(service, "build_collections_vector_only", built)
-    monkeypatch.setattr(service, "run_vector_search_and_score", scored)
+    monkeypatch.setattr(service, "run_vector_search_and_score", score_fixture_arms)
 
     asyncio.run(service.run_abtest_full(db, config(cleanup_policy=policy), test, "17", None))
     assert db.get_abtest(test)["status"] == "completed"  # nosec B101
@@ -516,7 +530,7 @@ def test_cleanup_enqueue_db_error_preserves_completed_status(db, vectors, monkey
 
 
 def test_run_abtest_full_blank_user_id_normalizes_created_by_to_none(db, vectors, monkeypatch):
-    test, arm = ready(db, vectors, "blank_owner_collection", owner=None)
+    test, arm = ready(db, vectors, "blank_owner_collection", owner=None, seed_result=False)
     seen_created_by = []
     real_cleanup = service.cleanup_abtest_resources
 
@@ -527,16 +541,13 @@ def test_run_abtest_full_blank_user_id_normalizes_created_by_to_none(db, vectors
     async def built(*args):
         return [{"arm_id": arm, "collection_name": "blank_owner_collection"}]
 
-    async def scored(*args):
-        return {arm: {"ndcg": 1.0}}
-
     enqueued = []
     monkeypatch.setattr(
         service, "abtest_jobs_manager", lambda: SimpleNamespace(create_job=lambda **job: enqueued.append(job))
     )
     monkeypatch.setattr(service, "cleanup_abtest_resources", spy_cleanup)
     monkeypatch.setattr(service, "build_collections_vector_only", built)
-    monkeypatch.setattr(service, "run_vector_search_and_score", scored)
+    monkeypatch.setattr(service, "run_vector_search_and_score", score_fixture_arms)
 
     asyncio.run(service.run_abtest_full(db, config(cleanup_policy={"on_complete": True}), test, "", None))
     assert seen_created_by == [None]  # nosec B101

@@ -29,6 +29,7 @@ type BuddyShellPopoverProps = {
   onGlobalAmbientModeChange?: (mode: PersonaAmbientMode) => void
   onPersonaAmbientModeChange?: (mode: PersonaAmbientMode | null) => void
   onClose?: () => void
+  onOpenPageHelp?: () => void
 }
 
 const generateDraftClientMessageId = () => {
@@ -53,7 +54,8 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
   ambientPreferenceMessage = null,
   onGlobalAmbientModeChange,
   onPersonaAmbientModeChange,
-  onClose
+  onClose,
+  onOpenPageHelp
 }) => {
   const { t } = useTranslation("common")
   const [draft, setDraft] = React.useState("")
@@ -162,6 +164,15 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
       <div className="mt-2 text-sm font-semibold text-text">
         {buddySummary.persona_name}
       </div>
+      {onOpenPageHelp && (
+        <button
+          type="button"
+          className="mt-1 min-h-10 text-sm text-primary"
+          onClick={onOpenPageHelp}
+        >
+          {t("tutorials:guide.pageHelp", "Help with this page")}
+        </button>
+      )}
       {buddySummary.role_summary ? (
         <div className="mt-1 text-xs leading-5 text-text-muted">
           {buddySummary.role_summary}

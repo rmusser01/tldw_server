@@ -7,7 +7,7 @@ import type {
 } from "@/types/workspace"
 import type { ResearchWorkspaceDeepResearchReturnContext } from "./research-workspace-route-state"
 
-const IMPORTED_REPORT_LIMIT = 7_600
+export const IMPORTED_REPORT_LIMIT = 80_000
 const PREVIEW_LIMIT = 280
 const METADATA_TEXT_LIMIT = 500
 const METADATA_ID_LIMIT = 128
@@ -694,4 +694,65 @@ export const buildDeepResearchBundleArtifactPayload = ({
     },
     completedAt: new Date()
   }
+}
+
+export interface DeepResearchDiscoveredSource {
+  sourceId: string
+  title: string
+  url?: string
+  mediaId?: number
+}
+
+const isSafeHttpUrl = (raw: string): boolean => {
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+  } catch {
+    return false
+  }
+}
+
+export const extractDeepResearchDiscoveredSources = (
+  bundle: unknown
+): DeepResearchDiscoveredSource[] => {
+  if (!isRecord(bundle)) return []
+  const seen = new Set<string>()
+  const discovered: DeepResearchDiscoveredSource[] = []
+
+  const candidates = [
+    ...readRecordList(bundle.source_inventory),
+    ...readRecordList(bundle.sources)
+  ]
+
+  for (const entry of candidates) {
+    const mediaIdRaw = entry.media_id ?? entry.mediaId
+    const mediaId =
+      typeof mediaIdRaw === "number" && Number.isFinite(mediaIdRaw) && mediaIdRaw > 0
+        ? Math.trunc(mediaIdRaw)
+        : undefined
+    const rawUrl = readString(entry.url ?? entry.link ?? entry.source_url)
+    const url = rawUrl && isSafeHttpUrl(rawUrl) ? rawUrl : undefined
+    if (mediaId === undefined && !url) continue
+
+    const dedupeKey = mediaId !== undefined ? `media:${mediaId}` : `url:${url}`
+    if (seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
+
+    const sourceId =
+      readBoundedString(entry.source_id ?? entry.sourceId ?? entry.id, METADATA_ID_LIMIT) ||
+      dedupeKey
+    const title =
+      readBoundedString(entry.title ?? entry.label) ||
+      url ||
+      `Source #${mediaId ?? discovered.length + 1}`
+
+    discovered.push({
+      sourceId,
+      title,
+      ...(url ? { url } : {}),
+      ...(mediaId !== undefined ? { mediaId } : {})
+    })
+  }
+
+  return capImportList(discovered)
 }

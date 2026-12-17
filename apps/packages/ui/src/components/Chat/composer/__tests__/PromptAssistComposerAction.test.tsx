@@ -249,6 +249,7 @@ type HarnessProps = {
   draftEnabled?: boolean
   strictMode?: boolean
   collisionGeometry?: boolean
+  recipeRequest?: number
 }
 
 function Harness({
@@ -266,7 +267,8 @@ function Harness({
   onSubmit,
   onSelectModel,
   draftEnabled = false,
-  collisionGeometry = false
+  collisionGeometry = false,
+  recipeRequest
 }: HarnessProps) {
   const textareaRef = React.useRef<HTMLTextAreaElement>(null)
   const initializedRef = React.useRef(false)
@@ -369,6 +371,7 @@ function Harness({
           narrow={narrow}
           onSelectModel={onSelectModel}
           onReturnFocus={composer.textAreaFocus}
+          recipeRequest={recipeRequest}
         />
       </div>
     </form>
@@ -1051,6 +1054,17 @@ describe("PromptAssistComposerAction entry and request contract", () => {
     expect(
       (screen.getByLabelText("User draft") as HTMLTextAreaElement).value
     ).toBe(original)
+  })
+
+  // The attach menu's "Build from recipe…" reaches recipes while Improve is hidden on an empty draft.
+  it("opens the recipe builder when another control asks, and Back returns focus to the draft", async () => {
+    const user = userEvent.setup()
+    const view = renderHarness({ initialDraft: "", promptAssistBackendKey: null })
+    expect(screen.queryByRole("dialog", { name: "Build from recipe" })).not.toBeInTheDocument()
+    view.rerenderHarness({ initialDraft: "", promptAssistBackendKey: null, recipeRequest: 1 })
+    expect(await screen.findByRole("dialog", { name: "Build from recipe" })).toBeInTheDocument()
+    await user.click(await screen.findByRole("button", { name: "Back" }))
+    await waitFor(() => expect(screen.getByLabelText("User draft")).toHaveFocus())
   })
 
   it("keeps persistence unknown without an authoritative backend identity", async () => {

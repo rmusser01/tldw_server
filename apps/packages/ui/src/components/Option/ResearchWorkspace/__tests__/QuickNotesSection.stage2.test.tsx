@@ -230,6 +230,20 @@ describe("QuickNotesSection Stage 2 workspace navigation", () => {
     createDefaultBgRequestHandler()
   })
 
+  it("loads an explicit canonical membership after its workspace is renamed", async () => {
+    workspaceStoreState.workspaceTag = "workspace:renamed"
+    mockBgRequest.mockImplementation(async ({ path }: { path: string }) =>
+      String(path).includes("/notes/research-workspace/") ? [{
+        id: "canonical-quick", workspace_note_id: 14, membership_version: 5,
+        title: "Original linked note", content: "Library body", workspace_tags: ["local research"],
+      }] : []
+    )
+    render(<QuickNotesSection serverWorkspaceId={workspaceStoreState.workspaceId} />)
+    const list = await screen.findByTestId("workspace-notes-list")
+    expect(within(list).getByRole("button", { name: "Original linked note" })).toBeInTheDocument()
+    expect(within(list).getByRole("button", { name: "Remove Original linked note from workspace" })).toBeInTheDocument()
+  })
+
   it("renders workspace notes list and loads a selected note", async () => {
     render(<QuickNotesSection />)
 

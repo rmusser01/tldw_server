@@ -384,49 +384,30 @@ describe(
       }
     });
 
-    it("refuses quick publication if its actual system setter synchronously replaces the source", async () => {
+    it("publishes a server quick prompt without touching the selected system prompt", async () => {
       const user = userEvent.setup();
       useStoreMessageOption
         .getState()
         .setSelectedSystemPrompt("original-system");
-      const props = renderPicker(false, true);
-      const focus = vi.spyOn(focusReturn, "scheduleFocusFirstVisibleElement");
-      let intervened = false;
-      let stop = () => {};
-      try {
-        await user.click(
-          await screen.findByRole("button", { name: "selectAPrompt" }),
-        );
-        await user.click(
-          await screen.findByRole("menuitem", { name: /Rewrite plainly/ }),
-        );
-        expect(await screen.findByText("Loading prompt…")).toBeInTheDocument();
-        stop = useStoreMessageOption.subscribe((state) => {
-          if (!intervened && state.selectedSystemPrompt === null) {
-            intervened = true;
-            state.startNewChatDraft(false);
-            state.setSelectedQuickPrompt("Replacement source command");
-          }
-        });
-        await act(async () => {
-          detailGate.resolve();
-          await detailGate.promise;
-        });
-        expect(intervened).toBe(true);
-        expect(props.setSelectedQuickPrompt).not.toHaveBeenCalled();
+      renderPicker(false, true);
+      await user.click(
+        await screen.findByRole("button", { name: "selectAPrompt" }),
+      );
+      await user.click(
+        await screen.findByRole("menuitem", { name: /Rewrite plainly/ }),
+      );
+      await act(async () => {
+        detailGate.resolve();
+        await detailGate.promise;
+      });
+      await waitFor(() =>
         expect(useStoreMessageOption.getState().selectedQuickPrompt).toBe(
-          "Replacement source command",
-        );
-        expect(isMenuOpen()).toBe(true);
-        expect(focus).not.toHaveBeenCalled();
-      } finally {
-        stop();
-        focus.mockRestore();
-        await act(async () => {
-          detailGate.resolve();
-          await detailGate.promise;
-        });
-      }
+          "Rewrite this plainly",
+        ),
+      );
+      expect(useStoreMessageOption.getState().selectedSystemPrompt).toBe(
+        "original-system",
+      );
     });
 
     it("does not close or schedule focus after its actual quick setter publishes a newer command", async () => {

@@ -12,6 +12,7 @@ vi.mock("react-i18next", () => ({
 }))
 
 import { ResultsList } from "../ResultsList"
+import { getTutorialById } from "@/tutorials/registry"
 
 const emptyProps = {
   results: [] as any[],
@@ -29,6 +30,24 @@ describe("ResultsList FTUX", () => {
   beforeEach(() => {
     localStorage.clear()
     emptyProps.onOpenQuickIngest = vi.fn()
+  })
+
+  it("offers the media walkthrough only once there is an item to open (2026-12-11 review F18)", () => {
+    const promptTarget = getTutorialById("media-basics")?.promptTarget
+    expect(promptTarget).toBeTruthy()
+
+    const view = render(<ResultsList {...emptyProps} />)
+    expect(document.querySelector(promptTarget!)).toBeNull()
+
+    view.rerender(
+      <ResultsList
+        {...emptyProps}
+        results={[{ kind: "media", id: 1, title: "Saved item", meta: { type: "pdf" } }]}
+        totalCount={1}
+        loadedCount={1}
+      />
+    )
+    expect(document.querySelector(promptTarget!)).not.toBeNull()
   })
 
   it("shows first-ingest tutorial when library is empty", () => {
