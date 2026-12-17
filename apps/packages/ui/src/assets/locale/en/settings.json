@@ -2928,6 +2928,7 @@
       "verify": "Verify code",
       "incorrect": "Incorrect code. Try another authenticator or backup code.",
       "expired": "This sign-in request has expired or changed. Cancel and sign in again.",
+      "noAnswer": "The server did not answer in time. Cancel and sign in again.",
       "failed": "Could not verify the code. Please try again."
     },
     "logout": {

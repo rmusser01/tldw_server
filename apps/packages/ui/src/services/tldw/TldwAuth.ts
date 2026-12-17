@@ -60,6 +60,8 @@ const API_KEY_PROFILE_PATH = "/api/v1/users/me/profile"
 const API_KEY_VALIDATION_TIMEOUT_MS = 30000
 // The server sends the mail before it answers.
 export const EMAIL_LINK_TIMEOUT_MS = 60_000
+// The server has spent the challenge, link or token before it answers.
+export const AUTH_SUBMIT_TIMEOUT_MS = 60_000
 
 const emitLogoutPrincipalBoundary = (): void => {
   void clearFlashcardsGenerateHandoffs().catch(() => console.warn("Could not clear private Flashcards transfers during sign-out."))
@@ -197,7 +199,8 @@ export class TldwAuthService {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded", ...getInstallIdHeaders() },
         body: formData.toString(),
-        noAuth: true
+        noAuth: true,
+        timeoutMs: AUTH_SUBMIT_TIMEOUT_MS
       })
       assertCurrent?.(config)
       assertCurrent?.(await this.readLoginConfig(expected))
@@ -242,7 +245,8 @@ export class TldwAuthService {
           path: this.authPath("/api/v1/auth/mfa/login", hosted, target),
           method: "POST", noAuth: true, abortSignal: signal,
           headers: { "Content-Type": "application/json", ...getInstallIdHeaders() },
-          body: { session_token: sessionToken, mfa_token: code.trim() }
+          body: { session_token: sessionToken, mfa_token: code.trim() },
+          timeoutMs: AUTH_SUBMIT_TIMEOUT_MS
         })
         assertCurrent(await this.readLoginConfig(expected))
         if (!tokens || (!hosted && !tokens.access_token?.trim())) throw new Error("The server did not complete sign-in.")
@@ -306,7 +310,8 @@ export class TldwAuthService {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: { token, new_password: newPassword },
-        noAuth: true
+        noAuth: true,
+        timeoutMs: AUTH_SUBMIT_TIMEOUT_MS
       })
       assertCurrent?.(config)
       assertCurrent?.(await this.readLoginConfig(expected))
@@ -334,7 +339,8 @@ export class TldwAuthService {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getInstallIdHeaders() },
         body: mfaToken ? { token, mfa_token: mfaToken } : { token },
-        noAuth: true
+        noAuth: true,
+        timeoutMs: AUTH_SUBMIT_TIMEOUT_MS
       })
       assertCurrent?.(config)
       assertCurrent?.(await this.readLoginConfig(expected))
@@ -636,7 +642,8 @@ export class TldwAuthService {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: { username, password, email, registration_code: registrationCode },
-        noAuth: true
+        noAuth: true,
+        timeoutMs: AUTH_SUBMIT_TIMEOUT_MS
       })
       return data
     } catch (e: any) {

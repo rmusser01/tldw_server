@@ -83,6 +83,7 @@ export function useMfaLoginPrompt() {
       const status = (cause as { status?: number } | null)?.status
       if (status === 401) setError(t("tldw.mfa.incorrect", "Incorrect code. Try another authenticator or backup code."))
       else if (status === 400 || status === 412) setError(t("tldw.mfa.expired", "This sign-in request has expired or changed. Cancel and sign in again."))
+      else if (status === 0) setError(t("tldw.mfa.noAnswer", "The server did not answer in time. Cancel and sign in again."))
       else setError(t("tldw.mfa.failed", "Could not verify the code. Please try again."))
       current.verifying = false
       setVerifying(false)
