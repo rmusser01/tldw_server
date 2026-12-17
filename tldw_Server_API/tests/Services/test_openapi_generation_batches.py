@@ -81,3 +81,17 @@ def test_discovery_cache_is_released_before_validation(monkeypatch):
     monkeypatch.setattr(v2, "get_model_fields", observe)
     monkeypatch.setattr(utils.OpenAPI, "__init__", validate)
     get_openapi(title="Release", version="1", routes=app.routes)
+
+
+def test_custom_generator_preserves_the_original_document(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The application adds metadata to the generator's document in place."""
+    document = {"openapi": "3.1.0"}
+    monkeypatch.setattr(utils, "get_openapi", lambda **options: document)
+    assert get_openapi(title="Custom", version="1", routes=[]) is document
+
+
+def test_custom_generator_rejects_non_dictionary_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject invalid overrides before the application tries to update the schema."""
+    monkeypatch.setattr(utils, "get_openapi", lambda **options: [])
+    with pytest.raises(TypeError, match="OpenAPI generator must return a dictionary"):
+        get_openapi(title="Custom", version="1", routes=[])

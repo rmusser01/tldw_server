@@ -66,6 +66,14 @@ def _validate_document(**data: Any) -> utils.OpenAPI | dict[str, Any]:
 
 
 def get_openapi(**options: Any) -> dict[str, Any]:
+    """Return the mutable schema that the server enriches with metadata."""
+    document = _generate_document(options)
+    if not isinstance(document, dict):
+        raise TypeError("OpenAPI generator must return a dictionary")
+    return document
+
+
+def _generate_document(options: dict[str, Any]) -> object:
     """Build the schema without sharing mutable fields or patching FastAPI globals.
 
     FastAPI walks the model graph for naming, validation and serialization.
