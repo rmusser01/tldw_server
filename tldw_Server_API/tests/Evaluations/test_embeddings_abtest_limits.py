@@ -5,6 +5,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import EmbeddingsABTestConfig
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
@@ -231,3 +232,33 @@ async def test_provider_failure_at_deadline_does_not_requeue_the_run(experiment,
         await worker.handle_abtest_job(state.job)
     assert not error.value.retryable
     assert state.db.get_abtest(state.test_id)["status"] == "failed"
+
+
+@pytest.mark.parametrize("phase", ["media", "provider", "score"])
+@pytest.mark.parametrize("elapsed", [0, 2])
+async def test_failure_retry_depends_on_remaining_budget(experiment, monkeypatch, phase, elapsed):
+    """A failed operation can cross the deadline before the next checkpoint runs."""
+    state = experiment(media_ids=[4], limits={"timeout_s": 2, "max_docs": 1})
+
+    def fail(*args, **kwargs):
+        state.now += elapsed
+        raise OSError("storage unavailable")
+
+    async def unavailable(*args, **kwargs):
+        state.now += elapsed
+        raise HTTPException(status_code=503, detail="provider unavailable")
+
+    if phase == "provider":
+        monkeypatch.setattr(service, "_embed_texts", unavailable)
+    elif phase == "media":
+        monkeypatch.setattr(worker, "_build_media_db", lambda _: SimpleNamespace(get_media_by_id=fail))
+    else:
+        monkeypatch.setattr(service, "compute_significance", fail)
+
+    with pytest.raises(service.EmbeddingsABTestRunError) as error:
+        await worker.handle_abtest_job(state.job)
+    assert error.value.retryable is (elapsed == 0)
+    assert ("timeout_s" in str(error.value)) == (elapsed == 2)
+    assert state.db.get_abtest(state.test_id)["status"] == ("failed" if elapsed else "running")
+    if phase == "provider":
+        assert state.db.get_abtest_arms(state.test_id)[0]["status"] == "failed"

@@ -448,7 +448,7 @@ async def _provider_budget(deadline: float | None) -> AsyncIterator[None]:
     try:
         async with timer:
             yield
-    except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
+    except Exception as exc:
         if timer.expired() or time.monotonic() >= deadline:
             raise _DeadlineExceeded() from exc
         raise
@@ -654,7 +654,7 @@ async def build_collections_vector_only(
                     model=arm.model,
                 )
             arm_logger.info("Embeddings A/B collection build completed")
-        except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
+        except Exception as exc:
             with contextlib.suppress(*_ABTEST_CLEANUP_EXCEPTIONS):
                 await asyncio.to_thread(
                     db.finish_abtest_arm_build,
@@ -673,7 +673,7 @@ async def build_collections_vector_only(
                     model=arm.model,
                 )
             arm_logger.warning(f"Embeddings A/B collection build failed: {exc}")
-            if isinstance(exc, EmbeddingsABTestRunError):
+            if isinstance(exc, EmbeddingsABTestRunError) or not isinstance(exc, _ABTEST_NONCRITICAL_EXCEPTIONS):
                 raise
             raise EmbeddingsABTestRunError(
                 f"Failed to build collection for arm {arm.provider}/{arm.model}: {exc}",
@@ -1052,6 +1052,7 @@ async def run_abtest_full(
             )
         sig = compute_significance(db, test_id, metric="ndcg", result_prefix=prefix, deadline=deadline)
         _remaining(deadline)
+        deadline = None  # Completion and cleanup run outside the scoring budget.
         published = db.set_abtest_status(test_id, "completed", score_run=prefix, stats_json={
             "aggregates": aggregates, "significance": sig, "score_run": prefix, "progress": {"phase": 1.0}
         })
@@ -1092,15 +1093,19 @@ async def run_abtest_full(
                     )
                 except _ABTEST_CLEANUP_EXCEPTIONS as exc:
                     logger.warning("Failed to enqueue cleanup for A/B test {} ({})", test_id, type(exc).__name__)
-    except EmbeddingsABTestRunError as exc:
+    except Exception as exc:
+        # A failed operation can skip the next checkpoint. Check the budget
+        # before the worker decides whether to start another attempt.
+        failed_at = time.monotonic()
         with contextlib.suppress(*_ABTEST_NONCRITICAL_EXCEPTIONS):
-            record_abtest_run(duration_seconds=time.monotonic() - run_start, status="failed")
+            record_abtest_run(duration_seconds=failed_at - run_start, status="failed")
+        if deadline is not None and failed_at >= deadline and getattr(exc, "retryable", True):
+            raise _DeadlineExceeded() from exc
+        if not isinstance(exc, _ABTEST_NONCRITICAL_EXCEPTIONS):
+            raise
         run_logger.warning(f"Embeddings A/B test run failed: {exc}")
-        raise
-    except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
-        with contextlib.suppress(*_ABTEST_NONCRITICAL_EXCEPTIONS):
-            record_abtest_run(duration_seconds=time.monotonic() - run_start, status="failed")
-        run_logger.warning(f"Embeddings A/B test run failed: {exc}")
+        if isinstance(exc, EmbeddingsABTestRunError):
+            raise
         raise EmbeddingsABTestRunError(f"A/B test {test_id} failed: {exc}", retryable=True) from exc
 
 
