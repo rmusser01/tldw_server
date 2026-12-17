@@ -31,7 +31,8 @@ class OneJobWorker(WorkerSDK):
 
 
 @pytest.fixture
-def stores(tmp_path, monkeypatch):
+def stores(tmp_path, monkeypatch, authnz_users_db):
+    authnz_users_db.touch()
     monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
     monkeypatch.setenv("EMBEDDINGS_JOBS_QUEUE", "default")
     monkeypatch.setenv("EMBEDDINGS_JOBS_RETRY_BACKOFF_SECONDS", "1")
@@ -268,3 +269,34 @@ def test_publish_terminal_failure_fails_root_when_payload_identity_is_invalid(
     assert root_row["status"] == "failed"  # nosec B101
     assert root_row["error_message"] == "terminal failure"  # nosec B101
     assert stores.media() == (0, "pending")  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_receipt_interruption_replays_committed_media_generation(stores, monkeypatch):
+    """An unacknowledged storage checkpoint must not duplicate committed vectors."""
+    child = stores.enqueue()
+    receipt = stores.artifacts / "storage.json"
+    replace = worker.os.replace
+
+    def interrupt_receipt(src, dst):
+        if dst == receipt:
+            raise OSError("fixture interrupted receipt publication")
+        return replace(src, dst)
+
+    with monkeypatch.context() as outage:
+        outage.setattr(worker.os, "replace", interrupt_receipt)
+        await run_one()
+    assert (stores.status(child), stores.status(stores.root), stores.media()) == ("queued", "queued", (0, "pending"))
+    assert not receipt.exists()
+    assert {p.name for p in stores.artifacts.iterdir()} == {"chunks.json", "embeddings.json", "media-generation"}
+    with chroma.ChromaDBManager(user_id="43", user_embedding_config=stores.config) as manager:
+        assert manager.get_collection("user_43_media_embeddings").count() == 1
+
+    stores.advance()
+    await run_one()
+    assert (stores.status(child), stores.status(stores.root), stores.media()) == (
+        "completed", "completed", (1, "completed")
+    )
+    assert json.loads(receipt.read_text())["embedding_count"] == 1
+    with chroma.ChromaDBManager(user_id="43", user_embedding_config=stores.config) as manager:
+        assert manager.get_collection("user_43_media_embeddings").count() == 1

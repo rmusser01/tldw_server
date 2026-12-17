@@ -21,7 +21,8 @@ import {
   type ChatSubmitResult
 } from "@/hooks/chat/chat-action-utils"
 import { projectTokenBudget } from "../usage-metrics"
-import type { QueuedRequest, QueuedRequestSnapshot } from "@/utils/chat-request-queue"
+import { QueuedRequestBlockedError, type QueuedRequest, type QueuedRequestSnapshot } from "@/utils/chat-request-queue"
+import { describeChatRequestError } from "@/utils/server-error-message"
 import type { ChatDocuments } from "@/models/ChatTypes"
 import type { UploadedFile } from "@/db/dexie/types"
 import {
@@ -366,7 +367,7 @@ export function usePlaygroundQueueManagement(
       const assertReady = () => {
         assertDispatchReady()
         const reason = getDispatchDisabledReason?.()
-        if (reason || sourceIsCurrent?.() === false || dispatchIsCurrent?.() === false || sceneCapture?.isCurrent() === false) throw new Error(reason || t(
+        if (reason || sourceIsCurrent?.() === false || dispatchIsCurrent?.() === false || sceneCapture?.isCurrent() === false) throw new QueuedRequestBlockedError(reason || t(
           "playground:composer.queueChatChanged", "This chat or setup changed. Review the queued request before running it again."
         ))
       }
@@ -374,7 +375,7 @@ export function usePlaygroundQueueManagement(
       const validationError = validateQueuedRequest(item)
       if (validationError) {
         form.setFieldError("message", validationError)
-        throw new Error(validationError)
+        throw new QueuedRequestBlockedError(validationError)
       }
 
       const sourceContext = (item.sourceContext ??
@@ -401,7 +402,7 @@ export function usePlaygroundQueueManagement(
           item.snapshot.selectedSystemPrompt ||
           item.snapshot.toolChoice === "required"
         )
-          throw new Error(
+          throw new QueuedRequestBlockedError(
             t(
               "playground:composer.roleplayResumeContext",
               "This conversation uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
@@ -426,7 +427,7 @@ export function usePlaygroundQueueManagement(
       assertReady()
       modelSettings.setActiveSettingsScope(queuedModelSelection.settingsScope ?? null)
       assertReady()
-      if (useStoreChatModelSettings.getState().activeSettingsScope !== (queuedModelSelection.settingsScope ?? undefined)) throw new Error(t(
+      if (useStoreChatModelSettings.getState().activeSettingsScope !== (queuedModelSelection.settingsScope ?? undefined)) throw new QueuedRequestBlockedError(t(
         "playground:composer.queueChatChanged", "This chat or setup changed. Review the queued request before running it again."
       ))
       dispatchIsCurrent = captureChatDispatchSource({
@@ -453,21 +454,18 @@ export function usePlaygroundQueueManagement(
         const firstBlockedOrFailed =
           preparedDocuments.blockedFiles[0] || preparedDocuments.failedFiles[0]
         if (firstBlockedOrFailed || !preparedDocuments.requestOverrides) {
-          const message =
-            firstBlockedOrFailed?.processingBlockedReason ||
-            firstBlockedOrFailed?.processingError ||
-            t(
-              "playground:documentProcessing.sendBlockedBody",
-              "Resolve the document processing issue before sending."
-            )
+          const message = t(
+            "playground:documentProcessing.queuedRequestHelp",
+            "Review the attached document in the composer before running this request again."
+          )
           notificationApi.error({
             message: t(
-              "playground:documentProcessing.sendBlockedTitle",
+              "playground:documentProcessing.blocked",
               "Document processing blocked"
             ),
             description: message
           })
-          throw new Error(String(message))
+          throw new QueuedRequestBlockedError(message)
         }
         queuedRequestOverrides = mergePreparedDocumentOverrides(
           queuedRequestOverrides,
@@ -646,6 +644,7 @@ export function usePlaygroundQueueManagement(
         )
       : null
 
+  const describeDispatchError = React.useCallback((error: unknown) => describeChatRequestError(error, t), [t])
   const queue = useComposerQueue({
     canCommitDispatchResult,
     isConnectionReady,
@@ -653,6 +652,7 @@ export function usePlaygroundQueueManagement(
     queuedMessages,
     setQueuedMessages,
     sendQueuedRequest,
+    describeDispatchError,
     stopStreamingRequest,
     resolveConversationId,
     buildQueuedDocuments,

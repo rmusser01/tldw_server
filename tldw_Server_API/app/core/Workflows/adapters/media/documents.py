@@ -369,8 +369,8 @@ async def run_ocr_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
         if backend is None:
             return {"error": "ocr_backend_unavailable", "text": ""}
 
-        # Use structured OCR if non-text format or prompt preset specified
-        if output_format != "text" or prompt_preset:
+        # Use structured OCR so default text requests also preserve backend warnings.
+        if hasattr(backend, "ocr_image_structured") and callable(backend.ocr_image_structured):
             result = backend.ocr_image_structured(
                 image_bytes,
                 lang=language,
@@ -378,6 +378,11 @@ async def run_ocr_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
                 prompt_preset=prompt_preset,
             )
             output = result.as_dict()
+            if output_format == "text" and not prompt_preset:
+                meta = dict(output.get("meta") or {})
+                meta.setdefault("backend", getattr(backend, "name", "unknown"))
+                meta.setdefault("language", language)
+                output["meta"] = meta
         else:
             text = backend.ocr_image(image_bytes, lang=language)
             output = {

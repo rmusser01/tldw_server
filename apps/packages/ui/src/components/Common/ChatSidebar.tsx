@@ -160,9 +160,8 @@ export function ChatSidebar({
   const serverHistoryOverviewEnabled = useChatSurfaceCoordinatorStore(
     (state) => shouldEnableOptionalResource(state, "server-history")
   )
-  // XP-11 (#3101, decision 6): the chat list belongs to /chat. Elsewhere the
-  // sidebar keeps its navigation, Settings and tools, and reads no history.
-  const showChatList = isMainChatRoute(location.pathname)
+  // Global chat history stays out of workspace chat and other surfaces.
+  const showChatList = isMainChatRoute(location.pathname, location.search)
   const serverHistoryPanelVisible = showChatList &&
     !collapsed && recentHistoryVisible && (currentTab === "server" || currentTab === "all")
 
