@@ -6987,7 +6987,12 @@ async def _complete_roleplay_resume(
                 "speaker_character_name": context["card"]["name"],
                 "lorebook_diagnostics": context.get("lorebook_diagnostics"),
                 "tldw_roleplay_resume_v1": {
-                    **contract,
+                    # Match the saved receipt. Dispatch options such as rpg_session_id are request-only.
+                    "version": contract["version"],
+                    "input_message_id": contract["input_message_id"],
+                    "input_message_version": contract["input_message_version"],
+                    "assistant_message_id": contract["assistant_message_id"],
+                    "expected": contract["expected"],
                     "unsaved_reason": unsaved_reason,
                 },
             }

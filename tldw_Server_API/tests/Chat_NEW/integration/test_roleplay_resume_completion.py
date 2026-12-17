@@ -283,10 +283,22 @@ def test_saved_roleplay_settles_clean_text_and_emotes_in_one_revision(resume_api
     assert replay.headers.get("Idempotency-Replayed") == "true"
 
 
-def test_saved_roleplay_failed_metadata_rolls_back_message(resume_api, monkeypatch) -> None:
+@pytest.mark.parametrize("with_game", [False, True])
+def test_saved_roleplay_failed_metadata_rolls_back_message(resume_api, monkeypatch, with_game: bool) -> None:
     """A metadata failure must preserve the original fence and retain only clean recovery text."""
     client, db, cid, headers = resume_api
     body = generation_request(client, db, cid, headers)
+    if with_game:
+        from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
+        from tldw_Server_API.app.core.RPG.service import RPGService
+
+        service = RPGService(repo=RPGRepository.initialized(db), owner_user_id=1)
+        campaign = service.create_campaign("Sea", None, "fate", "new")
+        session = service.create_session(campaign.id, "Gull Rock", "fate", "open")
+        service.update_session(
+            session.id, expected_version=session.version, linked_chat_id=cid, change_chat=True, idempotency_key="link"
+        )
+        body["tldw_roleplay_resume_v1"]["rpg_session_id"] = session.id
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", lambda **kwargs: "Emote: calm\nHello"
     )
@@ -295,6 +307,10 @@ def test_saved_roleplay_failed_metadata_rolls_back_message(resume_api, monkeypat
     assert response.status_code == 200, response.text
     assert response.json()["saved"] is False
     assert response.json()["assistant_content"] == "Hello"
+    result = response.json()["tldw_roleplay_resume_v1"]
+    assert "rpg_session_id" not in result  # nosec B101
+    assert result["unsaved_reason"] == "persistence_unavailable"  # nosec B101
+    assert result["expected"] == body["tldw_roleplay_resume_v1"]["expected"]  # nosec B101
     assert "Idempotency-Replayed" not in response.headers
     assert db.get_message_by_id("resume-assistant") is None
     state = db.conversation_resume_store.get_roleplay_resume_state(cid)
