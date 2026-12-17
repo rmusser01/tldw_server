@@ -526,7 +526,6 @@ async def test_references_endpoint_sanitizes_db_fetch_error_log(
     mock_db.get_media_by_id = MagicMock(side_effect=RuntimeError("reference db failed at /private/references.db"))
     app.dependency_overrides[get_request_user] = lambda: mock_user
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
-    logger_stub = logs
 
     try:
         with patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None):
@@ -535,9 +534,9 @@ async def test_references_endpoint_sanitizes_db_fetch_error_log(
 
         assert response.status_code == 500
         assert response.json()["detail"] == "Database error while fetching media item"
-        assert [args[0] for args, _kwargs in logger_stub.error_calls if args] == ["Database error fetching media item"]
-        assert all(not kwargs.get("exc_info") for _args, kwargs in logger_stub.error_calls)
-        rendered_calls = repr(logger_stub.error_calls)
+        assert [args[0] for args, _kwargs in logs.error_calls if args] == ["Database error fetching media item"]
+        assert all(not kwargs.get("exc_info") for _args, kwargs in logs.error_calls)
+        rendered_calls = repr(logs.error_calls)
         assert "reference db failed" not in rendered_calls
         assert "/private/references.db" not in rendered_calls
     finally:
@@ -551,7 +550,6 @@ async def test_references_endpoint_sanitizes_parsed_cache_load_error(
     monkeypatch,
     logs,
 ):
-    logger_stub = logs
     repo = _ReferenceCacheRepositoryStub(
         load_exc=RuntimeError("references cache failed at /private/references-cache.db")
     )
@@ -579,7 +577,7 @@ async def test_references_endpoint_sanitizes_parsed_cache_load_error(
 
         assert response.status_code == 200
         _assert_log_contains_sanitized(
-            logger_stub.debug_calls,
+            logs.debug_calls,
             "Failed loading parsed references cache",
         )
     finally:
@@ -593,7 +591,6 @@ async def test_references_endpoint_sanitizes_parsed_cache_save_error(
     monkeypatch,
     logs,
 ):
-    logger_stub = logs
     repo = _ReferenceCacheRepositoryStub(
         save_exc=RuntimeError("references cache failed at /private/references-cache.db")
     )
@@ -621,7 +618,7 @@ async def test_references_endpoint_sanitizes_parsed_cache_save_error(
 
         assert response.status_code == 200
         _assert_log_contains_sanitized(
-            logger_stub.debug_calls,
+            logs.debug_calls,
             "Failed saving parsed references cache",
         )
     finally:
@@ -1166,7 +1163,6 @@ async def test_references_endpoint_sanitizes_enrichment_failure_log(mock_user, m
     mock_db.get_media_by_id = MagicMock(return_value={"id": 1, "content": content})
     app.dependency_overrides[get_request_user] = lambda: mock_user
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
-    logger_stub = logs
 
     with (
         patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
@@ -1182,11 +1178,11 @@ async def test_references_endpoint_sanitizes_enrichment_failure_log(mock_user, m
 
     assert response.status_code == 200
     assert response.json()["enrichment_source"] is None
-    assert [args[0] for args, _kwargs in logger_stub.warning_calls if args] == [
+    assert [args[0] for args, _kwargs in logs.warning_calls if args] == [
         "Failed to enrich references"
     ]
-    assert all(not kwargs.get("exc_info") for _args, kwargs in logger_stub.warning_calls)
-    rendered_calls = repr(logger_stub.warning_calls)
+    assert all(not kwargs.get("exc_info") for _args, kwargs in logs.warning_calls)
+    rendered_calls = repr(logs.warning_calls)
     assert "media_id" not in rendered_calls
     assert "enrichment failed" not in rendered_calls
     assert "/private/provider.key" not in rendered_calls
@@ -1218,7 +1214,6 @@ async def test_enrich_with_semantic_scholar_caps_external_calls_at_five():
 
 @pytest.mark.asyncio
 async def test_enrich_with_semantic_scholar_sanitizes_lookup_failure_logs(monkeypatch, logs):
-    logger_mock = logs
     refs = [
         ReferenceEntry(
             raw_text="Ref 1",
@@ -1243,7 +1238,7 @@ async def test_enrich_with_semantic_scholar_sanitizes_lookup_failure_logs(monkey
     assert performed is False
     assert enriched[0] == refs[0]
     _assert_sanitized_debug_messages(
-        logger_mock,
+        logs,
         [
             "Semantic Scholar DOI lookup failed",
             "Semantic Scholar arXiv lookup failed",
@@ -1286,7 +1281,6 @@ async def test_enrich_with_crossref_sets_cooldown_on_rate_limit():
 
 @pytest.mark.asyncio
 async def test_enrich_with_crossref_and_arxiv_sanitizes_lookup_failure_logs(monkeypatch, logs):
-    logger_mock = logs
 
     with (
         patch.object(refs_mod, "_get_cached_external", return_value=None),
@@ -1319,7 +1313,7 @@ async def test_enrich_with_crossref_and_arxiv_sanitizes_lookup_failure_logs(monk
     assert crossref_enriched[0].doi == "10.9999/private-doi"
     assert arxiv_enriched[0].arxiv_id == "2401.99999"
     _assert_sanitized_debug_messages(
-        logger_mock,
+        logs,
         [
             "Crossref lookup failed",
             "arXiv lookup failed",

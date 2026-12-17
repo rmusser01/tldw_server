@@ -121,7 +121,6 @@ class _LargePdfStorageBackend:
 
 
 def test_derive_content_span_swallows_typed_database_errors(monkeypatch, logs) -> None:
-
     node = MediaNavigationNode(
         id="node-1",
         parent_id=None,
@@ -176,7 +175,6 @@ def test_derive_content_span_does_not_hide_non_database_failures() -> None:
 
 @pytest.mark.asyncio
 async def test_get_media_navigation_sanitizes_db_fetch_log(monkeypatch, logs) -> None:
-
     with pytest.raises(HTTPException) as exc_info:
         await navigation_mod.get_media_navigation(
             media_id=7,
@@ -192,7 +190,6 @@ async def test_get_media_navigation_sanitizes_db_fetch_log(monkeypatch, logs) ->
 
 @pytest.mark.asyncio
 async def test_get_media_navigation_content_sanitizes_db_fetch_log(monkeypatch, logs) -> None:
-
     with pytest.raises(HTTPException) as exc_info:
         await navigation_mod.get_media_navigation_content(
             media_id=7,
@@ -268,7 +265,6 @@ async def test_get_media_navigation_content_sanitizes_invalid_cached_payload_log
 
 
 def test_extract_document_structure_nodes_sanitizes_query_failure_log(monkeypatch, logs) -> None:
-
     result = navigation_mod._extract_document_structure_nodes(7, _ExecuteQueryErrorDb())
 
     assert result == []
@@ -276,7 +272,6 @@ def test_extract_document_structure_nodes_sanitizes_query_failure_log(monkeypatc
 
 
 def test_extract_transcript_segment_nodes_sanitizes_query_failure_log(monkeypatch, logs) -> None:
-
     def _raise_transcript_error(db, media_id: int):
         raise DatabaseError("transcript navigation source exploded")
 
@@ -289,7 +284,6 @@ def test_extract_transcript_segment_nodes_sanitizes_query_failure_log(monkeypatc
 
 
 def test_extract_chunk_metadata_nodes_sanitizes_query_failure_log(monkeypatch, logs) -> None:
-
     result = navigation_mod._extract_chunk_metadata_nodes(7, _ExecuteQueryErrorDb())
 
     assert result == []
@@ -297,7 +291,6 @@ def test_extract_chunk_metadata_nodes_sanitizes_query_failure_log(monkeypatch, l
 
 
 def test_materialize_navigation_nodes_sanitizes_invalid_payload_log(monkeypatch, logs) -> None:
-
     result = navigation_mod._materialize_navigation_nodes([{}])
 
     assert result == []
@@ -306,7 +299,6 @@ def test_materialize_navigation_nodes_sanitizes_invalid_payload_log(monkeypatch,
 
 @pytest.mark.asyncio
 async def test_select_source_nodes_sanitizes_empty_generated_fallback_log(monkeypatch, logs) -> None:
-
     async def _empty_pdf_outline(*_args, **_kwargs):
         return []
 
@@ -331,7 +323,6 @@ async def test_select_source_nodes_sanitizes_empty_generated_fallback_log(monkey
 
 @pytest.mark.asyncio
 async def test_select_source_nodes_sanitizes_sparse_pdf_fallback_log(monkeypatch, logs) -> None:
-
     sparse_outline = [
         {
             "id": "pdf_outline:0",
@@ -371,7 +362,6 @@ async def test_select_source_nodes_sanitizes_sparse_pdf_fallback_log(monkeypatch
 
 
 def test_get_media_text_sanitizes_document_version_failure_log(monkeypatch, logs) -> None:
-
     def _raise_document_version_error(*_args, **_kwargs):
         raise DatabaseError("document text backend exploded")
 
