@@ -2575,6 +2575,13 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
             ValueError,
             asyncio.TimeoutError,
         ) as exc:
+            if rcfg.runtime.evaluation_query_embedder is not None:
+                from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import (
+                    EmbeddingsABTestRunError,
+                )
+
+                if isinstance(exc, EmbeddingsABTestRunError):
+                    raise
             if (rcfg.runtime.evaluation_fixed_base or rcfg.runtime.evaluation_corpus_index is not None) and (
                 isinstance(exc, (TimeoutError, ConnectionError)) or getattr(exc, "retryable", False)
             ):
