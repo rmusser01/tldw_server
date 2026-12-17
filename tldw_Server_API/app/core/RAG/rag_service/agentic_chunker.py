@@ -1166,7 +1166,7 @@ async def agentic_rag_pipeline(
             entries: list[dict[str, Any]] = []
             for sent in sents:
                 st, en = _find_off(chunk, sent)
-                entry = {"text": sent, "citations": []}
+                entry: dict[str, Any] = {"text": sent, "citations": []}
                 if en > st:
                     entry["citations"].append({
                         "doc_id": synthetic.id,
