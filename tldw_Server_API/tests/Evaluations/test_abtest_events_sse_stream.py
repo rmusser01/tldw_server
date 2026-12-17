@@ -1,8 +1,9 @@
-import os
+import asyncio
 import json
-import time
-import threading
+import os
 import tempfile
+from collections.abc import AsyncIterator
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -24,6 +25,7 @@ def _auth_headers(client: TestClient):
 @pytest.mark.unit
 def test_embeddings_abtest_events_sse_smoke_heartbeat_and_done(monkeypatch):
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+    from tldw_Server_API.app.core.Streaming.streams import SSEStream
 
     # Use a per-test DB file for Evaluations to avoid cross-test interference
     with tempfile.NamedTemporaryFile(suffix="_evals.db", delete=False) as f:
@@ -38,10 +40,10 @@ def test_embeddings_abtest_events_sse_smoke_heartbeat_and_done(monkeypatch):
         reset_settings()
 
         # Configure fast heartbeats in data mode for reliable detection
-        os.environ.setdefault("TEST_MODE", "1")
+        monkeypatch.setenv("TEST_MODE", "1")
         monkeypatch.setenv("STREAM_HEARTBEAT_MODE", "data")
         monkeypatch.setenv("STREAM_HEARTBEAT_INTERVAL_S", "0.05")
-        os.environ.setdefault("EVALUATIONS_TEST_DB_PATH", eval_db_path)
+        monkeypatch.setenv("EVALUATIONS_TEST_DB_PATH", eval_db_path)
 
         with TestClient(app) as client:
             # Get CSRF token cookie (some deployments may require it)
@@ -66,20 +68,22 @@ def test_embeddings_abtest_events_sse_smoke_heartbeat_and_done(monkeypatch):
             assert r.status_code == 200, r.text
             test_id = r.json()["test_id"]
 
-            # 2) Flip the test to completed after a short delay to allow heartbeats
-            def _complete_later():
-                             # Allow a couple of heartbeat intervals to pass
-                time.sleep(0.2)
-                try:
-                    user_id = DatabasePaths.get_single_user_id()
-                    svc = get_unified_evaluation_service_for_user(user_id)
-                    svc.db.set_abtest_status(test_id, "completed", stats_json={"progress": {"phase": 1.0}})
-                except Exception:
-                    # Do not fail the test from the helper thread
-                    _ = None
+            # Complete only after the real stream emits a heartbeat. Request startup
+            # can take longer than a fixed delay on a busy worker.
+            iter_sse = SSEStream.iter_sse
 
-            t = threading.Thread(target=_complete_later, daemon=True)
-            t.start()
+            async def complete_after_heartbeat(stream: SSEStream) -> AsyncIterator[str]:
+                """Pass through every frame and bound the wait for the terminal event."""
+                completed = False
+                async with asyncio.timeout(10):
+                    async for line in iter_sse(stream):
+                        yield line
+                        if not completed and '"heartbeat": true' in line:
+                            svc = get_unified_evaluation_service_for_user(DatabasePaths.get_single_user_id())
+                            svc.db.set_abtest_status(test_id, "completed", stats_json={"progress": {"phase": 1.0}})
+                            completed = True
+
+            monkeypatch.setattr(SSEStream, "iter_sse", complete_after_heartbeat)
 
             # 3) Start the SSE stream and collect buffered result
             sse = client.get(
@@ -117,8 +121,6 @@ def test_embeddings_abtest_events_sse_smoke_heartbeat_and_done(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_embeddings_abtest_events_treats_cancelled_as_terminal(monkeypatch):
-    import asyncio
-
     from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_unified as unified_mod
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
     from tldw_Server_API.app.core.Streaming import streams as streams_mod
