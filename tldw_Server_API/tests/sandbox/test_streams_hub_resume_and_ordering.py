@@ -215,7 +215,9 @@ def test_hub_slow_fanout_on_one_run_does_not_block_other_runs() -> None:
 
 
 @pytest.mark.asyncio
-async def test_hub_redis_no_duplicate_local_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_hub_redis_no_duplicate_local_origin(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
     # Enable fan-out and inject a fake redis that just records publish calls
     chan = f"test:sandbox:dedup:{uuid.uuid4().hex}"
     monkeypatch.setenv("SANDBOX_WS_REDIS_FANOUT", "true")
@@ -256,6 +258,7 @@ async def test_hub_redis_no_duplicate_local_origin(monkeypatch: pytest.MonkeyPat
     from tldw_Server_API.app.core.Sandbox.streams import RunStreamHub
 
     hub = RunStreamHub()
+    request.addfinalizer(hub.stop_redis_fanout)
     loop = asyncio.get_running_loop()
     hub.set_loop(loop)
 

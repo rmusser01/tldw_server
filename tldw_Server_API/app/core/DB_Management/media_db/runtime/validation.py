@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from contextlib import AbstractContextManager
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 
 
 @runtime_checkable
@@ -12,6 +15,10 @@ class MediaDbLike(Protocol):
 
     client_id: str
     db_path_str: str
+
+    if TYPE_CHECKING:
+        # Native sessions set this at bootstrap. Preserve the legacy runtime check for wrappers.
+        backend_type: BackendType
 
     def execute_query(self, query: str, params: Any = None) -> Any:
         """Execute a query and return the backend-specific result."""

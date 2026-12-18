@@ -220,16 +220,17 @@ def test_scheduled_batch_persists_queue_once_then_failure_and_drain(monkeypatch,
         assert svc.get_stats()["failed"] == 2
     finally:
         svc.stop()
+    assert snapshots[-1]["worker_count"] == 0
 
 
 def test_restart_with_a_slow_worker_retains_pending_work_without_extra_workers(monkeypatch):
     svc = rebuild.ClaimsRebuildService()
     active = threading.Event()
     release = threading.Event()
-    worker_names = []
+    workers = []
 
     def process(task):
-        worker_names.append(threading.get_ident())
+        workers.append(threading.current_thread())
         if task.media_id == 1:
             active.set()
             release.wait(5)
@@ -245,10 +246,15 @@ def test_restart_with_a_slow_worker_retains_pending_work_without_extra_workers(m
         svc.start()
         svc.submit_scheduled_batch([1, 2, 3], db_path="a.db", owner_user_id=1)
         assert svc.get_queue_length() == 2
+        original = workers[0]
         release.set()
+        original.join(timeout=2)
+        assert not original.is_alive()
+        assert svc.get_queue_length() == 2
+        svc.start()
         svc._queue.join()
         assert svc.get_stats() == {"enqueued": 3, "processed": 3, "failed": 0}
-        assert len(set(worker_names)) == 1
+        assert workers[1] is workers[2] and workers[1] is not original
     finally:
         release.set()
         svc.stop()

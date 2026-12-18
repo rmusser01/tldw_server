@@ -28,7 +28,7 @@ const MANAGED_JWT_WEBHOOK_ENV = {
   TLDW_ADMIN_WEBHOOK_DELIVERY_HEARTBEAT_FRESHNESS_SECONDS: '10',
 };
 
-const getPythonCommand = (): string => {
+export const getPythonCommand = (): string => {
   if (process.env.TLDW_ADMIN_E2E_PYTHON) {
     return process.env.TLDW_ADMIN_E2E_PYTHON;
   }

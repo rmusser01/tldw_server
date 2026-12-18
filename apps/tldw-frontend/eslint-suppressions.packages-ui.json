@@ -1,7 +1,15 @@
 {
   "packages/ui/src/ambient.d.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 23
+    },
     "no-redeclare": {
       "count": 1
+    }
+  },
+  "packages/ui/src/components/Agent/DiffViewer.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 2
     }
   },
   "packages/ui/src/components/Agent/TerminalOutput.tsx": {
@@ -9,7 +17,75 @@
       "count": 1
     }
   },
+  "packages/ui/src/components/Chat/composer/PromptAssistComposerAction.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Chat/composer/QuickPromptInsertionReview.tsx": {
+    "react-hooks/immutability": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Chat/composer/hooks/useComposerVoiceChat.ts": {
+    "react-hooks/refs": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/components/Common/CharacterSelect.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/components/Common/ChatSidebar/__tests__/LocalChatList.on-device.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Common/CodeBlock.tsx": {
+    "react-hooks/refs": {
+      "count": 14
+    }
+  },
+  "packages/ui/src/components/Common/CommandPalette.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Common/CommandPaletteHost.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/GuideSpeech.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/InlineUndo/InlineUndoBanner.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Common/InlineUndo/__tests__/InlineUndoBanner.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/MermaidPreviewDialog.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/ModelSelectOption.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
   "packages/ui/src/components/Common/NotesDock/NotesDockPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -17,18 +93,149 @@
       "count": 6
     }
   },
+  "packages/ui/src/components/Common/PageAssistProvider.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/PageHelpModal.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/PageHelpModalHost.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
   "packages/ui/src/components/Common/PersonaBuddy/BuddyManagementModal.tsx": {
     "no-restricted-syntax": {
       "count": 1
     }
   },
+  "packages/ui/src/components/Common/PersonaBuddy/IndependentBuddyHost.tsx": {
+    "react-hooks/refs": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/components/Common/PersonaBuddy/SpriteFrameRenderer.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/PersonaBuddy/VideoClipRenderer.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Common/Playground/ChatAttachmentImage.tsx": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Common/Playground/CompactMessage.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Common/Playground/Message.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 22
+    }
+  },
+  "packages/ui/src/components/Common/Playground/MessageActionsBar.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Common/Playground/MessageSource.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    },
     "@typescript-eslint/no-unused-expressions": {
       "count": 3
     }
   },
+  "packages/ui/src/components/Common/Playground/MessageSourcePopup.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/Playground/MessageSourcesSection.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
+    }
+  },
+  "packages/ui/src/components/Common/Playground/PlaygroundUserMessage.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Common/Playground/message-types.ts": {
     "@typescript-eslint/no-empty-object-type": {
+      "count": 1
+    },
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Common/Playground/message-usage.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/components/Common/Playground/useMessageState.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
+    }
+  },
+  "packages/ui/src/components/Common/PromptAssist/PromptAssistMenu.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/PromptAssist/PromptAssistPanel.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/PromptAssist/__tests__/PromptAssistPanel.test.tsx": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Common/PromptInsertModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/PromptSearch.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/QuickChatHelper/QuickChatHelperModal.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/QuickChatHelper/QuickChatInput.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/QuickChatHelper/popout-state.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/QuickIngest/FloatingProgressWidget.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/QuickIngest/ResultsPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
       "count": 1
     }
   },
@@ -40,10 +247,71 @@
   "packages/ui/src/components/Common/QuickIngest/useIngestSSE.ts": {
     "no-restricted-syntax": {
       "count": 1
+    },
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/QuickIngestInspectorDrawer.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/QuickIngestModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 14
+    }
+  },
+  "packages/ui/src/components/Common/QuickIngestWizardModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 12
+    }
+  },
+  "packages/ui/src/components/Common/Settings/ActorEditor.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/components/Common/Settings/ActorPopout.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/Settings/CurrentChatModelSettings.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/Settings/LlamaCppAdvancedControls.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Common/Settings/LorebookDebugPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Common/Settings/ThemeAdvancedEditor.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/Settings/tabs/ModelBasicsTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
     }
   },
   "packages/ui/src/components/Common/ShareModal.tsx": {
     "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/SplashScreen/SplashOverlay.tsx": {
+    "react-hooks/set-state-in-effect": {
       "count": 1
     }
   },
@@ -52,11 +320,50 @@
       "count": 1
     }
   },
+  "packages/ui/src/components/Common/SplashScreen/engine/useAnimationFrame.ts": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/TableBlock.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    },
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/TtsJobProgress.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/TutorialGuide.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Common/TutorialRunner.tsx": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Common/Workflow/WorkflowLanding.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Common/Workflow/steps/AnalyzeBookWorkflow.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    },
     "no-restricted-imports": {
       "count": 1
     },
     "no-restricted-syntax": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
       "count": 1
     }
   },
@@ -71,11 +378,37 @@
     }
   },
   "packages/ui/src/components/Common/hooks/useIngestOptions.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 33
+    },
     "no-restricted-syntax": {
       "count": 4
     }
   },
+  "packages/ui/src/components/Common/hooks/useIngestPresets.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Common/hooks/useIngestQueue.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/components/Common/hooks/useIngestResults.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/components/Common/hooks/useIngestWizardFlow.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/ContentReview/ContentReviewPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 23
+    },
     "no-restricted-imports": {
       "count": 2
     },
@@ -83,11 +416,74 @@
       "count": 7
     }
   },
+  "packages/ui/src/components/DocumentWorkspace/DocumentViewer/EpubViewer/EpubSearch.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/DocumentWorkspace/DocumentViewer/EpubViewer/index.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
   "packages/ui/src/components/DocumentWorkspace/DocumentWorkspacePage.tsx": {
     "no-restricted-imports": {
       "count": 1
     },
     "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/DocumentWorkspace/RightPanel/AnnotationsPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/DocumentWorkspace/RightPanel/QuizPanel.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/DocumentWorkspace/SyncStatusIndicator.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Flashcards/FlashcardsManager.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Flashcards/components/FlashcardEditDrawer.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Flashcards/hooks/useFlashcardsGenerateHandoff.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Flashcards/tabs/ImportExport/GeneratePanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Flashcards/tabs/ManageTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Folders/FolderPicker.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Folders/FolderToolbar.tsx": {
+    "@typescript-eslint/no-explicit-any": {
       "count": 1
     }
   },
@@ -111,7 +507,30 @@
       "count": 1
     }
   },
+  "packages/ui/src/components/Layouts/ChatHeader.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Layouts/Layout.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Layouts/QuickIngestButton.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Layouts/__tests__/Layout.shell-overrides.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Media/AnalysisEditModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -120,6 +539,9 @@
     }
   },
   "packages/ui/src/components/Media/AnalysisModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -128,6 +550,9 @@
     }
   },
   "packages/ui/src/components/Media/ContentEditModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    },
     "no-restricted-imports": {
       "count": 2
     },
@@ -135,7 +560,60 @@
       "count": 2
     }
   },
+  "packages/ui/src/components/Media/ContentViewer.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Media/ContentViewerActionModals.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Media/ContentViewerClaimsTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Media/ContentViewerDocumentIntelligenceSection.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
+    }
+  },
+  "packages/ui/src/components/Media/ContentViewerMetadataEditor.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Media/DiffViewModal.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Media/FilterPanel.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Media/MediaSectionNavigator.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Media/Pagination.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Media/ResultsList.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Media/VersionHistoryPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -143,7 +621,15 @@
       "count": 7
     }
   },
+  "packages/ui/src/components/Media/__tests__/embedded-media.memory.test.tsx": {
+    "react-hooks/refs": {
+      "count": 7
+    }
+  },
   "packages/ui/src/components/Media/hooks/useContentEditState.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 17
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -151,7 +637,15 @@
       "count": 4
     }
   },
+  "packages/ui/src/components/Media/hooks/useContentMetadata.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
   "packages/ui/src/components/Media/hooks/useContentViewerModals.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 42
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -159,15 +653,115 @@
       "count": 26
     }
   },
+  "packages/ui/src/components/Media/hooks/useReadingProgress.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Media/hooks/useTranscriptDisplay.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    },
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Media/read-along/MediaReadAlongPopover.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Media/read-along/MediaReadAlongTransport.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Media/read-along/useContentSelectionActions.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Media/resultInspectorTooltip.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Media/types.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Notes/NotesAttachmentsPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Notes/NotesConflictDiffModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Notes/NotesGraphCanvas.tsx": {
+    "react-hooks/refs": {
+      "count": 6
+    }
+  },
   "packages/ui/src/components/Notes/NotesManagerPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 28
+    },
     "no-restricted-imports": {
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 17
+      "count": 15
+    }
+  },
+  "packages/ui/src/components/Notes/NotesSidebar.tsx": {
+    "react-hooks/refs": {
+      "count": 9
+    }
+  },
+  "packages/ui/src/components/Notes/NotesTasksWorkspace.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/components/Notes/NotesTrashSearch.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Notes/hooks/__tests__/useNotesOffCanvasList.ax05.test.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Notes/hooks/__tests__/useNotesWikilinkRename.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Notes/hooks/useNotesAuthorityState.ts": {
+    "react-hooks/refs": {
+      "count": 9
+    }
+  },
+  "packages/ui/src/components/Notes/hooks/useNotesBulkRun.ts": {
+    "react-hooks/refs": {
+      "count": 1
     }
   },
   "packages/ui/src/components/Notes/hooks/useNotesEditorState.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 30
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -176,11 +770,27 @@
     }
   },
   "packages/ui/src/components/Notes/hooks/useNotesExport.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    },
     "no-restricted-syntax": {
       "count": 2
     }
   },
+  "packages/ui/src/components/Notes/hooks/useNotesGraphAuthorityScope.ts": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Notes/hooks/useNotesGraphSuggestions.tsx": {
+    "react-hooks/refs": {
+      "count": 10
+    }
+  },
   "packages/ui/src/components/Notes/hooks/useNotesImport.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -188,7 +798,15 @@
       "count": 2
     }
   },
+  "packages/ui/src/components/Notes/hooks/useNotesKeyboardNavigation.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Notes/hooks/useNotesKeywords.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 12
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -197,11 +815,32 @@
     }
   },
   "packages/ui/src/components/Notes/hooks/useNotesListManagement.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 49
+    },
     "no-restricted-imports": {
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 25
+      "count": 21
+    },
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Notes/hooks/useNotesListSaveRefresh.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Notes/hooks/useNotesSelectionReport.ts": {
+    "react-hooks/refs": {
+      "count": 9
+    }
+  },
+  "packages/ui/src/components/Notes/hooks/useNotesSemanticIndex.tsx": {
+    "react-hooks/refs": {
+      "count": 1
     }
   },
   "packages/ui/src/components/Notes/hooks/useNotesWikilinkRename.tsx": {
@@ -220,9 +859,29 @@
       "count": 2
     }
   },
+  "packages/ui/src/components/Notes/notes-manager-utils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 29
+    }
+  },
+  "packages/ui/src/components/Notes/notes-trash.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/ACPPlayground/ACPPermissionModal.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Option/ACPPlayground/ACPPlaygroundRecovery.tsx": {
     "no-restricted-syntax": {
       "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/ACPPlayground/ACPSessionCreateModal.tsx": {
+    "react-hooks/refs": {
+      "count": 6
     }
   },
   "packages/ui/src/components/Option/ACPPlayground/ACPWorkspacePanel.tsx": {
@@ -233,11 +892,37 @@
   "packages/ui/src/components/Option/ACPPlayground/index.tsx": {
     "no-restricted-syntax": {
       "count": 1
+    },
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Admin/ApiKeyManagementPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
     }
   },
   "packages/ui/src/components/Option/Admin/BillingDashboardPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 14
+    },
     "no-restricted-syntax": {
       "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Admin/DataOpsPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 35
+    }
+  },
+  "packages/ui/src/components/Option/Admin/MaintenancePage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 15
+    }
+  },
+  "packages/ui/src/components/Option/Admin/MlxAdminPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 9
     }
   },
   "packages/ui/src/components/Option/Admin/MonitoringDashboardPage.tsx": {
@@ -245,8 +930,69 @@
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/Admin/OrgsTeamsPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
   "packages/ui/src/components/Option/Admin/RateLimitingPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    },
     "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Admin/RbacEditorPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 23
+    }
+  },
+  "packages/ui/src/components/Option/Admin/RuntimeConfigPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/components/Option/Admin/ServerAdminPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/components/Option/Admin/ServerArgsEditor.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    },
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Admin/UsageAnalyticsPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 9
+    }
+  },
+  "packages/ui/src/components/Option/Admin/WatchlistsOversightPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Admin/WatchlistsPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 12
+    }
+  },
+  "packages/ui/src/components/Option/Admin/__tests__/LlamacppAdminPage.render-isolation.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Admin/__tests__/MonitoringDashboardPage.render-isolation.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Admin/admin-request-scope.ts": {
+    "react-hooks/refs": {
       "count": 1
     }
   },
@@ -263,14 +1009,98 @@
   "packages/ui/src/components/Option/AudioStudio/AudioStudioPage.tsx": {
     "no-restricted-imports": {
       "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/AudioStudio/AudioStudioSession.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/AudioStudio/SectionAudioEditor.tsx": {
+    "react-hooks/refs": {
+      "count": 15
     }
   },
   "packages/ui/src/components/Option/AudiobookStudio/ContentInput/ImportFromKnowledgeBase.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    },
     "no-restricted-imports": {
       "count": 1
     },
     "no-restricted-syntax": {
       "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/AudiobookStudio/Generation/GenerationPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/AudiobookStudio/Output/AudiobookPlayer.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/AudiobookStudio/ProjectManagement/ProjectListView.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/AudiobookStudio/ProjectManagement/ProjectMetadataForm.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Calendar/CalendarItemDrawer.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Characters/AvatarField.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Characters/CharacterDialogs.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 40
+    }
+  },
+  "packages/ui/src/components/Option/Characters/CharacterEditorForm.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Characters/CharacterGalleryCard.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Characters/CharacterListContent.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 41
+    }
+  },
+  "packages/ui/src/components/Option/Characters/CharacterPreview.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Characters/GenerateCharacterPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Characters/Manager.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 13
+    },
+    "react-hooks/immutability": {
+      "count": 3
     }
   },
   "packages/ui/src/components/Option/Characters/__tests__/CharacterExpressionImagesSection.test.tsx": {
@@ -281,22 +1111,69 @@
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/Characters/hooks/useCharacterBulkOps.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 18
+    }
+  },
   "packages/ui/src/components/Option/Characters/hooks/useCharacterCrud.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 61
+    },
     "no-restricted-syntax": {
       "count": 4
     }
   },
+  "packages/ui/src/components/Option/Characters/hooks/useCharacterData.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 23
+    }
+  },
+  "packages/ui/src/components/Option/Characters/hooks/useCharacterFiltering.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Characters/hooks/useCharacterImportQueue.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/components/Option/Characters/hooks/useCharacterInlineEdit.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/components/Option/Characters/hooks/useCharacterModalState.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
   "packages/ui/src/components/Option/Characters/hooks/useCharacterTagManagement.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    },
     "no-restricted-syntax": {
       "count": 2
     }
   },
+  "packages/ui/src/components/Option/Characters/hooks/useCharacterVersionHistory.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
   "packages/ui/src/components/Option/Characters/utils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 24
+    },
     "no-restricted-syntax": {
       "count": 2
     }
   },
   "packages/ui/src/components/Option/Chatbooks/ChatbooksPlaygroundPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 31
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -304,7 +1181,15 @@
       "count": 9
     }
   },
+  "packages/ui/src/components/Option/ChunkingPlayground/ChunkingTemplatesPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
   "packages/ui/src/components/Option/ChunkingPlayground/MediaSelector.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -312,7 +1197,15 @@
       "count": 2
     }
   },
+  "packages/ui/src/components/Option/ChunkingPlayground/SaveAsTemplateModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
   "packages/ui/src/components/Option/ChunkingPlayground/index.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 21
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -320,17 +1213,462 @@
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/Collections/Digests/DigestSchedulesPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Collections/Highlights/HighlightsList.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Collections/ReadingList/ReadingItemDetail.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 16
+    }
+  },
+  "packages/ui/src/components/Option/Collections/ReadingList/ReadingItemsList.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 9
+    }
+  },
+  "packages/ui/src/components/Option/Collections/Templates/TemplateEditor.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Collections/Templates/TemplatePreview.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Collections/Templates/TemplatesList.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Collections/index.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/CompanionHome/CompanionHomePage.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/DataTables/DataTablesList.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/DataTables/DataTablesPage.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/DataTables/EditableCell.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/DataTables/EditableDataTable.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
   "packages/ui/src/components/Option/DataTables/GenerationPanel.tsx": {
     "react-hooks/rules-of-hooks": {
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/DataTables/TablePreview.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/DictionaryStatsModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/DictionaryVersionHistoryModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/DictionaryActionsCell.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 9
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/DictionaryEntryCreateForm.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/DictionaryEntryEditForm.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/DictionaryEntryListSection.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/DictionaryEntryManager.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/DictionaryEntryToolsPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/DictionaryFormModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/DictionaryImportModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/DictionaryListSection.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/DictionaryManagerOverlays.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 15
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/DictionaryPreviewPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/DictionaryQuickAssignModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/DictionaryValidationPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/DictionaryValidationStatusCell.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/dictionaryEntryUtils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/dictionaryFormPayloadUtils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/dictionaryImportPreviewUtils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryDeactivationConfirmation.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryEntryCreate.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryEntryData.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryEntryEdit.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 12
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryEntryListTable.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryEntryManagerActions.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryEntryManagerRowTableActions.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryEntryManagerShortcutBindings.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryEntryManagerShortcuts.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryEntryManagerState.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryEntryRowOperations.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryEntryTableColumns.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 11
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryEntryTools.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryExportActions.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryFormManagement.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 17
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryImportExecution.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryImportFlow.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryImportMutation.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryImportState.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryInlineEdit.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryListData.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 12
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryManagerAvailabilityColumns.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 11
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryManagerColumns.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryManagerDataFlows.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryManagerDialogs.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryManagerEnvironment.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryManagerFocusRestoration.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryManagerFormDialogs.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryManagerListSectionProps.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryManagerOverlayProps.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 15
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryManagerRowActionControls.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryManagerValidationColumns.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryManagerWorkflows.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryManagerWorkspaceControls.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryPreviewDrafts.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryRegexSafetyValidation.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryRowActions.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 12
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryTableColumns.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 34
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useDictionaryValidationAndActivation.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/components/useValidationRowHighlight.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Dictionaries/importValidationUtils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Evaluations/EvaluationsPage.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Evaluations/components/CreateEvaluationWizard.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Evaluations/components/DatasetUpload.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Evaluations/components/JsonEditor.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Evaluations/components/VisualSpecBuilder.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 9
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Evaluations/hooks/useDatasets.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/components/Option/Evaluations/hooks/useEvaluations.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/components/Option/Evaluations/hooks/useHistory.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Evaluations/hooks/useRecipes.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 9
+    }
+  },
+  "packages/ui/src/components/Option/Evaluations/hooks/useRuns.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 14
+    }
+  },
+  "packages/ui/src/components/Option/Evaluations/hooks/useSyntheticEval.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
+    }
+  },
+  "packages/ui/src/components/Option/Evaluations/hooks/useWebhooks.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
   "packages/ui/src/components/Option/Evaluations/tabs/DatasetsTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    },
     "no-restricted-syntax": {
       "count": 1
     }
   },
   "packages/ui/src/components/Option/Evaluations/tabs/EvaluationsTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    },
     "no-restricted-syntax": {
       "count": 2
     }
@@ -341,13 +1679,25 @@
     }
   },
   "packages/ui/src/components/Option/Evaluations/tabs/RecipesTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 33
+    },
     "no-restricted-syntax": {
       "count": 3
+    },
+    "react-hooks/refs": {
+      "count": 2
     }
   },
   "packages/ui/src/components/Option/Evaluations/tabs/RunsTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
     "no-restricted-syntax": {
       "count": 2
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 3
     }
   },
   "packages/ui/src/components/Option/Evaluations/tabs/SyntheticReviewTab.tsx": {
@@ -356,6 +1706,9 @@
     }
   },
   "packages/ui/src/components/Option/Evaluations/tabs/WebhooksTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    },
     "no-restricted-syntax": {
       "count": 1
     }
@@ -365,14 +1718,80 @@
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/Evaluations/tabs/recipe-configs/EmbeddingsModelSelectionConfig.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 13
+    }
+  },
+  "packages/ui/src/components/Option/Evaluations/tabs/recipe-configs/RagAnswerQualityConfig.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 31
+    }
+  },
   "packages/ui/src/components/Option/Evaluations/tabs/recipe-configs/RagRetrievalTuningConfig.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 59
+    },
     "no-extra-boolean-cast": {
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/Evaluations/utils/evalSpecSchemas.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Evaluations/utils/metricsFormatter.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
   "packages/ui/src/components/Option/Integrations/IntegrationManagementPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    },
     "no-restricted-syntax": {
       "count": 7
+    }
+  },
+  "packages/ui/src/components/Option/Integrations/IntegrationPolicyPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Items/ItemsWorkspace.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/components/Option/KanbanPlayground/BoardBrowser.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/KanbanPlayground/BoardView.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/KanbanPlayground/CardDetailPanel.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/KanbanPlayground/ImportPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/KanbanPlayground/KanbanScope.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Knowledge/index.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
     }
   },
   "packages/ui/src/components/Option/KnowledgeQA/ConversationThread.tsx": {
@@ -380,9 +1799,40 @@
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/KnowledgeQA/ExportDialog.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/KnowledgeQA/HistorySidebar.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Option/KnowledgeQA/KnowledgeQAProvider.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 9
+    },
     "no-restricted-syntax": {
       "count": 5
+    },
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/KnowledgeQA/SearchBar.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/KnowledgeQA/SettingsPanel/index.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/KnowledgeQA/__tests__/FollowUpInput.accessibility.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
     }
   },
   "packages/ui/src/components/Option/KnowledgeQA/__tests__/KnowledgeQAProvider.answer-length.test.tsx": {
@@ -403,6 +1853,19 @@
   "packages/ui/src/components/Option/KnowledgeQA/__tests__/KnowledgeQAProvider.query-debounce.test.tsx": {
     "react-hooks/globals": {
       "count": 1
+    },
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/KnowledgeQA/empty/KnowledgeReadyState.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/KnowledgeQA/evidence/EvidenceRail.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
     }
   },
   "packages/ui/src/components/Option/KnowledgeQA/hooks/useCitationPersistence.ts": {
@@ -410,18 +1873,56 @@
       "count": 4
     }
   },
+  "packages/ui/src/components/Option/KnowledgeQA/hooks/useLayoutMode.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Option/KnowledgeQA/hooks/useSearchHistory.ts": {
     "no-restricted-syntax": {
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/KnowledgeQA/index.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/KnowledgeQA/panels/AnswerWorkspace.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
   "packages/ui/src/components/Option/MCPHub/DeploymentDiagnosticsPanel.tsx": {
     "no-restricted-syntax": {
       "count": 3
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
     }
   },
   "packages/ui/src/components/Option/MCPHub/ExternalServersTab.tsx": {
     "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/ModelPlayground/DebugPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/ModelPlayground/ModelPlaygroundChat.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/ModelPlayground/__tests__/ModelPlayground.authority.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Models/AddUpdateModelSettings.tsx": {
+    "@typescript-eslint/no-explicit-any": {
       "count": 1
     }
   },
@@ -430,9 +1931,288 @@
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/ModerationPlayground/AdvancedPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/ModerationPlayground/BlocklistStudioPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    }
+  },
+  "packages/ui/src/components/Option/ModerationPlayground/ModerationContextBar.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/ModerationPlayground/ModerationPlaygroundShell.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/ModerationPlayground/PolicySettingsPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/ModerationPlayground/TestSandboxPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/ModerationPlayground/UserOverridesPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 11
+    }
+  },
+  "packages/ui/src/components/Option/ModerationPlayground/hooks/useModerationSettings.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Onboarding/OnboardingConnectForm.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Playground/AgentPinnedDecisionSlot.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Playground/CharacterChatSessionsPanel.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Playground/ChatModelSelectorDropdown.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Playground/ComposerTextarea.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Playground/ContextFootprintPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Playground/InstructionsImprove.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Playground/InstructionsSheet.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Playground/Playground.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 12
+    }
+  },
+  "packages/ui/src/components/Option/Playground/PlaygroundChat.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 16
+    }
+  },
+  "packages/ui/src/components/Option/Playground/PlaygroundCompareCluster.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 22
+    }
+  },
+  "packages/ui/src/components/Option/Playground/PlaygroundComposerNotices.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Playground/PlaygroundContextWindowModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/components/Option/Playground/PlaygroundConversationInspector.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Playground/PlaygroundForm.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 18
+    }
+  },
+  "packages/ui/src/components/Option/Playground/PlaygroundImageGenModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Playground/PlaygroundKnowledgeSection.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/components/Option/Playground/PlaygroundMcpSettingsModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Playground/PlaygroundRawRequestModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Playground/PlaygroundSendControl.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Playground/PlaygroundStartupTemplateModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Playground/SessionInsightsPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Playground/WatchlistChatHandoffBanner.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Playground/__tests__/Playground.coordinator.integration.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Playground/__tests__/Playground.search.integration.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Playground/__tests__/PlaygroundForm.openui-mode.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Playground/__tests__/PlaygroundForm.role-play-starter.integration.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Playground/__tests__/sidepanel-chat-handoff-import.test.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Playground/compare-interoperability.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Playground/compare-preflight.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Playground/composer-draft-events.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Playground/hooks/useComposerInput.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 16
+    }
+  },
+  "packages/ui/src/components/Option/Playground/hooks/useContextWindow.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    }
+  },
+  "packages/ui/src/components/Option/Playground/hooks/useModelComparison.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/components/Option/Playground/hooks/useModelSelectorOpenRequests.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Playground/hooks/usePlaygroundAttachments.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Playground/hooks/usePlaygroundContextItems.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/components/Option/Playground/hooks/usePlaygroundImageGen.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Playground/hooks/usePlaygroundPersistence.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 12
+    }
+  },
+  "packages/ui/src/components/Option/Playground/hooks/usePlaygroundQueueManagement.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 12
+    }
+  },
   "packages/ui/src/components/Option/Playground/hooks/usePlaygroundRawPreview.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    },
     "no-restricted-syntax": {
       "count": 8
+    }
+  },
+  "packages/ui/src/components/Option/Playground/hooks/usePlaygroundSettings.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/components/Option/Playground/hooks/usePlaygroundSubmit.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 16
+    }
+  },
+  "packages/ui/src/components/Option/Playground/hooks/usePlaygroundVoiceChat.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/components/Option/Playground/hooks/usePromptTemplates.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    },
+    "react-hooks/immutability": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Playground/hooks/useSidepanelChatHandoffImport.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/PresentationStudio/ExtensionStartPanel.tsx": {
+    "react-hooks/refs": {
+      "count": 1
     }
   },
   "packages/ui/src/components/Option/PresentationStudio/PresentationStudioIndex.tsx": {
@@ -440,13 +2220,31 @@
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/PresentationStudio/StandaloneHtmlSourceEditor.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
   "packages/ui/src/components/Option/PresentationStudio/StandaloneHtmlWorkspace.tsx": {
     "no-restricted-imports": {
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/PresentationStudio/__tests__/PresentationStudioPage.offline-standalone.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Option/PresentationStudio/__tests__/StandaloneHtmlSourceEditor.test.tsx": {
     "react-hooks/globals": {
+      "count": 1
+    },
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/PresentationStudio/__tests__/StandaloneHtmlWorkspace.test.tsx": {
+    "react-hooks/immutability": {
       "count": 1
     }
   },
@@ -456,8 +2254,41 @@
     }
   },
   "packages/ui/src/components/Option/PresentationStudio/standalone-html-outline.worker.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    },
     "no-control-regex": {
       "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/ConflictResolutionModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/ProjectSelector.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/PromptDrawer.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/PromptEditorAssistTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/PromptFewShotEditor.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/PromptFullPageEditor.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
     }
   },
   "packages/ui/src/components/Option/Prompt/PromptListTable.tsx": {
@@ -465,12 +2296,228 @@
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/Prompt/Structured/StructuredPromptEditor.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/Evaluations/CreateEvaluationWizard.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/Evaluations/EvaluationDetailPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/Evaluations/EvaluationsTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/Optimizations/CompareStrategiesModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/Optimizations/CreateOptimizationWizard.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/Optimizations/OptimizationProgressPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/Optimizations/OptimizationsTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/Projects/ProjectFormModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/Projects/ProjectsTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/Prompts/ExecutePlayground.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/Prompts/PromptEditorDrawer.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/Prompts/StudioPromptsTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/Prompts/VersionHistoryDrawer.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/StudioTabContainer.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/TestCases/TestCaseBulkPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/TestCases/TestCaseFormModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/TestCases/TestCaseGenerateModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/TestCases/TestCaseRunModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/Studio/TestCases/TestCasesTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
   "packages/ui/src/components/Option/Prompt/__tests__/StudioTabContainer.stage6-navigation.test.tsx": {
     "@typescript-eslint/no-this-alias": {
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/Prompt/custom-prompts-utils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/hooks/usePromptBulkActions.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 12
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/hooks/usePromptCollections.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/hooks/usePromptEditor.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 19
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/hooks/usePromptFilteredData.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 13
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/hooks/usePromptImportExport.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    },
+    "react-hooks/refs": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/hooks/usePromptInteractions.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 17
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/hooks/usePromptSync.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/hooks/usePromptUtilities.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/index.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 21
+    },
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/prompt-collections-utils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/prompt-import-error-utils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Prompt/structured-prompt-utils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/components/Option/ResearchWorkspace/ChatPane/index.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
+    }
+  },
+  "packages/ui/src/components/Option/ResearchWorkspace/EvidenceDrawer.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/components/Option/ResearchWorkspace/SourcesPane/AddSourceModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/ResearchWorkspace/SourcesPane/DiscoverPapersTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    }
+  },
+  "packages/ui/src/components/Option/ResearchWorkspace/SourcesPane/ZoteroLibrarySection.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/ResearchWorkspace/StudioPane/ArtifactModalContent.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Option/ResearchWorkspace/StudioPane/QuickNotesSection.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    },
     "no-restricted-imports": {
       "count": 2
     },
@@ -478,13 +2525,38 @@
       "count": 8
     }
   },
+  "packages/ui/src/components/Option/ResearchWorkspace/StudioPane/StudioHistoryDialog.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/ResearchWorkspace/StudioPane/hooks/useArtifactGeneration.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
   "packages/ui/src/components/Option/ResearchWorkspace/StudioPane/hooks/useQuizParsing.tsx": {
     "@typescript-eslint/no-empty-object-type": {
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/ResearchWorkspace/StudioPane/hooks/useStudioDerivedState.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/ResearchWorkspace/StudioPane/index.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Option/ResearchWorkspace/WorkspaceAgentTaskHandoffModal.tsx": {
     "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/ResearchWorkspace/WorkspaceSandboxDiagnosticsPanel.tsx": {
+    "react-hooks/set-state-in-effect": {
       "count": 1
     }
   },
@@ -496,7 +2568,36 @@
       "count": 2
     }
   },
+  "packages/ui/src/components/Option/STT/ComparisonPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/STT/InlineSettingsPanel.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/STT/RecordingStrip.tsx": {
+    "react-hooks/refs": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/ScheduledTasks/ReminderScheduleControls.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Option/ScheduledTasks/ScheduledTasksPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    },
     "no-restricted-syntax": {
       "count": 1
     }
@@ -514,9 +2615,42 @@
       "count": 4
     }
   },
+  "packages/ui/src/components/Option/Settings/ImageGenerationSettings.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Settings/SSTSettings.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Settings/TldwBillingSettings.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/Settings/evaluations.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
   "packages/ui/src/components/Option/Settings/health-status.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    },
     "no-restricted-syntax": {
       "count": 8
+    }
+  },
+  "packages/ui/src/components/Option/Settings/health-summary.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/Settings/prompt-studio.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
     }
   },
   "packages/ui/src/components/Option/Settings/server-health-probe.ts": {
@@ -524,7 +2658,15 @@
       "count": 2
     }
   },
+  "packages/ui/src/components/Option/Settings/tldw-settings-tabs.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Option/Settings/tldw.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 28
+    },
     "no-restricted-imports": {
       "count": 2
     },
@@ -533,6 +2675,9 @@
     }
   },
   "packages/ui/src/components/Option/Setup/hooks/useAudioInstaller.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -545,13 +2690,28 @@
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/Sidebar.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Option/Skills/Manager.tsx": {
     "no-restricted-syntax": {
       "count": 2
     }
   },
+  "packages/ui/src/components/Option/Skills/SkillDrawer.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
   "packages/ui/src/components/Option/Skills/SkillsWorkspace.tsx": {
     "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Sources/SourceForm.tsx": {
+    "@typescript-eslint/no-explicit-any": {
       "count": 1
     }
   },
@@ -566,12 +2726,55 @@
     }
   },
   "packages/ui/src/components/Option/Speech/SpeechPlaygroundPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 14
+    },
     "no-restricted-syntax": {
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/Speech/TtsOutputTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/TTS/TtsPlaygroundPage.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Watchlists/DiscoveryChat/VerifiedFeedCard.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Watchlists/JobsTab/JobPreviewModal.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Watchlists/JobsTab/SchedulePicker.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
   "packages/ui/src/components/Option/Watchlists/OutputsTab/OutputPreviewDrawer.tsx": {
     "no-restricted-syntax": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Watchlists/RunsTab/run-notifications.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Watchlists/SourcesTab/SourceFormModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Watchlists/SourcesTab/SourceSeenDrawer.tsx": {
+    "@typescript-eslint/no-explicit-any": {
       "count": 2
     }
   },
@@ -583,8 +2786,136 @@
       "count": 1
     }
   },
+  "packages/ui/src/components/Option/Watchlists/TemplatesTab/TemplateEditor.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Watchlists/TemplatesTab/TemplatePreviewPane.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/Watchlists/shared/WatchlistsCatalog.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Watchlists/shared/WatchlistsCommandPalette.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Watchlists/shared/useWatchlistDraft.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Watchlists/shared/useWatchlistsViewport.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Watchlists/shared/watchlists-error.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/Workspaces/useWorkspaceDirectoryDetails.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Option/WorldBooks/Manager.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 95
+    },
     "@typescript-eslint/no-non-null-asserted-optional-chain": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/WorldBooks/WorldBookDetailPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 19
+    }
+  },
+  "packages/ui/src/components/Option/WorldBooks/WorldBookEntryManager.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 40
+    }
+  },
+  "packages/ui/src/components/Option/WorldBooks/WorldBookForm.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/WorldBooks/WorldBookListPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 21
+    }
+  },
+  "packages/ui/src/components/Option/WorldBooks/WorldBookTestMatchingModal.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/components/Option/WorldBooks/hooks/useWorldBookBulkActions.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    }
+  },
+  "packages/ui/src/components/Option/WorldBooks/hooks/useWorldBookFiltering.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    }
+  },
+  "packages/ui/src/components/Option/WorldBooks/hooks/useWorldBookImportExport.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 14
+    }
+  },
+  "packages/ui/src/components/Option/WorldBooks/worldBookEntryUtils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/WorldBooks/worldBookFormUtils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/components/Option/WorldBooks/worldBookGlobalStatsUtils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/WorldBooks/worldBookInteropUtils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/components/Option/WorldBooks/worldBookManagerUtils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/WorldBooks/worldBookRelationshipUtils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Option/WorldBooks/worldBookStatsUtils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/WritingPlayground/WritingActionBar.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Option/WritingPlayground/WritingAnnotationsTab.tsx": {
+    "react-hooks/refs": {
       "count": 1
     }
   },
@@ -599,6 +2930,11 @@
   "packages/ui/src/components/Option/WritingPlayground/hooks/useWritingInspectorPanels.ts": {
     "no-unsafe-finally": {
       "count": 2
+    }
+  },
+  "packages/ui/src/components/Option/WritingPlayground/hooks/useWritingRevisions.ts": {
+    "react-hooks/refs": {
+      "count": 1
     }
   },
   "packages/ui/src/components/Option/WritingPlayground/index.tsx": {
@@ -627,11 +2963,17 @@
     }
   },
   "packages/ui/src/components/PersonaGarden/PoliciesPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
     "no-restricted-syntax": {
       "count": 2
     }
   },
   "packages/ui/src/components/PersonaGarden/ScopesPanel.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
     "no-restricted-syntax": {
       "count": 2
     }
@@ -639,6 +2981,54 @@
   "packages/ui/src/components/PersonaGarden/TestLabPanel.tsx": {
     "no-restricted-syntax": {
       "count": 1
+    }
+  },
+  "packages/ui/src/components/Quiz/hooks/useQuizTimer.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Quiz/osce/OscePracticePanel.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Quiz/osce/OsceStationEditor.tsx": {
+    "react-hooks/refs": {
+      "count": 9
+    }
+  },
+  "packages/ui/src/components/Quiz/tabs/ManageTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Quiz/tabs/TakeQuizTab.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Review/InContentSearch.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Review/MediaReviewPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Review/MediaReviewReadingPane.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    }
+  },
+  "packages/ui/src/components/Review/MediaReviewResultsList.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
     }
   },
   "packages/ui/src/components/Review/MediaTrashPage.tsx": {
@@ -650,6 +3040,9 @@
     }
   },
   "packages/ui/src/components/Review/ReviewPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 95
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -658,6 +3051,9 @@
     }
   },
   "packages/ui/src/components/Review/ViewMediaPage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -673,6 +3069,9 @@
   "packages/ui/src/components/Review/__tests__/MediaReviewPage.stage3.search-filter-sort.test.tsx": {
     "@typescript-eslint/no-require-imports": {
       "count": 2
+    },
+    "react-hooks/refs": {
+      "count": 1
     }
   },
   "packages/ui/src/components/Review/__tests__/MediaReviewPage.stage4.stack-virtualization.test.tsx": {
@@ -711,6 +3110,9 @@
     }
   },
   "packages/ui/src/components/Review/hooks/useMediaNavigationState.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 13
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -719,6 +3121,9 @@
     }
   },
   "packages/ui/src/components/Review/hooks/useMediaReviewActions.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 16
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -726,15 +3131,29 @@
       "count": 6
     }
   },
+  "packages/ui/src/components/Review/hooks/useMediaReviewState.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
   "packages/ui/src/components/Review/hooks/useMediaSearch.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 24
+    },
     "no-restricted-imports": {
       "count": 1
     },
     "no-restricted-syntax": {
       "count": 5
+    },
+    "react-hooks/refs": {
+      "count": 1
     }
   },
   "packages/ui/src/components/Review/hooks/useMediaSelection.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 37
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -742,9 +3161,44 @@
       "count": 21
     }
   },
+  "packages/ui/src/components/Review/hooks/useMediaViewPreferences.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Review/media-review-types.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
   "packages/ui/src/components/Review/mediaMetadataSearchRequest.ts": {
     "no-restricted-syntax": {
       "count": 1
+    }
+  },
+  "packages/ui/src/components/Review/usePromptSearch.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Select/index.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Sidepanel/Chat/ArtifactsPanel.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Sidepanel/Chat/RagSearchBar.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 21
+    }
+  },
+  "packages/ui/src/components/Sidepanel/Chat/SourceFeedback.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
     }
   },
   "packages/ui/src/components/Sidepanel/Chat/ToolCallBlock.tsx": {
@@ -752,8 +3206,163 @@
       "count": 1
     }
   },
+  "packages/ui/src/components/Sidepanel/Chat/__tests__/CharacterSelect.has-active-chat.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Sidepanel/Chat/form.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
+    }
+  },
+  "packages/ui/src/components/Sidepanel/Chat/hooks/useRagResultsDisplay.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Sidepanel/Chat/hooks/useRagSearchState.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/components/Sidepanel/Chat/useSidepanelRecentChats.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/Sidepanel/Settings/CitationDictionarySettings.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/StudySuggestions/hooks/useStudySuggestions.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/components/Timeline/GraphCanvas.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 17
+    }
+  },
+  "packages/ui/src/components/WorkflowEditor/ExecutionPanel.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/WorkflowEditor/NodePalette.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/WorkflowEditor/WorkflowCanvas.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/WorkflowEditor/dynamic-options.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
+    }
+  },
+  "packages/ui/src/components/WorkflowEditor/schema-utils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/a11y/MenuButton.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/components/ui/state/ActionGroup.tsx": {
+    "react-hooks/refs": {
+      "count": 6
+    }
+  },
   "packages/ui/src/context/index.tsx": {
     "no-redeclare": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/db/dexie/chat.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/db/dexie/helpers.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/db/dexie/history-selection.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/db/dexie/types.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 15
+    }
+  },
+  "packages/ui/src/db/index.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/entries/background-session-store.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/entries/background.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 121
+    }
+  },
+  "packages/ui/src/entries/copilot-popup.content.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/entries/shared/apps.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/entries/shared/background-init.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/entries/shared/options-app.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/entries/shared/route-leave-prompt.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/entries/shared/router-utils.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/hooks/__tests__/smart-scroll-fixture.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/hooks/__tests__/useComposerDockHeight.test.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/hooks/__tests__/useLoadLocalConversation.test.tsx": {
+    "react-hooks/immutability": {
       "count": 1
     }
   },
@@ -767,9 +3376,34 @@
       "count": 1
     }
   },
-  "packages/ui/src/hooks/chat-modes/__tests__/chatModePipeline.history-admission.test.ts": {
-    "require-yield": {
+  "packages/ui/src/hooks/chat-helper/index.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/hooks/chat-modes/chatModePipeline.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/hooks/chat-modes/continueChatMode.ts": {
+    "@typescript-eslint/no-explicit-any": {
       "count": 1
+    }
+  },
+  "packages/ui/src/hooks/chat-modes/documentChatMode.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/hooks/chat-modes/normalChatMode.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    }
+  },
+  "packages/ui/src/hooks/chat/__tests__/quick-prompt-insertion.visibility.test.tsx": {
+    "react-hooks/refs": {
+      "count": 6
     }
   },
   "packages/ui/src/hooks/chat/__tests__/useCharacterChatMode.watchdog.test.ts": {
@@ -777,9 +3411,62 @@
       "count": 1
     }
   },
+  "packages/ui/src/hooks/chat/__tests__/useChatActions.character.integration.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/hooks/chat/__tests__/useHistorySelection.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/hooks/chat/personaServerChat.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/hooks/chat/useCharacterChatMode.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 13
+    }
+  },
+  "packages/ui/src/hooks/chat/useChatActions.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 11
+    }
+  },
+  "packages/ui/src/hooks/chat/useChatHistoryFreshness.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/hooks/chat/useDynamicUIActionBridge.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/hooks/chat/useFileUpload.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/hooks/chat/useKeepInterruptedHistoryTurns.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
   "packages/ui/src/hooks/chat/useMessageOperations.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
     "no-extra-boolean-cast": {
       "count": 1
+    }
+  },
+  "packages/ui/src/hooks/chat/useServerChatLoader.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
     }
   },
   "packages/ui/src/hooks/document-workspace/__tests__/useDocumentTTS.test.tsx": {
@@ -827,14 +3514,57 @@
       "count": 1
     }
   },
+  "packages/ui/src/hooks/document-workspace/usePdfSearch.ts": {
+    "react-hooks/refs": {
+      "count": 15
+    }
+  },
   "packages/ui/src/hooks/document-workspace/useReadingProgress.ts": {
     "no-restricted-imports": {
       "count": 1
     }
   },
+  "packages/ui/src/hooks/handlers/messageHandlers.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/hooks/playground/modelSelectorUtils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/hooks/playground/useComposerTokens.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/hooks/playground/useImageBackend.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/hooks/playground/useMcpToolsControl.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
   "packages/ui/src/hooks/playground/useModelSelector.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 26
+    },
     "no-restricted-imports": {
       "count": 1
+    }
+  },
+  "packages/ui/src/hooks/use-ingestion-sources.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/hooks/useActorWorldBooks.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
     }
   },
   "packages/ui/src/hooks/useAudioStudioGeneration.tsx": {
@@ -847,14 +3577,62 @@
       "count": 1
     }
   },
+  "packages/ui/src/hooks/useBackgroundMessage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/hooks/useCharacterGeneration.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
   "packages/ui/src/hooks/useCharacterGreetingStart.ts": {
     "no-restricted-imports": {
       "count": 1
     }
   },
+  "packages/ui/src/hooks/useChatMoodBadgePreference.ts": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
   "packages/ui/src/hooks/useComparisonTranscribe.ts": {
     "no-restricted-imports": {
       "count": 2
+    }
+  },
+  "packages/ui/src/hooks/useFeedback.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/hooks/useFlashcardsGenerateTransfer.ts": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/hooks/useFormDraft.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/hooks/useImplicitFeedback.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/hooks/useKeyboardShortcuts.ts": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/hooks/useLoadLocalConversation.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
     }
   },
   "packages/ui/src/hooks/useMediaCapabilities.ts": {
@@ -867,12 +3645,33 @@
       "count": 1
     }
   },
+  "packages/ui/src/hooks/useMediaQuery.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/hooks/useMediaReadingProgress.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/hooks/useMessage.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 19
+    }
+  },
   "packages/ui/src/hooks/useMultiRenderState.ts": {
     "no-restricted-imports": {
       "count": 3
     }
   },
   "packages/ui/src/hooks/useOmniSearchDeps.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 9
+    },
     "no-restricted-imports": {
       "count": 1
     }
@@ -887,12 +3686,58 @@
       "count": 3
     }
   },
+  "packages/ui/src/hooks/useRecipePersistenceOwner.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/hooks/useServerDictation.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/hooks/useSidepanelInit.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/hooks/useSimpleForm.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/hooks/useSmartScroll.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/hooks/useSpeechRecognition.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 9
+    },
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
   "packages/ui/src/hooks/useSplashScreen.ts": {
     "no-restricted-imports": {
       "count": 1
     }
   },
+  "packages/ui/src/hooks/useTldwModels.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/hooks/useTldwStt.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
   "packages/ui/src/hooks/useTranscriptionModelsCatalog.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
     "no-restricted-imports": {
       "count": 1
     }
@@ -902,32 +3747,85 @@
       "count": 1
     }
   },
+  "packages/ui/src/hooks/useVoiceChatStream.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
   "packages/ui/src/hooks/useWorkflowSuggestions.ts": {
     "no-restricted-imports": {
       "count": 1
     }
   },
+  "packages/ui/src/hooks/utils/messageHelpers.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/models/ChatTldw.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/models/utils/chrome.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/routes/__tests__/option-watchlists.route-state.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/routes/hooks/useNotesRouteAddress.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
   "packages/ui/src/routes/hooks/usePersonaAnalytics.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
     "no-restricted-syntax": {
       "count": 2
     }
   },
   "packages/ui/src/routes/hooks/usePersonaGovernanceContext.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
     "no-restricted-syntax": {
       "count": 1
     }
   },
+  "packages/ui/src/routes/hooks/usePersonaIncomingPayload.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
   "packages/ui/src/routes/hooks/usePersonaLiveSession.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 22
+    },
     "no-restricted-syntax": {
       "count": 9
     }
   },
   "packages/ui/src/routes/hooks/usePersonaSetupOrchestrator.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 27
+    },
     "no-restricted-syntax": {
       "count": 8
     }
   },
   "packages/ui/src/routes/hooks/usePersonaStateDocs.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    },
     "no-restricted-syntax": {
       "count": 4
     },
@@ -938,9 +3836,25 @@
   "packages/ui/src/routes/sidepanel-agent.tsx": {
     "no-case-declarations": {
       "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/routes/sidepanel-chat-freshness.ts": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/routes/sidepanel-chat.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
     }
   },
   "packages/ui/src/routes/sidepanel-persona.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    },
     "no-restricted-syntax": {
       "count": 2
     }
@@ -958,32 +3872,122 @@
       "count": 1
     }
   },
+  "packages/ui/src/services/acp/client.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/services/actor-settings.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/services/agent/agent-loop.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/services/agent/types.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/services/api-send.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/services/auth-errors.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/services/background-helpers.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/services/background-proxy.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 15
+    }
+  },
+  "packages/ui/src/services/character-generation/CharacterGenerationService.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
   "packages/ui/src/services/chat-settings.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
     "no-restricted-imports": {
       "count": 1
     }
   },
+  "packages/ui/src/services/chunking.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 17
+    }
+  },
   "packages/ui/src/services/companion.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 15
+    },
     "no-restricted-syntax": {
       "count": 15
     }
   },
   "packages/ui/src/services/evaluations.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 74
+    },
     "no-restricted-syntax": {
       "count": 30
     }
   },
+  "packages/ui/src/services/feedback.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
   "packages/ui/src/services/flashcards.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
     "no-restricted-syntax": {
       "count": 2
     }
   },
-  "packages/ui/src/services/note-keywords.ts": {
-    "no-restricted-syntax": {
+  "packages/ui/src/services/kanban.ts": {
+    "@typescript-eslint/no-explicit-any": {
       "count": 3
     }
   },
+  "packages/ui/src/services/model-settings.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/services/moderation.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
+    }
+  },
+  "packages/ui/src/services/native/native-client.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/services/note-keywords.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
   "packages/ui/src/services/notes-studio.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    },
     "no-restricted-imports": {
       "count": 1
     },
@@ -992,13 +3996,51 @@
     }
   },
   "packages/ui/src/services/notifications.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 9
+    },
     "no-restricted-syntax": {
+      "count": 9
+    }
+  },
+  "packages/ui/src/services/persona-visual-assets.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/services/persona-visuals.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/services/prompt-studio.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 24
+    }
+  },
+  "packages/ui/src/services/prompt-sync.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/services/prompts-api.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/services/resource-client.ts": {
+    "@typescript-eslint/no-explicit-any": {
       "count": 9
     }
   },
   "packages/ui/src/services/response-envelope.ts": {
     "no-redeclare": {
       "count": 9
+    }
+  },
+  "packages/ui/src/services/settings/ui-settings.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
     }
   },
   "packages/ui/src/services/structured-prompt-transport.ts": {
@@ -1010,12 +4052,115 @@
     }
   },
   "packages/ui/src/services/studySuggestions.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    },
     "no-restricted-syntax": {
       "count": 4
     }
   },
+  "packages/ui/src/services/tldw-server.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
+    }
+  },
+  "packages/ui/src/services/tldw/TldwApiClient.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 184
+    }
+  },
+  "packages/ui/src/services/tldw/TldwAuth.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
+  "packages/ui/src/services/tldw/TldwChat.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/services/tldw/TldwMedia.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/services/tldw/audio-models.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/services/tldw/audio-voices.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/services/tldw/bounded-ttl-cache.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/services/tldw/client-utils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/services/tldw/collections-normalizers.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 11
+    }
+  },
   "packages/ui/src/services/tldw/conference-collections.ts": {
     "no-restricted-imports": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/services/tldw/data-tables.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 9
+    }
+  },
+  "packages/ui/src/services/tldw/domains/admin.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 173
+    }
+  },
+  "packages/ui/src/services/tldw/domains/characters.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 57
+    }
+  },
+  "packages/ui/src/services/tldw/domains/chat-rag.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 230
+    }
+  },
+  "packages/ui/src/services/tldw/domains/collections.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 82
+    }
+  },
+  "packages/ui/src/services/tldw/domains/media.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 66
+    }
+  },
+  "packages/ui/src/services/tldw/domains/models-audio.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 64
+    }
+  },
+  "packages/ui/src/services/tldw/domains/presentations.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 13
+    }
+  },
+  "packages/ui/src/services/tldw/domains/workspace-api.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 49
+    }
+  },
+  "packages/ui/src/services/tldw/embedding-collections.ts": {
+    "@typescript-eslint/no-explicit-any": {
       "count": 1
     }
   },
@@ -1024,24 +4169,111 @@
       "count": 1
     }
   },
+  "packages/ui/src/services/tldw/ingest-jobs-orchestrator.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 10
+    }
+  },
+  "packages/ui/src/services/tldw/mcp.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/services/tldw/media-paths.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/services/tldw/presentation-style.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
   "packages/ui/src/services/tldw/quick-ingest-batch.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 25
+    },
     "no-restricted-imports": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/services/tldw/quick-ingest-chunking.ts": {
+    "@typescript-eslint/no-explicit-any": {
       "count": 2
     }
   },
   "packages/ui/src/services/tldw/quick-ingest-session-reattach.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    },
     "no-restricted-imports": {
       "count": 1
     }
   },
+  "packages/ui/src/services/tldw/request-core.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 6
+    }
+  },
   "packages/ui/src/services/tldw/server-capabilities.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 19
+    },
     "no-restricted-syntax": {
       "count": 2
     }
   },
+  "packages/ui/src/services/tldw/setup-readiness.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/services/tldw/voice-cloning.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/services/tts-provider.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/services/tts.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
   "packages/ui/src/services/watchlists.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 85
+    },
     "no-restricted-syntax": {
       "count": 85
+    }
+  },
+  "packages/ui/src/services/web-clipper/content-extract.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/store/acp-sessions.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/store/actor.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/store/artifacts.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/store/data-tables.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
     }
   },
   "packages/ui/src/store/document-workspace.ts": {
@@ -1049,14 +4281,72 @@
       "count": 2
     }
   },
+  "packages/ui/src/store/evaluations.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/store/feedback.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/store/folder.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/store/index.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/store/model.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/store/notes-dock.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/store/option/types.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/store/persona-buddy-shell.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
   "packages/ui/src/store/persona-visual-runtime.ts": {
     "no-restricted-imports": {
       "count": 1
     }
   },
+  "packages/ui/src/store/playground-session.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/store/presentation-studio.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 13
+    }
+  },
   "packages/ui/src/store/quick-ingest-session.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    },
     "no-restricted-imports": {
       "count": 3
+    }
+  },
+  "packages/ui/src/store/ui-mode.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
     }
   },
   "packages/ui/src/store/workflow-editor.ts": {
@@ -1064,8 +4354,103 @@
       "count": 1
     }
   },
+  "packages/ui/src/store/workspace-api.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/store/workspace-bundle.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/types/actor.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/types/data-tables.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/types/epubjs.d.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 5
+    }
+  },
+  "packages/ui/src/types/index.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/types/kanban.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
+    }
+  },
+  "packages/ui/src/types/message.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/types/pa-tesseract.d.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/utils/actor.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/utils/antd-notification-compat.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "packages/ui/src/utils/build-llamacpp-server-args.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    }
+  },
+  "packages/ui/src/utils/chat-model-availability.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/utils/chat-model-validation.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/utils/clipboard.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/utils/content-review.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/utils/data-table-export.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
+  "packages/ui/src/utils/feedback.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
   "packages/ui/src/utils/flashcards-error-recovery-telemetry.ts": {
     "no-restricted-imports": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/utils/image-generation-chat.ts": {
+    "@typescript-eslint/no-explicit-any": {
       "count": 1
     }
   },
@@ -1075,8 +4460,16 @@
     }
   },
   "packages/ui/src/utils/marked/katex.tsx": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
     "@typescript-eslint/no-unsafe-function-type": {
       "count": 2
+    }
+  },
+  "packages/ui/src/utils/message-variants.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
     }
   },
   "packages/ui/src/utils/provider-registry.ts": {
@@ -1089,9 +4482,29 @@
       "count": 4
     }
   },
+  "packages/ui/src/utils/react-instance-check.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "packages/ui/src/utils/safe-storage.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "packages/ui/src/utils/sidepanel.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 4
+    }
+  },
   "packages/ui/src/utils/tts.ts": {
     "no-control-regex": {
       "count": 2
+    }
+  },
+  "packages/ui/src/utils/ui-diagnostics.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 7
     }
   }
 }
