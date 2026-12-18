@@ -9,8 +9,10 @@ import pathlib
 import re
 import time
 import uuid
-from functools import partial
-from typing import TYPE_CHECKING, Any
+from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
+from functools import partial, wraps
+from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 import anyio
 import tiktoken
@@ -332,7 +334,54 @@ async def _get_adapter_for_user(user: User, embedding_dim: int) -> VectorStoreAd
     return maybe
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+# Nested route calls (e.g. duplicate -> create) share this scope. The standalone
+# media import worker uses its own exit stack and never borrows a request adapter.
+_request_resources: ContextVar[tuple[contextlib.AsyncExitStack, dict[tuple[int, int], VectorStoreAdapter]] | None] = (
+    ContextVar("vector_store_request_resources", default=None)
+)
+
+
+def _owns_request_adapters(endpoint: Callable[_P, Awaitable[_R]]) -> Callable[_P, Awaitable[_R]]:
+    """Dispose every adapter acquired by the outermost route, including on cancellation."""
+
+    @wraps(endpoint)
+    async def run(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        if _request_resources.get() is not None:
+            return await endpoint(*args, **kwargs)
+        stack = contextlib.AsyncExitStack()
+        token = _request_resources.set((stack, {}))
+        try:
+            return await endpoint(*args, **kwargs)
+        finally:
+            _request_resources.reset(token)
+            with anyio.CancelScope(shield=True):
+                await stack.aclose()
+
+    return run
+
+
+async def _request_adapter(user: User, dimension: int) -> VectorStoreAdapter:
+    """Reuse initialized adapters for the same user object and embedding dimension."""
+    resources = _request_resources.get()
+    if resources is None:
+        raise RuntimeError("Vector store adapter requested outside a route scope")
+    stack, opened = resources
+    key = (id(user), dimension)
+    if key not in opened:
+        adapter = await _get_adapter_for_user(user, dimension)
+        # Some alternate factories reuse a single object or return a stateless adapter.
+        close = getattr(adapter, "close", None)
+        if callable(close) and all(adapter is not other for other in opened.values()):
+            stack.push_async_callback(close)
+        await adapter.initialize()
+        opened[key] = adapter
+    return opened[key]
+
+
 @router.post("/vector_stores", response_model=VectorStoreObject)
+@_owns_request_adapters
 async def create_vector_store(
     payload: VectorStoreCreate = Body(...),
     current_user: User = Depends(get_request_user),
@@ -344,8 +393,7 @@ async def create_vector_store(
     created = _now_ts()
     name = payload.name or store_id
 
-    adapter = await _get_adapter_for_user(current_user, payload.dimensions)
-    await adapter.initialize()
+    adapter = await _request_adapter(current_user, payload.dimensions)
 
     # Enforce unique names per-user using meta DB, but ignore stale entries (no backing collection)
     uid = _auth_deps.resolve_user_id_for_request(
@@ -435,6 +483,7 @@ async def create_vector_store(
 
 
 @router.get("/vector_stores")
+@_owns_request_adapters
 async def list_vector_stores(
     current_user: User = Depends(get_request_user)
 ):
@@ -459,8 +508,7 @@ async def list_vector_stores(
         _vector_store_meta_db.init_meta_db(uid)
         meta_rows = _vector_store_meta_db.list_stores(uid)
         if meta_rows:
-            adapter = await _get_adapter_for_user(current_user, 1536)
-            await adapter.initialize()
+            adapter = await _request_adapter(current_user, 1536)
             stats_results = await asyncio.gather(
                 *[_stats_for(adapter, row['id']) for row in meta_rows]
             )
@@ -482,8 +530,7 @@ async def list_vector_stores(
         logger.warning("Meta DB list failed; falling back to Chroma-only")
     # Include any collections not in meta DB
     try:
-        adapter2 = await _get_adapter_for_user(current_user, 1536)
-        await adapter2.initialize()
+        adapter2 = await _request_adapter(current_user, 1536)
         fallback_names = [
             col_name for col_name in await adapter2.list_collections()
             if col_name not in used_ids
@@ -566,13 +613,13 @@ class VectorStoreUpdate(BaseModel):
 
 
 @router.patch("/vector_stores/{store_id}", response_model=VectorStoreObject)
+@_owns_request_adapters
 async def update_vector_store(
     store_id: str = Path(...),
     payload: VectorStoreUpdate = Body(...),
     current_user: User = Depends(get_request_user)
 ):
-    adapter = await _get_adapter_for_user(current_user, 1536)
-    await adapter.initialize()
+    adapter = await _request_adapter(current_user, 1536)
     try:
         stats = await adapter.get_collection_stats(store_id)
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
@@ -648,12 +695,12 @@ async def update_vector_store(
 
 
 @router.delete("/vector_stores/{store_id}")
+@_owns_request_adapters
 async def delete_vector_store(
     store_id: str = Path(...),
     current_user: User = Depends(get_request_user)
 ):
-    adapter = await _get_adapter_for_user(current_user, 1536)
-    await adapter.initialize()
+    adapter = await _request_adapter(current_user, 1536)
     await adapter.delete_collection(store_id)
     try:
         _vector_store_meta_db.delete_store(
@@ -672,6 +719,7 @@ async def delete_vector_store(
 
 
 @router.post("/vector_stores/{store_id}/vectors")
+@_owns_request_adapters
 async def upsert_vectors(
     store_id: str = Path(...),
     payload: UpsertVectorsRequest = Body(...),
@@ -688,8 +736,7 @@ async def upsert_vectors(
     registry_dim = _as_int(_STORE_DIMENSIONS.get(store_id))
 
     # Initialize adapter preferring the known/store dimension when available
-    adapter = await _get_adapter_for_user(current_user, (registry_dim or first_values_len or 1536))
-    await adapter.initialize()
+    adapter = await _request_adapter(current_user, (registry_dim or first_values_len or 1536))
 
     # Fetch stats (may be from real or fake adapter). Be tolerant if collection isn't created yet.
     try:
@@ -751,8 +798,7 @@ async def upsert_vectors(
 
     # Ensure adapter config matches the resolved dimension
     if getattr(adapter, 'config', None) and getattr(adapter.config, 'embedding_dim', None) != dim:
-        adapter = await _get_adapter_for_user(current_user, dim)
-        await adapter.initialize()
+        adapter = await _request_adapter(current_user, dim)
 
     # Prepare buffers
     ids: list[str] = []
@@ -856,6 +902,7 @@ class DuplicateStoreRequest(BaseModel):
 
 
 @router.post("/vector_stores/{store_id}/duplicate")
+@_owns_request_adapters
 async def duplicate_vector_store(
     store_id: str = Path(...),
     payload: DuplicateStoreRequest = Body(...),
@@ -877,8 +924,7 @@ async def duplicate_vector_store(
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
         pass
 
-    adapter = await _get_adapter_for_user(current_user, (payload.dimensions or 1536))
-    await adapter.initialize()
+    adapter = await _request_adapter(current_user, (payload.dimensions or 1536))
     try:
         src_stats = await adapter.get_collection_stats(store_id)
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
@@ -939,8 +985,7 @@ async def _copy_vector_pages(
         # Adjust adapter dimension if needed for this batch
         emb_dim = len(emb_list[0]) if emb_list and emb_list[0] else dim
         if emb_dim != adapter.config.embedding_dim:
-            adapter = await _get_adapter_for_user(current_user, emb_dim)
-            await adapter.initialize()
+            adapter = await _request_adapter(current_user, emb_dim)
         await adapter.upsert_vectors(dest_id, ids=ids_list, vectors=emb_list, documents=doc_list, metadatas=meta_list_existing)
         upserted += len(emb_list)
         offset += len(ids_list)
@@ -963,12 +1008,12 @@ class HNSWEfSearchRequest(BaseModel):
         Depends(RBAC_VECTOR_ADMIN),
     ],
 )
+@_owns_request_adapters
 async def get_index_info(
     store_id: str = Path(...),
     current_user: User = Depends(get_request_user),
 ):
-    adapter = await _get_adapter_for_user(current_user, 1536)
-    await adapter.initialize()
+    adapter = await _request_adapter(current_user, 1536)
     get_fn = getattr(adapter, 'get_index_info', None)
     if callable(get_fn):
         info = await get_fn(store_id)  # type: ignore[misc]
@@ -990,12 +1035,12 @@ async def get_index_info(
         Depends(RBAC_VECTOR_ADMIN),
     ],
 )
+@_owns_request_adapters
 async def set_hnsw_ef_search(
     payload: HNSWEfSearchRequest = Body(...),
     current_user: User = Depends(get_request_user),
 ):
-    adapter = await _get_adapter_for_user(current_user, 1536)
-    await adapter.initialize()
+    adapter = await _request_adapter(current_user, 1536)
     set_fn = getattr(adapter, 'set_ef_search', None)
     if callable(set_fn):
         value = set_fn(payload.ef_search)  # type: ignore[misc]
@@ -1019,13 +1064,13 @@ class RebuildIndexRequest(BaseModel):
         Depends(RBAC_VECTOR_ADMIN),
     ],
 )
+@_owns_request_adapters
 async def rebuild_index(
     store_id: str = Path(...),
     payload: RebuildIndexRequest = Body(...),
     current_user: User = Depends(get_request_user),
 ):
-    adapter = await _get_adapter_for_user(current_user, 1536)
-    await adapter.initialize()
+    adapter = await _request_adapter(current_user, 1536)
     rebuild_fn = getattr(adapter, 'rebuild_index', None)
     if not callable(rebuild_fn):
         raise HTTPException(status_code=400, detail="Index rebuild not supported for this backend")
@@ -1055,6 +1100,7 @@ class DeleteByFilterRequest(BaseModel):
         Depends(RBAC_VECTOR_ADMIN),
     ],
 )
+@_owns_request_adapters
 async def delete_by_filter(
     store_id: str = Path(...),
     payload: DeleteByFilterRequest = Body(...),
@@ -1093,8 +1139,7 @@ async def delete_by_filter(
     if not _is_safe_filter(payload.filter):
         # Match test expectation exactly
         raise HTTPException(status_code=400, detail="Filter cannot be empty")
-    adapter = await _get_adapter_for_user(current_user, 1536)
-    await adapter.initialize()
+    adapter = await _request_adapter(current_user, 1536)
     fn = getattr(adapter, 'delete_by_filter', None)
     if not callable(fn):
         raise HTTPException(status_code=400, detail="Delete by filter not supported for this backend")
@@ -1113,9 +1158,9 @@ async def delete_by_filter(
         Depends(RBAC_VECTOR_ADMIN),
     ],
 )
+@_owns_request_adapters
 async def vector_stores_health(current_user: User = Depends(get_request_user)):
-    adapter = await _get_adapter_for_user(current_user, 1536)
-    await adapter.initialize()
+    adapter = await _request_adapter(current_user, 1536)
     fn = getattr(adapter, 'health', None)
     if callable(fn):
         try:
@@ -1126,6 +1171,7 @@ async def vector_stores_health(current_user: User = Depends(get_request_user)):
 
 
 @router.get("/vector_stores/{store_id}/vectors")
+@_owns_request_adapters
 async def list_vectors(
     store_id: str = Path(...),
     limit: int = Query(50, gt=1, le=1000),
@@ -1151,8 +1197,7 @@ async def list_vectors(
     current_user: User = Depends(get_request_user)
 ):
     """List vectors in a store with pagination and optional filters/ordering."""
-    adapter = await _get_adapter_for_user(current_user, 1536)
-    await adapter.initialize()
+    adapter = await _request_adapter(current_user, 1536)
     items: list[VectorItem] = []
     total: int = 0
     meta_filter: dict[str, Any] | None = None
@@ -1259,6 +1304,7 @@ async def list_vectors(
 
 
 @router.delete("/vector_stores/{store_id}/vectors/{vector_id}")
+@_owns_request_adapters
 async def delete_vector(
     store_id: str = Path(...),
     vector_id: str = Path(...),
@@ -1278,8 +1324,7 @@ async def delete_vector(
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
         raise HTTPException(status_code=404, detail="Vector store not found") from None
 
-    adapter = await _get_adapter_for_user(current_user, 1536)
-    await adapter.initialize()
+    adapter = await _request_adapter(current_user, 1536)
     # Verify existence using adapter if possible; otherwise best-effort fallback
     get_fn = getattr(adapter, 'get_vector', None)
     if callable(get_fn):
@@ -1303,13 +1348,13 @@ async def delete_vector(
 
 
 @router.post("/vector_stores/{store_id}/query")
+@_owns_request_adapters
 async def query_vectors(
     store_id: str = Path(...),
     payload: QueryRequest = Body(...),
     current_user: User = Depends(get_request_user)
 ):
-    adapter = await _get_adapter_for_user(current_user, 1536)
-    await adapter.initialize()
+    adapter = await _request_adapter(current_user, 1536)
 
     # Determine the query vector
     qvec: list[float] | None = None
@@ -1396,9 +1441,8 @@ async def query_vectors(
                 raise HTTPException(status_code=400, detail=f"Vector length {len(qvec)} != expected {registry_dim}")
 
     dim = len(qvec)
-    # Recreate adapter with correct dimension for search
-    adapter = await _get_adapter_for_user(current_user, dim)
-    await adapter.initialize()
+    # Reuse the stats adapter when its dimension matches the query
+    adapter = await _request_adapter(current_user, dim)
 
     results = await adapter.search(
         collection_name=store_id,
@@ -1426,6 +1470,7 @@ _BATCH_STATUS: dict[str, dict[str, Any]] = {}
 
 
 @router.post("/vector_stores/{store_id}/vectors/batches")
+@_owns_request_adapters
 async def upsert_vectors_batch(
     store_id: str = Path(...),
     payload: UpsertVectorsRequest = Body(...),
@@ -1682,6 +1727,7 @@ async def _import_existing_media_embeddings(
 
 
 @router.post("/vector_stores/create_from_media")
+@_owns_request_adapters
 async def create_store_from_media(
     payload: CreateFromMediaRequest = Body(...),
     current_user: User = Depends(get_request_user),
@@ -1797,13 +1843,11 @@ async def _write_media_selection(
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning("Could not initialize media import batch {} ({})", batch_id, type(exc).__name__)
 
-    adapter = None
     upserted_total = 0
     batches = _media_chunk_batches(selection, payload)
     provider = embedding_settings.get("embedding_provider", "openai")
     try:
-        adapter = await _get_adapter_for_user(current_user, payload.dimensions or 1536)
-        await adapter.initialize()
+        adapter = await _request_adapter(current_user, payload.dimensions or 1536)
         while True:
             # Never hold a worker token while the provider or destination awaits I/O.
             batch = await anyio.to_thread.run_sync(_media_db_worker, db, next, batches, None)
@@ -1820,10 +1864,7 @@ async def _write_media_selection(
             except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
                 raise HTTPException(500, detail="Failed to generate embeddings for media content") from exc
             if not adapter._initialized or adapter.config.embedding_dim != len(vectors[0]):
-                await _close_media_import_adapter(adapter)
-                adapter = None
-                adapter = await _get_adapter_for_user(current_user, len(vectors[0]))
-                await adapter.initialize()
+                adapter = await _request_adapter(current_user, len(vectors[0]))
             await adapter.upsert_vectors(created_store_id, ids=slice_ids, vectors=vectors,
                                          documents=subtexts, metadatas=metadata)
             upserted_total += len(vectors)
@@ -1843,20 +1884,8 @@ async def _write_media_selection(
         raise
     finally:
         with anyio.CancelScope(shield=True):
-            try:
-                await anyio.to_thread.run_sync(_media_db_worker, db, batches.close)
-            finally:
-                await _close_media_import_adapter(adapter)
+            await anyio.to_thread.run_sync(_media_db_worker, db, batches.close)
     return {"store_id": created_store_id, "batch_id": batch_id, "upserted": upserted_total}
-
-
-async def _close_media_import_adapter(adapter: VectorStoreAdapter | None) -> None:
-    close = getattr(adapter, "close", None)
-    if close is not None:
-        try:
-            await close()
-        except Exception as exc:  # noqa: BLE001 - adapter cleanup must not mask a completed write or refusal
-            logger.warning("Could not close media import adapter ({})", type(exc).__name__)
 
 
 def _check_media_slice(texts: list[str], provider: str, model_id: str, start: int) -> None:
@@ -1882,6 +1911,7 @@ def _check_media_slice(texts: list[str], provider: str, model_id: str, start: in
 
 
 @router.get("/vector_stores/{store_id}", response_model=VectorStoreObject)
+@_owns_request_adapters
 async def get_vector_store(
     store_id: str = Path(...),
     current_user: User = Depends(get_request_user)
@@ -1891,8 +1921,7 @@ async def get_vector_store(
     Placed after batch/admin routes to avoid path shadowing of '/vector_stores/batches'.
     """
     # Get stats directly from adapter; fall back to meta DB only for friendly name override
-    adapter = await _get_adapter_for_user(current_user, 1536)
-    await adapter.initialize()
+    adapter = await _request_adapter(current_user, 1536)
     try:
         stats = await adapter.get_collection_stats(store_id)
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:

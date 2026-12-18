@@ -5683,7 +5683,11 @@ def _build_and_log_configs(
                     'dsn': (config_parser_object.get('RAG', 'pgvector_dsn', fallback='') or None),
                     # Pool configuration (psycopg_pool)
                     'pool_min_size': config_parser_object.getint('RAG', 'pgvector_pool_min_size', fallback=1),
-                    'pool_max_size': config_parser_object.getint('RAG', 'pgvector_pool_max_size', fallback=5),
+                    'pool_max_size': config_parser_object.getint(
+                        'RAG',
+                        'pgvector_pool_max_size',
+                        fallback=config_parser_object.getint('RAG', 'pgvector_pool_size', fallback=5),
+                    ),
                     'pool_size': config_parser_object.getint('RAG', 'pgvector_pool_size', fallback=5),
                     # HNSW tuning
                     'hnsw_ef_search': config_parser_object.getint('RAG', 'pgvector_hnsw_ef_search', fallback=64),

@@ -558,6 +558,9 @@ class ChromaDBAdapter(VectorStoreAdapter):
 
     async def close(self) -> None:
         """Close ChromaDB connection."""
-        # ChromaDB manager handles cleanup internally
-        self._initialized = False
+        manager, self.manager = self.manager, None
+        self._loop = None
+        await super().close()
+        if manager is not None:
+            await asyncio.to_thread(manager.close)
         logger.info("ChromaDB adapter closed")
