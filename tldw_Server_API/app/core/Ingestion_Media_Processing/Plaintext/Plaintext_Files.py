@@ -12,7 +12,7 @@ import html2text
 
 #
 # External Imports
-from bs4 import BeautifulSoup, Comment
+from bs4 import BeautifulSoup, Comment, Tag
 from docx2txt import docx2txt
 from pypandoc import convert_file
 
@@ -165,11 +165,12 @@ def _convert_html_document(html_content: str) -> tuple[str, str | None, str]:
         markup = validator.sanitize_html_content(html_content, config) if config.get("sanitize") else html_content
     else:
         title_tag = soup.find("title")
-        if title_tag and title_tag.string:
+        if isinstance(title_tag, Tag) and title_tag.string:
             title = title_tag.string.strip()
         author_tag = soup.find("meta", attrs={"name": "author"})
-        if author_tag and author_tag.get("content"):
-            author = author_tag["content"].strip()
+        author_content = author_tag.get("content") if isinstance(author_tag, Tag) else None
+        if isinstance(author_content, str) and author_content:
+            author = author_content.strip()
         if soup.head:
             soup.head.decompose()
         elif title_tag:
