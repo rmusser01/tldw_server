@@ -117,3 +117,60 @@ def test_an_unrequested_audience_is_not_inferred_from_a_source_or_title():
         "Write a short summary for beginners", question, "Advice to beginners.", focused_qa=True,
     )
     assert "avoid unexplained abbreviations" not in prompt
+
+
+@pytest.mark.parametrize("opening", ["This review", "Their plan", "These checks"])
+def test_referential_list_keeps_the_sentence_naming_the_actor(opening):
+    """A neatly grouped list can still be missing its actual subject."""
+    owner = "The orchard association conducts the annual review. "
+    group = opening + " includes three inspections:\n\n" + "\n\n".join(
+        "- " + name for name in ("Check the drains;", "Inspect the shelter;", "Examine the pump.")
+    )
+    source = "Prior record. " * 60 + "\n\n" + owner + group + "\n\n" + "Next topic. " * 96
+    _, spans = build_section_extraction_prompt("Inspection", "", source, focused_qa=True)
+    assert any(owner + group in span["text"] for span in spans)
+    assert "".join(span["text"] for span in spans) == source
+    assert all(0 < (span["end_char"] - span["start_char"]) <= 1000 for span in spans)
+
+
+def test_keep_standalone_list_together_when_the_prior_sentence_cannot_also_fit():
+    owner = "The abbey coordinates " + "annual work " * 33 + "for the region. "
+    group = "This work covers:\n\n" + "\n\n".join("- " + "masonry " * 12 for _ in range(7))
+    source = "Earlier record. " * 18 + owner + group
+    _, spans = build_section_extraction_prompt("Work", "", source, focused_qa=True)
+    assert any(span["text"].startswith("This work") and group in span["text"] for span in spans)
+    assert "".join(span["text"] for span in spans) == source
+    assert all(len(span["text"]) <= 1000 for span in spans)
+
+
+def test_open_explanation_does_not_choose_the_first_generalization_over_decisive_evidence():
+    source = (
+        "The buses could be leased or purchased. During the strike the city leased six, avoiding cancellations."
+    )
+    question = "Do the planners agree on who bore the costs? Compare their reasoning."
+    prompt, _ = build_section_extraction_prompt("Transit", question, source, focused_qa=True)
+    assert "shortest complete" not in prompt
+    assert "use the first in source order" not in prompt
+    assert "observed example" in prompt and "alternatives alone" in prompt
+    assert "diagnosis" in prompt and "remedy" in prompt
+
+
+def test_structural_question_includes_relationships_between_roles():
+    prompt, _ = build_section_extraction_prompt(
+        "Clinic", "How should the clinic be reorganized?",
+        "An independent audit office would check accounts. Members may not serve in both offices.",
+        focused_qa=True,
+    )
+    assert "separation" in prompt and "responsibilities" in prompt
+    assert "shortest complete" not in prompt
+
+
+def test_summary_chooses_a_standalone_condition_before_compressing_secondary_claims():
+    prompt, _ = build_section_extraction_prompt(
+        "Union", "Write an overview for non-experts in 100–160 words. Include a qualification.",
+        "When prices rise, the treasurer must request new bids. The union is no lifeboat for failing suppliers.",
+        focused_qa=True,
+    )
+    assert "trigger and consequence" in prompt
+    assert "metaphor" in prompt
+    assert "self-contained" in prompt

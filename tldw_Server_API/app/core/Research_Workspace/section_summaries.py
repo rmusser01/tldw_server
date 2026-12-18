@@ -259,6 +259,13 @@ def _focused_passage_end(source: str, start: int) -> int:
         if lead > 0 and all(re.match(r"[ \t]*[-*•][ \t]+", line) for line in lines if line.strip()):
             boundaries = [m.end() for m in _TEXT_BREAK.finditer(previous, 0, lead)]
             if boundaries:
+                # A lead such as "This process includes" still needs its subject.
+                # Carry the preceding sentence only if it won't split the list.
+                if len(boundaries) >= 2 and _CONTINUATION.match(previous, boundaries[-1]):
+                    owner = start + boundaries[-2]
+                    stop = _excerpt_end(source, owner, len(source), 1000)
+                    if stop > end and not re.match(r"[ \t]*[-*•][ \t]+", source[stop:stop + 64]):
+                        return owner
                 return start + boundaries[-1]
     if not (_CONTINUATION.match(source, end) or re.search(r"(?:^|\s)\d{1,3}[.)]\s*$", previous)):
         return end
@@ -308,7 +315,7 @@ def build_section_extraction_prompt(
     if focused_qa:
         plan = brief_plan(budget, instruction=instruction)
         length += plan
-        draft = "Draft a complete answer at the requested length" if budget or plan else "Draft the shortest complete answer"
+        draft = "Draft a complete answer at the requested length" if budget or plan else "Draft the answer"
         task = (
             'Return valid JSON only: {"evidence":[{"claim":"one assertion",'
             '"source_span_ids":["P1"]}],'
@@ -327,8 +334,16 @@ def build_section_extraction_prompt(
                      r"|(?:^|:\s*|\band\s+)(?:do|does|did|is|are|can|has|have)\b", instruction, re.I):
             task += (
                 "In the answer itself, state the conclusion and its basis together in a cited sentence. "
-                "For a comparison, explain the overlap or difference on the question's terms. Include "
-                "the decisive example each speaker uses when it explains their argument. "
+                "For a comparison, explain the overlap or difference on the question's terms. For each "
+                "side give its reasoning and the decisive example, with its period and specific measure. "
+                "Look for an observed example later in the source. A list of alternatives alone does "
+                "not show which actually occurred. Keep each side's diagnosis and remedy distinct. "
+            )
+        if re.search(r"\b(?:how|reorgani[sz]\w*|roles?|responsibilities)\b", instruction, re.I):
+            task += (
+                "Explain the mechanism. When roles are involved, include all linked responsibilities "
+                "and how separation, oversight or coordination between them works. Preserve the "
+                "specific class of actions each duty covers. "
             )
     else:
         task = _REFERENCE_ATTRIBUTION_INSTRUCTION + "\n" + _FAITHFULNESS_INSTRUCTION + "\n" + (

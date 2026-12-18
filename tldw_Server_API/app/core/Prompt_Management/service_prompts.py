@@ -93,8 +93,8 @@ ANSWER_QUALIFICATIONS = (
 
 FOCUSED_QA_COVERAGE = (
     "Answer in question order. Include only points needed to answer the question. "
-    "Prefer the passage that states the answer directly. Among equally direct passages use the first "
-    "in source order. Keep additional passages needed for context or disagreement. "
+    "Review all passages before selecting support. Among equally direct passages prefer the one "
+    "with the full explanation. Keep additional passages needed for context or disagreement. "
     "An organization and its members have distinct powers. Keep the exact actor allowed to act. "
     "Retain verbs such as 'attempts' or 'should' without implying success. "
     "Plan one row per actor and requested issue. Distinguish the speaker, decision maker and implementer. "

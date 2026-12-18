@@ -33,16 +33,18 @@ def brief_plan(bounds: tuple[int, int] | None, *, instruction: str = "") -> str:
     elif bounds[1] > 300:
         return ""
     guidance = (
-        "Choose central points in source order within each requested topic. Use one idea per sentence. "
-        "Prefer a direct condition on a central point over a separate anecdote. "
-        "Keep the entire qualifying phrase with its action, including who qualifies, why and under "
-        "what conditions. If it cannot fit, omit the optional detail instead of broadening it. "
-        "Never replace a relationship between two groups with a compressed adjective. "
+        "Build the brief around the central points. Use one idea per sentence. Explain each point, "
+        "its rationale and how it works before adding any other topic. Prefer self-contained support. "
+        "For a requested qualification, prefer an explicit rule with a trigger and consequence, "
+        "such as a source sentence beginning with if or when. State both parts. "
+        "Keep the entire qualifying phrase with its action, including the affected group and reason. "
+        "If it cannot fit, omit the optional detail instead of broadening it. "
     )
     if plain:
         guidance += (
             "For a general reader, avoid unexplained abbreviations. Use the source's full name or "
-            "a clear role instead. Omit technical lists unless requested. "
+            "a clear role instead. Skip peripheral examples, technical lists and metaphors unless "
+            "requested. Keep relationships in full words, including both sides of a boundary. "
         )
     if bounds is None or bounds[0] < 60 or re.search(r"\bsentences?\b", instruction, re.I):
         return guidance
