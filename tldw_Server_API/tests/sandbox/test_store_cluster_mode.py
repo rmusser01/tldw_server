@@ -1,7 +1,9 @@
-import importlib
 import os
 
 import pytest
+
+# conftest clears the store cache per test. Reloading the module would
+# replace exception classes already imported by the orchestrator.
 
 
 def _has_psycopg() -> bool:
@@ -27,7 +29,6 @@ def test_store_env_overrides_stale_settings_attrs(monkeypatch, tmp_path):
     clear_config_cache()
 
     from tldw_Server_API.app.core.Sandbox import store as sbx_store
-    importlib.reload(sbx_store)
 
     assert sbx_store.get_store_mode() == "sqlite"
     st = sbx_store.get_store()
@@ -48,7 +49,6 @@ def test_cluster_mode_without_postgres_is_fail_fast(monkeypatch):
     clear_config_cache()
 
     from tldw_Server_API.app.core.Sandbox import store as sbx_store
-    importlib.reload(sbx_store)
 
     with pytest.raises(RuntimeError):
         _ = sbx_store.get_store_mode()
@@ -70,7 +70,6 @@ def test_cluster_mode_smoke_with_postgres(monkeypatch):
     clear_config_cache()
 
     from tldw_Server_API.app.core.Sandbox import store as sbx_store
-    importlib.reload(sbx_store)
 
     assert sbx_store.get_store_mode() == "cluster"
 

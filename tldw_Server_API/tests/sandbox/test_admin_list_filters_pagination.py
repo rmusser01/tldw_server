@@ -13,10 +13,13 @@ app.include_router(sandbox_endpoint.router, prefix="/api/v1")
 
 
 def _client(monkeypatch) -> TestClient:
-
+    """Bind the router and seed helper to the same fresh in-memory service."""
+    from tldw_Server_API.app.core.Sandbox import default_service
+    from tldw_Server_API.app.core.Sandbox.service import SandboxService
 
     monkeypatch.setenv("TEST_MODE", "1")
-    # Use in-memory store by default (already defaulted in config)
+    monkeypatch.setenv("SANDBOX_STORE_BACKEND", "memory")
+    monkeypatch.setattr(default_service, "sandbox_service", SandboxService(enable_background_tasks=False))
     return TestClient(app)
 
 
