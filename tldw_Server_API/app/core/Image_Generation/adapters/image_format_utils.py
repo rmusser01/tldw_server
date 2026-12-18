@@ -23,6 +23,10 @@ except Exception:  # pragma: no cover - optional dependency guard
     Image = None  # type: ignore
 
 
+# Pillow stops verification at IEND before checking its fixed zero length and CRC.
+_PNG_END_CHUNK = b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"
+
+
 def decode_data_url(data_url: str, *, max_bytes: int | None = None) -> tuple[bytes, str]:
     header, _, encoded = data_url.partition(",")
     if not header.startswith("data:"):
@@ -30,9 +34,11 @@ def decode_data_url(data_url: str, *, max_bytes: int | None = None) -> tuple[byt
     meta = header[5:]
     content_type = "application/octet-stream"
     content_type = meta.split(";", 1)[0] or content_type if ";" in meta else meta or content_type
-    if ";base64" not in header:
+    if not header.lower().endswith(";base64"):
         raise ImageGenerationError("unsupported data URL encoding")
     encoded_clean = "".join(encoded.split())
+    if not encoded_clean:
+        raise ImageGenerationError("empty data URL")
     _enforce_base64_encoded_limit(encoded_clean, max_bytes)
     try:
         content = base64.b64decode(encoded_clean, validate=True)
@@ -133,37 +139,17 @@ def content_type_for_format(fmt: str) -> str:
     return "application/octet-stream"
 
 
-def maybe_convert_format(
-    content: bytes,
-    content_type: str,
-    actual_format: str | None,
-    requested_format: str,
-) -> tuple[bytes, str]:
-    if requested_format == actual_format:
-        return content, content_type or content_type_for_format(requested_format)
-    if requested_format not in {"png", "jpg", "webp"}:
-        raise ImageGenerationError(f"unsupported output format: {requested_format}")
-    if actual_format is None:
-        raise ImageGenerationError("invalid image content")
-    if Image is None:
-        raise ImageGenerationError("Pillow is required for image format conversion")
-    try:
-        with Image.open(io.BytesIO(content)) as img:
-            if requested_format == "jpg" and img.mode not in {"RGB"}:
-                img = img.convert("RGB")
-            if requested_format == "png" and img.mode in {"P"}:
-                img = img.convert("RGBA")
-            buf = io.BytesIO()
-            save_format = {
-                "jpg": "JPEG",
-                "png": "PNG",
-                "webp": "WEBP",
-            }[requested_format]
-            img.save(buf, format=save_format)
-            converted = buf.getvalue()
-    except Exception as exc:
-        raise ImageGenerationError(f"failed to convert image: {exc}") from exc
-    return converted, content_type_for_format(requested_format)
+class _BoundedImageBuffer(io.BytesIO):
+    """Stop Pillow writes before retaining an oversized converted raster."""
+
+    def __init__(self, max_bytes: int | None) -> None:
+        super().__init__()
+        self.limit = _positive_byte_limit(max_bytes)
+
+    def write(self, data: Any, /) -> int:
+        if self.limit is not None and self.tell() + memoryview(data).nbytes > self.limit:
+            raise ImageGenerationError("image content too large")
+        return super().write(data)
 
 
 def validate_and_convert_image_output(
@@ -172,23 +158,50 @@ def validate_and_convert_image_output(
     requested_format: str,
     *,
     max_bytes: int | None = None,
+    max_pixels: int | None = None,
 ) -> tuple[bytes, str]:
-    """Validate actual image bytes, enforce size caps, and convert when requested."""
-
+    """Verify and decode even matching formats. Provider MIME is advisory only."""
     _enforce_max_bytes(content, max_bytes)
-    output_format = "jpg" if requested_format == "jpeg" else requested_format
-    actual_format = format_from_bytes(content)
-    if actual_format is None:
+    formats = {"jpg": "JPEG", "png": "PNG", "webp": "WEBP"}
+    requested_format = "jpg" if requested_format == "jpeg" else requested_format
+    if requested_format not in formats:
+        raise ImageGenerationError(f"unsupported output format: {requested_format}")
+    actual = format_from_bytes(content)
+    if actual is None or (actual == "png" and not content.endswith(_PNG_END_CHUNK)):
         raise ImageGenerationError("invalid image content")
-    actual_content_type = content_type_for_format(actual_format)
-    converted, converted_content_type = maybe_convert_format(
-        content,
-        actual_content_type,
-        actual_format,
-        output_format,
-    )
+    if Image is None:
+        raise ImageGenerationError("Pillow is required for image validation")
+
+    from tldw_Server_API.app.core.Utils.image_validation import MAX_IMAGE_PIXELS, validate_image_pixel_limit
+
+    pixel_limit = min(max_pixels, MAX_IMAGE_PIXELS) if max_pixels and max_pixels > 0 else MAX_IMAGE_PIXELS
+    try:
+        validate_image_pixel_limit(content)
+        # verify checks PNG chunk integrity, load catches truncated JPEG data.
+        with Image.open(io.BytesIO(content), formats=[formats[actual]]) as image:
+            if image.width * image.height > pixel_limit:
+                raise ImageGenerationError("image exceeds pixel limit")
+            image.verify()
+        with Image.open(io.BytesIO(content), formats=[formats[actual]]) as image:
+            image.load()
+            if requested_format == actual:
+                return content, content_type_for_format(actual)
+            if image.mode == "CMYK" or (requested_format == "jpg" and image.mode != "RGB"):
+                image = image.convert("RGB")
+            elif requested_format == "png" and image.mode == "P":
+                image = image.convert("RGBA")
+            with _BoundedImageBuffer(max_bytes) as output:
+                image.save(output, format=formats[requested_format])
+                converted = output.getvalue()
+    except ImageGenerationError:
+        raise
+    except Exception as exc:
+        raise ImageGenerationError("invalid image content") from exc
+
     _enforce_max_bytes(converted, max_bytes)
-    return converted, converted_content_type
+    if format_from_bytes(converted) != requested_format:
+        raise ImageGenerationError("invalid converted image content")
+    return converted, content_type_for_format(requested_format)
 
 
 def fetch_image_bytes(
@@ -242,16 +255,11 @@ def fetch_image_bytes(
 
 
 def _enforce_base64_encoded_limit(encoded: str, max_bytes: int | None) -> None:
-    if max_bytes is None:
+    limit = _positive_byte_limit(max_bytes)
+    if limit is None:
         return
-    try:
-        limit = int(max_bytes)
-    except (TypeError, ValueError):
-        return
-    if limit <= 0:
-        return
-    max_encoded_chars = ((limit + 2) // 3) * 4
-    if len(encoded.strip()) > max_encoded_chars:
+    padding = 2 if encoded.endswith("==") else int(encoded.endswith("="))
+    if len(encoded) > ((limit + 2) // 3) * 4 or (len(encoded) // 4) * 3 - padding > limit:
         raise ImageGenerationError("image content too large")
 
 
