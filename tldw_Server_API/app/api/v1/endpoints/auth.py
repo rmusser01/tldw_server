@@ -6,6 +6,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import math
 import os
 import re
 import secrets
@@ -25,7 +26,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Res
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from loguru import logger
-from pydantic import BaseModel, EmailStr, Field, SecretStr
+from pydantic import AwareDatetime, BaseModel, EmailStr, Field, SecretStr, field_validator
 
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import (
     get_or_create_audit_service_for_user_id,
@@ -1577,7 +1578,22 @@ class SelfVirtualKeyRequest(BaseModel):
     allowed_paths: Optional[list[str]] = None
     max_calls: Optional[int] = Field(None, ge=0)
     max_runs: Optional[int] = Field(None, ge=0)
-    not_before: Optional[str] = Field(None, description="Optional ISO timestamp when token becomes valid")
+    not_before: AwareDatetime | None = Field(
+        None,
+        description="ISO timestamp with Z or a UTC offset. Rounded up to a second and must precede expiry.",
+    )
+
+    @field_validator("not_before", mode="before")
+    @classmethod
+    def _require_iso_timestamp(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        # AwareDatetime also accepts Unix timestamps and truncates sub-microsecond precision.
+        if not isinstance(value, str) or not re.match(r"\d{4}-\d{2}-\d{2}[Tt ]", value):
+            raise ValueError("Expected an ISO timestamp with Z or a UTC offset")
+        if re.search(r"[.,]\d{7}", value):
+            raise ValueError("Use at most six fractional digits for not_before")
+        return value
 
 
 @router.post("/virtual-key")
@@ -1606,8 +1622,17 @@ async def mint_self_virtual_key(
     role = _principal_primary_role(current_user)
 
     try:
-        svc = _jwt_service.JWTService(settings)
+        # Preserve the credential check time so a subsequent take-back still applies.
+        issued_at = credential_checked_at(request) or datetime.now(timezone.utc)
+        exp = issued_at + timedelta(minutes=body.ttl_minutes)
         add_claims: dict[str, Any] = {}
+        if body.not_before is not None:
+            # JWT expiry is in whole seconds. Never round activation earlier than requested.
+            nbf = math.ceil(body.not_before.timestamp())
+            if nbf >= int(exp.timestamp()):
+                raise HTTPException(status_code=422, detail="not_before must precede token expiry")
+            add_claims["nbf"] = nbf
+        svc = _jwt_service.JWTService(settings)
         if body.allowed_endpoints:
             add_claims["allowed_endpoints"] = [str(x) for x in body.allowed_endpoints]
         if body.allowed_methods:
@@ -1621,15 +1646,6 @@ async def mint_self_virtual_key(
         scope_claims = await _build_scope_claims(user_id)
         if scope_claims:
             add_claims.update(scope_claims)
-        if body.not_before:
-            # Store as standard JWT 'nbf' if parseable; otherwise ignore
-            try:
-                nbf_dt = datetime.fromisoformat(str(body.not_before).replace("Z", "+00:00"))
-                add_claims["nbf"] = int(nbf_dt.timestamp())
-            except _AUTH_NONCRITICAL_EXCEPTIONS:
-                pass
-        # iat is when this request's credential was checked: a take-back completed since refuses the token.
-        issued_at = credential_checked_at(request) or datetime.now(timezone.utc)
         token = svc.create_virtual_access_token(
             user_id=user_id,
             username=username,
@@ -1640,10 +1656,9 @@ async def mint_self_virtual_key(
             additional_claims=add_claims or None,
             issued_at=issued_at,
         )
-        exp = issued_at.replace(tzinfo=None) + timedelta(minutes=int(body.ttl_minutes))  # naive UTC, as before
         return {
             "token": token,
-            "expires_at": exp.isoformat(),
+            "expires_at": exp.replace(tzinfo=None).isoformat(),
             "scope": str(body.scope or "workflows"),
             "schedule_id": (str(body.schedule_id) if body.schedule_id else None),
         }
