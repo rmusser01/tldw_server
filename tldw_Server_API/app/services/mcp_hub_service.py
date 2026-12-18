@@ -4,14 +4,17 @@ import asyncio
 import inspect
 import json
 import os
+import sqlite3
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
+import asyncpg
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import (
@@ -31,6 +34,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import (
 )
 from tldw_Server_API.app.core.exceptions import (
     BadRequestError,
+    DatabaseError,
     ResourceNotFoundError,
     raise_detached_error,
 )
@@ -73,6 +77,11 @@ def _encrypt_external_secret(payload: dict[str, Any]) -> dict[str, Any]:
         )
 
 
+class McpHubEventQueue(asyncio.Queue[dict[str, Any] | None]):
+    """Record the oldest dropped publication until the subscriber catches up."""
+    first_dropped_sequence: int | None = None
+
+
 class McpHubEventBus:
     """Bounded in-process stream for MCP Hub governance events.
 
@@ -82,9 +91,12 @@ class McpHubEventBus:
 
     def __init__(self, *, max_events: int = 512, max_queue_size: int = 256) -> None:
         self._events: deque[dict[str, Any]] = deque(maxlen=max_events)
-        self._subscribers: list[asyncio.Queue[dict[str, Any] | None]] = []
+        self._subscribers: list[McpHubEventQueue] = []
         self._lock = asyncio.Lock()
         self._max_queue_size = max_queue_size
+        self._published = 0
+        # A row can become visible to a replay before its writer publishes to the bus.
+        self.pending_audit_ids: set[str] = set()
 
     async def publish(self, event: dict[str, Any]) -> str:
         payload = dict(event)
@@ -94,13 +106,16 @@ class McpHubEventBus:
         payload.setdefault("created_at", datetime.now(timezone.utc).isoformat())
 
         async with self._lock:
+            self._published += 1
             self._events.append(dict(payload))
-            dead: list[asyncio.Queue[dict[str, Any] | None]] = []
+            dead: list[McpHubEventQueue] = []
             for queue in self._subscribers:
                 try:
                     queue.put_nowait(dict(payload))
                 except asyncio.QueueFull:
                     try:
+                        if queue.first_dropped_sequence is None:
+                            queue.first_dropped_sequence = self._published - queue.qsize()
                         queue.get_nowait()
                         queue.put_nowait(dict(payload))
                     except (asyncio.QueueEmpty, asyncio.QueueFull):
@@ -112,13 +127,31 @@ class McpHubEventBus:
                     pass
         return event_id
 
-    async def subscribe(self) -> asyncio.Queue[dict[str, Any] | None]:
-        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=self._max_queue_size)
+    @property
+    def dedup_capacity(self) -> int:
+        """Maximum retained ring and queued deliveries for one subscriber."""
+        return max(1, self._max_queue_size + (self._events.maxlen or 0))
+
+    async def drain(self, queue: McpHubEventQueue) -> list[dict[str, Any] | None] | None:
+        """Repair dropped queue entries from the ring, or signal a gap to reconnect."""
+        async with self._lock:
+            buffered = []
+            while not queue.empty():
+                buffered.append(queue.get_nowait())
+            if queue.first_dropped_sequence is None:
+                return buffered
+            first_in_ring = self._published - len(self._events) + 1
+            offset = queue.first_dropped_sequence - first_in_ring
+            queue.first_dropped_sequence = None
+            return list(self._events)[offset:] if offset >= 0 else None
+
+    async def subscribe(self) -> McpHubEventQueue:
+        queue = McpHubEventQueue(maxsize=self._max_queue_size)
         async with self._lock:
             self._subscribers.append(queue)
         return queue
 
-    async def unsubscribe(self, queue: asyncio.Queue[dict[str, Any] | None]) -> None:
+    async def unsubscribe(self, queue: McpHubEventQueue) -> None:
         async with self._lock:
             try:
                 self._subscribers.remove(queue)
@@ -255,6 +288,147 @@ def _mcp_hub_scope_metadata(row: dict[str, Any] | None, **extra: Any) -> dict[st
     return metadata
 
 
+def _audit_key(row: dict[str, Any]) -> tuple[str, str]:
+    return str(row["timestamp"]), str(row["event_id"])
+
+
+class McpHubAuditReplay:
+    """A bounded durable replay window with the tenant filter shared by every read."""
+
+    def __init__(
+        self,
+        query: Callable[..., Awaitable[list[dict[str, Any]]]],
+        after_event_id: str | None,
+        event_types: set[str] | None,
+        is_visible: Callable[[dict[str, Any]], bool],
+    ) -> None:
+        self.query = query
+        self.after_event_id = after_event_id
+        self.event_types = event_types
+        self.is_visible = is_visible
+        self.anchor: tuple[str, str] | None = None
+        self.initial_rows: list[dict[str, Any]] = []
+
+    async def prepare(self, limit: int | None) -> None:
+        """Establish the committed replay window before inspecting pending publications."""
+        if self.after_event_id:
+            rows = await self.query(event_ids=[self.after_event_id], limit=1)
+            event = _audit_row_to_mcp_hub_event(rows[0]) if rows else None
+            if event is not None and self.is_visible(event):
+                self.anchor = _audit_key(rows[0])
+        else:
+            # Fresh subscriptions historically start within the latest 1,000 rows.
+            self.initial_rows = await self.query(limit=max(1000, min(limit or 0, 5000)))
+            self.initial_rows.reverse()
+
+    async def _pages(self) -> AsyncIterator[list[dict[str, Any]]]:
+        if self.initial_rows:
+            yield self.initial_rows
+        after = self.anchor
+        while after is not None:
+            rows = await self.query(after_key=after, limit=256)
+            if rows:
+                yield rows
+            if len(rows) < 256:
+                break
+            after = _audit_key(rows[-1])
+
+    def _matching_event(self, row: dict[str, Any]) -> dict[str, Any] | None:
+        event = _audit_row_to_mcp_hub_event(row)
+        if event is None or not self.is_visible(event):
+            return None
+        if self.event_types and event["event_type"] not in self.event_types:
+            return None
+        return event
+
+    async def events(self, limit: int | None = None) -> AsyncIterator[dict[str, Any]]:
+        """Filter forward pages before enforcing the subscriber's emission limit."""
+        if limit is not None and limit <= 0:
+            return
+        async for rows in self._pages():
+            for row in rows:
+                event = self._matching_event(row)
+                if event is not None:
+                    yield event
+                    if limit is not None:
+                        limit -= 1
+                        if limit == 0:
+                            return
+
+    async def reconcile_bus(
+        self,
+        ring: list[dict[str, Any]],
+        pending_ids: set[str],
+    ) -> tuple[list[dict[str, Any]], set[str]]:
+        """Locate only the bounded local overlap in the completed durable snapshot."""
+        anchor_in_ring = False
+        if self.after_event_id:
+            for index, event in enumerate(ring):
+                if event["event_id"] == self.after_event_id:
+                    anchor_in_ring = self.is_visible(event)
+                    ring = ring[index + 1:] if anchor_in_ring else []
+                    break
+            if not anchor_in_ring and self.anchor is None:
+                ring = []
+
+        candidates = {event["event_id"] for event in ring} | pending_ids
+        if self.anchor is None:
+            seen = {
+                row["event_id"] for row in self.initial_rows
+                if row["event_id"] in candidates and self._matching_event(row) is not None
+            }
+            if anchor_in_ring:
+                seen.add(self.after_event_id)
+            return ring, seen
+
+        seen: set[str] = {self.anchor[1]}
+        keys: dict[str, tuple[str, str]] = {}
+        ids = list(candidates)
+        for start in range(0, len(ids), 256):
+            batch = ids[start:start + 256]
+            rows = await self.query(event_ids=batch, limit=len(batch))
+            for row in rows:
+                key = _audit_key(row)
+                keys[row["event_id"]] = key
+                if key <= self.anchor or self._matching_event(row) is not None:
+                    seen.add(row["event_id"])
+        if not anchor_in_ring:
+            # Only process-local events lack a durable ordering key.
+            ring = [
+                event for event in ring
+                if keys.get(event["event_id"], (str(event["created_at"]), event["event_id"])) > self.anchor
+            ]
+        return ring, seen
+
+
+@asynccontextmanager
+async def open_mcp_hub_audit_replay(
+    *,
+    principal_user_id: int | None,
+    user_id: str | None = None,
+    after_event_id: str | None = None,
+    event_types: set[str] | None = None,
+    allow_cross_tenant: bool = False,
+    limit: int | None = None,
+    is_visible: Callable[[dict[str, Any]], bool] = lambda event: True,
+) -> AsyncIterator[McpHubAuditReplay]:
+    """Open the governance stream in the principal's audit store and tenant scope."""
+    tenant_user_id = user_id
+    if tenant_user_id is None and principal_user_id is not None:
+        tenant_user_id = str(principal_user_id)
+    svc = await get_or_create_audit_service_for_user_id_optional(principal_user_id)
+    async with svc.event_query_snapshot(
+        event_types=[AuditEventType.CONFIG_CHANGED],
+        categories=[AuditEventCategory.SYSTEM],
+        endpoint="/api/v1/mcp/hub",
+        user_id=None if allow_cross_tenant else tenant_user_id,
+        allow_cross_tenant=allow_cross_tenant,
+    ) as query:
+        replay = McpHubAuditReplay(query, after_event_id, event_types, is_visible)
+        await replay.prepare(limit)
+        yield replay
+
+
 async def replay_mcp_hub_audit_events(
     *,
     principal_user_id: int | None,
@@ -264,45 +438,12 @@ async def replay_mcp_hub_audit_events(
     limit: int | None = None,
     allow_cross_tenant: bool = False,
 ) -> list[dict[str, Any]]:
-    """Replay MCP Hub events from durable unified audit storage.
-
-    The live event bus is intentionally bounded. This helper reconstructs the
-    public MCP Hub SSE event shape from the durable audit rows written by
-    `emit_mcp_hub_audit`.
-    """
-    query_limit = max(limit or 1000, 1000)
-    query_limit = min(query_limit, 5000)
-    tenant_user_id = user_id
-    if tenant_user_id is None and principal_user_id is not None:
-        tenant_user_id = str(principal_user_id)
-    svc = await get_or_create_audit_service_for_user_id_optional(principal_user_id)
-    rows = await svc.query_events(
-        event_types=[AuditEventType.CONFIG_CHANGED],
-        categories=[AuditEventCategory.SYSTEM],
-        endpoint="/api/v1/mcp/hub",
-        limit=query_limit,
-        user_id=None if allow_cross_tenant else tenant_user_id,
-        allow_cross_tenant=allow_cross_tenant,
-    )
-    events = [
-        event
-        for row in reversed(rows)
-        if (event := _audit_row_to_mcp_hub_event(dict(row))) is not None
-    ]
-
-    if after_event_id:
-        start_index = None
-        for index, event in enumerate(events):
-            if str(event.get("event_id") or "") == str(after_event_id):
-                start_index = index + 1
-                break
-        events = events[start_index:] if start_index is not None else []
-
-    if event_types:
-        events = [event for event in events if str(event.get("event_type") or "") in event_types]
-    if limit is not None:
-        events = events[: max(0, limit)]
-    return events
+    """Return durable events for callers that consume a list."""
+    async with open_mcp_hub_audit_replay(
+        principal_user_id=principal_user_id, user_id=user_id, after_event_id=after_event_id,
+        event_types=event_types, allow_cross_tenant=allow_cross_tenant, limit=limit,
+    ) as replay:
+        return [event async for event in replay.events(limit)]
 
 
 async def emit_mcp_hub_audit(
@@ -314,7 +455,11 @@ async def emit_mcp_hub_audit(
     metadata: dict[str, Any] | None = None,
 ) -> None:
     """Best-effort audit emitter for MCP Hub mutations."""
+    event_id = str(uuid4())
+    bus = None
     try:
+        bus = await get_mcp_hub_event_bus()
+        bus.pending_audit_ids.add(event_id)
         svc = await get_or_create_audit_service_for_user_id_optional(actor_id)
         ctx = AuditContext(
             user_id=str(actor_id) if actor_id is not None else None,
@@ -322,6 +467,7 @@ async def emit_mcp_hub_audit(
             method="INTERNAL",
         )
         audit_event_id = await svc.log_event(
+            event_id=event_id,
             event_type=AuditEventType.CONFIG_CHANGED,
             category=AuditEventCategory.SYSTEM,
             context=ctx,
@@ -348,6 +494,9 @@ async def emit_mcp_hub_audit(
         )
     except Exception as exc:
         logger.warning("MCP hub audit emission failed for action={}: {}", action, exc)
+    finally:
+        if bus is not None:
+            bus.pending_audit_ids.discard(event_id)
 
 
 class McpHubConflictError(BadRequestError):
@@ -1555,17 +1704,16 @@ class McpHubService:
         workspace_set = await self.repo.get_workspace_set_object(workspace_set_object_id)
         if not workspace_set:
             return _workspace_source_readiness_summary()
+        members = await self.repo.list_workspace_set_members(workspace_set_object_id)
+        workspace_ids = _unique(_as_str_list([row.get("workspace_id") for row in members]))
+        return await self._workspace_set_readiness_for_members(workspace_set, workspace_ids)
+
+    async def _workspace_set_readiness_for_members(
+        self, workspace_set: dict[str, Any], workspace_ids: list[str],
+    ) -> dict[str, Any]:
         owner_scope_type = str(workspace_set.get("owner_scope_type") or "user").strip().lower()
         owner_scope_id = workspace_set.get("owner_scope_id")
         trust_source = "shared_registry" if owner_scope_type != "user" else "user_local"
-        workspace_ids = _unique(
-            _as_str_list(
-                [
-                    row.get("workspace_id")
-                    for row in await self.repo.list_workspace_set_members(workspace_set_object_id)
-                ]
-            )
-        )
         resolved_roots: list[tuple[str, Path]] = []
         unresolved_workspace_ids: list[str] = []
         for workspace_id in workspace_ids:
@@ -2036,10 +2184,25 @@ class McpHubService:
         owner_scope_type: str | None = None,
         owner_scope_id: int | None = None,
     ) -> list[dict[str, Any]]:
-        return await self.repo.list_workspace_set_objects(
+        rows = await self.repo.list_workspace_set_objects(
             owner_scope_type=owner_scope_type,
             owner_scope_id=owner_scope_id,
         )
+        if not rows:
+            return []
+        try:
+            members = await self.repo.list_workspace_set_member_ids_by_scope(
+                owner_scope_type=owner_scope_type, owner_scope_id=owner_scope_id,
+            )
+        except (DatabaseError, sqlite3.Error, asyncpg.PostgresError, OSError) as exc:
+            # Keep the visible objects available. Each member list can be retried independently.
+            logger.warning("MCP workspace set catalog membership unavailable: {}", type(exc).__name__)
+            return rows
+        for row in rows:
+            ids = members.get(row["id"], [])
+            row["member_workspace_ids"] = ids
+            row["readiness_summary"] = await self._workspace_set_readiness_for_members(row, ids)
+        return rows
 
     async def get_workspace_set_object(self, workspace_set_object_id: int) -> dict[str, Any] | None:
         return await self.repo.get_workspace_set_object(workspace_set_object_id)

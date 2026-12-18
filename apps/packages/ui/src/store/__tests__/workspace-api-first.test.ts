@@ -5,6 +5,25 @@ import {
 } from "../workspace-api"
 
 describe("workspace store API-first mutations", () => {
+  it.each(["video_overview", "infographic"])(
+    "reopens a complete %s without requiring body text or a completion timestamp",
+    async (kind) => {
+      const fetch = vi.fn().mockResolvedValue({
+        id: "ws-1",
+        version: 1,
+        artifacts: [
+          { id: "done", artifact_type: kind, status: "complete", content: null, version: 2 },
+          { id: "waiting", artifact_type: kind, status: "pending", content: null, version: 1 }
+        ]
+      })
+      const { artifacts } = await hydrateWorkspaceFromServer("ws-1", { fetch })
+      expect(artifacts.map(({ type, status }) => [type, status])).toEqual([
+        [kind, "completed"],
+        [kind, "pending"]
+      ])
+    }
+  )
+
   it("hydrates workspace state from server on workspace switch", async () => {
     const mockFetch = vi.fn().mockResolvedValue({
       id: "ws-1",

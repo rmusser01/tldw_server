@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
@@ -166,6 +167,76 @@ class URLPatternFilter(URLFilter):
         return True
 
 
+def is_content_page(url: str) -> bool:
+    """
+    Determine if a URL is likely to be a content page.
+    This is a basic implementation and may need to be adjusted based on the specific website structure.
+
+    :param url: The URL to check
+    :return: True if the URL is likely a content page, False otherwise
+    """
+    # Exclude common non-content pages
+    exclude_patterns = [
+        "/tag/",
+        "/category/",
+        "/author/",
+        "/search/",
+        "/page/",
+        "wp-content",
+        "wp-includes",
+        "wp-json",
+        "wp-admin",
+        "login",
+        "register",
+        "cart",
+        "checkout",
+        "account",
+        ".jpg",
+        ".png",
+        ".gif",
+        ".pdf",
+        ".zip",
+    ]
+    chain = FilterChain(
+        [ContentTypeFilter(), URLPatternFilter(include_patterns=None, exclude_patterns=exclude_patterns)]
+    )
+    return chain.apply(url)
+
+
+def should_scrape_url(url: str) -> bool:
+    """Deprecated: use FilterChain externally where possible.
+
+    Kept for backward compatibility and implemented via FilterChain
+    using include/exclude substring patterns and content type check.
+    """
+    exclude_patterns = [
+        "/tag/",
+        "/category/",
+        "/author/",
+        "/search/",
+        "/page/",
+        "wp-content",
+        "wp-includes",
+        "wp-json",
+        "wp-admin",
+        "login",
+        "register",
+        "cart",
+        "checkout",
+        "account",
+        ".jpg",
+        ".png",
+        ".gif",
+        ".pdf",
+        ".zip",
+    ]
+    include_patterns = ["/article/", "/post/", "/blog/"]
+    chain = FilterChain(
+        [ContentTypeFilter(), URLPatternFilter(include_patterns=include_patterns, exclude_patterns=exclude_patterns)]
+    )
+    return chain.apply(url)
+
+
 _RobotsStatus = Literal["allowed", "disallowed", "egress_denied", "egress_error", "unreachable"]
 
 
@@ -205,12 +276,14 @@ class RobotsFilter:
         backend: str = "httpx",
         timeout: float = 5.0,
         credential_free: bool = False,
+        fetch_robots: Callable[[str], Awaitable[Any]] | None = None,
     ) -> None:
         self.user_agent = user_agent
         self.ttl_seconds = int(ttl_seconds)
         self.backend = backend
         self.timeout = float(timeout)
         self.credential_free = credential_free
+        self._fetch_robots = fetch_robots
         # host -> (RobotFileParser|None, fetched_at_epoch_seconds)
         self._cache: dict[str, tuple[RobotFileParser | None, float]] = {}
         # Lock to avoid stampede on first fetch per host
@@ -259,7 +332,9 @@ class RobotsFilter:
                     return _RobotsFetchResult(parser=None, status="unreachable")
 
                 # Use thread offload to keep interface consistent with other code paths
-                if self.credential_free:
+                if self._fetch_robots is not None:
+                    resp = await self._fetch_robots(robots_url)
+                elif self.credential_free:
                     from tldw_Server_API.app.core.Web_Scraping.ua_profiles import build_browser_headers
 
                     resp = await asyncio.to_thread(

@@ -33,6 +33,7 @@ import {
   type OpenWebUIImportScopeSummary
 } from "@/services/tldw/TldwApiClient"
 import { bgRequest } from "@/services/background-proxy"
+import { collectExportIds } from "@/services/chatbook-export-selection"
 import { PageShell } from "@/components/Common/PageShell"
 import { useConfirmDanger } from "@/components/Common/confirm-danger"
 import WorkspaceConnectionGate from "@/components/Common/WorkspaceConnectionGate"
@@ -130,6 +131,8 @@ type ChatbookJob = {
   conflicts?: any[]
   metadata?: Record<string, any>
 }
+
+type JobHistory = { exports: ChatbookJob[]; imports: ChatbookJob[] }
 
 type OpenWebUIDatabasePreviewUser = {
   source_user_id: string
@@ -597,122 +600,6 @@ const buildContentItems = async (
     default:
       return { items: [], total: 0 }
   }
-}
-
-const FETCH_ALL_ONCE_TYPES = new Set<ContentTypeKey>([
-  "prompt",
-  "evaluation",
-  "world_book",
-  "dictionary",
-  "generated_document"
-])
-
-const fetchAllItemsCache = new Map<ContentTypeKey, ChatbookEntity[]>()
-
-const clearFetchAllItemsCache = () => {
-  fetchAllItemsCache.clear()
-}
-
-const fetchAllItemsForType = async (type: ContentTypeKey): Promise<ChatbookEntity[]> => {
-  if (fetchAllItemsCache.has(type)) {
-    return fetchAllItemsCache.get(type) ?? []
-  }
-  let items: ChatbookEntity[] = []
-
-  switch (type) {
-    case "prompt": {
-      const data = await bgRequest<any>({
-        path: "/api/v1/prompts",
-        method: "GET"
-      })
-      const list = Array.isArray(data) ? data : data?.items || data?.results || data || []
-      items = (Array.isArray(list) ? list : []).map(mapPrompt)
-      break
-    }
-    case "evaluation": {
-      const evalLimit = getFetchLimitForType(type)
-      const data = await bgRequest<any>({
-        path: `/api/v1/evaluations?limit=${evalLimit}`,
-        method: "GET"
-      })
-      const list = data?.data || data?.items || data?.results || data || []
-      items = (Array.isArray(list) ? list : []).map(mapEvaluation)
-      break
-    }
-    case "world_book": {
-      const data = await bgRequest<any>({
-        path: "/api/v1/characters/world-books",
-        method: "GET"
-      })
-      const list = Array.isArray(data) ? data : data?.items || data?.results || data || []
-      items = (Array.isArray(list) ? list : []).map(mapWorldBook)
-      break
-    }
-    case "dictionary": {
-      const data = await bgRequest<any>({
-        path: "/api/v1/chat/dictionaries",
-        method: "GET"
-      })
-      const list = Array.isArray(data) ? data : data?.items || data?.results || data || []
-      items = (Array.isArray(list) ? list : []).map(mapDictionary)
-      break
-    }
-    case "generated_document": {
-      const docLimit = getFetchLimitForType(type)
-      const data = await bgRequest<any>({
-        path: `/api/v1/chat/documents?limit=${docLimit}`,
-        method: "GET"
-      })
-      const list = data?.documents || data?.items || data?.results || data?.data || data || []
-      items = (Array.isArray(list) ? list : []).map(mapGeneratedDocument)
-      break
-    }
-    default:
-      items = []
-  }
-
-  fetchAllItemsCache.set(type, items)
-  return items
-}
-
-const INCLUDE_ALL_PAGE_SIZES: Record<ContentTypeKey, number> = {
-  conversation: 200,
-  note: 1000,
-  character: 200,
-  media: 200,
-  embedding: 0,
-  prompt: 200,
-  evaluation: 200,
-  world_book: 200,
-  dictionary: 200,
-  generated_document: 200
-}
-
-const fetchAllIds = async (type: ContentTypeKey) => {
-  if (FETCH_ALL_ONCE_TYPES.has(type)) {
-    const items = await fetchAllItemsForType(type)
-    return Array.from(new Set(items.map((item) => item.id).filter(Boolean)))
-  }
-  const pageSize = INCLUDE_ALL_PAGE_SIZES[type] || 200
-  if (!pageSize) return []
-  const ids: string[] = []
-  let page = 1
-  let total: number | undefined = undefined
-  while (page <= 50) {
-    const result = await buildContentItems(type, {
-      search: "",
-      tags: [],
-      page,
-      pageSize
-    })
-    const batch = result.items.map((item) => item.id).filter(Boolean)
-    ids.push(...batch)
-    total = result.total ?? total
-    if (batch.length < pageSize) break
-    if (total != null && ids.length >= total) break
-    page += 1
-  }
-  return Array.from(new Set(ids))
 }
 
 type ContentTypePickerProps = {
@@ -1317,8 +1204,9 @@ export const ChatbooksPlaygroundPage: React.FC = () => {
   const [hydrationJobError, setHydrationJobError] = React.useState<string | null>(null)
   const [hydrationJobLoading, setHydrationJobLoading] = React.useState(false)
 
-  const [exportJobs, setExportJobs] = React.useState<ChatbookJob[]>([])
-  const [importJobs, setImportJobs] = React.useState<ChatbookJob[]>([])
+  const [jobHistory, setJobHistory] = React.useState<JobHistory>({ exports: [], imports: [] })
+  const { exports: exportJobs, imports: importJobs } = jobHistory
+  const latestJobRequest = React.useRef<symbol | null>(null)
   const [jobsLoading, setJobsLoading] = React.useState(false)
   const [jobsError, setJobsError] = React.useState<string | null>(null)
   const [pollIndex, setPollIndex] = React.useState(0)
@@ -1367,11 +1255,6 @@ export const ChatbooksPlaygroundPage: React.FC = () => {
       )
     }
   }, [importSourceFormat, selectOpenWebUIImportScope])
-
-  React.useEffect(() => {
-    clearFetchAllItemsCache()
-    return () => clearFetchAllItemsCache()
-  }, [])
 
   React.useEffect(() => {
     if (activeTab === "import" && importRecoveryNotice) {
@@ -1505,15 +1388,8 @@ export const ChatbooksPlaygroundPage: React.FC = () => {
     hydrationPreview && hydrationPreviewSignature === hydrationPayloadSignature
   )
 
-  const activeJobs = React.useMemo(() => {
-    const exportActive = exportJobs.filter((job) => isActiveJobStatus(job.status))
-    const importActive = importJobs.filter((job) => isActiveJobStatus(job.status))
-    return {
-      exportActive,
-      importActive,
-      all: [...exportActive, ...importActive]
-    }
-  }, [exportJobs, importJobs])
+  const hasActiveJobs = exportJobs.some((job) => isActiveJobStatus(job.status)) ||
+    importJobs.some((job) => isActiveJobStatus(job.status))
 
   const resetPolling = React.useCallback(() => {
     lastSignatureRef.current = ""
@@ -1562,76 +1438,48 @@ export const ChatbooksPlaygroundPage: React.FC = () => {
     }
   }, [canUseChatbooks, selectOpenWebUIImportScope])
 
-  const loadJobs = React.useCallback(async () => {
+  const loadJobs = React.useCallback(async (previous?: JobHistory) => {
     if (!canUseChatbooks) return
-    setJobsLoading(true)
-    setJobsError(null)
-    try {
-      await tldwClient.initialize().catch(() => null)
-      const [exports, imports] = await Promise.all([
-        tldwClient.listChatbookExportJobs({ limit: 50, offset: 0 }),
-        tldwClient.listChatbookImportJobs({ limit: 50, offset: 0 })
-      ])
-      setExportJobs(extractJobList(exports))
-      setImportJobs(extractJobList(imports))
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
-      setJobsError(msg)
-    } finally {
-      setJobsLoading(false)
+    const request = Symbol()
+    latestJobRequest.current = request
+    if (!previous) {
+      setJobsLoading(true)
+      setJobsError(null)
     }
-  }, [canUseChatbooks])
-
-  const pollJobStatus = React.useCallback(async () => {
-    if (!canUseChatbooks) return false
-    const exportActive = exportJobs.filter((job) => isActiveJobStatus(job.status))
-    const importActive = importJobs.filter((job) => isActiveJobStatus(job.status))
-    if (!exportActive.length && !importActive.length) return false
-
     await tldwClient.initialize().catch(() => null)
+    if (request !== latestJobRequest.current) return
+    const [exportsResult, importsResult] = await Promise.allSettled([
+      tldwClient.listChatbookExportJobs({ limit: 50, offset: 0 }),
+      tldwClient.listChatbookImportJobs({ limit: 50, offset: 0 })
+    ])
+    if (request !== latestJobRequest.current) return
 
-    const exportUpdates = await Promise.all(
-      exportActive.map((job) => tldwClient.getChatbookExportJob(job.job_id).catch(() => job))
-    )
-    const importUpdates = await Promise.all(
-      importActive.map((job) => tldwClient.getChatbookImportJob(job.job_id).catch(() => job))
-    )
-    const importActiveByJobId = new Map(importActive.map((job) => [job.job_id, job]))
-    const completedImportRefreshNeeded = importUpdates.some((job) => {
-      const previous = importActiveByJobId.get(job.job_id)
-      const mergedJob = {
-        ...previous,
-        ...job,
-        metadata: { ...previous?.metadata, ...job.metadata }
-      } as ChatbookJob
-      return (
-        Boolean(mergedJob.status) &&
-        !isActiveJobStatus(mergedJob.status) &&
-        isOpenWebUIImportJob(mergedJob)
-      )
-    })
+    const exports = exportsResult.status === "fulfilled" ? extractJobList(exportsResult.value) : undefined
+    const imports = importsResult.status === "fulfilled" ? extractJobList(importsResult.value) : undefined
+    setJobHistory((current) => ({ exports: exports ?? current.exports, imports: imports ?? current.imports }))
+    const failure = [exportsResult, importsResult].find((result) => result.status === "rejected")
+    setJobsError(failure ? (failure.reason instanceof Error ? failure.reason.message : String(failure.reason)) : null)
+    setJobsLoading(false)
 
-    const mergeJobs = (prev: ChatbookJob[], updates: ChatbookJob[]) => {
-      const map = new Map(prev.map((job) => [job.job_id, job]))
-      updates.forEach((job) => map.set(job.job_id, { ...map.get(job.job_id), ...job }))
-      return Array.from(map.values())
-    }
-
-    const nextExport = mergeJobs(exportJobs, exportUpdates)
-    const nextImport = mergeJobs(importJobs, importUpdates)
-    setExportJobs(nextExport)
-    setImportJobs(nextImport)
-    if (completedImportRefreshNeeded) {
+    if (!previous) return
+    const priorActiveImports = new Map(previous.imports.filter((job) => isActiveJobStatus(job.status))
+      .map((job) => [job.job_id, job]))
+    if (imports?.some((job) => {
+      const prior = priorActiveImports.get(job.job_id)
+      return prior && job.status && !isActiveJobStatus(job.status) &&
+        (isOpenWebUIImportJob(job) || isOpenWebUIImportJob(prior))
+    })) {
       await loadOpenWebUIImportScopes()
     }
-
-    return buildJobSignature([...nextExport, ...nextImport])
-  }, [canUseChatbooks, exportJobs, importJobs, loadOpenWebUIImportScopes])
+    if (request === latestJobRequest.current) {
+      return buildJobSignature([...(exports ?? previous.exports), ...(imports ?? previous.imports)])
+    }
+  }, [canUseChatbooks, loadOpenWebUIImportScopes])
 
   React.useEffect(() => {
-    if (!canUseChatbooks) return
     void loadJobs()
-  }, [canUseChatbooks, loadJobs])
+    return () => { latestJobRequest.current = null }
+  }, [loadJobs])
 
   React.useEffect(() => {
     if (!canUseChatbooks || !isFullAccountExport) return
@@ -1639,11 +1487,12 @@ export const ChatbooksPlaygroundPage: React.FC = () => {
   }, [canUseChatbooks, isFullAccountExport, loadExportScope])
 
   React.useEffect(() => {
-    if (!activeJobs.all.length) return
+    if (!hasActiveJobs) return
 
     const timeout = window.setTimeout(async () => {
       try {
-        const signature = await pollJobStatus()
+        const signature = await loadJobs(jobHistory)
+        if (signature === undefined) return
         const changed = Boolean(signature && signature !== lastSignatureRef.current)
         if (signature) lastSignatureRef.current = signature
         setPollIndex((prev) => (changed ? 0 : Math.min(prev + 1, POLL_INTERVALS_MS.length - 1)))
@@ -1653,7 +1502,7 @@ export const ChatbooksPlaygroundPage: React.FC = () => {
     }, POLL_INTERVALS_MS[pollIndex])
 
     return () => window.clearTimeout(timeout)
-  }, [activeJobs.all.length, exportJobs, importJobs, pollIndex, pollJobStatus])
+  }, [hasActiveJobs, jobHistory, pollIndex, loadJobs])
 
   const handleDownload = async (jobId: string) => {
     try {
@@ -1912,8 +1761,11 @@ export const ChatbooksPlaygroundPage: React.FC = () => {
         entries.push(null)
         continue
       }
-      if (exportIncludeAll[key]) {
-        const ids = await fetchAllIds(key)
+      if (key !== "embedding" && exportIncludeAll[key]) {
+        const ids = await collectExportIds(key, t("settings:chatbooksPlayground.incompleteExportList", {
+          defaultValue: "Could not load all {{label}}. Retry, select individual items, or use Backup all.",
+          label: contentLabels[key].toLowerCase()
+        }))
         entries.push([key, ids] as const)
         continue
       }
@@ -2004,7 +1856,6 @@ export const ChatbooksPlaygroundPage: React.FC = () => {
           ? t("settings:chatbooksPlayground.exportQueued", "Export job created")
           : t("settings:chatbooksPlayground.exportComplete", "Export complete")
       })
-      clearFetchAllItemsCache()
       resetPolling()
       await loadJobs()
       if (isFullAccountExport) void loadExportScope()
@@ -2172,7 +2023,6 @@ export const ChatbooksPlaygroundPage: React.FC = () => {
           ? t("settings:chatbooksPlayground.importQueued", "Import job created")
           : t("settings:chatbooksPlayground.importComplete", "Import complete")
       })
-      clearFetchAllItemsCache()
       resetPolling()
       if (isOpenWebUIImport) {
         await loadOpenWebUIImportScopes()

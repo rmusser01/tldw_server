@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import AnyUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
+from tldw_Server_API.app.core.Watchlists.source_preview import SourcePreviewDiagnostics
 
 SourceType = Literal["rss", "site", "forum"]  # forums are feature-flagged for Phase 3
 WatchlistDomain = Literal["cti_osint", "news", "sports", "culture", "creator", "general"]
@@ -96,6 +97,101 @@ class WatchlistUpdateRequest(BaseModel):
     tags: list[str] | None = None
 
 
+class WatchlistSummary(BaseModel):
+    unread: int = Field(description="Items not marked read.")
+    feeds: int
+    feed_problems: int = Field(description="Feeds that are failing, paused or only partly readable.")
+    monitors: int
+    failing_monitors: int = Field(description="Active monitors whose latest run failed or ended partial.")
+    next_run_at: str | None = None
+
+
+class WatchlistsOverviewSourcesSummary(BaseModel):
+    total: int = 0
+    active: int = 0
+    healthy: int = 0
+    degraded: int = Field(default=0, description="Active sources reporting error, partial, backoff, or degraded status.")
+    paused: int = Field(
+        default=0,
+        description="Auto-paused sources (ADR-116 status 'paused'/'paused:<code>'), excluded from inactive.",
+    )
+    inactive: int = Field(default=0, description="Manually disabled sources (inactive and not auto-paused).")
+    unknown: int = 0
+
+
+class WatchlistsOverviewJobsSummary(BaseModel):
+    total: int = 0
+    active: int = 0
+    without_schedule: int = Field(
+        default=0,
+        description="Active scheduled monitors missing a valid next_run_at.",
+    )
+    next_run_at: str | None = None
+
+
+class WatchlistsOverviewProblemRun(BaseModel):
+    id: int
+    job_id: int
+    job_name: str | None = None
+    status: str
+    started_at: str | None = None
+    finished_at: str | None = None
+    stats: dict[str, Any] | None = None
+    error_msg: str | None = None
+
+
+class WatchlistsOverviewPausedSource(BaseModel):
+    id: int
+    name: str
+    url: str
+    source_type: str = "rss"
+    active: bool = False
+    status: str | None = None
+    consec_errors: int = 0
+    last_scraped_at: str | None = None
+    updated_at: str | None = None
+
+
+class WatchlistsOverviewRunsSummary(BaseModel):
+    total: int = 0
+    running: int = 0
+    pending: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    partial: int = 0
+    recent_failed: int = 0
+    recent_partial: int = 0
+    recent_source_error_runs: int = 0
+    source_error_runs: int = 0
+    recent_problem_runs: list[WatchlistsOverviewProblemRun] = Field(default_factory=list)
+
+
+class WatchlistsOverviewOutputsSummary(BaseModel):
+    total: int = 0
+    expired: int = 0
+    delivery_issues: int = 0
+    audio_issues: int = 0
+
+
+class WatchlistsOverviewAlertsSummary(BaseModel):
+    unread: int = 0
+
+
+class WatchlistsOverviewItemsSummary(BaseModel):
+    unread: int = 0
+
+
+class WatchlistsOverviewSummaryResponse(BaseModel):
+    watchlist_id: int | None = None
+    sources: WatchlistsOverviewSourcesSummary = Field(default_factory=WatchlistsOverviewSourcesSummary)
+    paused_sources: list[WatchlistsOverviewPausedSource] = Field(default_factory=list)
+    jobs: WatchlistsOverviewJobsSummary = Field(default_factory=WatchlistsOverviewJobsSummary)
+    runs: WatchlistsOverviewRunsSummary = Field(default_factory=WatchlistsOverviewRunsSummary)
+    outputs: WatchlistsOverviewOutputsSummary = Field(default_factory=WatchlistsOverviewOutputsSummary)
+    alerts: WatchlistsOverviewAlertsSummary = Field(default_factory=WatchlistsOverviewAlertsSummary)
+    items: WatchlistsOverviewItemsSummary = Field(default_factory=WatchlistsOverviewItemsSummary)
+
+
 class WatchlistContainer(BaseModel):
     id: int
     name: str
@@ -110,6 +206,9 @@ class WatchlistContainer(BaseModel):
     archived_at: str | None = None
     deleted_at: str | None = None
     restore_expires_at: str | None = None
+    summary: WatchlistSummary | None = Field(
+        default=None, description="Present when the list was requested with include_summary."
+    )
 
 
 class WatchlistsListResponse(BaseModel):
@@ -122,6 +221,23 @@ class WatchlistsListResponse(BaseModel):
     @model_validator(mode="after")
     def _default_pagination_aliases(self):
         return _default_offset_pagination_aliases(self)
+
+
+class WatchlistContentAlertExample(BaseModel):
+    """A bounded excerpt from a matching historical item."""
+
+    item_id: int
+    title: str | None
+    snippet: str
+
+
+class WatchlistContentAlertPreview(BaseModel):
+    """Sample counts before and after applying feed constraints and text matching."""
+
+    checked: int
+    eligible: int
+    matched: int
+    examples: list[WatchlistContentAlertExample]
 
 
 class WatchlistContentAlertRuleCreate(BaseModel):
@@ -274,9 +390,21 @@ class Source(BaseModel):
     watchlist_ids: list[int] = Field(default_factory=list)
     settings: dict[str, Any] | None = None
     last_scraped_at: str | None = None
-    status: str | None = None
+    last_success_at: str | None = Field(default=None, description="Last check that reached the feed.")
+    consec_errors: int = Field(default=0, description="Failed checks in a row.")
+    consec_not_modified: int = Field(default=0, description="Checks in a row that found nothing new.")
+    defer_until: str | None = Field(default=None, description="The feed is not checked before this time.")
+    status: str | None = Field(
+        default=None,
+        description="Result of the last check. `paused` or `paused:<code>` marks a feed switched off after repeated failures.",
+    )
     created_at: str
     updated_at: str
+
+
+class SourceCreateResponse(Source):
+    was_created: bool
+    was_attached: bool
 
 
 class SourcesListResponse(BaseModel):
@@ -312,7 +440,16 @@ class SourceSeenStats(BaseModel):
     latest_seen_at: str | None = None
     defer_until: str | None = None
     consec_not_modified: int | None = None
+    consec_errors: int = Field(default=0, description="Failed checks in a row.")
+    last_success_at: str | None = Field(default=None, description="Last check that reached the feed.")
     recent_keys: list[str] = Field(default_factory=list)
+
+    @field_validator("last_success_at", mode="before")
+    @classmethod
+    def _coerce_last_success_at(cls, value: Any) -> str | None:
+        if isinstance(value, datetime):
+            return value.isoformat()
+        return value
 
 
 class SourceSeenResetResponse(BaseModel):
@@ -360,6 +497,8 @@ class SourcesBulkCreateItem(BaseModel):
     status: Literal["created", "error"]
     error: str | None = None
     source_type: SourceType | None = None
+    was_created: bool | None = None
+    was_attached: bool | None = None
 
 
 class SourcesBulkCreateResponse(BaseModel):
@@ -447,6 +586,7 @@ class WatchlistSchedulePreviewRequest(BaseModel):
 class WatchlistSchedulePreviewResponse(BaseModel):
     next_run_at: datetime | None
     following_run_at: datetime | None
+    next_runs: list[datetime] = Field(default_factory=list)
 
 
 class JobUpdateRequest(BaseModel):
@@ -652,19 +792,8 @@ class PreviewItem(BaseModel):
     flagged: bool = False
 
 
-class SourcePreviewDiagnostics(BaseModel):
-    fetch_mode: str | None = None
-    fetch_status: int | None = None
-    fetch_error: str | None = None
-    selector_errors: list[str] = Field(default_factory=list)
-    selector_warnings: list[str] = Field(default_factory=list)
-    no_match_warnings: list[str] = Field(default_factory=list)
-    non_unique_warnings: list[str] = Field(default_factory=list)
-    fragile_selector_warnings: list[str] = Field(default_factory=list)
-    dedupe_preview_key: str | None = None
-
-
 class PreviewResponse(BaseModel):
+    feed_title: str | None = None
     items: list[PreviewItem]
     total: int
     pagination: OffsetPaginationMeta
@@ -736,6 +865,12 @@ class ScrapedItemsListResponse(BaseModel):
     @model_validator(mode="after")
     def _default_pagination_aliases(self):
         return _default_offset_pagination_aliases(self)
+
+
+class ScrapedItemStoriesResponse(BaseModel):
+    stories: list[list[int]] = Field(
+        description="Item ids of each story, in the order asked for. Items in no story are left out."
+    )
 
 
 class ScrapedItemSmartCountsResponse(BaseModel):
@@ -908,6 +1043,8 @@ class WatchlistReportEvidenceAlert(BaseModel):
 
 class WatchlistReportEvidenceItem(BaseModel):
     id: int
+    run_id: int | None = None
+    job_id: int | None = None
     title: str | None = None
     url: str | None = None
     source_id: int | None = None
@@ -1180,6 +1317,9 @@ class WatchlistBriefingRetryRequest(BaseModel):
 
 
 class WatchlistOutputCreateRequest(BaseModel):
+    selection_watchlist_id: int | None = Field(
+        None, ge=1, description="Combine exact item_ids across runs in this Watchlist. Private text only."
+    )
     run_id: int = Field(..., description="Run identifier the output is based on")
     item_ids: list[int] | None = Field(None, description="Explicit list of scraped item IDs to include")
     title: str | None = Field(None, description="Optional title to embed in the generated output")
@@ -1290,6 +1430,30 @@ class WatchlistOutputCreateRequest(BaseModel):
         default=None,
         description="Briefing-level LLM summary configuration (always async)",
     )
+
+    @model_validator(mode="after")
+    def _validate_combined_selection(self) -> WatchlistOutputCreateRequest:
+        """Allow combined evidence only for explicit, private text reports."""
+        if self.selection_watchlist_id is None:
+            return self
+        if not self.item_ids or len(set(self.item_ids)) != len(self.item_ids):
+            raise ValueError("invalid_report_selection")
+        channels = (self.deliveries.email, self.deliveries.chatbook) if self.deliveries else ()
+        if (
+            any(channel and channel.enabled for channel in channels)
+            or self.type != "briefing_markdown"
+            or self.metadata
+            or self.generate_tts
+            or self.generate_audio
+            or self.generate_mece
+            or self.ingest_to_media_db
+            or self.summarize
+            or self.persona_summarize
+            or self.briefing_summary
+            or self.grouping
+        ):
+            raise ValueError("combined_report_requires_private_text")
+        return self
 
 
 class WatchlistOutput(BaseModel):
@@ -1550,3 +1714,66 @@ class TemplateComposerFlowCheckResponse(BaseModel):
     issues: list[TemplateComposerFlowIssue] = Field(default_factory=list)
     diff: str = ""
     sections: list[TemplateComposerFlowSection] = Field(default_factory=list)
+
+
+# --------------------
+# Curated Starter Lists
+# --------------------
+StarterListSchedulePreset = Literal["none", "hourly", "daily", "weekdays"]
+
+
+class StarterListFeedOut(BaseModel):
+    name: str
+    url: str
+    source_type: Literal["rss", "site"] = "rss"
+    description: str = ""
+    region: str | None = None
+    language: str = "en"
+    tags: list[str] = Field(default_factory=list)
+    paywall_free: bool = True
+    content_mode: Literal["full", "summary"] = "summary"
+    last_verified_at: str | None = None
+    already_subscribed: bool = False
+    already_in_watchlist: bool = False
+
+
+class StarterListPackOut(BaseModel):
+    id: str
+    name: str
+    description: str
+    domain: WatchlistDomain
+    default_objective: str = ""
+    tags: list[str] = Field(default_factory=list)
+    recommended_schedule: StarterListSchedulePreset = "daily"
+    icon: str = "globe"
+    feed_count: int
+    subscribed_count: int = 0
+    in_watchlist_count: int = 0
+    feeds: list[StarterListFeedOut] = Field(default_factory=list)
+
+
+class StarterListsResponse(BaseModel):
+    schema_version: int = 1
+    packs: list[StarterListPackOut] = Field(default_factory=list)
+    total: int
+
+
+class StarterListApplyRequest(BaseModel):
+    selected_urls: list[str] | None = None
+    target_watchlist_id: int | None = Field(default=None, ge=1)
+    watchlist_name: str | None = Field(default=None, max_length=200)
+    objective: str | None = Field(default=None, max_length=1000)
+    priority: WatchlistPriority | None = None
+    reuse_existing_watchlist_by_name: bool = False
+    create_monitor: bool = False
+    schedule_preset: StarterListSchedulePreset | None = None
+    timezone: str = Field(default="UTC", max_length=100)
+
+
+class StarterListApplyResponse(BaseModel):
+    watchlist: WatchlistContainer
+    created_watchlist: bool
+    sources_created: int
+    sources_existing: int
+    sources: list[Source]
+    monitor_job: Job | None = None

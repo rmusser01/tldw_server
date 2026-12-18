@@ -41,6 +41,48 @@ class _DuplicateRepo:
         raise RuntimeError("UNIQUE constraint failed: backup_schedules.target_scope_key")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("frequency", "key", "anchor", "next_run", "label"),
+    [
+        ("weekly", "anchor_day_of_week", 5, "2026-02-01T07:00:00+00:00", "Saturday"),
+        ("monthly", "anchor_day_of_month", 31, "2026-02-01T07:00:00+00:00", "31"),
+    ],
+)
+async def test_create_and_frequency_change_use_local_calendar(frequency, key, anchor, next_run, label):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.services.admin_backup_schedules_service import AdminBackupSchedulesService
+
+    # February 1 UTC is still Saturday, January 31 in Los Angeles.
+    instant = datetime(2026, 2, 1, 3, tzinfo=timezone.utc)
+    repo = _RecordingRepo()
+    service = AdminBackupSchedulesService(repo=repo)
+    created = await service.create_schedule(
+        dataset="authnz", target_user_id=None, frequency=frequency, time_of_day="23:00",
+        timezone_name="America/Los_Angeles", retention_count=2, principal_user_id=1, now=instant,
+    )
+    assert created[key] == anchor  # nosec B101
+    assert created["next_run_at"] == next_run  # nosec B101
+    assert label in service.describe_schedule(created)  # nosec B101
+
+    repo.update_schedule = AsyncMock()
+    await service.update_schedule(
+        schedule_id=created["id"], current={**created, "frequency": "daily", "timezone": "UTC"},
+        frequency=frequency, time_of_day=None, timezone_name="America/Los_Angeles",
+        retention_count=None, principal_user_id=1, now=instant,
+    )
+    values = repo.update_schedule.await_args.kwargs
+    assert values[key] == anchor and values["next_run_at"] == next_run  # nosec B101
+
+    # Editing the zone keeps the weekday or day-of-month the user already chose.
+    await service.update_schedule(
+        schedule_id=created["id"], current=created, frequency=None, time_of_day=None,
+        timezone_name="Pacific/Auckland", retention_count=None, principal_user_id=1, now=instant,
+    )
+    assert repo.update_schedule.await_args.kwargs[key] == anchor  # nosec B101
+
+
 def test_monthly_schedule_falls_back_to_last_day() -> None:
     from tldw_Server_API.app.services.admin_backup_schedules_service import (
         AdminBackupSchedulesService,

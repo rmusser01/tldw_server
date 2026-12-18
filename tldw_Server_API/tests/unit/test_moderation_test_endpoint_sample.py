@@ -2,18 +2,27 @@ from __future__ import annotations
 
 import re
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
-from tldw_Server_API.app.api.v1.API_Deps import auth_deps
+from tldw_Server_API.app.api.v1.API_Deps import Audit_DB_Deps, auth_deps
 from tldw_Server_API.app.api.v1.endpoints import moderation as moderation_mod
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.Moderation.moderation_service import ModerationPolicy, ModerationService, PatternRule
 from tldw_Server_API.app.core.Moderation import supervised_policy as supervised_policy_mod
+
+
+@pytest.fixture(autouse=True)
+def _isolate_sample_audit(monkeypatch):
+    audit = SimpleNamespace(log_event=AsyncMock(return_value=1), flush_event=AsyncMock())
+    monkeypatch.setattr(
+        Audit_DB_Deps, "get_or_create_audit_service_for_user_id_optional", AsyncMock(return_value=audit)
+    )
 
 
 def _make_principal() -> AuthPrincipal:
@@ -170,7 +179,7 @@ def test_moderation_test_guardian_overlay_returns_overlaid_effective_policy(monk
                 categories_enabled=base_policy.categories_enabled,
             )
 
-        def check_text(self, text, dependent_user_id, phase="input", chat_type=None):
+        async def check_text_async(self, text, dependent_user_id, phase="input", chat_type=None):
             from tldw_Server_API.app.core.Moderation.supervised_policy import SupervisedCheckResult
             return SupervisedCheckResult()
 
@@ -184,8 +193,7 @@ def test_moderation_test_guardian_overlay_returns_overlaid_effective_policy(monk
 
     monkeypatch.setattr(moderation_mod, "get_moderation_service", lambda: svc)
     monkeypatch.setattr(
-        moderation_mod,
-        "bootstrap_guardian_moderation_runtime",
+        "tldw_Server_API.app.core.Moderation.supervised_policy.bootstrap_guardian_moderation_runtime",
         _fake_bootstrap_guardian_runtime,
     )
 
@@ -217,7 +225,7 @@ def test_moderation_test_uses_canonical_evaluate_text_contract(monkeypatch):
             return {"enabled": True, "rules": ["canonical"]}
 
     class _StubService:
-        def get_effective_policy(self, user_id):
+        def get_effective_policy(self, user_id, surface=None):
             assert user_id == "alice"
             return _Policy()
 
@@ -329,7 +337,7 @@ def test_effective_policy_merges_user_rules_and_returns_warn_action():
         }
     }
 
-    policy = svc.get_effective_policy("alice")
+    policy = svc.get_effective_policy("alice", surface=None)
     action, _, sample, _ = svc.evaluate_action("please heads up now", policy, "output")
     assert action == "warn"
     assert sample
@@ -363,7 +371,7 @@ def test_effective_policy_user_rules_apply_with_category_filter_enabled():
         }
     }
 
-    policy = svc.get_effective_policy("alice")
+    policy = svc.get_effective_policy("alice", surface=None)
     action, category, _, _ = svc.evaluate_action("please heads up now", policy, "input")
     flagged, _ = svc.check_text("please heads up now", policy, phase="input")
 

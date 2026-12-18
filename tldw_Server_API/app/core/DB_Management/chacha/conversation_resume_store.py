@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
@@ -20,11 +20,25 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import BackendType, I
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 
 if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Character_Chat.emote_directives import CharacterEmoteEvent
     from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
         RoleplayResumeHistory,
         RoleplayResumeMessageBuilder,
     )
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+
+def is_native_character_fork(conversation_id: str, record: Mapping[str, Any]) -> bool:
+    """Recognize a stored fork binding only for its own conversation address."""
+    return bool(
+        conversation_id
+        and record.get("assistant_kind") == "character"
+        and record.get("character_id") is None
+        and record.get("assistant_id") == "snapshot:" + conversation_id
+        and record.get("required_projection_version") == "native-fork-v1"
+        and record.get("native_creation_operation_kind") == "native_fork_v1"
+        and record.get("native_creation_operation_id")
+    )
 
 
 _SNAPSHOT_COLUMNS = (
@@ -388,6 +402,21 @@ class ConversationResumeStore:
             ),
         )
 
+    def put_behavior_snapshot_json(
+        self,
+        conversation_id: str,
+        snapshot_json: str,
+        *,
+        conn: Any,
+    ) -> None:
+        """Build and persist one valid behavior snapshot from canonical JSON bytes."""
+        try:
+            payload = json.loads(snapshot_json)
+        except (TypeError, ValueError) as exc:
+            raise InputError("snapshot_json must be valid JSON") from exc
+        snapshot = build_behavior_snapshot(payload)
+        self.put_behavior_snapshot(conversation_id, snapshot, conn=conn)
+
     def put_creation_settings(
         self,
         conversation_id: str,
@@ -732,10 +761,11 @@ class ConversationResumeStore:
         content: str,
         *,
         owner_client_id: str,
+        emote_events: list[CharacterEmoteEvent] | None = None,
         validate_message_count: Callable[[int], object] | None = None,
         conn: Any | None = None,
-    ) -> dict[str, Any]:
-        """CAS one generated reply against all original behavior and history authority."""
+    ) -> tuple[dict[str, Any], bool]:
+        """Commit one fenced reply and return its original receipt and whether it was replayed."""
         from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
             RoleplayResumeConflictError,
             roleplay_resume_fence,
@@ -766,7 +796,7 @@ class ConversationResumeStore:
                 raise NotFoundError("Conversation not found.")
             replay = self._roleplay_completion_receipt(active, conversation_id, body, owner_client_id, content=content)
             if replay is not None:
-                return replay
+                return replay, True
             current = self.prepare_roleplay_resume_generation(
                 conversation_id, body, owner_client_id=owner_client_id, conn=active
             )
@@ -785,6 +815,16 @@ class ConversationResumeStore:
                 },
                 conn=active,
             )
+            # Metadata belongs to the inserted revision. A second history advance would invalidate the receipt.
+            if emote_events:
+                extra = {
+                    "mood_label": emote_events[-1].state,
+                    "emote_events": [event.model_dump() for event in emote_events],
+                }
+                if not self._db.message_store._add_message_metadata_with_conn(
+                    message_id, None, extra, active, advance_history=False
+                ):
+                    raise RoleplayResumeConflictError("persistence_unavailable")
             resulting = self.get_roleplay_resume_state(conversation_id, conn=active, owner_client_id=owner_client_id)
             post_fence = roleplay_resume_fence(resulting)
             expected_post = {
@@ -809,6 +849,7 @@ class ConversationResumeStore:
                     "user_message_id": body["input_message_id"],
                     "assistant_message_id": message_id,
                     "assistant_content": content,
+                    "mood_label": emote_events[-1].state if emote_events else None,
                     "speaker_character_id": context["character_id"],
                     "speaker_character_name": context["card"]["name"],
                     "lorebook_diagnostics": context.get("lorebook_diagnostics"),
@@ -839,7 +880,7 @@ class ConversationResumeStore:
                     },
                 },
             )
-            return receipt
+            return receipt, False
 
     def prepare_roleplay_resume_generation(
         self,
@@ -957,6 +998,8 @@ class ConversationResumeStore:
         owner_client_id: str | None = None,
     ) -> dict[str, Any]:
         """Read owned conversation identity, snapshot, and fences coherently."""
+        if owner_client_id is None and self._db.backend_type == BackendType.POSTGRESQL:
+            owner_client_id = str(self._db.client_id)
         normalized_owner = (
             str(owner_client_id).strip() if owner_client_id is not None else None
         )
@@ -1091,14 +1134,7 @@ class ConversationResumeStore:
                     "assistant_kind": record.get("assistant_kind"),
                     "assistant_id": record.get("assistant_id"),
                     "assistant_binding_mode": (
-                        "snapshot_v1"
-                        if record.get("assistant_kind") == "character"
-                        and record.get("character_id") is None
-                        and record.get("assistant_id") == "snapshot:" + str(record["conversation_id"])
-                        and record.get("required_projection_version") == "native-fork-v1"
-                        and record.get("native_creation_operation_kind") == "native_fork_v1"
-                        and record.get("native_creation_operation_id")
-                        else None
+                        "snapshot_v1" if is_native_character_fork(str(record["conversation_id"]), record) else None
                     ),
                     "persona_memory_mode": record.get("persona_memory_mode"),
                     "scope_type": record.get("scope_type"),

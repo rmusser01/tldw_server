@@ -1,9 +1,15 @@
 import React from "react";
+import type { TFunction } from "i18next";
 import type { ComposerContextItem } from "../ComposerToolbar";
 import type { KnowledgeTab } from "@/components/Knowledge";
+import type { ChatStyle } from "@/hooks/playground/useChatStyle";
+import type { ToolChoice } from "@/store/option/types";
 import { toText } from "./utils";
 import type { RolePlayState } from "../role-play-state";
 import type { RolePlayCompatibility } from "../role-play-compatibility";
+import { instructionsSourceLabel, type InstructionsCharacter } from "../InstructionsSheet";
+import type { InstructionsSummary } from "../instructions-state";
+import { sourcesValueLine, type ToolsRowId } from "../tools-rows";
 
 export type UsePlaygroundContextItemsDeps = {
   selectedModel: string | null | undefined;
@@ -13,20 +19,16 @@ export type UsePlaygroundContextItemsDeps = {
   connectionStatusLabel: string;
   compareModeActive: boolean;
   compareSelectedModels: string[];
-  currentPreset: { key: string; label: string } | null | undefined;
   selectedCharacterName: string | null;
   characterPendingApply: boolean;
-  contextToolsOpen: boolean;
-  ragPinnedResultsLength: number;
+  /** What the Sources row counts; anything attached, or the sources-only answer mode, shows its chip. */
+  sources: { pinned: number; tabs: number; files: number; sourcesOnly: boolean };
   webSearch: boolean;
-  sessionUsageTotalTokens: number;
-  sessionUsageLabel: string;
-  composerMessageCount?: number;
-  composerMessageCountLabel?: string | null;
-  selectedSystemPrompt: string | null | undefined;
-  selectedQuickPrompt: string | null | undefined;
-  systemPrompt: string | null | undefined;
-  promptSummaryLabel: string;
+  instructions: { summary: InstructionsSummary | null; character: InstructionsCharacter | null };
+  style: Pick<ChatStyle, "isSet" | "valueLine" | "reset">;
+  toolChoice: ToolChoice;
+  onToolChoiceChange: (choice: ToolChoice) => void;
+  interactive: { on: boolean; onToggle: () => void };
   jsonMode: boolean;
   showTokenBudgetWarning: boolean;
   tokenBudgetRiskLevel: string;
@@ -38,23 +40,23 @@ export type UsePlaygroundContextItemsDeps = {
   openModelApiSelector: () => void;
   focusConnectionCard: () => void;
   setOpenModelSettings: (open: boolean) => void;
-  setOpenActorSettings: (open: boolean) => void;
-  setContextToolsOpen: (open: boolean) => void;
   handleToggleWebSearch: () => void;
   openKnowledgePanel: (tab: KnowledgeTab) => void;
   openContextWindowModal: () => void;
-  openSessionInsightsModal: () => void;
   updateChatModelSetting: (key: string, value: any) => void;
+  /** Opens Tools with this row focused: every option and content chip's body. */
+  onFocusToolsRow: (id: ToolsRowId) => void;
   rolePlayState?: RolePlayState | null;
   rolePlayCompatibility?: RolePlayCompatibility | null;
   onClearRolePlayIdentity?: () => void;
-  onClearRolePlayBehavior?: () => void;
-  onResetRolePlayGenerationStyle?: () => void;
   onDisableCompareMode?: () => void;
   onOpenRolePlaySetup?: () => void;
   t: (key: string, defaultValueOrOptions?: any, options?: any) => string;
 };
 
+const SHOWN_INSTRUCTIONS: ReadonlyArray<InstructionsSummary["kind"]> = ["template", "library", "typed"];
+
+/** The composer's status chips: option chips turn their option off from ×, content chips only open their row. */
 export function usePlaygroundContextItems(
   deps: UsePlaygroundContextItemsDeps,
 ): ComposerContextItem[] {
@@ -66,19 +68,15 @@ export function usePlaygroundContextItems(
     connectionStatusLabel,
     compareModeActive,
     compareSelectedModels,
-    currentPreset,
     selectedCharacterName,
     characterPendingApply,
-    contextToolsOpen,
-    ragPinnedResultsLength,
+    sources,
     webSearch,
-    sessionUsageTotalTokens,
-    sessionUsageLabel,
-    composerMessageCount = 0,
-    composerMessageCountLabel = null,
-    selectedSystemPrompt,
-    systemPrompt,
-    promptSummaryLabel,
+    instructions,
+    style,
+    toolChoice,
+    onToolChoiceChange,
+    interactive,
     jsonMode,
     showTokenBudgetWarning,
     tokenBudgetRiskLevel,
@@ -90,26 +88,24 @@ export function usePlaygroundContextItems(
     openModelApiSelector,
     focusConnectionCard,
     setOpenModelSettings,
-    setOpenActorSettings,
-    setContextToolsOpen,
     handleToggleWebSearch,
     openKnowledgePanel,
     openContextWindowModal,
-    openSessionInsightsModal,
     updateChatModelSetting,
+    onFocusToolsRow,
     rolePlayState,
     rolePlayCompatibility,
     onClearRolePlayIdentity,
-    onClearRolePlayBehavior,
-    onResetRolePlayGenerationStyle,
     onDisableCompareMode,
     onOpenRolePlaySetup,
     t,
   } = deps;
 
   return React.useMemo<ComposerContextItem[]>(() => {
+    // The row helpers take i18next's TFunction; this hook's t is the same function, typed loosely.
+    const rowT = t as unknown as TFunction<["playground"]>;
     const items: ComposerContextItem[] = [];
-    const hasRolePlayState = Boolean(rolePlayState?.active);
+    const roleIdentity = rolePlayState?.active ? rolePlayState.identity : null;
     items.push({
       id: "model",
       label: t("playground:composer.context.model", "Model"),
@@ -141,52 +137,52 @@ export function usePlaygroundContextItems(
               )
             : String(t("playground:composer.context.compareOn", "On")),
         tone: "active",
-        onClick: () => setOpenModelSettings(true),
+        onClick: openModelApiSelector,
+        ...(onDisableCompareMode
+          ? {
+              onDismiss: onDisableCompareMode,
+              dismissLabel: toText(t("playground:composer.context.compareOff", "Turn compare off")),
+            }
+          : {}),
       });
     }
 
-    if (hasRolePlayState && rolePlayState?.identity) {
-      const identityLabelKey =
-        rolePlayState.identity.kind === "persona"
-          ? "playground:composer.context.persona"
-          : rolePlayState.identity.kind === "assistant"
-            ? "playground:composer.context.assistant"
-            : "playground:composer.context.character";
-      const identityLabelFallback =
-        rolePlayState.identity.kind === "persona"
-          ? "Persona"
-          : rolePlayState.identity.kind === "assistant"
-            ? "Assistant"
-            : "Character";
-      const identityValue = characterPendingApply
-        ? toText(
-            t(
-              "playground:composer.context.characterPendingSelection",
-              "{{name}} (pending selection)",
-              {
-                name: rolePlayState.identity.name || identityLabelFallback,
-              } as any,
-            ),
-          )
-        : rolePlayState.identity.name ||
-          rolePlayState.identity.id ||
-          identityLabelFallback;
+    const characterName = roleIdentity
+      ? roleIdentity.name || roleIdentity.id || null
+      : selectedCharacterName;
+    if (characterName) {
+      const characterLabel = toText(t("playground:composer.context.character", "Character"));
       items.push({
-        id: "rolePlayIdentity",
-        label: toText(t(identityLabelKey, identityLabelFallback)),
-        value: identityValue,
-        tone: characterPendingApply ? "warning" : "neutral",
-        onClick: onClearRolePlayIdentity ?? (() => setOpenActorSettings(true)),
+        id: "character",
+        label: characterLabel,
+        value: characterPendingApply
+          ? toText(
+              t(
+                "playground:composer.context.characterPendingSelection",
+                "{{name}} (pending selection)",
+                { name: characterName } as any,
+              ),
+            )
+          : characterName,
+        tone: characterPendingApply ? "warning" : "active",
+        onClick: () => onFocusToolsRow("character"),
+        ...(onClearRolePlayIdentity
+          ? {
+              onDismiss: onClearRolePlayIdentity,
+              dismissLabel: toText(
+                t("playground:composer.clearIdentity", "Clear {{label}}", { label: characterLabel } as any),
+              ),
+            }
+          : {}),
       });
     }
 
     if (
-      hasRolePlayState &&
-      rolePlayState?.identity &&
+      roleIdentity &&
       rolePlayCompatibility &&
       rolePlayCompatibility.status !== "none"
     ) {
-      const isPersona = rolePlayState.identity.kind === "persona";
+      const isPersona = roleIdentity.kind === "persona";
       const label = isPersona
         ? toText(
             t("playground:composer.context.personaSetup", "Persona setup"),
@@ -229,7 +225,8 @@ export function usePlaygroundContextItems(
       const actionByReason: Partial<
         Record<RolePlayCompatibility["reasonCode"], () => void>
       > = {
-        custom_prompt: onClearRolePlayBehavior,
+        // Opens the row like every chip body; editing happens there (no one-click loss of instructions).
+        custom_prompt: () => onFocusToolsRow("instructions"),
         rag_sources: () => openKnowledgePanel("search"),
         compare_mode:
           onDisableCompareMode ?? (() => setOpenModelSettings(true)),
@@ -249,214 +246,76 @@ export function usePlaygroundContextItems(
       });
     }
 
-    if (hasRolePlayState && rolePlayState?.behavior) {
-      const isCustomBehavior = rolePlayState.behavior.source === "custom";
-      const behaviorTitle =
-        rolePlayState.behavior.title ||
-        (isCustomBehavior
-          ? toText(
-              t("playground:composer.context.customSystemPrompt", "Custom"),
-            )
-          : toText(t("playground:composer.context.behavior", "Behavior")));
-      const behaviorValue = rolePlayState.behavior.modified
-        ? toText(
-            t(
-              "playground:composer.context.modifiedBehaviorTemplate",
-              "{{title}} modified",
-              { title: behaviorTitle } as any,
-            ),
-          )
-        : behaviorTitle;
+    if (sources.pinned + sources.tabs + sources.files > 0 || sources.sourcesOnly) {
       items.push({
-        id: "rolePlayBehavior",
-        label: toText(
-          t(
-            isCustomBehavior
-              ? "playground:composer.context.systemPrompt"
-              : "playground:composer.context.behavior",
-            isCustomBehavior ? "System prompt" : "Behavior",
-          ),
-        ),
-        value: behaviorValue,
-        tone: "neutral",
-        ...(onClearRolePlayBehavior
-          ? { onClick: onClearRolePlayBehavior }
-          : {}),
-      });
-    }
-
-    if (hasRolePlayState && rolePlayState?.scene) {
-      items.push({
-        id: "rolePlayScene",
-        label: toText(
-          t("playground:composer.context.sceneDraft", "Scene draft"),
-        ),
-        value:
-          rolePlayState.scene.summary ||
-          toText(
-            t("playground:composer.context.sceneDraftEnabled", "Draft enabled"),
-          ),
-        tone: "neutral",
-        onClick: () => setOpenActorSettings(true),
-      });
-    }
-
-    if (hasRolePlayState && rolePlayState?.generationStyle) {
-      items.push({
-        id: "rolePlayGenerationStyle",
-        label: toText(
-          t("playground:composer.context.generationStyle", "Generation style"),
-        ),
-        value: rolePlayState.generationStyle.label,
+        id: "sources",
+        label: toText(t("playground:composer.context.sources", "Sources")),
+        value: sourcesValueLine({ ...sources, savedRoleplay: false }, rowT).value,
         tone: "active",
-        ...(onResetRolePlayGenerationStyle
-          ? { onClick: onResetRolePlayGenerationStyle }
-          : {}),
+        onClick: () => onFocusToolsRow("sources"),
       });
     }
 
-    if (
-      hasRolePlayState &&
-      rolePlayState?.context &&
-      (rolePlayState.context.pinnedCount > 0 ||
-        rolePlayState.context.hasExternalContext)
-    ) {
-      const { pinnedCount, hasExternalContext } = rolePlayState.context;
-      const contextValue =
-        pinnedCount > 0 && hasExternalContext
-          ? toText(
-              t("playground:composer.context.rolePlayPinnedExternal", {
-                defaultValue: "{{count}} pinned + external",
-                count: pinnedCount,
-              } as any),
-            )
-          : pinnedCount > 0
-            ? toText(
-                t("playground:composer.context.rolePlayPinnedCount", {
-                  defaultValue: "{{count}} pinned",
-                  count: pinnedCount,
-                } as any),
-              )
-            : toText(
-                t("playground:composer.context.rolePlayExternal", "External"),
-              );
-      items.push({
-        id: "rolePlayContext",
-        label: toText(t("playground:composer.context.context", "Context")),
-        value: contextValue,
-        tone: "active",
-      });
-    }
-
-    if (!hasRolePlayState && currentPreset && currentPreset.key !== "custom") {
-      items.push({
-        id: "preset",
-        label: toText(t("playground:composer.context.preset", "Preset")),
-        value: toText(
-          t(
-            `playground:presets.${currentPreset.key}.label`,
-            currentPreset.label,
-          ),
-        ),
-        tone: "active",
-        onClick: () => setOpenModelSettings(true),
-      });
-    }
-
-    if (!hasRolePlayState && selectedCharacterName) {
-      items.push({
-        id: "character",
-        label: toText(t("playground:composer.context.character", "Character")),
-        value: characterPendingApply
-          ? toText(
-              t(
-                "playground:composer.context.characterPendingSelection",
-                "{{name}} (pending selection)",
-                { name: selectedCharacterName } as any,
-              ),
-            )
-          : selectedCharacterName,
-        tone: characterPendingApply ? "warning" : "neutral",
-        onClick: () => setOpenActorSettings(true),
-      });
-    }
-
-    if (contextToolsOpen) {
-      items.push({
-        id: "knowledge",
-        label: toText(t("playground:composer.context.knowledge", "Knowledge")),
-        value: toText(t("common:open", "Open")),
-        tone: "active",
-        onClick: () => setContextToolsOpen(false),
-      });
-    }
-
-    if (!hasRolePlayState && ragPinnedResultsLength > 0) {
-      items.push({
-        id: "ragPinned",
-        label: toText(t("playground:composer.context.pinnedSources", "Pinned")),
-        value: toText(
-          t("playground:composer.context.pinnedCount", {
-            defaultValue: "{{count}} sources",
-            count: ragPinnedResultsLength,
-          } as any),
-        ),
-        tone: "active",
-        onClick: () => openKnowledgePanel("search"),
-      });
-    }
-
-    if (webSearch) {
+    if (webSearch && !sources.sourcesOnly) {
       items.push({
         id: "webSearch",
         label: toText(t("playground:composer.context.webSearch", "Web search")),
         value: toText(t("common:on", "On")),
         tone: "active",
-        onClick: handleToggleWebSearch,
+        onClick: () => onFocusToolsRow("webSearch"),
+        onDismiss: handleToggleWebSearch,
+        dismissLabel: toText(
+          t("playground:cockpit.disableWebSearch", "Disable web search"),
+        ),
       });
     }
-    if (sessionUsageTotalTokens > 0) {
+
+    if (instructions.summary && SHOWN_INSTRUCTIONS.includes(instructions.summary.kind)) {
       items.push({
-        id: "sessionUsage",
-        label: toText(t("playground:composer.context.session", "Session")),
-        value: sessionUsageLabel,
-        tone: "neutral",
-        onClick: openSessionInsightsModal,
-      });
-    }
-    const normalizedComposerMessageCount =
-      typeof composerMessageCount === "number" &&
-      Number.isFinite(composerMessageCount)
-        ? Math.max(0, Math.trunc(composerMessageCount))
-        : 0;
-    if (normalizedComposerMessageCount > 0) {
-      items.push({
-        id: "messageCount",
-        label: toText(t("playground:composer.context.chat", "Chat")),
-        value:
-          composerMessageCountLabel ||
-          toText(
-            t("playground:composer.context.messageCount", {
-              defaultValue:
-                normalizedComposerMessageCount === 1
-                  ? "{{count}} message"
-                  : "{{count}} messages",
-              count: normalizedComposerMessageCount,
-            } as any),
-          ),
-        tone: "neutral",
-        onClick: openSessionInsightsModal,
-      });
-    }
-    if (
-      !hasRolePlayState &&
-      (selectedSystemPrompt || String(systemPrompt || "").trim().length > 0)
-    ) {
-      items.push({
-        id: "prompt",
-        label: toText(t("playground:composer.context.prompt", "Prompt")),
-        value: promptSummaryLabel,
+        id: "instructions",
+        label: toText(t("playground:composer.context.instructions", "Instructions")),
+        value: instructionsSourceLabel(instructions.summary, rowT, instructions.character),
         tone: "active",
+        onClick: () => onFocusToolsRow("instructions"),
+      });
+    }
+
+    if (style.isSet) {
+      items.push({
+        id: "style",
+        label: toText(t("playground:composer.context.style", "Style")),
+        value: style.valueLine,
+        tone: "active",
+        onClick: () => onFocusToolsRow("style"),
+        onDismiss: style.reset,
+        dismissLabel: toText(t("playground:composer.context.styleReset", "Use the model default")),
+      });
+    }
+
+    if (toolChoice !== "none") {
+      items.push({
+        id: "modelTools",
+        label: toText(t("playground:composer.context.modelTools", "Model tools")),
+        value:
+          toolChoice === "required"
+            ? toText(t("playground:composer.toolChoiceRequired", "Always"))
+            : toText(t("playground:composer.toolChoiceAuto", "Auto")),
+        tone: "active",
+        onClick: () => onFocusToolsRow("modelTools"),
+        onDismiss: () => onToolChoiceChange("none"),
+        dismissLabel: toText(t("playground:composer.context.modelToolsOff", "Turn model tools off")),
+      });
+    }
+
+    if (interactive.on) {
+      items.push({
+        id: "interactive",
+        label: toText(t("playground:composer.context.interactive", "Interactive answer")),
+        value: toText(t("playground:composer.context.nextMessage", "Next message")),
+        tone: "active",
+        onClick: () => onFocusToolsRow("interactive"),
+        onDismiss: interactive.onToggle,
+        dismissLabel: toText(t("playground:composer.context.interactiveOff", "Turn interactive answer off")),
       });
     }
 
@@ -468,7 +327,11 @@ export function usePlaygroundContextItems(
           t("playground:composer.context.jsonShort", "Object responses"),
         ),
         tone: "active",
-        onClick: () => updateChatModelSetting("jsonMode", undefined),
+        onClick: () => setOpenModelSettings(true),
+        onDismiss: () => updateChatModelSetting("jsonMode", undefined),
+        dismissLabel: toText(
+          t("playground:composer.disableJsonMode", "Disable JSON mode"),
+        ),
       });
     }
 
@@ -530,50 +393,43 @@ export function usePlaygroundContextItems(
 
     return items;
   }, [
+    characterPendingApply,
     compareModeActive,
     compareSelectedModels.length,
     connectionStatusLabel,
-    contextToolsOpen,
-    currentPreset,
-    rolePlayState,
-    rolePlayCompatibility,
-    jsonMode,
     focusConnectionCard,
     handleToggleWebSearch,
+    instructions,
+    interactive,
     isConnectionReady,
     isSessionDegraded,
+    jsonMode,
     modelSummaryLabel,
-    openModelApiSelector,
-    openKnowledgePanel,
-    openContextWindowModal,
     nonMessageContextPercent,
-    characterPendingApply,
-    promptSummaryLabel,
-    tokenBudgetRiskLevel,
-    tokenBudgetRiskLabel,
-    ragPinnedResultsLength,
+    onClearRolePlayIdentity,
+    onDisableCompareMode,
+    onFocusToolsRow,
+    onOpenRolePlaySetup,
+    onToolChoiceChange,
+    openContextWindowModal,
+    openKnowledgePanel,
+    openModelApiSelector,
+    projectedBudgetUtilizationPercent,
+    rolePlayCompatibility,
+    rolePlayState,
     selectedCharacterName,
     selectedModel,
-    selectedSystemPrompt,
-    composerMessageCount,
-    composerMessageCountLabel,
-    sessionUsageLabel,
-    sessionUsageTotalTokens,
-    openSessionInsightsModal,
-    setContextToolsOpen,
     setOpenModelSettings,
-    setOpenActorSettings,
-    showTokenBudgetWarning,
-    projectedBudgetUtilizationPercent,
     showNonMessageContextWarning,
-    systemPrompt,
+    showTokenBudgetWarning,
+    sources,
+    style,
     t,
     temporaryChat,
+    tokenBudgetRiskLabel,
+    tokenBudgetRiskLevel,
+    toolChoice,
     updateChatModelSetting,
-    onClearRolePlayIdentity,
-    onClearRolePlayBehavior,
-    onResetRolePlayGenerationStyle,
-    onDisableCompareMode,
-    onOpenRolePlaySetup,
+    webSearch,
   ]);
 }

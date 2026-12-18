@@ -2,54 +2,94 @@ from __future__ import annotations
 
 """Materialize Sync v2 notes envelopes into ChaChaNotes."""
 
+import hashlib
+import json
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, NoteAlreadyExistsError
+from tldw_Server_API.app.core.DB_Management.chacha.note_store import CapturedNoteSourceChanged, NoteAdoptionRequired
 
-from ..errors import SyncMaterializationContractError
+from ..errors import SyncMaterializationContractError, SyncNoteAlreadyExistsError
 from ..models import (
     NotesNoteUpsertPayload,
+    SyncDataset,
     SyncDomain,
     SyncEnvelope,
     SyncEnvelopeCreate,
     SyncObjectState,
+    is_server_note_create_command,
     validate_notes_note_upsert_payload,
 )
 from ..store import SyncV2Store
 from .base import MaterializationResult
-from .guarded_product_mutation import GuardedProductMutation
-from .satisfied_tombstone import is_foreign_device_tombstone, satisfied_result, unheld_tombstone_outcome
+from .guarded_product_mutation import (
+    GuardedProductMutation,
+    ResearchNoteMembershipConflict,
+    has_guard_required_routing_key,
+)
+from .satisfied_tombstone import (
+    held_by_another_dataset,
+    is_foreign_device_tombstone,
+    satisfied_result,
+    unheld_tombstone_outcome,
+)
 
-_INGESTION_EXPECTED_VERSION_KEY = "notes_ingestion_expected_product_version"
+NOTES_EXPECTED_PRODUCT_VERSION_KEY = "notes_ingestion_expected_product_version"
+NOTES_WIKILINK_REWRITE_SOURCE = "notes-wikilink-rewrite"
 _SERVER_ORIGIN_DEVICE_ID = "server-origin"
 
 
-def _trusted_ingestion_expected_version(
+def is_first_link_peer_create(dataset: SyncDataset | None, envelope: SyncEnvelope | SyncEnvelopeCreate) -> bool:
+    """Whether this upsert can claim an initial server product row only by creating it."""
+    return (
+        dataset is not None
+        and dataset.scope_type == "personal"
+        and dataset.metadata.get("default_personal") is True
+        and dataset.metadata.get("client_family") == "chatbook"
+        and dataset.encryption_policy == "server_trusted_v1"
+        and envelope.domain == "notes.note"
+        and envelope.operation == "upsert"
+        and envelope.device_id != _SERVER_ORIGIN_DEVICE_ID
+        and envelope.base_server_cursor is None
+    )
+
+
+def _trusted_expected_product_version(
     envelope: SyncEnvelope,
     note_db: CharactersRAGDB,
 ) -> int | None:
-    """Return an owner-bound local ingestion projection precondition."""
+    """Return the owner-bound atomic precondition for ingestion or wikilink edits."""
 
     routing = envelope.routing_metadata
+    wikilink_guard = (
+        envelope.device_id == _SERVER_ORIGIN_DEVICE_ID
+        and routing.get("source") == NOTES_WIKILINK_REWRITE_SOURCE
+    )
     if (
         envelope.domain != "notes.note"
         or envelope.operation != "upsert"
         or envelope.device_id != _SERVER_ORIGIN_DEVICE_ID
-        or routing.get("source") != "notes-ingestion"
+        or routing.get("source") not in ("notes-ingestion", NOTES_WIKILINK_REWRITE_SOURCE)
         or routing.get("origin") != "server"
         or routing.get("server_device_id") != _SERVER_ORIGIN_DEVICE_ID
         or routing.get("server_owner_user_id") != str(note_db.client_id)
     ):
+        if wikilink_guard:
+            raise ValueError("Trusted wikilink product version guard identity is invalid")
         return None
-    expected_version = routing.get(_INGESTION_EXPECTED_VERSION_KEY)
+    expected_version = routing.get(NOTES_EXPECTED_PRODUCT_VERSION_KEY)
     if (
         isinstance(expected_version, bool)
         or not isinstance(expected_version, int)
         or expected_version < 0
+        or (wikilink_guard and expected_version == 0)
     ):
+        if wikilink_guard:
+            raise ValueError("Trusted wikilink mutation requires a positive product version")
         return None
     return expected_version
 
@@ -60,6 +100,12 @@ class NotesMaterializer:
 
     note_db: CharactersRAGDB
     domain: SyncDomain = "notes.note"
+
+    def requires_first_link_review(self, store: SyncV2Store, dataset_id: str, object_id: str) -> bool:
+        """Retained foreign history reserves its identity even when the product row is absent."""
+        return self.note_db.note_store.owns_note_id(object_id.strip()) or held_by_another_dataset(
+            store, dataset_id=dataset_id, domain="notes.note", object_id=object_id
+        )
 
     def foreign_device_tombstone(self, store: SyncV2Store, envelope: SyncEnvelopeCreate) -> bool:
         """Return whether the push must refuse this device tombstone without blocking the dataset.
@@ -78,8 +124,12 @@ class NotesMaterializer:
     ) -> MaterializationResult:
         """Project one accepted note envelope and record apply status."""
 
-        if guarded_mutation is not None:
+        if guarded_mutation is None and has_guard_required_routing_key(envelope.routing_metadata):
             raise SyncMaterializationContractError()
+        if guarded_mutation is not None:
+            if not guarded_mutation.supports_step(envelope.domain, envelope.operation, envelope.routing_metadata):
+                raise SyncMaterializationContractError()
+            guarded_mutation.require_identity(envelope.domain, envelope.object_id)
         if envelope.domain != self.domain:
             return MaterializationResult(status="skipped")
         if envelope.server_cursor is None:
@@ -153,7 +203,16 @@ class NotesMaterializer:
         object_revision = self._next_object_revision(envelope, current_state)
         object_hash = envelope.payload_hash or ""
         try:
-            self.project_product(envelope, object_revision=object_revision, conn=None)
+            first_create_receipt = self.first_create_receipt(envelope, store, object_revision) if current_state is None else None
+            if guarded_mutation is None:
+                self.project_product(envelope, object_revision=object_revision, conn=None, store=store, first_create_receipt=first_create_receipt)
+            else:
+                with self.note_db.savepoint_transaction() as conn:
+                    guarded_mutation.before(conn)
+                    if not self.verify_research_receipt(conn, envelope, object_revision, guarded_mutation):
+                        self.project_product(envelope, object_revision=object_revision, conn=conn, store=store, first_create_receipt=first_create_receipt)
+                        if guarded_mutation.after is not None:
+                            guarded_mutation.after(conn, object_id)
             deleted = envelope.operation == "tombstone"
 
             store.upsert_object_state(
@@ -171,7 +230,53 @@ class NotesMaterializer:
                 envelope.server_cursor,
                 apply_status="applied",
             )
+        except SyncNoteAlreadyExistsError as exc:
+            store.mark_envelope_apply_status(
+                envelope.server_cursor, apply_status="conflict",
+                apply_error_code=exc.error_code, apply_error_message="Note already exists.",
+            )
+            return MaterializationResult(status="conflict", error_code=exc.error_code, message="Note already exists.")
+        except ResearchNoteMembershipConflict:
+            store.mark_envelope_apply_status(
+                envelope.server_cursor, apply_status="conflict", apply_error_code="research_note_membership_changed",
+                apply_error_message="The Research Note membership changed",
+            )
+            return MaterializationResult(status="conflict", error_code="research_note_membership_changed")
+        except CapturedNoteSourceChanged:
+            result = _conflict_result(reason="notes_first_link_source_changed", envelope=envelope, current_state=current_state)
+            store.mark_envelope_apply_status(
+                envelope.server_cursor, apply_status="conflict", apply_error_code="whole_object_conflict",
+                apply_error_message=result.message,
+            )
+            return result
+        except NoteAdoptionRequired:
+            result = _conflict_result(reason="notes_adoption_required", envelope=envelope, current_state=None)
+            store.mark_envelope_apply_status(
+                envelope.server_cursor,
+                apply_status="conflict",
+                apply_error_code="notes_adoption_required",
+                apply_error_message="An existing Note requires first-link review",
+            )
+            return result
         except Exception as exc:  # noqa: BLE001 - projection failures are persisted for replay
+            if (
+                isinstance(exc, ConflictError)
+                and envelope.device_id == _SERVER_ORIGIN_DEVICE_ID
+                and envelope.routing_metadata.get("source") == NOTES_WIKILINK_REWRITE_SOURCE
+            ):
+                conflict = _conflict_result(
+                    reason="product_version_changed", envelope=envelope, current_state=current_state
+                )
+                conflict.metadata["expected_product_version"] = envelope.routing_metadata.get(
+                    NOTES_EXPECTED_PRODUCT_VERSION_KEY
+                )
+                store.mark_envelope_apply_status(
+                    envelope.server_cursor,
+                    apply_status="conflict",
+                    apply_error_code="whole_object_conflict",
+                    apply_error_message=conflict.message,
+                )
+                return conflict
             logger.warning(
                 "Failed to materialize notes.note envelope {} for object {}: {}",
                 envelope.client_envelope_id,
@@ -191,6 +296,42 @@ class NotesMaterializer:
             )
 
         return MaterializationResult(status="applied")
+
+    @staticmethod
+    def verify_research_receipt(conn, envelope, revision, guard):
+        """A lost checkpoint can publish an exact committed Note without rewriting its body."""
+        if guard.committed_receipt is None or not guard.committed_receipt(conn):
+            return False
+        if not (envelope.operation == "upsert" and envelope.device_id == _SERVER_ORIGIN_DEVICE_ID
+                and envelope.routing_metadata.get("source") in {"notes-api", "research-workspace-note-edit"}):
+            raise SyncMaterializationContractError()
+        current = conn.execute(
+            "SELECT version,title,content,conversation_id,message_id FROM notes WHERE id=? AND NOT deleted",
+            (envelope.object_id,),
+        ).fetchone()
+        if (not current or current["version"] != revision or any(
+            current[field] != envelope.payload.get(field) for field in ("title", "content", "conversation_id", "message_id")
+        )):
+            raise CapturedNoteSourceChanged("The committed Research Note changed", entity="notes")
+        return True
+
+    def first_create_receipt(self, envelope: SyncEnvelope, store: SyncV2Store, revision: int) -> str | None:
+        """Bind an initial native or peer creation to the durable journal identity."""
+        native_create = (
+            envelope.device_id == _SERVER_ORIGIN_DEVICE_ID and envelope.operation == "upsert"
+            and envelope.base_server_cursor is None
+            and (envelope.routing_metadata.get("source") == "server_api" or (
+                envelope.routing_metadata.get("source") == "notes-api" and envelope.mutation_group_id is not None
+            ))
+            and envelope.routing_metadata.get("server_owner_user_id") == str(self.note_db.owner_user_id)
+        )
+        if not (native_create or is_first_link_peer_create(store.get_dataset(envelope.dataset_id), envelope)):
+            return None
+        if held_by_another_dataset(store, dataset_id=envelope.dataset_id, domain=self.domain, object_id=envelope.object_id):
+            raise NoteAdoptionRequired("Another dataset holds this Notes identity", entity="notes")
+        identity = [envelope.dataset_id, envelope.object_id, envelope.device_id, envelope.client_envelope_id,
+                    envelope.server_cursor, revision, envelope.payload_hash or ""]
+        return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
 
     def _apply_unheld_tombstone(
         self,
@@ -264,22 +405,125 @@ class NotesMaterializer:
             )
         return satisfied_result(envelope)
 
-    def project_product(self, envelope: SyncEnvelope, *, object_revision: int, conn: Any | None) -> None:
+    def project_product(
+        self,
+        envelope: SyncEnvelope,
+        *,
+        object_revision: int,
+        conn: Any | None,
+        store: SyncV2Store | None = None,
+        first_create_receipt: str | None = None,
+    ) -> None:
+        """Apply a verified root's first successor under the same lock as the product update."""
+        from ..notes_provenance import is_notes_provenance_bootstrap
+
+        if not isinstance(envelope.object_id, str) or not envelope.object_id:
+            raise ValueError("Stored notes.note envelope requires a non-empty string object ID")
+        if envelope.base_server_cursor is not None and store is None:
+            raise ValueError("A stored Notes successor requires its source journal")
+        parent = (
+            store.get_envelope_by_server_cursor(envelope.base_server_cursor)
+            if store is not None and envelope.base_server_cursor is not None
+            else None
+        )
+        native_restore = (
+            envelope.device_id == _SERVER_ORIGIN_DEVICE_ID
+            and envelope.operation == "upsert"
+            and envelope.routing_metadata.get("restore_intent") is True
+        )
+        if native_restore:
+            owner = str(self.note_db.owner_user_id)
+            dataset = store.get_dataset(envelope.dataset_id, owner_user_id=owner) if store else None
+            if (
+                dataset is None or dataset.archived_at is not None
+                or envelope.routing_metadata.get("server_owner_user_id") != owner
+                or envelope.base_object_revision is None
+                or object_revision != envelope.base_object_revision + 1
+            ):
+                raise SyncMaterializationContractError()
+        if parent is None or not is_notes_provenance_bootstrap(parent, str(self.note_db.owner_user_id)):
+            if native_restore:
+                # Ordinary tombstones have no first-link receipt. Never use the
+                # insert arm of an upsert to restore a physically purged Note.
+                stamp = envelope.server_timestamp or envelope.received_at_server
+                if not stamp:
+                    raise SyncMaterializationContractError()
+                with nullcontext(conn) if conn is not None else self.note_db.transaction() as transaction:
+                    if self.note_db.note_store.require_restore_source(
+                        transaction, note_id=envelope.object_id, version=object_revision - 1,
+                        payload=envelope.payload, replay_timestamp=stamp,
+                    ):
+                        self._project_product_bytes(
+                            envelope, object_revision, transaction, first_create_receipt, restore_timestamp=stamp,
+                        )
+                return
+            self._project_product_bytes(envelope, object_revision, conn, first_create_receipt)
+            return
+        if (
+            parent.domain != "notes.note"
+            or parent.object_id != envelope.object_id
+            or not parent.object_id
+            or parent.dataset_id != envelope.dataset_id
+            or parent.base_server_cursor is not None
+            or parent.object_revision is None
+            or parent.object_revision != envelope.base_object_revision
+            or parent.object_revision != parent.routing_metadata.get("notes_provenance_parent_version")
+            or parent.payload_hash != envelope.base_object_hash
+            or parent.apply_status != "applied"
+        ):
+            raise CapturedNoteSourceChanged("Captured parent differs from this Note's base", entity="notes")
+        identity = (
+            envelope.dataset_id,
+            envelope.domain,
+            envelope.object_id,
+            envelope.device_id,
+            envelope.client_envelope_id,
+            envelope.server_cursor,
+            envelope.operation,
+            object_revision,
+            envelope.payload_hash,
+            parent.server_cursor,
+            parent.payload_hash,
+        )
+        first_link = parent.routing_metadata.get("bootstrap_id") == f"notes-first-link:{envelope.dataset_id}"
+        with nullcontext(conn) if conn is not None else self.note_db.transaction() as transaction:
+            with self.note_db.note_store.guard_captured_note_successor(
+                transaction,
+                note_id=parent.object_id,
+                parent_version=parent.object_revision,
+                parent_deleted=parent.operation == "tombstone",
+                parent_payload=parent.payload,
+                first_link_dataset_id=envelope.dataset_id if first_link else None,
+                successor_identity=identity,
+            ) as needs_write:
+                if needs_write:
+                    self._project_product_bytes(envelope, object_revision, transaction, first_create_receipt)
+
+    def _project_product_bytes(
+        self,
+        envelope: SyncEnvelope,
+        object_revision: int,
+        conn: Any | None,
+        first_create_receipt: str | None,
+        *,
+        restore_timestamp: str | None = None,
+    ) -> None:
         """Project core bytes using the caller transaction when a sidecar is paired."""
 
         object_id = envelope.object_id
-        if not isinstance(object_id, str) or not object_id:
-            raise ValueError("Stored notes.note envelope requires a non-empty string object ID")
         object_hash = envelope.payload_hash or ""
         if envelope.operation == "upsert":
             payload = _note_payload(envelope.payload)
-            expected_product_version = _trusted_ingestion_expected_version(
-                envelope,
-                self.note_db,
-            )
-            projection_timestamp = None
+            create_only = is_server_note_create_command(envelope)
+            if create_only and envelope.routing_metadata.get("server_owner_user_id") != self.note_db.owner_user_id:
+                raise SyncMaterializationContractError()
+            expected_product_version = 0 if create_only else _trusted_expected_product_version(envelope, self.note_db)
+            projection_timestamp = restore_timestamp
             if expected_product_version is not None:
-                if object_revision != expected_product_version + 1:
+                if (
+                    (create_only or envelope.routing_metadata.get("source") == "notes-ingestion")
+                    and object_revision != expected_product_version + 1
+                ):
                     raise ValueError(
                         "Trusted ingestion product revision is inconsistent"
                     )
@@ -290,20 +534,27 @@ class NotesMaterializer:
                     raise ValueError(
                         "Trusted ingestion envelope is missing a server timestamp"
                     )
-            self.note_db.upsert_note_from_sync(
-                note_id=object_id,
-                title=payload["title"],
-                content=payload["content"],
-                conversation_id=payload.get("conversation_id"),
-                message_id=payload.get("message_id"),
-                sync_client_id=_projection_client_id(self.note_db),
-                object_revision=object_revision,
-                object_hash=object_hash,
-                expected_product_version=expected_product_version,
-                projection_timestamp=projection_timestamp,
-                semantic_dataset_id=envelope.dataset_id,
-                conn=conn,
-            )
+            try:
+                self.note_db.upsert_note_from_sync(
+                    note_id=object_id,
+                    title=payload["title"],
+                    content=payload["content"],
+                    conversation_id=payload.get("conversation_id"),
+                    message_id=payload.get("message_id"),
+                    sync_client_id=_projection_client_id(self.note_db),
+                    object_revision=object_revision,
+                    object_hash=object_hash,
+                    first_create_receipt=first_create_receipt,
+                    expected_product_version=expected_product_version,
+                    projection_timestamp=projection_timestamp,
+                    semantic_dataset_id=envelope.dataset_id,
+                    create_envelope_id=envelope.client_envelope_id if create_only else None,
+                    conn=conn,
+                )
+            except NoteAlreadyExistsError as exc:
+                if create_only:
+                    raise SyncNoteAlreadyExistsError() from exc
+                raise
 
         elif envelope.operation == "tombstone":
             self.note_db.tombstone_note_from_sync(
@@ -437,7 +688,11 @@ def _conflict_result(
     return MaterializationResult(
         status="conflict",
         conflict_type="whole_object_conflict",
-        message="notes.note base state does not match the current server projection",
+        message=(
+            "notes.note product version changed before projection"
+            if reason == "product_version_changed"
+            else "notes.note base state does not match the current server projection"
+        ),
         metadata=metadata,
     )
 

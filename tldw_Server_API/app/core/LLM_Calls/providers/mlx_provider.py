@@ -46,7 +46,7 @@ from tldw_Server_API.app.core.Metrics.metrics_manager import (
 )
 from tldw_Server_API.app.core.Utils.common import parse_boolean
 
-from .base import ChatProvider, EmbeddingsProvider
+from .base import ChatProvider, EmbeddingsProvider, EmbeddingsUpstreamError
 
 _MLX_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -998,6 +998,20 @@ class MLXEmbeddingsAdapter(EmbeddingsProvider):
         else:
             data = [{"index": 0, "embedding": vectors}]  # type: ignore[list-item]
         return {"data": data, "object": "list", "model": model_id}
+
+    async def aembed(self, request: dict[str, Any]) -> dict[str, Any]:
+        failed = False
+        try:
+            result = await super().aembed(request)
+            data = result.get("data") if isinstance(result, dict) else None
+            if not data:
+                raise EmbeddingsUpstreamError(502, "MLX embeddings returned empty data")
+            rows = [{"index": i, "embedding": item.get("embedding", [])} for i, item in enumerate(data)]
+        except (AttributeError, IndexError, KeyError, OSError, RuntimeError, TimeoutError, TypeError, ValueError):
+            failed = True
+        if failed:
+            raise EmbeddingsUpstreamError(502, "MLX embeddings error")
+        return {"data": rows, "object": "list", "model": result.get("model")}
 
 
 __all__ = [

@@ -134,6 +134,7 @@ const OwnedDocumentPickerModal: React.FC<DocumentPickerModalProps> = ({
   const [searchQuery, setSearchQuery] = React.useState("")
   const debouncedQuery = useDebounce(searchQuery, 300)
   const [mediaItems, setMediaItems] = React.useState<MediaListItem[]>([])
+  const [progressByMediaId, setProgressByMediaId] = React.useState<Record<number, number>>({})
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [openingId, setOpeningId] = React.useState<number | null>(null)
@@ -163,13 +164,28 @@ const OwnedDocumentPickerModal: React.FC<DocumentPickerModalProps> = ({
         let response
         const trimmed = query?.trim()
         if (trimmed) {
+          response = await tldwClient.searchMedia(
+            {
+              query: trimmed,
+              ...(showAllMedia ? {} : { media_types: ["pdf", "ebook"] })
+            },
+            { page: 1, results_per_page: 50 }, operation
+          )
+        } else if (!showAllMedia && typeof tldwClient.searchMedia === "function") {
+          // Server-side filter for PDF/EPUB so recent non-document imports never hide documents.
+          try {
             response = await tldwClient.searchMedia(
-              {
-                query: trimmed,
-                ...(showAllMedia ? {} : { media_types: ["pdf", "ebook"] })
-              },
-              { page: 1, results_per_page: 50 }, operation
+              { media_types: ["pdf", "ebook"] },
+              { page: 1, results_per_page: 50 },
+              operation
             )
+          } catch {
+            response = await tldwClient.listMedia({
+              page: 1,
+              results_per_page: 50,
+              include_keywords: true
+            }, operation)
+          }
         } else {
           response = await tldwClient.listMedia({
             page: 1,
@@ -181,6 +197,38 @@ const OwnedDocumentPickerModal: React.FC<DocumentPickerModalProps> = ({
         const items = normalizeMediaItems(response)
         const filtered = showAllMedia ? items : items.filter(isDocumentCandidate)
         setMediaItems(filtered)
+
+        // Fetch batch reading progress for "Continue reading" badges (ADR-143 / ADR-146)
+        const candidateIds = filtered.filter(isDocumentCandidate).map((item) => item.id)
+        const getReadingProgressBatch = (
+          tldwClient as unknown as {
+            getReadingProgressBatch?: (
+              mediaIds: number[],
+              options?: unknown
+            ) => Promise<{
+              progress?: Record<string, { percent_complete?: number }>
+              items?: Record<string, { percent_complete?: number }>
+            }>
+          }
+        ).getReadingProgressBatch
+        if (candidateIds.length > 0 && typeof getReadingProgressBatch === "function") {
+          void getReadingProgressBatch
+            .call(tldwClient, candidateIds, operation)
+            .then((batch) => {
+              if (!operation.isCurrent()) return
+              const rawMap: Record<string, { percent_complete?: number }> =
+                batch?.progress ?? batch?.items ?? {}
+              const nextMap: Record<number, number> = {}
+              for (const [key, entry] of Object.entries(rawMap)) {
+                const pct = entry?.percent_complete
+                if (typeof pct === "number" && Number.isFinite(pct) && pct > 0) {
+                  nextMap[Number(key)] = Math.round(pct)
+                }
+              }
+              setProgressByMediaId(nextMap)
+            })
+            .catch(() => {})
+        }
       } catch (err) {
         if (!operation.isCurrent()) return
         setError(
@@ -465,6 +513,14 @@ const OwnedDocumentPickerModal: React.FC<DocumentPickerModalProps> = ({
                       </div>
                       <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
                         <span className="capitalize">{item.type || "document"}</span>
+                        {progressByMediaId[item.id] != null && (
+                          <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                            {t("option:documentWorkspace.continueReadingPct", {
+                              defaultValue: "Continue · {{percent}}%",
+                              percent: progressByMediaId[item.id]
+                            })}
+                          </span>
+                        )}
                         {item.keywords && item.keywords.length > 0 && (
                           <Tag>{item.keywords.slice(0, 3).join(", ")}</Tag>
                         )}

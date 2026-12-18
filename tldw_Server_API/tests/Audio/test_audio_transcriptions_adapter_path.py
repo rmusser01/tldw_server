@@ -103,11 +103,10 @@ def test_audio_transcriptions_uses_adapter_base_dir(
         def get_adapter(self, _provider: object) -> _StubAdapter:
             return _StubAdapter()
 
-    monkeypatch.setattr(audio_ep, "can_start_job", _allow_job)
-    monkeypatch.setattr(audio_ep, "increment_jobs_started", _noop_async)
-    monkeypatch.setattr(audio_ep, "finish_job", _noop_async)
-    monkeypatch.setattr(audio_ep, "check_daily_minutes_allow", _allow_job)
-    monkeypatch.setattr(audio_ep, "add_daily_minutes", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.can_start_job", _allow_job)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.increment_jobs_started", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.finish_job", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.consume_daily_minutes", _allow_job)
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_provider_adapter as stt_adapter
 
     captured_conversion: dict[str, Any] = {}
@@ -191,26 +190,37 @@ def test_audio_transcriptions_minutes_op_id_ignores_client_request_id(
             return _StubAdapter()
 
     for name in ("can_start_job", "check_daily_minutes_allow"):
-        monkeypatch.setattr(audio_ep, name, _allow_job)
+        monkeypatch.setattr(f"tldw_Server_API.app.core.Usage.audio_quota.{name}", _allow_job)
     for name in ("increment_jobs_started", "finish_job", "add_daily_minutes"):
-        monkeypatch.setattr(audio_ep, name, _noop_async)
+        monkeypatch.setattr(f"tldw_Server_API.app.core.Usage.audio_quota.{name}", _noop_async)
     monkeypatch.setattr(audio_tx, "_consume_daily_minutes", _capture_consume)
     monkeypatch.setattr(stt_adapter, "get_stt_provider_registry", lambda: _StubRegistry())
     monkeypatch.setattr(atlib, "convert_to_wav", lambda path, *_a, **_k: path)
 
+    from unittest.mock import AsyncMock, MagicMock
+
+    cost = AsyncMock(return_value=1)
+    monkeypatch.setattr(audio_tx.cost_units, "record_cost_units_for_entity", cost)
+    monkeypatch.setattr(audio_tx._enforcement, "enforcement_enabled", lambda: True)
+    monkeypatch.setattr(audio_tx._enforcement, "get_billing_enforcer", MagicMock())
     app = FastAPI()
+    app.dependency_overrides[audio_tx.get_billing_org_id] = lambda: 27
     app.dependency_overrides[get_request_user] = _fake_get_request_user
     app.include_router(audio_router, prefix="/api/v1/audio")
 
     with bypass_api_limits(app), TestClient(app) as client:
-        resp = client.post(
-            "/api/v1/audio/transcriptions",
-            headers={"X-API-KEY": TEST_API_KEY, "X-Request-ID": "replayed-req-id"},
-            files={"file": ("sample.wav", io.BytesIO(_make_wav_bytes()), "audio/wav")},
-            data={"model": "external:stub", "response_format": "json"},
-        )
-    assert resp.status_code == 200, resp.text
+        for _ in range(2):
+            resp = client.post(
+                "/api/v1/audio/transcriptions",
+                headers={"X-API-KEY": TEST_API_KEY, "X-Request-ID": "replayed-req-id"},
+                files={"file": ("sample.wav", io.BytesIO(_make_wav_bytes()), "audio/wav")},
+                data={"model": "external:stub", "response_format": "json"},
+            )
+            assert resp.status_code == 200, resp.text
     assert operation_ids and not any("replayed-req-id" in str(op) for op in operation_ids), operation_ids
+    charges = [call.kwargs for call in cost.await_args_list]
+    assert len(charges) == 2 and len({call["op_id"] for call in charges}) == 2
+    assert all("replayed-req-id" not in call["op_id"] for call in charges)
 
 
 @pytest.mark.asyncio
@@ -288,11 +298,10 @@ async def test_audio_cpp_transcription_uses_real_registry_without_fallback(
             ),
         )
 
-    monkeypatch.setattr(audio_ep, "can_start_job", _allow_job)
-    monkeypatch.setattr(audio_ep, "increment_jobs_started", _noop_async)
-    monkeypatch.setattr(audio_ep, "finish_job", _noop_async)
-    monkeypatch.setattr(audio_ep, "check_daily_minutes_allow", _allow_job)
-    monkeypatch.setattr(audio_ep, "add_daily_minutes", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.can_start_job", _allow_job)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.increment_jobs_started", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.finish_job", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.consume_daily_minutes", _allow_job)
     monkeypatch.setattr(registry, "get_adapter", _trace_adapter_lookup)
     monkeypatch.setattr(
         stt_adapter,
@@ -415,11 +424,10 @@ def test_audio_transcriptions_derives_suffix_for_extensionless_upload(
         def get_adapter(self, _provider):
             return _StubAdapter()
 
-    monkeypatch.setattr(audio_ep, "can_start_job", _allow_job)
-    monkeypatch.setattr(audio_ep, "increment_jobs_started", _noop_async)
-    monkeypatch.setattr(audio_ep, "finish_job", _noop_async)
-    monkeypatch.setattr(audio_ep, "check_daily_minutes_allow", _allow_job)
-    monkeypatch.setattr(audio_ep, "add_daily_minutes", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.can_start_job", _allow_job)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.increment_jobs_started", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.finish_job", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.consume_daily_minutes", _allow_job)
     monkeypatch.setattr(stt_adapter, "get_stt_provider_registry", lambda: _StubRegistry())
 
     captured = {}
@@ -486,11 +494,10 @@ def test_audio_transcriptions_returns_503_when_provider_disabled(
         def get_adapter(self, _provider):
             pytest.fail("get_adapter should not be called for disabled providers")
 
-    monkeypatch.setattr(audio_ep, "can_start_job", _allow_job)
-    monkeypatch.setattr(audio_ep, "increment_jobs_started", _noop_async)
-    monkeypatch.setattr(audio_ep, "finish_job", _noop_async)
-    monkeypatch.setattr(audio_ep, "check_daily_minutes_allow", _allow_job)
-    monkeypatch.setattr(audio_ep, "add_daily_minutes", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.can_start_job", _allow_job)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.increment_jobs_started", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.finish_job", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.consume_daily_minutes", _allow_job)
     monkeypatch.setattr(stt_adapter, "get_stt_provider_registry", lambda: _StubRegistry())
     monkeypatch.setattr(atlib, "convert_to_wav", lambda path, *args, **kwargs: path)
 
@@ -562,11 +569,10 @@ def test_audio_transcriptions_prevents_cross_provider_fallback(
         def get_adapter(self, _provider):
             return _MismatchedAdapter()
 
-    monkeypatch.setattr(audio_ep, "can_start_job", _allow_job)
-    monkeypatch.setattr(audio_ep, "increment_jobs_started", _noop_async)
-    monkeypatch.setattr(audio_ep, "finish_job", _noop_async)
-    monkeypatch.setattr(audio_ep, "check_daily_minutes_allow", _allow_job)
-    monkeypatch.setattr(audio_ep, "add_daily_minutes", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.can_start_job", _allow_job)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.increment_jobs_started", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.finish_job", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.consume_daily_minutes", _allow_job)
     monkeypatch.setattr(stt_adapter, "get_stt_provider_registry", lambda: _StubRegistry())
     monkeypatch.setattr(atlib, "convert_to_wav", lambda path, *args, **kwargs: path)
 
@@ -633,11 +639,10 @@ def test_audio_transcriptions_rejects_upload_when_wav_conversion_fails(
     def _fail_convert(*_args: object, **_kwargs: object) -> None:
         raise atlib.ConversionError("ffmpeg failed")
 
-    monkeypatch.setattr(audio_ep, "can_start_job", _allow_job)
-    monkeypatch.setattr(audio_ep, "increment_jobs_started", _noop_async)
-    monkeypatch.setattr(audio_ep, "finish_job", _noop_async)
-    monkeypatch.setattr(audio_ep, "check_daily_minutes_allow", _allow_job)
-    monkeypatch.setattr(audio_ep, "add_daily_minutes", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.can_start_job", _allow_job)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.increment_jobs_started", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.finish_job", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.consume_daily_minutes", _allow_job)
     monkeypatch.setattr(stt_adapter, "get_stt_provider_registry", lambda: _StubRegistry())
     monkeypatch.setattr(atlib, "convert_to_wav", _fail_convert)
 
@@ -698,11 +703,10 @@ def test_audio_transcriptions_rejects_spoofed_wav_output(
         def get_adapter(self, _provider: object) -> _StubAdapter:
             return _StubAdapter()
 
-    monkeypatch.setattr(audio_ep, "can_start_job", _allow_job)
-    monkeypatch.setattr(audio_ep, "increment_jobs_started", _noop_async)
-    monkeypatch.setattr(audio_ep, "finish_job", _noop_async)
-    monkeypatch.setattr(audio_ep, "check_daily_minutes_allow", _allow_job)
-    monkeypatch.setattr(audio_ep, "add_daily_minutes", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.can_start_job", _allow_job)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.increment_jobs_started", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.finish_job", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.consume_daily_minutes", _allow_job)
     monkeypatch.setattr(stt_adapter, "get_stt_provider_registry", lambda: _StubRegistry())
     monkeypatch.setattr(atlib, "convert_to_wav", lambda path, *args, **kwargs: path)
 
@@ -777,11 +781,10 @@ def test_audio_transcriptions_rejects_unusable_conversion_output(
         bad_output.write_bytes(b"still compressed")
         conversion_output = str(bad_output)
 
-    monkeypatch.setattr(audio_ep, "can_start_job", _allow_job)
-    monkeypatch.setattr(audio_ep, "increment_jobs_started", _noop_async)
-    monkeypatch.setattr(audio_ep, "finish_job", _noop_async)
-    monkeypatch.setattr(audio_ep, "check_daily_minutes_allow", _allow_job)
-    monkeypatch.setattr(audio_ep, "add_daily_minutes", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.can_start_job", _allow_job)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.increment_jobs_started", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.finish_job", _noop_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.consume_daily_minutes", _allow_job)
     monkeypatch.setattr(stt_adapter, "get_stt_provider_registry", lambda: _StubRegistry())
     monkeypatch.setattr(atlib, "convert_to_wav", lambda *args, **kwargs: conversion_output)
 

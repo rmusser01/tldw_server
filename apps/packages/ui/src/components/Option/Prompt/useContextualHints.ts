@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react"
+import { useState, useCallback } from "react"
 
 export type HintId =
   | "keyboard-shortcuts"
@@ -52,26 +52,27 @@ function dismissHint(id: HintId): void {
   }
 }
 
-export function useContextualHints() {
-  const [dismissed, setDismissed] = useState<Set<HintId>>(new Set())
+const ALL_HINT_IDS: HintId[] = [
+  "keyboard-shortcuts",
+  "template-variables",
+  "gallery-view",
+  "bulk-actions",
+  "command-palette",
+  "filter-presets",
+]
 
-  useEffect(() => {
-    const allIds: HintId[] = [
-      "keyboard-shortcuts",
-      "template-variables",
-      "gallery-view",
-      "bulk-actions",
-      "command-palette",
-      "filter-presets",
-    ]
-    const set = new Set<HintId>()
-    for (const id of allIds) {
-      if (isDismissed(id) || getShowCount(id) >= getMaxShows(id)) {
-        set.add(id)
-      }
+function readInitialDismissed(): Set<HintId> {
+  const set = new Set<HintId>()
+  for (const id of ALL_HINT_IDS) {
+    if (isDismissed(id) || getShowCount(id) >= getMaxShows(id)) {
+      set.add(id)
     }
-    setDismissed(set)
-  }, [])
+  }
+  return set
+}
+
+export function useContextualHints() {
+  const [dismissed, setDismissed] = useState<Set<HintId>>(readInitialDismissed)
 
   const shouldShow = useCallback(
     (id: HintId): boolean => {
@@ -85,19 +86,13 @@ export function useContextualHints() {
     setDismissed((prev) => new Set(prev).add(id))
   }, [])
 
-  const markShown = useCallback(
-    (id: HintId) => {
-      const maxShows = getMaxShows(id)
-      incrementShowCount(id)
-      if (getShowCount(id) >= maxShows) {
-        dismissHint(id)
-        if (maxShows > 1) {
-          setDismissed((prev) => new Set(prev).add(id))
-        }
-      }
-    },
-    []
-  )
+  const markShown = useCallback((id: HintId) => {
+    const maxShows = getMaxShows(id)
+    incrementShowCount(id)
+    if (getShowCount(id) >= maxShows) {
+      dismissHint(id)
+    }
+  }, [])
 
   return { shouldShow, dismiss, markShown }
 }

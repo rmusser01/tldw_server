@@ -30,7 +30,7 @@ Storage defines shared storage abstractions and local filesystem helpers used by
 ## How It Connects
 
 - Storage endpoint modules in `app/api/v1/endpoints/storage.py`, `storage_user_files.py`, `storage_user_folders.py`, `storage_download.py`, `storage_usage.py`, and `storage_trash.py` expose user-facing storage operations.
-- `app/api/v1/endpoints/storage_helpers.py` contains shared conversion and authorization helpers used by storage endpoints.
+- `app/api/v1/utils/storage_helpers.py` contains shared conversion and authorization helpers used by storage endpoints.
 - `app/api/v1/endpoints/storage_admin_quotas.py` and `app/api/v1/endpoints/admin/admin_storage_quotas.py` expose storage quota administration.
 - AuthNZ quota repositories provide quota state used by `quota_enforcement.py`.
 - `app/core/File_Artifacts/`, `app/core/Image_Generation/`, `app/core/TTS/`, `app/core/VoiceAssistant/`, and `app/core/VN_Assets/` use storage helpers for file persistence and cleanup.
@@ -43,6 +43,22 @@ Storage defines shared storage abstractions and local filesystem helpers used by
   the async `StorageBackend` protocol instead of constructing paths directly.
 - `FileSystemStorage` sanitizes path components, resolves paths under the
   configured root, writes bytes, and streams reads back to endpoint helpers.
+  Keys must be relative and cannot contain parent references or symlink
+  components, even when a link points to another file inside the root.
+  Invalid keys return false from `exists` and raise `StorageError` elsewhere.
+- Ingestion computes SHA-256 as the backend reads each original. The filesystem
+  backend copies and hashes bounded chunks off the event loop. A backend that
+  inspects a header can rewind before copying the complete stream.
+- Retained media originals use a fresh storage key for each upload. The new
+  registration and retirement of earlier originals commit together. A cleanup
+  failure leaves the superseded registration available for a later cleanup.
+  New requests select the latest original. An in-flight download keeps its
+  opened reader until the response finishes or the client disconnects. If a
+  filesystem rename finishes during cancellation, `PublishedFileCancelled.path`
+  identifies the newly written key so ingestion can remove its unregistered bytes.
+- Backends may implement `retrieve_range(path, start, length)` for byte ranges.
+  The filesystem backend seeks once and reads only the requested extent.
+  Existing backends can continue to supply their sequential stream.
 - Generated outputs use `generated_file_helpers.py` to write bytes and then
   register metadata in the AuthNZ generated-files repository; both sides are
   part of the same logical operation.
@@ -70,8 +86,29 @@ If ownership is mixed or uncertain, keep the source intact and reconcile against
 each profile's file records first. There is no automatic legacy-root fallback,
 copy or deletion. A path change cannot recover an already-missing blob.
 
-The optional orphan cleanup service has its own root configuration; this factory
-change does not redirect or enable that deletion service.
+The optional original-file cleanup service uses the same filesystem root as the
+writer. It checks each owner's existing SQLite database or the shared PostgreSQL
+Media owner inventory, including soft-deleted registrations. Call
+`cleanup_orphaned_files(dry_run=True)` to count eligible files. A normal run
+checks references and file identity again before unlinking an old original.
+Empty directories stay in place. The result reports the number selected and
+removed, bytes reclaimed and skipped owner scopes. A degraded run can still
+reclaim files for verified owners. Owner discovery failures preserve the entire
+tree. Directory traversal requires descriptor-relative filesystem access with
+no-follow support. On platforms without it the service reports degraded and
+preserves the files. The periodic scheduler remains opt-in.
+
+### Permanent deletion
+
+An ordinary soft deletion leaves bytes available for restore. A permanent deletion
+first commits the file to trash with the internal `purge_pending` policy. This
+releases active usage once and blocks restore and retention edits. The service
+then removes bytes under the owner's storage root unless another registration
+still references them. After the row is removed, it updates TTS history.
+
+Retry a failed purge with the same IDs. A retry tolerates missing bytes and skips
+completed bulk items. The trash cleanup job also retries old entries. Each item
+commits independently, so a failed batch may have completed earlier items.
 
 ### State And Operations
 
@@ -110,3 +147,11 @@ change does not redirect or enable that deletion service.
 - Path handling is implemented by component sanitization and a resolved-path prefix check; callers should use the storage backend/helpers instead of assembling stored paths manually.
 - Quota enforcement intentionally blocks hard-limit and remaining-space violations, but logs and allows soft-limit cases.
 - Generated-file helpers usually need to write bytes and register database metadata; doing only one side leaves orphaned state.
+
+## Generated-file accounting
+
+Treat preflight checks as advisory. During registration, the service locks the user and applicable shared quota owners, rechecks enabled limits, and commits the file record and usage changes in one AuthNZ transaction. Each shared pool's admission decision and reported status use the same snapshot. Disabling enforcement still records usage.
+
+The caller owns any staged bytes. If registration fails, the database rolls back the record and counters, and the caller must remove the staged file before retrying. See `save_and_register_image` for an example.
+
+Bulk soft deletion deduplicates selected IDs and reads records in batches before and after locking the quota owners. It debits only records returned by the conditional update, so retries leave previously deleted files out of the totals.

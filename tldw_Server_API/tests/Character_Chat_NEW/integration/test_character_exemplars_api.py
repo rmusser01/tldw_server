@@ -1,10 +1,123 @@
 """Integration tests for character exemplar endpoints."""
 
+import asyncio
+import threading
+from types import SimpleNamespace
+
 import pytest
 
 from tldw_Server_API.app.api.v1.endpoints import characters_endpoint as characters_endpoint_module
+from tldw_Server_API.app.api.v1.schemas.character_schemas import CharacterExemplarIn, CharacterExemplarUpdate
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_update", [False, True], ids=["live-update", "cancelled-update"])
+async def test_exemplar_delete_orders_after_pending_vector_publication(character_db, monkeypatch, cancel_update):
+    char_id = character_db.add_character_card({"name": "Concurrent exemplar edits", "first_message": "Hello"})
+    exemplar = character_db.add_character_exemplar(char_id, {"text": "Original exemplar"})
+    exemplar_id = exemplar["id"]
+    vectors = {exemplar_id: exemplar["text"]}
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    embedding_started = asyncio.Event()
+    release_embedding = threading.Event()
+    publication_finished = asyncio.Event()
+    delete_entered = asyncio.Event()
+    delete_threads = []
+
+    def embed(texts, _config, _model):
+        loop.call_soon_threadsafe(embedding_started.set)
+        assert release_embedding.wait(timeout=10), "Test did not release the embedding worker"
+        return [[1.0, 0.0] for _ in texts]
+
+    def store(*, ids, texts, **_kwargs):
+        vectors.update(zip(ids, texts, strict=True))
+        loop.call_soon_threadsafe(publication_finished.set)
+
+    def delete(*, ids, **_kwargs):
+        delete_threads.append(threading.get_ident())
+        for vector_id in ids:
+            vectors.pop(vector_id, None)
+
+    embeddings = characters_endpoint_module._persona_exemplar_embeddings
+    index = SimpleNamespace(store_in_chroma=store, delete_from_collection=delete)
+    monkeypatch.setattr(embeddings, "_load_embedding_helpers", lambda: (embed, dict))
+    monkeypatch.setattr(embeddings, "_create_chroma_manager", lambda **_kwargs: index)
+
+    async def delete_exemplar():
+        delete_entered.set()
+        return await characters_endpoint_module.delete_character_exemplar_endpoint(
+            character_id=char_id, exemplar_id=exemplar_id, db=character_db
+        )
+
+    update = asyncio.create_task(characters_endpoint_module.update_character_exemplar_endpoint(
+        update_data=CharacterExemplarUpdate(text="Edited exemplar"),
+        character_id=char_id, exemplar_id=exemplar_id, db=character_db,
+    ))
+    tasks = [update]
+    try:
+        await asyncio.wait_for(embedding_started.wait(), timeout=5)
+        if cancel_update:
+            update.cancel()
+        tasks.append(asyncio.create_task(delete_exemplar()))
+        await asyncio.wait_for(delete_entered.wait(), timeout=5)
+        # The delete task has entered its handler and run to its first suspension.
+        pending_row = character_db.get_character_exemplar_by_id(char_id, exemplar_id)
+        update_owns_worker = not update.done()
+    finally:
+        release_embedding.set()
+        outcomes = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=5)
+
+    await asyncio.wait_for(publication_finished.wait(), timeout=5)
+    assert vectors == {}, "An in-flight edit recreated the deleted exemplar's vector"
+    assert pending_row is not None and pending_row["text"] == "Edited exemplar"
+    assert update_owns_worker
+    assert character_db.get_character_exemplar_by_id(char_id, exemplar_id) is None
+    assert len(delete_threads) == 1 and delete_threads[0] != loop_thread
+    if cancel_update:
+        assert isinstance(outcomes[0], asyncio.CancelledError)
+    else:
+        assert outcomes[0].text == "Edited exemplar"
+    assert not isinstance(outcomes[1], BaseException)
+
+
+@pytest.mark.asyncio
+async def test_exemplar_create_can_publish_while_another_collection_is_embedding(character_db, monkeypatch):
+    slow_id = character_db.add_character_card({"name": "Slow exemplar collection", "first_message": "Hello"})
+    other_id = character_db.add_character_card({"name": "Other exemplar collection", "first_message": "Hello"})
+    loop = asyncio.get_running_loop()
+    slow_started = asyncio.Event()
+    release_slow = threading.Event()
+    published = []
+
+    def embed(texts, _config, _model):
+        if texts == ["Slow exemplar"]:
+            loop.call_soon_threadsafe(slow_started.set)
+            assert release_slow.wait(timeout=15), "Test did not release the embedding worker"
+        return [[1.0, 0.0] for _ in texts]
+
+    def store(*, texts, **_kwargs):
+        published.extend(texts)
+
+    embeddings = characters_endpoint_module._persona_exemplar_embeddings
+    monkeypatch.setattr(embeddings, "_load_embedding_helpers", lambda: (embed, dict))
+    monkeypatch.setattr(embeddings, "_create_chroma_manager", lambda **_kwargs: SimpleNamespace(store_in_chroma=store))
+
+    async def create_exemplar(character_id, text):
+        return await characters_endpoint_module.create_character_exemplars_endpoint(
+            character_id=character_id, exemplar_payload=CharacterExemplarIn(text=text), db=character_db
+        )
+
+    slow_create = asyncio.create_task(create_exemplar(slow_id, "Slow exemplar"))
+    try:
+        await asyncio.wait_for(slow_started.wait(), timeout=5)
+        await asyncio.wait_for(create_exemplar(other_id, "Independent exemplar"), timeout=5)
+        assert published == ["Independent exemplar"]
+    finally:
+        release_slow.set()
+        await asyncio.wait_for(slow_create, timeout=5)
 
 
 class TestCharacterExemplarEndpoints:
@@ -291,8 +404,7 @@ class TestCharacterExemplarEndpoints:
             }
 
         monkeypatch.setattr(
-            characters_endpoint_module,
-            "score_exemplars_with_embeddings",
+            "tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings.score_exemplars_with_embeddings",
             _fake_embedding_scores,
         )
 
@@ -345,8 +457,7 @@ class TestCharacterExemplarEndpoints:
             raise RuntimeError("embedding backend unavailable")
 
         monkeypatch.setattr(
-            characters_endpoint_module,
-            "score_exemplars_with_embeddings",
+            "tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings.score_exemplars_with_embeddings",
             _raise_embedding_error,
         )
 
@@ -422,8 +533,7 @@ class TestCharacterExemplarEndpoints:
             }
 
         monkeypatch.setattr(
-            characters_endpoint_module,
-            "score_exemplars_with_embeddings",
+            "tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings.score_exemplars_with_embeddings",
             _fake_embedding_scores,
         )
 
@@ -466,13 +576,11 @@ class TestCharacterExemplarEndpoints:
             return len(kwargs.get("exemplar_ids") or [])
 
         monkeypatch.setattr(
-            characters_endpoint_module,
-            "upsert_character_exemplar_embeddings",
+            "tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings.upsert_character_exemplar_embeddings",
             _fake_upsert,
         )
         monkeypatch.setattr(
-            characters_endpoint_module,
-            "delete_character_exemplar_embeddings",
+            "tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings.delete_character_exemplar_embeddings",
             _fake_delete,
         )
 
@@ -507,3 +615,86 @@ class TestCharacterExemplarEndpoints:
         assert len(observed["deletes"]) == 1
         assert observed["deletes"][0]["character_id"] == char_id
         assert observed["deletes"][0]["exemplar_ids"] == [exemplar_id]
+
+    def test_batch_failure_rolls_back_before_embedding_sync(self, test_client, auth_headers, character_db, monkeypatch):
+        char_id = self._create_character(test_client, auth_headers, "Atomic exemplar batch")
+        path = f"/api/v1/characters/{char_id}/exemplars"
+        payload = [{"text": text} for text in ("First", "Second", "Third")]
+        observed = []
+
+        def sync_after_commit(**kwargs):
+            ids = [row["id"] for row in kwargs["exemplars"]]
+            observed.append((ids, character_db.get_connection().in_transaction))
+            raise RuntimeError("Embedding service offline")
+
+        monkeypatch.setattr(
+            characters_endpoint_module._persona_exemplar_embeddings,
+            "upsert_character_exemplar_embeddings",
+            sync_after_commit,
+        )
+        with monkeypatch.context() as patch:
+            # The second real insert hits the primary key of the first.
+            duplicate_id = character_db._generate_uuid()
+            patch.setattr(character_db, "_generate_uuid", lambda: duplicate_id)
+            failed = test_client.post(path, json=payload, headers=auth_headers)
+
+        assert failed.status_code == 409
+        assert character_db.list_character_exemplars(char_id) == []
+        assert observed == []
+        retried = test_client.post(path, json=payload, headers=auth_headers)
+        assert retried.status_code == 201
+        created = retried.json()
+        assert [row["text"] for row in created] == ["First", "Second", "Third"]
+        created_ids = [row["id"] for row in created]
+        assert observed == [(created_ids, False)]
+        assert set(created_ids) == {row["id"] for row in character_db.list_character_exemplars(char_id)}
+
+    @pytest.mark.parametrize("fallback", ["no-owner", "empty-scores", "scorer-unavailable"])
+    def test_hybrid_fallback_matches_exact_filtered_pages(
+        self,
+        test_client,
+        auth_headers,
+        character_db,
+        monkeypatch,
+        fallback,
+    ):
+        char_id = self._create_character(test_client, auth_headers, "Paged exemplar fallback")
+        with character_db.transaction():
+            for i in range(251):
+                character_db.add_character_exemplar(
+                    char_id,
+                    {
+                        "text": f"Citrine catalog {i:03d}",
+                        "emotion": "happy",
+                        "rhetorical": ["opener"] if i < 250 else ["other"],
+                    },
+                )
+        if fallback == "no-owner":
+            monkeypatch.setattr(characters_endpoint_module, "_resolve_exemplar_embedding_user_id", lambda db: None)
+        else:
+
+            def score(*args, **kwargs):
+                if fallback == "scorer-unavailable":
+                    raise RuntimeError("Vector service unavailable")
+                return {}
+
+            monkeypatch.setattr(
+                characters_endpoint_module._persona_exemplar_embeddings, "score_exemplars_with_embeddings", score
+            )
+
+        path = f"/api/v1/characters/{char_id}/exemplars/search"
+        for offset in (0, 199, 200, 240, 260):
+            request = {
+                "query": "Citrine",
+                "filter": {"emotion": "happy", "rhetorical": ["opener"]},
+                "limit": 10,
+                "offset": offset,
+            }
+            lexical = test_client.post(path, json=request, headers=auth_headers)
+            hybrid = test_client.post(path, json={**request, "use_embedding_scores": True}, headers=auth_headers)
+            assert lexical.status_code == hybrid.status_code == 200
+            page = lexical.json()
+            assert page["total"] == 250
+            assert page["pagination"]["has_more"] == (offset + 10 < 250)
+            assert page["pagination"]["next_offset"] == (offset + 10 if offset + 10 < 250 else None)
+            assert hybrid.json() == page

@@ -11,7 +11,6 @@ import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from typing import Any, Optional
-from uuid import uuid4
 
 from loguru import logger
 
@@ -19,6 +18,12 @@ from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import Database
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.Prompt_Management.optimization_model_config import (
     strip_sensitive_durable_mapping,
+)
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connections
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.comparison_scores import (
+    CaseScores,
+    collect_evaluation_failures,
+    report_evaluation_failures,
 )
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.event_broadcaster import (
     EventBroadcaster,
@@ -31,6 +36,7 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     ProviderCallCredentials,
 )
 
+from .optimization_budget import OptimizationBudgetExhausted, OptimizationTokenBudget
 from .prompt_decomposer import PromptDecomposer
 from .prompt_executor import PromptExecutor
 from .prompt_quality import PromptQualityScorer
@@ -52,13 +58,6 @@ _MCTS_NONCRITICAL_EXCEPTIONS = (
     DatabaseError,
 )
 
-try:
-    # Optional: shared WS connection manager if WS endpoints loaded
-    from tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_websocket import (
-        connection_manager as ws_connection_manager,
-    )
-except _MCTS_IMPORT_EXCEPTIONS:  # pragma: no cover - optional in minimal builds
-    ws_connection_manager = None
 import contextlib
 
 from tldw_Server_API.app.core.testing import is_truthy
@@ -122,6 +121,7 @@ class MCTSOptimizer:
             )
         return str(optimization.get("status") or "").lower() == "cancelled"
 
+    @report_evaluation_failures
     async def optimize(
         self,
         *,
@@ -157,7 +157,8 @@ class MCTSOptimizer:
         k_candidates = int(params.get("prompt_candidates_per_node") or 3)
         score_bin_size = float(params.get("score_dedup_bin") or 0.1)
         token_budget = int(params.get("token_budget") or 0)  # 0 => unlimited
-        scorer_model = params.get("scorer_model")
+        budget = OptimizationTokenBudget(token_budget)
+        scorer_model = (scorer_model_config or {}).get("model") or params.get("scorer_model")
         feedback_enabled = _coerce_bool(params.get("feedback_enabled"), True)
         feedback_threshold = float(params.get("feedback_threshold", 6.0))
         feedback_max_retries = int(params.get("feedback_max_retries", 2))
@@ -165,6 +166,7 @@ class MCTSOptimizer:
             on_provider_success is not None
             or provider_credentials is not None
             or scorer_provider_credentials is not None
+            or on_scorer_provider_success is not None
         )
         provider_call_kwargs = (
             {"provider_credentials": provider_credentials}
@@ -178,17 +180,8 @@ class MCTSOptimizer:
         import os as _os
         debug_decisions = is_truthy(_os.getenv("PROMPT_STUDIO_MCTS_DEBUG_DECISIONS", "false"))
 
-        # Configure scorer
-        if scorer_model:
-            with contextlib.suppress(_MCTS_NONCRITICAL_EXCEPTIONS):
-                self.scorer.set_model(str(scorer_model))
-
-        # Token accounting
-        self._tokens_spent = 0
-        def _add_tokens(n: int):
-            with contextlib.suppress(_MCTS_NONCRITICAL_EXCEPTIONS):
-                self._tokens_spent += int(n or 0)
-        self.scorer.set_token_callback(_add_tokens)
+        if scorer_model is None and strict_provider_errors:
+            scorer_model = model_config.get("model")
 
         logger.info(
             'MCTS starting: prompt={} sims={} depth={} c={}',
@@ -207,24 +200,22 @@ class MCTSOptimizer:
 
         # Baseline evaluation
         best_prompt_id = initial_prompt_id
-        if not strict_provider_errors:
-            best_score = await self._evaluate_prompt(
-                initial_prompt_id,
-                test_case_ids,
-                model_config,
-                target_metric,
-                **provider_call_kwargs,
+        baseline_kwargs = dict(provider_call_kwargs)
+        if strict_provider_errors:
+            baseline_kwargs.update(on_provider_success=on_provider_success, strict_provider_errors=True)
+        try:
+            best_score = await budget.run(
+                self._evaluate_prompt(
+                    initial_prompt_id,
+                    test_case_ids,
+                    model_config,
+                    target_metric,
+                    **baseline_kwargs,
+                )
             )
-        else:
-            best_score = await self._evaluate_prompt(
-                initial_prompt_id,
-                test_case_ids,
-                model_config,
-                target_metric,
-                on_provider_success=on_provider_success,
-                strict_provider_errors=strict_provider_errors,
-                **provider_call_kwargs,
-            )
+        except OptimizationBudgetExhausted:
+            # An incomplete baseline cannot be compared with a full candidate suite.
+            best_score = 0.0
         initial_score = best_score
 
         iteration_history: list[dict[str, Any]] = []
@@ -244,20 +235,10 @@ class MCTSOptimizer:
         # Collect top scored candidates per depth when debugging
         self._debug_top_by_depth: dict[int, list[dict[str, Any]]] = {} if debug_decisions else None
 
-        # Endpoint imports can be cyclic during startup. Retry once work begins,
-        # when the optional transport may have finished loading.
-        global ws_connection_manager
-        if ws_connection_manager is None and optimization_id is not None:
-            try:
-                from tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_websocket import (
-                    connection_manager as ws_connection_manager,
-                )
-            except _MCTS_IMPORT_EXCEPTIONS:
-                logger.debug("MCTS optional WebSocket transport remains unavailable")
-
         broadcaster = None
-        if ws_connection_manager is not None and optimization_id is not None:
-            broadcaster = EventBroadcaster(ws_connection_manager, self.db)
+        manager = ws_connections.current()
+        if manager is not None and optimization_id is not None:
+            broadcaster = EventBroadcaster(manager, self.db)
             with contextlib.suppress(_MCTS_NONCRITICAL_EXCEPTIONS):
                 await broadcaster.broadcast_event(
                     event_type=EventType.OPTIMIZATION_STARTED,
@@ -273,8 +254,8 @@ class MCTSOptimizer:
             if self._optimization_cancelled(optimization_id):
                 logger.info("MCTS detected cancellation before provider dispatch")
                 break
-            if token_budget and self._tokens_spent >= token_budget:
-                logger.info("MCTS token budget exhausted: {} >= {}", self._tokens_spent, token_budget)
+            if budget.exhausted:
+                logger.info("MCTS token budget exhausted: {} >= {}", budget.spent, token_budget)
                 break
             # Selection & Expansion
             path: list[MCTSOptimizer._Node] = [root]
@@ -284,39 +265,28 @@ class MCTSOptimizer:
                 if depth >= len(segments) or depth >= max_depth:
                     break
                 if len(node.children) < k_candidates:
-                    expansion_kwargs: dict[str, Any] = {
-                        "segment": segments[depth],
-                        "base_user": base_user,
-                        "k_candidates": k_candidates,
-                        "score_bin_size": score_bin_size,
-                        "min_quality": min_quality,
-                    }
-                    if any(
-                        value is not None
-                        for value in (
-                            provider_credentials,
-                            on_provider_success,
-                            scorer_model_config,
-                            scorer_provider_credentials,
-                            on_scorer_provider_success,
+                    try:
+                        child = await budget.run(
+                            self._expand_node(
+                                node,
+                                segment=segments[depth],
+                                base_user=base_user,
+                                k_candidates=k_candidates,
+                                score_bin_size=score_bin_size,
+                                min_quality=min_quality,
+                                model_config=model_config,
+                                scorer_model=scorer_model,
+                                provider_credentials=provider_credentials,
+                                on_provider_success=on_provider_success,
+                                scorer_model_config=scorer_model_config,
+                                scorer_provider_credentials=scorer_provider_credentials,
+                                on_scorer_provider_success=on_scorer_provider_success,
+                                scorer_dispatch_state=scorer_dispatch_state,
+                                strict_provider_errors=strict_provider_errors,
+                            )
                         )
-                    ):
-                        expansion_kwargs.update(
-                            model_config=model_config,
-                            scorer_model=(
-                                str(scorer_model)
-                                if scorer_model is not None
-                                else str(model_config.get("model") or "")
-                            ),
-                            provider_credentials=provider_credentials,
-                            on_provider_success=on_provider_success,
-                            scorer_model_config=scorer_model_config,
-                            scorer_provider_credentials=scorer_provider_credentials,
-                            on_scorer_provider_success=on_scorer_provider_success,
-                            scorer_dispatch_state=scorer_dispatch_state,
-                            strict_provider_errors=strict_provider_errors,
-                        )
-                    child = await self._expand_node(node, **expansion_kwargs)
+                    except OptimizationBudgetExhausted:
+                        break
                     if child is not None:
                         node = child
                         path.append(node)
@@ -350,21 +320,28 @@ class MCTSOptimizer:
 
             # Simulation/Evaluation at leaf
             eval_system = node.system_text
-            score, prompt_id = await self._evaluate_with_feedback(
-                base_prompt=base_prompt,
-                system_text=eval_system,
-                user_text=base_user,
-                test_case_ids=test_case_ids,
-                model_config=model_config,
-                target_metric=target_metric,
-                feedback_enabled=feedback_enabled,
-                feedback_threshold=feedback_threshold,
-                feedback_max_retries=feedback_max_retries,
-                optimization_id=optimization_id,
-                provider_credentials=provider_credentials,
-                on_provider_success=on_provider_success,
-                strict_provider_errors=strict_provider_errors,
-            )
+            if budget.exhausted:
+                break
+            try:
+                score, prompt_id = await budget.run(
+                    self._evaluate_with_feedback(
+                        base_prompt=base_prompt,
+                        system_text=eval_system,
+                        user_text=base_user,
+                        test_case_ids=test_case_ids,
+                        model_config=model_config,
+                        target_metric=target_metric,
+                        feedback_enabled=feedback_enabled,
+                        feedback_threshold=feedback_threshold,
+                        feedback_max_retries=feedback_max_retries,
+                        optimization_id=optimization_id,
+                        provider_credentials=provider_credentials,
+                        on_provider_success=on_provider_success,
+                        strict_provider_errors=strict_provider_errors,
+                    )
+                )
+            except OptimizationBudgetExhausted:
+                break
 
             # Backpropagate
             for p in path:
@@ -415,7 +392,7 @@ class MCTSOptimizer:
                             "depth": int(node.segment_index),
                             "reward": float(score),
                             "best_reward": float(best_score),
-                            "token_spend_so_far": int(self._tokens_spent),
+                            "token_spend_so_far": int(budget.spent),
                             "trace_summary": {
                                 "prompt_id": prompt_id,
                                 "system_hash": sys_hash,
@@ -438,7 +415,7 @@ class MCTSOptimizer:
                             "score": float(score),
                             "best_metric": float(best_score),
                         },
-                        tokens_used=int(self._tokens_spent),
+                        tokens_used=int(budget.spent),
                         note="mcts-iteration",
                     )
 
@@ -460,7 +437,7 @@ class MCTSOptimizer:
                 tree_nodes=nodes_created,
                 avg_branching=avg_branching,
                 best_reward=float(best_score),
-                tokens_spent=self._tokens_spent,
+                tokens_spent=budget.spent,
                 duration_ms=duration_ms,
             )
         # Emit error counters
@@ -492,7 +469,7 @@ class MCTSOptimizer:
                         "strategy": "mcts",
                         "iterations": len(iteration_history),
                         "final_score": float(best_score),
-                        "tokens_spent": int(self._tokens_spent),
+                        "tokens_spent": int(budget.spent),
                     },
                     project_id=base_prompt.get("project_id"),
                 )
@@ -531,7 +508,7 @@ class MCTSOptimizer:
             "iteration_history": iteration_history,
             "strategy": "MCTS",
             "scorer_provider_dispatched": scorer_dispatch_state["dispatched"],
-            "total_tokens": self._tokens_spent,
+            "total_tokens": budget.spent,
             "duration_ms": duration_ms,
             # Extra metrics/traces for engine to persist
             "final_metrics": {
@@ -539,7 +516,7 @@ class MCTSOptimizer:
                 "best_reward": float(best_score),
                 "tree_nodes": nodes_created,
                 "avg_branching": avg_branching,
-                "tokens_spent": int(self._tokens_spent),
+                "tokens_spent": int(budget.spent),
                 "duration_ms": duration_ms,
                 "trace": final_trace,
                 "errors": dict(self._counters or {}),
@@ -636,6 +613,10 @@ class MCTSOptimizer:
             )
         ):
             quality_provider_credentials = provider_credentials
+        def mark_scorer_dispatch() -> None:
+            if scorer_dispatch_state is not None:
+                scorer_dispatch_state["dispatched"] = True
+
         for cand_system in candidates:
             # DB-backed scorer cache (optional)
             cache_allowed = (
@@ -662,11 +643,6 @@ class MCTSOptimizer:
                 q = float(cached)
             else:
                 try:
-                    if (
-                        scorer_dispatch_state is not None
-                        and on_scorer_provider_success is not None
-                    ):
-                        scorer_dispatch_state["dispatched"] = True
                     if quality_model_config is None:
                         q = await self.scorer.score_prompt_async(
                             system_text=cand_system,
@@ -683,6 +659,8 @@ class MCTSOptimizer:
                             "cache_scope": behavior_fingerprint,
                             "use_cache": cache_allowed,
                         }
+                        if scorer_dispatch_state is not None and on_scorer_provider_success is not None:
+                            scorer_kwargs["on_dispatch"] = mark_scorer_dispatch
                         if quality_provider_credentials is not None:
                             scorer_kwargs["provider_credentials"] = (
                                 quality_provider_credentials
@@ -838,7 +816,7 @@ class MCTSOptimizer:
             parameters = dict(selected_config.get("parameters") or {})
             parameters.update({"temperature": 0.5, "max_tokens": 600})
             result = await self.executor._call_llm(
-                provider=str(selected_config.get("provider") or "openai"),
+                provider=str(selected_config.get("provider") or selected_config.get("api_name") or "openai"),
                 model=str(selected_config.get("model") or "gpt-3.5-turbo"),
                 prompt=prompt,
                 parameters=parameters,
@@ -852,8 +830,6 @@ class MCTSOptimizer:
                 on_provider_success=on_provider_success,
             )
             content = (result or {}).get("content", "").strip()
-            with contextlib.suppress(_MCTS_NONCRITICAL_EXCEPTIONS):
-                self._tokens_spent += int((result or {}).get("tokens", 0) or 0)
             if content:
                 if cache_allowed:
                     self._rephrase_cache[cache_key] = content
@@ -911,7 +887,8 @@ class MCTSOptimizer:
             score = cached
         else:
             # DB cache (rollout)
-            db_key = "eval:" + eval_cache_key
+            # Older rollout scores could omit failed cases from the denominator.
+            db_key = "eval:fixed-cases-v1:" + eval_cache_key
             if cache_allowed:
                 try:
                     cached_db = self._db_cache_get(db_key)
@@ -922,25 +899,26 @@ class MCTSOptimizer:
             if cached_db is not None:
                 score = float(cached_db)
             else:
-                if not strict_provider_errors:
-                    score = await self._evaluate_prompt(
-                        prompt_id,
-                        test_case_ids,
-                        model_config,
-                        target_metric,
-                        **provider_call_kwargs,
-                    )
-                else:
-                    score = await self._evaluate_prompt(
-                        prompt_id,
-                        test_case_ids,
-                        model_config,
-                        target_metric,
-                        on_provider_success=on_provider_success,
-                        strict_provider_errors=strict_provider_errors,
-                        **provider_call_kwargs,
-                    )
-                if cache_allowed:
+                with collect_evaluation_failures() as failures:
+                    if not strict_provider_errors:
+                        score = await self._evaluate_prompt(
+                            prompt_id,
+                            test_case_ids,
+                            model_config,
+                            target_metric,
+                            **provider_call_kwargs,
+                        )
+                    else:
+                        score = await self._evaluate_prompt(
+                            prompt_id,
+                            test_case_ids,
+                            model_config,
+                            target_metric,
+                            on_provider_success=on_provider_success,
+                            strict_provider_errors=strict_provider_errors,
+                            **provider_call_kwargs,
+                        )
+                if cache_allowed and not failures:
                     self._eval_cache[eval_cache_key] = score
                     with contextlib.suppress(_MCTS_NONCRITICAL_EXCEPTIONS):
                         self._db_cache_set(db_key, score, ttl_sec=3600)
@@ -990,6 +968,9 @@ class MCTSOptimizer:
                     best_prompt_id = cand_id
                 if best_score * 10.0 >= feedback_threshold:
                     break
+            except OptimizationBudgetExhausted:
+                # Keep the last fully evaluated rollout if optional refinement runs out.
+                break
             except _MCTS_NONCRITICAL_EXCEPTIONS:
                 if strict_provider_errors:
                     raise
@@ -1004,13 +985,6 @@ class MCTSOptimizer:
             FROM prompt_studio_prompts
             WHERE project_id = ? AND name = ?
         """
-        insert_sql = """
-            INSERT INTO prompt_studio_prompts (
-                uuid, project_id, signature_id, name, system_prompt,
-                user_prompt, version_number, parent_version_id, client_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            RETURNING id
-        """
         with self.db.transaction() as conn:
             cursor = self.db._cursor_exec(conn, select_sql, (base_prompt["project_id"], new_name))
             row = cursor.fetchone()
@@ -1019,31 +993,16 @@ class MCTSOptimizer:
             else:
                 next_version = int(base_prompt.get("version_number") or 0) + 1
 
-            cursor = self.db._cursor_exec(
-                conn,
-                insert_sql,
-                (
-                    str(uuid4()),
-                    base_prompt["project_id"],
-                    base_prompt.get("signature_id"),
-                    new_name,
-                    system_text,
-                    user_text,
-                    next_version,
-                    base_prompt.get("id"),
-                    self.db.client_id,
-                ),
+            candidate = self.db.create_prompt(
+                base_prompt["project_id"],
+                new_name,
+                signature_id=base_prompt.get("signature_id"),
+                system_prompt=system_text,
+                user_prompt=user_text,
+                version_number=next_version,
+                parent_version_id=base_prompt["id"],
             )
-            row = cursor.fetchone()
-            if row is None:
-                new_id = getattr(cursor, "lastrowid", None)
-            elif isinstance(row, dict):
-                new_id = row.get("id")
-            else:
-                new_id = row[0]
-            if new_id is None:
-                raise RuntimeError("Failed to create MCTS prompt version")
-            return int(new_id)
+            return candidate["id"]
 
     async def _evaluate_prompt(
         self,
@@ -1056,7 +1015,7 @@ class MCTSOptimizer:
         on_provider_success: Callable[[], Awaitable[None]] | None = None,
         strict_provider_errors: bool = False,
     ) -> float:
-        scores: list[float] = []
+        scores = CaseScores(prompt_id)
         metric_key = getattr(target_metric, "value", str(target_metric))
         for tc_id in test_case_ids:
             try:
@@ -1081,42 +1040,16 @@ class MCTSOptimizer:
             except _MCTS_NONCRITICAL_EXCEPTIONS as e:
                 if strict_provider_errors:
                     raise
-                # Count timeouts; keep conservative by substring match
                 msg = str(e).lower()
-                if "timeout" in msg or "timed out" in msg:
-                    try:
-                        if hasattr(self, "_counters") and isinstance(self._counters, dict):
-                            self._counters["evaluator_timeouts"] = self._counters.get("evaluator_timeouts", 0) + 1
-                    except _MCTS_NONCRITICAL_EXCEPTIONS:
-                        pass
+                timed_out = isinstance(e, TimeoutError) or "timeout" in msg or "timed out" in msg
+                if timed_out and isinstance(getattr(self, "_counters", None), dict):
+                    self._counters["evaluator_timeouts"] = self._counters.get("evaluator_timeouts", 0) + 1
+                scores.fail(tc_id, "evaluation_timeout" if timed_out else "evaluation_error")
                 continue
-            if result.get("success") and "scores" in result:
-                score = result["scores"].get(metric_key)
-                if score is None:
-                    score = result["scores"].get("aggregate_score", 0.0)
-                scores.append(float(score))
-        if not scores and strict_provider_errors:
+            scores.add(tc_id, result, metric_key, fallback=True)
+        if not scores.validated and strict_provider_errors:
             raise ValueError("Optimization requires one validated baseline result")
-        return sum(scores) / len(scores) if scores else 0.0
-
-    async def _rephrase_instruction(self, instruction: str) -> Optional[str]:
-        if not instruction:
-            return None
-        prompt = (
-            "Rephrase these system instructions to be clearer and more precise, "
-            "keeping the same intent.\n\n" + instruction + "\n\nRephrased:"
-        )
-        try:
-            result = await self.executor._call_llm(
-                provider="openai",
-                model="gpt-3.5-turbo",
-                prompt=prompt,
-                parameters={"temperature": 0.5, "max_tokens": 300},
-            )
-            return (result or {}).get("content", "").strip() or None
-        except _MCTS_NONCRITICAL_EXCEPTIONS as e:
-            logger.debug(f"mcts: rephrase failed: {e}")
-            return None
+        return scores.mean
 
     def _get_prompt(self, prompt_id: int) -> dict[str, Any]:
         p = self.db.get_prompt(prompt_id)

@@ -18,17 +18,18 @@ import tempfile
 import time
 import zipfile
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, timezone
 from email import policy
 from email.header import decode_header, make_header
 from email.message import EmailMessage, Message
 from email.parser import BytesParser
-from email.utils import getaddresses
+from email.utils import format_datetime, getaddresses, parsedate_to_datetime
 from pathlib import PurePosixPath
 from typing import Any
 
 from tldw_Server_API.app.core.Chunking import improved_chunking_process
 from tldw_Server_API.app.core.config import loaded_config_data
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Email.attachment_policy import (
     attachment_mime_skip_reason,
     normalize_attachment_mime_patterns,
@@ -60,6 +61,7 @@ _EMAIL_NONCRITICAL_EXCEPTIONS = (
     UnicodeDecodeError,
     mailbox.Error,
     zipfile.BadZipFile,
+    LLMPolicyRefusal,  # a blocked analysis is recorded on the item like any failed analysis, never retried
 )
 
 try:
@@ -68,6 +70,7 @@ except ImportError:
     _html2text = None  # Optional dependency; fallback stripping will apply
 
 _EMAIL_HTML_VALIDATOR: FileValidator | None = None
+_ENCAPSULATED_EMAIL_TYPES = ("message/rfc822", "message/global")
 
 
 def _decode_mime_header(value: str | None) -> str:
@@ -100,20 +103,18 @@ def _addresses_from_header(msg: Message, header_name: str) -> str:
 
 
 def _part_payload_to_text(part: Message) -> str:
+    """Decode using the declared charset, then UTF-8, then lossless Latin-1."""
     payload = part.get_payload(decode=True)
     if payload is None:
         return ""
-    charset = (part.get_content_charset() or "utf-8").lower()
-    for enc in [charset, "utf-8", "latin-1"]:
-        try:
-            return payload.decode(enc, errors="ignore")
-        except _EMAIL_NONCRITICAL_EXCEPTIONS:
-            continue
-    # Fallback
+    charset = part.get_content_charset()
+    if charset and charset != "utf-8":
+        with contextlib.suppress(LookupError, ValueError):
+            return payload.decode(charset)
     try:
-        return payload.decode("utf-8", errors="ignore")
-    except _EMAIL_NONCRITICAL_EXCEPTIONS:
-        return ""
+        return payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return payload.decode("latin-1")
 
 
 def _email_html_sanitization_enabled() -> bool:
@@ -212,7 +213,7 @@ def _email_parts(message: Message) -> Iterator[Message]:
     yield message
     if message.get_content_disposition() == "attachment" or message.get_filename():
         return
-    if message.is_multipart() and message.get_content_type() != "message/rfc822":
+    if message.is_multipart() and message.get_content_type() not in _ENCAPSULATED_EMAIL_TYPES:
         for part in message.get_payload():
             yield from _email_parts(part)
 
@@ -266,7 +267,7 @@ def parse_eml_bytes(
         ctype = (part.get_content_type() or "").lower()
         filename_part = part.get_filename()
 
-        if cdisp == "attachment" or filename_part or ctype == "message/rfc822":
+        if cdisp == "attachment" or filename_part or ctype in _ENCAPSULATED_EMAIL_TYPES:
             decoded_size = _attachment_payload_size(part)
             descriptor = {
                 "name": _decode_mime_header(filename_part) if filename_part else (part.get("Content-ID") or "unknown_file_name"),
@@ -759,20 +760,25 @@ def process_mbox_bytes(
     try:
         # Write to a temp file for mailbox.mbox
         with tempfile.NamedTemporaryFile(delete=False) as tmp:
-            tmp.write(file_bytes or b"")
             tmp_path = tmp.name
+            tmp.write(file_bytes or b"")
 
         mbox = mailbox.mbox(tmp_path)
-        # Iterate messages with cap; stage successes, and if cap exceeded, emit a single guardrail error only
-        count = 0
-        limit_exceeded = False
-        staged: list[dict[str, Any]] = []
-        for msg in mbox:
-            count += 1
-            if count > max_internal_files:
-                limit_exceeded = True
-                break
+        # len() builds the mailbox's offset index without parsing any messages.
+        if len(mbox) > max(0, max_internal_files):
+            record_email_parse(
+                source_format='mbox', outcome="error",
+                duration_seconds=time.perf_counter() - container_started,
+            )
+            return [{
+                "status": "Error",
+                "input_ref": mbox_name,
+                "media_type": "email",
+                "processing_source": f"mbox:{mbox_name}",
+                "error": f"MBOX contains too many messages (>{max_internal_files})",
+            }]
 
+        for count, msg in enumerate(mbox, start=1):
             try:
                 try:
                     child_bytes = msg.as_bytes(policy=policy.default)  # type: ignore[attr-defined]
@@ -784,7 +790,7 @@ def process_mbox_bytes(
                     source_format='mbox', outcome="error",
                     duration_seconds=time.perf_counter() - container_started,
                 )
-                staged.append({
+                results.append({
                     "status": "Error",
                     "input_ref": f"{mbox_name}::message_{count}",
                     "media_type": "email",
@@ -825,23 +831,7 @@ def process_mbox_bytes(
                 one["keywords"] = sorted(kws)
             except _EMAIL_NONCRITICAL_EXCEPTIONS:
                 pass
-            staged.append(one)
-
-        if limit_exceeded:
-            # Emit a single guardrail error entry and ignore any previously staged successes
-            record_email_parse(
-                source_format='mbox', outcome="error",
-                duration_seconds=time.perf_counter() - container_started,
-            )
-            return [{
-                "status": "Error",
-                "input_ref": mbox_name,
-                "media_type": "email",
-                "processing_source": f"mbox:{mbox_name}",
-                "error": f"MBOX contains too many messages (>{max_internal_files})",
-            }]
-        # Otherwise, return the staged results
-        results.extend(staged)
+            results.append(one)
     except _EMAIL_NONCRITICAL_EXCEPTIONS as e:
         logging.error(f"Email MBOX read failed (error_type={exception_type_for_log(e)})")
         with contextlib.suppress(_EMAIL_NONCRITICAL_EXCEPTIONS):
@@ -884,6 +874,19 @@ def process_mbox_bytes(
                 )
 
     return results
+
+
+def _format_pst_date(value: str | datetime | None) -> str | None:
+    """Format a usable PST timestamp as an RFC mail date, treating naive times as UTC."""
+    if not value:
+        return None
+    try:
+        timestamp = value if isinstance(value, datetime) else parsedate_to_datetime(value)
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        return format_datetime(timestamp)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def process_pst_bytes(
@@ -1064,12 +1067,12 @@ def process_pst_bytes(
                         # Extract basic fields with broad compatibility
                         def _get(obj, names: list[str]) -> str | datetime | None:
                             for n in names:
-                                v = getattr(obj, n, None)
-                                if callable(v):
-                                    try:
+                                try:
+                                    v = getattr(obj, n, None)
+                                    if callable(v):
                                         v = v()
-                                    except _EMAIL_NONCRITICAL_EXCEPTIONS:
-                                        v = None
+                                except _EMAIL_NONCRITICAL_EXCEPTIONS:
+                                    continue
                                 if isinstance(v, (str, bytes)):
                                     return v.decode("utf-8", errors="ignore") if isinstance(v, (bytes, bytearray)) else v
                                 if isinstance(v, datetime):
@@ -1141,9 +1144,6 @@ def process_pst_bytes(
                             recipients_cc = _addresses_from_header(headers, "Cc").split(", ")
                         if not recipients_bcc:
                             recipients_bcc = _addresses_from_header(headers, "Bcc").split(", ")
-                        # Date
-                        msg_date = _get(msg, ["get_delivery_time", "delivery_time", "get_client_submit_time", "client_submit_time"]) or str(headers.get("Date") or "")
-
                         from_str = (f"{sender_name} <{sender_email}>".strip() if sender_email else str(headers.get("From") or sender_name)) or "Unknown"
 
                         # Reconstruct a minimal RFC822 email
@@ -1174,34 +1174,14 @@ def process_pst_bytes(
                             em["Cc"] = ", ".join(recipients_cc)
                         if recipients_bcc:
                             em["Bcc"] = ", ".join(recipients_bcc)
-                        date_header_value = None
-                        if msg_date:
-                            try:
-                                # Normalize to RFC2822
-                                from datetime import timezone
-                                from email.utils import format_datetime, parsedate_to_datetime
-                                dt = None
-                                if hasattr(msg_date, 'isoformat'):
-                                    dt = msg_date  # datetime-like
-                                elif isinstance(msg_date, (bytes, bytearray)):
-                                    s = msg_date.decode('utf-8', errors='ignore')
-                                    dt = parsedate_to_datetime(s)
-                                elif isinstance(msg_date, str):
-                                    dt = parsedate_to_datetime(msg_date)
-                                if dt is not None and getattr(dt, 'tzinfo', None) is None:
-                                    dt = dt.replace(tzinfo=timezone.utc)
-                                if dt is not None:
-                                    date_header_value = format_datetime(dt)
-                                    em["Date"] = date_header_value
-                                else:
-                                    date_header_value = str(msg_date)
-                                    em["Date"] = date_header_value
-                            except _EMAIL_NONCRITICAL_EXCEPTIONS:
-                                try:
-                                    date_header_value = str(msg_date)
-                                    em["Date"] = date_header_value
-                                except _EMAIL_NONCRITICAL_EXCEPTIONS:
-                                    pass
+                        for field in ("get_delivery_time", "delivery_time", "get_client_submit_time", "client_submit_time"):
+                            date_header_value = _format_pst_date(_get(msg, [field]))
+                            if date_header_value is not None:
+                                break
+                        else:
+                            date_header_value = _format_pst_date(headers.get("Date"))
+                        if date_header_value is not None:
+                            em["Date"] = date_header_value
                         if plain_body:
                             em.set_content(plain_body)
                         elif html_body:

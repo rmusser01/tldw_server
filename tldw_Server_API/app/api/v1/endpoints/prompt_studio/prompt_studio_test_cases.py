@@ -33,10 +33,9 @@ from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     get_prompt_studio_user,
     get_security_config,
     require_project_access,
-    require_project_write_access,
 )
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_page_pagination_meta
-from tldw_Server_API.app.api.v1.endpoints.prompt_studio.resource_binding import (
+from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
+from tldw_Server_API.app.api.v1.utils.prompt_studio_resource_binding import (
     authoritative_prompt_project,
     require_test_cases_in_project,
 )
@@ -47,6 +46,9 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_base import (
     StandardResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_test import (
+    AblationRunDetail,
+    ReviewedCaseResponse,
+    ReviewedCaseSummary,
     RunTestCasesSimpleRequest,
     TestCaseBulkCreate,
     TestCaseCreate,
@@ -64,26 +66,24 @@ from tldw_Server_API.app.core.exceptions import raise_detached_error
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     provider_auth_is_resolved,
 )
-from tldw_Server_API.app.core.LLM_Calls.provider_metadata import (
-    provider_requires_api_key,
-)
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_generator import TestCaseGenerator
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_io import TestCaseIO
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_manager import TestCaseManager
+from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts import StructuredPromptAssemblyError
-from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
-    derive_trusted_credential_scope,
-)
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
     capture_provider_override_call_snapshot,
 )
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
-    ProviderCredentialRuntime,
     configured_provider_model_from_snapshot,
     mark_provider_credential_used,
 )
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
+import tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps as _prompt_studio_deps
+import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
+import tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_generator as _test_case_generator
+import tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_io as _test_case_io
+import tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_manager as _test_case_manager
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 
 PROMPT_STUDIO_TEST_CASE_EXCEPTIONS = (
     DatabaseError,
@@ -103,7 +103,7 @@ def _credential_http_exception(exc: ByokResolutionError) -> HTTPException:
     return HTTPException(
         status_code=(
             status.HTTP_403_FORBIDDEN
-            if code in {"credential_scope_revoked", "model_not_allowed", "provider_disabled"}
+            if code in ADMIN_POLICY_CODES | {"credential_scope_revoked"}
             else status.HTTP_503_SERVICE_UNAVAILABLE
         ),
         detail={
@@ -136,7 +136,7 @@ async def list_test_runs(
     user_context: dict = Depends(get_prompt_studio_user),
 ) -> PageListResponse:
     """Read saved execution history after authorizing its actual project."""
-    await require_project_access(project_id, user_context=user_context, db=db)
+    await _prompt_studio_deps.require_project_access(project_id, user_context=user_context, db=db)
     try:
         result = db.list_test_runs(project_id, page=page, per_page=per_page)
         pagination = result["pagination"]
@@ -145,6 +145,56 @@ async def list_test_runs(
             pagination=build_page_pagination_meta(**pagination))
     except DatabaseError as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to read test run history") from exc
+
+
+def _ablation_run_detail(db: PromptStudioDatabase, row: dict) -> AblationRunDetail:
+    """Disclose a stored answer only when the owning experiment confirms its identity and grade."""
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_evidence import verify_cell
+
+    params = row["model_params"]
+    try:
+        binding = params["ablation"]
+        owner = binding["optimization_uuid"]
+        if not isinstance(owner, str) or not owner:
+            raise ValueError
+        oid = db.bootstrap.optimization_by_uuid(row["project_id"], owner)
+        state = db.get_bootstrap_state(oid) if oid is not None else None
+        if (
+            not state
+            or state.get("version") != 1
+            or state["snapshot"]["protocol"] != "studio_ablation_v1"
+            or state["snapshot"]["preview"]["digest"] != state["preview_digest"]
+            or state["snapshot"]["sources"]["original"]["project_id"] != row["project_id"]
+            or row["scores"]["protocol"] != "studio_ablation_v1"
+        ):
+            raise ValueError
+        case_id, role = row["test_case_id"], binding["variant"]
+        sides = state["sides"]
+        cell = sides[str(case_id)][role]
+        if cell["run_id"] != row["id"] or case_id not in state["snapshot"]["preview"]["held_out_ids"]:
+            raise ValueError
+        seen = {
+            item["run_id"]
+            for key, cells in sides.items()
+            for variant, item in cells.items()
+            if (key, variant) != (str(case_id), role) and item.get("run_id") is not None
+        }
+        verify_cell(db, state, case_id, role, cell, seen, run=row)
+        output_state, limit = params["output_state"], params["output_limit"]
+        if type(limit) is not int or limit <= 0:
+            raise ValueError
+        answer = (row.get("outputs") or {}).get("response")
+        if not isinstance(answer, str) or not answer or len(answer) > limit or output_state == "unavailable":
+            output_state = "unavailable"
+            answer = None
+        return AblationRunDetail(
+            **{**row, "outputs": {"response": answer} if answer is not None else None},
+            ablation=binding,
+            output_state=output_state,
+            output_limit=limit,
+        )
+    except (KeyError, ValueError, TypeError, AttributeError):
+        raise HTTPException(status_code=404, detail="Test run not found") from None
 
 
 @router.get("/runs/{run_id}", response_model=StandardResponse, dependencies=[Depends(require_expected_user)])
@@ -158,7 +208,13 @@ async def get_test_run(
         row = db.get_test_run(run_id)
         if row is None:
             raise HTTPException(status_code=404, detail="Test run not found")
-        await require_project_access(row["project_id"], user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_access(row["project_id"], user_context=user_context, db=db)
+        params = row.get("model_params")
+        scores = row.get("scores")
+        if (isinstance(params, dict) and "ablation" in params) or (
+            isinstance(scores, dict) and scores.get("protocol") == "studio_ablation_v1"
+        ):
+            return StandardResponse(success=True, data=_ablation_run_detail(db, row))
         return StandardResponse(success=True, data=TestRunHistoryResponse(**row))
     except DatabaseError as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to read test run") from exc
@@ -252,10 +308,20 @@ async def create_test_case(
     """
     try:
         # Enforce project write access
-        await require_project_write_access(test_case_data.project_id, user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_write_access(test_case_data.project_id, user_context=user_context, db=db)
+
+        capture = test_case_data.review_capture
+        if capture is not None:
+            authoritative_prompt_project(db, capture.source_prompt_id, compatibility_project_id=test_case_data.project_id)
+            row = db.create_reviewed_case(
+                test_case_data.project_id, test_case_data.model_dump(exclude={"review_capture"}, mode="json"),
+                capture.model_dump(mode="json"), creator=str(user_context["user_id"]),
+                limit=security_config.max_test_cases,
+            )
+            return StandardResponse(success=True, data=ReviewedCaseSummary(**row))
 
         # Check test case limit
-        manager = TestCaseManager(db)
+        manager = _test_case_manager.TestCaseManager(db)
         current_count = manager.get_test_case_stats(test_case_data.project_id)["total"]
 
         if current_count >= security_config.max_test_cases:
@@ -283,6 +349,8 @@ async def create_test_case(
             data=TestCaseResponse(**test_case)
         )
 
+    except InputError as e:
+        raise map_db_error_to_http(e, not_found_substrings=("Source prompt not found",)) from e
     except ConflictError as e:
         logger.warning("Conflict creating test case")
         raise map_db_error_to_http(
@@ -353,9 +421,9 @@ async def create_bulk_test_cases(
     """
     try:
         # Enforce project write access
-        await require_project_write_access(bulk_data.project_id, user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_write_access(bulk_data.project_id, user_context=user_context, db=db)
 
-        manager = TestCaseManager(db)
+        manager = _test_case_manager.TestCaseManager(db)
 
         # Check test case limit
         current_count = manager.get_test_case_stats(bulk_data.project_id)["total"]
@@ -394,6 +462,8 @@ async def create_bulk_test_cases(
             data=[TestCaseResponse(**tc) for tc in test_cases]
         )
 
+    except InputError as e:
+        raise map_db_error_to_http(e, input_detail_attr="safe_message") from e
     except DatabaseError as e:
         logger.error("Database error creating bulk test cases")
         raise map_db_error_to_http(e, default_detail="Failed to create test cases") from e
@@ -439,7 +509,8 @@ async def list_test_cases(
     search: Optional[str] = Query(None, description="Search in name and description"),
     signature_id: Optional[int] = Query(None, description="Filter by signature"),
     _: bool = Depends(require_project_access),
-    db: PromptStudioDatabase = Depends(get_prompt_studio_db)
+    db: PromptStudioDatabase = Depends(get_prompt_studio_db),
+    family_prompt_id: Optional[int] = None,
 ) -> PageListResponse:
     """
     List test cases in a project.
@@ -458,7 +529,7 @@ async def list_test_cases(
         Paginated list of test cases
     """
     try:
-        manager = TestCaseManager(db)
+        manager = _test_case_manager.TestCaseManager(db)
 
         # Parse tags
         tag_list = None
@@ -466,8 +537,15 @@ async def list_test_cases(
             tag_list = [t.strip() for t in tags.split(",") if t.strip()]
 
         # Get test cases
+        family_filter = {}
+        if family_prompt_id is not None:
+            source, _ = authoritative_prompt_project(db, family_prompt_id, compatibility_project_id=project_id)
+            if not source.get("family_uuid"):
+                raise HTTPException(status_code=409, detail="The selected prompt family is unavailable")
+            family_filter["family_uuid"] = source["family_uuid"]
         result = manager.list_test_cases(
             project_id=project_id,
+            **family_filter,
             signature_id=signature_id,
             is_golden=is_golden,
             tags=tag_list,
@@ -479,7 +557,8 @@ async def list_test_cases(
 
         return PageListResponse(
             success=True,
-            data=[TestCaseResponse(**tc) for tc in result["test_cases"]],
+            data=[ReviewedCaseSummary(**tc) if tc.get("grading_mode") else TestCaseResponse(**tc)
+                  for tc in result["test_cases"]],
             metadata=result["pagination"],
             pagination=build_page_pagination_meta(
                 page=result["pagination"]["page"],
@@ -489,6 +568,8 @@ async def list_test_cases(
             ),
         )
 
+    except HTTPException:
+        raise
     except DatabaseError as e:
         detail = "Failed to list test cases"
         logger.error("Database error listing test cases")
@@ -520,7 +601,7 @@ async def get_test_case(
         Test case details
     """
     try:
-        manager = TestCaseManager(db)
+        manager = _test_case_manager.TestCaseManager(db)
         test_case = manager.get_test_case(test_case_id)
 
         if not test_case:
@@ -530,7 +611,12 @@ async def get_test_case(
             )
 
         # Check project access
-        await require_project_access(test_case["project_id"], user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_access(test_case["project_id"], user_context=user_context, db=db)
+        if test_case.get("grading_mode"):
+            detail = db.get_reviewed_case_detail(test_case_id)
+            if detail is None:
+                raise HTTPException(status_code=404, detail="Test case not found")
+            return StandardResponse(success=True, data=ReviewedCaseResponse(**detail))
 
         return StandardResponse(
             success=True,
@@ -566,7 +652,7 @@ async def update_test_case(
         Updated test case details
     """
     try:
-        manager = TestCaseManager(db)
+        manager = _test_case_manager.TestCaseManager(db)
 
         # Get test case to check project
         test_case = manager.get_test_case(test_case_id)
@@ -577,7 +663,7 @@ async def update_test_case(
             )
 
         # Check project access
-        await require_project_write_access(test_case["project_id"], user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_write_access(test_case["project_id"], user_context=user_context, db=db)
 
         # Update test case
         try:
@@ -590,6 +676,13 @@ async def update_test_case(
                 else {}
             )
 
+        if "expected_outputs" in update_data and test_case.get("grading_mode"):
+            expectation = update_data["expected_outputs"]
+            answer = expectation.get("response")
+            if test_case["grading_mode"] == "exact_response" and not (isinstance(answer, str) and answer.strip()):
+                raise HTTPException(status_code=422, detail="A reviewed exact case needs a reference answer")
+            if test_case["grading_mode"] == "human_review" and expectation:
+                raise HTTPException(status_code=422, detail="A human-review case accepts no expected output")
         updated = manager.update_test_case(test_case_id, update_data)
 
         logger.info(f"User {user_context['user_id']} updated test case {test_case_id}")
@@ -636,7 +729,7 @@ async def delete_test_case(
         Success response
     """
     try:
-        manager = TestCaseManager(db)
+        manager = _test_case_manager.TestCaseManager(db)
 
         # Get test case to check project
         test_case = manager.get_test_case(test_case_id)
@@ -647,7 +740,7 @@ async def delete_test_case(
             )
 
         # Check project access
-        await require_project_write_access(test_case["project_id"], user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_write_access(test_case["project_id"], user_context=user_context, db=db)
 
         # Delete test case
         success = manager.delete_test_case(test_case_id, hard_delete=permanent)
@@ -741,10 +834,10 @@ async def import_test_cases(
     """
     try:
         # Ensure write access
-        await require_project_write_access(import_data.project_id, user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_write_access(import_data.project_id, user_context=user_context, db=db)
 
-        manager = TestCaseManager(db)
-        io_manager = TestCaseIO(manager)
+        manager = _test_case_manager.TestCaseManager(db)
+        io_manager = _test_case_io.TestCaseIO(manager)
 
         # Check test case limit
         current_count = manager.get_test_case_stats(import_data.project_id)["total"]
@@ -843,10 +936,10 @@ async def import_test_cases_csv_upload(
 ) -> StandardResponse:
     """Import test cases from a CSV file upload (multipart/form-data)."""
     try:
-        await require_project_write_access(project_id, user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_write_access(project_id, user_context=user_context, db=db)
 
-        manager = TestCaseManager(db)
-        io_manager = TestCaseIO(manager)
+        manager = _test_case_manager.TestCaseManager(db)
+        io_manager = _test_case_io.TestCaseIO(manager)
 
         # Read file content
         content_bytes = await file.read()
@@ -916,8 +1009,8 @@ async def get_csv_import_template(
     columns derived from the signature schemas. Otherwise, a minimal template is returned.
     """
     try:
-        manager = TestCaseManager(db)
-        io_manager = TestCaseIO(manager)
+        manager = _test_case_manager.TestCaseManager(db)
+        io_manager = _test_case_io.TestCaseIO(manager)
         csv_text = io_manager.generate_csv_template(signature_id=signature_id)
         return Response(
             content=csv_text,
@@ -948,20 +1041,20 @@ async def run_test_cases_simple(
         prompt_id,
         compatibility_project_id=payload.project_id,
     )
-    await require_project_access(project_id, user_context=user_context, db=db)
+    await _prompt_studio_deps.require_project_access(project_id, user_context=user_context, db=db)
     test_case_ids = require_test_cases_in_project(
         db,
         payload.test_case_ids or [],
         project_id,
     )
 
-    manager = TestCaseManager(db)
+    manager = _test_case_manager.TestCaseManager(db)
     provider = payload.provider
     requested_model = payload.model
 
     try:
         runtime_user_id, team_ids, org_ids, trusted_base_url_override = (
-            derive_trusted_credential_scope(request, None)
+            _byok_helpers.derive_trusted_credential_scope(request, None)
         )
     except ByokResolutionError as exc:
         raise_detached_error(_credential_http_exception(exc))
@@ -982,7 +1075,7 @@ async def run_test_cases_simple(
             runtime_user_id = None
 
     try:
-        credential_runtime = ProviderCredentialRuntime(
+        credential_runtime = _provider_credential_runtime.ProviderCredentialRuntime(
             user_id=runtime_user_id,
             team_ids=team_ids,
             org_ids=org_ids,
@@ -1034,7 +1127,7 @@ async def run_test_cases_simple(
                     },
                 )
             )
-        if provider_requires_api_key(provider) and not provider_auth_is_resolved(
+        if _provider_metadata.provider_requires_api_key(provider) and not provider_auth_is_resolved(
             provider,
             api_key=credentials.api_key,
             app_config=app_config,
@@ -1137,10 +1230,10 @@ async def export_test_cases(
     """
     try:
         # Ensure read access
-        await require_project_access(project_id, user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_access(project_id, user_context=user_context, db=db)
 
-        manager = TestCaseManager(db)
-        io_manager = TestCaseIO(manager)
+        manager = _test_case_manager.TestCaseManager(db)
+        io_manager = _test_case_io.TestCaseIO(manager)
 
         # Export based on format
         if export_request.format == "csv":
@@ -1181,6 +1274,13 @@ async def export_test_cases(
 ########################################################################################################################
 # Generation Endpoints
 
+async def _rl_generate(
+    user_context: dict = Depends(get_prompt_studio_user),
+    security_config: SecurityConfig = Depends(get_security_config),
+) -> bool:
+    return await check_rate_limit("generate", user_context=user_context, security_config=security_config)
+
+
 @router.post(
     "/generate",
     response_model=StandardResponse,
@@ -1219,12 +1319,6 @@ async def export_test_cases(
         }
     }
 )
-async def _rl_generate(
-    user_context: dict = Depends(get_prompt_studio_user),
-    security_config: SecurityConfig = Depends(get_security_config),
-) -> bool:
-    return await check_rate_limit("generate", user_context=user_context, security_config=security_config)
-
 async def generate_test_cases(
     generate_request: TestCaseGenerateRequest,
     _rate: bool = Depends(_rl_generate),
@@ -1246,10 +1340,10 @@ async def generate_test_cases(
     """
     try:
         # Enforce project write access
-        await require_project_write_access(generate_request.project_id, user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_write_access(generate_request.project_id, user_context=user_context, db=db)
 
-        manager = TestCaseManager(db)
-        generator = TestCaseGenerator(manager)
+        manager = _test_case_manager.TestCaseManager(db)
+        generator = _test_case_generator.TestCaseGenerator(manager)
 
         # Check test case limit
         current_count = manager.get_test_case_stats(generate_request.project_id)["total"]
@@ -1262,16 +1356,27 @@ async def generate_test_cases(
             )
 
         # Generate based on strategy
+        description = (generate_request.base_on_description or "").strip() or None
+        if not description and generate_request.prompt_id is not None:
+            ref_prompt = db.get_prompt(generate_request.prompt_id)
+            if ref_prompt and ref_prompt.get("project_id") == generate_request.project_id:
+                parts = [
+                    str(ref_prompt.get("name") or "").strip(),
+                    str(ref_prompt.get("system_prompt") or "").strip(),
+                    str(ref_prompt.get("user_prompt") or "").strip(),
+                ]
+                description = "\n".join(p for p in parts if p)[:2000] or None
+
         if generate_request.generation_strategy == "diverse" and generate_request.signature_id:
             generated = generator.generate_diverse_cases(
                 project_id=generate_request.project_id,
                 signature_id=generate_request.signature_id,
                 num_cases=generate_request.num_cases
             )
-        elif generate_request.base_on_description:
+        elif description:
             generated = generator.generate_from_description(
                 project_id=generate_request.project_id,
-                description=generate_request.base_on_description,
+                description=description,
                 num_cases=generate_request.num_cases,
                 signature_id=generate_request.signature_id,
                 prompt_id=generate_request.prompt_id
@@ -1279,7 +1384,7 @@ async def generate_test_cases(
         else:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Must provide either signature_id for diverse generation or base_on_description"
+                detail="Must provide signature_id, prompt_id, or base_on_description"
             )
 
         logger.info(f"User {user_context['user_id']} generated {len(generated)} test cases")

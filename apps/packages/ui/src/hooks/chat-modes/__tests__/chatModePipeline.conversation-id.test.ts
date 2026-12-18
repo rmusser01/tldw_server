@@ -89,6 +89,36 @@ describe("runChatPipeline conversation id handoff", () => {
     expect(rows[1]).toMatchObject({ message: expectedText, generationInfo: { interrupted: true, interruptionReason: expect.stringContaining("final answer") } })
   })
 
+  it("retains a partial answer and names the actual provider in the interruption notice", async () => {
+    mocks.pageAssistModel.mockResolvedValue({
+      apiProvider: "anthropic",
+      stream: async function* () {
+        yield "Partial answer"
+        throw new Error("Stream completion failed", { cause: { code: "provider_rate_limited" } })
+      }
+    })
+    let rows: Message[] = [
+      { id: "local-user", isBot: false, name: "You", message: "Hello", sources: [] },
+      { id: "generated-assistant-id", isBot: true, name: "Assistant", message: "", sources: [] }
+    ]
+    mocks.setMessages.mockImplementation(next => { rows = typeof next === "function" ? next(rows) : next })
+    await runChatPipeline({
+      id: "normal", setupMessages: () => ({ targetMessageId: "generated-assistant-id" }),
+      preparePrompt: async () => ({ chatHistory: [], humanMessage: { role: "user", content: "Hello" }, sources: [] })
+    }, "Hello", "", false, rows, [], new AbortController().signal, {
+      selectedModel: "claude", useOCR: false, userMessageId: "local-user",
+      setMessages: mocks.setMessages, saveMessageOnSuccess: mocks.saveMessageOnSuccess,
+      saveMessageOnError: mocks.saveMessageOnError, setHistory: mocks.setHistory,
+      setIsProcessing: mocks.setIsProcessing, setStreaming: mocks.setStreaming,
+      setAbortController: mocks.setAbortController, historyId: "history-1", setHistoryId: mocks.setHistoryId
+    })
+    expect(rows[1]).toMatchObject({
+      message: "Partial answer",
+      generationInfo: { interrupted: true, failedProvider: "anthropic", interruptionReason: expect.stringContaining("quota for claude (Anthropic)") }
+    })
+    expect(mocks.saveMessageOnSuccess).not.toHaveBeenCalled()
+  })
+
   it.each([
     { acknowledgement: "server-assistant-1", expected: "server-assistant-1" },
     { acknowledgement: undefined, expected: undefined }
@@ -155,7 +185,21 @@ describe("runChatPipeline conversation id handoff", () => {
     expect(mocks.saveMessageOnSuccess).not.toHaveBeenCalled()
   })
 
-  it("passes explicit conversation ids into pageAssistModel instead of relying on store fallback", async () => {
+  it.each([
+    { assistantAck: true, userAck: "server-user", alreadyPersisted: true },
+    { assistantAck: true, userAck: undefined, alreadyPersisted: false },
+    { assistantAck: false, userAck: "server-user", alreadyPersisted: false },
+    { assistantAck: false, userAck: undefined, alreadyPersisted: false }
+  ])("hands off independent saved-message acknowledgements (%j)", async ({ assistantAck, userAck, alreadyPersisted }) => {
+    mocks.pageAssistModel.mockResolvedValue({
+      conversationId: "server-chat-1",
+      saveToDb: true,
+      serverMessagesAlreadyPersisted: assistantAck,
+      userServerMessageId: userAck,
+      stream: async function* () {
+        yield "Search-backed answer"
+      }
+    })
     const mode: ChatModeDefinition<any> = {
       id: "normal",
       setupMessages: () => ({
@@ -198,6 +242,13 @@ describe("runChatPipeline conversation id handoff", () => {
         model: "openai/gpt-4.1-mini",
         toolChoice: "none",
         conversationId: "server-chat-1"
+      })
+    )
+    expect(mocks.saveMessageOnSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: "server-chat-1",
+        saveToDb: true,
+        serverMessagesAlreadyPersisted: alreadyPersisted
       })
     )
   })

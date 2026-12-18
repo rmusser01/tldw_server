@@ -76,7 +76,7 @@ describe("useReadingProgressAutoSave", () => {
   })
 
   it("keeps the public non-promise progress mutation bound to its owner",async()=>{
-    mocks.updateReadingProgress.mockResolvedValue({media_id:152,current_page:2,total_pages:10})
+    mocks.updateReadingProgress.mockResolvedValue({media_id:152,current_page:2,total_pages:10,zoom_level:100,view_mode:"single"})
     const hook=renderHook(()=>useUpdateReadingProgress(),{wrapper:buildWrapper()})
     await act(async()=>{hook.result.current.mutate({mediaId:152,progress:{current_page:2,total_pages:10}});await vi.advanceTimersByTimeAsync(0)})
     expect(mocks.updateReadingProgress).toHaveBeenCalledWith(152,{current_page:2,total_pages:10},owner)

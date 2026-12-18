@@ -17,6 +17,7 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     RegistrationSettingsUpdateRequest,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.transaction_hooks import defer_until_after_commit
 from tldw_Server_API.app.services import admin_registration_service
 
 router = APIRouter()
@@ -45,7 +46,7 @@ async def create_registration_code(
     request: RegistrationCodeRequest,
     http_request: Request,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db: Any = Depends(get_db_transaction),
+    db: Any = Depends(get_db_transaction, scope="function"),
 ) -> RegistrationCodeResponse:
     response, audit_info = await admin_registration_service.create_registration_code(
         request=request,
@@ -53,10 +54,14 @@ async def create_registration_code(
         db=db,
     )
     if audit_info:
-        try:
-            await _get_emit_admin_audit_event()(http_request, principal, **audit_info)
-        except Exception:
-            logger.debug("Audit emission failed for registration code creation")
+        async def audit_creation() -> None:
+            try:
+                await _get_emit_admin_audit_event()(http_request, principal, **audit_info)
+            except Exception:
+                logger.debug("Audit emission failed for registration code creation")
+
+        if not defer_until_after_commit(audit_creation):
+            await audit_creation()
     return response
 
 

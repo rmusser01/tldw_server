@@ -9,6 +9,7 @@ vi.mock("@/components/Notes/hooks/useNotesGraphAuthorityScope", () => ({
 }))
 
 import NotesManagerPage from "../NotesManagerPage"
+import { openNotesViewSelect } from "./notes-view-select-test-utils"
 
 const {
   mockBgRequest,
@@ -399,6 +400,7 @@ describe("NotesManagerPage stage 39 organization model", () => {
   it("renders timeline view groups for date-based browsing", async () => {
     renderPage()
 
+    await openNotesViewSelect()
     fireEvent.click(screen.getByTestId("notes-view-mode-timeline"))
 
     await waitFor(() => {
@@ -441,6 +443,7 @@ describe("NotesManagerPage stage 39 organization model", () => {
     })
 
     renderPage()
+    await openNotesViewSelect()
     fireEvent.click(screen.getByTestId("notes-view-mode-timeline"))
 
     await waitFor(() => {
@@ -452,10 +455,12 @@ describe("NotesManagerPage stage 39 organization model", () => {
   it("renders keyboard-focusable help buttons for organize and tags guidance", async () => {
     renderPage()
 
-    expect(await screen.findByRole("button", { name: "Organize help" })).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: "Saved filters help" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Tags help" })).toBeInTheDocument()
   })
 
+  // NL-12 (decision 16): the Inbox view is the one way to list captured
+  // notes; the "Captured" chip that sent the same request is gone.
   it("offers a captured view backed by the reserved captured tag", async () => {
     renderPage()
 
@@ -463,7 +468,9 @@ describe("NotesManagerPage stage 39 organization model", () => {
       expect(screen.getByTestId("notes-list-panel-mock")).toHaveTextContent("2")
     })
 
-    fireEvent.click(screen.getByRole("button", { name: "Captured" }))
+    expect(screen.queryByRole("button", { name: "Captured" })).not.toBeInTheDocument()
+    await openNotesViewSelect()
+    fireEvent.click(screen.getByTestId("notes-view-mode-inbox"))
 
     await waitFor(() => {
       const searchPaths = mockBgRequest.mock.calls
@@ -476,7 +483,7 @@ describe("NotesManagerPage stage 39 organization model", () => {
     await waitFor(() => {
       expect(screen.getByTestId("notes-list-panel-mock")).toHaveTextContent("1")
       expect(screen.getByTestId("notes-active-filter-summary-details")).toHaveTextContent(
-        "Tags: captured"
+        "Scope: Inbox"
       )
     })
   })

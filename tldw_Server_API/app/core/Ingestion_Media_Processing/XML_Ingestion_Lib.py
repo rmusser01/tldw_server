@@ -14,6 +14,7 @@ except Exception:  # pragma: no cover - defusedxml is an optional dependency
 # External Imports
 #
 # Local Imports
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Chunking import improved_chunking_process
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_media_repository,
@@ -38,7 +39,8 @@ def _read_xml_source(import_file) -> tuple[str, str]:
     if isinstance(import_file, (str, Path)):
         path = Path(import_file)
         display_name = display_name or path.name
-        xml_text = path.read_text(encoding="utf-8", errors="ignore")
+        with path.open(encoding="utf-8", errors="ignore", newline="") as source:
+            xml_text = source.read()
         return xml_text, display_name or "uploaded.xml"
 
     file_like = getattr(import_file, "file", None)
@@ -124,9 +126,7 @@ def import_xml_handler(import_file, title, author, keywords, system_prompt,
             'language': 'english'  # Add language detection if needed
         }
 
-        # Use improved_chunking_process with xml method to get structured chunks
-        chunk_options['method'] = 'xml'
-        chunks = improved_chunking_process(DET.tostring(root, encoding='unicode'), chunk_options)  # type: ignore[union-attr]
+        chunks = improved_chunking_process(xml_text, chunk_options)
 
         # Convert chunks to segments format expected by add_media_with_keywords
         segments = []
@@ -149,10 +149,17 @@ def import_xml_handler(import_file, title, author, keywords, system_prompt,
         keyword_list = [kw.strip() for kw in keywords.split(',') if kw.strip()] if keywords else []
 
         # Handle summarization
+        summary_note = ""
         if auto_summarize and api_name and api_key:
             # Combine all chunks for summarization
             full_text = '\n'.join(chunk['text'] for chunk in chunks)
-            summary = analyze(api_name, full_text, custom_prompt, api_key)
+            try:
+                summary = analyze(api_name, full_text, custom_prompt, api_key)
+            except LLMPolicyRefusal as refusal:
+                # Recorded on the item, which is still imported; never retried.
+                logging.warning("XML import: summary was refused")
+                summary = "No summary provided"  # no summary is stored; the refusal is recorded in the result message
+                summary_note = f" Summary skipped: refused ({refusal.failure_code})."
         else:
             summary = "No summary provided"
 
@@ -181,7 +188,7 @@ def import_xml_handler(import_file, title, author, keywords, system_prompt,
         logging.error(f"Error processing XML file: {str(e)}")
         return "Error processing XML file"
     else:
-        return f"XML file '{display_name}' import complete. Database result: {result}"
+        return f"XML file '{display_name}' import complete. Database result: {result}{summary_note}"
 
 #
 # End of XML_Ingestion_Lib.py

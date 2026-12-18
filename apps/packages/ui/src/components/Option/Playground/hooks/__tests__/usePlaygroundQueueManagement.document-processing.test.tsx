@@ -420,7 +420,7 @@ describe("usePlaygroundQueueManagement document processing", () => {
         {
           ...makeFile(),
           processingStatus: "blocked",
-          processingBlockedReason: "Ingest is unavailable"
+          processingBlockedReason: "GET /api/v1/media/private-file"
         }
       ],
       recoveryActions: ["switch_to_add_to_chat"],
@@ -447,9 +447,8 @@ describe("usePlaygroundQueueManagement document processing", () => {
       return { queue, form, files, documents, context }
     })
 
-    await expect(
-      act(async () => {
-        await queueMock.args.sendQueuedRequest({
+    await act(async () => {
+      await expect(queueMock.args.sendQueuedRequest({
           id: "queued-blocked",
           promptText: "summarize",
           image: "",
@@ -467,9 +466,12 @@ describe("usePlaygroundQueueManagement document processing", () => {
           sourceContext: {
             uploadedFiles: [makeFile()]
           }
-        }, () => {})
-      })
-    ).rejects.toThrow("Ingest is unavailable")
+      }, () => {})).rejects.toThrow("Review the attached document in the composer before running this request again.")
+    })
+    expect(deps.notificationApi.error).toHaveBeenCalledWith({
+      message: "Document processing blocked",
+      description: "Review the attached document in the composer before running this request again."
+    })
 
     expect(deps.setSelectedModel).toHaveBeenCalledWith("openai:gpt-4o-mini")
     expect(useStoreMessageOption.getState()).toMatchObject({ selectedModel: "openai:gpt-4o-mini", toolChoice: "none" })
@@ -526,7 +528,7 @@ it("does not publish queued full settings or context after the model setter sync
   const deps = baseDeps({ uploadedFiles: [], setSelectedModel: core.setSelectedModel, setChatMode: core.setChatMode, setWebSearch: core.setWebSearch,
     setSelectedSystemPrompt: core.setSelectedSystemPrompt, setToolChoice: core.setToolChoice, setUseOCR: core.setUseOCR });
   renderHook(() => usePlaygroundQueueManagement(deps));
-  const replacement = { historyId: "replacement-full-queue", serverChatId: null, selectedModel: "replacement-model", chatMode: "rag", webSearch: true, selectedSystemPrompt: "REPLACEMENT SYSTEM PROMPT", toolChoice: "none" as const, useOCR: true };
+  const replacement = { historyId: "replacement-full-queue", serverChatId: null, selectedModel: "replacement-model", chatMode: "rag" as const, webSearch: true, selectedSystemPrompt: "REPLACEMENT SYSTEM PROMPT", toolChoice: "none" as const, useOCR: true };
   const unsubscribe = useStoreMessageOption.subscribe(state => {
     if (state.selectedModel !== "openai:gpt-4o-mini") return;
     unsubscribe(); state.startNewChatDraft(); useStoreMessageOption.setState(replacement);

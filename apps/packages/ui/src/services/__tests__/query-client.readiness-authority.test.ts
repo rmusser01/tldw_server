@@ -1,6 +1,7 @@
-import { QueryObserver } from "@tanstack/react-query"
-import { waitFor } from "@testing-library/react"
+import { useQuery } from "@tanstack/react-query"
+import { act, renderHook, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { AccountQueryClientProvider } from "@/components/Common/AccountQueryClientProvider"
 import { getQueryClient } from "../query-client"
 
 vi.mock("wxt/browser", () => ({ browser: { runtime: { id: null } } }))
@@ -23,7 +24,6 @@ vi.mock("@/services/tldw", () => ({
 }))
 vi.mock("@/services/app", () => ({ setNoOfRetrievedDocs: vi.fn(), setTotalFilePerKB: vi.fn() }))
 
-const client = getQueryClient()
 const readiness = [
   {
     key: "playground:providersStatus",
@@ -42,11 +42,12 @@ const boundaries = [
   ["credentials", "tldw:auth-credentials-changed", {}]
 ] as const
 
-afterEach(() => client.clear())
+afterEach(() => getQueryClient().clear())
 
 describe("shared Chat readiness query cache", () => {
   for (const { key, old, current } of readiness) {
     it.each(boundaries)("retires cached " + key + " on a %s boundary", async (_kind, event, detail) => {
+      const client = getQueryClient()
       const queryKey = [key]
       const queryFn = vi.fn().mockResolvedValueOnce(old).mockResolvedValueOnce(current)
       await client.fetchQuery({ queryKey, queryFn, staleTime: 60_000 })
@@ -54,10 +55,11 @@ describe("shared Chat readiness query cache", () => {
       window.dispatchEvent(new CustomEvent(event, { detail }))
 
       expect(client.getQueryData(queryKey)).toBeUndefined()
-      expect(await client.fetchQuery({ queryKey, queryFn, staleTime: 60_000 })).toEqual(current)
+      expect(await getQueryClient().fetchQuery({ queryKey, queryFn, staleTime: 60_000 })).toEqual(current)
     })
 
     it("keeps cached " + key + " after a same-authority update", async () => {
+      const client = getQueryClient()
       const queryKey = [key]
       const queryFn = vi.fn().mockResolvedValue(old)
       await client.fetchQuery({ queryKey, queryFn, staleTime: 60_000 })
@@ -76,32 +78,34 @@ describe("shared Chat readiness query cache", () => {
     let release!: (value: unknown) => void
     const held = new Promise(resolve => { release = resolve })
     const queryFn = vi.fn().mockReturnValueOnce(held).mockResolvedValue(current)
-    const observer = new QueryObserver(client, {
+    const { result, unmount } = renderHook(() => useQuery({
       queryKey: [key], queryFn, staleTime: 60_000, retry: false
-    })
-    const unsubscribe = observer.subscribe(() => undefined)
+    }), { wrapper: AccountQueryClientProvider })
     try {
-      window.dispatchEvent(new CustomEvent("tldw:config-updated", {
+      act(() => { window.dispatchEvent(new CustomEvent("tldw:config-updated", {
         detail: { authorityChanged: true }
-      }))
-      await waitFor(() => expect(client.getQueryData([key])).toEqual(current))
+      })) })
+      await waitFor(() => expect(result.current.data).toEqual(current))
       release(old)
       await held
       await Promise.resolve()
-      expect(observer.getCurrentResult().data).toEqual(current)
+      expect(result.current.data).toEqual(current)
       expect(queryFn).toHaveBeenCalledTimes(2)
     } finally {
       release(old)
-      unsubscribe()
+      unmount()
     }
   })
 
-  it("preserves unrelated query data during readiness retirement", () => {
-    client.setQueryData(["serverChatHistory", "existing-owner"], [{ id: "owned-chat" }])
+  it("preserves unrelated data on ordinary updates and releases it when its owner signs out", () => {
+    const key = ["serverChatHistory", "existing-owner"]
+    getQueryClient().setQueryData(key, [{ id: "owned-chat" }])
+    window.dispatchEvent(new CustomEvent("tldw:config-updated", { detail: { authorityChanged: false } }))
+    expect(getQueryClient().getQueryData(key)).toEqual([{ id: "owned-chat" }])
     window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed", {
       detail: { kind: "logout" }
     }))
-    expect(client.getQueryData(["serverChatHistory", "existing-owner"])).toEqual([{ id: "owned-chat" }])
+    expect(getQueryClient().getQueryData(key)).toBeUndefined()
   })
 
   it("refreshes the real model service after later connection listeners retire its cache", async () => {
@@ -123,25 +127,24 @@ describe("shared Chat readiness query cache", () => {
     models.clearCache.mockImplementation(async () => { notify?.("models-" + ++revision) })
     // The shared client listener is already installed; load the actual model service afterward.
     const { fetchChatModels } = await import("@/services/tldw-server")
-    const observer = new QueryObserver(client, {
+    const { result, unmount } = renderHook(() => useQuery({
       queryKey: ["playground:chatModels"],
       queryFn: () => fetchChatModels({ returnEmpty: true }),
       staleTime: 60_000,
       retry: false
-    })
-    const unsubscribe = observer.subscribe(() => undefined)
+    }), { wrapper: AccountQueryClientProvider })
     try {
-      await waitFor(() => expect(observer.getCurrentResult().data).toEqual([
+      await waitFor(() => expect(result.current.data).toEqual([
         expect.objectContaining({ model: "tldw:old" })
       ]))
-      window.dispatchEvent(new CustomEvent("tldw:config-updated", {
+      act(() => { window.dispatchEvent(new CustomEvent("tldw:config-updated", {
         detail: { authorityChanged: true }
-      }))
-      await waitFor(() => expect(observer.getCurrentResult().data).toEqual([
+      })) })
+      await waitFor(() => expect(result.current.data).toEqual([
         expect.objectContaining({ model: "tldw:current" })
       ]))
     } finally {
-      unsubscribe()
+      unmount()
     }
   })
 })

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { Modal, message } from "antd"
 import { JobFormModal } from "../JobFormModal"
 import { setViewport } from "../../__tests__/test-utils/viewport"
@@ -64,11 +65,21 @@ const translationMock = vi.hoisted(() => ({
 const mockMessageHandle = (): ReturnType<typeof message.error> =>
   undefined as unknown as ReturnType<typeof message.error>
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: translationMock.t
-  })
+vi.mock("../../shared/AudioProviderNotice", () => ({
+  AudioProviderNotice: () => <div data-testid="audio-provider-notice" />
 }))
+
+vi.mock("react-i18next", async () => {
+  const { watchlistsT } = await import("@/components/Option/Watchlists/shared/__tests__/watchlists-test-t")
+  return {
+    useTranslation: () => ({
+      t: (key: string, fallbackOrOptions?: string | { defaultValue?: string }, maybeOptions?: Record<string, unknown>) =>
+        translationMock.catalog[key]
+          ? translationMock.t(key, fallbackOrOptions, maybeOptions)
+          : watchlistsT(key, fallbackOrOptions, maybeOptions)
+    })
+  }
+})
 
 vi.mock("@/services/watchlists", () => ({
   applyWatchlistOutputPreset: (...args: unknown[]) => servicesMock.applyWatchlistOutputPreset(...args),
@@ -128,7 +139,7 @@ vi.mock("../ScopeSelector", () => ({
 }))
 
 vi.mock("../SchedulePicker", () => ({
-  SchedulePicker: ({ onChange }: { onChange: (value: string) => void }) => (
+  SchedulePicker: ({ onChange }: { onChange: (value: string | null) => void }) => (
     <div>
       <button
         type="button"
@@ -144,28 +155,32 @@ vi.mock("../SchedulePicker", () => ({
       >
         Set too-frequent schedule
       </button>
+      <button type="button" onClick={() => onChange(null)}>Clear schedule</button>
     </div>
   )
 }))
 
 vi.mock("../FilterBuilder", () => ({
-  FilterBuilder: ({ onChange }: { onChange: (value: unknown) => void }) => (
-    <button
-      type="button"
-      data-testid="filters-setter"
-      onClick={() =>
-        onChange([
-          {
-            type: "keyword",
-            action: "include",
-            value: { keywords: ["ai"], match: "any" },
-            is_active: true
-          }
-        ])
-      }
-    >
-      Set filters
-    </button>
+  FilterBuilder: ({ onChange, requireInclude, onRequireIncludeChange }: React.ComponentProps<typeof import("../FilterBuilder").FilterBuilder>) => (
+    <>
+      <button type="button" aria-pressed={requireInclude === true} onClick={() => onRequireIncludeChange?.(true)}>Require include match</button>
+      <button
+        type="button"
+        data-testid="filters-setter"
+        onClick={() =>
+          onChange([
+            {
+              type: "keyword",
+              action: "include",
+              value: { keywords: ["ai"], match: "any" },
+              is_active: true
+            }
+          ])
+        }
+      >
+        Set filters
+      </button>
+    </>
   )
 }))
 
@@ -305,6 +320,37 @@ describe("JobFormModal live summary", () => {
       typeof buildBriefingPipelineContract
     >
   }
+
+  it("sends a null schedule when clearing an existing monitor", async () => {
+    servicesMock.updateWatchlistJob.mockResolvedValueOnce({ id: 91 })
+    render(
+      <JobFormModal
+        open
+        onClose={vi.fn()}
+        onSuccess={vi.fn()}
+        initialValues={{
+          id: 91,
+          name: "Feed monitor",
+          description: null,
+          scope: { sources: [1] },
+          schedule_expr: "0 9 * * *",
+          timezone: "UTC",
+          active: true,
+          created_at: "2026-01-15T00:00:00Z"
+        }}
+      />
+    )
+    fireEvent.click(screen.getByTestId("job-form-mode-advanced"))
+    fireEvent.click(screen.getByText("Schedule", { selector: ".ant-collapse-header span" }))
+    fireEvent.click(screen.getByRole("button", { name: "Clear schedule" }))
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() =>
+      expect(servicesMock.updateWatchlistJob).toHaveBeenCalledWith(
+        91,
+        expect.objectContaining({ schedule_expr: null, active: true })
+      )
+    )
+  })
 
   it("uses full-width constrained modal chrome with visible create and cancel actions", async () => {
     setViewport(420)
@@ -913,19 +959,18 @@ describe("JobFormModal live summary", () => {
   }, 15_000)
 
   it("updates and deletes selected server-backed output presets", async () => {
-    servicesMock.fetchWatchlistOutputPresets.mockResolvedValueOnce({
-      items: [
-        {
-          id: 34,
-          name: "Reusable newsletter",
-          description: null,
-          output_prefs: { template: { default_name: "newsletter_html" } },
-          is_default: false,
-          created_at: "2026-01-15T00:00:00Z",
-          updated_at: "2026-01-15T00:00:00Z"
-        }
-      ]
-    })
+    const preset = {
+      id: 34,
+      name: "Reusable newsletter",
+      description: null,
+      output_prefs: { template: { default_name: "newsletter_html" } },
+      is_default: false,
+      created_at: "2026-01-15T00:00:00Z",
+      updated_at: "2026-01-15T00:00:00Z"
+    }
+    servicesMock.fetchWatchlistOutputPresets
+      .mockResolvedValueOnce({ items: [preset] })
+      .mockResolvedValueOnce({ items: [preset] })
 
     render(<JobFormModal open onClose={vi.fn()} onSuccess={vi.fn()} />)
 
@@ -957,6 +1002,7 @@ describe("JobFormModal live summary", () => {
     )
 
     vi.mocked(Modal.confirm).mockClear()
+    await waitFor(() => expect(screen.getByTestId("job-form-output-preset-delete-button")).toBeEnabled())
     fireEvent.click(screen.getByTestId("job-form-output-preset-delete-button"))
     expect(Modal.confirm).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -967,6 +1013,31 @@ describe("JobFormModal live summary", () => {
       expect(servicesMock.deleteWatchlistOutputPreset).toHaveBeenCalledWith(34)
     })
   }, 15_000)
+
+  it("reviews template lookup and changes the saved include policy without dropping rules", async () => {
+    const filters = [{ type: "keyword" as const, action: "include" as const, value: { keywords: ["ai"] } }]
+    render(<JobFormModal open onClose={vi.fn()} onSuccess={vi.fn()} initialValues={{
+      id: 78,
+      name: "Policy test",
+      scope: { sources: [1] },
+      schedule_expr: "0 9 * * *",
+      timezone: "UTC",
+      active: true,
+      job_filters: { filters, require_include: false },
+      created_at: "2026-01-15T00:00:00Z"
+    }} />)
+    fireEvent.click(screen.getByTestId("job-form-mode-advanced"))
+    fireEvent.click(screen.getByRole("button", { name: /Filters/ }))
+    const policy = screen.getByRole("button", { name: "Require include match" })
+    expect(policy).toHaveAttribute("aria-pressed", "false")
+    fireEvent.click(policy)
+    fireEvent.click(screen.getByText("Output & Delivery"))
+    expect(screen.getByText(/Scheduled reports load the template by name/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(servicesMock.updateWatchlistJob).toHaveBeenCalledWith(
+      78, expect.objectContaining({ job_filters: { filters, require_include: true } })
+    ))
+  })
 
   it("normalizes legacy scheduled reports to required canonical text", async () => {
     servicesMock.updateWatchlistJob.mockResolvedValueOnce({ id: 78 })
@@ -1333,13 +1404,14 @@ describe("JobFormModal live summary", () => {
       expect(servicesMock.previewWatchlistJob).toHaveBeenCalledWith(77, {
         limit: 60,
         per_source: 12
-      })
+      }, expect.any(AbortSignal))
     })
 
     fireEvent.click(screen.getByText("Output & Delivery"))
 
     const audioSwitch = screen.getByTestId("job-form-audio-enabled-switch")
     expect(audioSwitch).toHaveAttribute("aria-checked", "true")
+    expect(screen.getByTestId("audio-provider-notice")).toBeInTheDocument()
     expect(screen.getByDisplayValue("1.25")).toBeInTheDocument()
     expect(screen.getByDisplayValue("12")).toBeInTheDocument()
     fireEvent.click(audioSwitch)

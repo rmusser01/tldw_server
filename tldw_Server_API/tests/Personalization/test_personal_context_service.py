@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from tldw_profile_core import (
@@ -46,12 +46,13 @@ from tldw_Server_API.app.core.Personalization.personal_context_service import (
     RecordMutation,
 )
 from tldw_Server_API.tests.Personalization.personal_context_test_support import (
+    FIXTURE_DAY,
     encoded_master_key,
 )
 
 pytestmark = pytest.mark.unit
 
-NOW = datetime(2026, 8, 30, 18, 0, tzinfo=UTC)
+NOW = FIXTURE_DAY + timedelta(hours=18)
 
 
 def _ids():

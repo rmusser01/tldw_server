@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 from tldw_Server_API.app.core.config import load_and_log_configs
-
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from .llm_router import build_router_prompt
 from .models import RouterRequest, RoutingPolicy
 
@@ -226,14 +226,26 @@ async def select_llm_router_choice(
                 )
             ),
         )
+    except LLMPolicyRefusal:
+        raise
     except Exception as exc:
-        return None, {
+        debug_info: dict[str, Any] = {
             "router_model": {
                 "provider": router_model.provider,
                 "model": router_model.model,
             },
             "error": type(exc).__name__,
         }
+        if isinstance(exc, LLMQuotaExceededError):
+            detail = exc.detail if isinstance(exc.detail, Mapping) else {}
+            debug_info["quota_refusal"] = {
+                "category": exc.category,
+                "current": exc.current,
+                "limit": exc.limit,
+                "message": str(detail.get("message") or exc.detail or ""),
+                "retry_after": int(exc.retry_after),
+            }
+        return None, debug_info
 
     usage = extract_router_usage(router_response)
     if log_router_usage is not None:

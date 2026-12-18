@@ -7,6 +7,9 @@ import math
 import statistics
 from typing import Any
 
+from pydantic import ValidationError
+
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import ABTestArm, ABTestRetrieval
 from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     ConfidenceSummary,
     RecipeManifest,
@@ -18,13 +21,65 @@ from tldw_Server_API.app.core.Evaluations.metrics_retrieval import (
     recall_at_k,
 )
 from tldw_Server_API.app.core.Evaluations.recipes.base import RecipeDefinition
+from tldw_Server_API.app.core.exceptions import RecipeLaunchConfigError
 
 _SUPPORTED_COMPARISON_MODES = {"embedding_only", "retrieval_stack"}
 _RECOMMENDATION_SLOTS = ("best_overall", "best_cheap", "best_local")
+_DEFAULT_TOP_K = 10
+
+
+def build_embedding_recipe_arms(candidates: Any) -> list[ABTestArm]:
+    """Resolve explicit and provider-qualified candidates to the worker's A/B arms."""
+    if not isinstance(candidates, list) or not candidates:
+        raise RecipeLaunchConfigError("run_config.candidates must contain at least one candidate for launch.")
+
+    arms = []
+    field = "run_config.candidates[]"
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            raise RecipeLaunchConfigError(f"{field} must be an object.")
+        model = candidate.get("model")
+        if not isinstance(model, str) or not model.strip():
+            raise RecipeLaunchConfigError(f"{field}.model must be a non-empty string.")
+        provider = candidate.get("provider")
+        if provider is not None and not isinstance(provider, str):
+            raise RecipeLaunchConfigError(f"{field}.provider must be a string.")
+        provider = (provider or "").strip()
+        model = model.strip()
+        if not provider:
+            provider, separator, model = model.partition(":")
+            if not separator or not provider.strip():
+                raise RecipeLaunchConfigError(f"{field}.provider is required unless model is provider-qualified.")
+            if not model.strip():
+                raise RecipeLaunchConfigError(f"{field}.model must include a model after the provider.")
+        try:
+            arm = ABTestArm(provider=provider.strip(), model=model.strip(), dimensions=candidate.get("dimensions"))
+        except ValidationError:
+            raise RecipeLaunchConfigError(f"{field}.dimensions must be an integer when provided.") from None
+        arms.append(arm)
+    return arms
+
+
+def build_embedding_recipe_retrieval(run_config: dict[str, Any]) -> ABTestRetrieval:
+    """Build the typed retrieval config used for both admission and execution."""
+    top_k = run_config.get("top_k")
+    mode = str(run_config.get("comparison_mode") or "embedding_only").strip()
+    try:
+        return ABTestRetrieval(
+            k=_DEFAULT_TOP_K if top_k is None else top_k,
+            search_mode="hybrid" if mode == "retrieval_stack" else "vector",
+            hybrid_alpha=run_config.get("hybrid_alpha"),
+        )
+    except ValidationError as exc:
+        if any(error["loc"] == ("k",) for error in exc.errors()):
+            raise RecipeLaunchConfigError("run_config.top_k must be an integer between 1 and 1000.") from None
+        raise RecipeLaunchConfigError("run_config.hybrid_alpha must be numeric when provided.") from None
 
 
 class EmbeddingsRetrievalRecipe(RecipeDefinition):
     """Small retrieval recipe focused on dataset validation and report assembly."""
+
+    launch_validation_error_type = RecipeLaunchConfigError
 
     manifest = RecipeManifest(
         recipe_id="embeddings_model_selection",
@@ -63,7 +118,7 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
         },
         default_run_config={
             "comparison_mode": "embedding_only",
-            "top_k": 10,
+            "top_k": _DEFAULT_TOP_K,
             "hybrid_alpha": 0.7,
             "guided_source_labeling": True,
             "source_id_contract": "media_id",
@@ -175,9 +230,13 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
             raise ValueError(
                 "run_config.comparison_mode must be one of: embedding_only, retrieval_stack."
             )
-        candidates = run_config.get("candidates") or []
+        candidates = run_config.get("candidates")
+        if candidates is None:
+            candidates = []
         if not isinstance(candidates, list):
-            raise ValueError("run_config.candidates must be a list when provided.")
+            raise RecipeLaunchConfigError("run_config.candidates must be a list when provided.")
+        if any(not isinstance(candidate, dict) for candidate in candidates):
+            raise RecipeLaunchConfigError("run_config.candidates must contain objects.")
         normalized_candidates = sorted(
             (dict(candidate) for candidate in candidates),
             key=lambda candidate: (
@@ -195,10 +254,11 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
             if not isinstance(media_ids, list):
                 raise ValueError("run_config.media_ids must be a list when provided.")
             normalized["media_ids"] = [int(media_id) for media_id in media_ids]
+        retrieval = build_embedding_recipe_retrieval(run_config)
         if run_config.get("top_k") is not None:
-            normalized["top_k"] = int(run_config["top_k"])
+            normalized["top_k"] = retrieval.k
         if run_config.get("hybrid_alpha") is not None:
-            normalized["hybrid_alpha"] = float(run_config["hybrid_alpha"])
+            normalized["hybrid_alpha"] = retrieval.hybrid_alpha
         if "guided_source_labeling" in run_config:
             normalized["guided_source_labeling"] = bool(run_config["guided_source_labeling"])
         if run_config.get("source_id_contract") is not None:
@@ -206,9 +266,13 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
         return normalized
 
     def validate_run_config_for_launch(self, run_config: dict[str, Any]) -> list[str]:
-        candidates = run_config.get("candidates") if isinstance(run_config, dict) else None
-        if not isinstance(candidates, list) or not candidates:
-            return ["run_config.candidates must contain at least one candidate for launch."]
+        if not isinstance(run_config, dict):
+            return ["run_config must be an object."]
+        try:
+            build_embedding_recipe_retrieval(run_config)
+            build_embedding_recipe_arms(run_config.get("candidates"))
+        except RecipeLaunchConfigError as exc:
+            return [str(exc)]
         return []
 
     def build_report(
@@ -225,12 +289,13 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
         ]
         candidate_summaries = [summary for summary in candidate_summaries if summary is not None]
 
-        best_overall = self._pick_best_overall(candidate_summaries)
+        judged = [summary for summary in candidate_summaries if summary["quality_score"] is not None]
+        best_overall = self._pick_best_overall(judged)
         best_cheap = self._pick_best_cheap(candidate_summaries)
-        best_local = self._pick_best_local(candidate_summaries)
+        best_local = self._pick_best_local(judged)
 
-        winner_margin = self._winner_margin(candidate_summaries, best_overall)
-        spreads = [summary["metrics"]["quality_score"] for summary in candidate_summaries]
+        winner_margin = self._winner_margin(judged, best_overall)
+        spreads = [summary["metrics"]["quality_score"] for summary in judged]
         spread = statistics.pstdev(spreads) if len(spreads) > 1 else 0.0
         judge_agreements = [
             float(summary["judge_agreement"])
@@ -238,8 +303,8 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
             if summary.get("judge_agreement") is not None
         ]
         sample_count = 0
-        if candidate_summaries:
-            sample_count = min(int(summary["sample_count"]) for summary in candidate_summaries)
+        if judged:
+            sample_count = min(int(summary["sample_count"]) for summary in judged)
         confidence_inputs = {
             "sample_count": sample_count,
             "spread": spread,
@@ -338,71 +403,41 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
         if not query_results and not aggregated_metrics:
             return None
 
-        recall_scores: list[float] = []
-        mrr_scores: list[float] = []
-        ndcg_scores: list[float] = []
+        calculators = {"recall_at_k": recall_at_k, "mrr": mrr, "ndcg": ndcg}
+        scores: dict[str, list[float]] = {key: [] for key in calculators}
+        complete_scores: list[float] = []
         latencies: list[float] = []
-        for query_result in query_results:
-            ranked_ids = [str(value) for value in (query_result.get("ranked_ids") or [])]
-            expected_ids = [str(value) for value in (query_result.get("expected_ids") or [])]
-            metrics = self._coerce_metrics_payload(
-                query_result.get("metrics") or query_result.get("metrics_json")
-            )
-            recall_scores.append(
-                self._resolve_metric_value(
-                    direct_value=query_result.get("recall_at_k"),
-                    metrics=metrics,
-                    metric_name="recall_at_k",
-                    ranked_ids=ranked_ids,
-                    expected_ids=expected_ids,
-                    k=k,
-                    calculator=recall_at_k,
-                )
-            )
-            mrr_scores.append(
-                self._resolve_metric_value(
-                    direct_value=query_result.get("mrr"),
-                    metrics=metrics,
-                    metric_name="mrr",
-                    ranked_ids=ranked_ids,
-                    expected_ids=expected_ids,
-                    k=k,
-                    calculator=mrr,
-                )
-            )
-            ndcg_scores.append(
-                self._resolve_metric_value(
-                    direct_value=query_result.get("ndcg"),
-                    metrics=metrics,
-                    metric_name="ndcg",
-                    ranked_ids=ranked_ids,
-                    expected_ids=expected_ids,
-                    k=k,
-                    calculator=ndcg,
-                )
-            )
-            latencies.append(float(query_result.get("latency_ms") or 0.0))
+        for row in query_results:
+            ranked = [str(value) for value in (row.get("ranked_ids") or [])]
+            expected = [str(value) for value in (row.get("expected_ids") or [])]
+            supplied = self._coerce_metrics_payload(row.get("metrics") or row.get("metrics_json"))
+            latencies.append(float(row.get("latency_ms") or 0.0))
+            row_metrics: dict[str, float] = {}
+            for key, calculator in calculators.items():
+                value = row.get(key)
+                if value is None:
+                    value = supplied.get(key)
+                if value is None and expected:
+                    value = calculator(ranked, expected, k)
+                if value is not None:
+                    row_metrics[key] = float(value)
+                    scores[key].append(row_metrics[key])
+            if len(row_metrics) == len(calculators):
+                complete_scores.append(self._weighted_quality(row_metrics))
 
-        if not recall_scores and aggregated_metrics:
-            recall_value = float(aggregated_metrics.get("recall_at_k") or 0.0)
-            mrr_value = float(aggregated_metrics.get("mrr") or 0.0)
-            ndcg_value = float(aggregated_metrics.get("ndcg") or 0.0)
-            latency_value = float(
-                aggregated_metrics.get("latency_ms_mean")
-                or aggregated_metrics.get("latency_ms")
-                or 0.0
-            )
-            sample_count = int(candidate_result.get("sample_count") or 0)
-        else:
-            recall_value = sum(recall_scores) / len(recall_scores)
-            mrr_value = sum(mrr_scores) / len(mrr_scores)
-            ndcg_value = sum(ndcg_scores) / len(ndcg_scores)
+        if query_results:
+            measured = {key: sum(values) / len(values) if values else None for key, values in scores.items()}
             latency_value = sum(latencies) / len(latencies)
-            sample_count = len(query_results)
-
+            sample_count = len(complete_scores)
+            quality_score = sum(complete_scores) / sample_count if sample_count else None
+        else:
+            measured = {key: aggregated_metrics.get(key) for key in calculators}
+            support = aggregated_metrics.get("judged_query_count", candidate_result.get("sample_count"))
+            sample_count = max(int(support or 0), 0) if all(v is not None for v in measured.values()) else 0
+            quality_score = self._weighted_quality(measured) if sample_count else None
+            latency_value = float(aggregated_metrics.get("latency_ms_mean") or aggregated_metrics.get("latency_ms") or 0.0)
         cost_value = candidate_result.get("cost_usd")
         cost_usd = float(cost_value) if cost_value is not None else None
-        quality_score = (recall_value * 0.4) + (mrr_value * 0.25) + (ndcg_value * 0.35)
         is_local = candidate_result.get("is_local")
         candidate_run_id = candidate_result.get("candidate_run_id")
 
@@ -414,19 +449,17 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
             "is_local": bool(is_local) if is_local is not None else None,
             "cost_usd": cost_usd,
             "latency_ms": latency_value,
-            "metrics": {
-                "recall_at_k": recall_value,
-                "mrr": mrr_value,
-                "ndcg": ndcg_value,
-                "quality_score": quality_score,
-            },
-            "recall_at_k": recall_value,
-            "mrr": mrr_value,
-            "ndcg": ndcg_value,
+            "metrics": {**measured, "quality_score": quality_score},
+            **measured,
+            "query_count": len(query_results) if query_results else aggregated_metrics.get("query_count"),
             "quality_score": quality_score,
             "sample_count": sample_count,
             "judge_agreement": candidate_result.get("judge_agreement"),
         }
+
+    @staticmethod
+    def _weighted_quality(metrics: dict[str, float]) -> float:
+        return 0.4 * metrics["recall_at_k"] + 0.25 * metrics["mrr"] + 0.35 * metrics["ndcg"]
 
     def _pick_best_overall(self, candidate_summaries: list[dict[str, Any]]) -> dict[str, Any] | None:
         if not candidate_summaries:
@@ -454,7 +487,7 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
             affordable_candidates,
             key=lambda summary: (
                 summary["cost_usd"],
-                -summary["metrics"]["quality_score"],
+                -summary["quality_score"] if summary["quality_score"] is not None else float("inf"),
                 summary["latency_ms"],
             ),
         )
@@ -491,6 +524,8 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
         )
 
     def _confidence_score(self, *, sample_count: int, spread: float, winner_margin: float) -> float:
+        if not sample_count:
+            return 0.0
         sample_factor = min(1.0, sample_count / 10.0)
         margin_factor = min(1.0, winner_margin / 0.25)
         spread_penalty = min(1.0, spread)
@@ -536,6 +571,7 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
                 "apply_warnings": apply_warnings,
                 "confidence": confidence,
                 "quality_score": candidate_summary["metrics"]["quality_score"],
+                "judged_query_count": candidate_summary["sample_count"],
                 "cost_usd": candidate_summary.get("cost_usd"),
                 "latency_ms": candidate_summary.get("latency_ms"),
             },
@@ -555,6 +591,8 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
 
     def _apply_warnings(self, candidate_summary: dict[str, Any]) -> list[str]:
         warnings: list[str] = []
+        if not candidate_summary["sample_count"]:
+            warnings.append("no_quality_judgments")
         provider, model = self._provider_and_model_for_metadata(candidate_summary)
         if not str(candidate_summary.get("candidate_run_id") or "").strip():
             warnings.append("missing_candidate_run_id")
@@ -585,22 +623,3 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
             if isinstance(parsed, dict):
                 return dict(parsed)
         return {}
-
-    def _resolve_metric_value(
-        self,
-        *,
-        direct_value: Any,
-        metrics: dict[str, Any],
-        metric_name: str,
-        ranked_ids: list[str],
-        expected_ids: list[str],
-        k: int,
-        calculator: Any,
-    ) -> float:
-        if direct_value is not None:
-            return float(direct_value)
-        if metrics.get(metric_name) is not None:
-            return float(metrics[metric_name])
-        if expected_ids:
-            return float(calculator(ranked_ids, expected_ids, k))
-        return 0.0

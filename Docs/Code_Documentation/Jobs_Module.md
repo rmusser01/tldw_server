@@ -120,6 +120,7 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
   - `GET /api/v1/jobs/queue/status` - `{ paused, drain }` for a queue
   - `GET /api/v1/jobs/{job_id}/attachments` - list attachments/logs (optionally scoped with `domain` for RBAC/RLS)
   - `GET /api/v1/jobs/sla/policies` - SLA policies (optionally filtered; respects domain RBAC when enabled)
+  - `GET /api/v1/jobs/sla/breaches` lists active jobs whose queue wait or processing duration exceeds an enabled policy threshold. Elapsed seconds use UTC, including legacy SQLite timestamps stored without an offset.
   - `GET /api/v1/jobs/archive/meta` - archive compression metadata for a job (if archived; optionally scoped with `domain` for RBAC/RLS)
 
 - Admin writes (require `X-Confirm: true` unless `dry_run: true`)
@@ -173,6 +174,7 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
   - To scope a connection/session, set the allowlist before issuing queries/updates (example):
     - `SELECT set_config('app.domain_allowlist', 'chatbooks,prompt_studio', true);`
     - The policies will then allow access only to rows where `domain` is in that list.
+  - A non-admin Jobs role can add dependencies between jobs that share its current owner and the same allowed domain. The child owner can still read the saved prerequisite status after pruning removes the prerequisite job.
 - Metrics/Tracing buckets:
   - `JOBS_DURATION_BUCKETS`: CSV of float seconds for `duration_seconds` histogram buckets.
   - `JOBS_QUEUE_LATENCY_BUCKETS`: CSV of float seconds for `queue_latency_seconds` histogram buckets.
@@ -185,7 +187,7 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
   - Request/Trace correlation:
     - `X-Request-ID` is propagated from API → job row (request_id) when passed to `create_job` by endpoints (audio jobs wired; others can adopt).
     - A `trace_id` is generated per job when not provided; metrics can attach sampled exemplars with `JOBS_METRICS_EXEMPLARS=true` and `JOBS_METRICS_EXEMPLAR_SAMPLING` (default 0.01).
-  - SLOs (owner/job_type): enable with `JOBS_SLO_ENABLE=true`, window `JOBS_SLO_WINDOW_HOURS` (default 6).
+  - SLOs (owner/job_type): enable with `JOBS_SLO_ENABLE=true`, window `JOBS_SLO_WINDOW_HOURS` (default 24).
 - TTL (optional):
   - `JOBS_TTL_ENFORCE` (default false): Enable periodic TTL sweeps in the metrics loop.
   - `JOBS_TTL_AGE_SECONDS`: Max age for queued jobs (by `created_at`).
@@ -228,6 +230,7 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
   - `JOBS_RETENTION_DAYS_CANCELLED` (default 60)
   - `JOBS_RETENTION_DAYS_QUARANTINED` (default 90)
   - `JOBS_RETENTION_DAYS_NONTERMINAL` (default 0): Days to retain non-terminal (`queued|processing`). Disabled when 0 (recommended unless intentional).
+  - Archived failures keep their structured error class and stack, failure timeline, request and trace IDs, completion token, and quarantine history. Older archives can have null diagnostics when the live row is gone.
   - `JOBS_ARCHIVE_COMPRESS` (default false): When archiving, also write compressed copies of `payload`/`result` to `jobs_archive.payload_compressed` / `result_compressed`.
     - SQLite stores Base64-encoded `gzip64:<...>` strings. Postgres stores raw `BYTEA`.
   - `JOBS_ARCHIVE_COMPRESS_DROP_JSON` (default false): If true, set `payload`/`result` to NULL in the archive (use compressed columns only).
@@ -285,16 +288,17 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
 
 - `JobManager` keeps its SQL inline and connects directly via sqlite3/psycopg. This retains the tuned acquisition logic, counters, and quarantine flows without an intermediate adapter.
 - Schema includes supporting tables alongside `jobs`: `job_events` (outbox), `job_counters`, `job_queue_controls`, `job_sla_policies`, `job_attachments`, and optional `jobs_archive`. Dedicated tests cover each (`tests/Jobs/test_jobs_events_outbox_sqlite.py`, `test_jobs_admin_counters_sqlite.py`, `test_jobs_queue_controls_and_admin_sqlite.py`, `test_jobs_sla_gauges_sqlite.py`, `test_jobs_events_outbox_postgres.py`).
-- Schema creation lives in `migrations.py` / `pg_migrations.py`; `_connect()` applies the migrations and pragmas on demand.
+- During schema initialization, `JobManager` upgrades existing SQLite and PostgreSQL Jobs tables. It adds the nullable `batch_group` column to active and archived jobs before creating their batch lookup indexes. Jobs created before batch grouping retain their IDs and have a null group.
 - When we add a dedicated storage wrapper it will reside at `app/core/Jobs/storage.py` and wrap the shared database adapters (`app/core/DB_Management/backends/`). Until then, the inline approach is the supported path.
 - Both backends are exercised in the Jobs test suite (`tests/Jobs/test_jobs_manager_sqlite.py`, `tests/Jobs/test_jobs_manager_postgres.py`, `tests/Jobs/test_jobs_pg_concurrency_stress.py`), so direct SQL remains coverage-protected.
 
 ## Idempotency Scoping
 
-- Idempotency is enforced per (domain, queue, job_type, idempotency_key).
-  - Submitting a duplicate job with the same idempotency key and the same group returns the original row.
-  - Reusing the same key in a different queue, job type, or domain creates a distinct job.
-  - Postgres uses a composite unique index; SQLite mirrors this with a partial unique index (idempotency_key IS NOT NULL).
+An idempotency key identifies one job for a given owner, domain, queue and job type. Two owners can use the same key for the same work independently. System jobs submitted without an owner have their own scope.
+
+Retrying an accepted submission in the same scope returns the original job ID, request ID and trace ID, even when the owner has since reached an admission limit. A new key creates new work and is subject to the configured limits. SQLite and PostgreSQL enforce the same uniqueness rules.
+
+When upgrading a deployment with multiple Jobs writers, stop the old writers, run schema initialization with the new version, then start the updated writers. Older versions look up the key across owners and expect the previous global index. Sites using `JOBS_PG_SKIP_SCHEMA_INIT=true` must apply the migration with their schema-owner login before restarting the runtime processes.
 
 ## Status Guardrails
 
@@ -357,11 +361,16 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
 - Metrics:
   - Gauges: `jobs.queued{...}` (ready only), `jobs.scheduled{...}`, `jobs.processing{...}`, `jobs.backlog{...}` (ready + scheduled).
   - Histograms: `jobs.duration_seconds{...}`, `jobs.queue_latency_seconds{...}`, `jobs.retry_after_seconds{...}`.
+    - SQLite and PostgreSQL observe queue latency once, when the first lease commits. The sample is the elapsed time between job creation and acquisition. Releasing, retrying, or recovering the job leaves that initial sample unchanged.
+    - The histogram includes jobs with no enabled SLA policy. If the initial wait exceeds an enabled `max_queue_latency_seconds` threshold, the Jobs store records a breach tag and, when `JOBS_EVENTS_OUTBOX` is enabled, a `job.sla_breached` event in the same transaction. A successful write increments `jobs.sla_breaches_total` for `queue_latency`.
+    - During upgrades, stop older consumers before resuming claims with the new version. Existing jobs with recorded claim history are excluded from first-claim observations. A previously released legacy job can still receive one sample after upgrade if its prior claim left no durable evidence.
   - Counters: `jobs.created_total{...}`, `jobs.completed_total{...}`, `jobs.cancelled_total{...}`, `jobs.retries_total{...}`, `jobs.failures_total{...,reason}`, `jobs.failures_by_code_total{...,error_code}`.
   - Lease tuning: `jobs.time_to_expiry_seconds{...}` histogram reflects remaining time on active leases.
   - Per-owner SLO gauges: queue latency and duration P50/P90/P99 per `{domain,queue,job_type,owner_user_id}`:
     - `jobs.queue_latency_p50_seconds` / `_p90_` / `_p99_`
     - `jobs.duration_p50_seconds` / `_p90_` / `_p99_`
+    - Every `JOBS_METRICS_INTERVAL_SEC` seconds (default 60), the worker refreshes up to `JOBS_SLO_MAX_GROUPS` groups (default 100). It visits groups in label order, wraps at the end and starts from the beginning after a service restart. A nonpositive cap disables these reads.
+    - Queue latency runs from creation to acquisition. Duration runs from start to completion, falling back to acquisition when the start time is missing. For each metric, the gauge takes the sample at zero-based rank `floor((n - 1) * percentile / 100)` among its sorted non-null samples. A group with no samples for that metric reports zero. SQLite uses whole epoch seconds and PostgreSQL preserves fractional seconds.
   - Structured failure timeline stored on job rows: `failure_timeline` JSON (last ~10 entries) with `{ts, error_code, retry_backoff}` for WebUI analytics.
 
 - Counters vs Reconcile:
@@ -373,6 +382,7 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
     - `JOBS_METRICS_GAUGES_ENABLED=true` emits SLO gauges
     - `JOBS_METRICS_RECONCILE_ENABLE=true` enables periodic reconcile of counters/gauges
     - `JOBS_METRICS_RECONCILE_GROUPS_PER_TICK` (default 100) caps groups per loop to avoid heavy scans
+    - Each reconcile pass commits its counter updates together. The queue gauges reflect those committed counts. A failed pass leaves the previous counter and gauge values available for the next pass.
 
 ### Docker Compose (Postgres)
 
@@ -475,7 +485,8 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
 - Forward migrations (Postgres):
   - On startup, `ensure_jobs_tables_pg()` creates tables and performs safe, idempotent forward migrations for missing columns used by the Jobs module (e.g., `completion_token`, `failure_streak_code/count`, `quarantined_at`, `progress_percent/message`, `error_code/class/stack`).
   - It also creates hot-path indexes concurrently, including the acquisition-order index: `(priority, COALESCE(available_at, created_at), id) WHERE status='queued'`.
-  - This behavior is intended for dev/test and simple upgrades. For production change control, consider gating with an environment flag and running DDL as part of a managed migration process.
+  - Application-managed startup serializes installers on one PostgreSQL session per worker. The lock covers transactional DDL and concurrent indexes. Workers wait up to the configured migration lock or statement timeout, whichever expires first.
+  - For transaction-pooling deployments or externally managed schema changes, run `ensure_jobs_tables_pg()` over a direct or session-pooled connection before starting workers with `JOBS_PG_SKIP_SCHEMA_INIT=true`.
 ### Integrity Sweep (optional)
 
 - Admin endpoint (admin-only): `POST /api/v1/jobs/integrity/sweep`
@@ -547,10 +558,12 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
   - Set `JOBS_CRYPTO_SECONDARY_KEY` to the previous key to allow reads during rotation
 - Rotating stored rows (admin)
   - `POST /api/v1/jobs/crypto/rotate` (admin-only)
-    - Body: `{ old_key_b64, new_key_b64, domain?, queue?, job_type?, fields?: ["payload","result"], limit?: 1000, dry_run?: true }`
-    - Dry run counts candidates; execution requires `X-Confirm: true` header
+    - Supply `old_key_b64`, `new_key_b64` and optional `domain`, `queue`, `job_type`, and `fields` (default `["payload","result"]`). Both keys must decode to 32 bytes. Execution requires `X-Confirm: true`.
+    - Each request examines up to `limit` live Jobs in ID order (1–100,000, default 1000). With `dry_run: true`, `affected` counts each Job once when a selected field can be rotated from the old key. Plaintext, fields already under the new key and unreadable envelopes are skipped. Dry runs preserve stored values.
+    - Pass a non-null `next_after_id` back as `after_id` with the same keys, filters and mode, even when `affected` is zero. A null continuation ends the pass. Start execution at the beginning after a preview.
+    - The periodic rotation service advances one page per tick and starts another pass after reaching the end. A failed page rolls back and the next tick retries it. Restarting the service starts at the beginning. Rows already readable with the new key retain their ciphertext.
 - After rotation
-  - Update `WORKFLOWS_ARTIFACT_ENC_KEY` to the new key and remove `JOBS_CRYPTO_SECONDARY_KEY`
+  - Set the new key as the primary writer during rotation and keep the previous key as the secondary reader. Verify readability with the new key across the intended scope before retiring the old key. Archives are outside this live Jobs operation.
 
 ### Deterministic Clock (Testing)
 
@@ -567,6 +580,9 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
   - `JOBS_WEBHOOKS_SECRET_KEYS=primary,oldkey` (rotating; first key used to sign)
   - `JOBS_WEBHOOKS_INTERVAL_SEC` (default 1.0), `JOBS_WEBHOOKS_TIMEOUT_SEC` (default 5)
   - `JOBS_WEBHOOKS_CURSOR_PATH` (optional): path to persist the last delivered outbox id across restarts
+- Each worker sends events in ID order and atomically writes its cursor after each 2xx response. An interrupted handoff or checkpoint can replay the same event, so receivers should deduplicate by `X-Jobs-Event-Id`.
+- A transport failure, HTTP 408, 425, 429, or a 5xx response gets up to four total attempts. The delay starts at the polling interval (at least 0.01 seconds), doubles on each retry, and caps at 30 seconds. Redirects and other non-2xx responses stop the worker immediately.
+- An exhausted delivery or a cursor write failure stops the worker before the next event. The log identifies the blocked event. Resolve the receiver or cursor storage problem and restart with the same cursor path. A nonzero `JOBS_WEBHOOKS_AFTER_ID` overrides the saved cursor at startup. The JSON body stays the same on replay, and each attempt signs its current UTC timestamp.
 - Headers sent:
   - `X-Jobs-Event`: `job.completed` | `job.failed`
   - `X-Jobs-Event-Id`: outbox id (monotonic cursor)

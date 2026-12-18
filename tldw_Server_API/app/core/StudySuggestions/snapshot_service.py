@@ -9,14 +9,14 @@ from typing import Any
 
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.StudyPacks.source_resolver import SUPPORTED_SOURCE_TYPES, StudySourceResolver
 
+from .actions import remap_unicode_snapshot_selection
 from .flashcard_adapter import build_flashcard_suggestion_context, extract_flashcard_suggestion_evidence
-from .jobs import (
-    STUDY_SUGGESTIONS_DOMAIN,
-    STUDY_SUGGESTIONS_REFRESH_JOB_TYPE,
-    study_suggestions_jobs_queue,
-)
+from .jobs import study_suggestions_jobs_queue
 from .quiz_adapter import build_quiz_suggestion_context, extract_quiz_suggestion_evidence
 from .topic_aliases import DEFAULT_NAMESPACE, NORMALIZATION_VERSION, topic_key_for
 from .topic_pipeline import rank_suggestion_topics, resolve_topic_candidates
@@ -160,7 +160,7 @@ def _build_quiz_snapshot_payload(note_db: CharactersRAGDB, anchor_id: int) -> tu
 
 
 def _build_flashcard_snapshot_payload(note_db: CharactersRAGDB, anchor_id: int) -> tuple[str, str, dict[str, Any]]:
-    session_rollup = note_db.get_flashcard_review_session_rollup(int(anchor_id))
+    session_rollup = note_db.flashcard_store.get_flashcard_review_session_rollup(int(anchor_id))
     if not session_rollup:
         raise ConflictError("Flashcard review session not found", entity="flashcard_review_sessions", identifier=anchor_id)  # noqa: TRY003
 
@@ -169,14 +169,14 @@ def _build_flashcard_snapshot_payload(note_db: CharactersRAGDB, anchor_id: int) 
     }
     if session_rollup.get("study_pack_id") is not None:
         provenance["study_pack_id"] = session_rollup.get("study_pack_id")
-        study_pack = note_db.get_study_pack(int(session_rollup["study_pack_id"]))
+        study_pack = note_db.flashcard_store.get_study_pack(int(session_rollup["study_pack_id"]))
         if study_pack:
             provenance["study_pack"] = study_pack
     if session_rollup.get("deck_id") is not None:
-        deck = note_db.get_deck(int(session_rollup["deck_id"]))
+        deck = note_db.flashcard_store.get_deck(int(session_rollup["deck_id"]))
         if deck and deck.get("name"):
             provenance["deck_name"] = str(deck["name"])
-    reviewed_cards = note_db.get_flashcard_reviewed_cards(int(anchor_id))
+    reviewed_cards = note_db.flashcard_store.get_flashcard_reviewed_cards(int(anchor_id))
     if reviewed_cards:
         provenance["reviewed_cards"] = reviewed_cards
 
@@ -248,14 +248,6 @@ def _build_snapshot_payload(note_db: CharactersRAGDB, anchor_type: str, anchor_i
     raise ValueError("unsupported_study_suggestions_anchor_type")
 
 
-def _job_matches_anchor(job: Mapping[str, Any], *, anchor_type: str, anchor_id: int) -> bool:
-    payload = job.get("payload") or {}
-    return (
-        str(payload.get("anchor_type") or "").strip().lower() == str(anchor_type or "").strip().lower()
-        and int(payload.get("anchor_id") or 0) == int(anchor_id)
-    )
-
-
 def _parse_job_created_at(value: Any) -> datetime | None:
     if isinstance(value, datetime):
         return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
@@ -314,44 +306,6 @@ def _job_is_newer_than_snapshot(
     return job_created_at > snapshot_created_at
 
 
-def _find_matching_job(
-    *,
-    job_manager: JobManager,
-    anchor_type: str,
-    anchor_id: int,
-    statuses: Iterable[str],
-    owner_user_id: str | None = None,
-) -> dict[str, Any] | None:
-    page_size = 100
-    for status in statuses:
-        created_before = None
-        before_id = None
-        while True:
-            jobs = job_manager.list_jobs(
-                domain=STUDY_SUGGESTIONS_DOMAIN,
-                queue=study_suggestions_jobs_queue(),
-                status=status,
-                owner_user_id=owner_user_id,
-                job_type=STUDY_SUGGESTIONS_REFRESH_JOB_TYPE,
-                created_before=created_before,
-                before_id=before_id,
-                limit=page_size,
-            )
-            if not jobs:
-                break
-            for job in jobs:
-                if _job_matches_anchor(job, anchor_type=anchor_type, anchor_id=anchor_id):
-                    return job
-            if len(jobs) < page_size:
-                break
-            last_job = jobs[-1]
-            created_before = _parse_job_created_at(last_job.get("created_at"))
-            if created_before is None:
-                break
-            before_id = int(last_job["id"])
-    return None
-
-
 def get_anchor_status(
     *,
     note_db: CharactersRAGDB,
@@ -363,14 +317,9 @@ def get_anchor_status(
     """Resolve the current suggestion status for a concrete anchor."""
 
     anchor_id = int(anchor_id)
-    snapshots = note_db.list_suggestion_snapshots_for_anchor(anchor_type, anchor_id)
-    active_snapshot = next((row for row in snapshots if str(row.get("status") or "").strip().lower() == "active"), None)
-    pending_job = _find_matching_job(
-        job_manager=job_manager,
-        anchor_type=anchor_type,
-        anchor_id=anchor_id,
-        statuses=("processing", "queued"),
-        owner_user_id=owner_user_id,
+    active_snapshot = note_db.flashcard_store.latest_active_suggestion_snapshot_for_anchor(anchor_type, anchor_id)
+    pending_job, failed_job = job_manager.study_anchor_status_jobs(
+        owner=owner_user_id, queue=study_suggestions_jobs_queue(), anchor_type=anchor_type, anchor_id=anchor_id,
     )
     if pending_job and _job_is_newer_than_snapshot(pending_job, active_snapshot):
         return {
@@ -381,13 +330,6 @@ def get_anchor_status(
             "snapshot_id": None,
         }
 
-    failed_job = _find_matching_job(
-        job_manager=job_manager,
-        anchor_type=anchor_type,
-        anchor_id=anchor_id,
-        statuses=("failed",),
-        owner_user_id=owner_user_id,
-    )
     if failed_job and _job_is_newer_than_snapshot(failed_job, active_snapshot):
         return {
             "anchor_type": anchor_type,
@@ -436,47 +378,58 @@ def get_anchor_status(
 def _source_available_from_note_db(
     note_db: CharactersRAGDB,
     *,
-    source_type: str | None,
-    source_id: str | None,
+    source_type: str,
+    source_id: str,
 ) -> bool:
     """Return whether a frozen evidence source still resolves in the note database."""
 
-    if not source_type or not source_id:
-        return False
-    normalized_source_type = source_type.strip().lower()
-    normalized_source_id = source_id.strip()
-    if not normalized_source_id:
-        return False
+    if source_type == "flashcard_deck":
+        deck = note_db.flashcard_store.get_deck(int(source_id))
+        return bool(deck) and not bool(deck.get("deleted"))
+    if source_type == "flashcard_card":
+        card = note_db.flashcard_store.get_flashcard(source_id)
+        if not card:
+            return False
+        deck_id = card.get("deck_id")
+        if deck_id is None:
+            return True
+        deck = note_db.flashcard_store.get_deck(int(deck_id))
+        return bool(deck) and not bool(deck.get("deleted"))
+    if source_type == "quiz":
+        return note_db.get_quiz(int(source_id)) is not None
+    if source_type == "quiz_attempt":
+        return note_db.get_attempt(int(source_id)) is not None
+    return False
 
-    try:
-        if normalized_source_type == "flashcard_deck":
-            with contextlib.suppress(TypeError, ValueError):
-                deck = note_db.get_deck(int(normalized_source_id))
-                return bool(deck) and not bool(deck.get("deleted"))
-            return False
-        if normalized_source_type == "flashcard_card":
-            card = note_db.get_flashcard(normalized_source_id)
-            if not card:
-                return False
-            deck_id = card.get("deck_id")
-            if deck_id is None:
-                return True
-            with contextlib.suppress(TypeError, ValueError):
-                deck = note_db.get_deck(int(deck_id))
-                return bool(deck) and not bool(deck.get("deleted"))
-            return False
-        if normalized_source_type == "quiz":
-            with contextlib.suppress(TypeError, ValueError):
-                return note_db.get_quiz(int(normalized_source_id)) is not None
-            return False
-        if normalized_source_type == "quiz_attempt":
-            with contextlib.suppress(TypeError, ValueError):
-                return note_db.get_attempt(int(normalized_source_id)) is not None
-            return False
-    except CharactersRAGDBError:
-        return False
 
-    return True
+def _load_live_source(
+    note_db: CharactersRAGDB,
+    resolver: StudySourceResolver,
+    *,
+    source_type: str,
+    source_id: str,
+    owner_id: int | None,
+) -> dict[str, Any] | None:
+    """Return data visible under the current scope for a resolved source."""
+    kind = source_type.casefold()
+    live = {"source_available": True, "source_type": source_type, "source_id": source_id}
+    if kind not in SUPPORTED_SOURCE_TYPES:
+        return live if _source_available_from_note_db(note_db, source_type=kind, source_id=source_id) else None
+
+    source = resolver.resolve([{"source_type": kind, "source_id": source_id}]).items[0]
+    if kind == "message":
+        if owner_id is None:
+            return None
+        conversation = note_db.get_conversation_by_id(source.locator["conversation_id"])
+        # The frozen source reference carries no workspace scope.
+        if (
+            conversation is None
+            or str(conversation.get("client_id")) != str(owner_id)
+            or (conversation.get("scope_type") or "global") != "global"
+        ):
+            return None
+    live["excerpt_text"] = source.evidence_text
+    return live
 
 
 def load_live_evidence_for_snapshot(
@@ -484,15 +437,16 @@ def load_live_evidence_for_snapshot(
     *,
     note_db: CharactersRAGDB,
     principal: AuthPrincipal,
+    media_db: MediaDbSession | None = None,
 ) -> dict[str, Any]:
-    """Hydrate best-effort live evidence for a stored snapshot."""
+    """Hydrate current evidence per topic using the viewer's scoped database handles."""
 
-    _ = principal
     payload = snapshot_row.get("payload_json") or {}
     topics = payload.get("topics") if isinstance(payload, Mapping) else []
     if not isinstance(topics, list):
         return {}
 
+    resolver = StudySourceResolver(db=note_db, media_db=media_db)
     live_evidence: dict[str, Any] = {}
     for index, topic in enumerate(topics, start=1):
         if not isinstance(topic, Mapping):
@@ -500,21 +454,17 @@ def load_live_evidence_for_snapshot(
         topic_id = _safe_text(topic.get("id")) or f"topic-{index}"
         source_type = _safe_text(topic.get("source_type"))
         source_id = _safe_text(topic.get("source_id"))
-        source_available = _source_available_from_note_db(
-            note_db,
-            source_type=source_type,
-            source_id=source_id,
-        )
-        item: dict[str, Any] = {
-            "source_available": source_available,
-        }
-        if source_type:
-            item["source_type"] = source_type
-        if source_id:
-            item["source_id"] = source_id
-        if not source_available:
-            item["reason"] = "unavailable"
-        live_evidence[topic_id] = item
+        item = None
+        if source_type and source_id:
+            with contextlib.suppress(OverflowError, ValueError, PermissionError, CharactersRAGDBError, MediaDatabaseError):
+                item = _load_live_source(
+                    note_db,
+                    resolver,
+                    source_type=source_type,
+                    source_id=source_id,
+                    owner_id=principal.user_id,
+                )
+        live_evidence[topic_id] = item or {"source_available": False, "reason": "unavailable"}
     return live_evidence
 
 
@@ -549,13 +499,19 @@ def refresh_snapshot_for_anchor(
 
     _ = principal
     service, activity_type, payload = _build_snapshot_payload(note_db, anchor_type, int(anchor_id))
-    return note_db.create_suggestion_snapshot(
+    selection = None
+    if refreshed_from_snapshot_id is not None:
+        parent = note_db.flashcard_store.get_suggestion_snapshot(refreshed_from_snapshot_id)
+        if parent is not None:
+            selection = remap_unicode_snapshot_selection(parent, {"payload_json": payload})
+    return note_db.flashcard_store.create_suggestion_snapshot(
         service=service,
         activity_type=activity_type,
         anchor_type=anchor_type,
         anchor_id=int(anchor_id),
         suggestion_type="study_suggestions",
         payload_json=payload,
+        user_selection_json=selection,
         refreshed_from_snapshot_id=refreshed_from_snapshot_id,
     )
 

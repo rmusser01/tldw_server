@@ -1,4 +1,5 @@
 import { WORKSPACE_RAG_SOURCES_KEY, projectWorkspaceRagSources } from "@/utils/workspace-rag-sources"
+import { DOCUMENT_CHAT_SOURCES, projectDocumentChatCitations } from "@/utils/document-chat-citations"
 import { NativeHistoryBranchChoice, NativeHistoryBranchRefusal, NativeHistoryEditRefusal } from "@/hooks/chat/native-character-preflight"
 import type { BaseMessage } from "@/types/messages"
 import {
@@ -8,6 +9,7 @@ import {
   nativeHistoryMessagePayload,
   parseNativeHistoryAdmission
 } from "@/services/chat-history-selection"
+import { prepareHistoryDurableTurn, parseHistoryDurableResult } from "@/services/history-durable-turn"
 import { canonicalHistoryJson } from "@/db/dexie/history-selection"
 import type { ChatCompletionRequest } from "@/services/tldw/TldwApiClient"
 import { excludeLocalRagDiagnostics, getLocalRagDiagnosticUser, isLocalRagDiagnosticInfo } from "@/utils/local-rag-diagnostic"
@@ -27,7 +29,7 @@ import type {
   SaveMessageData,
   SaveMessageErrorData
 } from "@/types/chat-modes"
-import { buildAssistantErrorContent } from "@/utils/chat-error-message"
+import { buildAssistantErrorContent, getChatProviderErrorPayload } from "@/utils/chat-error-message"
 import { formatChatModelLabel } from "@/utils/chat-model-label"
 import { applyMcpModuleDisclosureFromToolCalls } from "@/utils/mcp-disclosure"
 import {
@@ -42,6 +44,20 @@ import {
   consumeStreamingChunk,
   type StreamingChunk
 } from "@/utils/streaming-chunks"
+import {
+  PROVIDER_CONTINUATION_KEY,
+  RETAINED_THINKING_KEY,
+  sanitizeProviderContinuation,
+  sanitizeRetainedThinking,
+  type ProviderContinuationV1,
+  type RetainedThinkingBlock
+} from "@/utils/retained-thinking"
+import {
+  CITATION_PROVENANCE_KEY,
+  RESEARCH_PROVENANCE_KEY,
+  buildCitationProvenanceBundle,
+  verifyCitationProvenanceEntries
+} from "@/utils/citation-provenance"
 import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import { buildMessageSteeringSnippet } from "@/utils/message-steering"
 import { useStoreMessageOption } from "@/store/option"
@@ -76,6 +92,8 @@ import type { HistoryTurnOutcome } from "@/db/dexie/types"
 import type { DynamicUIRequest } from "@/types/dynamic-ui"
 import type { MessageMetadataExtra } from "@/store/option"
 import type { ServicePromptSnapshot } from "@/services/service-prompts"
+import type { ChatModelSettings } from "@/store/model"
+import type { ChatTurnIdentity } from "@/services/tldw/TldwApiClient"
 import type { KnownServicePromptId } from "@/services/tldw/domains/service-prompts"
 import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { decodeChatErrorPayload } from "@/utils/chat-error-message"
@@ -109,6 +127,8 @@ export type ChatModeParamsBase = {
   useOCR: boolean
   toolChoice?: ToolChoice
   conversationId?: string
+  currentChatModelSettings?: ChatModelSettings | null
+  tldwTurn?: ChatTurnIdentity
   setMessages: (messages: Message[] | ((prev: Message[]) => Message[])) => void
   saveMessageOnSuccess: (data: SaveMessageData) => Promise<string | null>
   saveMessageOnError: (data: SaveMessageErrorData) => Promise<string | null>
@@ -177,8 +197,14 @@ export type ChatModePrompt = {
   humanMessage?: any
   nativeCurrentInput?: Array<BaseMessage | ChatHistory[number]>
   sources?: unknown[]
+  citationSources?: Array<Record<string, unknown>>
+  rawRagResponse?: Record<string, unknown> | null
   promptId?: string
   promptContent?: string
+  /** The answer's web search returned (with or without results). */
+  webSearchRan?: boolean
+  /** The answer's web search threw; it was answered without web results. */
+  webSearchFailed?: boolean
 }
 
 export type ChatModePreflightResult = {
@@ -289,7 +315,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
   const resolvedAssistantMessageId = assistantMessageId ?? generateID()
   const resolvedUserMessageId =
     !isRegenerate
-      ? userMessageId ?? generateID()
+      ? params.tldwTurn?.user_message_id ?? userMessageId ?? generateID()
       : retryFailedTurn
         ? userMessageId ?? diagnosticUser?.id ?? regenerateFromMessage?.parentMessageId ?? getLastUserMessageId(messages) ?? undefined
         : undefined
@@ -347,6 +373,12 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
 
   const context: ChatModeContext<TParams> = {
     ...params,
+    ...(selectedModelSelection.provider ? {
+      currentChatModelSettings: {
+        ...params.currentChatModelSettings,
+        apiProvider: selectedModelSelection.provider
+      }
+    } : {}),
     selectedModel: rawSelectedModel,
     modelIdOverride,
     message,
@@ -373,6 +405,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
 
   let modelClient: Awaited<ReturnType<typeof pageAssistModel>> | undefined
   let fullText = ""
+  let generationInfo: unknown = undefined
   let contentToSave = ""
   let timetaken = 0
   let promptContent: string | undefined = undefined
@@ -385,6 +418,19 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
   let lastStreamingUpdateAt = 0
   let pendingStreamingText = ""
   let pendingReasoningTime = 0
+  const captureServerHistoryObservations = () => {
+    if (!historyTurn?.serverOwned || !modelClient) return false
+    let changed = false
+    if (modelClient.historyAdmission && !historyTurn.admission) {
+      historyTurn.admission = modelClient.historyAdmission
+      changed = true
+    }
+    if (modelClient.historyResult && !historyTurn.observedResult) {
+      historyTurn.observedResult = modelClient.historyResult
+      changed = true
+    }
+    return changed
+  }
   const setMessagesWithTransition = (
     messagesOrUpdater: Message[] | ((prev: Message[]) => Message[])
   ) => {
@@ -626,7 +672,11 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     }
   }
 
-  const admitHistoryInput = async (wire: unknown, diagnosticInfo?: unknown): Promise<ChatCompletionRequest | undefined> => {
+  const admitHistoryInput = async (
+    wire: unknown,
+    diagnosticInfo?: unknown,
+    durableMode: "plain" | "rag" = "plain"
+  ): Promise<ChatCompletionRequest | undefined> => {
     if (!historyTurn) return undefined
       if ((isRegenerate && !historyTurn.existingSelection) || mode.isContinue)
         throw new Error("unsupported_history_action")
@@ -644,18 +694,31 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         ...(documents?.length ? { documents } : {}),
         ...(diagnosticInfo !== undefined ? { generationInfo: diagnosticInfo } : {})
       }
-      if (historyTurn.owner.kind === "native") {
+      if (historyTurn.owner.kind === "native" && !historyTurn.serverOwned) {
         nativeHistoryMessagePayload(input)
         if ((wire as ChatCompletionRequest).tools?.length)
           throw new Error("unsupported_history_native_tool_result")
         if (params.dynamicUIRequest)
           throw new Error("unsupported_history_native_result_metadata")
       }
-      const prepared = prepareHistoryContext(wire, () =>
-        historyTurn.validateLease()
-      )
       const view = historyTurn.currentView()
       if (!view) throw new Error("stale_selection")
+      const owner = historyTurn.owner
+      if (historyTurn.serverOwned && owner.kind !== "native")
+        throw new Error("unsupported_history_durable_turn")
+      const durable = historyTurn.serverOwned && owner.kind === "native"
+        ? prepareHistoryDurableTurn(wire, {
+            owner,
+            mode: durableMode,
+            validate_lease: () => historyTurn.validateLease(),
+            history: historyTurn.retryAdmission
+              ? { kind: "admission", admission: historyTurn.retryAdmission }
+              : { kind: "selection", capture: historyTurn.capture, current_view: view }
+          })
+        : undefined
+      const prepared = durable?.prepared ?? prepareHistoryContext(wire, () =>
+        historyTurn.validateLease()
+      )
       const selection = finalizeHistorySelection(
         historyTurn.owner,
         historyTurn.capture,
@@ -664,7 +727,8 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       )
       if (!historyTurn.validateLease() || signal.aborted)
         throw new Error("request_config_scope_changed")
-      historyTurn.selection = selection
+      if (!durable || !historyTurn.retryAdmission) historyTurn.selection = selection
+      if (durable) historyTurn.requestContextDigest = prepared.request_context_digest
       historyTurn.input = input
       historyTurn.replyModel = {
         name: selectedModel,
@@ -675,15 +739,23 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       context.assertPreparationCurrent?.()
       if (!historyTurn.validateLease() || signal.aborted)
         throw new Error("request_config_scope_changed")
+      if (durable && !historyTurn.canUpdateView()) throw new Error("stale_selection")
       // Revalidate the view after the durable pending-intent write, immediately before dispatch.
+      const currentView = historyTurn.currentView()
+      if (!currentView) throw new Error("stale_selection")
       finalizeHistorySelection(
         historyTurn.owner,
         historyTurn.capture,
         prepared,
-        historyTurn.currentView()!
+        currentView
       )
+      if (durable) return durable.body as ChatCompletionRequest
       if (historyTurn.persistence === "server") {
-        return Object.freeze({ ...prepared.payload as ChatCompletionRequest,
+        const payload = prepared.payload as ChatCompletionRequest
+        const retainReasoning = historyTurn.capture.status === "captured" &&
+          historyTurn.capture.native_completion_v1?.reasoning_history_supported === true
+        return Object.freeze({ ...payload,
+          ...(retainReasoning ? { metadata: { ...payload.metadata, tldw_retain_reasoning_history_v1: true } } : {}),
           tldw_history_selection_v1: selection,
           tldw_history_branch: historyTurn.historyBranch === true,
           ...(historyTurn.historyEdit ? { tldw_history_edit_v1: historyTurn.historyEdit } : {}) })
@@ -723,6 +795,11 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
   }
 
   try {
+    if (historyTurn && params.tldwTurn && !historyTurn.serverOwned) {
+      throw new Error("unsupported_history_durable_turn")
+    }
+    if (historyTurn?.serverOwned && (!params.tldwTurn || historyTurn.owner.kind !== "native"))
+      throw new Error("unsupported_history_durable_turn")
     // The pipeline owns response preparation as well as token delivery. Compact
     // ordinary sends do not acquire streaming in their native-only caller.
     if (
@@ -736,7 +813,11 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     const preflight = mode.preflight ? await mode.preflight(context) : null
     // Image preflight has dispatched its provider request; retrieval-only diagnostics have not.
     if (!isImageGenerationTurn && !preparationIsCurrent()) return chatSubmitSkipped("Conversation changed")
+    if (historyTurn?.serverOwned && preflight?.handled)
+      throw new Error(preflight.fullText)
     if (preflight?.handled) {
+      if (mode.id === "rag" && historyTurn?.owner.kind === "native" && historyTurn.owner.documentTarget)
+        throw new Error(preflight.fullText)
       dispatched = isImageGenerationTurn
       fullText = preflight.fullText
       const sources = preflight.sources ?? []
@@ -885,24 +966,48 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     }
     promptContent = promptData.promptContent
     promptId = promptData.promptId
-    const sources = promptData.sources ?? []
+    let sources = (promptData.sources ?? []).map((entry) =>
+      entry && typeof entry === "object"
+        ? { ...(entry as Record<string, unknown>) }
+        : entry
+    )
+    const documentTarget = historyTurn?.owner.kind === "native" ? historyTurn.owner.documentTarget : undefined
+    const documentCitations = documentTarget && sources.length
+      ? projectDocumentChatCitations(sources, documentTarget)
+      : null
     const humanMessage = promptData.humanMessage
     const outgoingMessages = humanMessage
       ? [...promptData.chatHistory, humanMessage]
       : [...promptData.chatHistory]
 
-    const nativeCompletion = Boolean(historyTurn?.owner.kind === "native" &&
+    const requestProvider =
+      selectedModelSelection.provider ?? context.currentChatModelSettings?.apiProvider
+    const nativeCompletion = Boolean(!historyTurn?.serverOwned && historyTurn?.owner.kind === "native" && !documentTarget &&
       historyTurn.capture.status === "captured" && historyTurn.capture.native_completion_v1?.supported === true &&
-      !historyTurn.retryAdmission && !historyTurn.existingSelection && !historyTurn.historyEdit && promptData.nativeCurrentInput !== undefined && humanMessage && mode.id === "normal")
-    if (nativeCompletion) historyTurn!.persistence = "server"
+      !historyTurn.retryAdmission && !historyTurn.existingSelection && promptData.nativeCurrentInput !== undefined && humanMessage && mode.id === "normal")
+    if (nativeCompletion || historyTurn?.serverOwned) historyTurn!.persistence = "server"
     modelClient = await pageAssistModel({
       model: rawSelectedModel,
+      signal,
+      ...(params.tldwTurn ? {
+        tldwTurn: params.tldwTurn,
+        originalUserMessage: message,
+        generationSettings: context.currentChatModelSettings ?? undefined,
+        saveToDb: true
+      } : {}),
+      ...(requestProvider ? { apiProvider: requestProvider } : {}),
       toolChoice,
       conversationId,
       ...(params.saveToDb !== undefined ? { saveToDb: params.saveToDb } : {}),
-      ...(historyTurn ? nativeCompletion && historyTurn.owner.kind === "native"
-        ? { saveToDb: true, conversationId: historyTurn.owner.conversation_id, scope: historyTurn.owner.scope ? structuredClone(historyTurn.owner.scope) : undefined }
-        : { clientManagedHistory: true, saveToDb: false } : {}),
+      ...(historyTurn
+        ? historyTurn.persistence === "server" && historyTurn.owner.kind === "native"
+          ? {
+              saveToDb: true,
+              conversationId: historyTurn.owner.conversation_id,
+              scope: historyTurn.owner.scope ? structuredClone(historyTurn.owner.scope) : undefined
+            }
+          : { clientManagedHistory: true, saveToDb: false }
+        : {}),
       researchContext: context.researchContext,
       clientMessageId: resolvedUserMessageId,
       retryFailedTurn: serverRetryRequired,
@@ -930,11 +1035,18 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       : [...promptData.chatHistory]
     let preparedRequest: ChatCompletionRequest | undefined
     if (historyTurn) {
-      if (historyTurn.owner.kind === "native" && sources.length)
+      if (historyTurn.owner.kind === "native" && !historyTurn.serverOwned && sources.length && !documentCitations)
         throw new Error("unsupported_history_native_result_metadata")
-      preparedRequest = await admitHistoryInput(nativeCompletion
-        ? modelClient.prepareNativeHistoryRequest([...promptData.nativeCurrentInput!, humanMessage] as BaseMessage[])
-        : modelClient.prepareClientManagedRequest(finalMessages as BaseMessage[]))
+      const wire = historyTurn.serverOwned
+        ? modelClient.prepareSelectedDurableRequest(
+            finalMessages as BaseMessage[],
+            sources.length ? parseHistoryDurableResult({ version: 1, sources }, "rag").sources : []
+          )
+        : nativeCompletion
+          ? modelClient.prepareNativeHistoryRequest([...promptData.nativeCurrentInput!, humanMessage] as BaseMessage[])
+          : modelClient.prepareClientManagedRequest(finalMessages as BaseMessage[],
+              historyTurn.owner.kind === "unavailable" ? undefined : historyTurn.owner.kind)
+      preparedRequest = await admitHistoryInput(wire, undefined, sources.length ? "rag" : "plain")
     }
 
     let nativeReplyInterrupted = false
@@ -978,14 +1090,18 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         throw error
       }
     }
-    let generationInfo: unknown = undefined
     context.assertPreparationCurrent?.()
-    dispatched = !nativeCompletion
+    dispatched = !nativeCompletion && !historyTurn?.serverOwned
     const chunks = await modelClient.stream(finalMessages as BaseMessage[], {
       signal,
       onDispatch: () => {
         context.assertPreparationCurrent?.()
-        if (nativeCompletion) { historyTurn!.dispatched = true; dispatched = true }
+        if (historyTurn && (nativeCompletion || historyTurn.serverOwned)) {
+          if (!historyTurn.canUpdateView() || !historyTurn.validateLease())
+            throw new Error("stale_selection")
+          historyTurn.dispatched = true
+          dispatched = true
+        }
         params.onResponseDispatch?.()
       },
       ...(nativeCompletion ? { onChunk: observeNativeReceipt } : {}),
@@ -1005,10 +1121,15 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     let reasoningStartTime: Date | null = null
     let reasoningEndTime: Date | null = null
     let apiReasoning = false
+    let thinkingBlocks: RetainedThinkingBlock[] | undefined = undefined
+    let providerContinuation: Partial<ProviderContinuationV1> | null | undefined =
+      undefined
     let streamTransportInterrupted = false
     let streamTransportInterruptionReason: string | null = null
 
     for await (const chunk of chunks) {
+      if (captureServerHistoryObservations())
+        await historyTurn?.afterAdmission?.()
       if (signal.aborted) break
 
       const interruptionEvent =
@@ -1030,12 +1151,20 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       }
 
       const chunkState = consumeStreamingChunk(
-        { fullText, contentToSave, apiReasoning },
+        {
+          fullText,
+          contentToSave,
+          apiReasoning,
+          thinkingBlocks,
+          providerContinuation
+        },
         chunk as StreamingChunk
       )
       fullText = chunkState.fullText
       contentToSave = chunkState.contentToSave
       apiReasoning = chunkState.apiReasoning
+      thinkingBlocks = chunkState.thinkingBlocks
+      providerContinuation = chunkState.providerContinuation
 
       if (isReasoningStarted(fullText) && !reasoningStartTime) {
         reasoningStartTime = new Date()
@@ -1064,6 +1193,9 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       historyTurn?.checkpoint?.(fullText)
       count++
     }
+
+    if (captureServerHistoryObservations())
+      await historyTurn?.afterAdmission?.()
 
     // User abort: never fall through to the success path (which would save the
     // partial as a complete answer). Route through the interrupted path, or
@@ -1161,22 +1293,156 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         ? buildDynamicUIEnvelope("openui", fullText)
         : null
     const sourceProvenance =
-      mode.id === "rag" && params.saveToDb === false && sources.length
+      !documentTarget && mode.id === "rag" && params.saveToDb === false && sources.length
         ? projectWorkspaceRagSources(sources)
         : null;
     if (
-      mode.id === "rag" &&
+      !documentTarget && mode.id === "rag" &&
       params.saveToDb === false &&
       sources.length &&
       !sourceProvenance
     )
       throw new Error("Source history is invalid or too large to save");
+    const parsedSelection = parseProviderQualifiedModelSelection(
+      params.selectedModel
+    )
+    const retainedThinking =
+      thinkingBlocks && thinkingBlocks.length > 0
+        ? sanitizeRetainedThinking({
+            blocks: thinkingBlocks,
+            provider: parsedSelection.provider ?? undefined,
+            model_id: parsedSelection.modelId || params.selectedModel,
+            signature_intact: thinkingBlocks.every((blk) =>
+              blk.type === "redacted_thinking"
+                ? Boolean(blk.data && blk.data.trim().length > 0)
+                : Boolean(blk.signature && blk.signature.trim().length > 0)
+            )
+          })
+        : null
+    const sanitizedContinuation = providerContinuation
+      ? sanitizeProviderContinuation({
+          ...providerContinuation,
+          provider:
+            providerContinuation.provider ??
+            parsedSelection.provider ??
+            undefined,
+          model_id:
+            providerContinuation.model_id ??
+            (parsedSelection.modelId || params.selectedModel)
+        })
+      : null
+    const rawCitationProvenance =
+      sources.length > 0
+        ? buildCitationProvenanceBundle(
+            promptData.citationSources ?? (sources as Array<Record<string, unknown>>),
+            promptData.rawRagResponse ?? null
+          )
+        : null
+    let citationProvenance = rawCitationProvenance
+    if (rawCitationProvenance && rawCitationProvenance.entries.length > 0) {
+      const verifiableIndices: number[] = []
+      const verifiableEntries = rawCitationProvenance.entries.filter((entry, idx) => {
+        if (entry.source_type !== "web" && Boolean(entry.source_id)) {
+          verifiableIndices.push(idx)
+          return true
+        }
+        return false
+      })
+      if (verifiableEntries.length > 0) {
+        const nextSources = sources.map((entry) =>
+          entry && typeof entry === "object"
+            ? { ...(entry as Record<string, unknown>) }
+            : entry
+        )
+        try {
+          const verified = await verifyCitationProvenanceEntries(
+            verifiableEntries,
+            signal
+          )
+          const mergedEntries = [...rawCitationProvenance.entries]
+          verifiableIndices.forEach((origIdx, vIdx) => {
+            const vEntry = verified[vIdx]
+            if (!vEntry) return
+            mergedEntries[origIdx] = vEntry
+            const targetSource = nextSources[origIdx]
+            if (targetSource && typeof targetSource === "object") {
+              ;(targetSource as Record<string, unknown>).verification_status =
+                vEntry.status
+              ;(targetSource as Record<string, unknown>).verification_reason =
+                vEntry.reason ?? null
+              ;(targetSource as Record<string, unknown>).current_revision =
+                vEntry.current_revision ?? null
+              ;(targetSource as Record<string, unknown>).can_open =
+                vEntry.can_open
+            }
+          })
+          sources = nextSources
+          citationProvenance = {
+            ...rawCitationProvenance,
+            entries: mergedEntries
+          }
+        } catch {
+          // Verification network/server failures stay explicitly unverified (never promoted to verified).
+          for (const origIdx of verifiableIndices) {
+            const targetSource = nextSources[origIdx]
+            if (targetSource && typeof targetSource === "object") {
+              ;(targetSource as Record<string, unknown>).verification_status =
+                "unverified"
+            }
+          }
+          sources = nextSources
+        }
+      }
+    }
+    const researchProvenance = params.researchContext
+      ? {
+          version: 1,
+          run_id: params.researchContext.run_id,
+          query: params.researchContext.query,
+          question: params.researchContext.question,
+          research_url: params.researchContext.research_url,
+          key_claims_count: Array.isArray(params.researchContext.key_claims)
+            ? params.researchContext.key_claims.length
+            : 0,
+          verification_summary: params.researchContext.verification_summary ?? null,
+          source_trust_summary: params.researchContext.source_trust_summary ?? null
+        }
+      : null
+    // What the answer's notes say: whether its web search ran or failed, and whether it was asked to be interactive.
+    const answerNotes = {
+      ...(promptData.webSearchRan ? { webSearchRan: true } : {}),
+      ...(promptData.webSearchFailed ? { webSearchFailed: true } : {}),
+      ...(params.dynamicUIRequest ? { interactiveRequested: true } : {})
+    }
     const assistantMetadataExtra =
-      dynamicUIEnvelope || sourceProvenance
+      Object.keys(answerNotes).length > 0 ||
+      dynamicUIEnvelope ||
+      sourceProvenance ||
+      documentCitations ||
+      citationProvenance ||
+      researchProvenance ||
+      retainedThinking ||
+      sanitizedContinuation
         ? {
+            ...answerNotes,
             ...(dynamicUIEnvelope ? { dynamic_ui: dynamicUIEnvelope } : {}),
             ...(sourceProvenance
               ? { [WORKSPACE_RAG_SOURCES_KEY]: sourceProvenance }
+              : {}),
+            ...(documentCitations
+              ? { [DOCUMENT_CHAT_SOURCES]: documentCitations }
+              : {}),
+            ...(citationProvenance
+              ? { [CITATION_PROVENANCE_KEY]: citationProvenance }
+              : {}),
+            ...(researchProvenance
+              ? { [RESEARCH_PROVENANCE_KEY]: researchProvenance }
+              : {}),
+            ...(retainedThinking
+              ? { [RETAINED_THINKING_KEY]: retainedThinking }
+              : {}),
+            ...(sanitizedContinuation
+              ? { [PROVIDER_CONTINUATION_KEY]: sanitizedContinuation }
               : {}),
           }
         : undefined;
@@ -1218,6 +1484,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         "Stream transport interrupted; partial response saved."
       await saveMessageOnError({
         e: new Error(interruptionReason),
+        generationInfo: finalGenerationInfo as Record<string, unknown>,
         botMessage: fullText,
         history,
         historyId,
@@ -1259,6 +1526,9 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       return chatSubmitSkipped(interruptionReason)
     }
 
+    if (historyTurn?.serverOwned && (!historyTurn.admission || !historyTurn.observedResult))
+      throw new Error("history_result_unverified")
+
     setHistorySafely(
       mode.updateHistory
         ? mode.updateHistory(context, fullText)
@@ -1269,6 +1539,14 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
           ] as ChatHistory)
     )
 
+    // Native document history accepts its scoped citations only. Keep the
+    // verification bundle on the displayed reply and preserve all other guards.
+    const persistedMetadata = documentCitations
+      ? { ...assistantMetadataExtra }
+      : assistantMetadataExtra
+    if (documentCitations && persistedMetadata) {
+      delete persistedMetadata[CITATION_PROVENANCE_KEY]
+    }
     replyCompleted = true
     await saveMessageOnSuccess({
       historyTurn,
@@ -1293,11 +1571,15 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       assistantParentMessageId: resolvedAssistantParentMessageId ?? null,
       documents,
       isContinue: mode.isContinue,
-      generationInfo: savedGenerationInfo as any,
+      generationInfo: savedGenerationInfo as SaveMessageData["generationInfo"],
       prompt_content: promptContent,
       prompt_id: promptId,
       reasoning_time_taken: timetaken,
       saveToDb: Boolean(modelClient.saveToDb),
+      serverOwnsUserMessage: Boolean(params.tldwTurn),
+      serverMessagesAlreadyPersisted:
+        Boolean(modelClient.serverMessagesAlreadyPersisted &&
+          (params.tldwTurn || modelClient.userServerMessageId?.trim())),
       conversationId: modelClient.conversationId,
       assistantServerMessageId: modelClient.serverMessageId,
       imageEventSyncPolicy,
@@ -1306,8 +1588,12 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         params.servicePromptSnapshot?.scopeInvalidatedSignal,
       requestScope: params.servicePromptSnapshot?.requestScope,
       userMetadataExtra: !isRegenerate ? params.userMetadataExtra : undefined,
-      assistantMetadataExtra
+      assistantMetadataExtra: persistedMetadata
     })
+    if (historyTurn?.serverOwned) {
+      historyTurn.resultId = historyTurn.observedResult!.result_message_id
+      await historyTurn.complete?.()
+    }
     if (
       params.servicePromptSnapshot &&
       params.servicePromptSnapshot.scopeInvalidatedSignal.aborted
@@ -1320,53 +1606,72 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
   } catch (caught) {
     const e = params.servicePromptSnapshot?.scopeInvalidatedSignal.aborted
       ? createServicePromptScopeChangedError("The server or authenticated account changed.") : caught
+    const scopeInvalidated = isRequestConfigScopeChangedError(e)
     cancelStreamingUpdate()
     signal.removeEventListener("abort", abortCancelStreamingUpdate)
+    const isAbort = !scopeInvalidated && (signal.aborted || isAbortLikeError(e))
+    // A receipt is proof of dispatch even if the iterator fails before yielding it.
+    if (historyTurn && captureServerHistoryObservations()) historyTurn.dispatched = true
     if (!dispatched && !historyTurn?.dispatched && !preparationIsCurrent()) {
       await historyTurn?.cancelPreparation?.()
       return chatSubmitSkipped("Conversation changed")
     }
+    const providerModelLabel = formatChatModelLabel({ modelId: rawSelectedModel, provider: modelClient?.apiProvider })
+    const provider = modelClient?.routing ? undefined : modelClient?.apiProvider || selectedModelSelection.provider
+    const providerFailure = getChatProviderErrorPayload(e, { modelLabel: providerModelLabel, provider })
+    const failureReason = providerFailure && fullText.trim()
+      ? [providerFailure.summary, providerFailure.hint].join(" ")
+      : e instanceof Error && e.message.trim() ? e.message.trim() : undefined
     if (historyTurn) {
+      if (providerFailure && historyTurn.replyModel) {
+        historyTurn.replyModel.label = providerModelLabel
+        historyTurn.replyModel.provider = providerFailure.provider
+      }
       if (historyTurn.dispatched || e instanceof NativeHistoryBranchChoice) {
         // The question is already saved with its owner. A reply that ended
         // early, or finished after its view went away, stays in the
         // transcript (CS-04, #3104). Failures with nothing to show, and turns
         // whose account or server changed, stay in review.
-        const scopeInvalidated = Boolean(
-          params.servicePromptSnapshot?.scopeInvalidatedSignal?.aborted
-        )
         // A Stop before any text keeps the question for dev's saved-question
         // retry, instead of a kept turn with no reply to show (CM-02).
-        const stoppedBeforeReply =
-          historyTurn.persistence !== "server" && Boolean(historyTurn.admission) &&
+        const stoppedAfterAdmission =
+          !scopeInvalidated && Boolean(historyTurn.admission) &&
           !replyCompleted && !fullText.trim() && signal.aborted &&
           params.wasStoppedByUser?.() === true
+        const stoppedBeforeReply = historyTurn.persistence !== "server" && stoppedAfterAdmission
+        // Keep the admitted input visible without claiming the server settled its reply.
+        const stoppedNativeQuestion =
+          stoppedAfterAdmission && historyTurn.persistence === "server" &&
+          !historyTurn.serverOwned && !historyTurn.resultId && !historyTurn.existingSelection &&
+          !historyTurn.retryAdmission
         const outcome: HistoryTurnOutcome | undefined =
-          historyTurn.persistence === "server" && historyTurn.resultId ? historyTurn.outcome ?? "interrupted" :
-          (!historyTurn.admission && !historyTurn.existingSelection) || scopeInvalidated || stoppedBeforeReply
+          historyTurn.serverOwned || scopeInvalidated
             ? undefined
-            : replyCompleted
-              ? historyTurn.resultId ? "complete" : undefined
-              : signal.aborted && params.wasStoppedByUser?.() === true
-                ? "stopped"
-                : signal.aborted || fullText.trim().length > 0
-                  ? "interrupted"
-                  : undefined
+            : historyTurn.persistence === "server"
+              ? historyTurn.resultId ? historyTurn.outcome ?? "interrupted" : undefined
+              : (!historyTurn.admission && !historyTurn.existingSelection) || stoppedBeforeReply
+                ? undefined
+                : replyCompleted
+                  // A definitive stale-parent refusal retains the finished text; a lost save receipt proves neither write.
+                  ? historyTurn.resultId || (e instanceof Error && e.message === "stale_parent") ? "complete" : undefined
+                  : signal.aborted && params.wasStoppedByUser?.() === true
+                    ? "stopped"
+                    : signal.aborted || fullText.trim().length > 0
+                      ? "interrupted"
+                      : undefined
         const keptReason =
           outcome === "stopped"
             ? STOPPED_INTERRUPTION_REASON
             : outcome === "interrupted"
               ? signal.aborted
                 ? DEFAULT_INTERRUPTION_REASON
-                : e instanceof Error && e.message.trim()
-                  ? e.message.trim()
-                  : DEFAULT_INTERRUPTION_REASON
+                : failureReason ?? DEFAULT_INTERRUPTION_REASON
               : undefined
         historyTurn.outcome = outcome
         try {
           await historyTurn.recover(
             {
-              content: stoppedBeforeReply ? "" : fullText,
+              content: stoppedBeforeReply || stoppedNativeQuestion ? "" : fullText,
               assistantId: resolvedAssistantMessageId,
               createdAt,
               outcome,
@@ -1389,7 +1694,12 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         }
 
         if (historyTurn.persistence === "server" && !historyTurn.resultId) {
-          setMessagesWithTransition(prev => prev.filter(row => row.id !== resolvedAssistantMessageId && row.id !== resolvedUserMessageId))
+          setMessagesWithTransition(prev => prev.filter(row =>
+            row.id !== resolvedAssistantMessageId &&
+            (historyTurn.existingSelection || historyTurn.retryAdmission || row.id !== resolvedUserMessageId)))
+          if (stoppedNativeQuestion)
+            return chatSubmitSkipped("Request cancelled", { questionKept: true })
+          if (isAbort) return chatSubmitSkipped("Request cancelled")
           return {
             ...chatSubmitFailed(e instanceof Error ? e.message : "Server response outcome unknown"),
             ...(!historyTurn.admission && !historyTurn.existingSelection && !historyTurn.retryAdmission &&
@@ -1412,7 +1722,8 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
                           ? {
                               generationInfo: {
                                 ...(row.generationInfo || {}),
-                                ...marker
+                                ...marker,
+                                ...(providerFailure?.provider ? { failedProvider: providerFailure.provider } : {})
                               }
                             }
                           : {})
@@ -1421,11 +1732,15 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
                 )
               : prev.filter((row) => row.id !== resolvedAssistantMessageId)
           )
-          return outcome === "complete" || (historyTurn.persistence === "server" && historyTurn.resultId)
+          return (outcome === "complete" || historyTurn.persistence === "server") && historyTurn.resultId
             ? chatSubmitSubmitted()
             : outcome === "stopped"
               ? chatSubmitSkipped("Request cancelled")
-              : chatSubmitFailed(keptReason ?? DEFAULT_INTERRUPTION_REASON)
+              : chatSubmitFailed(
+                  outcome === "complete" && e instanceof Error
+                    ? e.message
+                    : keptReason ?? DEFAULT_INTERRUPTION_REASON
+                )
         }
         // Pending/unknown responses are inspected in scoped recovery, never ordinary retry controls.
         setMessagesWithTransition((prev) =>
@@ -1442,16 +1757,17 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         await historyTurn.cancelPreparation?.()
         setMessagesWithTransition(messages)
       }
+      if (historyTurn.dispatched && isAbort)
+        return chatSubmitSkipped("Request cancelled")
       return chatSubmitFailed(
         e instanceof Error ? e.message : "History send failed"
       )
     }
-    if (isRequestConfigScopeChangedError(e)) {
+    if (scopeInvalidated) {
       setMessages(messages)
       setHistorySafely(history)
       return chatSubmitSkipped("Request scope changed")
     }
-    const isAbort = signal.aborted || isAbortLikeError(e)
     if (isAbort && params.discardCurrentTurnOnAbort?.() === true) {
       setMessages(messages)
       setHistorySafely(history)
@@ -1477,7 +1793,8 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     const assistantContent = isAbort
       ? fullText
       : buildAssistantErrorContent(fullText, e, {
-          modelLabel: formatChatModelLabel({ modelId: rawSelectedModel })
+          modelLabel: providerFailure ? providerModelLabel : formatChatModelLabel({ modelId: rawSelectedModel }),
+          provider
         })
     const assistantErrorDynamicUIEnvelope =
       params.dynamicUIRequest?.renderer === "openui"
@@ -1486,12 +1803,18 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     const assistantErrorMetadataExtra = assistantErrorDynamicUIEnvelope
       ? { dynamic_ui: assistantErrorDynamicUIEnvelope }
       : undefined
-    const interruptionReason = isAbort
-      ? "Request cancelled"
-      : e instanceof Error && e.message.trim().length > 0
-        ? e.message
-        : "Something went wrong."
+    const interruptionReason = isAbort ? "Request cancelled" : failureReason ?? "Something went wrong."
     const stoppedByUser = isAbort && params.wasStoppedByUser?.() === true
+    const errorGenerationInfo = {
+      ...(generationInfo && typeof generationInfo === "object" && !Array.isArray(generationInfo)
+        ? generationInfo as Record<string, unknown>
+        : {}),
+      interrupted: true,
+      ...(stoppedByUser ? { stopped: true } : {}),
+      ...(providerFailure?.provider ? { failedProvider: providerFailure.provider } : {}),
+      interruptionReason,
+      interruptedAt: Date.now()
+    }
     setMessagesWithTransition((prev) =>
       prev.map((msg) =>
         msg.id === generateMessageId
@@ -1501,10 +1824,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
                 ...(modelClient?.serverMessageId ? { serverMessageId: modelClient.serverMessageId } : {}),
                 generationInfo: {
                   ...(msg.generationInfo || {}),
-                  interrupted: true,
-                  ...(stoppedByUser ? { stopped: true } : {}),
-                  interruptionReason,
-                  interruptedAt: Date.now()
+                  ...errorGenerationInfo
                 }
               })
             )
@@ -1518,6 +1838,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     try {
       errorSave = await saveMessageOnError({
         e,
+        generationInfo: errorGenerationInfo,
         botMessage: assistantContent,
         history,
         historyId,

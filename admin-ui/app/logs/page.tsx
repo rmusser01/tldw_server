@@ -97,6 +97,7 @@ const toRegexValidation = (enabled: boolean, pattern: string): {
   if (!pattern.trim()) {
     return { enabled: true, valid: true, message: 'Regex enabled. Enter a pattern to match log entries.' };
   }
+  if (pattern.length > 256) return { enabled: true, valid: false, message: 'Use at most 256 characters.' };
   try {
     // Validate pattern early so we can provide immediate feedback and avoid failing fetch cycles.
     new RegExp(pattern);
@@ -106,17 +107,6 @@ const toRegexValidation = (enabled: boolean, pattern: string): {
     return { enabled: true, valid: false, message: reason };
   }
 };
-
-const buildSearchableLogText = (entry: SystemLogEntry): string =>
-  [
-    entry.message,
-    entry.logger,
-    entry.module,
-    entry.function,
-    entry.request_id,
-  ]
-    .filter((value): value is string => typeof value === 'string' && value.length > 0)
-    .join(' ');
 
 const areFiltersEqual = (left: LogFilters, right: LogFilters) => (
   left.start === right.start
@@ -240,42 +230,26 @@ function LogsPageContent() {
       setLoading(true);
       setError('');
       if (validationError) {
+        setLogs([]);
+        setTotal(0);
         setError(validationError);
         return;
       }
       const data = (await api.getSystemLogs(params, { signal })) as SystemLogsResponse;
       const items = Array.isArray(data?.items) ? data.items : [];
-      const hasRequestIdFilter = debouncedFilters.requestId.trim().length > 0;
-      const hasRegexFilter = debouncedFilters.regexMode && debouncedFilters.query.trim().length > 0;
-
-      let filteredItems = items;
-      if (hasRequestIdFilter) {
-        const normalizedRequestId = debouncedFilters.requestId.trim();
-        filteredItems = filteredItems.filter((entry) => entry.request_id === normalizedRequestId);
-      }
-
-      if (hasRegexFilter) {
-        const regex = new RegExp(debouncedFilters.query);
-        filteredItems = filteredItems.filter((entry) => regex.test(buildSearchableLogText(entry)));
-      }
-
-      setLogs(filteredItems);
-      const isClientFiltered = hasRequestIdFilter || hasRegexFilter;
-      setTotal(
-        isClientFiltered
-          ? filteredItems.length
-          : (typeof data?.total === 'number' ? data.total : filteredItems.length)
-      );
+      if (signal?.aborted) return;
+      setLogs(items);
+      setTotal(typeof data.total === 'number' ? data.total : items.length);
     } catch (err: unknown) {
-      if (err instanceof Error && err.name === 'AbortError') return;
+      if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) return;
       const message = err instanceof Error && err.message ? err.message : 'Failed to load logs';
       setError(message);
       setLogs([]);
       setTotal(0);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
-  }, [debouncedFilters.query, debouncedFilters.regexMode, debouncedFilters.requestId, params, validationError]);
+  }, [params, validationError]);
 
   useEffect(() => {
     const controller = new AbortController();

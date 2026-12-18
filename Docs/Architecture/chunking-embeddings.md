@@ -19,7 +19,7 @@ All paths under `tldw_Server_API/` unless noted.
 | Jobs adapter | `Embeddings/jobs_adapter.py` | `EmbeddingsJobsAdapter` — root `embeddings_pipeline` job with stages `{chunking, embedding, storage}`, per-stage idempotency `{media_id}:{stage}:{version}` |
 | Pipeline services | `app/services/redis_worker.py`, `vector_compactor.py`, `multi_tier_cache.py`, `rate_limiter.py`, `dlq_crypto.py` | Redis Streams stage workers (Jobs owns root status/billing per ADR-022), compaction, caches, backpressure, encrypted DLQ |
 | Vector stores (RAG side) | `app/core/RAG/rag_service/vector_stores/` | adapter factory — ChromaDB always registered; PGVector import-conditional |
-| Endpoints | `…/endpoints/embeddings_v5_production_enhanced.py`, `media_embeddings.py` | create/models/providers/collections/health/DLQ; media generate/batch/status/search/delete/jobs |
+| Endpoints | `…/endpoints/embeddings_v5_production_enhanced.py` (flows: `api/v1/utils/embeddings_requests.py`; execution: `core/Embeddings/{request_execution,request_policy,provider_runtime}.py`), `media_embeddings.py` | create/models/providers/collections/health/DLQ; media generate/batch/status/search/delete/jobs |
 
 ## The three-passes trap (read this first)
 

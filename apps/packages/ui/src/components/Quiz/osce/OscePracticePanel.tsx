@@ -14,6 +14,7 @@ import { ClockCircleOutlined } from "@ant-design/icons"
 import { useTranslation } from "react-i18next"
 
 import { Alert as DesignSystemAlert, Badge as DesignSystemBadge } from "@/components/ui/primitives"
+import { READY_STATE_LABEL } from "@/design-system"
 import { useServerOnline } from "@/hooks/useServerOnline"
 import type {
   OsceAttempt,
@@ -485,7 +486,7 @@ export const OscePracticePanel: React.FC<OscePracticePanelProps> = ({
       ? t("option:quiz.osceSaving", { defaultValue: "Saving" })
       : saveStatus === "saved"
         ? t("option:quiz.osceSaved", { defaultValue: "Saved" })
-        : t("option:quiz.osceReady", { defaultValue: "Ready" })
+        : t("option:quiz.osceReady", { defaultValue: READY_STATE_LABEL })
 
   return (
     <div className="space-y-4" data-testid="osce-practice-panel">

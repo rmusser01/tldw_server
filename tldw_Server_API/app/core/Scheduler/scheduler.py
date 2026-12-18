@@ -21,6 +21,11 @@ from .core.worker_pool import WorkerPool
 from .core.write_buffer import SafeWriteBuffer
 from .services import DependencyService, LeaseService, PayloadService
 
+# An already-cancelled task can be cancelled again, while every settled state
+# ends a wait. Keep the existing cancellation result contract.
+_FINISHED_STATUSES = frozenset({TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.DEAD})
+_TERMINAL_STATUSES = _FINISHED_STATUSES | {TaskStatus.CANCELLED}
+
 
 class Scheduler:
     """
@@ -63,6 +68,7 @@ class Scheduler:
         # State
         self._started = False
         self._stopping = False
+        self._stop_lock = asyncio.Lock()
 
         logger.info(f"Scheduler initialized with backend: {self.config.database_url}")
 
@@ -126,10 +132,14 @@ class Scheduler:
 
     async def stop(self) -> None:
         """Stop the scheduler gracefully."""
-        if self._stopping:
-            return
+        async with self._stop_lock:
+            self._stopping = True
+            try:
+                await self._stop_services()
+            finally:
+                self._stopping = False
 
-        self._stopping = True
+    async def _stop_services(self) -> None:
         logger.info("Stopping scheduler...")
 
         # Stop background tasks
@@ -152,14 +162,13 @@ class Scheduler:
             await self.lease_service.stop_reaper()
 
         # Flush write buffer
-        if self.write_buffer:
+        if self.write_buffer is not None:
             await self.write_buffer.close()
 
         # Disconnect backend
         await self.backend_manager.disconnect()
 
         self._started = False
-        self._stopping = False
         logger.info("Scheduler stopped")
 
     async def submit(self,
@@ -171,7 +180,8 @@ class Scheduler:
                      idempotency_key: Optional[str] = None,
                      metadata: Optional[dict[str, Any]] = None,
                      max_retries: Optional[int] = None,
-                     auth_context: Optional[AuthContext] = None) -> str:
+                     auth_context: Optional[AuthContext] = None,
+                     recurring_occurrence: Optional[str] = None) -> str:
         """
         Submit a task to the scheduler.
 
@@ -192,6 +202,9 @@ class Scheduler:
         if not self._started:
             raise SchedulerError("Scheduler not started")
 
+        if recurring_occurrence is not None and (not recurring_occurrence or idempotency_key or depends_on):
+            raise ValueError("Recurring admission requires a separate occurrence key and no dependencies")
+
         task, existing_task_id = await self._prepare_task_for_submission(
             handler=handler,
             payload=payload,
@@ -204,8 +217,15 @@ class Scheduler:
             auth_context=auth_context
         )
 
+        if recurring_occurrence:
+            return await self.backend.enqueue_occurrence(task, recurring_occurrence)
         if existing_task_id:
             return existing_task_id
+
+        commit_keyed = task.idempotency_key is not None
+        if commit_keyed and depends_on:
+            # Workers must be able to see any locally buffered prerequisites.
+            await self.write_buffer.flush()
 
         # Dependency validation before buffering to avoid enqueuing invalid tasks
         if depends_on and self.dependency_service:
@@ -227,6 +247,10 @@ class Scheduler:
             except (AttributeError, RuntimeError, TypeError, ValueError):
                 # If detection can't be completed (e.g., due to buffered tasks), skip here
                 pass
+
+        # The backend decides which physical task ID a keyed submission returns.
+        if commit_keyed:
+            return await self.backend.enqueue(task)
 
         # Add to write buffer
         add_result = self.write_buffer.add(task)
@@ -267,7 +291,7 @@ class Scheduler:
         if not tasks:
             return []
 
-        pending_idempotency: dict[str, str] = {}
+        pending_idempotency: dict[tuple[str, str], str] = {}
         prepared_tasks: list[tuple[int, Task]] = []
         result_ids: list[str] = []
 
@@ -306,8 +330,6 @@ class Scheduler:
 
             if existing_id:
                 result_ids.append(existing_id)
-                if idempotency_key:
-                    pending_idempotency[idempotency_key] = existing_id
                 continue
 
             if task is None:
@@ -315,8 +337,8 @@ class Scheduler:
 
             prepared_tasks.append((idx, task))
             result_ids.append(task.id)
-            if task.idempotency_key:
-                pending_idempotency[task.idempotency_key] = task.id
+            if task.idempotency_key is not None:
+                pending_idempotency[task.idempotency_key, task.idempotency_owner] = task.id
 
         if self.dependency_service and prepared_tasks:
             pending_ids = {task.id for _, task in prepared_tasks}
@@ -345,7 +367,9 @@ class Scheduler:
 
         if tasks_to_enqueue:
             try:
-                await self.backend.bulk_enqueue(tasks_to_enqueue)
+                stored_ids = await self.backend.bulk_enqueue(tasks_to_enqueue)
+                canonical = dict(zip((task.id for task in tasks_to_enqueue), stored_ids, strict=True))
+                result_ids = [canonical.get(task_id, task_id) for task_id in result_ids]
                 logger.info(
                     f"Successfully submitted batch of {len(tasks_to_enqueue)} tasks "
                     f"({len(result_ids) - len(tasks_to_enqueue)} idempotent hits)"
@@ -403,7 +427,7 @@ class Scheduler:
                 raise PermissionError(f"Not authorized to cancel task: {reason_denied}")
 
         # Can only cancel tasks that haven't completed
-        if task.status in [TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.DEAD]:
+        if task.status in _FINISHED_STATUSES:
             logger.info(f"Task {task_id} already in terminal state: {task.status}")
             return False
 
@@ -437,25 +461,26 @@ class Scheduler:
         Returns:
             Completed task or None if timeout
         """
-        start = datetime.now(timezone.utc).replace(tzinfo=None)
-
-        while True:
-            task = await self.backend.get_task(task_id)
-
-            if not task:
-                return None
-
-            if task.status in [TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.DEAD]:
-                return task
-
-            # Check timeout
-            if timeout:
-                elapsed = (datetime.now(timezone.utc).replace(tzinfo=None) - start).total_seconds()
-                if elapsed >= timeout:
-                    return None
-
-            # Wait before checking again
-            await asyncio.sleep(1)
+        deadline = asyncio.timeout(timeout)
+        try:
+            async with deadline:
+                while True:
+                    # A flush can finish while get_task is returning a stale miss.
+                    buffer = self.write_buffer
+                    pending = buffer.pending_flush(task_id) if buffer is not None else None
+                    task = await self.backend.get_task(task_id)
+                    if task is None:
+                        if pending is None:
+                            return None
+                        await pending.wait()
+                    elif task.status in _TERMINAL_STATUSES:
+                        return task
+                    else:
+                        await asyncio.sleep(1)
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+            return None
 
     async def get_queue_status(self, queue_name: Optional[str] = None) -> dict[str, Any]:
         """
@@ -531,7 +556,7 @@ class Scheduler:
         metadata: Optional[dict[str, Any]],
         max_retries: Optional[int],
         auth_context: Optional[AuthContext],
-        pending_idempotency: Optional[dict[str, str]] = None
+        pending_idempotency: Optional[dict[tuple[str, str], str]] = None
     ) -> tuple[Optional[Task], Optional[str]]:
         """Validate inputs and build a Task instance matching single-submit semantics."""
 
@@ -594,30 +619,22 @@ class Scheduler:
                 logger.warning(f"Suspicious content still present after sanitization for handler {handler}")
                 raise ValueError("Payload contains potentially malicious content")
 
-        if idempotency_key:
+        if idempotency_key is not None:
             if len(idempotency_key) > 255:
                 raise ValueError(f"Idempotency key too long: {len(idempotency_key)} > 255")
 
-            existing_task_id = await self.backend.get_task_by_idempotency_key(idempotency_key)
+            owner = metadata["user_id"]
+            if auth_context and not auth_context.is_admin and auth_context.user_id != owner:
+                raise PermissionError("Not authorized to submit a keyed task for this owner")
+            if pending_idempotency is not None and (idempotency_key, owner) in pending_idempotency:
+                return None, pending_idempotency[idempotency_key, owner]
+
+            existing_task_id = await self.backend.get_task_by_idempotency_key(idempotency_key, owner)
             if existing_task_id:
                 logger.info(
                     f"Idempotent task submission: key '{idempotency_key}' already exists, returning task {existing_task_id}"
                 )
                 return None, existing_task_id
-
-            if pending_idempotency and idempotency_key in pending_idempotency:
-                return None, pending_idempotency[idempotency_key]
-
-            if self.write_buffer and hasattr(self.write_buffer, 'buffer'):
-                for pending in list(self.write_buffer.buffer):
-                    try:
-                        if getattr(pending, 'idempotency_key', None) == idempotency_key:
-                            logger.info(
-                                f"Idempotent (buffer) submission: key '{idempotency_key}' maps to task {pending.id}"
-                            )
-                            return None, pending.id
-                    except (AttributeError, RuntimeError, TypeError, ValueError):
-                        continue
 
         if self.payload_service:
             sanitized_payload = self.payload_service.prepare_payload(sanitized_payload)

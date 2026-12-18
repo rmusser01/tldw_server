@@ -1,13 +1,5 @@
-import dynamic from "next/dynamic"
+import { RouteRedirect } from "@web/components/navigation/RouteRedirect"
 
-export default dynamic(async () => {
-  const { SettingsRoute } = await import("@/routes/settings-route")
-  const mod = await import("@/components/Option/Settings/prompt-studio")
-  const Component = mod.PromptStudioSettings
-  const Page = () => (
-    <SettingsRoute>
-      <Component />
-    </SettingsRoute>
-  )
-  return { default: Page }
-}, { ssr: false })
+export default function PromptStudioSettingsRedirectPage() {
+  return <RouteRedirect to="/prompts?tab=studio&settings=1" />
+}

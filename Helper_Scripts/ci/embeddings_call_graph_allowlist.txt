@@ -1,0 +1,16 @@
+# Pinned hand-offs: a sink-reaching function, lambda or generator an async frame passes on without calling it on the
+# loop. Each entry was read (TASK-13950.222 L2): the helper or consumer runs it off the event loop. A new hand-off fails
+# the scan until it is read and added here. Keys carry no line numbers; a lambda is keyed `<lambda>`. Each key ends with
+# how the value is handed on (the receiving async helper, a never-iterated generator, or a partial()), so an entry admits
+# only that hand-off: the same value handed to any other helper, even from the same frame, is NEW.
+
+# run_embeddings_batch -> the executor at Embeddings_Create.py:2390-2398 runs create_embeddings_batch off the loop.
+core.Embeddings.Embeddings_Server.Embeddings_Create:run_embeddings_batch hands core.Embeddings.Embeddings_Server.Embeddings_Create:create_embeddings_batch in a partial() that is assigned or returned
+# _tool_worker -> await_bounded_sync_call builds the toolbox in a BoundedDaemonPool thread.
+core.RAG.rag_service.agentic_execution:_run_tool_loop hands core.RAG.rag_service.agentic_execution:_run_tool_loop.<build> to async helper core.RAG.rag_service.agentic_execution:_tool_worker
+# _tool_worker -> await_bounded_sync_call. This entry admits all three lambdas _run_tool_loop hands to _tool_worker
+# (embedding setup, planner construction, span selection; agentic_execution.py:889, :944, :978 at 1d5b48ab72), M11:
+# that granularity is accepted. A lambda _run_tool_loop hands to any other helper is still NEW.
+core.RAG.rag_service.agentic_execution:_run_tool_loop hands core.RAG.rag_service.agentic_execution:_run_tool_loop.<lambda> to async helper core.RAG.rag_service.agentic_execution:_tool_worker
+# _MediaWikiBody.__anext__ -> run_in_executor pulls the generator on its mediawiki-import worker thread.
+api.v1.endpoints.media.process_mediawiki:_process_mediawiki_dump hands api.v1.endpoints.media.process_mediawiki:_process_mediawiki_dump.<stream_ingestion_results> as a generator it never iterates

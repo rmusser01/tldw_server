@@ -16,7 +16,10 @@ VoiceAssistant provides the core command-routing, session, registry, intent pars
 
 - Parse user command text into structured voice assistant intents.
 - Register and route supported assistant commands.
-- Manage session state and persistence helpers for command history.
+- Save new sessions before command execution and save completed turns before writing optional
+  analytics. When session storage fails, the command response reports the failure.
+- Count planner fallbacks in overall voice usage. The top-command ranking covers registered
+  command IDs and breaks ties by command ID.
 - Coordinate workflow command execution and progress sanitization.
 - Provide core schemas used by endpoint and workflow layers.
 - Support persona voice-command persistence through shared database helpers.

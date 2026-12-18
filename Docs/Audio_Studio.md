@@ -51,11 +51,66 @@ Mutating project, section, track, clip, generation, render, and export calls use
 
 Generation, render, and export requests require a caller-provided `idempotency_key` between 16 and 200 characters. Reusing the same key for the same project, target resource, and target revision returns the existing job instead of enqueuing duplicate work.
 
+## Section Editor Persistence
+
+The section editor API uses `/projects/{project_id}/sections/{section_id}/editor` under the Audio Studio base path. It serves saved Narration, Podcast, and Briefing sections.
+
+| Request | Result |
+| --- | --- |
+| `GET` | Read the current edit, version, retained source metadata, and optional original mutation receipt. |
+| `POST /stages` | Reserve WAV bytes by request key, length, and SHA-256. |
+| `PUT /stages/{stage_id}/content` | Stream the reserved WAV and recover the stage metadata. |
+| `PUT /edit` | Save the arrangement under the expected section audio version and commit its source artifacts. |
+| `POST /mixes` | Publish a stereo 48 kHz PCM16 mix for the current saved edit. |
+
+Arrangement-only saves reuse artifact IDs and send no audio bytes. Use a new request key for a new mutation and repeat the original key and payload after a lost response. To recover a receipt and see the current edit together, pass `receipt_operation` and `request_key` on the editor GET. The section audio version advances independently of the project revision used by generation. Media downloads use the artifact endpoints.
+
+Writes are gated by `TLDW_AUDIO_STUDIO_SECTION_EDITOR_ENABLED` and default off. The storage cleanup service expires unused stages after 24 hours when `STORAGE_CLEANUP_ENABLED` is true and `STORAGE_CLEANUP_INTERVAL_SEC` is positive. It releases quota after confirming file deletion. Published sources and mixes count toward quota after archive, and their owner can still list and download them. This includes generated takes referenced by a saved edit.
+
+With the pilot enabled, **Edit audio** opens a saved Narration, Podcast, or Briefing section in the WebUI. On first open, Audio Studio starts with the current matching speech take when it fits the editor. You can add other takes, import a mono or stereo 16- or 24-bit PCM WAV up to 64 MiB, or record from the microphone. A section timeline holds up to five minutes. Capture is limited by the remaining space on the selected track, the editor's memory budget, and 16 MiB of recording data. The WebUI trims brief stop delays and codec padding to the reserved duration. When the recording codec decodes peaks above full scale, the WebUI lowers the take just enough to fit PCM16.
+
+**Save edits** commits the arrangement and any new audio it uses. **Render mix** produces a downloadable stereo WAV from the saved edit. If another edit reaches the server, reload it or explicitly save your draft over the displayed version. Saved mixes stay available from the section list when the pilot is disabled. After archiving, open **Archived projects** to find the retained audio.
+
+## Ready Audio and Project Export
+
+Preview a generated speech WAV or saved mix, then choose it as the section's **Ready** audio. Saving a new arrangement, generating a take, or rendering a mix leaves the current Ready choice in place. You can switch choices or clear Ready from the section.
+
+Open **Export Ready audio** to review the saved playback order. Omit an unfinished section for this export by clearing its checkbox. Every included section needs Ready audio, and at least one section must be included. The queued job uses the exact reviewed artifacts and order. If the review changed before admission, the WebUI asks you to review the current selections and confirm again.
+
+Follow the job in **Project jobs**. Its output is a 48 kHz stereo PCM16 WAV with the selected sections joined in order. The artifact records the reviewed choices, including their SHA-256 digests, source revisions, section audio versions, edit IDs, and provenance labels. Archived projects retain published Ready exports and the takes referenced by their section audio history.
+
+The section editor pilot is off by default. The Ready controls are available in the Next.js WebUI. Spoken projects with existing section audio can continue to use Ready choices and export after the editor is disabled. Deploy the Ready worker on every consumer of the `audio_studio` domain before enabling the pilot. If Jobs uses a job type allowlist, add `audio_studio_ready_export` to the effective `JOBS_ALLOWED_JOB_TYPES` or `JOBS_ALLOWED_JOB_TYPES_AUDIO_STUDIO` configuration. The worker uses the `default` queue and needs FFmpeg for takes that require conversion.
+
+During assembly, the worker reserves storage quota for verified source copies, any converted PCM, and the output. It releases the scratch reservations after removing those files. A retry first reconciles its earlier unpublished attempts. The storage cleanup service can reclaim abandoned attempts after 24 hours. The finished WAV remains charged to the owner. Ready export admission requires the complete reviewed payload to fit `JOBS_MAX_JSON_BYTES` and pass the configured Jobs secret policy without redaction.
+
+API clients use `PUT /projects/{project_id}/sections/{section_id}/editor/ready` to change a selection and `POST /projects/{project_id}/ready-export/review` to review omissions. Submit the reviewed digest, omissions and an idempotency key to `POST /projects/{project_id}/ready-export`. `GET /projects/{project_id}/ready-export/jobs/{job_id}` resolves the owner's exact job, including jobs in the archive.
+
+For PostgreSQL, run the Collections schema migration as the schema owner and provide the normal serving grants on `audio_studio_section_audio`, `audio_studio_section_audio_stages`, `audio_studio_section_source_pins`, and `audio_studio_ready_export_attempts` before starting the restricted serving role. The migration installs owner policies on these tables even when editor writes are disabled.
+
+## Archived Audio Cleanup
+
+Archiving a project keeps its section audio and Ready exports on disk and charged to the owner. Before cleanup, open **Archived projects** in Audio Studio, select the project, and download any audio you want to retain.
+
+Run the operator command with the API server's configuration and artifact volume. Use the project ID from the Audio Studio URL and its owner's numeric user ID. The first command reports how many pilot artifacts and allocations are eligible and how many bytes are still reserved. Add `--apply` after reviewing that report.
+
+```bash
+python -m Helper_Scripts.purge_audio_studio_section_audio --user-id 1 --project-id example-archived-project
+python -m Helper_Scripts.purge_audio_studio_section_audio --user-id 1 --project-id example-archived-project --apply
+```
+
+Applying cleanup permanently retires this archived project's saved section edits, imported or recorded sources, rendered mixes, and Ready export WAVs. Generated takes and legacy exports keep their files and return to their ordinary archive access rules. New downloads of purged audio stop immediately, including through previously issued media tickets. Downloads already streaming can finish.
+
+The command returns JSON with the artifact count, pending allocations and remaining reserved bytes. An apply exits with status 0 when cleanup is complete, 2 when files or quota reconciliation remain pending, and 1 on an error or ineligible project. Run the same command again to continue a partial cleanup. With the storage cleanup service enabled, its normal sweep also retries retired allocations. Quota remains charged until the files have been removed.
+
+## Enable the Section Editor Pilot
+
+Set `TLDW_AUDIO_STUDIO_SECTION_EDITOR_ENABLED=1` on the API server after applying the Collections migration and deploying the Ready export handler to every Audio Studio worker. The API, workers and cleanup command need the same artifact volume and the volume must support cross-process file locks. Configure a per-user retained-byte quota through the existing usage quota settings, or use a bounded pilot volume. The 256 MiB staging budget covers uncommitted uploads. Retained sources, mixes and exports use the installation's storage quota.
+
+The pilot edits one section of up to five minutes at a time. Set the flag back to `0` to close the editor to new writes while keeping access to saved and Ready audio.
+
 ## Roadmap Alignment
 
 The accepted remaining-work roadmap is `Docs/superpowers/specs/2026-06-24-audio-studio-remaining-roadmap-design.md`. It supersedes the earlier MVP timing for first-class music generation and ACE-Step while preserving the adapter-pattern, external HTTP provider, allowlisting, and secret-handling requirements.
-
-The next implementation slice is artifact playback/download. Provider capability metadata is a separate follow-up by default unless code inspection proves it is genuinely tiny and safe to include without blurring the artifact-access review boundary.
 
 ## Artifact Media Access
 

@@ -50,6 +50,7 @@ import {
   getWorkProductTemplate,
   type WorkProductTemplate
 } from "@/workspace-templates/work-product-templates"
+import { resolveSourceContentText } from "../../source-content-text"
 import {
   formatQuizQuestionsContent,
   type FlashcardDraft,
@@ -846,24 +847,6 @@ const extractChatCompletionText = (payload: unknown): string => {
   ).trim()
 }
 
-const extractMediaDetailText = (payload: unknown): string => {
-  if (!isRecord(payload)) {
-    return ""
-  }
-  if (typeof payload.content === "string" && payload.content.trim()) {
-    return payload.content.trim()
-  }
-  const content = isRecord(payload.content) ? payload.content : null
-  if (typeof content?.text === "string" && content.text.trim()) {
-    return content.text.trim()
-  }
-  const processing = isRecord(payload.processing) ? payload.processing : null
-  if (typeof processing?.analysis === "string" && processing.analysis.trim()) {
-    return processing.analysis.trim()
-  }
-  return ""
-}
-
 const readChatCompletionResponseText = async (response: Response): Promise<string> => {
   const bodyText = (await response.text()).trim()
   if (!bodyText) {
@@ -981,24 +964,20 @@ const loadStudioSourceContextBundle = async (
   )
   const mediaDetails = await Promise.all(
     options.mediaIds.map(async (mediaId) => {
-      const detail = await tldwClient.getMediaDetails(mediaId, {
-        include_content: true,
-        include_versions: false,
-        include_version_content: false,
+      // WP-45: reuse already-ingested source text from the workspace store
+      // (shared with ChatPane's "ask with sources"); only misses fetch.
+      const resolvedContent = await resolveSourceContentText(mediaId, {
         requestScope: options.requestScope,
         signal: options.abortSignal
       })
       const source = sourceByMediaId.get(mediaId)
-      const sourceMeta = isRecord(detail) && isRecord(detail.source) ? detail.source : null
       return {
         sourceId: source?.id || `media-${mediaId}`,
         mediaId,
         sourceStatus: source?.status,
         title:
-          source?.title ||
-          (typeof sourceMeta?.title === "string" ? sourceMeta.title : "") ||
-          `Source ${mediaId}`,
-        text: extractMediaDetailText(detail)
+          source?.title || resolvedContent.title || `Source ${mediaId}`,
+        text: resolvedContent.text
       }
     })
   )
@@ -1950,8 +1929,6 @@ async function generateFlashcards(
     ? generated.claim_verification
     : null
 
-  const decks = await listDecks({ signal: options.abortSignal }, { requestScope: options.requestScope, signal: options.abortSignal })
-  let deckId: number | undefined
   const workspaceOwnershipId =
     shouldAttachWorkspaceOwnership(options.workspaceId, options.studyMaterialsPolicy)
       ? await ensureWorkspaceRecordForOwnership({
@@ -1965,6 +1942,18 @@ async function generateFlashcards(
     workspaceOwnershipId ?? undefined,
     options.studyMaterialsPolicy
   )
+
+  const decks = await listDecks(
+    {
+      signal: options.abortSignal,
+      include_workspace_items: true,
+      ...(useWorkspaceOwnership && workspaceOwnershipId
+        ? { workspace_id: workspaceOwnershipId }
+        : {})
+    },
+    { requestScope: options.requestScope, signal: options.abortSignal }
+  )
+  let deckId: number | undefined
 
   if (
     options.preferredDeckId &&
@@ -2186,6 +2175,34 @@ async function generateSlidesFromApi(
       content += "\n---\n\n"
     }
 
+    const selectedSources = fallbackOptions.selectedSources || []
+    const primarySelected =
+      selectedSources.find((src) => src.mediaId === mediaId) ?? selectedSources[0]
+    const skippedExtraSources = selectedSources.filter(
+      (src) => src.id !== primarySelected?.id
+    )
+    const truthfulSourceCoverage: ArtifactSourceCoverage | undefined =
+      selectedSources.length > 1 && primarySelected
+        ? {
+            selectedSourceIds: selectedSources.map((src) => src.id),
+            usableSources: [
+              {
+                sourceId: primarySelected.id,
+                mediaId: primarySelected.mediaId,
+                title: primarySelected.title
+              }
+            ],
+            skippedSources: skippedExtraSources.map((src) => ({
+              sourceId: src.id,
+              mediaId: src.mediaId,
+              title: src.title,
+              reason: "unknown" as const
+            })),
+            truncatedSources: [],
+            minimumUsableSourcesMet: true
+          }
+        : undefined
+
     return {
       content,
       presentationId: presentation.id,
@@ -2196,6 +2213,7 @@ async function generateSlidesFromApi(
           }
         : undefined,
       producerMetadata: buildClaimVerificationProducerMetadata(claimVerification),
+      ...(truthfulSourceCoverage ? { sourceCoverage: truthfulSourceCoverage } : {}),
       ...usage
     }
   } catch (error) {
@@ -3033,11 +3051,15 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
     }
   }, [])
 
-  // Load flashcard decks on mount
+  // Load flashcard decks on mount (include workspace decks so Research Workspace decks are visible and selectable)
   const loadFlashcardDecks = React.useCallback(async (signal?: AbortSignal) => {
     setLoadingDecks(true)
     try {
-      const decks = await listDecks({ signal })
+      const decks = await listDecks({
+        signal,
+        include_workspace_items: true,
+        ...(workspaceId ? { workspace_id: workspaceId } : {})
+      })
       const normalizedDecks = decks.map((deck) => ({
         id: deck.id,
         name: deck.name || `Deck ${deck.id}`
@@ -3050,7 +3072,7 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
     } finally {
       setLoadingDecks(false)
     }
-  }, [])
+  }, [workspaceId])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -3058,8 +3080,7 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
     return () => {
       controller.abort()
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [loadFlashcardDecks])
 
   // Cleanup abort on unmount
   useEffect(() => {

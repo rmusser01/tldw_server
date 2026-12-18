@@ -229,7 +229,7 @@ In single-user mode, the fixed user is exposed with admin-like claims for compat
 - Artifact retention and GC:
   - Worker: `WORKFLOWS_ARTIFACT_GC_ENABLED=true` to enable.
   - Settings: `WORKFLOWS_ARTIFACT_RETENTION_DAYS` (default 30), `WORKFLOWS_ARTIFACT_GC_INTERVAL_SEC` (default 3600).
-  - Behavior: Deletes DB rows for artifacts older than retention. For `file://` URIs, also deletes files from disk.
+  - With retention enabled, expired records are hidden from artifact lookups and downloads. A local file removal error retains the row for the next worker pass. The worker records completed cleanup once the file is gone.
 - SQLite connection pool: `WORKFLOWS_SQLITE_POOL_SIZE` (default 0 disables) enables a lightweight pool for hot paths (events).
 
 ### Security & Governance

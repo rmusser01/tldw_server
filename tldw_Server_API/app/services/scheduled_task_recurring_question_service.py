@@ -248,6 +248,7 @@ class ScheduledTaskRecurringQuestionService(ScheduledTaskAutomationService):
         run_id: str | None = None,
         review_state: str | None = None,
         kind: str | None = None,
+        destination: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> ScheduledTaskResultListResponse:
@@ -259,6 +260,7 @@ class ScheduledTaskRecurringQuestionService(ScheduledTaskAutomationService):
             run_id=run_id,
             review_state=review_state,
             kind=kind,
+            destination=destination,
             limit=limit,
             offset=offset,
         )

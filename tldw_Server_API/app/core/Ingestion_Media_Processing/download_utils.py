@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import math
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import urlparse
 
-import aiofiles
 from loguru import logger
 
 from tldw_Server_API.app.core.config import loaded_config_data
@@ -29,6 +30,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
     EXT_TO_MEDIA_TYPE_KEY,
     _extension_candidates,
 )
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.testing import is_test_mode
 
 _DOWNLOAD_UTILS_NONCRITICAL_EXCEPTIONS = (
@@ -237,14 +239,61 @@ def _enforce_max_bytes_from_headers(
         )
 
 
+async def _finish_file_io(operation: Callable[..., object], *args: Any) -> None:
+    """Let a worker finish using the handle before propagating task cancellation."""
+    work = asyncio.get_running_loop().run_in_executor(None, operation, *args)
+    try:
+        await await_owned_worker(work)
+    except asyncio.CancelledError as cancelled:
+        if not work.cancelled() and (error := work.exception()) is not None:
+            raise cancelled from error
+        raise
+
+
+@contextlib.asynccontextmanager
+async def _open_download_destination(target_dir: Path, filename: str) -> AsyncIterator[tuple[Path, BinaryIO]]:
+    """Exclusively create a validated destination and remove incomplete writes."""
+    target_path = _validate_target_path(target_dir, filename)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    stem, suffix = target_path.stem, target_path.suffix
+    counter = 0
+    while True:
+        try:
+            # Reserve before yielding control so a cancelled opener cannot orphan a file.
+            output = target_path.open("xb")
+        except FileExistsError:
+            counter += 1
+            target_path = _validate_target_path(target_dir, f"{stem}_{counter}{suffix}")
+        else:
+            break
+
+    cancelled = None
+    try:
+        try:
+            yield target_path, output
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+            raise
+        finally:
+            await _finish_file_io(output.close)
+    except BaseException as failure:
+        with contextlib.suppress(OSError):
+            target_path.unlink(missing_ok=True)
+        if cancelled is not None and isinstance(failure, Exception):
+            raise cancelled from failure
+        raise
+
+
 async def _write_response_to_path(
     url: str,
     resp: Any,
-    target_path: Path,
+    target_dir: Path,
+    filename: str,
     max_bytes: int | None,
-) -> None:
+) -> Path:
+    """Stream into the exclusively held file while enforcing the response size limit."""
     total = 0
-    async with aiofiles.open(target_path, "wb") as f:
+    async with _open_download_destination(target_dir, filename) as (target_path, output):
         async for chunk in resp.aiter_bytes():
             if not chunk:
                 continue
@@ -254,7 +303,9 @@ async def _write_response_to_path(
                     f"Downloaded file from {url} exceeds maximum allowed size "
                     f"({max_bytes} bytes)."
                 )
-            await f.write(chunk)
+            await _finish_file_io(output.write, chunk)
+    return target_path
+
 
 async def download_url_async(
     client: Any | None,
@@ -274,7 +325,8 @@ async def download_url_async(
     Behaviour is aligned with the legacy implementation for the cases
     exercised in test_json_url_download:
 
-    - When Content-Disposition specifies a filename, use that name.
+    - Prefer the Content-Disposition filename. Concurrent and pre-existing names
+      get numbered suffixes so each download owns its output.
     - Otherwise derive the name from the URL path.
     - If check_extension is True and allowed_extensions is non-empty,
       infer a suitable suffix from:
@@ -413,22 +465,7 @@ async def download_url_async(
                     resp.headers.get("content-length"),
                     resolved_max_bytes,
                 )
-                target_path = _validate_target_path(target_dir, safe_name)
-                counter = 1
-                stem = target_path.stem
-                suffix = target_path.suffix
-                while target_path.exists():
-                    collision_name = f"{stem}_{counter}{suffix}"
-                    target_path = _validate_target_path(target_dir, collision_name)
-                    counter += 1
-                target_path.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    await _write_response_to_path(url, resp, target_path, resolved_max_bytes)
-                except _DOWNLOAD_UTILS_NONCRITICAL_EXCEPTIONS:
-                    with contextlib.suppress(_DOWNLOAD_UTILS_NONCRITICAL_EXCEPTIONS):
-                        # lgtm[py/path-injection] target_path is produced by _validate_target_path.
-                        target_path.unlink(missing_ok=True)
-                    raise
+                target_path = await _write_response_to_path(url, resp, target_dir, safe_name, resolved_max_bytes)
                 logger.info("Downloaded {} to {}", safe_url, target_path)
                 return target_path
 
@@ -541,24 +578,7 @@ async def download_url_async(
             resolved_max_bytes,
         )
 
-        target_path = _validate_target_path(target_dir, safe_name)
-        counter = 1
-        stem = target_path.stem
-        suffix = target_path.suffix
-        while target_path.exists():
-            collision_name = f"{stem}_{counter}{suffix}"
-            target_path = _validate_target_path(target_dir, collision_name)
-            counter += 1
-
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            await _write_response_to_path(url, resp, target_path, resolved_max_bytes)
-        except _DOWNLOAD_UTILS_NONCRITICAL_EXCEPTIONS:
-            with contextlib.suppress(_DOWNLOAD_UTILS_NONCRITICAL_EXCEPTIONS):
-                # lgtm[py/path-injection] target_path is produced by _validate_target_path.
-                target_path.unlink(missing_ok=True)
-            raise
-
+        target_path = await _write_response_to_path(url, resp, target_dir, safe_name, resolved_max_bytes)
         logger.info("Downloaded {} to {}", safe_url, target_path)
         return target_path
     except _DOWNLOAD_UTILS_DOWNLOAD_EXCEPTIONS as exc:
@@ -593,8 +613,6 @@ async def download_url_async(
                 for c in seed_segment
             ) or "downloaded"
             fallback_name = f"{safe_seed}{fallback_ext if not safe_seed.endswith(fallback_ext) else ''}"
-            target_path = _validate_target_path(Path(target_dir), fallback_name)
-            target_path.parent.mkdir(parents=True, exist_ok=True)
             payload = b"TEST offline fallback content license FastAPI Example Domain"
             try:
                 if fallback_ext == ".epub":
@@ -609,8 +627,8 @@ async def download_url_async(
                         payload = sample_pdf.read_bytes()
             except _DOWNLOAD_UTILS_NONCRITICAL_EXCEPTIONS:
                 payload = b"TEST"
-            async with aiofiles.open(target_path, "wb") as f:
-                await f.write(payload)
+            async with _open_download_destination(Path(target_dir), fallback_name) as (target_path, output):
+                await _finish_file_io(output.write, payload)
             logger.warning("Test-mode fallback download for {} -> {} due to {}", safe_url, target_path, exc)
             return target_path
         raise

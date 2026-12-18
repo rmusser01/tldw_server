@@ -10,6 +10,13 @@ from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_u
 
 @pytest.fixture(autouse=True)
 def testing_env(monkeypatch, tmp_path):
+    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as routes
+
+    def selection(_db, *, media_ids, **_kwargs):
+        rows = [{"id": mid, "title": "T", "content": "dummy text"} for mid in media_ids]
+        return types.SimpleNamespace(count=lambda: len(rows), pages=lambda: iter([rows]))
+
+    monkeypatch.setattr(routes, "MediaImportSelection", selection)
     os.environ['TESTING']='true'
     from tldw_Server_API.app.core import config as cfg
     monkeypatch.setitem(cfg.settings, 'USER_DB_BASE_DIR', tmp_path)
@@ -56,17 +63,17 @@ def client(monkeypatch):
         fake.config.embedding_dim = embedding_dim
         return fake
     monkeypatch.setattr(vs, '_adapter_for_user', fake_adapter_for_user)
-    def fake_create_embeddings_batch(texts, app_config, model_id):
+    async def fake_create_embeddings_batch(texts, provider, model_id=None, **kwargs):
         return [[0.0]*fake.config.embedding_dim for _ in texts]
-    monkeypatch.setattr(vs, 'create_embeddings_batch', fake_create_embeddings_batch)
+    monkeypatch.setattr(vs, 'create_embeddings_batch_async', fake_create_embeddings_batch)
 
     # Stub Chunker to produce desired number of chunks regardless of method
     class StubChunker:
         def __init__(self, *a, **k): pass
-        def chunk_text(self, text, method=None, max_size=None, overlap=None):
+        def chunk_text_generator(self, text, method=None, max_size=None, overlap=None):
             # pretend to create 3 chunks
             return ['c1','c2','c3']
-    monkeypatch.setattr(vs, 'Chunker', StubChunker)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chunking.chunker.Chunker", StubChunker)
 
     async def override_user():
         return User(id=1, username='tester', email='t@e.com', is_active=True, is_admin=True)
@@ -76,12 +83,8 @@ def client(monkeypatch):
 
 
 def test_tokens_method_flow(client, monkeypatch):
-    # Fake DB returning one media item
-    class FakeDB:
-        def get_media_by_id(self, mid, include_deleted=False, include_trash=False):
-            return {'id': mid, 'title': 'T', 'content': 'dummy text'}
     from tldw_Server_API.app.api.v1.endpoints.vector_stores_openai import get_media_db_for_user
-    app.dependency_overrides[get_media_db_for_user] = lambda: FakeDB()
+    app.dependency_overrides[get_media_db_for_user] = lambda: object()
 
     store = client.post('/api/v1/vector_stores', json={'name':'TokStore','dimensions':32}).json()
     body = {
@@ -95,12 +98,8 @@ def test_tokens_method_flow(client, monkeypatch):
 
 
 def test_semantic_method_flow(client):
-    # Same as tokens; chunker stub returns 3 chunks
-    class FakeDB:
-        def get_media_by_id(self, mid, include_deleted=False, include_trash=False):
-            return {'id': mid, 'title': 'T', 'content': 'dummy text'}
     from tldw_Server_API.app.api.v1.endpoints.vector_stores_openai import get_media_db_for_user
-    app.dependency_overrides[get_media_db_for_user] = lambda: FakeDB()
+    app.dependency_overrides[get_media_db_for_user] = lambda: object()
 
     store = client.post('/api/v1/vector_stores', json={'name':'SemStore','dimensions':32}).json()
     body = {
@@ -132,10 +131,10 @@ async def test_create_from_media_sanitizes_embedding_failure(monkeypatch):
         def __init__(self, *args, **kwargs):
             pass
 
-        def chunk_text(self, text, method=None, max_size=None, overlap=None):
+        def chunk_text_generator(self, text, method=None, max_size=None, overlap=None):
             return ["c1", "c2", "c3"]
 
-    def exploding_embeddings(_texts, _app_config, _model_id):
+    async def exploding_embeddings(_texts, _provider, _model_id, **_kwargs):
         raise RuntimeError("embedding backend exploded")
 
     fake_adapter = FakeAdapter()
@@ -144,17 +143,16 @@ async def test_create_from_media_sanitizes_embedding_failure(monkeypatch):
         fake_adapter.config.embedding_dim = embedding_dim
         return fake_adapter
 
-    monkeypatch.setattr(vs, "Chunker", StubChunker)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chunking.chunker.Chunker", StubChunker)
     monkeypatch.setattr(vs, "_get_adapter_for_user", fake_get_adapter_for_user)
     monkeypatch.setattr(vs, "_get_embeddings_fn", lambda: exploding_embeddings)
-    monkeypatch.setattr(vs, "get_media_by_id", lambda _db, mid: {"id": mid, "title": "T", "content": "dummy text"})
     monkeypatch.setattr(vs, "_allowed_providers", lambda: None)
     monkeypatch.setattr(vs, "_allowed_models", lambda: None)
     monkeypatch.setattr(vs, "_count_tokens", lambda _text, _model_id: 1)
-    monkeypatch.setattr(vs, "init_batches_db", lambda _uid: None)
-    monkeypatch.setattr(vs, "db_create_batch", lambda *args, **kwargs: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_batches_db.init_db", lambda _uid: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_batches_db.create_batch", lambda *args, **kwargs: None)
     updates = []
-    monkeypatch.setattr(vs, "db_update_batch", lambda *args, **kwargs: updates.append(kwargs))
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_batches_db.update_batch", lambda *args, **kwargs: updates.append(kwargs))
 
     payload = vs.CreateFromMediaRequest(
         store_name="ignore",
@@ -193,10 +191,10 @@ async def test_upsert_vectors_batch_sanitizes_unexpected_failure(monkeypatch):
     updates = []
     logger_stub = LoggerStub()
 
-    monkeypatch.setattr(vs, "resolve_user_id_for_request", lambda *_args, **_kwargs: 1)
-    monkeypatch.setattr(vs, "init_batches_db", lambda _uid: None)
-    monkeypatch.setattr(vs, "db_create_batch", lambda *args, **kwargs: None)
-    monkeypatch.setattr(vs, "db_update_batch", lambda *args, **kwargs: updates.append(kwargs))
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.resolve_user_id_for_request", lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_batches_db.init_db", lambda _uid: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_batches_db.create_batch", lambda *args, **kwargs: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_batches_db.update_batch", lambda *args, **kwargs: updates.append(kwargs))
     monkeypatch.setattr(vs, "upsert_vectors", _fail_upsert_vectors)
     monkeypatch.setattr(vs, "logger", logger_stub)
     vs._BATCH_STATUS.clear()
@@ -242,3 +240,94 @@ async def test_vector_stores_health_sanitizes_adapter_failure(monkeypatch):
     response = await vs.vector_stores_health(current_user=user)
 
     assert response == {"ok": False, "error": "Vector store health check failed"}
+
+
+async def _create_from_media_refused(monkeypatch, embedding_config, update_batch=None):
+    """Run create_from_media on the real batch function; return (HTTPException, batch updates)."""
+    import tldw_Server_API.app.api.v1.endpoints.vector_stores_openai as vs
+    from tldw_Server_API.app.core import config as cfg
+
+    class FakeAdapter:
+        _initialized = False
+        config = types.SimpleNamespace(embedding_dim=32)
+
+        async def initialize(self):
+            self._initialized = True
+
+        async def upsert_vectors(self, *args, **kwargs):
+            raise AssertionError("upsert_vectors must not be reached after a refusal")
+
+    class StubChunker:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def chunk_text_generator(self, text, method=None, max_size=None, overlap=None):
+            return ["c1"]
+
+    async def fake_get_adapter_for_user(_user, embedding_dim):
+        return FakeAdapter()
+
+    batches = "tldw_Server_API.app.core.Embeddings.vector_store_batches_db"
+    updates = []
+    monkeypatch.setitem(cfg.settings, "EMBEDDING_CONFIG", embedding_config)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chunking.chunker.Chunker", StubChunker)
+    monkeypatch.setattr(vs, "_get_adapter_for_user", fake_get_adapter_for_user)
+    monkeypatch.setattr(vs, "_allowed_providers", lambda: None)
+    monkeypatch.setattr(vs, "_allowed_models", lambda: None)
+    monkeypatch.setattr(vs, "_count_tokens", lambda _text, _model_id: 1)
+    monkeypatch.setattr(f"{batches}.init_db", lambda _uid: None)
+    monkeypatch.setattr(f"{batches}.create_batch", lambda *args, **kwargs: None)
+    monkeypatch.setattr(f"{batches}.update_batch", update_batch or (lambda *args, **kwargs: updates.append(kwargs)))
+    payload = vs.CreateFromMediaRequest(
+        store_name="ignore", dimensions=32, media_ids=[1], chunk_size=10, chunk_overlap=2,
+        chunk_method="tokens", update_existing_store_id="vs_demo",
+    )
+    user = User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True)
+    with pytest.raises(HTTPException) as excinfo:
+        await vs.create_store_from_media(payload, current_user=user, db=object())
+    return excinfo.value, updates
+
+
+@pytest.mark.asyncio
+async def test_create_from_media_with_an_unimplemented_provider_is_a_400_recorded_on_the_batch(monkeypatch):
+    exc, updates = await _create_from_media_refused(
+        monkeypatch, {"embedding_provider": "voyage", "embedding_model": "voyage-3"}
+    )
+    assert (exc.status_code, exc.detail) == (400, "Provider 'voyage' not implemented")
+    assert updates[-1]["status"] == "failed"
+    assert "not implemented" in updates[-1]["error"]
+
+
+@pytest.mark.asyncio
+async def test_create_from_media_with_an_admin_denied_model_is_a_403_recorded_on_the_batch(monkeypatch):
+    import tldw_Server_API.app.core.Embeddings.engine_execution as engine_execution
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    async def engine(*_a, **_k):
+        raise AssertionError("denied model ran")
+
+    model = "sentence-transformers/all-MiniLM-L6-v2"
+    monkeypatch.setattr(engine_execution, "run_engine_embeddings", engine)
+    set_llm_provider_overrides_cache_for_tests(
+        {"huggingface": LLMProviderOverride(provider="huggingface", denied_models=[model])}, healthy=True
+    )
+    exc, updates = await _create_from_media_refused(
+        monkeypatch, {"embedding_provider": "huggingface", "embedding_model": model}
+    )
+    assert exc.status_code == 403 and exc.detail["error_code"] == "model_denied"
+    assert updates[-1]["status"] == "failed"
+    assert "model_denied" in updates[-1]["error"]
+
+
+@pytest.mark.asyncio
+async def test_create_from_media_keeps_the_refusal_when_recording_it_fails(monkeypatch):
+    def _failing_update(*_args, **_kwargs):
+        raise RuntimeError("batch database is down")
+
+    exc, _updates = await _create_from_media_refused(
+        monkeypatch, {"embedding_provider": "voyage", "embedding_model": "voyage-3"}, update_batch=_failing_update
+    )
+    assert (exc.status_code, exc.detail) == (400, "Provider 'voyage' not implemented")

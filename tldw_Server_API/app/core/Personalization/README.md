@@ -18,8 +18,12 @@ Personalization provides opt-in user memory and companion-context helpers for pr
 
 - Respect the global personalization feature flag and per-user opt-in state before recording companion activity.
 - Store semantic memories and profile preferences through `PersonalizationDB`.
+- `GET /api/v1/personalization/memories/export` returns one snapshot of the authenticated user's visible and hidden semantic memories, newest first, with ascending memory IDs breaking timestamp ties.
+- Memory imports and companion activity batches commit together per request. Companion activity keys deduplicate within each user. A personalization purge deletes that user's legacy personalization data and disables their profile in one transaction. Canonical Personal Context has its own purge operation.
 - Normalize explicit activity payloads and dedupe repeated captures.
 - Derive knowledge cards such as current focus, emerging topic, stale follow-up, source focus, and active goal signals.
+- Scheduled consolidation and explicit knowledge rebuilds publish one complete snapshot per owner. Matching card types and titles retain their IDs, so past reflections can resolve their references. Rebuild deletion counts report obsolete cards.
+- With `PERSONALIZATION_ENABLED` on, the application starts one periodic consolidation service per lifespan. Set `DISABLE_PERSONALIZATION_CONSOLIDATION=1` to turn off scheduled passes. The service refreshes opted-in profiles every 30 minutes and records the last successful commit for each owner. The admin trigger remains available independently of the periodic service.
 - Load compact companion context with bounded character and item limits.
 - Rank companion candidates lexically for query-aware conversations.
 - Build follow-up prompts from reflections, goals, knowledge cards, or recent activity.
@@ -80,6 +84,7 @@ Personalization provides opt-in user memory and companion-context helpers for pr
 
 ## Extension Points
 
+- When changing the shared `Personalization.db` schema, include the upgrade for existing files and advance `_SCHEMA_REVISION` in `Personalization_DB.py`. Each file records successful revisions in `personalization_schema_migrations`.
 - Add a new explicit activity source by adding a builder or recorder in `companion_activity.py` and wiring it from the endpoint that owns the user action.
 - Change companion context limits or formatting in `companion_context.py`.
 - Add derived card types in `companion_derivations.py` and update lifecycle rebuild tests.

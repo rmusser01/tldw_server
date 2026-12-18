@@ -54,7 +54,7 @@ vi.mock("@/services/tldw-server", () => ({
 }))
 vi.mock("@/services/api-send", () => ({ apiSend: mocks.apiSend }))
 vi.mock("@/store/connection", () => ({
-  useConnectionStore: { getState: () => ({ checkOnce: vi.fn() }) },
+  useConnectionStore: Object.assign(() => false, { getState: () => ({ checkOnce: vi.fn() }) }),
 }))
 vi.mock("@/components/Common/ServerOverviewHint", () => ({
   ServerOverviewHint: () => null,
@@ -134,6 +134,20 @@ const login = () => {
   expect(loginButton.closest('[aria-hidden="true"]')).toBeNull()
   return loginButton
 }
+
+it("Settings displays the second-factor prompt and authenticates only after verification", async () => {
+  const verify = vi.fn().mockResolvedValue(undefined)
+  mocks.login.mockResolvedValueOnce({ mfa_required: true, verify })
+  mount()
+  await fillCredentials()
+  fireEvent.click(login())
+  const code = await screen.findByLabelText("Authenticator or backup code")
+  expect(screen.queryByText("Login successful!")).toBeNull()
+  fireEvent.change(code, { target: { value: "fixture-authenticator" } })
+  fireEvent.click(screen.getByRole("button", { name: "Verify code" }))
+  await waitFor(() => expect(verify).toHaveBeenCalledOnce())
+  expect(await screen.findByText("Login successful!")).toBeVisible()
+})
 
 it("blocks all three auth actions against an unsaved full base URL", async () => {
   mount()

@@ -35,6 +35,7 @@ from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import (
 from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import (
     recipe_run_jobs_worker_enabled,
 )
+from tldw_Server_API.app.core.Evaluations.recipes.persona_dialogue_tree_robustness import PersonaWorkLimitError
 from tldw_Server_API.app.core.Evaluations.recipe_runs_service import (
     RecipeDefinitionNotFoundError,
     RecipeDefinitionNotLaunchableError,
@@ -46,11 +47,11 @@ from tldw_Server_API.app.core.Evaluations.recipes.embeddings_recipe_hints import
     ConfigUpdater,
     apply_embedding_recipe_recommendation,
     build_embedding_recipe_apply_preview,
-    build_embedding_recipe_candidate_hints,
 )
 from tldw_Server_API.app.core.Evaluations.recipes.reporting import RecipeRunReport
 from tldw_Server_API.app.core.Setup import setup_manager
 from tldw_Server_API.app.core.exceptions import RecipeEnqueueError
+import tldw_Server_API.app.core.Evaluations.recipes.embeddings_recipe_hints as _embeddings_recipe_hints
 
 recipes_router = APIRouter()
 
@@ -187,7 +188,7 @@ async def get_embeddings_recipe_candidates(
 ):
     del user_ctx
     try:
-        return build_embedding_recipe_candidate_hints(user=current_user)
+        return _embeddings_recipe_hints.build_embedding_recipe_candidate_hints(user=current_user)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -224,6 +225,8 @@ async def validate_recipe_dataset(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recipe not found") from exc
     except RecipeDefinitionNotLaunchableError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except PersonaWorkLimitError as exc:
+        return {"valid": False, "errors": [str(exc)]}
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -296,6 +299,8 @@ async def create_recipe_run(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recipe not found") from exc
     except RecipeDefinitionNotLaunchableError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except PersonaWorkLimitError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except ValueError as exc:
         logger.debug("Recipe run creation rejected: {}", exc)
         raise HTTPException(

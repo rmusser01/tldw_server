@@ -504,6 +504,10 @@ class IdempotentOperationUnavailableError(RuntimeError):
     """A receipt-to-Job correlation cannot be proven safe."""
 
 
+class IdempotentOperationPayloadRejectedError(ValueError):
+    """Jobs admission policy does not allow storing the command's exact payload."""
+
+
 class SlidesArchiveNormalizationError(Exception):
     """A compressed Slides archive projection is invalid."""
 
@@ -621,6 +625,8 @@ class CreateJobCommand:
             raise ValueError("quarantine_threshold must be a positive integer")
         object.__setattr__(self, "expired_lease_policy", policy)
         object.__setattr__(self, "payload", copy.deepcopy(self.payload))
+        # Some producers pass an int id. The column is text: PostgreSQL will not compare text with an int.
+        object.__setattr__(self, "owner_user_id", None if self.owner_user_id is None else str(self.owner_user_id))
 
 
 @dataclass(frozen=True)
@@ -1285,6 +1291,7 @@ class IdempotentOperationCommand:
     request_fingerprint: str
     operation_scope: str
     receipt_expires_at: datetime
+    require_exact_payload: bool = False
 
     def __post_init__(self) -> None:
         """Reject unowned, malformed, or unbounded receipt metadata."""
@@ -1391,6 +1398,7 @@ class AcquireJobCommand:
     tie_break: str | None = None
     single_update: bool = False
     job_types: tuple[str, ...] | None = None
+    excluded_owner_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -1471,6 +1479,15 @@ class ReleaseJobCommand:
     worker_id: str | None = None
     lease_id: str | None = None
     reason: str | None = None
+
+    # Delayed releases hand the row to a future worker and require a live, exact lease.
+    delay_seconds: int = 0
+
+    def __post_init__(self) -> None:
+        if self.delay_seconds < 0:
+            raise ValueError("delay_seconds must be non-negative")
+        if self.delay_seconds and not (self.enforce and self.worker_id and self.lease_id):
+            raise ValueError("delayed release requires a worker and lease")
 
 
 @dataclass(frozen=True)

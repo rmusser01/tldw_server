@@ -31,7 +31,6 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 )
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import require_within_limit
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
-    get_chacha_db_for_owner,
     get_chacha_db_for_user,
 )
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
@@ -39,7 +38,6 @@ from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collecti
 # Dependencies
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import (
     get_media_db_for_user,
-    managed_media_db_for_owner,
 )
 from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import (
@@ -60,7 +58,6 @@ from tldw_Server_API.app.api.v1.schemas.rag_schemas_unified import (
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
-from tldw_Server_API.app.core.config import get_config_value
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -81,17 +78,13 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     ProviderCredentialRuntime,
     reject_provider_call_credentials,
 )
+from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
 from tldw_Server_API.app.core.RAG.rag_service import transport as rag_transport
 from tldw_Server_API.app.core.RAG.rag_service.agentic_chunker import (
     AgenticConfig,
-    agentic_rag_pipeline,
 )
 from tldw_Server_API.app.core.RAG.rag_service.agentic_execution import (
     build_agentic_execution_context,
-)
-from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import (
-    MultiDatabaseRetriever,
-    RetrievalConfig,
 )
 from tldw_Server_API.app.core.RAG.rag_service.generation import generate_streaming_response
 from tldw_Server_API.app.core.RAG.rag_service.request_bundle import (
@@ -101,10 +94,6 @@ from tldw_Server_API.app.core.RAG.rag_service.request_bundle import (
 from tldw_Server_API.app.core.RAG.rag_service.request_resolution import (
     ResolvedRAGRequest,
     resolve_rag_request,
-)
-from tldw_Server_API.app.core.RAG.rag_service.response_mapping import (
-    rag_result_from_unified_search_result,
-    rag_result_to_response,
 )
 from tldw_Server_API.app.core.RAG.rag_service.retrieval_plan import (
     RetrievalPlan,
@@ -118,7 +107,6 @@ from tldw_Server_API.app.core.RAG.rag_service.streaming_executor import (
     classify_rag_provider_error,
     rag_internal_error_event,
     rag_provider_error_event,
-    stream_rag_events,
 )
 
 # Unified Pipeline
@@ -126,8 +114,6 @@ from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import (
     UnifiedSearchResult,  # noqa: F401 - compatibility export for endpoint adapters
     advanced_search,
     simple_search,
-    unified_batch_pipeline,
-    unified_rag_pipeline,
 )
 
 _BATCH_ROUND2_DEFAULT_FIELDS = {
@@ -185,7 +171,7 @@ def _build_credential_runtime_for_scope(
 ) -> ProviderCredentialRuntime:
     """Create a provider runtime from an already trusted execution scope."""
 
-    return ProviderCredentialRuntime(
+    return _provider_credential_runtime.ProviderCredentialRuntime(
         user_id=user_id,
         team_ids=team_ids,
         org_ids=org_ids,
@@ -220,14 +206,20 @@ _RAG_OTHER_LLM_STAGES = (
 )
 # Every other switch of the RAG request schemas makes no LLM call of its own, or makes it only inside a listed
 # stage; test_rag_agentic_api.py's _NO_OTHER_LLM_CALL declares each one (TASK-15427).
+# Of those, the stages that run only after the answer; /search/stream's retrieval step generates nothing (TASK-15482),
+# so it never runs them. The rest run there (claims in the streamer, the others in retrieval); a test pins both sets.
+_RAG_STREAM_SKIPPED_LLM_STAGES = frozenset({
+    "enable_fast_hallucination_check", "enable_utility_grading", "enable_post_verification",
+    "enable_multi_turn_synthesis", "enable_suggestions", "enable_faithfulness_eval",
+})
 
 
-def _rag_llm_providers(settings: Mapping[str, Any]) -> list[str | None]:
+def _rag_llm_providers(settings: Mapping[str, Any], *, stream: bool = False) -> list[str | None]:
     """The provider of each LLM call a RAG request makes, for ``enforce_llm_quota`` (TASK-13956).
 
     The answer's provider, as the generator resolves it, and the reformulation's when a chat history
     is reformulated, both canonical (TASK-15427). Any other LLM stage adds None, so an over-limit user
-    is refused as before.
+    is refused as before. ``stream`` leaves out the stages the stream does not run (TASK-15488).
     """
     # ponytail: a stage this list misses is still checked at its own call (refused there, never counted).
     from tldw_Server_API.app.core.config import load_and_log_configs
@@ -244,7 +236,11 @@ def _rag_llm_providers(settings: Mapping[str, Any]) -> list[str | None]:
         str(settings.get("strategy") or "standard") != "standard"
         or settings.get("search_depth_mode") == "quality"
         or (settings.get("enable_reranking", True) and settings.get("reranking_strategy") in {"llm_scoring", "two_tier"})
-        or any(settings.get(flag) for flag in _RAG_OTHER_LLM_STAGES)
+        or any(
+            settings.get(flag)
+            for flag in _RAG_OTHER_LLM_STAGES
+            if not (stream and flag in _RAG_STREAM_SKIPPED_LLM_STAGES)
+        )
     ):
         providers.append(None)
     return providers
@@ -362,7 +358,7 @@ def _search_agent_setting(env_key: str, config_key: str) -> Optional[str]:
     if env_value is not None:
         return env_value
     try:
-        return get_config_value("Search-Agent", config_key, default=None)
+        return _config.get_config_value("Search-Agent", config_key, default=None)
     except (TypeError, ValueError):
         return None
 
@@ -434,6 +430,8 @@ def _build_standard_request_bundle(
     prompts_db: Optional[PromptsDatabase] = None,
 ) -> ResolvedRequestBundle:
     """Resolve a standard request once and attach endpoint-owned pipeline resources."""
+    if current_user is not None or request.strategy == "agentic":
+        request = _copy_rag_request_with_updates(request, {"user_id": _authenticated_retrieval_owner(current_user)})
     return rag_transport.build_standard_request_bundle(
         request=request,
         current_user=current_user,
@@ -690,28 +688,6 @@ def _checkpoint_error_codes(
     return codes
 
 
-def _sync_retriever_overrides_to_pipeline() -> None:
-    """
-    Keep endpoint-level retriever monkeypatches effective.
-
-    Several integration tests patch ``rag_unified.MultiDatabaseRetriever``.
-    The streaming and unified endpoints now delegate retrieval to
-    ``unified_rag_pipeline`` which references its own module globals.
-    This hook synchronizes the pipeline's references with the endpoint's.
-    """
-    try:
-        import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
-
-        if getattr(up, "MultiDatabaseRetriever", None) is not MultiDatabaseRetriever:
-            up.MultiDatabaseRetriever = MultiDatabaseRetriever  # type: ignore[assignment]
-
-        # RetrievalConfig should normally already be set, but be defensive.
-        if getattr(up, "RetrievalConfig", None) is None and RetrievalConfig is not None:
-            up.RetrievalConfig = RetrievalConfig  # type: ignore[assignment]
-    except (ImportError, AttributeError, TypeError):
-        logger.debug("Failed to sync retriever overrides to unified pipeline", exc_info=True)
-
-
 def _resolve_implicit_feedback_user_id(
     request_user_id: Optional[str],
     current_user: Optional[User],
@@ -754,6 +730,14 @@ def _resolve_implicit_feedback_user_id(
 
     fallback_raw = str(fallback_id).strip()
     return fallback_raw or None
+
+
+def _authenticated_retrieval_owner(current_user: Optional[User]) -> str:
+    """Use the principal which supplied both per-user database handles."""
+    owner = _resolve_implicit_feedback_user_id(None, current_user)
+    if not owner:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="A retrieval owner is required")
+    return owner
 
 
 def _resolve_kanban_db_path(current_user: Optional[User], request_user_id: Optional[str] = None) -> Optional[str]:
@@ -816,9 +800,22 @@ def _build_source_health_source_sets(
 
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
-from tldw_Server_API.app.core.RAG.rag_service.analytics_system import UnifiedFeedbackSystem
+import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
+import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _DB_Deps
+import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
+import tldw_Server_API.app.api.v1.API_Deps.billing_deps as _billing_deps
+import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
+import tldw_Server_API.app.core.RAG.rag_service.agentic_chunker as _agentic_chunker
+import tldw_Server_API.app.core.RAG.rag_service.analytics_system as _analytics_system
+import tldw_Server_API.app.core.RAG.rag_service.response_mapping as _response_mapping
+import tldw_Server_API.app.core.RAG.rag_service.streaming_executor as _streaming_executor
+import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as _unified_pipeline
+import tldw_Server_API.app.core.config as _config
 
-router = APIRouter(prefix="/api/v1/rag", tags=["rag-unified"])
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+from tldw_Server_API.app.core.DB_Management.notes_purge_exports import owner_epoch as _notes_deletion_epoch
+
+router = APIRouter(prefix="/api/v1/rag", tags=["rag-unified"], route_class=NotesPublicationRoute)
 
 # Use central limiter instance for consistency across the app
 
@@ -873,6 +870,7 @@ async def rag_ablate(
     media_db: Any = Depends(get_media_db_for_user),
     chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user)
 ):
+    owner = _authenticated_retrieval_owner(current_user)
     if request.with_answer:
         # Usage quotas (LLM usage accounting spec §4a): answer generation is checked before any work.
         await enforce_llm_quota(getattr(current_user, "id", None))
@@ -910,22 +908,41 @@ async def rag_ablate(
 
         runs = []
 
-        r1 = await unified_rag_pipeline(**common, enable_reranking=False)
+        r1 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(
+            **common, user_id=owner, enable_reranking=False,
+        ))
         runs.append({
             "label": "baseline",
-            "result": rag_result_to_response(rag_result_from_unified_search_result(r1)),
+            "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r1)),
         })
 
-        r2 = await unified_rag_pipeline(
+        r2 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(
             **common,
+            user_id=owner,
             enable_reranking=True,
             reranking_strategy=request.reranking_strategy,
-        )
+        ))
         runs.append({
             "label": "+rerank",
-            "result": rag_result_to_response(rag_result_from_unified_search_result(r2)),
+            "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r2)),
         })
 
+        agentic_request = ResolvedRAGRequest(
+            query=request.query,
+            strategy="agentic",
+            payload={
+                "query": request.query,
+                "sources": common["sources"],
+                "search_mode": request.search_mode,
+                "top_k": request.top_k,
+                "min_score": 0.0,
+                "index_namespace": None,
+            },
+            index_namespace=None,
+            rag_profile=None,
+            user_id=owner,
+            feedback_user_id=owner,
+        )
         a_cfg = AgenticConfig(
             top_k_docs=request.agentic_top_k_docs,
             window_chars=request.agentic_window_chars,
@@ -936,14 +953,15 @@ async def rag_ablate(
             enable_tools=False,
             debug_trace=False,
         )
-        r3 = await agentic_rag_pipeline(
+        r3 = await _agentic_chunker.agentic_rag_pipeline(
             **common,
+            resolved_request=agentic_request,
             agentic=a_cfg,
             enable_citations=False,
         )
         runs.append({
             "label": "agentic",
-            "result": rag_result_to_response(rag_result_from_unified_search_result(r3)),
+            "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r3)),
         })
 
         a_cfg_strict = AgenticConfig(
@@ -957,14 +975,15 @@ async def rag_ablate(
             time_budget_sec=5.0,
             debug_trace=False,
         )
-        r4 = await agentic_rag_pipeline(
+        r4 = await _agentic_chunker.agentic_rag_pipeline(
             **common,
+            resolved_request=agentic_request,
             agentic=a_cfg_strict,
             enable_citations=False,
         )
         runs.append({
             "label": "agentic_strict",
-            "result": rag_result_to_response(rag_result_from_unified_search_result(r4)),
+            "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r4)),
         })
 
         out = []
@@ -1547,7 +1566,7 @@ async def unified_search_endpoint(
             )
 
             try:
-                result = await agentic_rag_pipeline(
+                result = await _agentic_chunker.agentic_rag_pipeline(
                     query=resolved_request.query,
                     sources=list(retrieval_plan.sources),
                     media_db=media_db,
@@ -1594,6 +1613,11 @@ async def unified_search_endpoint(
                 )
             except _RAG_PROVIDER_FAILURES:
                 raise
+            except RAGDatabaseError:
+                raise_detached_error(HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail={"error_code": "document_retrieval_failed", "message": "Document retrieval failed."},
+                ))
             except Exception:  # noqa: BLE001 - unexpected failures must fail closed
                 logger.warning("Agentic RAG pipeline failed")
                 raise
@@ -1601,11 +1625,10 @@ async def unified_search_endpoint(
             # Execute unified pipeline with all parameters from request
             kwargs = dict(standard_bundle.pipeline_kwargs)
             kwargs["credential_runtime"] = credential_runtime
-            _sync_retriever_overrides_to_pipeline()
-            result = await unified_rag_pipeline(**kwargs)
+            result = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(**kwargs))
 
         # Convert to response format
-        response = rag_result_to_response(rag_result_from_unified_search_result(result))
+        response = _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(result))
 
         # Best-effort RAG query usage logging for billing/analytics.
         await _log_rag_queries_for_org(request_raw, current_user, units=1)
@@ -1654,7 +1677,7 @@ async def rag_implicit_feedback(
         if not implicit_feedback_enabled():
             return {"ok": True, "disabled": True}
         user_id = _resolve_implicit_feedback_user_id(request.user_id, current_user)
-        collector = UnifiedFeedbackSystem()
+        collector = _analytics_system.UnifiedFeedbackSystem()
         await collector.record_implicit_interaction(
             user_id=user_id,
             query=request.query,
@@ -1669,9 +1692,17 @@ async def rag_implicit_feedback(
             message_id=request.message_id,
             dwell_ms=request.dwell_ms,
         )
-    except Exception as e:  # noqa: BLE001 - feedback should surface as 400
-        logger.warning(f"Failed to record implicit feedback: {e}")
-        raise HTTPException(status_code=400, detail="Could not record feedback") from e
+    except _analytics_system.PersonalizationPersistenceError:
+        raise_detached_error(
+            HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Could not save personalization feedback",
+                headers={"Retry-After": "1"},
+            )
+        )
+    except Exception:  # noqa: BLE001 - expose only a detached, bounded failure
+        logger.warning("Failed to record implicit feedback")
+        raise_detached_error(HTTPException(status_code=400, detail="Could not record feedback"))
     else:
         return {"ok": True}
 
@@ -1719,9 +1750,10 @@ async def unified_batch_endpoint(
     except _RAG_PROVIDER_FAILURES as exc:
         raise_detached_error(_rag_provider_http_exception(exc))
 
+    admission_complete = False
     try:
         requested_units = len(request.queries or [])
-        limit_checker = require_within_limit(LimitCategory.RAG_QUERIES_DAY, requested_units)
+        limit_checker = _billing_deps.require_within_limit(LimitCategory.RAG_QUERIES_DAY, requested_units)
         org_header = request_raw.headers.get("X-TLDW-Org-Id")
         org_query = request_raw.query_params.get("org_id")
         try:
@@ -1746,6 +1778,7 @@ async def unified_batch_endpoint(
             resolved_settings = _resolved_rag_settings(request, current_user, _BATCH_ROUND2_DEFAULT_FIELDS)
             await enforce_llm_quota(getattr(current_user, "id", None), provider=_rag_llm_providers(resolved_settings))
 
+        admission_complete = True
         logger.info(
             f"Batch RAG search: {requested_units} queries, "
             f"user={current_user.username if current_user else 'anonymous'}"
@@ -1780,6 +1813,10 @@ async def unified_batch_endpoint(
             checkpoint_config["queries"] = list(request.queries)
             checkpoint_config["max_concurrent"] = request.max_concurrent
             checkpoint_metadata = _checkpoint_creation_metadata(credential_scope)
+            if any(source in {"notes", "sql"} for source in (request.sources or ())):
+                deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(current_user.id))
+                if deletion_epoch is not None:
+                    checkpoint_metadata["notes_deletion_epoch"] = deletion_epoch
             checkpoint_state = checkpoint_manager.create(
                 "rag_batch",
                 total_items=len(request.queries or []),
@@ -1822,7 +1859,7 @@ async def unified_batch_endpoint(
 
             on_query_done = _on_query_done
 
-        results = await unified_batch_pipeline(
+        results = await _unified_pipeline.unified_batch_pipeline(
             queries=request.queries,
             max_concurrent=request.max_concurrent,
             media_db=media_db,
@@ -1833,7 +1870,7 @@ async def unified_batch_endpoint(
         )
 
         # Convert results
-        responses = [rag_result_to_response(rag_result_from_unified_search_result(r)) for r in results]
+        responses = [_response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r)) for r in results]
 
         # Count successes and failures
         successful = sum(1 for r in results if not r.errors)
@@ -1881,14 +1918,18 @@ async def unified_batch_endpoint(
 
     except _RAG_PROVIDER_FAILURES as exc:
         raise_detached_error(_rag_provider_http_exception(exc))
-    except HTTPException:
-        raise
-    except Exception as e:  # noqa: BLE001 - surface as HTTP 500 with context
-        logger.error(f"Batch search error: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Batch search failed due to an internal error."
-        ) from e
+    except Exception as exc:  # noqa: BLE001 - pass through admission decisions only
+        if not admission_complete and isinstance(exc, HTTPException):
+            # FastAPI builds a new error response from the exception's headers.
+            exc.headers = {**_billing_deps.billing_headers(response), **(exc.headers or {})}
+            raise
+        logger.error("Batch RAG search failed due to an internal error")
+        raise_detached_error(
+            HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Batch search failed due to an internal error.",
+            )
+        )
     finally:
         await credential_runtime.close()
 
@@ -2024,7 +2065,7 @@ async def resume_batch_endpoint(
     prompts_db: PromptsDatabase = Depends(get_prompts_db_for_user),
 ):
     """Resume a batch RAG operation from a previously saved checkpoint."""
-    credential_runtime: ProviderCredentialRuntime | None = None
+    credential_runtime: _provider_credential_runtime.ProviderCredentialRuntime | None = None
     owner_resource_stack = ExitStack()
 
     try:
@@ -2036,6 +2077,10 @@ async def resume_batch_endpoint(
             checkpoint,
             principal,
         )
+        if any(source in {"notes", "sql"} for source in (checkpoint.config.get("sources") or ())):
+            deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(credential_scope[0]))
+            if deletion_epoch != (checkpoint.metadata or {}).get("notes_deletion_epoch"):
+                raise HTTPException(status_code=409, detail="Restart Notes retrieval after permanent deletion.")
 
         if checkpoint.is_complete:
             return UnifiedBatchResponse(
@@ -2115,10 +2160,10 @@ async def resume_batch_endpoint(
                     )
                 )
                 execution_media_db = owner_resource_stack.enter_context(
-                    managed_media_db_for_owner(owner_user_id)
+                    _DB_Deps.managed_media_db_for_owner(owner_user_id)
                 )
-                execution_chacha_db = await get_chacha_db_for_owner(owner_user_id)
-                execution_prompts_db = await get_prompts_db_for_user(
+                execution_chacha_db = await _ChaCha_Notes_DB_Deps.get_chacha_db_for_owner(owner_user_id)
+                execution_prompts_db = await _Prompts_DB_Deps.get_prompts_db_for_user(
                     request_raw,
                     execution_user,
                 )
@@ -2204,7 +2249,7 @@ async def resume_batch_endpoint(
             except Exception as _cp_err:  # noqa: BLE001 - checkpoint should not fail request
                 logger.warning(f"Checkpoint incremental save failed: {_cp_err}")
 
-        results = await unified_batch_pipeline(
+        results = await _unified_pipeline.unified_batch_pipeline(
             queries=remaining_queries,
             max_concurrent=max_concurrent,
             on_query_done=_on_query_done,
@@ -2215,7 +2260,7 @@ async def resume_batch_endpoint(
             **kwargs,
         )
 
-        responses = [rag_result_to_response(rag_result_from_unified_search_result(r)) for r in results]
+        responses = [_response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r)) for r in results]
         successful = sum(1 for r in results if not r.errors)
         failed = len(results) - successful
         total_time = time.time() - start_time
@@ -2311,7 +2356,9 @@ async def unified_search_stream_endpoint(
     # Usage quotas (LLM usage accounting spec §4a), before the streaming response starts. The providers come
     # from the resolved request, which carries a profile's switches and the server's search defaults (TASK-13956).
     resolved_settings = _resolved_rag_settings(request, current_user)
-    await enforce_llm_quota(getattr(current_user, "id", None), provider=_rag_llm_providers(resolved_settings))
+    await enforce_llm_quota(
+        getattr(current_user, "id", None), provider=_rag_llm_providers(resolved_settings, stream=True)
+    )
     request = _apply_media_collection_scope(request, collections_db)
 
     # Streaming search counts as a single RAG query.
@@ -2360,22 +2407,23 @@ async def unified_search_stream_endpoint(
         "build_agentic_execution_context": build_agentic_execution_context,
         "generate_streaming_response": generate_streaming_response,
         "request_defaults": request_defaults,
-        "sync_retriever_overrides": _sync_retriever_overrides_to_pipeline,
     }
 
     async def event_generator():
-        credential_runtime: ProviderCredentialRuntime | None = None
+        credential_runtime: _provider_credential_runtime.ProviderCredentialRuntime | None = None
+        claims_tasks: set[asyncio.Task] = set()
         rag_stream: Any = None
         output_emitted = False
         try:
             credential_runtime = _build_credential_runtime(request_raw, current_user)
-            rag_stream = stream_rag_events(
+            rag_stream = _streaming_executor.stream_rag_events(
                 resolved_request=resolved_request,
                 retrieval_plan=stream_bundle.retrieval_plan,
-                standard_pipeline=unified_rag_pipeline,
-                agentic_pipeline=agentic_rag_pipeline,
+                standard_pipeline=_unified_pipeline.unified_rag_pipeline,
+                agentic_pipeline=_agentic_chunker.agentic_rag_pipeline,
                 extra_context={
                     **base_stream_context,
+                    "claims_tasks": claims_tasks,
                     "credential_runtime": credential_runtime,
                 },
             )
@@ -2408,8 +2456,14 @@ async def unified_search_stream_endpoint(
                 if rag_stream is not None:
                     await close_provider_stream(rag_stream)
             finally:
-                if credential_runtime is not None:
-                    await credential_runtime.close()
+                try:
+                    if claims_tasks:
+                        from tldw_Server_API.app.core.RAG.rag_service.stream_claims import drain_stream_claims
+
+                        await drain_stream_claims(claims_tasks)
+                finally:
+                    if credential_runtime is not None:
+                        await credential_runtime.close()
 
     # lgtm[py/stack-trace-exposure]: stream events are sanitized before serialization.
     return StreamingResponse(event_generator(), media_type="application/x-ndjson")
@@ -2443,6 +2497,7 @@ async def advanced_search_endpoint(
     """
     Advanced search with common features enabled.
     """
+    owner = _authenticated_retrieval_owner(current_user)
     if with_answer:
         # Usage quotas (LLM usage accounting spec §4a): answer generation is checked before any work. Its only
         # LLM call is the answer, on the default provider (advanced_search turns on no other LLM stage).
@@ -2472,6 +2527,7 @@ async def advanced_search_endpoint(
         # Set up database paths
         db_paths = {
             "media_db_path": media_db.db_path if media_db else None,
+            "notes_db_path": chacha_db.db_path if chacha_db else None,
             "character_db_path": chacha_db.db_path if chacha_db else None,
             "kanban_db_path": _resolve_kanban_db_path(current_user),
         }
@@ -2479,6 +2535,7 @@ async def advanced_search_endpoint(
         # Use the advanced_search wrapper
         result = await advanced_search(
             query=query,
+            user_id=owner,
             with_citations=with_citations,
             with_answer=with_answer,
             media_db=media_db,
@@ -2487,7 +2544,7 @@ async def advanced_search_endpoint(
             **db_paths
         )
 
-        return rag_result_to_response(rag_result_from_unified_search_result(result))
+        return _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(result))
 
     except _RAG_PROVIDER_FAILURES as exc:
         raise_detached_error(_rag_provider_http_exception(exc))

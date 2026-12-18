@@ -2,21 +2,30 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
+import subprocess  # nosec B404
+import sys
+import threading
+from contextlib import closing
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.requests import ClientDisconnect
 
 from tldw_Server_API.app.api.v1.endpoints.audio import audio_studio as audio_studio_endpoint
 from tldw_Server_API.app.api.v1.endpoints.audio.audio_studio import router as audio_studio_router
+from tldw_Server_API.app.core.Audio_Studio.artifact_read_guard import audio_studio_artifact_read_lock
 from tldw_Server_API.app.core.Audio_Studio.media_tickets import hash_media_ticket_token
 from tldw_Server_API.app.core.AuthNZ.db_config import AuthDatabaseConfig
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.backends.base import TransientContentionError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
@@ -105,6 +114,228 @@ def _mint_url(project_id: str, artifact_id: str) -> str:
     return f"/api/v1/audio-studio/projects/{project_id}/artifacts/{artifact_id}/tickets"
 
 
+@pytest.fixture
+def archived_pilot_media(client_audio_studio_tickets):
+    client, _ = client_audio_studio_tickets
+    project = _create_project(client)
+    project_url = f"/api/v1/audio-studio/projects/{project['project_id']}"
+    allocation_id = "1" * 32
+    root = DatabasePaths.resolve_audio_studio_section_audio_dir(1)
+    root.mkdir(parents=True)
+    path = root / f"{allocation_id}.wav"
+    path.write_bytes(MEDIA_BYTES)
+    artifact = _create_artifact(
+        project,
+        storage_path=path.name,
+        normalize_storage_path=False,
+        artifact_type="section_audio_mix",
+    )
+    assert client.request("DELETE", project_url, json={"base_revision_id": project["current_revision_id"]}).status_code == 200  # nosec B101
+    artifact_url = f"{project_url}/artifacts/{artifact['artifact_id']}"
+    return client, artifact_url, path
+
+
+@pytest.mark.parametrize("access", ["authenticated", "playback"])
+def test_archived_pilot_media_rechecks_tombstone_after_initial_lookup(
+    archived_pilot_media,
+    monkeypatch: pytest.MonkeyPatch,
+    access: str,
+) -> None:
+    client, artifact_url, path = archived_pilot_media
+    if access == "playback":
+        mint = client.post(f"{artifact_url}/tickets", json={"purpose": "playback"})
+        assert mint.status_code == 200  # nosec B101
+        url = mint.json()["ticket_path"]
+    else:
+        url = f"{artifact_url}/media"
+
+    original_list = CollectionsDatabase.list_audio_studio_artifacts
+
+    def list_then_tombstone(db, **kwargs):
+        rows = original_list(db, **kwargs)
+        if rows:
+            with db.transaction() as connection:
+                db.backend.execute(
+                    "UPDATE audio_studio_artifacts SET deleted = true WHERE id = ?",
+                    (rows[0].id,),
+                    connection=connection,
+                )
+        return rows
+
+    monkeypatch.setattr(CollectionsDatabase, "list_audio_studio_artifacts", list_then_tombstone)
+
+    response = client.get(url)
+
+    assert response.status_code == 404  # nosec B101
+    assert client.get(url).status_code == 404  # nosec B101
+    with audio_studio_artifact_read_lock(path.parent, path.stem, exclusive=True):
+        assert path.read_bytes() == MEDIA_BYTES  # nosec B101
+
+
+def test_archived_pilot_media_rejects_a_link_to_another_allocation(archived_pilot_media) -> None:
+    client, artifact_url, path = archived_pilot_media
+    other_allocation = path.with_name(f"{'2' * 32}.wav")
+    path.rename(other_allocation)
+    try:
+        path.symlink_to(other_allocation.name)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"symlink creation unsupported on this platform: {exc}")
+
+    response = client.get(f"{artifact_url}/media")
+
+    assert response.status_code == 400  # nosec B101
+
+
+def test_pilot_read_guards_coordinate_across_processes(tmp_path: Path) -> None:
+    allocation_id = "3" * 32
+    probe = """
+import sys
+from pathlib import Path
+from tldw_Server_API.app.core.Audio_Studio.artifact_read_guard import audio_studio_artifact_read_lock
+
+root, allocation_id = Path(sys.argv[1]), sys.argv[2]
+with audio_studio_artifact_read_lock(root, allocation_id):
+    pass
+try:
+    with audio_studio_artifact_read_lock(root, allocation_id, exclusive=True):
+        raise AssertionError("exclusive lock acquired while another process was reading")
+except BlockingIOError:
+    pass
+"""
+    with audio_studio_artifact_read_lock(tmp_path, allocation_id):
+        subprocess.run(  # nosec B603
+            [sys.executable, "-c", probe, str(tmp_path), allocation_id],
+            check=True,
+            timeout=10,
+        )
+
+
+@pytest.mark.parametrize("phase", ["hash", "range"])
+@pytest.mark.parametrize("cancellations", [1, 2])
+async def test_cancelled_pilot_media_holds_guard_while_disk_io_is_running(
+    archived_pilot_media, monkeypatch: pytest.MonkeyPatch, phase: str, cancellations: int,
+) -> None:
+    client, artifact_url, path = archived_pilot_media
+    io_started = threading.Event()
+    finish_io = threading.Event()
+    original_hash = audio_studio_endpoint._sha256_file
+    original_range = audio_studio_endpoint._iter_file_range
+
+    def pause():
+        io_started.set()
+        if not finish_io.wait(5):
+            raise TimeoutError("test did not release the file worker")
+
+    def paused_hash(media_path):
+        pause()
+        return original_hash(media_path)
+
+    def paused_range(*args, **kwargs):
+        with closing(original_range(*args, **kwargs)) as chunks:
+            first = next(chunks)
+            pause()
+            yield first
+            yield from chunks
+
+    if phase == "hash":
+        monkeypatch.setattr(audio_studio_endpoint, "_sha256_file", paused_hash)
+    else:
+        monkeypatch.setattr(audio_studio_endpoint, "_iter_file_range", paused_range)
+
+    async def asgi24(scope, receive, send):
+        scope["asgi"]["spec_version"] = "2.4"
+        await client.app(scope, receive, send)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=asgi24), base_url="http://testserver") as http:
+        request = asyncio.create_task(http.get(f"{artifact_url}/media", headers={"Range": "bytes=0-9"}))
+        try:
+            assert await asyncio.to_thread(io_started.wait, 3)  # nosec B101
+            for _ in range(cancellations):
+                request.cancel()
+                await asyncio.wait({request}, timeout=0.05)
+            with pytest.raises(BlockingIOError):
+                with audio_studio_artifact_read_lock(path.parent, path.stem, exclusive=True):
+                    pytest.fail("purge could lock before the file worker exited")
+        finally:
+            finish_io.set()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+    with audio_studio_artifact_read_lock(path.parent, path.stem, exclusive=True):
+        assert path.read_bytes() == MEDIA_BYTES  # nosec B101
+
+
+@pytest.mark.parametrize(
+    ("access", "ranged", "disconnect"),
+    [
+        ("authenticated", True, False),
+        ("authenticated", False, False),
+        ("authenticated", False, True),
+        ("playback", True, True),
+        ("playback", False, False),
+        ("download", False, True),
+    ],
+)
+async def test_archived_pilot_media_holds_shared_guard_until_asgi_response_exits(
+    archived_pilot_media,
+    access: str,
+    ranged: bool,
+    disconnect: bool,
+) -> None:
+    client, artifact_url, path = archived_pilot_media
+    if access == "authenticated":
+        url = f"{artifact_url}/media"
+    else:
+        mint = client.post(f"{artifact_url}/tickets", json={"purpose": access})
+        assert mint.status_code == 200  # nosec B101
+        url = mint.json()["ticket_path"]
+
+    body_started = asyncio.Event()
+    finish = asyncio.Event()
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "method": "GET",
+        "path": url,
+        "query_string": b"",
+        "headers": [(b"range", b"bytes=0-9")] if ranged else [],
+        "extensions": {"http.response.pathsend": {}},
+    }
+
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            assert message["status"] == (206 if ranged else 200)  # nosec B101
+        elif message["type"] == "http.response.body" and message.get("body"):
+            assert message["body"] == (MEDIA_BYTES[:10] if ranged else MEDIA_BYTES)  # nosec B101
+            body_started.set()
+            await finish.wait()
+            if disconnect:
+                raise BrokenPipeError
+        else:
+            assert message["type"] != "http.response.pathsend"  # nosec B101
+
+    task = asyncio.create_task(client.app(scope, receive, send))
+    try:
+        await asyncio.wait_for(body_started.wait(), 3)
+        with pytest.raises(BlockingIOError):
+            with audio_studio_artifact_read_lock(path.parent, path.stem, exclusive=True):
+                pytest.fail("purge could lock while the response was open")
+        if ranged:
+            parallel = client.get(url, headers={"Range": "bytes=10-19"})
+            assert parallel.status_code == 206 and parallel.content == MEDIA_BYTES[10:20]  # nosec B101
+    finally:
+        finish.set()
+        if disconnect and body_started.is_set():
+            with pytest.raises((ClientDisconnect, BrokenPipeError)):
+                await task
+        else:
+            await task
+    with audio_studio_artifact_read_lock(path.parent, path.stem, exclusive=True):
+        assert path.read_bytes() == MEDIA_BYTES  # nosec B101
+
+
 def test_mint_playback_ticket_and_redeem_range(client_audio_studio_tickets) -> None:
     client, _tmp_path = client_audio_studio_tickets
     project = _create_project(client)
@@ -185,6 +416,31 @@ def test_download_ticket_for_non_audio_is_single_use_and_ignores_range(client_au
     assert "accept-ranges" not in {key.lower(): value for key, value in first.headers.items()}  # nosec B101
     assert second.status_code == 410  # nosec B101
     assert second.json()["detail"] == "audio_studio_media_ticket_consumed"  # nosec B101
+
+
+def test_download_ticket_survives_temporary_database_contention(
+    archived_pilot_media, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, artifact_url, _ = archived_pilot_media
+    store = audio_studio_endpoint.get_audio_studio_media_ticket_store()
+    client.app.dependency_overrides[audio_studio_endpoint.get_audio_studio_media_ticket_store] = lambda: store
+    execute = store.backend.execute
+    interrupted = {"DELETE FROM audio_studio_media_tickets", "UPDATE audio_studio_media_tickets SET consumed_at"}
+
+    def contend_once(query, *args, **kwargs):
+        prefix = next((start for start in interrupted if query.startswith(start)), None)
+        if prefix is not None:
+            interrupted.remove(prefix)
+            raise TransientContentionError("ticket database busy")
+        return execute(query, *args, **kwargs)
+
+    monkeypatch.setattr(store.backend, "execute", contend_once)
+    mint = client.post(f"{artifact_url}/tickets", json={"purpose": "download"})
+    assert mint.status_code == 200  # nosec B101
+    ticket = mint.json()["ticket_path"]
+    assert client.get(ticket).content == MEDIA_BYTES  # nosec B101
+    assert client.get(ticket).status_code == 410  # nosec B101
+    assert not interrupted  # nosec B101
 
 
 def test_ticket_mint_does_not_cross_users_or_projects(client_audio_studio_tickets) -> None:

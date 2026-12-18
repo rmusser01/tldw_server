@@ -3,8 +3,8 @@
 
 import json
 import random
-import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from enum import Enum
 from typing import Any, Optional
 
@@ -13,6 +13,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
 from tldw_Server_API.app.core.Logging.log_context import log_context
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connections
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCallCredentials,
 )
@@ -24,6 +25,7 @@ from ..optimization_model_config import (
     strip_sensitive_optimization_config,
 )
 from . import mcts_optimizer as mcts_optimizer_module
+from .comparison_scores import CaseScores, report_evaluation_failures, reviewed_grading_mode
 from .evaluation_metrics import EvaluationMetrics
 from .mcts_optimizer import MCTSOptimizer
 from .optimization_strategies import IterativeRefinementOptimizer
@@ -87,6 +89,7 @@ class MIPROOptimizer:
         # Optional context populated by callers (e.g., JobProcessor)
         self.optimization_id: Optional[int] = None
 
+    @report_evaluation_failures
     async def optimize(self, initial_prompt_id: int, test_case_ids: list[int],
                        model_config: dict[str, Any], max_iterations: int = 20,
                        target_metric: MetricType = MetricType.ACCURACY,
@@ -123,6 +126,7 @@ class MIPROOptimizer:
             on_provider_success=on_provider_success,
         )
 
+        initial_score = best_score
         iteration_history = []
         no_improvement_count = 0
 
@@ -198,9 +202,9 @@ class MIPROOptimizer:
         return {
             "initial_prompt_id": initial_prompt_id,
             "optimized_prompt_id": best_prompt_id,
-            "initial_score": iteration_history[0]["score"] if iteration_history else best_score,
+            "initial_score": initial_score,
             "final_score": best_score,
-            "improvement": best_score - (iteration_history[0]["score"] if iteration_history else best_score),
+            "improvement": best_score - initial_score,
             "iterations": len(iteration_history),
             "iteration_history": iteration_history,
             "strategy": "MIPRO"
@@ -407,10 +411,10 @@ Follow these examples for consistency."""
                               on_provider_success: Callable[[], Awaitable[None]] | None = None,
                               ) -> float:
         """Evaluate a prompt and return target metric score."""
-        scores = []
+        scores = CaseScores(prompt_id)
 
         for test_case_id in test_case_ids:
-            runner_kwargs = {
+            runner_kwargs: dict[str, Any] = {
                 "prompt_id": prompt_id,
                 "test_case_id": test_case_id,
                 "model_config": model_config,
@@ -425,13 +429,11 @@ Follow these examples for consistency."""
                 )
             result = await self.test_runner.run_single_test(**runner_kwargs)
 
-            if result.get("success") and "scores" in result:
-                score = result["scores"].get(target_metric.value, 0)
-                scores.append(score)
+            scores.add(test_case_id, result, target_metric.value)
 
-        if not scores and on_provider_success is not None:
+        if not scores.validated and on_provider_success is not None:
             raise ValueError("Optimization requires one validated baseline result")
-        return np.mean(scores) if scores else 0.0
+        return scores.mean
 
     async def _create_prompt_variant(self, base_prompt_id: int,
                                     new_instruction: str) -> int:
@@ -450,26 +452,16 @@ Follow these examples for consistency."""
                 prompt.get("version_number"),
             )
 
-            cursor.execute("""
-                INSERT INTO prompt_studio_prompts (
-                    uuid, project_id, signature_id, name, system_prompt,
-                    user_prompt, version_number, parent_version_id, client_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                str(uuid.uuid4()),
+            candidate = self.db.create_prompt(
                 prompt["project_id"],
-                prompt.get("signature_id"),
                 variant_name,
-                new_instruction,
-                prompt.get("user_prompt"),
-                version_number,
-                base_prompt_id,
-                self.db.client_id
-            ))
-
-            new_prompt_id = cursor.lastrowid
-
-        return new_prompt_id
+                signature_id=prompt.get("signature_id"),
+                system_prompt=new_instruction,
+                user_prompt=prompt.get("user_prompt"),
+                version_number=version_number,
+                parent_version_id=base_prompt_id,
+            )
+        return candidate["id"]
 
     async def _check_convergence(self, history: list[dict[str, Any]]) -> bool:
         """Check if optimization has converged."""
@@ -510,6 +502,7 @@ class BootstrapOptimizer:
         self.executor = PromptExecutor(db)
         self.optimization_id: Optional[int] = None
 
+    @report_evaluation_failures
     async def optimize(self, prompt_id: int, test_case_ids: list[int],
                        model_config: dict[str, Any],
                        num_examples: int = 3,
@@ -535,6 +528,7 @@ class BootstrapOptimizer:
 
         # Run initial evaluation to get examples
         test_runs = []
+        original_scores = CaseScores(prompt_id)
         for test_case_id in test_case_ids:
             runner_kwargs = {
                 "prompt_id": prompt_id,
@@ -550,6 +544,7 @@ class BootstrapOptimizer:
                 )
             result = await self.test_runner.run_single_test(**runner_kwargs)
             test_runs.append(result)
+            original_scores.add(test_case_id, result)
 
         # Select best examples
         examples = self._select_examples(test_runs, num_examples, selection_strategy)
@@ -558,7 +553,7 @@ class BootstrapOptimizer:
         new_prompt_id = await self._create_prompt_with_examples(prompt_id, examples)
 
         # Evaluate new prompt
-        new_scores = []
+        new_scores = CaseScores(new_prompt_id)
         for test_case_id in test_case_ids:
             runner_kwargs = {
                 "prompt_id": new_prompt_id,
@@ -574,21 +569,16 @@ class BootstrapOptimizer:
                 )
             result = await self.test_runner.run_single_test(**runner_kwargs)
 
-            if result.get("success") and "scores" in result:
-                new_scores.append(result["scores"].get("aggregate_score", 0))
+            new_scores.add(test_case_id, result)
 
         # Calculate improvement
-        original_scores = [
-            run.get("scores", {}).get("aggregate_score", 0)
-            for run in test_runs if run.get("success")
-        ]
-        if not original_scores and on_provider_success is not None:
+        if not original_scores.validated and on_provider_success is not None:
             raise ValueError("Optimization requires one validated baseline result")
 
-        original_mean = np.mean(original_scores) if original_scores else 0
-        new_mean = np.mean(new_scores) if new_scores else 0
+        original_mean = original_scores.mean
+        new_mean = new_scores.mean
 
-        return {
+        results = {
             "initial_prompt_id": prompt_id,
             "optimized_prompt_id": new_prompt_id,
             "initial_score": original_mean,
@@ -597,11 +587,16 @@ class BootstrapOptimizer:
             "num_examples": len(examples),
             "strategy": "Bootstrap"
         }
+        if new_scores.validated < new_scores.attempted and new_mean < original_mean:
+            results.update(optimized_prompt_id=prompt_id, final_score=original_mean, improvement=0.0)
+            results["final_metrics"] = {"candidate_prompt_id": new_prompt_id, "candidate_score": new_mean}
+        return results
 
     def _select_examples(self, test_runs: list[dict[str, Any]],
                         num_examples: int,
                         strategy: str) -> list[dict[str, Any]]:
         """Select examples based on strategy."""
+        test_runs = [run for run in test_runs if reviewed_grading_mode(run) != "human_review"]
         # Filter successful runs with good scores
         good_runs = [
             run for run in test_runs
@@ -703,26 +698,16 @@ class BootstrapOptimizer:
                 variant_name,
                 prompt.get("version_number"),
             )
-            cursor.execute("""
-                INSERT INTO prompt_studio_prompts (
-                    uuid, project_id, signature_id, name, system_prompt,
-                    user_prompt, version_number, parent_version_id, client_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                str(uuid.uuid4()),
+            candidate = self.db.create_prompt(
                 prompt["project_id"],
-                prompt.get("signature_id"),
                 variant_name,
-                prompt.get("system_prompt"),
-                new_user_prompt,
-                version_number,
-                base_prompt_id,
-                self.db.client_id
-            ))
-
-            new_prompt_id = cursor.lastrowid
-
-        return new_prompt_id
+                signature_id=prompt.get("signature_id"),
+                system_prompt=prompt.get("system_prompt"),
+                user_prompt=new_user_prompt,
+                version_number=version_number,
+                parent_version_id=base_prompt_id,
+            )
+        return candidate["id"]
 
 ########################################################################################################################
 # Main Optimization Engine
@@ -788,8 +773,12 @@ class OptimizationEngine:
         runtime_scorer_model_config: dict[str, Any] | None = None,
         scorer_provider_credentials: ProviderCallCredentials | None = None,
         on_scorer_provider_success: Callable[[], Awaitable[None]] | None = None,
+        holdout_attempt: tuple[int, str] | None = None,
+        validate_holdout_lease: Callable[[], bool] | None = None,
+        validate_holdout_access: Callable[[str], Awaitable[None]] | None = None,
         before_finalize: Callable[[], Awaitable[bool]] | None = None,
         before_completion: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        on_completion_applied: Callable[[], None] | None = None,
         manage_failure_status: bool = True,
         emit_completion_event: bool = True,
     ) -> dict[str, Any]:
@@ -866,11 +855,34 @@ class OptimizationEngine:
         if not test_case_ids:
             raise ValueError("Optimization requires at least one test case")
 
-        # Update status
-        started_optimization = self._update_optimization_status(
-            optimization_id,
-            "running",
-        )
+        holdout_state = None
+        if strategy == "bootstrap" and callable(getattr(self.db, "get_bootstrap_state", None)):
+            holdout_state = self.db.get_bootstrap_state(optimization_id)
+        measured = isinstance(holdout_state, dict)
+        lease = None
+        metrics = optimization.get("final_metrics")
+        held = metrics.get("held_out") if isinstance(metrics, dict) else None
+        expected = held.get("protocol") if isinstance(held, dict) else None
+        if measured or expected in ("studio_ablation_v1", "bootstrap_holdout_v1"):
+            protocol = ((holdout_state or {}).get("snapshot") or {}).get("protocol")
+            if (
+                not isinstance(holdout_state, dict)
+                or protocol != expected
+                or protocol not in ("studio_ablation_v1", "bootstrap_holdout_v1")
+                or (protocol == "studio_ablation_v1") != (holdout_state.get("version") == 1)
+            ):
+                raise ValueError("Missing or invalid held-out checkpoint")
+            if holdout_attempt is None or validate_holdout_lease is None:
+                raise ValueError("Held-out bootstrap requires an active Jobs lease")
+            lease = (holdout_attempt, validate_holdout_lease)
+
+        def transition():
+            if lease is not None:
+                return self.db.bootstrap.worker_transition(optimization_id, lease[1])
+            return nullcontext()
+
+        with transition():
+            started_optimization = self._update_optimization_status(optimization_id, "running")
         if not isinstance(started_optimization, dict):
             # Compatibility for legacy database doubles/adapters that predate
             # the status method's authoritative-row return contract.
@@ -897,6 +909,31 @@ class OptimizationEngine:
                     on_provider_success=on_provider_success,
                 )
 
+            elif lease is not None:
+                attempt, validate = lease
+                execute_holdout: Callable[..., Awaitable[dict]]
+                if protocol == "studio_ablation_v1":
+                    from .ablation_worker import run_ablation
+
+                    execute_holdout = run_ablation
+                elif protocol == "bootstrap_holdout_v1":
+                    from .held_out_worker import run_held_out
+
+                    execute_holdout = run_held_out
+                else:
+                    raise ValueError("Unsupported held-out protocol")
+
+                results = await execute_holdout(
+                    self.db,
+                    optimization_id,
+                    attempt=attempt[0],
+                    lease=attempt[1],
+                    validate_lease=validate,
+                    validate_access=validate_holdout_access,
+                    model_config=model_config,
+                    provider_credentials=provider_credentials,
+                    on_provider_success=on_provider_success,
+                )
             elif strategy == "bootstrap":
                 results = await self.bootstrap.optimize(
                     prompt_id=optimization["initial_prompt_id"],
@@ -957,15 +994,33 @@ class OptimizationEngine:
                     "Cancelled by Jobs runtime",
                 ) or self._get_optimization(optimization_id) or {}
             if str(latest.get("status") or "").lower() == "cancelled":
+                if measured:
+                    return self._terminal_optimization_result(optimization_id, latest)
                 self._update_cancelled_optimization_results(optimization_id, results)
             else:
                 if before_completion is not None:
                     await before_completion(results)
-                # Update optimization with results
-                completion_applied = self._update_optimization_results(
-                    optimization_id,
-                    results,
-                )
+                if isinstance(holdout_state, dict) and validate_holdout_access is not None:
+                    await validate_holdout_access(holdout_state["snapshot"]["actor"])
+                with transition():
+                    if lease is not None and protocol == "studio_ablation_v1":
+                        from .ablation_worker import publish
+
+                        saved = self.db.get_bootstrap_state(optimization_id)
+                        if saved is None:
+                            raise ValueError("Missing held-out checkpoint at publication")
+                        if saved["status"] != "running":
+                            return self._terminal_optimization_result(
+                                optimization_id, self._get_optimization(optimization_id) or {}
+                            )
+                        results = publish(self.db, saved, *lease)
+                    completion_applied = self._update_optimization_results(optimization_id, results)
+                if measured and not completion_applied:
+                    # A terminal transition can win while access is being rechecked.
+                    persisted = self._get_optimization(optimization_id) or {}
+                    return self._terminal_optimization_result(optimization_id, persisted)
+                if completion_applied and on_completion_applied is not None:
+                    on_completion_applied()
                 if (
                     strategy == "mcts"
                     and emit_completion_event
@@ -982,11 +1037,8 @@ class OptimizationEngine:
         except Exception as e:
             logger.error("Optimization failed; error_type={}", type(e).__name__)
             if manage_failure_status:
-                self._update_optimization_status(
-                    optimization_id,
-                    "failed",
-                    str(e),
-                )
+                with transition():
+                    self._update_optimization_status(optimization_id, "failed", str(e))
             raise
 
     def _get_optimization(self, optimization_id: int) -> Optional[dict[str, Any]]:
@@ -1037,7 +1089,9 @@ class OptimizationEngine:
             "iterations_completed": results.get("iterations", 1),
             "initial_metrics": {"score": results.get("initial_score", 0)},
             "final_metrics": final_metrics,
-            "improvement_percentage": results.get("improvement", 0) * 100,
+            "improvement_percentage": None
+            if results.get("improvement", 0) is None
+            else results.get("improvement", 0) * 100,
             "total_tokens": results.get("total_tokens"),
             "total_cost": results.get("total_cost"),
         }
@@ -1075,7 +1129,7 @@ class OptimizationEngine:
                 optimization_id,
             )
             return
-        connection_manager = mcts_optimizer_module.ws_connection_manager
+        connection_manager = ws_connections.current()
         if connection_manager is None:
             return
         latest = self._get_optimization(optimization_id) or {}

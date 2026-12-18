@@ -218,6 +218,8 @@ const renderPage = () => {
 // antd-heavy page: each interaction can take seconds on a loaded runner.
 describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
   beforeEach(() => {
+    // These tests read the Inspector: start with it open, as a user who opened it once (R2-WRI-04).
+    localStorage.setItem("notes-inspector-open", "true")
     vi.clearAllMocks()
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)
@@ -325,6 +327,31 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
         screen.getByPlaceholderText("Write your note here... (Markdown supported)")
       ).toHaveValue("See [[Linked note]]")
     })
+  })
+
+  // AX-12: the suggestions are a listbox the note textarea controls, so a
+  // screen reader hears the highlighted note and how many there are. The
+  // editor stays a textbox; it never reads as a combo box.
+  it("points the note editor into its wikilink suggestion listbox", async () => {
+    renderPage()
+    const textarea = getEditor()
+    expect(screen.getByRole("textbox", { name: "Note content" })).toBe(textarea)
+    expect(textarea).not.toHaveAttribute("aria-expanded")
+    expect(textarea).not.toHaveAttribute("aria-controls")
+
+    fireEvent.change(textarea, { target: { value: "See [[Li" } })
+    const suggestions = await screen.findByTestId("notes-wikilink-suggestions")
+    expect(suggestions).toHaveAttribute("role", "listbox")
+    expect(getEditor()).not.toHaveAttribute("role")
+    expect(getEditor()).toHaveAttribute("aria-autocomplete", "list")
+    expect(getEditor()).toHaveAttribute("aria-controls", suggestions.id)
+    const options = within(suggestions).getAllByRole("option")
+    expect(options[0]).toHaveTextContent("Linked note")
+    expect(options[0]).toHaveAttribute("aria-selected", "true")
+    expect(getEditor()).toHaveAttribute("aria-activedescendant", options[0].id)
+    expect(within(suggestions).queryAllByRole("button")).toEqual([])
+    // This file's translator leaves "{{count}}" as written.
+    await waitFor(() => expect(screen.getByTestId("suggestion-count-status")).toHaveTextContent("{{count}} notes"))
   })
 
   it.each(['Enter', 'Tab'])('accepts a wikilink before list continuation with %s', async (key) => {
@@ -437,7 +464,7 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
 
     const suggestions = await screen.findByTestId("notes-wikilink-suggestions")
     await waitFor(() => {
-      expect(suggestions.querySelectorAll("button")).toHaveLength(2)
+      expect(within(suggestions).getAllByRole("option")).toHaveLength(2)
     })
 
     fireEvent.keyDown(getEditor(), { key: "Enter" })
@@ -445,6 +472,28 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
     await waitFor(() => {
       expect(getEditor()).toHaveValue(`[[id:${WEEKLY_OLD_ID}]]`)
     })
+  })
+
+  it("offers + Create note while typing a link to a title no note has (R2-LNK-02)", async () => {
+    renderPage()
+
+    fireEvent.change(getEditor(), { target: { value: "Plan: [[Brand new idea" } })
+
+    // This file's t() mock does not interpolate {{title}}.
+    expect(await screen.findByRole("button", { name: /\+ Create note/ })).toBeInTheDocument()
+  })
+
+  it("closes the typed link when + Create note starts the new note (R2-LNK-05)", async () => {
+    renderPage()
+
+    fireEvent.change(getEditor(), { target: { value: "Plan: [[Brand new idea" } })
+    fireEvent.click(await screen.findByRole("button", { name: /\+ Create note/ }))
+
+    await waitFor(() => expect(screen.getByPlaceholderText("Title")).toHaveValue("Brand new idea"))
+    const savedSource = mockBgRequest.mock.calls
+      .map(([request]) => request)
+      .find((request) => request?.method === "POST" && request?.path === "/api/v1/notes/")
+    expect(savedSource?.body?.content).toBe("Plan: [[Brand new idea]]")
   })
 
   it("offers to create the note for an unresolved link", async () => {

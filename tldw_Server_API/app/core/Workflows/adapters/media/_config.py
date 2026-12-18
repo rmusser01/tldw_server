@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from tldw_Server_API.app.core.Workflows.adapters._base import BaseAdapterConfig
 
@@ -20,20 +20,42 @@ class ChunkingConfig(BaseAdapterConfig):
     language: str | None = Field(None, description="Language hint for chunking")
 
 
+class IngestChunkingConfig(ChunkingConfig):
+    """Methods supported by the local text chunker used by media_ingest."""
+
+    method: Literal["sentences", "words", "paragraphs", "tokens", "semantic", "fixed_size"] = "sentences"
+
+
+class IngestIndexingConfig(BaseModel):
+    """Optional Media DB persistence for local text."""
+
+    model_config = ConfigDict(extra="allow")
+    index_in_rag: bool = Field(False, description="Store the document in the workflow owner's Media DB")
+
+
 class MediaIngestConfig(BaseAdapterConfig):
     """Config for media ingestion adapter."""
 
-    url: str | None = Field(None, description="URL to ingest (web page, YouTube, etc.)")
+    model_config = ConfigDict(json_schema_extra={
+        "oneOf": [
+            *({"required": [name], "properties": {name: {"type": "string", "minLength": 1}}}
+              for name in ("url", "file_uri", "content")),
+            {"required": ["sources"], "properties": {"sources": {"type": "array", "minItems": 1}}},
+        ],
+    })
+
+    url: str | None = Field(None, description="HTTP(S) URL to download")
     file_uri: str | None = Field(None, description="file:// path to local file")
     content: str | None = Field(None, description="Raw text content to ingest")
     title: str | None = Field(None, description="Content title (optional)")
     author: str | None = Field(None, description="Content author (optional)")
     tags: list[str] | None = Field(None, description="Tags for the content")
     keywords: list[str] | None = Field(None, description="Keywords for the content")
-    chunking: ChunkingConfig | None = Field(None, description="Chunking configuration")
-    transcribe: bool = Field(True, description="Transcribe audio/video content")
-    extract_metadata: bool = Field(True, description="Extract metadata from content")
-    store_embeddings: bool = Field(True, description="Generate and store embeddings")
+    chunking: IngestChunkingConfig | None = Field(None, description="Chunking configuration")
+    indexing: IngestIndexingConfig | None = None
+    transcribe: Literal[False] = Field(False, description="Use stt_transcribe for transcription")
+    extract_metadata: Literal[True] = Field(True, description="Always return source and processing metadata")
+    store_embeddings: Literal[False] = Field(False, description="Use embed for vector generation; indexing.index_in_rag writes the media record only")
     overwrite: bool = Field(False, description="Overwrite existing content with same URL")
 
 
@@ -52,25 +74,22 @@ class PDFExtractConfig(BaseAdapterConfig):
     """Config for PDF extraction adapter."""
 
     file_uri: str = Field(..., description="file:// path to PDF file (required)")
-    extract_images: bool = Field(False, description="Extract images from PDF")
-    extract_tables: bool = Field(False, description="Extract tables from PDF")
+    parser: Literal["pymupdf4llm", "pymupdf", "docling"] = "pymupdf4llm"
+    extract_images: Literal[False] = Field(False, description="This adapter returns document text")
+    extract_tables: Literal[False] = Field(False, description="Use document_table_extract for separate tables")
     ocr_enabled: bool = Field(False, description="Use OCR for scanned pages")
-    page_range: str | None = Field(None, description="Page range (e.g., '1-5,10,15-20')")
-    output_format: Literal["text", "markdown", "html", "json"] = Field(
-        "text", description="Output format"
-    )
+    page_range: None = Field(None, description="Extracts the whole PDF")
+    output_format: Literal["text"] = Field("text", description="Parser text in content and text fields")
 
 
 class OCRConfig(BaseAdapterConfig):
     """Config for OCR adapter."""
 
-    file_uri: str = Field(..., description="file:// path to image/PDF (required)")
+    file_uri: str = Field(..., description="file:// path to image (use pdf_extract for PDF OCR)")
     language: str = Field("eng", description="OCR language code(s)")
-    engine: Literal["tesseract", "easyocr", "paddleocr"] = Field(
-        "tesseract", description="OCR engine to use"
-    )
-    preprocess: bool = Field(True, description="Apply image preprocessing")
-    output_format: Literal["text", "hocr", "json"] = Field("text", description="Output format")
+    engine: str = Field("tesseract", description="Installed OCR registry backend name, or auto")
+    preprocess: Literal[False] = Field(False, description="The selected backend receives the original image")
+    output_format: Literal["text", "markdown", "html", "json"] = Field("text", description="Output format")
 
 
 class DocumentTableExtractConfig(BaseAdapterConfig):

@@ -166,23 +166,64 @@ def test_safe_read_file_handles_empty_decodes(monkeypatch):
     assert "Unable to decode" in result
 
 
-def test_download_file_checksum_mismatch_cleans_up(monkeypatch, tmp_path):
+def test_safe_read_file_strips_utf8_bom(tmp_path):
+    bom_file = tmp_path / "bom.txt"
+    bom_file.write_bytes(b"\xef\xbb\xbfHello BOM world!\n")
+
+    result = Utils.safe_read_file(str(bom_file))
+
+    assert result == "Hello BOM world!\n"
+    assert not result.startswith("\ufeff")
+
+
+def test_safe_read_file_prioritizes_detected_encoding_over_utf16(monkeypatch, tmp_path):
+    # Even-length cp1252/iso-8859-1 bytes would otherwise decode as mojibake
+    # under utf-16 if the detected encoding were not moved ahead of utf-16.
+    text = "Caf\xe9 r\xe9sum\xe9 \u2014 na\xefve\n" * 4
+    raw = text.encode("cp1252")
+    if len(raw) % 2 != 0:
+        raw += b"!"
+        text += "!"
+    sample_file = tmp_path / "latin.txt"
+    sample_file.write_bytes(raw)
+
+    # Return an encoding already present in the fallback list (different case)
+    # to confirm it is moved to index 0 and deduplicated case-insensitively.
+    monkeypatch.setattr(Utils.chardet, "detect", lambda _raw: {"encoding": "CP1252"})
+
+    result = Utils.safe_read_file(str(sample_file))
+
+    assert result == text
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_download_file_checksum_mismatch_cleans_up(monkeypatch, tmp_path, existing):
+    from functools import partial
+
+    import httpx
+
     dest = tmp_path / "file.bin"
+    if existing:
+        dest.write_bytes(b"previous")
 
-    def fake_download(*, url, dest, resume=False, retry=None, **_kwargs):
-        Path(dest).write_bytes(b"bad-content")
-        return Path(dest)
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"bad-content")
 
-    monkeypatch.setattr(Utils, "download", fake_download)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        monkeypatch.setattr(Utils, "download", partial(Utils.download, client=client))
+        with pytest.raises(ValueError, match="checksum"):
+            Utils.download_file(
+                "https://93.184.216.34/file.bin",
+                str(dest),
+                expected_checksum="0" * 64,
+                max_retries=1,
+            )
 
-    with pytest.raises(ValueError):
-        Utils.download_file(
-            "https://example.com/file.bin",
-            str(dest),
-            expected_checksum="0" * 64,
-        )
-
-    assert not dest.exists()
+    assert not dest.with_suffix(".bin.part").exists()
+    if existing:
+        assert dest.read_bytes() == b"previous"
+    else:
+        assert not dest.exists()
 
 
 def test_zip_validator_rejects_windows_traversal(tmp_path):

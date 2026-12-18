@@ -29,7 +29,8 @@ class EvaluationsRepository:
         *,
         prompt_id: int,
         project_id: int,
-        model_configs: Optional[dict[str, Any]] = None,
+        model_configs: dict[str, Any] | list[dict[str, Any]] | None = None,
+        aggregate_metrics: dict[str, Any] | None = None,
         status: str = "running",
         test_case_ids: Optional[Iterable[int]] = None,
         client_id: Optional[str] = None,
@@ -46,13 +47,16 @@ class EvaluationsRepository:
             json.dumps(model_configs) if model_configs is not None else None,
             status,
             json.dumps(list(test_case_ids) if test_case_ids is not None else []),
+            json.dumps(aggregate_metrics) if aggregate_metrics is not None else None,
+            status in ("completed", "failed", "cancelled"),
             client_id or db.client_id,
         )
         insert_sql = """
             INSERT INTO prompt_studio_evaluations (
                 uuid, prompt_id, project_id, name, description, model_configs, status,
-                test_case_ids, started_at, client_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)
+                test_case_ids, aggregate_metrics, started_at, completed_at, client_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP,
+                      CASE WHEN ? THEN CURRENT_TIMESTAMP END, ?)
             RETURNING *
         """
 

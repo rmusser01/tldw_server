@@ -203,7 +203,7 @@ describe("QuizWorkspace connection and availability states", () => {
     expect(mocks.scrollToServerCard).toHaveBeenCalled()
   })
 
-  it("preserves assessment workspace identity and modes while setup is required", () => {
+  it("preserves assessment workspace identity without inert static mode pills while setup is required", () => {
     mocks.isOnline = false
     mocks.demoEnabled = false
     mocks.uxState = "unconfigured"
@@ -212,11 +212,7 @@ describe("QuizWorkspace connection and availability states", () => {
 
     expect(screen.getByRole("heading", { level: 1, name: "Quiz" })).toBeInTheDocument()
     expect(screen.getByText("Study workspace")).toBeInTheDocument()
-
-    const modes = within(screen.getByRole("navigation", { name: "Quiz modes" }))
-    for (const mode of ["Take Quiz", "Generate", "Create", "Manage", "Results"]) {
-      expect(modes.getByText(mode)).toBeInTheDocument()
-    }
+    expect(screen.queryByRole("navigation", { name: "Quiz modes" })).not.toBeInTheDocument()
   })
 
   it("keeps setup guidance renderable when the setup state registry entry is unavailable", () => {

@@ -58,11 +58,11 @@ export const AddColumnModal: React.FC<AddColumnModalProps> = ({
   }
 
   // Validate column name is unique
-  const validateUniqueName = (_: any, value: string) => {
+  const validateUniqueName = (_: unknown, value: string) => {
     if (!value) return Promise.resolve()
     const trimmed = value.trim().toLowerCase()
     const exists = existingColumns.some(
-      (col) => col.name.toLowerCase() === trimmed
+      (col) => col.name.trim().toLowerCase() === trimmed
     )
     if (exists) {
       return Promise.reject(
@@ -91,6 +91,7 @@ export const AddColumnModal: React.FC<AddColumnModalProps> = ({
           rules={[
             {
               required: true,
+              whitespace: true,
               message: t("dataTables:columnNameRequired", "Please enter a column name")
             },
             {

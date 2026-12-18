@@ -10,7 +10,6 @@ import {
   MODERATION_PLAYGROUND_LEGACY_PATH,
   MODERATION_REVIEW_PATH,
   MODERATION_RULES_PATH,
-  PROTOTYPE_WORKSPACES_PATH,
   RESEARCH_WORKSPACE_PATH,
   REPO2TXT_PATH,
   WORKSPACES_PATH
@@ -104,11 +103,7 @@ const OptionImageGenerationSettings = createSettingsRoute(
   "ImageGenerationSettings"
 )
 // Note: OptionPromptStudio has been unified with OptionPromptsWorkspace (/prompts)
-// The /prompt-studio route now redirects to /prompts?tab=studio
-const OptionSettingsPromptStudio = createSettingsRoute(
-  () => import("~/components/Option/Settings/prompt-studio"),
-  "PromptStudioSettings"
-)
+// Both /prompt-studio and /settings/prompt-studio now redirect to /prompts?tab=studio
 const OptionAdminServer = lazy(() => import("./option-admin-server"))
 const OptionAdminLlamacpp = lazy(() => import("./option-admin-llamacpp"))
 const OptionAdminMlx = lazy(() => import("./option-admin-mlx"))
@@ -176,6 +171,7 @@ const OptionCompanionConversation = lazy(
 const OptionKanbanPlayground = lazy(() => import("./option-kanban-playground"))
 const OptionDataTables = lazy(() => import("./option-data-tables"))
 const OptionCollections = lazy(() => import("./option-collections"))
+const OptionPersonalCollections = lazy(() => import("./option-personal-collections"))
 const OptionSources = lazy(() => import("./option-sources"))
 const OptionSourcesNew = lazy(() => import("./option-sources-new"))
 const OptionSourcesDetail = lazy(() => import("./option-sources-detail"))
@@ -210,7 +206,6 @@ const OptionResearchWorkspace = lazy(() => import("./option-research-workspace")
 const OptionExplainer = lazy(() => import("./option-explainer"))
 const OptionWorkspaces = lazy(() => import("./option-workspaces"))
 const OptionChatWorkspace = lazy(() => import("./option-chat-workspace"))
-const OptionPrototypeWorkspaces = lazy(() => import("./option-prototype-workspaces"))
 const OptionSharedWithMe = lazy(() => import("./option-shared-with-me"))
 const OptionPublicShare = lazy(() => import("./option-public-share"))
 
@@ -307,7 +302,7 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
   {
     kind: "options",
     path: "/settings/prompt-studio",
-    element: <OptionSettingsPromptStudio />,
+    element: <Navigate to="/prompts?tab=studio&settings=1" replace />,
   },
   {
     kind: "options",
@@ -410,6 +405,7 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
     path: "/collections",
     element: <OptionCollections />,
   },
+  { kind: "options", path: "/personal-collections", element: <OptionPersonalCollections /> },
   {
     kind: "options",
     path: "/sources",
@@ -543,11 +539,6 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
     kind: "options",
     path: CHAT_WORKSPACE_PATH,
     element: <OptionChatWorkspace />,
-  },
-  {
-    kind: "options",
-    path: PROTOTYPE_WORKSPACES_PATH,
-    element: <OptionPrototypeWorkspaces />,
   },
   {
     kind: "options",

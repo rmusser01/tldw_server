@@ -17,6 +17,8 @@ class _SQLitePool:
     async def transaction(self):
         yield self._db
 
+    acquire = transaction
+
 
 class _LoggerStub:
     def __init__(self) -> None:
@@ -179,6 +181,72 @@ async def test_run_cleanup_once_prunes_only_idle_archive_sources(tmp_path, monke
         "failed": 0,
     }
     assert pruned_source_ids == [int(archive_idle["id"])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_run_cleanup_once_skips_source_that_becomes_active_after_listing(tmp_path, monkeypatch):
+    cleanup_module = _load_cleanup_service_module()
+    assert cleanup_module is not None
+
+    from tldw_Server_API.app.core.Ingestion_Sources.service import (
+        create_source,
+        ensure_ingestion_sources_schema,
+    )
+
+    meta_db_path = tmp_path / "ingestion_sources.sqlite3"
+    async with aiosqlite.connect(str(meta_db_path)) as db:
+        db.row_factory = aiosqlite.Row
+        await ensure_ingestion_sources_schema(db)
+
+        source = await create_source(
+            db,
+            user_id=1,
+            payload={
+                "source_type": "archive_snapshot",
+                "sink_type": "notes",
+                "policy": "canonical",
+                "config": {},
+            },
+        )
+        source_id = int(source["id"])
+
+        async def _fake_get_db_pool():
+            return _SQLitePool(db)
+
+        real_lock = cleanup_module.lock_archive_source
+
+        async def _activate_before_lock(db_conn, *, source_id: int, user_id: int):
+            await db_conn.execute(
+                "UPDATE ingestion_source_state SET active_job_id = ? WHERE source_id = ?",
+                ("job-concurrent", source_id),
+            )
+            return await real_lock(db_conn, source_id=source_id, user_id=user_id)
+
+        pruned_source_ids: list[int] = []
+
+        async def _fake_prune_archive_source_retention(db_conn, *, source_id: int):
+            del db_conn
+            pruned_source_ids.append(int(source_id))
+
+        monkeypatch.setattr(cleanup_module, "get_db_pool", _fake_get_db_pool, raising=False)
+        monkeypatch.setattr(cleanup_module, "lock_archive_source", _activate_before_lock)
+        monkeypatch.setattr(
+            cleanup_module,
+            "prune_archive_source_retention",
+            _fake_prune_archive_source_retention,
+            raising=False,
+        )
+
+        result = await cleanup_module.run_ingestion_sources_cleanup_once()
+
+    assert result == {
+        "scanned": 1,
+        "pruned": 0,
+        "skipped_active": 1,
+        "failed": 0,
+    }
+    assert pruned_source_ids == []
 
 
 @pytest.mark.asyncio

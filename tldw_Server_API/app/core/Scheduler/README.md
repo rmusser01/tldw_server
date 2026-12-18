@@ -34,12 +34,19 @@ Related Services/DB
 - Per-user schedules DB: tldw_Server_API/app/core/DB_Management/Workflows_Scheduler_DB.py:1
 - Core Scheduler API (internal): tldw_Server_API/app/core/Scheduler/scheduler.py:1
 
+## Migration status
+
+Run `python -m tldw_Server_API.app.core.Scheduler.migrations.migrate status` with `SCHEDULER_DATABASE_URL` or `--database-url`. Status reports a missing database or tasks table, or prints the current task count including zero. It leaves schema initialization to `up`. A failed status query exits with code 1. This includes a SQLite WAL file with a missing shared memory index, which would require creating a file during inspection.
+
 ## Architecture Notes
 
 ### Core Flow
 
-- Internal callers submit work through `Scheduler.submit()` or `submit_batch()`. The scheduler validates idempotency, dependency existence, payload shape, and auth context before adding tasks to the safe write buffer.
+- Internal callers submit work through `Scheduler.submit()` or `submit_batch()`. The scheduler validates dependencies, payload shape, and auth context. A keyed submission returns the admitted task ID for that metadata `user_id` and raw key. SQLite and PostgreSQL commit the row before returning, and each batch entry receives its result in input order. Single submissions without a key use the write buffer.
+- Stop older Scheduler writers before upgrading the shared database. PostgreSQL writers need the new conflict target, while old SQLite writers can recreate the previous global index on startup. Existing keys, IDs, and dependency references survive the migration. See [ADR-155](../../../../Docs/ADR/155-owner-scoped-scheduler-idempotency.md).
+- PostgreSQL writes each task and its external payload in one transaction. On upgrade it requeues legacy pending rows that have never started and have no worker or lease. Future tasks keep their original schedule.
 - The write buffer persists tasks to the configured backend, then the worker pool leases ready tasks, invokes the registered handler from `base/registry.py`, updates status, and releases or reclaims leases.
+- Workflow, Watchlist and ACP cron dispatchers resume the stored cursor within the configured misfire grace period. SQLite and PostgreSQL admit each owner’s UTC occurrence once, including when a queue acknowledgement is lost. Drain older dispatcher versions before rollout and back up the schedule cursor and queue receipts with their respective databases. [Recurring admission decision](../../../../Docs/ADR/305-recurring-cron-admission.md)
 - APScheduler-backed services such as Workflows recurring schedules and Watchlists enqueue task handlers (`workflow_run`, `watchlist_run`) into this core Scheduler; they do not execute workflow business logic themselves.
 - `TaskAuthorizer` and `AuthContext` are part of the task metadata path and guard cancellation or administrative operations.
 
@@ -47,6 +54,8 @@ Related Services/DB
 
 - Backend choice comes from `config.py` and `backends/`: SQLite and Postgres are durable, while memory backend support is for tests and local utilities.
 - Leases, task status, dependency edges, idempotency keys, payloads, and auth metadata are backend state, not worker-local state.
+- Direct backend workers must pass the lease ID from their own `dequeue_atomic()` result to `ack()` and `nack()`. A missing or superseded lease returns `False`, even when the worker name matches. Lease expiry makes work eligible for reclaim. Reclaim revokes the token. Keep the original token for the lifetime of each attempt, including shutdown. Administrative cancellation uses `Scheduler.cancel_task()`.
+- SQLite compares scheduled work, task expiry and lease deadlines as UTC instants at microsecond precision, including historical space-separated timestamps and explicit offsets.
 - Leader election and the lease reaper coordinate cleanup and single-actor duties across processes.
 
 ### Security And Operations
@@ -54,6 +63,12 @@ Related Services/DB
 - Scheduler is for internal orchestration with dependency handling. Use Jobs for new user-facing background work that needs admin controls, quotas, or queue visibility.
 - Handlers must be idempotent because retries, lease expiry, or process restarts can re-run work after partial progress.
 - Batch submission is the safer path when tasks reference each other because dependency and idempotency validation are evaluated before enqueueing the group.
+
+### Shutdown and cancellation
+
+`Scheduler.stop()` waits for buffered submissions to finish before disconnecting. If a write loses its acknowledgment, the buffer looks up the original task IDs and retries only missing entries. This also applies to emergency backup recovery. A failed final drain keeps the existing three attempts and backup path, then reports the failure. The memory backend retains tasks only for the lifetime of its connection.
+
+`wait_for_task()` returns completed, failed, dead and cancelled tasks. For a locally buffered ID, it waits for the normal batch flush and then polls the stored task. Waiting never forces an early flush. Cancellation becomes visible on the next poll. Unknown IDs and elapsed timeouts return `None`. The timeout covers the buffer wait and database reads.
 
 ### Extension Checklist
 
@@ -69,7 +84,7 @@ Related Services/DB
   - Backends: `backends/{sqlite_backend,postgresql_backend,memory_backend}.py`; constructed via `create_backend` and `BackendManager`.
   - Registry: `base/registry.py` registers task handlers (e.g., `workflow_run`, `watchlist_run`).
 - Data flow (submit)
-  - `submit()` → prepare task (idempotency, dependencies, auth) → buffer add → backend persist → worker pickup → handler execution → status update.
+  - `submit()` validates the task and sends keyed admissions directly to the backend. The write buffer batches unkeyed single submissions before worker pickup.
   - `submit_batch()` validates all tasks atomically before enqueue.
 - Concurrency & safety
   - Leases for running tasks with periodic reaper; write buffer flush, crash recovery on startup; leader election for single‑actor duties.

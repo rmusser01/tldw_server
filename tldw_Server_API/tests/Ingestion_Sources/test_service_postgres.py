@@ -304,3 +304,51 @@ async def test_ingestion_sources_service_round_trip_is_owner_isolated_in_postgre
         await delete_source_snapshot(db, snapshot_id=int(snapshot["id"]))
         assert await list_source_artifacts(db, source_id=source_a_id) == []
         assert await list_source_snapshots(db, source_id=source_a_id) == []
+
+
+@pytest.mark.asyncio
+async def test_archive_queue_handoff_and_source_lock_on_postgres(test_db_pool):
+    from tldw_Server_API.app.core.Ingestion_Sources import service
+
+    async with test_db_pool.transaction() as db:
+        await service.ensure_ingestion_sources_schema(db)
+        source = await service.create_source(db, user_id=7, payload={
+            "source_type": "archive_snapshot", "sink_type": "notes", "config": {},
+        })
+        sid = source["id"]
+        stage = await service.create_source_snapshot(db, source_id=sid, snapshot_kind="archive_snapshot",
+                                                    status="pending_enqueue", summary={"upload_job": True})
+    async with test_db_pool.transaction() as db:
+        [intent] = await service.pending_archive_uploads(db)
+        assert intent == {"user_id": 7, "source_id": sid, "snapshot_id": stage["id"]}
+        assert not await service.lock_archive_source(db, source_id=sid, user_id=8)
+        assert (await service.lock_archive_source(db, source_id=sid, user_id=7))["id"] == sid
+        await service.acknowledge_archive_enqueue(db, source_id=sid, snapshot_id=stage["id"])
+        assert await service.get_latest_legacy_archive_stage(db, source_id=sid) is None
+        legacy = await service.create_source_snapshot(db, source_id=sid, snapshot_kind="archive_snapshot",
+                                                     status="staged", summary={})
+        assert (await service.get_latest_legacy_archive_stage(db, source_id=sid))["id"] == legacy["id"]
+        latest = await service.archive_uploads_for_reconciliation(db, before_id=None, limit=1)
+        assert latest == [{"user_id": 7, "source_id": sid, "snapshot_id": legacy["id"]}]
+        assert await service.archive_uploads_for_reconciliation(db, before_id=legacy["id"], limit=1) == [intent]
+        await service.update_source_snapshot(db, snapshot_id=stage["id"], status="success")
+        await service.acknowledge_archive_enqueue(db, source_id=sid, snapshot_id=stage["id"])
+        assert (await service.get_source_snapshot_by_id(db, snapshot_id=stage["id"]))["status"] == "success"
+
+
+@pytest.mark.asyncio
+async def test_legacy_archive_snapshot_after_full_modern_page(test_db_pool) -> None:
+    """Legacy worker lookup advances past a full page of newer bound uploads."""
+    from tldw_Server_API.app.core.Ingestion_Sources import service
+
+    async with test_db_pool.transaction() as db:
+        await service.ensure_ingestion_sources_schema(db)
+        source = await service.create_source(
+            db, user_id=7, payload={"source_type": "archive_snapshot", "sink_type": "notes", "config": {}}
+        )
+        stage = {"source_id": source["id"], "snapshot_kind": "archive_snapshot", "status": "staged"}
+        legacy = await service.create_source_snapshot(db, **stage)
+        for _ in range(32):
+            await service.create_source_snapshot(db, **stage, summary={"upload_job": True})
+        found = await service.get_latest_legacy_archive_stage(db, source_id=source["id"])
+        assert found["id"] == legacy["id"]

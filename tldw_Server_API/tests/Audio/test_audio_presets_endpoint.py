@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 from fastapi import FastAPI
@@ -9,9 +12,10 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.endpoints.audio import audio_presets
 from tldw_Server_API.app.api.v1.endpoints.audio.audio import router as audio_router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.TTS.gateway_config import normalize_gateway_specs
 
@@ -27,13 +31,20 @@ class PresetClient:
 
 
 @pytest.fixture
-def preset_client(monkeypatch, tmp_path: Path):
+def preset_client(monkeypatch, tmp_path: Path, request):
     monkeypatch.setenv("TEST_MODE", "true")
     monkeypatch.setenv("AUTH_MODE", "single_user")
     monkeypatch.setenv("SINGLE_USER_API_KEY", "test-api-key-1234567890")
     monkeypatch.setenv("SINGLE_USER_FIXED_ID", "1")
 
-    db = MediaDatabase(db_path=str(tmp_path / "Media_DB_v2.db"), client_id="audio-preset-tests")
+    backend = None
+    if getattr(request, "param", None) == "postgres":
+        backend = request.getfixturevalue("pg_restricted_backend")
+    db = MediaDatabase(
+        db_path=str(tmp_path / "Media_DB_v2.db"),
+        client_id="audio-preset-tests",
+        backend=backend,
+    )
     current_user_id = [1]
 
     async def _user():
@@ -166,19 +177,56 @@ def test_audio_presets_reject_duplicate_and_null_names(preset_client: PresetClie
     assert null_name.status_code == 400
 
 
-@pytest.mark.unit
-def test_audio_presets_enforce_per_user_limit(monkeypatch, preset_client: PresetClient):
-    from tldw_Server_API.app.api.v1.endpoints.audio import audio_presets
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "preset_client", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True
+)
+def test_audio_presets_reserve_the_last_owner_slot(monkeypatch, preset_client: PresetClient):
+    db, client = preset_client.db, preset_client.client
+    url = "/api/v1/audio/presets"
+    with db.transaction():
+        default = db.create_audio_preset(user_id="1", kind="tts", name="Default", is_default=True)
+        for index in range(198):
+            db.create_audio_preset(user_id="1", kind="stt", name=f"Saved {index}")
 
-    monkeypatch.setattr(audio_presets, "_MAX_AUDIO_PRESETS_PER_USER", 1)
-    client = preset_client.client
+    # Both HTTP requests arrive at the write transaction while the owner has 199 rows.
+    ready = Barrier(2)
+    transaction = db.transaction
+    connections = []
 
-    first = client.post("/api/v1/audio/presets", json=_tts_payload(name="First preset"))
-    assert first.status_code == 201
+    @contextmanager
+    def paired_transactions():
+        ready.wait(timeout=15)
+        with transaction() as connection:
+            connections.append(connection)
+            # PostgreSQL can open both transactions before either starts admission.
+            if db.backend_type == BackendType.POSTGRESQL:
+                ready.wait(timeout=15)
+            yield connection
 
-    second = client.post("/api/v1/audio/presets", json=_tts_payload(name="Second preset"))
-    assert second.status_code == 409
-    assert "limit reached" in second.json()["detail"]
+    def create(name):
+        return client.post(url, json=_tts_payload(name=name, is_default=False))
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+        patch.setattr(db, "transaction", paired_transactions)
+        responses = list(pool.map(create, ["Left", "Right"]))
+
+    assert sorted(response.status_code for response in responses) == [201, 409]
+    assert len(connections) == 2 and connections[0] is not connections[1]
+    winner = next(response.json() for response in responses if response.status_code == 201)
+    loser = next(response.json() for response in responses if response.status_code == 409)
+    assert "200 per user" in loser["detail"]
+    assert client.get(url, params={"limit": 1}).json()["total"] == 200
+    with pytest.raises(ConflictError, match="limit reached"):
+        db.create_audio_preset(user_id="1", kind="tts", name="Rejected default", is_default=True)
+    assert db.get_audio_preset(user_id="1", preset_id=default["id"])["is_default"]
+
+    preset_client.as_user(2)
+    assert create("Independent owner").status_code == 201
+    preset_client.as_user(1)
+    assert client.delete(f"{url}/{winner['id']}").status_code == 204
+    assert create("Reused slot").status_code == 201
+    assert db.count_audio_presets(user_id="1") == 200
 
 
 @pytest.mark.unit
@@ -272,6 +320,80 @@ def test_audio_presets_reject_unknown_kind_and_secret_config_keys(
     assert secret_aliases.status_code == 422
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("field", ["config", "capability_assumptions"])
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_preset_rejects_nested_credentials_before_write(
+    preset_client: PresetClient, field: str, method: str
+) -> None:
+    client, db = preset_client.client, preset_client.db
+    url = "/api/v1/audio/presets"
+    existing = db.create_audio_preset(user_id="1", kind="tts", name="Existing")
+    metadata = {field: {"backends": [{"hints": [{"Client-Secret": "synthetic-value"}]}]}}
+
+    if method == "PATCH":
+        response = client.patch(f"{url}/{existing['id']}", json={"name": "Changed", **metadata})
+    else:
+        response = client.post(url, json=_tts_payload(**metadata))
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", field]
+    assert "synthetic-value" not in response.text
+    assert db.list_audio_presets(user_id="1") == [existing]
+
+
+@pytest.mark.integration
+def test_preset_missing_field_error_never_echoes_nested_metadata(preset_client: PresetClient) -> None:
+    response = preset_client.client.post(
+        "/api/v1/audio/presets",
+        json={"kind": "tts", "capability_assumptions": {"apiKey": "synthetic-value"}},
+    )
+    assert response.status_code == 422
+    assert "synthetic-value" not in response.text
+
+
+@pytest.mark.integration
+def test_preset_capability_hints_round_trip_on_create_and_patch(preset_client: PresetClient) -> None:
+    client = preset_client.client
+    url = "/api/v1/audio/presets"
+    hints = {"backends": [{"formats": ["mp3"], "max_tokens": 200, "requires_api_key": True}]}
+    response = client.post(url, json=_tts_payload(capability_assumptions=hints))
+    assert response.status_code == 201
+    assert response.json()["capability_assumptions"] == hints
+    updated = {"providers": [{"stream": True, "voice_count": 4}]}
+    response = client.patch(f"{url}/{response.json()['id']}", json={"capability_assumptions": updated})
+    assert response.status_code == 200
+    assert client.get(url).json()["items"][0]["capability_assumptions"] == updated
+
+
+@pytest.mark.integration
+def test_legacy_preset_filters_credentials_until_explicit_cleanup(preset_client: PresetClient) -> None:
+    client, db = preset_client.client, preset_client.db
+    url = "/api/v1/audio/presets"
+    row = db.create_audio_preset(
+        user_id="1",
+        kind="tts",
+        name="Legacy",
+        config={"provider": "local", "Auth Token": "synthetic-value"},
+        capability_assumptions={"models": [{"name": "voice", "apiKey": {"value": "synthetic-value"}}]},
+    )
+    path = f"{url}/{row['id']}"
+    listed = client.get(url).json()["items"][0]
+    validated = client.post(f"{path}/validate").json()["preset"]
+    renamed = client.patch(path, json={"name": "Renamed"}).json()
+    for preset in (listed, validated, renamed):
+        assert preset["config"] == {"provider": "local"}
+        assert preset["capability_assumptions"] == {"models": [{"name": "voice"}]}
+
+    original = db.get_audio_preset(user_id="1", preset_id=row["id"])
+    assert original["config"] == row["config"]
+    assert original["capability_assumptions"] == row["capability_assumptions"]
+    clean = {key: listed[key] for key in ("config", "capability_assumptions")}
+    assert client.patch(path, json=clean).status_code == 200
+    stored = db.get_audio_preset(user_id="1", preset_id=row["id"])
+    assert {key: stored[key] for key in clean} == clean
+
+
 @pytest.mark.unit
 def test_gateway_tts_preset_round_trips_config_resolved_identity(
     preset_client: PresetClient,
@@ -293,8 +415,7 @@ def test_gateway_tts_preset_round_trips_config_resolved_identity(
         },
     )
     monkeypatch.setattr(
-        audio_presets,
-        "get_tts_config_manager",
+        "tldw_Server_API.app.core.TTS.tts_config.get_tts_config_manager",
         lambda: type("Manager", (), {"get_gateway_specs": lambda self: specs})(),
     )
 
@@ -351,8 +472,7 @@ def test_gateway_tts_preset_rejects_route_authority_fields(
         },
     )
     monkeypatch.setattr(
-        audio_presets,
-        "get_tts_config_manager",
+        "tldw_Server_API.app.core.TTS.tts_config.get_tts_config_manager",
         lambda: type("Manager", (), {"get_gateway_specs": lambda self: specs})(),
     )
 
@@ -369,3 +489,81 @@ def test_gateway_tts_preset_rejects_route_authority_fields(
     )
 
     assert response.status_code == 422
+
+
+MIX = {
+    "kind": "voice_mix",
+    "name": "Grace",
+    "config": {
+        "provider": "kokoro",
+        "voices": [{"id": "af_nicole", "weight": 1}, {"id": "af_aoede", "weight": 0.2}],
+        "speed": 0.9,
+    },
+}
+
+
+def test_voice_mix_preset_round_trips(preset_client):
+    r = preset_client.client.post("/api/v1/audio/presets", json=MIX)
+    assert r.status_code == 201, r.text
+    assert r.json()["config"]["voices"][1] == {"id": "af_aoede", "weight": 0.2}
+    listed = preset_client.client.get("/api/v1/audio/presets", params={"kind": "voice_mix"}).json()
+    assert [p["name"] for p in listed["items"]] == ["Grace"]
+
+
+@pytest.mark.parametrize(
+    "voices",
+    [
+        [],
+        [{"id": "jf_alpha", "weight": 1}],
+        [{"id": "af_bella", "weight": 0}],
+        [{"id": "af_bella", "weight": 101}],
+        [{"id": "af_bella(0.5)+af_nicole", "weight": 1}],
+        [{"weight": 1}],
+        [{"id": 7, "weight": 1}],
+        [{"id": "af_bella", "weight": 1}] * 2,
+    ],
+)
+def test_voice_mix_rejects_bad_voices(preset_client, voices):
+    body = {**MIX, "config": {**MIX["config"], "voices": voices}}
+    assert preset_client.client.post("/api/v1/audio/presets", json=body).status_code == 422
+
+
+@pytest.mark.parametrize("speed", [0.4, 2.5, "fast"])
+def test_voice_mix_rejects_bad_speed(preset_client, speed):
+    body = {**MIX, "config": {**MIX["config"], "speed": speed}}
+    assert preset_client.client.post("/api/v1/audio/presets", json=body).status_code == 422
+
+
+def test_voice_mix_drops_unknown_keys_and_defaults_speed(preset_client):
+    cfg = {"voices": MIX["config"]["voices"], "junk": 1}
+    r = preset_client.client.post("/api/v1/audio/presets", json={**MIX, "config": cfg})
+    assert r.status_code == 201, r.text
+    assert r.json()["config"] == {
+        "provider": "kokoro",
+        "voices": [{"id": "af_nicole", "weight": 1.0}, {"id": "af_aoede", "weight": 0.2}],
+        "speed": 1.0,
+    }
+
+
+def test_voice_mix_cannot_be_default(preset_client):
+    assert preset_client.client.post("/api/v1/audio/presets", json={**MIX, "is_default": True}).status_code == 422
+
+
+def test_voice_mix_cannot_be_made_default_by_patch(preset_client):
+    c = preset_client.client
+    made = c.post("/api/v1/audio/presets", json=MIX).json()
+    assert c.patch(f"/api/v1/audio/presets/{made['id']}", json={"is_default": True}).status_code == 422
+
+
+def test_voice_mix_patch_config_is_validated(preset_client):
+    c = preset_client.client
+    made = c.post("/api/v1/audio/presets", json=MIX).json()
+    r = c.patch(f"/api/v1/audio/presets/{made['id']}", json={"config": {"voices": []}})
+    assert r.status_code == 422
+
+
+def test_voice_mix_rename_to_existing_name_conflicts(preset_client):
+    c = preset_client.client
+    c.post("/api/v1/audio/presets", json=MIX)
+    other = c.post("/api/v1/audio/presets", json={**MIX, "name": "Kate"}).json()
+    assert c.patch(f"/api/v1/audio/presets/{other['id']}", json={"name": "Grace"}).status_code == 409

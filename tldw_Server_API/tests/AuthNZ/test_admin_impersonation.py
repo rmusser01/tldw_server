@@ -75,12 +75,11 @@ def _install_endpoint_stubs(
             raise audit_error
 
     monkeypatch.setattr(
-        admin_impersonation,
-        "AuthnzUsersRepo",
+        "tldw_Server_API.app.core.AuthNZ.repos.users_repo.AuthnzUsersRepo",
         SimpleNamespace(from_pool=_from_pool),
     )
     monkeypatch.setattr(app_services(), "jwt_service", _StubJWTService())
-    monkeypatch.setattr(admin_impersonation, "_emit_admin_account_audit_event", _emit, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.services.admin_audit_service.emit_admin_account_audit_event", _emit, raising=False)
     return jwt_calls, audit_calls
 
 
@@ -160,6 +159,8 @@ class TestCreateImpersonationToken:
         assert result.impersonated_user_id == 42
         claims = jwt.get_unverified_claims(result.token)
         assert int(claims["exp"]) - int(claims["iat"]) == 15 * 60
+        issued_at = jwt_calls[0].pop("issued_at")
+        assert issued_at.tzinfo is not None and issued_at.utcoffset() == timedelta(0)
         assert jwt_calls == [
             {
                 "user_id": 42,
@@ -269,8 +270,7 @@ class TestCreateImpersonationToken:
             raise RuntimeError("impersonation backend exploded at /private/impersonation.db")
 
         monkeypatch.setattr(
-            admin_impersonation,
-            "AuthnzUsersRepo",
+            "tldw_Server_API.app.core.AuthNZ.repos.users_repo.AuthnzUsersRepo",
             SimpleNamespace(from_pool=_failing_from_pool),
         )
 

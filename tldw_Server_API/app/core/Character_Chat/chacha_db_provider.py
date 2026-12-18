@@ -9,6 +9,7 @@ layer's ChaCha dependency module maps them to HTTP; any other ``ValueError`` is 
 import asyncio
 import json
 import sqlite3
+from concurrent.futures import Future
 from functools import partial
 from pathlib import Path
 from typing import Any, Optional
@@ -23,6 +24,7 @@ from tldw_Server_API.app.core.Character_Chat.constants import (
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management import sqlite_policy
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.chacha.runtime import (
     _CHACHA_CORRUPTION_ERROR_DETAIL,
@@ -179,13 +181,13 @@ def create_and_prepare_chacha_db(user_id: int, client_id: str) -> CharactersRAGD
     affected_db = _sanitize_chacha_db_identifier(user_id, db_path)
     logger.info("Initializing CharactersRAGDB instance for user {} ({})", user_id, affected_db)
     try:
-        _verify_existing_chacha_db_integrity(db_path, user_id=user_id)
+        db_instance = CharactersRAGDB(
+            db_path=str(db_path), client_id=str(client_id), owner_user_id=str(user_id),
+            sqlite_preflight=partial(_verify_existing_chacha_db_integrity, user_id=user_id),
+        )
     except ChaChaDatabaseCorruptionError:
         logger.error("ChaChaNotes DB corruption preflight failed for user {} ({})", user_id, affected_db)
         raise
-    db_instance = CharactersRAGDB(
-        db_path=str(db_path), client_id=str(client_id), owner_user_id=str(user_id),
-    )
     _apply_sqlite_tuning(db_instance)
     from tldw_Server_API.app.core.Visual_Identities.builtin_pixel_migu import ensure_pixel_migu_character
 
@@ -209,35 +211,80 @@ def create_and_prepare_chacha_db(user_id: int, client_id: str) -> CharactersRAGD
 # --- Default-character seeding ---
 
 
-async def _ensure_default_character_async(db_instance: CharactersRAGDB, user_id: int) -> None:
+def _schedule_default_character_ensure(db_instance: CharactersRAGDB, user_id: int) -> None:
+    """Submit at most one seed worker per cached facade, including concurrent request loops."""
     runtime = get_chacha_runtime()
-    loop = asyncio.get_running_loop()
+    state = getattr(db_instance, "default_character_state", None)
+    if state is None:
+        task = asyncio.create_task(_ensure_default_character_async(db_instance, user_id))
+        runtime.track(task)
+        return
     try:
-        future = loop.run_in_executor(runtime.executor(), _ensure_default_character_owned, db_instance)
-        runtime.track(future)
-        await asyncio.wait_for(
-            asyncio.shield(future),
-            timeout=5,
+        worker = state.start(
+            DEFAULT_CHARACTER_NAME, lambda: runtime.executor().submit(_ensure_default_character_owned, db_instance)
         )
-        runtime.count("default_char_ensures")
+    except RuntimeError as e:
+        runtime.count("default_char_failures")
+        logger.warning("Error ensuring default character ({}); will retry.", type(e).__name__)
+        return
+    if worker is None:
+        return
+
+    def on_cancel(observer: asyncio.Task) -> None:
+        # A task cancelled before its first step never runs the coroutine's finally block.
+        if observer.cancelled():
+            state.finish(worker, None)
+
+    try:
+        task = asyncio.create_task(_ensure_default_character_async(db_instance, user_id, worker=worker))
+    except Exception:
+        state.finish(worker, None)
+        raise
+    task.add_done_callback(on_cancel)
+    runtime.track(task)
+
+
+async def _ensure_default_character_async(
+    db_instance: CharactersRAGDB, user_id: int, *, worker: Future[int | None] | None = None,
+) -> None:
+    """Observe a seed attempt without cancelling the underlying write on timeout."""
+    runtime = get_chacha_runtime()
+    character_id = None
+    try:
+        if worker is None:
+            future = asyncio.get_running_loop().run_in_executor(
+                runtime.executor(), _ensure_default_character_owned, db_instance
+            )
+        else:
+            future = asyncio.wrap_future(worker)
+        runtime.track(future)
+        # Only the notification has a deadline. Always consume the underlying worker's
+        # exception, even if the observer has already timed out or been cancelled.
+        settled = asyncio.get_running_loop().create_future()
+
+        def on_settled(done: asyncio.Future) -> None:
+            if not done.cancelled():
+                done.exception()
+            if not settled.done():
+                settled.set_result(None)
+
+        future.add_done_callback(on_settled)
+        await asyncio.wait_for(settled, timeout=5)
+        character_id = future.result()
+        if character_id:
+            runtime.count("default_char_ensures")
+        else:
+            runtime.count("default_char_failures")
+            logger.warning("Soft-failed ensuring default character for user {}; will retry.", user_id)
     except asyncio.TimeoutError:
         runtime.count("default_char_failures")
-        logger.warning(f"Timed out ensuring default character for user {user_id}; will retry on next access.")
-    except (
-        CharactersRAGDBError,
-        SchemaError,
-        InputError,
-        ConflictError,
-        sqlite3.Error,
-        OSError,
-        RuntimeError,
-        ValueError,
-    ) as e:
+        logger.warning("Timed out ensuring default character for user {}; will retry.", user_id)
+    except (BackendDatabaseError, CharactersRAGDBError, sqlite3.Error, OSError, RuntimeError, TypeError, ValueError) as e:
         runtime.count("default_char_failures")
-        logger.warning(
-            "Error ensuring default character ({}); continuing; will retry on next access.",
-            type(e).__name__,
-        )
+        logger.warning("Error ensuring default character ({}); will retry.", type(e).__name__)
+    finally:
+        if worker is not None:
+            db_instance.default_character_state.finish(worker, character_id)
 
 
 @chacha_operation(independent=True)
@@ -253,10 +300,9 @@ def ensure_default_character(db_instance: CharactersRAGDB) -> Optional[int]:
     """
     try:
         db_instance.ensure_character_tables_ready()
-        default_char = db_instance.get_character_card_by_name(DEFAULT_CHARACTER_NAME)
-        if default_char:
-            logger.debug(f"Default character '{DEFAULT_CHARACTER_NAME}' already exists with ID: {default_char['id']}.")
-            return default_char["id"]
+        default_id = db_instance.character_store.active_id_by_name(DEFAULT_CHARACTER_NAME)
+        if default_id:
+            return default_id
         else:
             logger.info(f"Default character '{DEFAULT_CHARACTER_NAME}' not found. Creating now...")
             card_data = {
@@ -289,12 +335,12 @@ def ensure_default_character(db_instance: CharactersRAGDB) -> Optional[int]:
                     f"Failed to create default character '{DEFAULT_CHARACTER_NAME}'. add_character_card returned None."
                 )
                 return None
-    except ConflictError as e:  # Should only happen if get_character_card_by_name had an issue or race condition
+    except ConflictError as e:
         logger.warning("Conflict error while ensuring default character ({}); re-fetching.", type(e).__name__)
         # Re-fetch, as it might have been created by another thread.
-        refetched_char = db_instance.get_character_card_by_name(DEFAULT_CHARACTER_NAME)
-        if refetched_char:
-            return refetched_char["id"]
+        refetched_id = db_instance.character_store.active_id_by_name(DEFAULT_CHARACTER_NAME)
+        if refetched_id:
+            return refetched_id
         logger.error("Still could not get/create default character after conflict ({})", type(e).__name__)
         return None
     except (CharactersRAGDBError, SchemaError, InputError) as e:
@@ -375,9 +421,8 @@ async def get_chacha_db_for_user_id(user_id: int, client_id: str | None = None) 
     if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
         raise InvalidChaChaOwnerError()
     db_instance = await _open(user_id, client_id)
-    runtime = get_chacha_runtime()
-    if not runtime.shutting_down:
-        runtime.track(asyncio.create_task(_ensure_default_character_async(db_instance, user_id)))
+    if not get_chacha_runtime().shutting_down:
+        _schedule_default_character_ensure(db_instance, user_id)
     return db_instance
 
 
@@ -398,9 +443,8 @@ async def warm_chacha_db_for_user(user_id: int, client_id: str | None = None) ->
         return
     try:
         db_instance = await _open(user_id, client_id)
-        runtime = get_chacha_runtime()
-        runtime.count("warm_startups")
-        runtime.track(asyncio.create_task(_ensure_default_character_async(db_instance, user_id)))
+        get_chacha_runtime().count("warm_startups")
+        _schedule_default_character_ensure(db_instance, user_id)
     # The runtime's errors are RuntimeErrors.
     except (OSError, RuntimeError, ValueError, TypeError) as e:
         logger.warning("Warm-up for ChaChaNotes failed ({})", type(e).__name__)

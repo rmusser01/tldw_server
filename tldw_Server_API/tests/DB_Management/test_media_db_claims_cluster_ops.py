@@ -408,3 +408,22 @@ def test_add_claim_to_cluster_rebind_and_preserve_assignment_and_version_bump(
         assert int(cluster_row["cluster_version"]) == 2
     finally:
         db.close_connection()
+
+
+def test_list_claim_cluster_ids_for_media_groups_by_media(tmp_path: Path) -> None:
+    db = _make_db(tmp_path, "cluster-ids-for-media.db")
+    try:
+        first_media, first_claim = _add_media_with_claim(db, title="One", content="One body", claim_text="Rates rose")
+        second_media, second_claim = _add_media_with_claim(db, title="Two", content="Two body", claim_text="Rates went up")
+        third_media, _ = _add_media_with_claim(db, title="Three", content="Three body", claim_text="Alone")
+        shared = db.create_claim_cluster(user_id="1", canonical_claim_text="Rates rose")["id"]
+        db.add_claim_to_cluster(cluster_id=shared, claim_id=first_claim)
+        db.add_claim_to_cluster(cluster_id=shared, claim_id=second_claim)
+
+        assert db.list_claim_cluster_ids_for_media([first_media, second_media, third_media]) == {
+            first_media: {shared},
+            second_media: {shared},
+        }
+        assert db.list_claim_cluster_ids_for_media([]) == {}
+    finally:
+        db.close_connection()

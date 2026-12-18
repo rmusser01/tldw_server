@@ -13,8 +13,23 @@ from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._commo
     is_unique_violation,
     json_or_none,
 )
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.lineage import (
+    inherited_family,
+    lock_repair_projects,
+)
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError, DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.retry_policy import run_with_contention_retry
+
+
+def experiment_identity(prompt: dict) -> dict:
+    """Expose the provenance of experimental versions without their training answers."""
+    examples = prompt.get("few_shot_examples")
+    if not isinstance(examples, list):
+        return {}
+    for item in examples:
+        if isinstance(item, dict) and item.get("variant") in ("original_examples", "rewrite_examples"):
+            return {"experiment_variant": item["variant"], "experiment_uuid": item.get("optimization_uuid")}
+    return {}
 
 
 class PromptsRepository:
@@ -35,6 +50,7 @@ class PromptsRepository:
         owner_params = (str(tenant),) if tenant is not None else ()
         try:
             with db._write_lock, db.transaction() as conn:
+                lock_repair_projects(db, conn)
                 cursor = db._cursor_exec(
                     conn,
                     "SELECT id, uuid FROM prompt_studio_prompts WHERE (uuid LIKE ? OR uuid LIKE ? "  # nosec B608 - Only a fixed owner clause is appended; all values are parameters.
@@ -102,14 +118,17 @@ class PromptsRepository:
                 uuid, project_id, signature_id, version_number, name, system_prompt,
                 user_prompt, prompt_format, prompt_schema_version, prompt_definition,
                 few_shot_examples, modules_config, parent_version_id,
-                change_description, client_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                change_description, client_id, family_uuid
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING *
         """
 
         def _insert() -> dict[str, Any]:
             with db._write_lock, db.transaction() as conn:
-                cursor = db._cursor_exec(conn, insert_sql, payload)
+                family = prompt_uuid
+                if parent_version_id is not None:
+                    family = inherited_family(db, conn, project_id, parent_version_id)
+                cursor = db._cursor_exec(conn, insert_sql, (*payload, family))
                 row = cursor.fetchone()
                 return db._row_to_dict(cursor, row) if row else {}
 
@@ -155,7 +174,10 @@ class PromptsRepository:
         """
         if not include_deleted:
             query += " AND p.deleted = FALSE"
-        return self._get_one(query, prompt_id)
+        row = self._get_one(query, prompt_id)
+        if row:
+            row.update(experiment_identity(row))
+        return row
 
     def list(
         self,
@@ -181,6 +203,9 @@ class PromptsRepository:
             total_row = count_cursor.fetchone()
             cursor = db._execute(list_sql, (project_id, per_page, (page - 1) * per_page))
             rows = [db._row_to_dict(cursor, row) for row in cursor.fetchall() if row]
+            for prompt in rows:
+                if identity := experiment_identity(prompt):
+                    prompt.update(identity, few_shot_examples=None)
             return (int(total_row[0]) if total_row and total_row[0] is not None else 0), rows
 
         try:
@@ -196,6 +221,69 @@ class PromptsRepository:
                 "total_pages": (total + per_page - 1) // per_page,
             },
         }
+
+    def list_family(
+        self, project_id: int, family_uuid: str, *, page: int = 1, per_page: int = 20
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Return live version summaries in immutable insertion order."""
+        if page < 1 or per_page < 1:
+            raise InputError("Page and per_page must be positive.")
+        db = self.session
+        where = " FROM prompt_studio_prompts WHERE project_id = ? AND family_uuid = ? AND deleted = FALSE"
+        params = (project_id, family_uuid)
+        try:
+            count = db._execute("SELECT COUNT(*)" + where, params).fetchone()[0]
+            cursor = db._execute(
+                "SELECT id, uuid, name, version_number, parent_version_id, family_uuid, few_shot_examples"
+                + where
+                + " ORDER BY id LIMIT ? OFFSET ?",
+                (*params, per_page, (page - 1) * per_page),
+            )
+            rows = [db._row_to_dict(cursor, row) for row in cursor.fetchall()]
+            for row in rows:
+                row.update(experiment_identity(row))
+                row.pop("few_shot_examples", None)
+            return rows, int(count)
+        except DB_ERRORS as exc:
+            raise DatabaseError("Failed to list the Prompt Studio family") from exc
+
+    def delete(self, prompt_id: int, *, hard_delete: bool = False) -> bool:
+        db = self.session
+        if hard_delete:
+            sql = "DELETE FROM prompt_studio_prompts WHERE id = ? RETURNING uuid"
+        else:
+            sql = (
+                "UPDATE prompt_studio_prompts SET deleted = TRUE, deleted_at = CURRENT_TIMESTAMP"
+                " WHERE id = ? AND deleted = FALSE RETURNING uuid"
+            )
+
+        def _delete() -> Optional[str]:
+            with db._write_lock, db.transaction() as conn:
+                if hard_delete:
+                    # Detach nullable foreign keys without ON DELETE SET NULL before hard deletion.
+                    db._cursor_exec(
+                        conn,
+                        "UPDATE prompt_studio_prompts SET parent_version_id = NULL WHERE parent_version_id = ?",
+                        (prompt_id,),
+                    )
+                    db._cursor_exec(
+                        conn,
+                        "UPDATE prompt_studio_optimizations SET optimized_prompt_id = NULL WHERE optimized_prompt_id = ?",
+                        (prompt_id,),
+                    )
+                row = db._cursor_exec(conn, sql, (prompt_id,)).fetchone()
+                if not row:
+                    return None
+                return row["uuid"] if isinstance(row, dict) else row[0]
+
+        try:
+            prompt_uuid = run_with_contention_retry(_delete)
+        except DB_ERRORS as exc:
+            raise DatabaseError(f"Failed to delete prompt {prompt_id}: {exc}") from exc  # noqa: TRY003
+        if prompt_uuid is None:
+            return False
+        db._log_sync_event("prompt_studio_prompt", prompt_uuid, "delete", {"hard": hard_delete})
+        return True
 
     def ensure_stub(
         self,
@@ -215,11 +303,12 @@ class PromptsRepository:
             with db._write_lock, db.transaction() as conn:
                 if db._cursor_exec(conn, "SELECT 1 FROM prompt_studio_prompts WHERE id = ?", (prompt_id,)).fetchone():
                     return
+                root_uuid = str(uuid.uuid4())
                 db._cursor_exec(
                     conn,
-                    "INSERT OR IGNORE INTO prompt_studio_prompts (id, uuid, project_id, version_number, name, client_id)"
-                    " VALUES (?, ?, ?, 1, ?, ?)",
-                    (params[0], str(uuid.uuid4()), *params[1:]),
+                    "INSERT OR IGNORE INTO prompt_studio_prompts "
+                    "(id, uuid, family_uuid, project_id, version_number, name, client_id) VALUES (?, ?, ?, ?, 1, ?, ?)",
+                    (params[0], root_uuid, root_uuid, *params[1:]),
                 )
                 if db.backend_type == BackendType.POSTGRESQL:
                     # An explicit id does not advance the serial sequence; without this the

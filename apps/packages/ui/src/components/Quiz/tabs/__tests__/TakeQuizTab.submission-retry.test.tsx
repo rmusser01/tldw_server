@@ -325,4 +325,42 @@ describe("TakeQuizTab submission retry recovery", () => {
     })
     expect(screen.getByText("Time expired. Submission pending retry.")).toBeInTheDocument()
   }, 15000)
+
+  it("submits the latest answer once when the real timed attempt reaches its deadline", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-02-18T10:00:00Z"))
+    const { useQuizTimer: useActualTimer } = await vi.importActual<typeof import("../../hooks/useQuizTimer")>("../../hooks/useQuizTimer")
+    let renders = 0
+    vi.mocked(useQuizTimer).mockImplementation(function useBoundedTimer(options) {
+      // Fail a render loop immediately, even though the simulated clock is frozen.
+      if (++renders > 60) throw new Error("Timed attempt did not settle")
+      return useActualTimer(options)
+    })
+    vi.mocked(useQuizQuery).mockReturnValue({ data: {
+      id: 7, name: "Biology Basics", total_questions: 1, time_limit_seconds: 2, passing_score: 75
+    } } as ReturnType<typeof useQuizQuery>)
+    const mutation = vi.mocked(useSubmitAttemptMutation)().mutateAsync
+    const save = vi.mocked(mutation).getMockImplementation()!
+    let finish!: () => void
+    const held = new Promise<void>(resolve => { finish = resolve })
+    vi.mocked(mutation).mockImplementationOnce(async (...args) => { await held; return save(...args) })
+
+    const view = render(<MemoryRouter><TakeQuizTab onNavigateToGenerate={() => {}} onNavigateToCreate={() => {}} /></MemoryRouter>)
+    try {
+      fireEvent.click(screen.getByRole("button", { name: /Start Quiz/i }))
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Begin Quiz" })) })
+      expect(screen.getByTestId("quiz-question-1")).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("radio", { name: "True" }))
+      act(() => { vi.advanceTimersByTime(1999) })
+      expect(mutation).not.toHaveBeenCalled()
+      await act(async () => { vi.advanceTimersByTime(1) })
+      expect(mutation).toHaveBeenCalledWith({ attemptId: 123, answers: [{ question_id: 1, user_answer: "true", hint_used: false }] })
+      await act(async () => { vi.advanceTimersByTime(3000) })
+      expect(mutation).toHaveBeenCalledOnce()
+      await act(async () => finish())
+    } finally {
+      view.unmount()
+      vi.useRealTimers()
+    }
+  })
 })

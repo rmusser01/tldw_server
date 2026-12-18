@@ -8,7 +8,6 @@ document processing capabilities specifically optimized for RAG retrieval.
 
 import hashlib
 import re
-import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -31,10 +30,20 @@ except ImportError as e:
 
 from .types import Document
 
+# Repair complete, recognizable UTF-8 sequences misread as Windows-1252.
+# A standalone Ã, including one followed by whitespace, is valid text.
+_MOJIBAKE = {
+    "Ã©": "é", "Ã¨": "è", "Ã§": "ç", "Ã¢": "â",
+    "â€™": "’", "â€˜": "‘", "â€œ": "“", "â€\x9d": "”",
+    "â€“": "–", "â€”": "—", "â€¦": "…",
+}
+_MOJIBAKE_PATTERN = re.compile("|".join(map(re.escape, _MOJIBAKE)))
+_CONTROL_ARTIFACTS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
+
 
 @dataclass
 class ProcessingConfig:
-    """Configuration for document processing."""
+    """Clean control artifacts, repair known encoding errors, and retain source layout by default."""
     clean_artifacts: bool = True
     fix_encoding: bool = True
     detect_structure: bool = True
@@ -58,27 +67,6 @@ class DocumentProcessor:
             config: Processing configuration
         """
         self.config = config or ProcessingConfig()
-        self.artifact_patterns = self._compile_artifact_patterns()
-
-    def _compile_artifact_patterns(self) -> list[re.Pattern]:
-        """Compile regex patterns for artifact detection."""
-        patterns = [
-            # PDF artifacts
-            re.compile(r'\x00+'),  # Null bytes
-            re.compile(r'[\x01-\x08\x0B\x0C\x0E-\x1F]'),  # Control characters
-            re.compile(r'(?:^\d+\s*$\n?)', re.MULTILINE),  # Page numbers
-            re.compile(r'(?:^Page \d+ of \d+$\n?)', re.MULTILINE),  # Page indicators
-
-            # Encoding artifacts
-            re.compile(r'â€™|â€"|â€œ|â€�|â€˜'),  # Common UTF-8 decode errors
-            re.compile(r'Ã¢|Ã©|Ã¨|Ã |Ã§'),  # Latin-1 artifacts
-
-            # Formatting artifacts
-            re.compile(r'\s{5,}'),  # Excessive whitespace
-            re.compile(r'\n{4,}'),  # Excessive newlines
-            re.compile(r'(?:^-{3,}$\n?)', re.MULTILINE),  # Separator lines
-        ]
-        return patterns
 
     async def process_document(
         self,
@@ -101,13 +89,6 @@ class DocumentProcessor:
             logger.error("Chunking module not available")
             return []
 
-        # Pre-process content
-        if self.config.clean_artifacts:
-            content = self._clean_artifacts(content)
-
-        if self.config.fix_encoding:
-            content = self._fix_encoding(content)
-
         # Detect document structure
         structure_info = {}
         if self.config.detect_structure:
@@ -117,7 +98,8 @@ class DocumentProcessor:
         chunk_options = {
             "method": "semantic" if len(content) > 5000 else "sentences",
             "max_size": self.config.target_chunk_size,
-            "overlap": 50
+            "overlap": 50,
+            "align_text_to_source": True,
         }
 
         try:
@@ -129,16 +111,17 @@ class DocumentProcessor:
 
             # Convert to EnhancedChunk objects
             enhanced_chunks = []
+            previous_end = 0
             for i, chunk_data in enumerate(chunk_results):
-                chunk_text = chunk_data.get("text", "")
                 chunk_metadata = chunk_data.get("metadata", {})
 
-                # Determine chunk type
-                chunk_type = self._determine_chunk_type(chunk_text, structure_info)
-
-                # Calculate positions
-                start_char = chunk_metadata.get("start_index", i * self.config.target_chunk_size)
-                end_char = chunk_metadata.get("end_index", start_char + len(chunk_text))
+                # Sentence splitters may trim indentation and inter-sentence whitespace.
+                # Attach those gaps to the following span, retaining intentional overlaps.
+                start_char = min(chunk_metadata["start_index"], previous_end)
+                end_char = chunk_metadata["end_index"] if i + 1 < len(chunk_results) else len(content)
+                previous_end = end_char
+                chunk_text = content[start_char:end_char]
+                chunk_type = self._determine_chunk_type(chunk_data["text"], structure_info)
 
                 # Create enhanced chunk
                 enhanced_chunk = EnhancedChunk(
@@ -161,10 +144,26 @@ class DocumentProcessor:
 
             # Post-process chunks
             if self.config.optimize_boundaries:
-                enhanced_chunks = self._optimize_boundaries(enhanced_chunks)
+                enhanced_chunks = self._optimize_boundaries(enhanced_chunks, content)
 
             if self.config.merge_small_chunks:
-                enhanced_chunks = self._merge_small_chunks(enhanced_chunks)
+                enhanced_chunks = self._merge_small_chunks(enhanced_chunks, content)
+
+            # Render each final source span after chunking so text repairs and whitespace
+            # normalization never shift offsets into the original document.
+            rendered = []
+            for chunk in enhanced_chunks:
+                chunk.content = self._render_span(chunk.content)
+                if chunk.content.strip():
+                    chunk.chunk_index = len(rendered)
+                    chunk.metadata.update(
+                        index=chunk.chunk_index,
+                        start_index=chunk.start_char,
+                        end_index=chunk.end_char,
+                        word_count=len(chunk.content.split()),
+                    )
+                    rendered.append(chunk)
+            enhanced_chunks = rendered
 
             if self.config.enrich_metadata:
                 enhanced_chunks = self._enrich_metadata(enhanced_chunks, metadata)
@@ -179,49 +178,15 @@ class DocumentProcessor:
             logger.error(f"Unexpected error during document processing: {type(e).__name__}")
             return []
 
-    def _clean_artifacts(self, content: str) -> str:
-        """Remove common artifacts from content."""
-        cleaned = content
-
-        for pattern in self.artifact_patterns:
-            cleaned = pattern.sub(' ', cleaned)
-
-        # Normalize whitespace
-        cleaned = ' '.join(cleaned.split())
-
-        # Remove zero-width characters
-        cleaned = ''.join(char for char in cleaned if unicodedata.category(char) != 'Cf')
-
-        return cleaned
-
-    def _fix_encoding(self, content: str) -> str:
-        """Fix common encoding issues."""
-        # Common replacements
-        replacements = {
-            'â€™': "'",
-            'â€"': "-",
-            'â€œ': '"',
-            'â€�': '"',
-            'â€˜': "'",
-            'Ã©': 'é',
-            'Ã¨': 'è',
-            'Ã ': 'à',
-            'Ã§': 'ç',
-            'Ã¢': 'â',
-        }
-
-        fixed = content
-        for old, new in replacements.items():
-            fixed = fixed.replace(old, new)
-
-        # Try to fix mojibake
-        try:
-            # Attempt to decode as UTF-8 and re-encode
-            fixed = fixed.encode('latin-1', errors='ignore').decode('utf-8', errors='ignore')
-        except Exception:
-            logger.debug("Mojibake fix failed; returning replacements-only content")
-
-        return fixed
+    def _render_span(self, text: str) -> str:
+        """Apply enabled text repairs to a chunk without changing its source coordinates."""
+        if self.config.fix_encoding:
+            text = _MOJIBAKE_PATTERN.sub(lambda match: _MOJIBAKE[match[0]], text)
+        if self.config.clean_artifacts:
+            text = _CONTROL_ARTIFACTS.sub(" ", text)
+        if not self.config.preserve_formatting:
+            text = " ".join(text.split())
+        return text
 
     def _detect_structure(self, content: str) -> dict[str, Any]:
         """Detect document structure elements."""
@@ -276,7 +241,7 @@ class DocumentProcessor:
         else:
             return ChunkType.PARAGRAPH
 
-    def _optimize_boundaries(self, chunks: list[EnhancedChunk]) -> list[EnhancedChunk]:
+    def _optimize_boundaries(self, chunks: list[EnhancedChunk], source: str) -> list[EnhancedChunk]:
         """Optimize chunk boundaries to avoid breaking sentences."""
         optimized = []
 
@@ -295,17 +260,18 @@ class DocumentProcessor:
                 if last_boundary > len(content) * 0.7:  # If boundary is in last 30%
                     # Move content after boundary to next chunk
                     if i < len(chunks) - 1:
-                        next_content = content[last_boundary + 1:].strip()
-                        if next_content:
-                            chunks[i + 1].content = next_content + ' ' + chunks[i + 1].content
-                            chunk.content = content[:last_boundary + 1]
+                        if content[last_boundary + 1:].strip():
                             chunk.end_char = chunk.start_char + last_boundary + 1
+                            chunk.content = content[:last_boundary + 1]
+                            following = chunks[i + 1]
+                            following.start_char = min(following.start_char, chunk.end_char)
+                            following.content = source[following.start_char:following.end_char]
 
             optimized.append(chunk)
 
         return optimized
 
-    def _merge_small_chunks(self, chunks: list[EnhancedChunk]) -> list[EnhancedChunk]:
+    def _merge_small_chunks(self, chunks: list[EnhancedChunk], source: str) -> list[EnhancedChunk]:
         """Merge chunks that are too small."""
         if not chunks:
             return chunks
@@ -315,15 +281,15 @@ class DocumentProcessor:
 
         for next_chunk in chunks[1:]:
             current_size = len(current.content)
-            next_size = len(next_chunk.content)
+            merged_size = next_chunk.end_char - current.start_char
 
             # Merge if current is too small and combined wouldn't be too large
             if (current_size < self.config.min_chunk_size and
-                current_size + next_size < self.config.max_chunk_size):
+                merged_size < self.config.max_chunk_size):
 
                 # Merge chunks
-                current.content += '\n\n' + next_chunk.content
                 current.end_char = next_chunk.end_char
+                current.content = source[current.start_char:current.end_char]
 
                 # Merge metadata
                 if 'merged_chunks' not in current.metadata:
@@ -338,10 +304,6 @@ class DocumentProcessor:
                 current = next_chunk
 
         merged.append(current)
-
-        # Re-index chunks
-        for i, chunk in enumerate(merged):
-            chunk.chunk_index = i
 
         return merged
 
@@ -443,7 +405,12 @@ class DocumentValidator:
 # Pipeline integration functions
 
 async def preprocess_for_rag(context: Any, **kwargs) -> Any:
-    """Preprocess documents for RAG pipeline."""
+    """Chunk raw content with original character offsets and configurable display text.
+
+    In document_processing, clean_artifacts replaces non-layout ASCII controls,
+    fix_encoding repairs known mojibake, and preserve_formatting retains spacing,
+    line endings and indentation. All three options default to True.
+    """
     config_dict = context.config.get("document_processing", {})
 
     # Create processor
@@ -456,7 +423,8 @@ async def preprocess_for_rag(context: Any, **kwargs) -> Any:
         merge_small_chunks=config_dict.get("merge_small_chunks", True),
         min_chunk_size=config_dict.get("min_chunk_size", 100),
         max_chunk_size=config_dict.get("max_chunk_size", 1000),
-        target_chunk_size=config_dict.get("target_chunk_size", 500)
+        target_chunk_size=config_dict.get("target_chunk_size", 500),
+        preserve_formatting=config_dict.get("preserve_formatting", True),
     )
 
     processor = DocumentProcessor(processor_config)

@@ -287,16 +287,18 @@ export default function FlagsPage() {
   const handleSaveMaintenance = async () => {
     if (!maintenance) return;
     const changed = maintenanceEnabled !== maintenance.enabled;
+    let reason: string | undefined;
     if (changed) {
       const result = await promptPrivilegedAction({
         title: maintenanceEnabled ? 'Enable maintenance mode?' : 'Disable maintenance mode?',
         message: maintenanceEnabled
-          ? 'This will block non-allowlisted users.'
-          : 'Service traffic will resume for all users.',
+          ? 'Enable maintenance mode across the server and block non-allowlisted users.'
+          : 'Disable maintenance mode across the server and resume traffic for all users.',
         confirmText: maintenanceEnabled ? 'Enable' : 'Disable',
         requirePassword: false,
       });
       if (!result) return;
+      reason = result.reason;
     }
     try {
       setMaintenanceSaving(true);
@@ -316,6 +318,7 @@ export default function FlagsPage() {
       }
       const payload = {
         enabled: maintenanceEnabled,
+        ...(reason ? { reason } : {}),
         message: maintenanceMessage,
         allowlist_user_ids: allowlistUserIds.values,
         allowlist_emails: allowlistEmails.values,
@@ -442,8 +445,9 @@ export default function FlagsPage() {
       setTogglingFlagId((prev) => (prev === flagId ? null : prev));
       togglingFlagsRef.current.delete(flagId);
       setTogglingFlags((prev) => {
-        const { [flagId]: _removed, ...rest } = prev;
-        return rest;
+        const next = { ...prev };
+        delete next[flagId];
+        return next;
       });
     }
   };
@@ -453,7 +457,7 @@ export default function FlagsPage() {
     if (deletingFlagId === flagId) return;
     const result = await promptPrivilegedAction({
       title: `Delete flag ${flag.key}?`,
-      message: 'This removes the flag override for the selected scope.',
+      message: `Remove the ${flag.key} override for ${getFlagTargetLabel(flag)}.`,
       confirmText: 'Delete',
       requirePassword: false,
     });
@@ -467,7 +471,7 @@ export default function FlagsPage() {
       if (flag.user_id !== null && flag.user_id !== undefined) {
         params.user_id = String(flag.user_id);
       }
-      await api.deleteFeatureFlag(flag.key, params);
+      await api.deleteFeatureFlag(flag.key, params, result.reason);
       success('Feature flag deleted');
       await loadFlags();
     } catch (err: unknown) {

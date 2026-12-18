@@ -17,6 +17,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.alerting import get_security_alert_dispatcher
 from tldw_Server_API.app.core.AuthNZ.api_key_manager import get_api_key_manager
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+from tldw_Server_API.app.core.AuthNZ.exceptions import AuthnzMonitoringError
 from tldw_Server_API.app.core.AuthNZ.repos.monitoring_repo import AuthnzMonitoringRepo
 from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
@@ -24,8 +25,11 @@ from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 #
 # Local imports
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist
 from tldw_Server_API.app.core.Metrics import set_gauge
+from tldw_Server_API.app.core.PrivilegeMaps.snapshot_retention import prune_privilege_snapshots
 from tldw_Server_API.app.core.Provider_Credentials.repos.byok_oauth_state_repo import AuthnzByokOAuthStateRepo
+from tldw_Server_API.app.services.compliance_reports import dispatch_due_reports
 
 _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -94,6 +98,7 @@ class AuthNZScheduler:
 
             # Register cleanup jobs
             self._register_session_cleanup()
+            self._register_token_blacklist_cleanup()
             self._register_api_key_cleanup()
             self._register_audit_log_cleanup()
             self._register_expired_registration_cleanup()
@@ -113,6 +118,16 @@ class AuthNZScheduler:
             self._register_llm_usage_daily_cleanup()
             # Privilege snapshot retention housekeeping
             self._register_privilege_snapshot_retention()
+
+            self.scheduler.add_job(
+                dispatch_due_reports,
+                trigger=IntervalTrigger(minutes=1),
+                id="compliance_report_delivery",
+                name="Deliver due compliance reports",
+                replace_existing=True,
+                coalesce=True,
+                max_instances=1,
+            )
 
             # Start the scheduler
             self.scheduler.start()
@@ -161,6 +176,19 @@ class AuthNZScheduler:
             max_instances=1
         )
         logger.debug(f"Registered session cleanup job (every {self.settings.SESSION_CLEANUP_INTERVAL_HOURS} hours)")
+
+    def _register_token_blacklist_cleanup(self):
+        """Register job to delete token_blacklist rows that are past their expiry (same interval as sessions)."""
+        self.scheduler.add_job(
+            self._cleanup_expired_blacklist_tokens,
+            trigger=IntervalTrigger(
+                hours=self.settings.SESSION_CLEANUP_INTERVAL_HOURS
+            ),
+            id='token_blacklist_cleanup',
+            name='Delete expired token blacklist rows',
+            replace_existing=True,
+            max_instances=1
+        )
 
     def _register_api_key_cleanup(self):
         """Register job to clean up expired API keys"""
@@ -368,6 +396,15 @@ class AuthNZScheduler:
         except _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to cleanup expired sessions: {e}")
 
+    async def _cleanup_expired_blacklist_tokens(self):
+        """Delete token_blacklist rows past their expiry: a revoked token that has expired is refused anyway."""
+        try:
+            # cleanup_expired logs the count it deleted and the errors it catches itself; APScheduler logs a
+            # job that raises anything else.
+            await get_token_blacklist().cleanup_expired()
+        except _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS as e:
+            logger.error(f"Failed to cleanup expired blacklist tokens: {e}")
+
     async def _cleanup_expired_api_keys(self):
         """Mark expired API keys as expired"""
         try:
@@ -396,10 +433,11 @@ class AuthNZScheduler:
         """Prune usage_log rows older than retention period."""
         try:
             db_pool = await get_db_pool()
-            cutoff = datetime.now(timezone.utc) - timedelta(days=self.settings.USAGE_LOG_RETENTION_DAYS)
+            now = datetime.now(timezone.utc)
+            cutoff = now - timedelta(days=self.settings.USAGE_LOG_RETENTION_DAYS)
 
             repo = AuthnzUsageRepo(db_pool)
-            count = await repo.prune_usage_log_before(cutoff)
+            count = await repo.prune_usage_log_before(cutoff, today=now.date())
             if count:
                 logger.info(f"Pruned {count} usage_log rows older than {self.settings.USAGE_LOG_RETENTION_DAYS} days")
         except _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS as e:
@@ -409,10 +447,11 @@ class AuthNZScheduler:
         """Prune llm_usage_log rows older than retention period."""
         try:
             db_pool = await get_db_pool()
-            cutoff = datetime.now(timezone.utc) - timedelta(days=self.settings.LLM_USAGE_LOG_RETENTION_DAYS)
+            now = datetime.now(timezone.utc)
+            cutoff = now - timedelta(days=self.settings.LLM_USAGE_LOG_RETENTION_DAYS)
 
             repo = AuthnzUsageRepo(db_pool)
-            count = await repo.prune_llm_usage_log_before(cutoff)
+            count = await repo.prune_llm_usage_log_before(cutoff, today=now.date())
             if count:
                 logger.info(f"Pruned {count} llm_usage_log rows older than {self.settings.LLM_USAGE_LOG_RETENTION_DAYS} days")
         except _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS as e:
@@ -457,123 +496,10 @@ class AuthNZScheduler:
                 int(getattr(self.settings, "PRIVILEGE_SNAPSHOT_WEEKLY_RETENTION_DAYS", 365)),
                 retention_days,
             )
-            now = datetime.now(timezone.utc)
-            weekly_cutoff = now - timedelta(days=weekly_retention_days) if weekly_retention_days > 0 else None
-            primary_cutoff = now - timedelta(days=retention_days) if retention_days > 0 else None
-
-            def _normalize_rowcount(value: Optional[int]) -> int:
-                if value is None:
-                    return 0
-                try:
-                    count = int(value)
-                except (TypeError, ValueError):
-                    return 0
-                return count if count > 0 else 0
-
-            purged_legacy = 0
-            purged_duplicates = 0
-
-            async with db_pool.transaction() as conn:
-                is_postgres = bool(getattr(db_pool, "pool", None))
-
-                # Purge anything older than the weekly retention window
-                if weekly_cutoff is not None:
-                    if is_postgres:
-                        result = await conn.execute(
-                            "DELETE FROM privilege_snapshots WHERE generated_at::timestamptz < $1",
-                            weekly_cutoff,
-                        )
-                        if isinstance(result, str):
-                            try:
-                                purged_legacy = int(result.split()[-1])
-                            except (ValueError, IndexError):
-                                purged_legacy = 0
-                    else:
-                        # SQLite's datetime() doesn't reliably parse ISO8601 with timezone offsets.
-                        # Compare ISO strings directly (stored as ISO8601) for robust behavior.
-                        cursor = await conn.execute(
-                            "DELETE FROM privilege_snapshots WHERE generated_at < ?",
-                            (weekly_cutoff.isoformat(),),
-                        )
-                        purged_legacy = _normalize_rowcount(getattr(cursor, "rowcount", None))
-
-                # Downsample older snapshots (retain first per ISO week per org/team)
-                if (
-                    primary_cutoff is not None
-                    and weekly_cutoff is not None
-                    and weekly_retention_days > retention_days
-                ):
-                    if is_postgres:
-                        dedupe_sql = """
-                        WITH ranked AS (
-                            SELECT
-                                snapshot_id,
-                                COALESCE(org_id, '__global__') AS org_bucket,
-                                COALESCE(team_id, '__none__') AS team_bucket,
-                                to_char(generated_at::timestamptz, 'IYYY-IW') AS iso_week,
-                                ROW_NUMBER() OVER (
-                                    PARTITION BY
-                                        COALESCE(org_id, '__global__'),
-                                        COALESCE(team_id, '__none__'),
-                                        to_char(generated_at::timestamptz, 'IYYY-IW')
-                                    ORDER BY generated_at::timestamptz ASC
-                                ) AS rn
-                            FROM privilege_snapshots
-                            WHERE generated_at::timestamptz < $1
-                              AND generated_at::timestamptz >= $2
-                        )
-                        DELETE FROM privilege_snapshots
-                        WHERE snapshot_id IN (
-                            SELECT snapshot_id FROM ranked WHERE rn > 1
-                        )
-                        """
-                        result = await conn.execute(dedupe_sql, primary_cutoff, weekly_cutoff)
-                        if isinstance(result, str):
-                            try:
-                                purged_duplicates = int(result.split()[-1])
-                            except (ValueError, IndexError):
-                                purged_duplicates = 0
-                    else:
-                        # Use string-based comparisons and ISO week bucketing compatible with ISO8601 strings.
-                        # SQLite lacks native ISO week formatting, so anchor each date to its ISO-week Thursday.
-                        dedupe_sql = """
-                        WITH normalized AS (
-                            SELECT
-                                snapshot_id,
-                                COALESCE(org_id, '__global__') AS org_bucket,
-                                COALESCE(team_id, '__none__') AS team_bucket,
-                                date(
-                                    replace(replace(generated_at, 'Z',''), '+00:00',''),
-                                    '-3 days',
-                                    'weekday 4'
-                                ) AS iso_week_anchor,
-                                generated_at
-                            FROM privilege_snapshots
-                            WHERE generated_at < ?
-                              AND generated_at >= ?
-                        ),
-                        ranked AS (
-                            SELECT
-                                snapshot_id,
-                                ROW_NUMBER() OVER (
-                                    PARTITION BY
-                                        org_bucket,
-                                        team_bucket,
-                                        strftime('%Y', iso_week_anchor) || '-' || printf('%02d', cast((strftime('%j', iso_week_anchor) - 1) / 7 + 1 as integer))
-                                    ORDER BY generated_at ASC
-                                ) AS rn
-                            FROM normalized
-                        )
-                        DELETE FROM privilege_snapshots
-                        WHERE snapshot_id IN (
-                            SELECT snapshot_id FROM ranked WHERE rn > 1
-                        )
-                        """
-                        cursor = await conn.execute(
-                            dedupe_sql,
-                            (primary_cutoff.isoformat(), weekly_cutoff.isoformat()),
-                        )
-                        purged_duplicates = _normalize_rowcount(getattr(cursor, "rowcount", None))
+            is_postgres = db_pool.pool is not None
+            purged_legacy, purged_duplicates = await prune_privilege_snapshots(
+                db_pool, now=datetime.now(timezone.utc), primary_days=retention_days, weekly_days=weekly_retention_days,
+            )
 
             row_count = await db_pool.fetchval("SELECT COUNT(*) FROM privilege_snapshots") or 0
             size_bytes = None
@@ -692,54 +618,41 @@ class AuthNZScheduler:
         except _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to monitor auth failures: {e}")
 
-    async def _monitor_api_usage(self):
-        """Monitor API key usage patterns"""
+    async def _monitor_api_usage(self) -> None:
+        """Compare observed one-minute peaks in the last 60 complete UTC minutes."""
+        use_request_log = self.settings.USAGE_LOG_ENABLED
+        if not use_request_log and not self.settings.API_KEY_AUDIT_LOG_USAGE:
+            logger.debug("API usage monitoring skipped, observation sources disabled")
+            return
+
+        end = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        source = "usage_log" if use_request_log else "api_key_audit_log"
         try:
-            db_pool = await get_db_pool()
-
-            # Get API usage statistics for the last hour
-            time_window = datetime.now(timezone.utc) - timedelta(hours=1)
-            is_postgres = getattr(db_pool, "pool", None) is not None
-            cutoff = time_window if is_postgres else time_window.isoformat()
-
-            results = await db_pool.fetchall(
-                """
-                SELECT
-                    k.id,
-                    k.name,
-                    k.user_id,
-                    COUNT(l.id) as usage_count,
-                    k.rate_limit
-                FROM api_keys k
-                LEFT JOIN api_key_audit_log l ON k.id = l.api_key_id
-                WHERE k.status = ?
-                AND l.created_at > ?
-                GROUP BY k.id, k.name, k.user_id, k.rate_limit
-                HAVING COUNT(l.id) > 0
-                ORDER BY usage_count DESC
-                LIMIT 10
-                """,
-                ('active', cutoff),
+            repo = AuthnzMonitoringRepo(await get_db_pool())
+            rows = await repo.api_key_minute_peaks(
+                start=end - timedelta(hours=1), end=end, use_request_log=use_request_log,
             )
+        except (*_AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS, AuthnzMonitoringError) as exc:
+            logger.error("Failed to monitor API usage: {}", type(exc).__name__)
+            return
 
-            for row in results:
-                usage = row['usage_count']
-                rate_limit = row['rate_limit'] or 60  # Default rate limit
-
-                # Alert if usage is approaching rate limit
-                if usage > rate_limit * 0.8:  # 80% of rate limit
-                    logger.warning(
-                        f"API key '{row['name']}' (ID: {row['id']}) "
-                        f"approaching rate limit: {usage}/{rate_limit} requests/hour"
-                    )
-
-            # Log summary
-            if results:
-                total_usage = sum(r['usage_count'] for r in results)
-                logger.info(f"API usage monitoring: {total_usage} total requests in last hour")
-
-        except _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to monitor API usage: {e}")
+        shown = 0
+        for row in rows:
+            limit = row["rate_limit"]
+            if limit and limit > 0 and row["peak"] * 5 > limit * 4:
+                shown += 1
+                logger.warning(
+                    "API key ID {} approaching rate limit, peak {}/{} requests/minute",
+                    row["id"], row["peak"], limit,
+                )
+        summary = rows[0] if rows else {}
+        total = summary.get("total", 0)
+        logger.info(
+            "API usage monitoring recorded {} {} from {} across {} active keys in the last "
+            "60 complete UTC minutes, showing {} of {} alerts",
+            total, "observation" if total == 1 else "observations", source,
+            summary.get("key_count", 0), shown, summary.get("alert_count", 0),
+        )
 
     async def _send_security_alert(
         self,

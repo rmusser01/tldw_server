@@ -23,7 +23,18 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
 
 
 SUPPORTED_RELEASE_BRANCH = "main"
-ALLOWED_CHANGELOG_SECTIONS = ("Added", "Changed", "Fixed", "Removed")
+LEGACY_REPORTERS = frozenset(
+    {
+        "backend-required",
+        "security-required",
+        "coverage-required",
+        "frontend-required",
+        "e2e-required",
+        "container-build-check",
+        "E2E Critical (Tier 1 + Journeys)",
+    }
+)
+ALLOWED_CHANGELOG_SECTIONS = ("Added", "Changed", "Security", "Fixed", "Removed")
 _SEMVER_PATTERN = r"v?\d+\.\d+\.\d+"
 
 
@@ -611,10 +622,16 @@ def orchestrate_release(
 
     if state == "fresh":
         head_sha = _call_runner_if_present(runner, "get_head_sha")
-        if isinstance(head_sha, str) and head_sha != runner.get_origin_main_sha():
+        if head_sha != validated_sha or runner.get_origin_main_sha() != validated_sha:
             raise RuntimeError("Release automation requires local main to match origin/main")
 
         runner.ensure_required_checks_green(validated_sha, required_checks)
+        if (
+            runner.get_current_branch() != branch
+            or not runner.is_worktree_clean()
+            or _call_runner_if_present(runner, "get_head_sha") != validated_sha
+        ):
+            raise RuntimeError("Release checkout changed during validation")
         runner.prepare_metadata(current_version, next_version)
         warnings = _runner_metadata_warnings(runner)
         release_commit_sha = runner.create_release_commit(next_version)
@@ -789,55 +806,120 @@ class ShellReleaseRunner:
             github_release_exists=github_release_exists,
         )
 
-    def ensure_required_checks_green(self, sha: str, required_checks: list[str]) -> None:
-        repo_slug = self._get_repo_slug()
-        payload = self._run_text(
-            [
-                "gh",
-                "api",
-                "--paginate",
-                "--slurp",
-                f"repos/{repo_slug}/commits/{sha}/check-runs?per_page=100",
-            ]
-        )
-        data = json.loads(payload)
-        if isinstance(data, list):
-            check_runs = [
-                check_run
-                for page in data
-                if isinstance(page, dict)
-                for check_run in page.get("check_runs", [])
-            ]
-        elif isinstance(data, dict):
-            check_runs = data.get("check_runs", [])
-        else:
-            raise RuntimeError("GitHub check-runs response had an unexpected shape")
-        status_by_name = {
-            str(check_run.get("name")): (
-                str(check_run.get("status")),
-                str(check_run.get("conclusion")),
-            )
-            for check_run in check_runs
-        }
+    def _github_pages(self, endpoint: str, key: str | None = None) -> list[dict[str, Any]]:
+        repo = self._get_repo_slug()
+        pages = json.loads(self._run_text(["gh", "api", "--paginate", "--slurp", f"repos/{repo}/{endpoint}"]))
+        rows: list[dict[str, Any]] = []
+        if not isinstance(pages, list):
+            raise RuntimeError("Expected paginated GitHub evidence")
+        for page in pages:
+            items = page if key is None else page.get(key) if isinstance(page, dict) else None
+            if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+                raise RuntimeError(f"Invalid GitHub evidence for {endpoint}")
+            rows.extend(items)
+        return rows
 
-        missing = [name for name in required_checks if name not in status_by_name]
-        # GitHub counts a skipped required check as passing, and `E2E Critical (Tier 1 +
-        # Journeys)` is skipped by design when a change touches nothing E2E-relevant.
-        passing = {("completed", "success"), ("completed", "skipped")}
-        failing = [
-            name
-            for name in required_checks
-            if name in status_by_name and status_by_name[name] not in passing
+    def _promotion(self, sha: str) -> tuple[str, str, int]:
+        parents = self._run_text(["git", "show", "-s", "--format=%P", sha]).split()
+        if len(parents) != 2:
+            raise RuntimeError(f"Expected a two-parent main promotion at {sha}")
+        base, head = parents
+        if self._run_text(["git", "rev-parse", f"{sha}^{{tree}}"]) != self._run_text(
+            ["git", "rev-parse", f"{head}^{{tree}}"]
+        ):
+            raise RuntimeError(f"Merge tree at {sha} differs from the PR head. Update the candidate before merging.")
+
+        pulls = self._github_pages(f"commits/{sha}/pulls?per_page=100")
+        matches = [
+            pr
+            for pr in pulls
+            if pr.get("merged_at")
+            and pr.get("merge_commit_sha") == sha
+            and (pr.get("base") or {}).get("ref") == "main"
+            and (pr.get("base") or {}).get("sha") == base
+            and (pr.get("head") or {}).get("sha") == head
         ]
-        if missing or failing:
-            details = []
-            if missing:
-                details.append(f"missing={missing}")
-            if failing:
-                details.append(f"non_green={failing}")
-            raise RuntimeError(
-                f"Required CI gates are not green on {sha}: " + ", ".join(details)
+        if len(matches) != 1 or not isinstance(matches[0].get("number"), int):
+            raise RuntimeError(f"Expected exactly one merged main PR matching both parents of {sha}")
+        return base, head, matches[0]["number"]
+
+    def _latest_attempt(self, sha: str, event: str, workflow: str, **identity: str) -> tuple[int, int]:
+        runs = self._github_pages(f"actions/runs?head_sha={sha}&event={event}&per_page=100", "workflow_runs")
+        matches = [
+            run
+            for run in runs
+            if run.get("head_sha") == sha
+            and run.get("event") == event
+            and run.get("path") == f".github/workflows/{workflow}"
+            and all(run.get(key) == value for key, value in identity.items())
+        ]
+        # A rerun increments run_attempt. A new event creates a new run id.
+        if not matches or any(type(run.get("id")) is not int for run in matches):
+            raise RuntimeError(f"Missing {workflow} evidence on {sha} ({identity})")
+        latest = max(matches, key=lambda item: item["id"])
+        run_id, attempt = latest["id"], latest.get("run_attempt")
+        if (
+            sum(run["id"] == run_id for run in matches) != 1
+            or latest.get("status") != "completed"
+            or type(attempt) is not int
+            or attempt < 1
+        ):
+            raise RuntimeError(f"Incomplete or ambiguous {workflow} run {run_id} on {sha}")
+        return run_id, attempt
+
+    def _workflow_jobs(self, sha: str, workflow: str, evidence: tuple[int, int]) -> list[dict[str, Any]]:
+        run_id, attempt = evidence
+        jobs = self._github_pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", "jobs")
+        if any(
+            job.get("head_sha") != sha or job.get("run_id") != run_id or job.get("run_attempt") != attempt
+            for job in jobs
+        ):
+            raise RuntimeError(f"Unexpected job provenance in {workflow} run {run_id}, attempt {attempt}")
+        return jobs
+
+    @staticmethod
+    def _require_job(jobs: list[dict[str, Any]], name: str, sha: str, *, allow_skip: bool = False) -> None:
+        matches = [job for job in jobs if job.get("name") == name]
+        allowed = {"success", "skipped"} if allow_skip else {"success"}
+        if len(matches) != 1:
+            raise RuntimeError(f"Missing or ambiguous check {name!r} on {sha}")
+        job = matches[0]
+        if job.get("status") != "completed" or job.get("conclusion") not in allowed:
+            raise RuntimeError(f"Required CI gates are not green on {sha}: non_green={name!r}")
+
+    def ensure_required_checks_green(self, sha: str, required_checks: list[str]) -> None:
+        """Require both the reviewed main PR tree and qualification on the actual merge."""
+        base, head, number = self._promotion(sha)
+        # GitHub can clear workflow_runs[].pull_requests when the head branch is removed.
+        def pr_attempt() -> tuple[int, int]:
+            return self._latest_attempt(
+                head,
+                "pull_request",
+                "required-checks.yml",
+                display_title=f"Required checks for main PR #{number} at {base}",
             )
+
+        def push_attempt() -> tuple[int, int]:
+            return self._latest_attempt(sha, "push", "publish-pypi.yml", head_branch="main")
+
+        reviewed = pr_attempt()
+        jobs = self._workflow_jobs(head, "required-checks.yml", reviewed)
+        aggregate = "All required checks pass (v1)"
+        self._require_job(jobs, aggregate, head)
+        for name in required_checks:
+            if name != aggregate:
+                # Legacy reporters skip on success. Only these can be skipped.
+                self._require_job(jobs, name, head, allow_skip=name in LEGACY_REPORTERS)
+
+        published = push_attempt()
+        push_jobs = self._workflow_jobs(sha, "publish-pypi.yml", published)
+        self._require_job(push_jobs, "Qualify the publication commit / Full release qualification", sha)
+        # Attempt-specific pages stay green even if a newer attempt superseded them.
+        if pr_attempt() != reviewed or push_attempt() != published:
+            raise RuntimeError("Workflow evidence changed during release validation")
+        remote = self._run_text(["git", "ls-remote", "--exit-code", "origin", "refs/heads/main"])
+        if remote.split() != [sha, "refs/heads/main"] or self.get_origin_main_sha() != sha:
+            raise RuntimeError("origin/main moved during release validation")
 
     def prepare_metadata(self, current_version: str, next_version: str) -> None:
         pyproject_path = self.repo_root / "pyproject.toml"
@@ -974,7 +1056,9 @@ class ShellReleaseRunner:
 
 def _build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Cut a local release from main.")
-    parser.add_argument("--bump", choices=("patch", "minor"), required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--bump", choices=("patch", "minor"))
+    mode.add_argument("--verify-main", action="store_true", help="Verify the fetched main merge without releasing")
     parser.add_argument("--dry-run", action="store_true")
     return parser
 
@@ -983,6 +1067,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _build_argument_parser().parse_args(argv)
     repo_root = Path(__file__).resolve().parents[1]
     runner = ShellReleaseRunner(repo_root=repo_root, dry_run=args.dry_run)
+    if args.verify_main:
+        sha = runner.fetch_origin_main()
+        checks = extract_required_check_names(repo_root / "Docs/Development/CI_REQUIRED_GATES.md")
+        runner.ensure_required_checks_green(sha, checks)
+        print(json.dumps({"validated_sha": sha, "required_checks": checks}, indent=2))
+        return 0
     result = orchestrate_release(
         bump=args.bump,
         runner=runner,

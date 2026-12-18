@@ -1273,5 +1273,1160 @@
   },
   "help_reload": {
     "message": "ページを再読み込み"
+  },
+  "back": {
+    "message": "戻る"
+  },
+  "clear": {
+    "message": "クリア"
+  },
+  "disabled": {
+    "message": "無効"
+  },
+  "enabled": {
+    "message": "有効"
+  },
+  "no": {
+    "message": "いいえ"
+  },
+  "yes": {
+    "message": "はい"
+  },
+  "pagination_itemsPerPage": {
+    "message": "{{count}} 件/ページ"
+  },
+  "relativeTime_inMinutesShort": {
+    "message": "{{count}}分後"
+  },
+  "relativeTime_inHoursShort": {
+    "message": "{{count}}時間後"
+  },
+  "relativeTime_inDaysShort": {
+    "message": "{{count}}日後"
+  },
+  "relativeTime_minutesAgo_one": {
+    "message": "{{count}}分前"
+  },
+  "relativeTime_minutesAgo_other": {
+    "message": "{{count}}分前"
+  },
+  "relativeTime_hoursAgo_one": {
+    "message": "{{count}}時間前"
+  },
+  "relativeTime_hoursAgo_other": {
+    "message": "{{count}}時間前"
+  },
+  "relativeTime_daysAgo_one": {
+    "message": "{{count}}日前"
+  },
+  "relativeTime_daysAgo_other": {
+    "message": "{{count}}日前"
+  },
+  "relativeTime_inMinutes_one": {
+    "message": "{{count}}分後"
+  },
+  "relativeTime_inMinutes_other": {
+    "message": "{{count}}分後"
+  },
+  "relativeTime_inHours_one": {
+    "message": "{{count}}時間後"
+  },
+  "relativeTime_inHours_other": {
+    "message": "{{count}}時間後"
+  },
+  "relativeTime_inDays_one": {
+    "message": "{{count}}日後"
+  },
+  "relativeTime_inDays_other": {
+    "message": "{{count}}日後"
+  },
+  "temporaryChatDiscardConfirmation": {
+    "message": "この一時的な会話を破棄しますか？\n\n「キャンセル」を選ぶと会話はこのデバイスに残るため、続行する前にメッセージをコピーできます。「OK」を選ぶとメッセージは破棄されます。"
+  },
+  "modelSelect_saveFailed": {
+    "message": "このタブではこのモデルが選択されています。設定を保存できませんでした。"
+  },
+  "modelSelect_retrySave": {
+    "message": "モデルの保存を再試行"
+  },
+  "modelSelect_change": {
+    "message": "モデルを変更"
+  },
+  "modelSelect_choose": {
+    "message": "モデルを選択"
+  },
+  "modelSelect_group_default": {
+    "message": "デフォルト"
+  },
+  "modelSelect_group_local": {
+    "message": "ローカル"
+  },
+  "modelSelect_readiness_notChecked": {
+    "message": "未確認"
+  },
+  "modelSelect_readiness_working": {
+    "message": "動作中"
+  },
+  "modelSelect_readiness_unreachable": {
+    "message": "接続不可"
+  },
+  "requestDetails": {
+    "message": "リクエストの詳細"
+  },
+  "diagnostics": {
+    "message": "診断"
+  },
+  "storageQuota_exceededTitle": {
+    "message": "ストレージがほぼいっぱいです"
+  },
+  "storageQuota_exceededDescription": {
+    "message": "ワークスペースのストレージが {{pct}}% 使用されています（{{usedMB}}/{{budgetMB}} MB）。新しいデータが保存されない可能性があります。古いワークスペースをアーカイブまたは削除して空き容量を確保してください。"
+  },
+  "storageQuota_warningTitle": {
+    "message": "ストレージの空きが少なくなっています"
+  },
+  "storageQuota_warningDescription": {
+    "message": "ワークスペースのストレージが {{pct}}% 使用されています（{{usedMB}}/{{budgetMB}} MB）。古いワークスペースのアーカイブを検討してください。"
+  },
+  "copyCode": {
+    "message": "コードをコピー"
+  },
+  "codeCopied": {
+    "message": "コピーしました"
+  },
+  "copyFailed": {
+    "message": "コピーできませんでした"
+  },
+  "copyFailedHint": {
+    "message": "テキストを選択し、Ctrl+C（Mac では ⌘C）でコピーしてください。"
+  },
+  "table_scrollForMore": {
+    "message": "スクロールして他の列を表示 →"
+  },
+  "table_label": {
+    "message": "表"
+  },
+  "table_labelWithColumns": {
+    "message": "表: {{columns}}"
+  },
+  "deleteMessage_failed": {
+    "message": "削除を確認できませんでした。もう一度試す前に、この会話を再読み込みして保存済みメッセージを確認してください。"
+  },
+  "deleteMessage_descendants": {
+    "message": "このメッセージには返信があります。他のブランチを含め、先にそれらの返信を削除してから再試行してください。"
+  },
+  "deleteMessage_changed": {
+    "message": "保存済みメッセージが変更されています。削除する前に、この会話を再読み込みして最新のメッセージを確認してください。"
+  },
+  "deleteMessage_busy": {
+    "message": "返信を生成中です。保存済みメッセージを削除する前に、完了するまでお待ちください。"
+  },
+  "deleteMessage_scope": {
+    "message": "サーバーまたはサインイン中のアカウントが変更されました。目的のサーバーとアカウントに戻ってから、この会話を再読み込みしてください。"
+  },
+  "deleteMessage_unsupported": {
+    "message": "この会話では、この画面から保存済みメッセージを削除することはまだできません。"
+  },
+  "deleteMessage_sync": {
+    "message": "現在の同期設定では、この画面から保存済みメッセージを削除することはまだできません。"
+  },
+  "deleteMessage_unavailable": {
+    "message": "この保存済みメッセージは利用できません。会話を再読み込みして現在のメッセージを確認してください。"
+  },
+  "deleteMessage_refreshFailed": {
+    "message": "メッセージは削除されましたが、この画面または保存済みコピーを更新できませんでした。続行する前に会話を再読み込みしてください。"
+  },
+  "editMessage_label": {
+    "message": "メッセージを編集"
+  },
+  "editMessage_failed": {
+    "message": "編集内容が保存されたか確認できませんでした。編集したテキストは保持されています。テキストをコピーしてからキャンセルし、この会話を再読み込みして保存済みメッセージを確認してから、もう一度保存してください。"
+  },
+  "editMessage_changed": {
+    "message": "保存済みメッセージが変更されています。編集したテキストは保持されています。テキストをコピーしてからキャンセルし、この会話を再読み込みして最新バージョンを確認してください。"
+  },
+  "editMessage_busy": {
+    "message": "返信を生成中です。編集したテキストは保持されています。完了するまで待ってから編集内容を保存してください。"
+  },
+  "editMessage_scope": {
+    "message": "サーバーまたはサインイン中のアカウントが変更されました。編集したテキストは保持されています。テキストをコピーしてから目的のサーバーとアカウントに戻り、この会話を再読み込みしてください。"
+  },
+  "editMessage_unsupported": {
+    "message": "この会話では、この編集操作はまだサポートされていません。編集したテキストは保持されています。キャンセルする前にコピーしてください。"
+  },
+  "editMessage_payload": {
+    "message": "ここで保存できるのは、空でないプレーンテキストのメッセージのみです。編集したテキストは保持されています。キャンセルする前にコピーしてください。"
+  },
+  "editMessage_sync": {
+    "message": "現在の同期設定では、保存済みメッセージの編集はまだサポートされていません。編集したテキストは保持されています。キャンセルする前にコピーしてください。"
+  },
+  "editMessage_retired": {
+    "message": "保存中に会話または編集したテキストが変更されました。編集したテキストは保持されています。もう一度保存する前に現在のメッセージを確認してください。"
+  },
+  "editMessage_setup": {
+    "message": "編集したテキストは保持されています。会話の設定を確認してから、もう一度「保存して送信」をお試しください。"
+  },
+  "editMessage_unavailable": {
+    "message": "この会話では保存済みメッセージを利用できません。編集したテキストは保持されています。テキストをコピーしてからキャンセルし、この会話を再読み込みして現在のメッセージを確認してください。"
+  },
+  "editMessage_access": {
+    "message": "このアカウントまたは接続では保存済みメッセージにアクセスできません。編集したテキストは保持されています。テキストをコピーしてから、サーバー接続とサインイン状態を確認し、この会話を再読み込みしてください。"
+  },
+  "editMessage_copy": {
+    "message": "編集内容をコピー"
+  },
+  "editMessage_copied": {
+    "message": "編集内容をコピーしました"
+  },
+  "editMessage_copying": {
+    "message": "編集内容をコピー中..."
+  },
+  "editMessage_copyFailed": {
+    "message": "コピーに失敗しました。編集したテキストを選択し、ブラウザーのコピー機能を使用してください。"
+  },
+  "artifactsActions": {
+    "message": "アーティファクトの操作"
+  },
+  "modelSettings_samplingNotSupported": {
+    "message": "{{provider}} ではサポートされていません"
+  },
+  "modelSettings_samplingThisProvider": {
+    "message": "このプロバイダー"
+  },
+  "modelSettings_samplingSupportUnknown": {
+    "message": "未送信: このモデルが対応しているかどうかをサーバーが示していません"
+  },
+  "reasoning_edit": {
+    "message": "思考を編集"
+  },
+  "reasoning_invalidEdit": {
+    "message": "思考テキストを入力し、思考タグの対応が崩れないようにしてください。"
+  },
+  "error_providerUnavailableSummary": {
+    "message": "{{model}} に接続できませんでした。"
+  },
+  "error_providerUnavailableSummaryGeneric": {
+    "message": "このモデルのプロバイダーに接続できませんでした。"
+  },
+  "error_providerUnavailableHint": {
+    "message": "tldw サーバーは正常ですが、このモデルのプロバイダーが応答しませんでした。プロバイダーを起動するか、モデルを切り替えてください。"
+  },
+  "error_gatewayUnavailableHint": {
+    "message": "モデルのプロバイダー、または tldw サーバーの前段にあるプロキシが応答しませんでした。両方が稼働しているか確認するか、モデルを切り替えてください。"
+  },
+  "error_switchModel": {
+    "message": "モデルを切り替え"
+  },
+  "error_imageArtifactsUnsupportedSummary": {
+    "message": "お使いの tldw サーバーは画像生成にまだ対応していません。"
+  },
+  "error_imageArtifactsUnsupportedHint": {
+    "message": "ファイルアーティファクトが有効な tldw_server2 ビルドに更新してから、もう一度お試しください。"
+  },
+  "error_imageBackendUnavailableSummary": {
+    "message": "このサーバーでは画像生成を利用できません。"
+  },
+  "error_imageBackendUnavailableHint": {
+    "message": "tldw サーバーの設定で画像バックエンド（例: Flux-Klein や ZTurbo）を有効にしてから、もう一度お試しください。"
+  },
+  "commandPalette_loading": {
+    "message": "コマンドを読み込み中…"
+  },
+  "commandPalette_loadFailed": {
+    "message": "コマンドを読み込めませんでした。再接続し、編集内容を保存してからページを再読み込みしてください。"
+  },
+  "commandPalette_goToKnowledge": {
+    "message": "ナレッジへ移動"
+  },
+  "commandPalette_goToPrompts": {
+    "message": "プロンプトへ移動"
+  },
+  "commandPalette_goToDocumentation": {
+    "message": "ドキュメントへ移動"
+  },
+  "commandPalette_toggleChatWithPage": {
+    "message": "現在のページとのチャットを切り替え"
+  },
+  "commandPalette_toggleChatWithPageDesc": {
+    "message": "このブラウザータブで開いているページを使って回答します"
+  },
+  "commandPalette_categoryChats": {
+    "message": "チャット"
+  },
+  "commandPalette_categoryNotes": {
+    "message": "ノート"
+  },
+  "commandPalette_searchingContent": {
+    "message": "チャットとノートを検索中…"
+  },
+  "commandPalette_contentSearchFailed": {
+    "message": "チャットとノートを検索できませんでした。"
+  },
+  "commandPalette_newNote": {
+    "message": "新規ノート"
+  },
+  "commandPalette_untitledChat": {
+    "message": "無題のチャット"
+  },
+  "commandPalette_untitledNote": {
+    "message": "無題のノート"
+  },
+  "commandPalette_searchCommands": {
+    "message": "コマンドを検索"
+  },
+  "commandPalette_open": {
+    "message": "コマンドを検索"
+  },
+  "commandPalette_searchHistory": {
+    "message": "会話を検索"
+  },
+  "commandPalette_searchHistoryDesc": {
+    "message": "会話履歴の検索にフォーカス"
+  },
+  "undo_action": {
+    "message": "元に戻す"
+  },
+  "undo_dismiss": {
+    "message": "閉じる"
+  },
+  "undo_failed": {
+    "message": "復元できませんでした。もう一度お試しください。"
+  },
+  "undo_restoredStatus": {
+    "message": "復元しました。"
+  },
+  "chatSidebar_historyLandmark": {
+    "message": "チャット履歴"
+  },
+  "chatSidebar_menuTitle": {
+    "message": "メニュー"
+  },
+  "chatSidebar_tabs_all": {
+    "message": "すべて"
+  },
+  "chatSidebar_tabs_serverTotal": {
+    "message": "サーバー（合計 {{count}} 件）"
+  },
+  "chatSidebar_tabs_foldersChats": {
+    "message": "フォルダー（{count, plural, other {# 件のチャット}}）"
+  },
+  "chatSidebar_local_search": {
+    "message": "ローカルのチャットを検索…"
+  },
+  "chatSidebar_local_help": {
+    "message": "このデバイスに保存されたチャットです。アカウントに紐づくチャットは、現在のアカウントのものが表示されます。"
+  },
+  "chatSidebar_local_temporaryHelp": {
+    "message": "一時チャットは開いたままです。チャットを選択すると、保存されたメッセージをプレビューできます。"
+  },
+  "chatSidebar_local_readError": {
+    "message": "このデバイスのチャットを読み込めませんでした。"
+  },
+  "chatSidebar_local_noMatches": {
+    "message": "このデバイスに一致するチャットはありません。"
+  },
+  "chatSidebar_local_empty": {
+    "message": "このデバイスで利用できるチャットはありません。"
+  },
+  "chatSidebar_local_previewAction": {
+    "message": "チャットをプレビュー: {{title}}"
+  },
+  "chatSidebar_local_moreError": {
+    "message": "さらにチャットを読み込めませんでした。読み込み済みのチャットは引き続き利用できます。"
+  },
+  "chatSidebar_local_previewError": {
+    "message": "メッセージのプレビューを利用できません。チャットを開くことはできます。"
+  },
+  "chatSidebar_local_openError": {
+    "message": "このチャットを開けませんでした。もう一度選択して再試行してください。"
+  },
+  "chatSidebar_local_previewTitle": {
+    "message": "{{title}} — 読み取り専用プレビュー"
+  },
+  "chatSidebar_local_closePreview": {
+    "message": "プレビューを閉じる"
+  },
+  "chatSidebar_local_previewHelp": {
+    "message": "一時チャットは開いたままです。これらは時系列順に保存されたメッセージで、代替の返信や比較結果が含まれる場合があります。"
+  },
+  "chatSidebar_local_previewReadError": {
+    "message": "このチャットを読み取れませんでした。"
+  },
+  "chatSidebar_local_unavailable": {
+    "message": "このチャットはこの画面では利用できなくなりました。"
+  },
+  "chatSidebar_local_storedMessages": {
+    "message": "保存されたメッセージ"
+  },
+  "chatSidebar_local_noMessages": {
+    "message": "このチャットに保存されたメッセージはありません。"
+  },
+  "chatSidebar_local_alternative": {
+    "message": "代替の返信 {{index}}/{{count}}"
+  },
+  "chatSidebar_local_comparison": {
+    "message": "比較結果"
+  },
+  "chatSidebar_local_comparisonPrompt": {
+    "message": "比較プロンプト"
+  },
+  "chatSidebar_local_image": {
+    "message": "{{speaker}} の画像 {{index}}"
+  },
+  "chatSidebar_local_roles_user": {
+    "message": "あなた"
+  },
+  "chatSidebar_local_roles_assistant": {
+    "message": "アシスタント"
+  },
+  "chatSidebar_local_roles_system": {
+    "message": "システム"
+  },
+  "chatSidebar_local_roles_tool": {
+    "message": "ツール"
+  },
+  "chatSidebar_local_cachedPreviewAction": {
+    "message": "キャッシュ済みのサーバーチャットをプレビュー: {{title}} · {{id}}"
+  },
+  "chatSidebar_local_cachedOrigin": {
+    "message": "キャッシュ済みのサーバーコピー · 読み取り専用"
+  },
+  "chatSidebar_local_cachedWorkspace": {
+    "message": "ワークスペース {{id}}"
+  },
+  "chatSidebar_local_cachedUnknownScope": {
+    "message": "チャットのスコープ不明"
+  },
+  "chatSidebar_local_chatReference": {
+    "message": "チャット {{id}}"
+  },
+  "chatSidebar_local_cachedPreviewHelp": {
+    "message": "これらはこのデバイスに保存されたメッセージです。コピーは不完全であったり、ローカルでの編集を含んでいたりする場合があります。開いているチャットは変更されません。続けるには、再接続してサーバー履歴を開いてください。"
+  },
+  "chatSidebar_local_cachedVerifyError": {
+    "message": "キャッシュ済みのサーバーコピーのアカウントを確認できませんでした。プロファイル所有のチャットは引き続き利用できます。"
+  },
+  "chatSidebar_local_cachedVerifying": {
+    "message": "キャッシュ済みのサーバーコピーのアカウントを確認しています。プロファイル所有のチャットは引き続き利用できます。"
+  },
+  "chatSidebar_local_retryAccount": {
+    "message": "アカウントの確認を再試行"
+  },
+  "chatSidebar_findConversations": {
+    "message": "会話を検索"
+  },
+  "chatSidebar_searchScope": {
+    "message": "{{source}} の履歴を検索します。"
+  },
+  "chatSidebar_searchFromFolders": {
+    "message": "入力すると、サーバーとローカルの履歴を検索します。"
+  },
+  "chatSidebar_discovery_allScope": {
+    "message": "サーバーとローカルの履歴を検索します。"
+  },
+  "chatSidebar_discovery_serverGroup": {
+    "message": "サーバーの結果"
+  },
+  "chatSidebar_discovery_deviceGroup": {
+    "message": "ローカルの結果"
+  },
+  "chatSidebar_discovery_verifyError": {
+    "message": "サーバー履歴のアカウントを確認できませんでした。"
+  },
+  "chatSidebar_discovery_verifying": {
+    "message": "サーバー履歴のアカウントを確認中…"
+  },
+  "chatSidebar_discovery_offline": {
+    "message": "サーバー履歴はオフラインです。所有するキャッシュ済みコピーは「ローカル」で引き続き利用できます。"
+  },
+  "chatSidebar_discovery_refreshError": {
+    "message": "サーバー履歴を更新できませんでした。もう一度お試しください。キャッシュ済みコピーは「ローカル」に残っています。"
+  },
+  "chatSidebar_discovery_noServerMatches": {
+    "message": "このサーバーのページに一致するチャットはありません。"
+  },
+  "chatSidebar_discovery_foreignScope": {
+    "message": "別のチャットスコープに属しているため、一部のサーバー結果は除外されました。"
+  },
+  "chatSidebar_discovery_page": {
+    "message": "{{page}} ページ"
+  },
+  "chatSidebar_folderConversationFallback": {
+    "message": "会話 {{id}}"
+  },
+  "chatSidebar_folderAccountError": {
+    "message": "このアカウントを確認できません。"
+  },
+  "chatSidebar_foldersUnavailable": {
+    "message": "このサーバーではフォルダーを利用できません。"
+  },
+  "chatSidebar_folderLoadError": {
+    "message": "このアカウントのフォルダーを読み込めません。"
+  },
+  "chatSidebar_folderReadOnly": {
+    "message": "一時チャットでは履歴をプレビューできます。整理するには「履歴」に切り替えてください。"
+  },
+  "chatSidebar_folderTitlesLoading": {
+    "message": "会話の詳細を読み込み中…"
+  },
+  "chatSidebar_folderTitlesPartial": {
+    "message": "一部の会話の詳細を利用できません。フォルダーのリンクは引き続き表示されます。"
+  },
+  "chatSidebar_foldersEmpty": {
+    "message": "フォルダーはまだありません。フォルダーを作成してチャットを整理しましょう。"
+  },
+  "chatSidebar_folderCreated": {
+    "message": "フォルダーを作成しました"
+  },
+  "chatSidebar_deletedDeviceCopyRetained": {
+    "message": "サーバー履歴から削除しました。キャッシュ済みコピーは削除できなかったため、このデバイスに残っています。"
+  },
+  "chatSidebar_navigation": {
+    "message": "ナビゲーション"
+  },
+  "chatSidebar_state_inProgress": {
+    "message": "進行中"
+  },
+  "chatSidebar_state_resolved": {
+    "message": "解決済み"
+  },
+  "chatSidebar_state_backlog": {
+    "message": "バックログ"
+  },
+  "chatSidebar_state_nonViable": {
+    "message": "見込みなし"
+  },
+  "chatSidebar_groups_today": {
+    "message": "今日"
+  },
+  "chatSidebar_groups_thisWeek": {
+    "message": "今週"
+  },
+  "chatSidebar_groups_older": {
+    "message": "それ以前"
+  },
+  "chatSidebar_movedChatToTrash": {
+    "message": "「{{title}}」をゴミ箱に移動しました。"
+  },
+  "chatSidebar_movedChatsToTrash_one": {
+    "message": "{{count}} 件のチャットをゴミ箱に移動しました。"
+  },
+  "chatSidebar_movedChatsToTrash_other": {
+    "message": "{{count}} 件のチャットをゴミ箱に移動しました。"
+  },
+  "chatSidebar_undoPartialRestored": {
+    "message": "{{total}} 件中 {{restored}} 件のチャットを復元しました。"
+  },
+  "chatSidebar_stillInTrashNamed": {
+    "message": "「{{title}}」はまだゴミ箱にあります。"
+  },
+  "chatSidebar_stillInTrash_one": {
+    "message": "{{count}} 件のチャットがまだゴミ箱にあります。"
+  },
+  "chatSidebar_stillInTrash_other": {
+    "message": "{{count}} 件のチャットがまだゴミ箱にあります。"
+  },
+  "chatSidebar_viewTrash": {
+    "message": "ゴミ箱を表示"
+  },
+  "chatSidebar_permanentlyDeleted": {
+    "message": "チャットを完全に削除しました。"
+  },
+  "chatSidebar_noSearchMatches": {
+    "message": "「{{query}}」に一致するチャットはありません"
+  },
+  "chatSidebar_clearSearch": {
+    "message": "検索をクリア"
+  },
+  "chatSidebar_chatSettings": {
+    "message": "チャット設定"
+  },
+  "chatSidebar_addToFolder": {
+    "message": "フォルダーに追加…"
+  },
+  "chatSidebar_exportMarkdown": {
+    "message": "Markdown"
+  },
+  "chatSidebar_exportJson": {
+    "message": "JSON"
+  },
+  "chatSidebar_exportSuccess": {
+    "message": "チャットをエクスポートしました。"
+  },
+  "chatSidebar_exportFailed": {
+    "message": "このチャットをエクスポートできませんでした。もう一度お試しください。"
+  },
+  "chatSidebar_exporting": {
+    "message": "チャットをエクスポート中…"
+  },
+  "chatSidebar_exportTooLarge": {
+    "message": "このチャットは大きすぎるため、ここではエクスポートできません。チャットブックを使用してエクスポートしてください。"
+  },
+  "knowledgeSidebar_title": {
+    "message": "ナレッジ履歴"
+  },
+  "contextCopilotPopup": {
+    "message": "コンテキストアクション"
+  },
+  "contextCopilotPopupNoSelection": {
+    "message": "コンテキストアクションを使用するには、先にテキストを選択してください。"
+  },
+  "contextCopilotPopupNoTab": {
+    "message": "コンテキストアクションの対象となるアクティブなタブが見つかりません。"
+  },
+  "contextCopilotPopupDeliveryFailed": {
+    "message": "コンテキストポップアップを開けませんでした。このサイトで tldw が許可されているか確認して、もう一度お試しください。"
+  },
+  "popupStop": {
+    "message": "停止"
+  },
+  "popupOpenSidepanel": {
+    "message": "サイドパネルを開く"
+  },
+  "popupCopy": {
+    "message": "コピー"
+  },
+  "popupReplace": {
+    "message": "選択範囲を置換"
+  },
+  "popupCancel": {
+    "message": "キャンセル"
+  },
+  "popupClose": {
+    "message": "閉じる"
+  },
+  "popupNoSelection": {
+    "message": "選択範囲が見つかりません。"
+  },
+  "popupNoModel": {
+    "message": "続行するにはモデルを選択してください。"
+  },
+  "popupStreaming": {
+    "message": "ストリーミング中…"
+  },
+  "popupError": {
+    "message": "問題が発生しました。もう一度お試しください。"
+  },
+  "popupPreviewLabel": {
+    "message": "プレビュー"
+  },
+  "popupResponseLabel": {
+    "message": "応答"
+  },
+  "help_pageHelp": {
+    "message": "ページのヘルプ"
+  },
+  "help_tutorials": {
+    "message": "チュートリアル"
+  },
+  "help_shortcuts": {
+    "message": "ショートカット"
+  },
+  "help_tutorialsHint": {
+    "message": "チュートリアルを完了して操作方法を学びましょう"
+  },
+  "help_tutorialList": {
+    "message": "チュートリアル一覧"
+  },
+  "help_shortcutList": {
+    "message": "ショートカット一覧"
+  },
+  "shortcuts_title": {
+    "message": "キーボードショートカット"
+  },
+  "shortcuts_showHelp": {
+    "message": "ヘルプとチュートリアルを表示"
+  },
+  "shortcuts_groups_general": {
+    "message": "一般"
+  },
+  "shortcuts_groups_chat": {
+    "message": "チャット"
+  },
+  "shortcuts_groups_navigation": {
+    "message": "ナビゲーション"
+  },
+  "shortcuts_groups_messageCards": {
+    "message": "メッセージカード"
+  },
+  "shortcuts_openCommandPalette": {
+    "message": "コマンドパレットを開く"
+  },
+  "shortcuts_showKeyboardShortcuts": {
+    "message": "キーボードショートカットを表示"
+  },
+  "shortcuts_focusTextarea": {
+    "message": "メッセージ入力欄にフォーカス"
+  },
+  "shortcuts_newChat": {
+    "message": "新しいチャットを開始"
+  },
+  "shortcuts_toggleChatMode": {
+    "message": "現在のページとのチャットを切り替え"
+  },
+  "shortcuts_toggleWebSearch": {
+    "message": "ウェブ検索を切り替え"
+  },
+  "shortcuts_toggleQuickChat": {
+    "message": "クイックチャットヘルパーを切り替え"
+  },
+  "shortcuts_toggleSidebar": {
+    "message": "サイドバーを切り替え"
+  },
+  "shortcuts_goToPlayground": {
+    "message": "プレイグラウンドへ移動"
+  },
+  "shortcuts_goToMedia": {
+    "message": "メディアへ移動"
+  },
+  "shortcuts_goToKnowledge": {
+    "message": "ナレッジへ移動"
+  },
+  "shortcuts_goToNotes": {
+    "message": "ノートへ移動"
+  },
+  "shortcuts_goToPrompts": {
+    "message": "プロンプトへ移動"
+  },
+  "shortcuts_goToFlashcards": {
+    "message": "フラッシュカードへ移動"
+  },
+  "shortcuts_customizeHint": {
+    "message": "ショートカットは設定でカスタマイズできます"
+  },
+  "shortcuts_forCommands": {
+    "message": "でコマンドを表示"
+  },
+  "shortcuts_goToChat": {
+    "message": "チャットへ移動"
+  },
+  "shortcuts_goToWorldBooks": {
+    "message": "ワールドブックへ移動"
+  },
+  "shortcuts_goToDictionaries": {
+    "message": "チャット辞書へ移動"
+  },
+  "shortcuts_goToCharacters": {
+    "message": "キャラクターへ移動"
+  },
+  "shortcuts_toggleChatWithPage": {
+    "message": "現在のページとのチャットを切り替え"
+  },
+  "shortcuts_searchThread": {
+    "message": "この会話を検索"
+  },
+  "shortcuts_switchModel": {
+    "message": "モデルを切り替え"
+  },
+  "shortcuts_toggleArtifacts": {
+    "message": "アーティファクトパネルを切り替え（利用可能な場合）"
+  },
+  "shortcuts_toggleCompare": {
+    "message": "比較モードを切り替え（有効な場合）"
+  },
+  "shortcuts_toggleModes": {
+    "message": "モードランチャーを開く"
+  },
+  "shortcuts_variantSwitch": {
+    "message": "前/次の応答バリアント（返信にフォーカス時）"
+  },
+  "shortcuts_branchMessage": {
+    "message": "フォーカス中のメッセージから分岐"
+  },
+  "shortcuts_regenerateLast": {
+    "message": "最後の返信を再生成（返信にフォーカス時）"
+  },
+  "promptAssist_trigger": {
+    "message": "プロンプトを改善"
+  },
+  "promptAssist_label": {
+    "message": "プロンプトを改善する"
+  },
+  "promptAssist_menuLabel": {
+    "message": "プロンプト改善の操作"
+  },
+  "promptAssist_autoModel": {
+    "message": "自動"
+  },
+  "promptAssist_activeModel": {
+    "message": "使用中のモデル: {{model}}"
+  },
+  "promptAssist_emptyDraft": {
+    "message": "プロンプト改善を使うには下書きを入力してください。"
+  },
+  "promptAssist_unsupported": {
+    "message": "プロンプト改善には、より新しいバージョンのサーバーが必要です。"
+  },
+  "promptAssist_unknownCapability": {
+    "message": "再接続して、プロンプト改善が利用可能か確認してください。"
+  },
+  "promptAssist_selectModelRecovery": {
+    "message": "この下書きを改善するには、チャットモデルを選択してください。"
+  },
+  "promptAssist_selectModel": {
+    "message": "モデルを選択"
+  },
+  "promptAssist_improveNow": {
+    "message": "今すぐ改善"
+  },
+  "promptAssist_improveNowHelp": {
+    "message": "チェックに合格したら、この下書きを置き換えます。"
+  },
+  "promptAssist_reviewChanges": {
+    "message": "変更を確認"
+  },
+  "promptAssist_reviewChangesHelp": {
+    "message": "適用前に編集・比較します。"
+  },
+  "promptAssist_buildFromRecipe": {
+    "message": "レシピから作成"
+  },
+  "promptAssist_buildFromRecipeHelp": {
+    "message": "構造化されたレシピをローカルでコンパイルし、この下書きに反映します。"
+  },
+  "promptAssist_recipeRegion": {
+    "message": "レシピビルダー"
+  },
+  "promptAssist_recipeLoading": {
+    "message": "レシピビルダーを読み込み中…"
+  },
+  "promptAssist_recipeTitle": {
+    "message": "レシピから作成"
+  },
+  "promptAssist_recipeDescription": {
+    "message": "ローカルでコンパイルし、適用時に現在の下書きのみを置き換えます。"
+  },
+  "promptAssist_recipeApplied": {
+    "message": "レシピを適用しました。"
+  },
+  "promptAssist_undoRecipe": {
+    "message": "レシピを元に戻す"
+  },
+  "promptAssist_untitledRecipe": {
+    "message": "無題のレシピ"
+  },
+  "promptAssist_recipeOffline": {
+    "message": "オフラインではレシピを保存できません。このローカルの下書きの編集、プレビュー、適用は引き続き可能です。"
+  },
+  "promptAssist_recipeChecking": {
+    "message": "このサーバーがレシピの保存に対応しているか確認しています。編集、プレビュー、適用は引き続き可能です。"
+  },
+  "promptAssist_recipeUnsupported": {
+    "message": "このサーバーはレシピの保存にまだ対応していません。編集、プレビュー、適用は引き続き可能です。"
+  },
+  "promptAssist_recipeUnknown": {
+    "message": "サーバーの機能を確認できなかったため、レシピを保存できません。編集、プレビュー、適用は引き続き可能です。"
+  },
+  "promptAssist_recipePrivateMode": {
+    "message": "プライベートブラウズではレシピを保存できません。編集、プレビュー、適用は引き続き可能です。"
+  },
+  "promptAssist_recipeAuthorizationDenied": {
+    "message": "このアカウントには権限がないため、レシピの保存や更新はできません。編集、プレビュー、適用は引き続き可能です。"
+  },
+  "promptAssist_recipeAuthorizationUnavailable": {
+    "message": "権限を確認できなかったため、レシピの保存や更新はできません。編集、プレビュー、適用は引き続き可能です。"
+  },
+  "promptAssist_recipeSaveRollbackFailed": {
+    "message": "レシピを保存できず、ローカルのロールバックにも失敗しました。再試行する前にプロンプトライブラリを更新してください。"
+  },
+  "promptAssist_recipeUpdateRollbackFailed": {
+    "message": "レシピを更新できず、ローカルのロールバックにも失敗しました。再試行する前にプロンプトライブラリを更新してください。"
+  },
+  "promptAssist_recipeSaveUnverified": {
+    "message": "レシピはローカルに保存されましたが、サーバー側の結果を確認できませんでした。再度保存または更新する前に、このレシピの状態を整合させてください。"
+  },
+  "promptAssist_recipeUpdateUnverified": {
+    "message": "レシピはローカルで更新されましたが、サーバー側の結果を確認できませんでした。再度保存または更新する前に、このレシピの状態を整合させてください。"
+  },
+  "promptAssist_recipePersistenceUnverified": {
+    "message": "このレシピはローカルに存在しますが、サーバー側の結果は未確認です。再度保存または更新する前に状態を整合させてください。"
+  },
+  "promptAssist_recipeOwnerUnknown": {
+    "message": "サーバー側の結果と担当する接続が不明です。すべての接続で保存と更新がロックされています。編集、プレビュー、適用は引き続き可能です。"
+  },
+  "promptAssist_recipeForgetOperation": {
+    "message": "未解決の操作を破棄"
+  },
+  "promptAssist_recipeForgetRisk": {
+    "message": "サーバーにはこのレシピがすでに保存されている可能性があります。破棄しても、このローカルの警告が消えるだけです。再試行すると重複が作成される可能性があります。サーバーのデータは削除されません。"
+  },
+  "promptAssist_recipeConfirmForget": {
+    "message": "破棄を確定"
+  },
+  "promptAssist_recipeForgotten": {
+    "message": "未解決の操作を破棄しました。サーバーのデータは変更されていません。"
+  },
+  "promptAssist_recipeForgetFailed": {
+    "message": "この操作を破棄できませんでした。ロックされたままです。もう一度お試しください。"
+  },
+  "promptAssist_recipeSavedPending": {
+    "message": "レシピをローカルに保存しました。サーバーが利用可能になると同期されます。"
+  },
+  "promptAssist_reviewTitle": {
+    "message": "改善されたプロンプトを確認"
+  },
+  "promptAssist_appliedChanges": {
+    "message": "適用された変更"
+  },
+  "promptAssist_usedModel": {
+    "message": "使用モデル: {{model}}（{{provider}}）"
+  },
+  "promptAssist_notice_draft_changed": {
+    "message": "この結果を開いている間に下書きが変更されました。通常どおり適用しても上書きされません。"
+  },
+  "promptAssist_notice_route_changed": {
+    "message": "この結果を開いている間に使用中のモデルが変更されました。適用前に確認してください。"
+  },
+  "promptAssist_notice_review_required": {
+    "message": "適用前に安全に関する通知を確認してください。"
+  },
+  "promptAssist_reviewSafety": {
+    "message": "適用前に安全に関する通知を確認してください。"
+  },
+  "promptAssist_safetyNotices": {
+    "message": "安全に関する通知"
+  },
+  "promptAssist_observations": {
+    "message": "モデルの所見"
+  },
+  "promptAssist_reviewViews": {
+    "message": "確認ビュー"
+  },
+  "promptAssist_editTab": {
+    "message": "編集"
+  },
+  "promptAssist_changesTab": {
+    "message": "変更点"
+  },
+  "promptAssist_candidateLabel": {
+    "message": "改善されたプロンプト候補"
+  },
+  "promptAssist_plainCandidateLabel": {
+    "message": "改善されたプロンプト候補（プレーン）"
+  },
+  "promptAssist_changesLabel": {
+    "message": "プロンプトの変更点"
+  },
+  "promptAssist_removed": {
+    "message": "削除"
+  },
+  "promptAssist_added": {
+    "message": "追加"
+  },
+  "promptAssist_diffTooLarge": {
+    "message": "この比較は大きすぎるため、安全にハイライト表示できません。プレーンな候補を表示しています。"
+  },
+  "promptAssist_copy": {
+    "message": "コピー"
+  },
+  "promptAssist_copied": {
+    "message": "候補をコピーしました。"
+  },
+  "promptAssist_copyFailed": {
+    "message": "候補をコピーできませんでした。"
+  },
+  "promptAssist_apply": {
+    "message": "下書きに適用"
+  },
+  "promptAssist_replaceCurrent": {
+    "message": "現在の下書きを置き換え"
+  },
+  "promptAssist_confirmReplaceQuestion": {
+    "message": "現在の下書きをこの候補で置き換えますか？"
+  },
+  "promptAssist_confirmReplace": {
+    "message": "置き換えを確定"
+  },
+  "promptAssist_undo": {
+    "message": "改善を元に戻す"
+  },
+  "promptAssist_viewChanges": {
+    "message": "変更点を表示"
+  },
+  "promptAssist_region": {
+    "message": "プロンプト改善"
+  },
+  "promptAssist_analyzing": {
+    "message": "{{model}} で分析中"
+  },
+  "promptAssist_analyzingHelp": {
+    "message": "明確さ、構成、保護されたコンテンツを確認しています。"
+  },
+  "promptAssist_applied": {
+    "message": "改善を適用しました。"
+  },
+  "promptAssist_undone": {
+    "message": "改善を元に戻しました。"
+  },
+  "promptAssist_noChange": {
+    "message": "有用な改善点は見つかりませんでした。"
+  },
+  "promptAssist_modelRecovery": {
+    "message": "チャットモデルを選択して、もう一度お試しください。"
+  },
+  "promptAssist_retryCountdown": {
+    "message": "{{count}} 秒後に再試行できます。"
+  },
+  "promptAssist_errors_invalid_input": {
+    "message": "下書きを確認して、もう一度お試しください。"
+  },
+  "promptAssist_errors_missing_model": {
+    "message": "チャットモデルを選択して、もう一度お試しください。"
+  },
+  "promptAssist_errors_unsupported_model": {
+    "message": "対応しているチャットモデルを選択して、もう一度お試しください。"
+  },
+  "promptAssist_errors_provider_not_configured": {
+    "message": "選択したプロバイダーを設定して、もう一度お試しください。"
+  },
+  "promptAssist_errors_draft_too_large": {
+    "message": "下書きを短くして、もう一度お試しください。"
+  },
+  "promptAssist_errors_provider_rate_limited": {
+    "message": "使用中のプロバイダーで一時的にレート制限がかかっています。"
+  },
+  "promptAssist_errors_provider_timeout": {
+    "message": "プロンプト改善のリクエストがタイムアウトしました。"
+  },
+  "promptAssist_errors_provider_unavailable": {
+    "message": "プロンプト改善サービスを利用できません。"
+  },
+  "promptAssist_errors_model_refusal": {
+    "message": "使用中のモデルがこのプロンプトの改善を拒否しました。"
+  },
+  "promptAssist_errors_invalid_model_output": {
+    "message": "モデルが無効な改善結果を返しました。"
+  },
+  "promptAssist_errors_preservation_failed": {
+    "message": "候補で保護されたコンテンツを安全に維持できませんでした。"
+  },
+  "promptAssist_errors_internal_error": {
+    "message": "プロンプトの改善に失敗しました。"
+  },
+  "promptAssist_warnings_unstructured_output": {
+    "message": "モデルが構造化されていない候補を返しました。"
+  },
+  "promptAssist_warnings_target_mismatch": {
+    "message": "応答の対象がこの下書きと一致しませんでした。"
+  },
+  "promptAssist_warnings_placeholder_mismatch": {
+    "message": "1 つ以上のプレースホルダーが変更されました。"
+  },
+  "promptAssist_warnings_url_mismatch": {
+    "message": "1 つ以上の URL が変更されました。"
+  },
+  "promptAssist_warnings_protected_token_mismatch": {
+    "message": "保護されたプロンプトの内容が変更されました。"
+  },
+  "promptAssist_warnings_code_fence_mismatch": {
+    "message": "1 つ以上のコードフェンスが変更されたか、対応が崩れました。"
+  },
+  "promptAssist_warnings_wrapper_mismatch": {
+    "message": "1 つ以上の構造化セクションの境界が変更されました。"
+  },
+  "promptAssist_warnings_large_rewrite": {
+    "message": "大幅に書き換えられているため、確認が必要です。"
+  },
+  "promptAssist_warnings_unknown": {
+    "message": "プロンプトの安全に関する通知。"
+  },
+  "regenerateMessage_settings": {
+    "message": "会話の設定を確認できませんでした。新しい返信はリクエストされていません。この保存済みチャットを再読み込みするか、もう一度お試しください。元のやり取りと下書きは保持されています。"
+  },
+  "regenerateMessage_context": {
+    "message": "この保存済みチャットはサポートされていないコンテキストを使用しているため、サーバーが再生成を拒否しました。保存された設定を確認するか、互換性のあるチャットを開始してください。元のやり取りと下書きは保持されています。"
+  },
+  "regenerateMessage_changed": {
+    "message": "保存済みメッセージまたは会話が変更されました。元のやり取りと下書きは保持されています。もう一度再生成する前に、目的のチャットを再読み込みしてください。"
+  },
+  "regenerateMessage_scope": {
+    "message": "サーバーまたはサインイン中のアカウントが変更されました。元のやり取りと下書きは保持されています。目的のサーバーとアカウントに戻り、このチャットを再読み込みしてください。"
+  },
+  "regenerateMessage_unsupported": {
+    "message": "この返信または現在の設定は、まだ再生成に対応していません。元のやり取りと下書きは保持されています。会話と応答の設定を確認するか、互換性のある保存済みチャットを開始してください。"
+  },
+  "regenerateMessage_failed": {
+    "message": "新しい返信を確認できませんでした。元のやり取りと下書きは保持されています。もう一度再生成する前に、このチャットを再読み込みして復旧状況を確認してください。"
+  },
+  "continueMessage_settings": {
+    "message": "会話の設定を確認できなかったため、返信を続行しませんでした。この保存済みチャットを再読み込みするか、もう一度お試しください。元のやり取りと下書きは保持されています。"
+  },
+  "continueMessage_context": {
+    "message": "この保存済みチャットはサポートされていないコンテキストを使用しているため、サーバーはこの返信を続行できませんでした。保存された設定を確認するか、互換性のあるチャットを開始してください。元のやり取りと下書きは保持されています。"
+  },
+  "continueMessage_changed": {
+    "message": "保存済みメッセージまたは会話が変更されました。元のやり取りと下書きは保持されています。返信を続行する前にチャットを再読み込みしてください。"
+  },
+  "continueMessage_scope": {
+    "message": "サーバーまたはサインイン中のアカウントが変更されました。元のやり取りと下書きは保持されています。目的のサーバーとアカウントに戻り、このチャットを再読み込みしてください。"
+  },
+  "continueMessage_unsupported": {
+    "message": "この返信はここでは続行できません。元のやり取りと下書きは保持されています。続けるには、この返信で「新しいブランチ」を使用するか、フォローアップのメッセージを送信してください。"
+  },
+  "continueMessage_failed": {
+    "message": "続行した返信を確認できませんでした。元のやり取りと下書きは保持されています。もう一度試す前に、このチャットを再読み込みして保存済みの返信を確認してください。"
+  },
+  "saveToNotesUnavailable": {
+    "message": "このサーバーではノートを利用できません。"
+  },
+  "openNote": {
+    "message": "ノートを開く"
+  },
+  "help_glossary": {
+    "message": "用語集"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "チャット"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "あなたとモデルの間でやり取りされる一連のメッセージ。"
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "一時チャット"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "チャット履歴に残らないチャット。"
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "保存済み"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "アプリが最新の変更をこのデバイスまたはサーバーに保存した状態。"
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "タグ"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "関連するノートやチャットを見つけやすくするために付けるラベル。"
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "キャラクター"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "モデルの返答の仕方を決める指示を持つ役割。"
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "アバター"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "キャラクターに表示される画像。"
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "ナレッジ"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "検索して回答の裏付けに使えるソース。"
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "検索とコンテキスト"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "ソースを探し、チャットでモデルが読める内容を選ぶパネル。"
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "モデルを比較"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "フルチャットページで同じメッセージを複数のモデルに送り、返答を比較します。"
   }
 }

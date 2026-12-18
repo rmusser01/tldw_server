@@ -112,14 +112,24 @@ export const PAGE_MAPPINGS: PageMapping[] = [
     checklistItems: CHECKLIST_TEMPLATES.chat
   },
   {
-    name: "Agent Chat",
+    name: "Agent Chat (WebUI entry)",
     category: "chat",
     webuiPath: "/chat/agent",
     extensionOptionsPath: null,
+    extensionSidepanelPath: null,
+    sharedComponent: null,
+    session: 1,
+    checklistItems: ["Open the server-backed ACP Playground", "Read where local workspace chat runs"]
+  },
+  {
+    name: "Local Agent Chat",
+    category: "chat",
+    webuiPath: null,
+    extensionOptionsPath: null,
     extensionSidepanelPath: "/agent",
     sharedComponent: "SidepanelAgent",
-    session: 1,
-    checklistItems: CHECKLIST_TEMPLATES.chat
+    session: 7,
+    checklistItems: ["Select a native workspace", "Send a message", "Resolve a pending approval by keyboard"]
   },
   {
     name: "Persona Chat",

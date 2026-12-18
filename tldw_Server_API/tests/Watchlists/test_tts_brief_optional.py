@@ -32,7 +32,7 @@ def client_with_user(monkeypatch, tmp_path):
 @pytest.fixture()
 def mock_tts_service(monkeypatch):
     class DummyTTS:
-        async def generate_speech(self, req):  # noqa: ARG002
+        async def generate_speech(self, req, **_kwargs):  # noqa: ARG002
             yield b"FAKEAUDIO"
 
     async def _fake_get_tts_service_v2(*args, **kwargs):  # noqa: ARG002

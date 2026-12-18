@@ -49,6 +49,84 @@ async def _unmanaged_connection(pool: Any) -> AsyncIterator[asyncpg.Connection]:
 
 
 @pytest.mark.asyncio
+async def test_postgres_token_redemption_lock_isolates_recipients_and_rolls_back_partial_writes(isolated_test_environment):
+    import asyncio
+
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
+    from tldw_Server_API.app.core.AuthNZ.initialize import setup_database
+    from tldw_Server_API.app.core.AuthNZ.repos.shared_workspace_repo import SharedWorkspaceRepo
+    from tldw_Server_API.app.core.Sharing.share_token_service import ShareTokenService
+
+    await setup_database()
+    pool = await get_db_pool()
+    repo = SharedWorkspaceRepo(pool)
+    owner, alice, bob = [
+        await _create_test_user(pool, username=f"link-{name}", email=f"link-{name}@example.test")
+        for name in ("owner", "alice", "bob")
+    ]
+    token = await ShareTokenService(repo).generate_token(
+        resource_type="workspace", resource_id="source", owner_user_id=owner, max_uses=1,
+    )
+    token_id = token["id"]
+    with pytest.raises(TransactionError):
+        await repo.redeem_library_token(token_id, 2147483647)
+    assert (await repo.get_token(token_id))["use_count"] == 0
+    assert await pool.fetchone("SELECT id FROM shared_workspaces WHERE share_scope_type='token' AND share_scope_id = ?", (token_id,)) is None
+    accounts = [alice, bob, alice, bob]
+    outcomes = await asyncio.gather(*(repo.redeem_library_token(token_id, account) for account in accounts))
+    winner = accounts[outcomes.index("created")]
+    assert all(result in {"created", "existing"} if account == winner else result is None
+               for account, result in zip(accounts, outcomes, strict=True))
+    assert outcomes.count("created") == 1
+    assert (await repo.get_token(token_id))["use_count"] == 1
+    [handle] = await repo.list_active_shares_for_user(winner)
+    assert await repo.get_active_share_for_user(handle["id"], bob if winner == alice else alice) is None
+    await repo.revoke_token(token_id)
+    assert await repo.get_active_share_for_user(handle["id"], winner) is None
+
+
+@pytest.mark.asyncio
+async def test_postgres_existing_workspace_scope_upgrades_in_place_and_allows_token_readmission(isolated_test_environment):
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_sharing_tables_pg
+    from tldw_Server_API.app.core.AuthNZ.repos.shared_workspace_repo import SharedWorkspaceRepo
+    from tldw_Server_API.app.core.Sharing.share_token_service import ShareTokenService
+
+    pool = await get_db_pool()
+    repo = SharedWorkspaceRepo(pool)
+    owner = await _create_test_user(pool, username="legacy-link-owner", email="legacy-owner@example.test")
+    recipient = await _create_test_user(pool, username="legacy-link-reader", email="legacy-reader@example.test")
+    existing = await repo.create_share(workspace_id="existing", owner_user_id=owner, share_scope_type="org",
+                                       share_scope_id=77, created_by=owner)
+    async with _unmanaged_connection(pool) as connection:
+        await connection.execute("DROP TABLE share_token_recipients")
+        await connection.execute("ALTER TABLE shared_workspaces DROP CONSTRAINT ck_shared_workspaces_scope_type")
+        await connection.execute("ALTER TABLE shared_workspaces ADD CONSTRAINT ck_shared_workspaces_scope_type "
+                                 "CHECK (share_scope_type IN ('team', 'org'))")
+        await connection.execute("CREATE TABLE share_token_recipients(incomplete INTEGER)")
+    assert not await ensure_sharing_tables_pg(pool)
+    assert (await repo.get_share(existing["id"]))["share_scope_id"] == 77
+    async with _unmanaged_connection(pool) as connection:
+        old_check = await connection.fetchval(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+            "WHERE conrelid='shared_workspaces'::regclass AND conname='ck_shared_workspaces_scope_type'"
+        )
+        assert "'token'" not in old_check
+        await connection.execute("DROP TABLE share_token_recipients")
+    assert await ensure_sharing_tables_pg(pool)
+    assert await ensure_sharing_tables_pg(pool)
+    assert (await repo.get_share(existing["id"]))["share_scope_id"] == 77
+    token = await ShareTokenService(repo).generate_token(resource_type="chatbook", resource_id="archive", owner_user_id=owner)
+    assert await repo.redeem_library_token(token["id"], recipient) == "created"
+    assert (await repo.get_library_chatbook(token["id"], recipient))["resource_id"] == "archive"
+    async with _unmanaged_connection(pool) as connection:
+        await connection.execute("UPDATE share_tokens SET expires_at = 'invalid legacy value' WHERE id=$1", token["id"])
+    assert await repo.get_library_chatbook(token["id"], recipient) is None
+    assert await repo.redeem_library_token(token["id"], recipient) is None
+
+
+@pytest.mark.asyncio
 async def test_postgres_authoritative_share_queries_follow_current_membership_and_scope(
     isolated_test_environment,
 ) -> None:
@@ -180,6 +258,7 @@ async def test_postgres_runtime_startup_bootstraps_sharing_tables(
     pool = await get_db_pool()
     async with _unmanaged_connection(pool) as connection:
         for table in (
+            "share_token_recipients",
             "sharing_config",
             "share_audit_log",
             "share_tokens",
@@ -206,6 +285,7 @@ async def test_postgres_bootstrap_supports_sharing_repository_and_preserves_rows
 
     pool = await get_db_pool()
     async with _unmanaged_connection(pool) as connection:
+        await connection.execute("DROP TABLE IF EXISTS share_token_recipients CASCADE")
         await connection.execute("DROP TABLE IF EXISTS sharing_config CASCADE")
         await connection.execute("DROP TABLE IF EXISTS share_audit_log CASCADE")
         await connection.execute("DROP TABLE IF EXISTS share_tokens CASCADE")

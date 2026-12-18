@@ -43,7 +43,7 @@ describe("tutorial run ownership", () => {
     }
   )
 
-  it("persists only progress, never DOM/source predicates or run identity", () => {
+  it("persists only progress and guide preference, never DOM/source predicates or run identity", () => {
     const target = document.createElement("button")
     const focusReturn = { target, route: "/chat", isCurrent: () => true }
     useTutorialStore.getState().startTutorial("playground-basics", focusReturn)
@@ -51,6 +51,7 @@ describe("tutorial run ownership", () => {
     useTutorialStore.getState().markComplete("playground-basics")
     const saved = JSON.parse(localStorage.getItem("tldw-tutorials")!)
     expect(saved.state).toEqual({
+      guideEnabled: true,
       completedTutorials: ["playground-basics"],
       seenPromptPages: []
     })

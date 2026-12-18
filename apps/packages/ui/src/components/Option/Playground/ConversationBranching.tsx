@@ -87,7 +87,7 @@ export const ConversationBranching: React.FC<Props> = ({
         )}
       </p>
       <div className="space-y-2">
-        <div className="text-[10px] font-medium uppercase tracking-wide text-text-subtle">
+        <div className="text-label font-medium uppercase tracking-wide text-text-subtle">
           {t("playground:branching.branchFrom", "Branch from")}
         </div>
         <div className="max-h-48 space-y-1 overflow-y-auto">
@@ -101,10 +101,10 @@ export const ConversationBranching: React.FC<Props> = ({
                 key={msg.id}
                 type="button"
                 onClick={() => handleBranchFromMessage(msg.index)}
-                className="flex w-full items-start gap-2 rounded-lg border border-border p-2 text-left transition-colors hover:border-primary/50 hover:bg-surface-hover">
+                className="flex w-full items-start gap-2 rounded-lg border border-border p-2 text-left transition-colors hover:border-primary/50 hover:bg-surface2">
                 <MessageSquare className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-text-muted" />
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1 text-[10px] text-text-subtle">
+                  <div className="flex items-center gap-1 text-caption text-text-subtle">
                     <span>#{msg.index + 1}</span>
                     <ChevronRight className="h-3 w-3" />
                     <span className="capitalize">{msg.role}</span>
@@ -130,7 +130,7 @@ export const ConversationBranching: React.FC<Props> = ({
           placement="top">
           <button
             type="button"
-            className={`flex items-center justify-center rounded-lg border border-border p-2 text-text-muted transition-colors hover:border-primary/50 hover:bg-surface-hover hover:text-text ${className || ""}`}>
+            className={`flex items-center justify-center rounded-lg border border-border p-2 text-text-muted transition-colors hover:border-primary/50 hover:bg-surface2 hover:text-text ${className || ""}`}>
             <GitBranch className="h-4 w-4" />
           </button>
         </Tooltip>
@@ -149,7 +149,7 @@ export const ConversationBranching: React.FC<Props> = ({
         <button
           type="button"
           onClick={() => setBranchModalOpen(true)}
-          className={`flex items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-sm text-text-muted transition-colors hover:border-primary/50 hover:bg-surface-hover hover:text-text ${className || ""}`}>
+          className={`flex items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-sm text-text-muted transition-colors hover:border-primary/50 hover:bg-surface2 hover:text-text ${className || ""}`}>
           <GitBranch className="h-4 w-4" />
           <span>{t("playground:branching.button", "Branch")}</span>
         </button>
@@ -193,7 +193,7 @@ export const ConversationBranching: React.FC<Props> = ({
                     className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors ${
                       selectedMessageIndex === msg.index
                         ? "border-primary bg-primary/5"
-                        : "border-transparent hover:border-border hover:bg-surface-hover"
+                        : "border-transparent hover:border-border hover:bg-surface2"
                     }`}
                     onClick={() => setSelectedMessageIndex(msg.index)}>
                     <div
@@ -253,7 +253,7 @@ export const ConversationBranching: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setBranchModalOpen(false)}
-              className="rounded-lg border border-border px-4 py-2 text-sm hover:bg-surface-hover">
+              className="rounded-lg border border-border px-4 py-2 text-sm hover:bg-surface2">
               {t("common:cancel", "Cancel")}
             </button>
             <button
@@ -299,7 +299,7 @@ export const QuickBranchButton: React.FC<QuickBranchButtonProps> = ({
       <button
         type="button"
         onClick={() => onBranch(messageIndex)}
-        className={`rounded p-1 text-text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-hover hover:text-text ${className || ""}`}>
+        className={`rounded p-1 text-text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface2 hover:text-text ${className || ""}`}>
         <GitFork className="h-3.5 w-3.5" />
       </button>
     </Tooltip>
@@ -332,7 +332,7 @@ export const BranchIndicator: React.FC<BranchIndicatorProps> = ({
       <button
         type="button"
         onClick={onClick}
-        className={`flex items-center gap-1 rounded bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent hover:bg-accent/20 ${className || ""}`}>
+        className={`flex items-center gap-1 rounded bg-accent/10 px-1.5 py-0.5 text-caption font-medium text-accent hover:bg-accent/20 ${className || ""}`}>
         <GitBranch className="h-3 w-3" />
         {branchCount}
       </button>

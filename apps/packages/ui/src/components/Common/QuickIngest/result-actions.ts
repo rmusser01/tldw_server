@@ -1,4 +1,4 @@
-import { getEligibleQueueItems } from "./queue-items"
+import { classifyQueueItems, type QueueEligibility } from "./queue-items"
 import { classifyError } from "./ErrorClassification"
 import type { WizardQueueItem, WizardResultItem } from "./types"
 
@@ -64,19 +64,29 @@ export const getSavedMediaIds = (results: WizardResultItem[]): Array<string | nu
   return [...ids.values()]
 }
 
+type RetryQueue = WizardQueueItem[] | QueueEligibility
+
+const hasRetrySource = (item: WizardResultItem, queue: RetryQueue): boolean => {
+  const eligibility = Array.isArray(queue) ? classifyQueueItems(queue) : queue
+  const queued = eligibility.eligibleById.get(item.id)
+  return Boolean(queued?.url || queued?.file)
+}
+
+export const canStartNewAttempt = (
+  item: WizardResultItem,
+  queueItems: RetryQueue,
+  durableCollection: boolean
+): boolean => item.outcome === "cancelled" && item.cancellationConfirmed === true &&
+  (!durableCollection || item.collectionItemId != null) && hasRetrySource(item, queueItems)
+
 export const canRetryWizardResult = (
   item: WizardResultItem,
-  queueItems: WizardQueueItem[]
+  queueItems: RetryQueue
 ): boolean => {
-  const queued = getEligibleQueueItems(queueItems).find((entry) => entry.id === item.id)
   return (
     (item.status === "error" || item.outcome === "failed" || item.outcome === "submit_failed") &&
     item.outcome !== "cancelled" &&
-    classifyError(item.error, item.data).retryable &&
-    Boolean(
-      queued?.validation.valid &&
-      queued.conferenceOverride?.selected !== false &&
-      (queued.url || queued.file)
-    )
+    classifyError(item.error, item.data, item.httpStatus).retryable &&
+    hasRetrySource(item, queueItems)
   )
 }

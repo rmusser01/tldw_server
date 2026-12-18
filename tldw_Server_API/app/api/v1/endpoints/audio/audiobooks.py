@@ -10,10 +10,12 @@ import asyncio
 import hashlib
 import json
 import os
+import tempfile
 import threading
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path as PathlibPath
-from typing import Any
+from typing import Annotated, Any
 from uuid import uuid4
 
 from cachetools import LRUCache
@@ -22,10 +24,10 @@ from fastapi.responses import PlainTextResponse
 from loguru import logger
 from starlette import status
 
+import tldw_Server_API.app.core.TTS.tts_config as _tts_config
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, check_rate_limit, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.audiobook_schemas import (
     AlignmentPayload,
     ArtifactInfo,
@@ -47,14 +49,17 @@ from tldw_Server_API.app.api.v1.schemas.audiobook_schemas import (
     VoiceProfileListResponse,
     VoiceProfileResponse,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.core.Audiobooks.chapter_detection import detect_chapters as _detect_chapters
+from tldw_Server_API.app.core.Audiobooks.publication import AudiobookJobError, audiobook_quota, publish_audiobook_output
 from tldw_Server_API.app.core.Audiobooks.subtitle_generator import generate_subtitles
 from tldw_Server_API.app.core.Audiobooks.subtitle_parser import normalize_subtitle_source
 from tldw_Server_API.app.core.Audiobooks.tag_parser import (
     build_chapters_from_markers,
     parse_tagged_text,
 )
-from tldw_Server_API.app.core.Chunking.strategies.ebook_chapters import EbookChapterChunkingStrategy
 from tldw_Server_API.app.core.config import get_config_value
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Books.Book_Processing_Lib import (
@@ -72,17 +77,14 @@ from tldw_Server_API.app.core.TTS.gateway_preflight import (
     preflight_gateway_speech,
     reject_gateway_persistence_authority,
 )
-from tldw_Server_API.app.core.TTS.tts_config import get_tts_config_manager
 
 router = APIRouter(prefix="/audiobooks", tags=["audiobooks"])
 
+_AUDIOBOOK_DOMAIN = "audiobooks"
+_AUDIOBOOK_JOB_TYPE = "audiobook_generate"
 MAX_CACHED_JOB_MANAGER_INSTANCES = 4
 _job_manager_cache: LRUCache = LRUCache(maxsize=MAX_CACHED_JOB_MANAGER_INSTANCES)
 _job_manager_lock = threading.Lock()
-MAX_CACHED_PROJECT_LOOKUPS = 512
-_project_lookup_cache: LRUCache = LRUCache(maxsize=MAX_CACHED_PROJECT_LOOKUPS)
-_project_lookup_lock = threading.Lock()
-_PROJECT_CACHE_MISS = object()
 
 _AUDIOBOOKS_COERCE_EXCEPTIONS = (
     TypeError,
@@ -198,7 +200,7 @@ def _preflight_audiobook_gateway_routes(payload: dict[str, Any]) -> None:
 
     try:
         reject_gateway_persistence_authority(payload)
-        specs = get_tts_config_manager().get_gateway_specs()
+        specs = _tts_config.get_tts_config_manager().get_gateway_specs()
 
         def resolve_record(
             record: dict[str, Any],
@@ -362,12 +364,47 @@ def _subtitle_cache_key(
     return digest[:16]
 
 
+_SUBTITLE_COORDINATES = ("project_id", "chapter_id", "chapter_index", "item_index")
+
+
+def _subtitle_destination(metadata: dict[str, object]) -> tuple[object, ...]:
+    """Identify the publication separately from the inputs used to render its bytes."""
+    return tuple(metadata.get(key) for key in _SUBTITLE_COORDINATES)
+
+
+def _subtitle_metadata(
+    request: SubtitleExportRequest,
+    alignment_meta: dict[str, object],
+) -> dict[str, object]:
+    """Explicit export coordinates override inherited alignment and caller metadata."""
+    metadata = dict(alignment_meta)
+    metadata.pop("download_filename", None)
+    metadata.pop("original_title", None)
+    metadata.update(request.metadata or {})
+    for field in _SUBTITLE_COORDINATES:
+        value = getattr(request, field)
+        if value is not None:
+            metadata[field] = value
+    return metadata
+
+
 def _subtitle_cache_title(cache_key: str) -> str:
     return f"audiobook_subtitle_{cache_key}"
 
 
 def _subtitle_storage_filename(cache_key: str, fmt: str) -> str:
-    return f"subtitle_{cache_key}.{fmt}"
+    # A separate path lets retention delete one publication without affecting another.
+    return f"subtitle_{cache_key}_{uuid4().hex}.{fmt}"
+
+
+def _subtitle_response(content: str, output_id: int, cache_key: str, *, cache_hit: bool) -> PlainTextResponse:
+    """Return the render key with the actual destination-specific download."""
+    response = PlainTextResponse(content)
+    response.headers["X-Subtitle-Output-Id"] = str(output_id)
+    response.headers["X-Subtitle-Download-Url"] = f"/api/v1/outputs/{output_id}/download"
+    response.headers["X-Subtitle-Cache-Key"] = cache_key
+    response.headers["X-Subtitle-Cache-Hit"] = "1" if cache_hit else "0"
+    return response
 
 
 def _load_alignment_from_output(
@@ -422,40 +459,6 @@ def _resolve_upload_path(upload_id: str, user_id: int) -> PathlibPath | None:
     return safe_path
 
 
-def _detect_chapters(
-    text: str,
-    *,
-    language: str | None = None,
-    custom_pattern: str | None = None,
-) -> list[ChapterPreview]:
-    if not text or not text.strip():
-        return []
-    lang = language or "en"
-    strategy = EbookChapterChunkingStrategy(language=lang)
-    word_count = max(1, len(text.split()))
-    results = strategy.chunk_with_metadata(
-        text,
-        max_size=word_count,
-        overlap=0,
-        custom_chapter_pattern=custom_pattern,
-    )
-    chapters: list[ChapterPreview] = []
-    for result in results:
-        options = getattr(result.metadata, "options", {}) or {}
-        title = options.get("chapter_title")
-        chapter_id = f"ch_{result.metadata.index + 1:03d}"
-        chapters.append(
-            ChapterPreview(
-                chapter_id=chapter_id,
-                title=title,
-                start_offset=result.metadata.start_char,
-                end_offset=result.metadata.end_char,
-                word_count=result.metadata.word_count,
-            )
-        )
-    return chapters
-
-
 def _get_job_manager() -> JobManager:
     db_url = (os.getenv("JOBS_DB_URL") or "").strip()
     db_path = (os.getenv("JOBS_DB_PATH") or "").strip()
@@ -478,6 +481,17 @@ def _get_job_manager() -> JobManager:
 
         _job_manager_cache[cache_key] = job_manager
         return job_manager
+
+
+def _get_owned_audiobook_job(job_id: int, user: User) -> dict[str, Any]:
+    """Resolve only generation jobs owned by this caller in the shared Jobs store."""
+    user_id = getattr(user, "id", None)
+    if user_id is None or not str(user_id).strip():
+        raise HTTPException(status_code=401, detail="unauthorized")
+    job = _get_job_manager().get_job(job_id, owner_user_id=str(user_id))
+    if not job or job.get("domain") != _AUDIOBOOK_DOMAIN or job.get("job_type") != _AUDIOBOOK_JOB_TYPE:
+        raise HTTPException(status_code=404, detail="job_not_found")
+    return job
 
 
 def _normalize_job_status(job_status: str | None) -> str:
@@ -514,6 +528,16 @@ def _safe_json_loads(raw: str | None) -> dict:
 
 def _project_row_to_info(row) -> AudiobookProjectInfo:
     settings = _safe_json_loads(row.settings_json)
+    job_uuid = settings.pop("worker_job_uuid", None)
+    settings.pop("worker_result", None)
+    status = row.status
+    if status == "processing" and job_uuid:
+        # Recover a completed Jobs acknowledgement lost before the catalog status update.
+        job = _get_job_manager().get_job_or_archived_by_uuid(
+            job_uuid, domain="audiobooks", owner_user_id=str(row.user_id),
+        )
+        if job and job["status"] in {"queued", "completed", "failed", "quarantined", "cancelled"}:
+            status = "failed" if job["status"] == "quarantined" else job["status"]
     source_ref = _safe_json_loads(row.source_ref)
     project_id_val = None
     if getattr(row, "project_id", None):
@@ -526,7 +550,7 @@ def _project_row_to_info(row) -> AudiobookProjectInfo:
         project_db_id=int(row.id),
         project_id=project_id_val,
         title=row.title,
-        status=row.status,
+        status=status,
         source_ref=source_ref or None,
         settings=settings or None,
         created_at=row.created_at,
@@ -540,35 +564,7 @@ def _resolve_project_row(collections_db: CollectionsDatabase, project_ref: str):
             return collections_db.get_audiobook_project(int(project_ref))
         except KeyError:
             pass
-    try:
-        return collections_db.get_audiobook_project_by_project_id(project_ref)
-    except KeyError:
-        pass
-    cache_key = (str(getattr(collections_db, "user_id", "")), project_ref)
-    with _project_lookup_lock:
-        cached = _project_lookup_cache.get(cache_key, _PROJECT_CACHE_MISS)
-    if cached is not _PROJECT_CACHE_MISS:
-        if cached is None:
-            raise KeyError("audiobook_project_not_found")
-        return cached
-    # Legacy fallback: scan settings_json for pre-backfill entries; cache results to avoid repeated O(n) scans.
-    offset = 0
-    limit = 200
-    while True:
-        rows = collections_db.list_audiobook_projects(limit=limit, offset=offset)
-        if not rows:
-            break
-        for row in rows:
-            settings = _safe_json_loads(row.settings_json)
-            project_id = settings.get("project_id")
-            if isinstance(project_id, str) and project_id == project_ref:
-                with _project_lookup_lock:
-                    _project_lookup_cache[cache_key] = row
-                return row
-        offset += limit
-    with _project_lookup_lock:
-        _project_lookup_cache[cache_key] = None
-    raise KeyError("audiobook_project_not_found")
+    return collections_db.get_audiobook_project_by_project_id(project_ref)
 
 
 def _project_row_project_id(row, fallback: str) -> str:
@@ -680,16 +676,14 @@ async def parse_audiobook_source(
         raise HTTPException(status_code=400, detail="no_source_text")
 
     normalized_text = _normalize_subtitles(text, input_type)
-    tag_result = parse_tagged_text(normalized_text)
+    tag_result = parse_tagged_text(normalized_text, max_chars=request.max_chars)
     normalized_text = tag_result.clean_text
-    if request.max_chars and len(normalized_text) > request.max_chars:
-        normalized_text = normalized_text[: request.max_chars]
 
     chapters: list[ChapterPreview] = []
     if tag_result.chapter_markers:
         chapters = build_chapters_from_markers(
             normalized_text,
-            tag_result.chapter_markers,
+            tag_result.source_chapter_markers or tag_result.chapter_markers,
             warnings=tag_result.warnings,
         )
     elif request.detect_chapters:
@@ -754,9 +748,9 @@ async def create_audiobook_job(
     job_manager = _get_job_manager()
     batch_group = request.queue.batch_group if request.queue is not None else None
     job = job_manager.create_job(
-        domain="audiobooks",
+        domain=_AUDIOBOOK_DOMAIN,
         queue="default",
-        job_type="audiobook_generate",
+        job_type=_AUDIOBOOK_JOB_TYPE,
         payload=payload,
         owner_user_id=str(getattr(_current_user, "id", "")),
         batch_group=batch_group,
@@ -779,17 +773,7 @@ async def get_audiobook_job_status(
     job_id: int = Path(..., ge=1, description="Audiobook job id"),
     _current_user: User = Depends(get_request_user),
 ) -> AudiobookJobStatusResponse:
-    job_manager = _get_job_manager()
-    job = job_manager.get_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="job_not_found")
-    owner_user_id = job.get("owner_user_id") if isinstance(job, dict) else getattr(job, "owner_user_id", None)
-    user_id = getattr(_current_user, "id", None)
-    if user_id is None:
-        raise HTTPException(status_code=401, detail="unauthorized")
-    if not owner_user_id or str(owner_user_id) != str(user_id):
-        raise HTTPException(status_code=404, detail="job_not_found")
-
+    job = _get_owned_audiobook_job(job_id, _current_user)
     job_status = _normalize_job_status(job_status=job.get("status"))
     project_id = _job_project_id(job)
 
@@ -836,21 +820,13 @@ async def get_audiobook_job_artifacts(
     job_id: int = Path(..., ge=1, description="Audiobook job id"),
     _current_user: User = Depends(get_request_user),
     collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+    *,
+    limit: Annotated[int, Query(ge=1, le=2000)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> AudiobookArtifactsResponse:
-    job_manager = _get_job_manager()
-    job = job_manager.get_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="job_not_found")
+    job = _get_owned_audiobook_job(job_id, _current_user)
     project_id = _job_project_id(job)
-    owner_user_id = job.get("owner_user_id") if isinstance(job, dict) else getattr(job, "owner_user_id", None)
-    current_user_id = getattr(_current_user, "id", None)
-    if current_user_id is None:
-        raise HTTPException(status_code=401, detail="unauthorized")
-    if not owner_user_id or str(owner_user_id) != str(current_user_id):
-        raise HTTPException(status_code=404, detail="job_not_found")
 
-    limit = 200
-    offset = 0
     rows, total = collections_db.list_output_artifacts(job_id=int(job_id), limit=limit, offset=offset)
     artifacts: list[ArtifactInfo] = []
     type_map = {
@@ -1036,6 +1012,7 @@ async def list_audiobook_project_artifacts(
     has_more = len(artifact_rows) > limit
     for row in artifact_rows[:limit]:
         metadata = _safe_json_loads(row.metadata_json)
+        metadata.pop("worker_output_path", None)
         artifacts.append(
             ArtifactInfo(
                 artifact_type=str(row.artifact_type),
@@ -1185,6 +1162,12 @@ async def export_subtitles(
     _current_user: User = Depends(get_request_user),
     collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
 ) -> PlainTextResponse:
+    """Reuse rendered text across destinations, with one retained output per destination.
+
+    Retrying the same project, chapter and item refreshes its metadata and restarts
+    the requested or configured TTL, even when shorter. With neither TTL specified,
+    a retry preserves the existing expiry. A new destination has its own lifetime.
+    """
     user_id = getattr(_current_user, "id", None)
     if user_id is None:
         raise HTTPException(status_code=401, detail="unauthorized")
@@ -1209,13 +1192,18 @@ async def export_subtitles(
         alignment_output_id=alignment_output_id,
         request=request,
     )
-    cache_title = _subtitle_cache_title(cache_key)
+    metadata = _subtitle_metadata(request, alignment_meta)
+    destination = _subtitle_destination(metadata)
+    destination_key = hashlib.sha256(json.dumps(destination, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    cache_prefix = _subtitle_cache_title(cache_key)
+    cache_title = f"{cache_prefix}_{destination_key}"
 
     outputs_dir = DatabasePaths.get_user_outputs_dir(int(user_id))
     outputs_dir.mkdir(parents=True, exist_ok=True)
 
-    cached_row = None
+    content = None
     if persist:
+        cached_row: CollectionsDatabase.OutputArtifactRow | None
         try:
             cached_row = collections_db.get_output_artifact_by_title(
                 cache_title,
@@ -1223,59 +1211,58 @@ async def export_subtitles(
                 include_deleted=False,
             )
         except KeyError:
-            cached_row = None
+            cached_row = collections_db.find_subtitle_render(cache_prefix, request.format)
         if cached_row is not None:
-            cached_path = outputs_dir / cached_row.storage_path
-            if cached_path.exists():
+            cached_path = resolve_safe_local_path(PathlibPath(cached_row.storage_path), outputs_dir)
+            if cached_path is None:
+                raise HTTPException(status_code=400, detail="invalid_storage_path")
+            if cached_path.is_file():
+                prior = _safe_json_loads(cached_row.metadata_json)
+                if cached_row.type != "audiobook_subtitle" or prior.get("cache_key") != cache_key:
+                    raise HTTPException(status_code=409, detail="subtitle_cache_conflict")
                 content = cached_path.read_text(encoding="utf-8")
-                response = PlainTextResponse(content)
-                response.headers["X-Subtitle-Output-Id"] = str(cached_row.id)
-                response.headers["X-Subtitle-Download-Url"] = f"/api/v1/outputs/{cached_row.id}/download"
-                response.headers["X-Subtitle-Cache-Key"] = cache_key
-                response.headers["X-Subtitle-Cache-Hit"] = "1"
-                return response
+                if _subtitle_destination(prior) == destination:
+                    # Keep the renderer's fields authoritative on a metadata-only refresh.
+                    for field in (
+                        "artifact_type", "format", "subtitle_mode", "subtitle_variant", "alignment_output_id", "cache_key",
+                    ):
+                        metadata[field] = prior.get(field)
+                    metadata["byte_size"] = cached_path.stat().st_size
+                    expires = datetime.now(timezone.utc) + timedelta(hours=ttl_hours) if ttl_hours else None
+                    collections_db.refresh_subtitle_export(
+                        cached_row.id, metadata=metadata, retention_until=expires.isoformat() if expires else None,
+                    )
+                    return _subtitle_response(content, cached_row.id, cache_key, cache_hit=True)
+        if cached_row is not None and content is None:
             try:
                 collections_db.delete_output_artifact(cached_row.id, hard=True)
-            except _AUDIOBOOKS_DB_OPERATION_EXCEPTIONS:
+            except (DatabaseError, *_AUDIOBOOKS_DB_OPERATION_EXCEPTIONS) as exc:
                 logger.warning("audiobook subtitles: failed to prune missing cache output")
+                raise HTTPException(status_code=500, detail="subtitle_publication_failed") from exc
 
-    try:
-        content = generate_subtitles(
-            alignment,
-            format=request.format,
-            mode=request.mode,
-            variant=request.variant,
-            words_per_cue=request.words_per_cue,
-            max_chars=request.max_chars,
-            max_lines=request.max_lines,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    cache_hit = content is not None
+    if content is None:
+        try:
+            content = generate_subtitles(
+                alignment,
+                format=request.format,
+                mode=request.mode,
+                variant=request.variant,
+                words_per_cue=request.words_per_cue,
+                max_chars=request.max_chars,
+                max_lines=request.max_lines,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     if not persist:
         return PlainTextResponse(content)
 
     storage_filename = _subtitle_storage_filename(cache_key, request.format)
-    subtitle_path = outputs_dir / storage_filename
-    subtitle_path.write_text(content, encoding="utf-8")
-    size_bytes = subtitle_path.stat().st_size
     retention_until = None
     if ttl_hours is not None:
         retention_until = (datetime.now(timezone.utc) + timedelta(hours=ttl_hours)).isoformat()
 
-    metadata: dict[str, object] = {}
-    if alignment_meta:
-        metadata.update(alignment_meta)
-    if request.metadata:
-        metadata.update(request.metadata)
-    if request.project_id and "project_id" not in metadata:
-        metadata["project_id"] = request.project_id
-    if request.chapter_id and "chapter_id" not in metadata:
-        metadata["chapter_id"] = request.chapter_id
-    if request.chapter_index is not None and "chapter_index" not in metadata:
-        metadata["chapter_index"] = request.chapter_index
-    if request.item_index is not None and "item_index" not in metadata:
-        metadata["item_index"] = request.item_index
     metadata.update(
         {
             "artifact_type": "subtitle",
@@ -1284,42 +1271,29 @@ async def export_subtitles(
             "subtitle_variant": request.variant,
             "alignment_output_id": alignment_output_id,
             "cache_key": cache_key,
-            "byte_size": size_bytes,
         }
     )
 
-    row = collections_db.create_output_artifact(
-        type_="audiobook_subtitle",
-        title=cache_title,
-        format_=request.format,
-        storage_path=storage_filename,
-        metadata_json=json.dumps(metadata),
-        retention_until=retention_until,
-    )
+    project_db_id = None
+    if project_id := metadata.get("project_id"):
+        with suppress(KeyError):
+            project_db_id = collections_db.get_audiobook_project_by_project_id(str(project_id)).id
     try:
-        collections_db.update_audiobook_output_usage(size_bytes)
-    except _AUDIOBOOKS_DB_OPERATION_EXCEPTIONS:
-        logger.warning("audiobook_quota: failed to increment subtitle usage")
-
-    project_id = metadata.get("project_id")
-    if project_id:
-        try:
-            project_row = collections_db.get_audiobook_project_by_project_id(str(project_id))
-            collections_db.create_audiobook_artifact(
-                project_id=int(project_row.id),
-                artifact_type="subtitle",
-                format_=request.format,
-                output_id=int(row.id),
-                metadata_json=json.dumps(metadata),
+        with tempfile.TemporaryDirectory(dir=outputs_dir, prefix=".subtitle-") as directory:
+            stage = PathlibPath(directory)
+            (stage / storage_filename).write_text(content, encoding="utf-8")
+            row = publish_audiobook_output(
+                collections_db, output_type="audiobook_subtitle", title=cache_title,
+                format_=request.format, storage_path=storage_filename, metadata_json=json.dumps(metadata),
+                job_id=None, project_db_id=project_db_id, outputs_dir=stage, publish_dir=outputs_dir,
+                quota_tracker=audiobook_quota(collections_db), retention_until=retention_until,
             )
-        except KeyError:
-            pass
-        except _AUDIOBOOKS_DB_OPERATION_EXCEPTIONS:
-            logger.warning("audiobook subtitles: failed to link artifact")
+    except AudiobookJobError as exc:
+        if not exc.retryable:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="subtitle_publication_failed") from exc
+    except (DatabaseError, *_AUDIOBOOKS_DB_OPERATION_EXCEPTIONS) as exc:
+        logger.warning("audiobook subtitles: failed to publish subtitle")
+        raise HTTPException(status_code=500, detail="subtitle_publication_failed") from exc
 
-    response = PlainTextResponse(content)
-    response.headers["X-Subtitle-Output-Id"] = str(row.id)
-    response.headers["X-Subtitle-Download-Url"] = f"/api/v1/outputs/{row.id}/download"
-    response.headers["X-Subtitle-Cache-Key"] = cache_key
-    response.headers["X-Subtitle-Cache-Hit"] = "0"
-    return response
+    return _subtitle_response(content, row.id, cache_key, cache_hit=cache_hit)

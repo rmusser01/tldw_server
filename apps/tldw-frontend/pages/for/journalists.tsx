@@ -11,6 +11,8 @@ import {
 } from "lucide-react"
 import {
   LandingLayout,
+  documentationUrl,
+  selfHostingUrl,
   LandingHero,
   LandingProblem,
   LandingFeatures,
@@ -30,8 +32,8 @@ export default function JournalistsPage() {
       <LandingHero
         headline="Your Sources Trust You With Their Safety.\nYour Research Tool Should Deserve That Trust."
         subheadline={description}
-        primaryCTA={{ text: "Start Self-Hosting Free", href: "/docs/self-hosting" }}
-        secondaryCTA={{ text: "Read the Docs", href: "/docs" }}
+        primaryCTA={{ text: "Start Self-Hosting Free", href: selfHostingUrl }}
+        secondaryCTA={{ text: "Read the Docs", href: documentationUrl }}
       />
 
       <LandingProblem
@@ -156,8 +158,8 @@ export default function JournalistsPage() {
       <LandingCTA
         headline="Your Next Investigation Deserves Better Tools"
         description="Stop trusting your most sensitive work to tools that weren't built for it. Get transcription, search, and AI analysis on infrastructure you control."
-        primaryCTA={{ text: "Download Self-Hosted", href: "/docs/self-hosting" }}
-        secondaryCTA={{ text: "View Documentation", href: "/docs" }}
+        primaryCTA={{ text: "Download Self-Hosted", href: selfHostingUrl }}
+        secondaryCTA={{ text: "View Documentation", href: documentationUrl }}
       />
     </LandingLayout>
   )

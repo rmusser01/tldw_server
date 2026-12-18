@@ -751,6 +751,37 @@ def test_step_types_includes_acp_stage(client_with_workflows_db: TestClient):
     assert "workspace_group_id" in properties
 
 
+@pytest.mark.parametrize("field", ["user_answers", "answers"])
+def test_catalog_quiz_answers_run_in_saved_workflow(client_with_workflows_db: TestClient, field: str):
+    import jsonschema
+
+    from tldw_Server_API.app.core.Workflows.adapters import registry
+
+    client = client_with_workflows_db
+    catalog = client.get("/api/v1/workflows/step-types").json()
+    schema = next(step["schema"] for step in catalog if step["name"] == "quiz_evaluate")
+    registration = next(step for step in registry.get_catalog()["evaluation"] if step["name"] == "quiz_evaluate")
+    assert schema["properties"] == registration["config_schema"]["properties"]  # nosec B101
+    assert set(schema["properties"]["scoring"]["enum"]) == {"binary", "partial", "weighted"}  # nosec B101
+    step = {
+        "id": "grade",
+        "type": "quiz_evaluate",
+        "config": {
+            "questions": [{"id": "first", "correct_answer": "A"}, {"id": "second", "correct_answer": "B"}],
+            field: "{{ inputs.choices }}",
+            "provide_feedback": True,
+        },
+    }
+    jsonschema.validate(step["config"], schema)
+    saved = client.post("/api/v1/workflows", json={"name": "Quiz", "version": 1, "steps": [step]})
+    assert saved.status_code == 201, saved.text  # nosec B101
+    run = client.post(f"/api/v1/workflows/{saved.json()['id']}/run", json={"inputs": {"choices": ["A", "B"]}})
+    assert run.status_code == 200, run.text  # nosec B101
+    record = _wait_for_run_terminal_data(client, run.json()["run_id"])
+    assert (record["status"], record["outputs"]["score"]) == ("succeeded", 100)  # nosec B101
+    assert [row["feedback"] for row in record["outputs"]["results"]] == ["Correct.", "Correct."]  # nosec B101
+
+
 def test_step_types_includes_deep_research_select_bundle_fields(client_with_workflows_db: TestClient):
     client = client_with_workflows_db
     response = client.get("/api/v1/workflows/step-types")
@@ -1339,25 +1370,20 @@ async def test_resume_workflows_waiting_on_research_checkpoint_resumes_only_matc
     _seed_waiting_run("wf-match", "research-session-21", "checkpoint-21")
     _seed_waiting_run("wf-other", "research-session-22", "checkpoint-22")
 
-    scheduled: list[dict[str, object]] = []
+    scheduled = []
 
-    monkeypatch.setattr(research_wait_bridge, "_build_workflows_db", lambda: db)
-    monkeypatch.setattr(
-        research_wait_bridge,
-        "_schedule_resume",
-        lambda **kwargs: scheduled.append(kwargs),
-    )
+    async def capture(self, kind, config, context, last, run, **kwargs):
+        scheduled.append((run.run_id, last))
+        return {"ok": True}
 
+    monkeypatch.setattr(research_wait_bridge.WorkflowEngine, "_run_step_adapter", capture)
     resumed = await research_wait_bridge.resume_workflows_waiting_on_research_checkpoint(
-        research_run_id="research-session-21",
-        checkpoint_id="checkpoint-21",
+        research_run_id="research-session-21", checkpoint_id="checkpoint-21", owner_user_id="1", db=db,
     )
-
     assert resumed == 1
-    assert len(scheduled) == 1
-    assert scheduled[0]["workflow_run_id"] == "wf-match"
-    assert scheduled[0]["step_id"] == "wait"
-    assert scheduled[0]["wait_payload"]["research_checkpoint_id"] == "checkpoint-21"
+    (workflow_run_id, last), = scheduled
+    assert workflow_run_id == "wf-match"
+    assert last["research_checkpoint_id"] == "checkpoint-21"
 
     matched_link = db.get_research_wait_link(workflow_run_id="wf-match", step_id="wait")
     other_link = db.get_research_wait_link(workflow_run_id="wf-other", step_id="wait")
@@ -1442,18 +1468,14 @@ async def test_resume_workflows_waiting_on_research_checkpoint_keeps_failed_sche
 
     resumed = await research_wait_bridge.resume_workflows_waiting_on_research_checkpoint(
         research_run_id="research-session-31",
-        checkpoint_id="checkpoint-31",
+        checkpoint_id="checkpoint-31", owner_user_id="1", db=db,
     )
 
     assert resumed == 0
     link = db.get_research_wait_link(workflow_run_id="wf-retry", step_id="wait")
     assert link is not None
-    assert link["wait_status"] == "waiting"
-    claimed_again = db.claim_research_waits_for_resume(
-        research_run_id="research-session-31",
-        checkpoint_id="checkpoint-31",
-    )
-    assert [row["wait_id"] for row in claimed_again] == ["wf-retry:wait"]
+    assert link["wait_status"] == "resuming"
+    assert [row["wait_id"] for row in db.list_pending_research_waits()] == ["wf-retry:wait"]
 
 
 def test_research_checkpoint_approval_auto_resumes_waiting_workflow(
@@ -1530,7 +1552,7 @@ def test_research_checkpoint_approval_auto_resumes_waiting_workflow(
         "tldw_Server_API.app.core.Workflows.adapters.research.wait._build_research_service",
         lambda: _WaitResearchService(),
     )
-    monkeypatch.setattr(research_wait_bridge, "_build_workflows_db", lambda: db)
+    monkeypatch.setattr(research_wait_bridge, "_build_workflows_db", lambda: WorkflowsDatabase(db.db_path))
     client.app.dependency_overrides[research_runs.get_research_service] = (
         lambda: _ApproveResearchService()
     )

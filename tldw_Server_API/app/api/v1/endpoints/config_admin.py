@@ -6,8 +6,9 @@ from __future__ import annotations
 import configparser
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from typing import Any
+from urllib.parse import unquote_plus
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from loguru import logger
@@ -17,7 +18,6 @@ from tldw_Server_API.app.api.v1.schemas.config_schemas import (
     ConfigValue,
     EffectiveConfigResponse,
 )
-from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.config_paths import (
     resolve_config_file,
     resolve_config_root,
@@ -45,10 +45,49 @@ _SENSITIVE_KEY_PATTERN = re.compile(
 )
 _ALLOWED_SOURCES = {"env", "config", "yaml", "default"}
 _REDACTED_VALUE = "<redacted>"
+_TOKEN_BUDGET = re.compile(r"(?<![a-z0-9])max_tokens$", re.IGNORECASE)
+_URI_USERINFO = re.compile(r"(?:^|:)//[^/?#]*@")
+_CONNECTION_OPTION = re.compile(r"(?:^|[?&#;\s])([\w.-]+)\s*=")
+_PRIVATE_OPTIONS = {
+    "auth",
+    "authorization",
+    "credential",
+    "key",
+    "passwd",
+    "pwd",
+    "sig",
+    "signature",
+    "user",
+    "username",
+}
 
 
 def _is_sensitive(path: str) -> bool:
-    return bool(_SENSITIVE_KEY_PATTERN.search(path))
+    """Retain secret-bearing parent keys while allowing numeric token budget settings."""
+    return bool(_SENSITIVE_KEY_PATTERN.search(_TOKEN_BUDGET.sub("", path)))
+
+
+def _contains_credentials(value: Any) -> bool:
+    """Recognize URI userinfo and connection options without parsing or logging the host."""
+    if not isinstance(value, str):
+        return False
+    # Check encoded option names too. Malformed host syntax must not prevent masking.
+    decoded = unquote_plus(value)
+    if _URI_USERINFO.search(value) or _URI_USERINFO.search(decoded):
+        return True
+    for match in _CONNECTION_OPTION.finditer(decoded):
+        name = match.group(1).lower()
+        if _is_sensitive(name) or name in _PRIVATE_OPTIONS or name.endswith(("-signature", "-credential")):
+            return True
+    return False
+
+
+def _display_value(path: str, value: Any, source: str) -> ConfigValue:
+    """Apply the same redaction to effective settings and section edit responses."""
+    redacted = _is_sensitive(path) or _contains_credentials(value)
+    return ConfigValue(
+        value=_REDACTED_VALUE if redacted else value, source=_normalize_source(source), redacted=redacted
+    )
 
 
 def _normalize_source(raw: str | None) -> str:
@@ -73,16 +112,14 @@ def _flatten_values(
     if isinstance(data, list):
         for idx, value in enumerate(data):
             path = f"{prefix}[{idx}]"
-            _flatten_values(value, sources, path, out)
+            branch = sources[idx] if isinstance(sources, list) and idx < len(sources) else sources
+            _flatten_values(value, branch, path, out)
         return
 
     if not prefix:
         return
 
-    source = _normalize_source(sources if isinstance(sources, str) else None)
-    redacted = _is_sensitive(prefix)
-    value = _REDACTED_VALUE if redacted else data
-    out[prefix] = ConfigValue(value=value, source=source, redacted=redacted)
+    out[prefix] = _display_value(prefix, data, sources if isinstance(sources, str) else "default")
 
 
 def _filter_defaults(
@@ -96,7 +133,7 @@ def _filter_defaults(
 
 def _build_config_txt_values() -> dict[str, ConfigValue]:
     values: dict[str, ConfigValue] = {}
-    config_parser = load_comprehensive_config()
+    config_parser = _config.load_comprehensive_config()
     if not hasattr(config_parser, "sections"):
         return values
 
@@ -114,12 +151,7 @@ def _build_config_txt_values() -> dict[str, ConfigValue]:
             items = []
         for key, raw_value in items:
             path = f"{section}.{key}"
-            redacted = _is_sensitive(path)
-            values[path] = ConfigValue(
-                value=_REDACTED_VALUE if redacted else raw_value,
-                source="config",
-                redacted=redacted,
-            )
+            values[path] = _display_value(path, raw_value, "config")
     return values
 
 
@@ -250,6 +282,7 @@ async def get_effective_config(
 # ---------------------------------------------------------------------------
 
 from pydantic import BaseModel, Field
+import tldw_Server_API.app.core.config as _config
 
 
 class ConfigSectionUpdateRequest(BaseModel):
@@ -265,32 +298,34 @@ class ConfigImportRequest(BaseModel):
     sections: dict[str, dict[str, str]] = Field(..., description="Sections to import (section_name -> {key: value})")
 
 
-@router.get("/profiles")
-async def list_config_profiles() -> dict[str, Any]:
-    """List saved config profiles."""
-    from tldw_Server_API.app.services.admin_config_profiles_service import get_config_profile_store
+async def _profile_store() -> AsyncIterator[Any]:
+    from tldw_Server_API.app.services import admin_config_profiles_service as profiles
 
-    store = await get_config_profile_store()
+    try:
+        yield await profiles.get_config_profile_store()
+    except profiles.ConfigProfileInputError:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid INI section or value") from None
+    except profiles.ConfigProfileError:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Configuration profile operation failed") from None
+
+
+@router.get("/profiles")
+async def list_config_profiles(store=Depends(_profile_store)) -> dict[str, Any]:
+    """List saved config profiles."""
     profiles = await store.list_profiles()
     return {"profiles": profiles}
 
 
 @router.post("/profiles/snapshot")
-async def snapshot_config_profile(payload: ConfigProfileSaveRequest) -> dict[str, Any]:
+async def snapshot_config_profile(payload: ConfigProfileSaveRequest, store=Depends(_profile_store)) -> dict[str, Any]:
     """Save the current config.txt as a named profile (snapshot)."""
-    from tldw_Server_API.app.services.admin_config_profiles_service import get_config_profile_store
-
-    store = await get_config_profile_store()
     profile = await store.snapshot_current_config(payload.name, payload.description)
     return {"status": "ok", "profile": {"name": profile["name"], "created_at": profile["created_at"]}}
 
 
 @router.get("/profiles/{profile_name}")
-async def get_config_profile(profile_name: str) -> dict[str, Any]:
+async def get_config_profile(profile_name: str, store=Depends(_profile_store)) -> dict[str, Any]:
     """Get a specific config profile."""
-    from tldw_Server_API.app.services.admin_config_profiles_service import get_config_profile_store
-
-    store = await get_config_profile_store()
     profile = await store.get_profile(profile_name)
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="profile_not_found")
@@ -298,35 +333,20 @@ async def get_config_profile(profile_name: str) -> dict[str, Any]:
 
 
 @router.post("/profiles/{profile_name}/restore")
-async def restore_config_profile(profile_name: str) -> dict[str, Any]:
+async def restore_config_profile(profile_name: str, store=Depends(_profile_store)) -> dict[str, Any]:
     """Restore config.txt from a saved profile.
 
     Creates a 'pre_restore' snapshot before applying changes.
     """
-    from tldw_Server_API.app.services.admin_config_profiles_service import get_config_profile_store
-
-    store = await get_config_profile_store()
-    profile = await store.get_profile(profile_name)
-    if not profile:
+    result = await store.restore_profile(profile_name)
+    if result is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="profile_not_found")
-
-    # Auto-snapshot before restore
-    await store.snapshot_current_config(
-        f"pre_restore_{profile_name}",
-        f"Auto-snapshot before restoring profile '{profile_name}'",
-    )
-
-    # Import profile sections
-    result = await store.import_config(profile.get("sections", {}))
     return {"status": "ok", "restored_from": profile_name, **result}
 
 
 @router.delete("/profiles/{profile_name}")
-async def delete_config_profile(profile_name: str) -> dict[str, str]:
+async def delete_config_profile(profile_name: str, store=Depends(_profile_store)) -> dict[str, str]:
     """Delete a config profile."""
-    from tldw_Server_API.app.services.admin_config_profiles_service import get_config_profile_store
-
-    store = await get_config_profile_store()
     deleted = await store.delete_profile(profile_name)
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="profile_not_found")
@@ -334,41 +354,27 @@ async def delete_config_profile(profile_name: str) -> dict[str, str]:
 
 
 @router.put("/sections/{section}")
-async def update_config_section(section: str, payload: ConfigSectionUpdateRequest) -> dict[str, Any]:
+async def update_config_section(section: str, payload: ConfigSectionUpdateRequest, store=Depends(_profile_store)) -> dict[str, Any]:
     """Update values in a config.txt section.
 
     Creates an auto-snapshot before applying changes.
     """
-    from tldw_Server_API.app.services.admin_config_profiles_service import get_config_profile_store
-
-    store = await get_config_profile_store()
-    # Auto-snapshot before edit
-    await store.snapshot_current_config(
-        f"pre_edit_{section}",
-        f"Auto-snapshot before editing section [{section}]",
-    )
     updated = await store.update_config_section(section, payload.values)
-    return {"status": "ok", "section": section, "values": updated}
+    visible = {key: _display_value(f"{section}.{key}", value, "config").value for key, value in updated.items()}
+    return {"status": "ok", "section": section, "values": visible}
 
 
 @router.get("/export")
-async def export_config() -> dict[str, Any]:
+async def export_config(store=Depends(_profile_store)) -> dict[str, Any]:
     """Export the current config.txt as JSON."""
-    from tldw_Server_API.app.services.admin_config_profiles_service import get_config_profile_store
-
-    store = await get_config_profile_store()
     return await store.export_config()
 
 
 @router.post("/import")
-async def import_config(payload: ConfigImportRequest) -> dict[str, Any]:
+async def import_config(payload: ConfigImportRequest, store=Depends(_profile_store)) -> dict[str, Any]:
     """Import config sections from JSON, overwriting existing values.
 
     Creates an auto-snapshot before applying changes.
     """
-    from tldw_Server_API.app.services.admin_config_profiles_service import get_config_profile_store
-
-    store = await get_config_profile_store()
-    await store.snapshot_current_config("pre_import", "Auto-snapshot before config import")
     result = await store.import_config(payload.sections)
     return {"status": "ok", **result}

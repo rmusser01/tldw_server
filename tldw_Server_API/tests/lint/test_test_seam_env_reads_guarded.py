@@ -57,8 +57,10 @@ ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
         _PYTEST_MARKER,
         (
             "api/v1/endpoints/admin/__init__.py",
-            "api/v1/endpoints/embeddings_v5_production_enhanced.py",
             "api/v1/endpoints/prompt_studio/prompt_studio_evaluations.py",
+            "api/v1/utils/embeddings_requests.py",
+            # Loopback also requires both test flags, the HTTP development flag and a non-production runtime.
+            "core/Admin_Webhooks/config.py",
             "core/AuthNZ/database.py",
             "core/AuthNZ/key_resolution.py",
             "core/AuthNZ/migrations.py",
@@ -82,7 +84,7 @@ ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
             "core/testing.py",
         ),
     ),
-    "FORCE_CHAT_QUEUE_IN_TESTS": (_UNDER_TEST_MODE, ("api/v1/endpoints/chat.py",)),
+    "FORCE_CHAT_QUEUE_IN_TESTS": (_UNDER_TEST_MODE, ("core/Chat/completion_execution.py",)),
     "HEALTH_EXPOSE_TEST_API_KEY": (_UNDER_TEST_MODE, ("api/v1/endpoints/health.py",)),
     "JOBS_SSE_TEST_MAX_SECONDS": (
         _UNDER_TEST_MODE,
@@ -94,7 +96,13 @@ ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
     "TEST_CHAT_PER_CONVERSATION_RPM": (_UNDER_TEST_MODE, ("core/Chat/rate_limiter.py",)),
     "TEST_CHAT_PER_USER_RPM": (_UNDER_TEST_MODE, ("core/Chat/rate_limiter.py",)),
     "TEST_CHAT_TOKENS_PER_MINUTE": (_UNDER_TEST_MODE, ("core/Chat/rate_limiter.py",)),
-    "USE_REAL_OPENAI_IN_TESTS": (_UNDER_TEST_MODE, ("api/v1/endpoints/embeddings_v5_production_enhanced.py",)),
+    "USE_REAL_OPENAI_IN_TESTS": (
+        _UNDER_TEST_MODE,
+        (
+            "core/Embeddings/provider_runtime.py",
+            "core/Embeddings/request_execution.py",
+        ),
+    ),
     "WORKFLOWS_TEST_REPLAY_SUCCESS": (_UNDER_TEST_MODE, ("api/v1/endpoints/workflows.py",)),
     "MINIMAL_TEST_INCLUDE_AUDIO": (_UNDER_PYTEST, ("core/testing.py",)),
     "MINIMAL_TEST_INCLUDE_AUDIO_JOBS": (_UNDER_PYTEST, ("api/v1/router_groups/minimal.py",)),
@@ -140,6 +148,7 @@ ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "PROMPT_STUDIO_MAX_TEST_CASES": (_NOT_A_SEAM, ("api/v1/API_Deps/prompt_studio_deps.py",)),
     "CONTESTED": (_NOT_A_SEAM, ("core/Claims_Extraction/claims_engine.py",)),
+    "GREATEST": (_NOT_A_SEAM, ("core/DB_Management/chacha/flashcard_store.py",)),  # PostgreSQL clamp function
     "FVA_CONTESTED_THRESHOLD": (_NOT_A_SEAM, ("core/Claims_Extraction/fva_pipeline.py",)),
     "EVALS_ABTEST_JOBS_WORKER_ENABLED": (_NOT_A_SEAM, ("services/startup_notifications_abtest_workers.py",)),
     "EVALUATIONS_ABTEST_JOBS_WORKER_ENABLED": (

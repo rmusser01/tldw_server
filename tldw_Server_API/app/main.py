@@ -27,7 +27,8 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError, ResponseValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.openapi.docs import get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.routing import APIRoute
 from loguru import logger
 from starlette import status as _starlette_status
@@ -36,6 +37,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.staticfiles import StaticFiles
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config
 from tldw_Server_API.app.core.startup_logging import (
     normalize_startup_log_level as _normalize_startup_log_level,
     startup_api_key_log_value as _startup_api_key_log_value,
@@ -1269,84 +1271,106 @@ async def lifespan(app: FastAPI):
         None: Yields once to allow the application to run; when resumed performs orderly shutdown and resource cleanup.
     """
     _startup_trace("lifespan: entered")
-    from tldw_Server_API.app.core.Usage.llm_accounting import set_accounting_loop
+    from tldw_Server_API.app.core.Usage.llm_accounting import get_accounting_loop, set_accounting_loop
+    from tldw_Server_API.app.services.startup_rollback import on_startup_failure, rollback_failed_startup
 
-    set_accounting_loop(asyncio.get_running_loop())
-    from tldw_Server_API.app.core.Usage.llm_roots import ensure_llm_state_executor
+    async with rollback_failed_startup(lambda: _apply_shutdown_transition_gate(app, READINESS_STATE)):
+        previous_loop = get_accounting_loop()
+        set_accounting_loop(asyncio.get_running_loop())
+        on_startup_failure(set_accounting_loop, previous_loop)
+        from tldw_Server_API.app.core.Usage.llm_roots import ensure_llm_state_executor
 
-    ensure_llm_state_executor(asyncio.get_running_loop())
-    from tldw_Server_API.app.core.Utils.app_services import app_services
-    from tldw_Server_API.app.services.lifespan_worker_runtime_state import (
-        LifespanWorkerRuntimeState,
-    )
+        ensure_llm_state_executor(asyncio.get_running_loop())
+        from tldw_Server_API.app.core.Utils.app_services import app_services
+        from tldw_Server_API.app.services.lifespan_worker_runtime_state import (
+            LifespanWorkerRuntimeState,
+        )
+        from tldw_Server_API.app.services.personalization_consolidation import ConsolidationLifespan
 
-    worker_runtime = LifespanWorkerRuntimeState()
-    services = app_services()
-    app.state.services = services
-    # Fail fast if the assembled app contains duplicate method+path route registrations.
-    _fail_on_duplicate_route_method_pairs(app, context="lifespan startup")
-    from tldw_Server_API.app.services.lifespan_startup_sequence import (
-        run_lifespan_startup_sequence,
-    )
+        consolidation_lifespan = ConsolidationLifespan()
+        on_startup_failure(consolidation_lifespan.close)
+        worker_runtime = LifespanWorkerRuntimeState(consolidation_lifespan=consolidation_lifespan)
+        services = app_services()
+        app.state.services = services
+        # Fail fast if the assembled app contains duplicate method+path route registrations.
+        _fail_on_duplicate_route_method_pairs(app, context="lifespan startup")
+        from tldw_Server_API.app.services.lifespan_startup_sequence import (
+            run_lifespan_startup_sequence,
+        )
 
-    startup_sequence_handles = await run_lifespan_startup_sequence(
-        app=app,
-        worker_runtime=worker_runtime,
-        module_file=__file__,
-        logger=logger,
-        readiness_state=READINESS_STATE,
-        shared_is_truthy=_shared_is_truthy,
-        route_enabled=route_enabled,
-        get_mcp_config=get_mcp_config,
-        validate_mcp_config=validate_mcp_config,
-        test_mode=_shared_is_explicit_pytest_runtime(),
-        run_pg_rls_auto_ensure=_run_pg_rls_auto_ensure,
-        register_owned_job_poller=_register_owned_job_poller,
-        replace_owned_job_poller_inventory=_replace_owned_job_poller_inventory,
-        startup_api_key_log_value=_startup_api_key_log_value,
-        startup_guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
-        import_exceptions=_IMPORT_EXCEPTIONS,
-    )
-    heavy_startup_handles = startup_sequence_handles.heavy_startup_handles
+        startup_sequence_handles = await run_lifespan_startup_sequence(
+            app=app,
+            worker_runtime=worker_runtime,
+            module_file=__file__,
+            logger=logger,
+            readiness_state=READINESS_STATE,
+            shared_is_truthy=_shared_is_truthy,
+            route_enabled=route_enabled,
+            get_mcp_config=get_mcp_config,
+            validate_mcp_config=validate_mcp_config,
+            test_mode=_shared_is_explicit_pytest_runtime(),
+            run_pg_rls_auto_ensure=_run_pg_rls_auto_ensure,
+            register_owned_job_poller=_register_owned_job_poller,
+            replace_owned_job_poller_inventory=_replace_owned_job_poller_inventory,
+            startup_api_key_log_value=_startup_api_key_log_value,
+            startup_guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
+            import_exceptions=_IMPORT_EXCEPTIONS,
+        )
+        heavy_startup_handles = startup_sequence_handles.heavy_startup_handles
 
-    # Note: Audit service now uses dependency injection
-    # No need to initialize globally - use get_audit_service_for_user dependency in endpoints
-    logger.info("App Startup: Audit service available via dependency injection")
+        # Note: Audit service now uses dependency injection
+        # No need to initialize globally - use get_audit_service_for_user dependency in endpoints
+        logger.info("App Startup: Audit service available via dependency injection")
 
-    _run_startup_config_validation()
+        _run_startup_config_validation()
 
-    try:
         from tldw_Server_API.app.services.startup_auth import refresh_provider_override_snapshot
         from tldw_Server_API.app.services.startup_openapi import warm_openapi_schema
 
-        await warm_openapi_schema(app)
+        if app.openapi_url:
+            await warm_openapi_schema(app)
         await refresh_provider_override_snapshot(services.db_pool)
+        app.state.personalization_consolidation_lifespan = consolidation_lifespan
+        consolidation_lifespan.activate()
+
+    try:
         yield
     finally:
+        consolidation_lifespan.close()
         # Forced ASGI shutdown cancels this suspended lifespan. Owned workers
         # still need teardown before cancellation can leave the application.
         from tldw_Server_API.app.services.lifespan_shutdown_sequence import (
             run_lifespan_shutdown_sequence,
         )
-
-        await run_lifespan_shutdown_sequence(
-            app=app,
-            worker_runtime=worker_runtime,
-            readiness_state=READINESS_STATE,
-            db_pool=services.db_pool,
-            session_manager=services.session_manager,
-            heavy_startup_handles=heavy_startup_handles,
-            build_legacy_shutdown_context=_build_legacy_shutdown_context,
-            apply_shutdown_transition_gate=_apply_shutdown_transition_gate,
-            quiesce_owned_job_pollers_for_shutdown=_quiesce_owned_job_pollers_for_shutdown,
-            run_coordinated_shutdown=_run_coordinated_shutdown,
-            startup_guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
-            import_exceptions=_IMPORT_EXCEPTIONS,
-            in_pytest_runtime=_shared_is_explicit_pytest_runtime(),
-            test_db_instance_ref=test_db_instance_ref,
-            timed_shutdown_segment=_timed_shutdown_segment,
-            record_shutdown_timing_total=_record_shutdown_timing_total,
+        from tldw_Server_API.app.services.startup_auxiliary_services import (
+            drain_owned_personalization_consolidation,
         )
+
+        try:
+            await run_lifespan_shutdown_sequence(
+                app=app,
+                worker_runtime=worker_runtime,
+                readiness_state=READINESS_STATE,
+                db_pool=services.db_pool,
+                session_manager=services.session_manager,
+                heavy_startup_handles=heavy_startup_handles,
+                build_legacy_shutdown_context=_build_legacy_shutdown_context,
+                apply_shutdown_transition_gate=_apply_shutdown_transition_gate,
+                quiesce_owned_job_pollers_for_shutdown=_quiesce_owned_job_pollers_for_shutdown,
+                run_coordinated_shutdown=_run_coordinated_shutdown,
+                startup_guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
+                import_exceptions=_IMPORT_EXCEPTIONS,
+                in_pytest_runtime=_shared_is_explicit_pytest_runtime(),
+                test_db_instance_ref=test_db_instance_ref,
+                timed_shutdown_segment=_timed_shutdown_segment,
+                record_shutdown_timing_total=_record_shutdown_timing_total,
+            )
+        finally:
+            # Retain dev's final executor join guarantee for work dispatched via AnyIO.
+            try:
+                await drain_owned_personalization_consolidation(worker_runtime.worker_lifecycle_session)
+            finally:
+                await consolidation_lifespan.drain_manual()
 
 
 #
@@ -1775,8 +1799,7 @@ _swagger_static_dir = BASE_DIR / "static" / "swagger"
 _swagger_bundle = _swagger_static_dir / "swagger-ui-bundle.js"
 _swagger_css = _swagger_static_dir / "swagger-ui.css"
 _swagger_use_local = _swagger_bundle.exists() and _swagger_css.exists()
-_swagger_ui_js_url = "/static/swagger/swagger-ui-bundle.js" if _swagger_use_local else None
-_swagger_ui_css_url = "/static/swagger/swagger-ui.css" if _swagger_use_local else None
+_swagger_oauth2_redirect_url = f"{_docs_url}/oauth2-redirect"
 
 # Merge Swagger UI parameters and include our overrides via customCssUrl
 _swagger_ui_params = {
@@ -1796,7 +1819,7 @@ _swagger_ui_params = {
 
 app = FastAPI(
     title="tldw API",
-    version="0.1.47",
+    version="0.1.48",
     description=APP_DESCRIPTION,
     terms_of_service="https://github.com/rmusser01/tldw_server",
     contact={
@@ -1809,13 +1832,39 @@ app = FastAPI(
     },
     openapi_tags=OPENAPI_TAGS,
     swagger_ui_parameters=_swagger_ui_params,
-    swagger_ui_js_url=_swagger_ui_js_url,
-    swagger_ui_css_url=_swagger_ui_css_url,
-    docs_url=_docs_url,
+    swagger_ui_oauth2_redirect_url=_swagger_oauth2_redirect_url,
+    docs_url=None if _swagger_use_local else _docs_url,
     redoc_url=_redoc_url,
     openapi_url=_openapi_url,
     lifespan=lifespan,
 )
+
+
+async def _local_swagger_ui(request: Request) -> HTMLResponse:
+    """Serve the bundled Swagger UI under the app's deployment prefix."""
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    return get_swagger_ui_html(
+        openapi_url=f"{root_path}{_openapi_url}",
+        title=f"{app.title} - Swagger UI",
+        swagger_js_url=f"{root_path}/static/swagger/{_swagger_bundle.name}",
+        swagger_css_url=f"{root_path}/static/swagger/{_swagger_css.name}",
+        oauth2_redirect_url=f"{root_path}{_swagger_oauth2_redirect_url}",
+        swagger_ui_parameters={
+            **_swagger_ui_params,
+            "customCssUrl": f"{root_path}{_swagger_ui_params['customCssUrl']}",
+        },
+    )
+
+
+async def _swagger_oauth2_redirect(_request: Request) -> HTMLResponse:
+    """Complete Swagger UI's OAuth2 redirect flow."""
+    return get_swagger_ui_oauth2_redirect_html()
+
+
+if _swagger_use_local:
+    app.add_route(_docs_url, _local_swagger_ui, include_in_schema=False)
+    app.add_route(_swagger_oauth2_redirect_url, _swagger_oauth2_redirect, include_in_schema=False)
+
 _startup_trace("FastAPI app created")
 
 
@@ -1997,11 +2046,12 @@ def _apply_runtime_cors_headers(request: Request, response: Any) -> Any:
 # "Exception in ASGI application" in the uvicorn log.
 # ---------------------------------------------------------------------------
 from tldw_Server_API.app.api.v1.utils.exception_handlers import (  # noqa: E402, I001
+    admin_refusal_exception_handler as _admin_refusal_handler,
     client_disconnect_handler as _client_disconnect_handler,
     global_unhandled_exception_handler as _global_handler,
     tts_public_http_exception_handler as _tts_public_http_handler,
 )
-from tldw_Server_API.app.core.exceptions import TTSPublicHTTPException  # noqa: E402
+from tldw_Server_API.app.core.exceptions import ChatConfigurationError, TTSPublicHTTPException  # noqa: E402
 
 
 def _run_startup_config_validation() -> None:
@@ -2073,6 +2123,16 @@ async def _standalone_response_validation_exception_handler(
 @app.exception_handler(ClientDisconnect)
 async def _client_disconnect_exception_handler(request: Request, exc: ClientDisconnect):
     response = await _client_disconnect_handler(request, exc)
+    return _apply_runtime_cors_headers(request, response)
+
+
+@app.exception_handler(ChatConfigurationError)
+async def _admin_refusal_exception_handler(request: Request, exc: ChatConfigurationError):
+    # An admin provider-override refusal no endpoint mapped answers 403/503 (TASK-15581). A standalone Slides route
+    # and any other ChatConfigurationError go on to the catch-all handler, as before.
+    if is_standalone_sensitive_route(request.method, request.url.path):
+        raise exc
+    response = await _admin_refusal_handler(request, exc)
     return _apply_runtime_cors_headers(request, response)
 
 
@@ -2232,7 +2292,7 @@ def _ensure_openapi_operation_tags_declared(openapi_schema: dict[str, Any]) -> N
 
 
 # Add global security schemes, servers, and branding to the generated OpenAPI schema
-def custom_openapi():
+def custom_openapi(app: FastAPI = app):
     # All schema normalization below is covered by FastAPI's OpenAPI schema cache.
     if app.openapi_schema:
         return app.openapi_schema
@@ -2511,7 +2571,7 @@ else:
         from tldw_Server_API.app.core.AuthNZ.settings import get_settings as _get_cors_settings
         _cors_auth_mode = _get_cors_settings().AUTH_MODE
     except Exception:
-        _cors_auth_mode = os.getenv("AUTH_MODE", "single_user")
+        _cors_auth_mode = load_auth_config().mode
 
     _SINGLE_USER_LOCALHOST_ORIGINS = [
         "http://localhost:8080",

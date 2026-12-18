@@ -190,6 +190,20 @@ const renderPage = () => {
   })
 }
 
+const titleInput = () => screen.getByPlaceholderText('Title') as HTMLInputElement
+const contentInput = () =>
+  screen.getByPlaceholderText('Write your note here... (Markdown supported)') as HTMLTextAreaElement
+
+const changeDraft = (title: string, content: string) => {
+  fireEvent.change(titleInput(), { target: { value: title } })
+  fireEvent.change(contentInput(), { target: { value: content } })
+}
+
+const queued = (): OfflineDraftEntry[] => {
+  const raw = window.localStorage.getItem(OFFLINE_QUEUE_KEY)
+  return Object.values(JSON.parse(raw || '{}'))
+}
+
 const postCreateCalls = () =>
   mockBgRequest.mock.calls.filter(([request]) => {
     const path = String(request?.path || '')
@@ -294,10 +308,7 @@ describe('NotesManagerPage stage 41 offline drafting and sync', () => {
         "Recovered offline draft",
       ),
     );
-    expect(
-      JSON.parse(window.localStorage.getItem(OFFLINE_QUEUE_KEY)!)["draft:new"]
-        .content,
-    ).toBe("Recovered offline draft");
+    expect(queued().map(draft => draft.content)).toEqual(["Recovered offline draft"]);
     expect((await readSurfaceOfflineDraftQueue("alice"))[surface.key]).toEqual(
       surface,
     );
@@ -332,10 +343,133 @@ describe('NotesManagerPage stage 41 offline drafting and sync', () => {
     expect(postCreateCalls()).toHaveLength(0)
     expect(putUpdateCalls()).toHaveLength(0)
 
-    const rawQueue = window.localStorage.getItem(OFFLINE_QUEUE_KEY)
-    expect(rawQueue).toBeTruthy()
-    const parsedQueue = JSON.parse(String(rawQueue)) as Record<string, { content?: string }>
-    expect(parsedQueue['draft:new']?.content).toBe('Offline draft content')
+    expect(queued().map(draft => draft.content)).toEqual(['Offline draft content'])
+  })
+
+  it('leaves a blank focused editor after queuing Save & new, including when opened again offline', async () => {
+    mockOnlineState.value = false
+    const first = renderPage()
+    changeDraft('Alpha', 'First body')
+    fireEvent.click(screen.getByTestId('notes-save-and-new-button'))
+    await waitFor(() => expect(queued().map(draft => draft.content)).toEqual(['First body']))
+    await waitFor(() => expect(titleInput()).toHaveFocus())
+    expect(titleInput()).toHaveValue('')
+    expect(contentInput()).toHaveValue('')
+    first.unmount()
+    renderPage()
+    await waitFor(() => expect(screen.getByTestId('notes-offline-sync-status')).toBeInTheDocument())
+    expect(titleInput()).toHaveValue('')
+    expect(queued()).toHaveLength(1)
+    expect(postCreateCalls()).toHaveLength(0)
+  })
+
+  it('retains separate drafts through offline reopening and creates each once without changing the active editor to its sibling', async () => {
+    const standardRequest = mockBgRequest.getMockImplementation()!
+    let releaseFirst!: () => void
+    const firstReply = new Promise<void>(resolve => { releaseFirst = resolve })
+    let releaseSecond!: () => void
+    const secondReply = new Promise<void>(resolve => { releaseSecond = resolve })
+    const accepted: Record<number, { title: string; content: string }> = {}
+    mockBgRequest.mockImplementation(async (request) => {
+      if (request.path === '/api/v1/notes/' && request.method === 'POST') {
+        const id = request.body.title === 'Alpha' ? 101 : 102
+        await (id === 101 ? firstReply : secondReply)
+        accepted[id] = { title: request.body.title, content: request.body.content }
+        return { id, ...accepted[id], version: 1 }
+      }
+      const id = Number(String(request.path).split('/').pop())
+      if (accepted[id] && (!request.method || request.method === 'GET')) {
+        return { id, ...accepted[id], metadata: {}, version: 1 }
+      }
+      return standardRequest(request)
+    })
+    mockOnlineState.value = false
+    const first = renderPage()
+    changeDraft('Alpha', 'First body')
+    fireEvent.click(screen.getByTestId('notes-save-and-new-button'))
+    await waitFor(() => expect(queued()).toHaveLength(1))
+    await waitFor(() => expect(titleInput()).toHaveFocus())
+    changeDraft('Beta', 'Second body')
+    fireEvent.click(screen.getByTestId('notes-save-button'))
+    await waitFor(() => expect(queued().map(draft => draft.title).sort()).toEqual(['Alpha', 'Beta']))
+    const betaKey = queued().find(draft => draft.title === 'Beta')!.key
+    changeDraft('Beta revised', 'Final second body')
+    fireEvent.click(screen.getByTestId('notes-save-button'))
+    await waitFor(() => expect(queued().find(draft => draft.key === betaKey)?.content).toBe('Final second body'))
+    expect(queued()).toHaveLength(2)
+    expect(postCreateCalls()).toHaveLength(0)
+
+    first.unmount()
+    const reopened = renderPage()
+    await waitFor(() => expect(titleInput()).toHaveValue('Beta revised'))
+    expect(contentInput()).toHaveValue('Final second body')
+    expect(queued()).toHaveLength(2)
+    mockOnlineState.value = true
+    reopened.rerender(<NotesManagerPage />)
+    await waitFor(() => expect(postCreateCalls()).toHaveLength(1))
+    expect(postCreateCalls()[0][0].body.title).toBe('Alpha')
+    expect(titleInput()).toHaveValue('Beta revised')
+    await act(async () => { releaseFirst() })
+    await waitFor(() => expect(postCreateCalls()).toHaveLength(2))
+    expect(queued().map(draft => draft.title)).toEqual(['Beta revised'])
+    expect(titleInput()).toHaveValue('Beta revised')
+    await act(async () => { releaseSecond() })
+    await waitFor(() => expect(queued()).toHaveLength(0))
+    const creates = postCreateCalls().map(([request]) => request)
+    expect(creates.map(request => [request.body.title, request.body.content])).toEqual([
+      ['Alpha', 'First body'], ['Beta revised', 'Final second body']
+    ])
+    const keys = creates.map(request => request.headers['Idempotency-Key'])
+    expect(keys).toEqual([expect.any(String), expect.any(String)])
+    expect(new Set(keys).size).toBe(2)
+    expect(titleInput()).toHaveValue('Beta revised')
+    act(() => window.dispatchEvent(new Event('online')))
+    await act(async () => {})
+    expect(postCreateCalls()).toHaveLength(2)
+  })
+
+  it('retries a legacy create with its original key after a second new note has already synced', async () => {
+    const body = { title: 'Legacy', content: 'First body', keywords: [] }
+    window.localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify({
+      'draft:new': {
+        ...body, noteId: null, key: 'draft:new', updatedAt: '2026-02-01T09:00:00Z',
+        pendingWrite: { key: 'original-create-key', body, expectedVersion: null }
+      }
+    }))
+    const standardRequest = mockBgRequest.getMockImplementation()!
+    let legacyAttempts = 0
+    mockBgRequest.mockImplementation(async request => {
+      if (request.path === '/api/v1/notes/' && request.method === 'POST') {
+        if (request.body.title === 'Legacy' && ++legacyAttempts === 1) {
+          throw Object.assign(new Error('Service unavailable'), { status: 503 })
+        }
+        return { id: request.body.title === 'Legacy' ? 101 : 102, ...request.body, version: 1 }
+      }
+      if (request.path === '/api/v1/notes/102') {
+        return { id: 102, title: 'Second', content: 'Second body', version: 1 }
+      }
+      return standardRequest(request)
+    })
+    mockOnlineState.value = false
+    const view = renderPage()
+    await waitFor(() => expect(titleInput()).toHaveValue('Legacy'))
+    fireEvent.click(screen.getByTestId('notes-save-and-new-button'))
+    await waitFor(() => expect(titleInput()).toHaveFocus())
+    changeDraft('Second', 'Second body')
+    fireEvent.click(screen.getByTestId('notes-save-button'))
+    await waitFor(() => expect(queued()).toHaveLength(2))
+
+    mockOnlineState.value = true
+    view.rerender(<NotesManagerPage />)
+    await waitFor(() => expect(queued().map(draft => [draft.key, draft.syncState])).toEqual([['draft:new', 'error']]))
+    expect(titleInput()).toHaveValue('Second')
+    act(() => window.dispatchEvent(new Event('online')))
+    await waitFor(() => expect(queued()).toHaveLength(0))
+    const creates = postCreateCalls().map(([request]) => request)
+    expect(creates.map(request => request.body.title)).toEqual(['Legacy', 'Second', 'Legacy'])
+    expect(creates[0].headers['Idempotency-Key']).toBe('original-create-key')
+    expect(creates[2].headers['Idempotency-Key']).toBe('original-create-key')
+    expect(creates[2].body).toEqual(body)
   })
 
   it('recovers a persisted queued draft and syncs it once online', async () => {

@@ -3,6 +3,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -36,12 +37,14 @@ def test_actual_worker_persists_pack_in_each_content_schema(request, tmp_path, m
         with chacha_operation(independent=True):
             note_id = db.add_note(title="Owned synthetic source", content=EVIDENCE)
 
-        async def acquire(owner):
-            assert owner == "2"
-            return db, media
+        async def get_notes(owner):
+            assert owner == 2
+            return db
 
         async def model(self, *, system_prompt, user_prompt):
             assert EVIDENCE in user_prompt
+            if system_prompt.startswith("Verify each flashcard"):
+                return '{"supported":[true]}'
             return json.dumps(
                 {
                     "cards": [
@@ -54,7 +57,8 @@ def test_actual_worker_persists_pack_in_each_content_schema(request, tmp_path, m
                 }
             )
 
-        monkeypatch.setattr(worker, "_get_databases_for_user", acquire)
+        monkeypatch.setattr(worker, "get_chacha_db_for_user_id", get_notes)
+        monkeypatch.setattr(worker, "get_media_db_for_owner", lambda _: media)
         monkeypatch.setattr(
             generation_service, "_resolve_generation_provider_and_model", lambda *_: ("fixture", "fixture", {})
         )
@@ -78,17 +82,17 @@ def test_actual_worker_persists_pack_in_each_content_schema(request, tmp_path, m
             )
         )
         with chacha_operation(independent=True):
-            pack = db.get_study_pack(result["pack_id"])
+            pack = db.flashcard_store.get_study_pack(result["pack_id"])
             assert pack["client_id"] == "2"
             assert pack["workspace_id"] is None
             assert pack["deck_id"] == result["deck_id"]
-            assert db.get_deck(result["deck_id"])["client_id"] == "2"
-            memberships = db.list_study_pack_cards(result["pack_id"])
+            assert db.flashcard_store.get_deck(result["deck_id"])["client_id"] == "2"
+            memberships = db.flashcard_store.list_study_pack_cards(result["pack_id"])
             assert len(memberships) == 1
-            card = db.get_flashcard(memberships[0]["flashcard_uuid"])
+            card = db.flashcard_store.get_flashcard(memberships[0]["flashcard_uuid"])
             assert card["back"] == "Twenty-seven."
             assert card["client_id"] == "2"
-            citations = db.list_flashcard_citations(card["uuid"])
+            citations = db.flashcard_store.list_flashcard_citations(card["uuid"])
             assert citations[0]["source_id"] == note_id
             assert citations[0]["client_id"] == "2"
             rows = [
@@ -136,18 +140,18 @@ def shared_store(request, tmp_path):
 
 
 def _create_graph(db):
-    deck = db.add_deck("Synthetic graph")
-    card = db.add_flashcard({"deck_id": deck, "front": "Synthetic front", "back": "Synthetic back"})
-    pack = db.create_study_pack(
+    deck = db.flashcard_store.add_deck("Synthetic graph")
+    card = db.flashcard_store.add_flashcard({"deck_id": deck, "front": "Synthetic front", "back": "Synthetic back"})
+    pack = db.flashcard_store.create_study_pack(
         title="Synthetic pack",
         workspace_id=None,
         deck_id=deck,
         source_bundle_json={"items": [{"source_type": "note", "source_id": "synthetic"}]},
         generation_options_json={"deck_mode": "new"},
     )
-    assert db.add_study_pack_cards(pack, [card]) == 1
+    assert db.flashcard_store.add_study_pack_cards(pack, [card]) == 1
     assert (
-        db.add_flashcard_citations(
+        db.flashcard_store.add_flashcard_citations(
             card,
             [
                 {
@@ -164,7 +168,7 @@ def _create_graph(db):
 
 def _create_suggestions(db):
     """Persist a snapshot and action reservation through the real database API."""
-    snapshot = db.create_suggestion_snapshot(
+    snapshot = db.flashcard_store.create_suggestion_snapshot(
         service="flashcards",
         activity_type="flashcard_review_session",
         anchor_type="flashcard_review_session",
@@ -178,9 +182,9 @@ def _create_suggestions(db):
         "target_type": "deck",
         "selection_fingerprint": "shared",
     }
-    db.create_suggestion_generation_link(**link, target_id="pending:shared")
-    assert db.get_suggestion_snapshot(snapshot)["client_id"] == "2"
-    assert db.find_suggestion_generation_link_by_fingerprint(**link)["target_id"] == "pending:shared"
+    db.flashcard_store.create_suggestion_generation_link(**link, target_id="pending:shared")
+    assert db.flashcard_store.get_suggestion_snapshot(snapshot)["client_id"] == "2"
+    assert db.flashcard_store.find_suggestion_generation_link_by_fingerprint(**link)["target_id"] == "pending:shared"
 
 
 def test_shared_sync_writes_remain_in_caller_rollback(shared_store):
@@ -217,8 +221,8 @@ def test_all_three_triggers_preserve_update_delete_payloads(shared_store):
     db = shared_store
     with chacha_operation(independent=True):
         pack, card = _create_graph(db)
-        membership = db.list_study_pack_cards(pack)[0]["id"]
-        citation = db.list_flashcard_citations(card)[0]["id"]
+        membership = db.flashcard_store.list_study_pack_cards(pack)[0]["id"]
+        citation = db.flashcard_store.list_flashcard_citations(card)[0]["id"]
         with db.transaction() as conn:
             conn.execute("UPDATE study_packs SET title=?, version=version+1 WHERE id=?", ("Updated pack", pack))
             conn.execute("UPDATE study_pack_cards SET version=version+1 WHERE id=?", (membership,))
@@ -226,8 +230,8 @@ def test_all_three_triggers_preserve_update_delete_payloads(shared_store):
                 "UPDATE flashcard_citations SET citation_text=?, version=version+1 WHERE id=?",
                 ("Updated citation", citation),
             )
-        assert db.soft_delete_study_pack(pack, expected_version=2)
-        assert db.replace_flashcard_citations(card, []) == 0
+        assert db.flashcard_store.soft_delete_study_pack(pack, expected_version=2)
+        assert db.flashcard_store.replace_flashcard_citations(card, []) == 0
         with db.transaction() as conn:
             conn.execute("UPDATE study_pack_cards SET deleted=?, version=version+1 WHERE id=?", (True, membership))
         rows = [
@@ -315,10 +319,103 @@ def test_upgrade_replaces_existing_v71_trigger_bodies(pg_database_config, tmp_pa
         )
         with chacha_operation(independent=True):
             pack, card = _create_graph(db)
-            assert db.get_study_pack(pack)["client_id"] == "2"
-            assert db.list_flashcard_citations(card)[0]["client_id"] == "2"
+            assert db.flashcard_store.get_study_pack(pack)["client_id"] == "2"
+            assert db.flashcard_store.list_flashcard_citations(card)[0]["client_id"] == "2"
             _create_suggestions(db)
     finally:
         db.close_all_connections()
         media.close_connection()
         backend.get_pool().close_all()
+
+
+@pytest.mark.parametrize("kind", ["sqlite", "postgresql"])
+@pytest.mark.parametrize("previous_numbered", [False, True], ids=["current", "previous-version"])
+def test_receipt_catalog_repair_preserves_reviewed_study_packs(request, tmp_path, monkeypatch, kind, previous_numbered):
+    backend = request.getfixturevalue("pg_restricted_backend") if kind == "postgresql" else None
+    path = tmp_path / "upgrade.db"
+    with monkeypatch.context() as patch:
+        if previous_numbered:
+            if backend:
+                patch.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 96)
+            else:
+                patch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 90)
+        db = CharactersRAGDB(path, client_id="2", backend=backend)
+    try:
+        pack, card = _create_graph(db)
+        reviewed = db.flashcard_store.review_flashcard(card, 3)
+        session_id = reviewed["review_session_id"]
+        session = db.flashcard_store.get_flashcard_review_session(session_id)
+        assert session["cards_reviewed"] == 1
+        if not previous_numbered:
+            # Model the previous release's catalog, keeping its current version and existing rows.
+            with db.transaction() as conn:
+                conn.execute("DROP TABLE study_pack_job_receipts")
+        db.close_connection()
+        db = CharactersRAGDB(path, client_id="2", backend=backend)
+        assert db.flashcard_store.get_flashcard_review_session(session_id) == session
+        assert db.flashcard_store.get_study_pack(pack)["title"] == "Synthetic pack"
+        assert db.flashcard_store.list_flashcard_citations(card)[0]["citation_text"] == "Synthetic"
+
+        result = {"pack_id": pack}
+        assert db.flashcard_store.get_study_pack_job_result("2", "id:1") is None
+        assert db.flashcard_store.publish_study_pack_job("2", "id:1", lambda: result) == result
+        assert db.flashcard_store.get_study_pack_job_result("2", "id:1") == result
+    finally:
+        db.close_all_connections()
+
+
+def test_receipt_upgrade_preserves_existing_runtime_dml_grants(pg_database_config, tmp_path):
+    from tldw_Server_API.app.core.DB_Management.chacha.migrations.study_pack_jobs import (
+        postgres_study_pack_job_receipts_ready,
+    )
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import SchemaError
+
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = CharactersRAGDB(tmp_path / "notes.db", client_id="2", backend=backend)
+    role = backend.escape_identifier(f"study_pack_runtime_{uuid4().hex}")
+    try:
+        with backend.transaction() as conn:
+            backend.execute(f"CREATE ROLE {role} NOLOGIN NOSUPERUSER NOBYPASSRLS", connection=conn)
+            backend.execute(f"GRANT SELECT, INSERT, UPDATE ON study_packs TO {role}", connection=conn)
+            backend.execute("DROP TABLE study_pack_job_receipts", connection=conn)
+            backend.execute(f"SET LOCAL ROLE {role}", connection=conn)
+            with pytest.raises(SchemaError, match="study_packs owner"):
+                postgres_study_pack_job_receipts_ready(db.ctx, conn, repair=True)
+            backend.execute("RESET ROLE", connection=conn)
+            assert postgres_study_pack_job_receipts_ready(db.ctx, conn, repair=True)
+
+            backend.execute(f"SET LOCAL ROLE {role}", connection=conn)
+            assert postgres_study_pack_job_receipts_ready(db.ctx, conn, repair=True)
+            backend.execute("SELECT set_config('app.current_user_id', '2', true)", connection=conn)
+            backend.execute(
+                "INSERT INTO study_pack_job_receipts (client_id, job_key) VALUES ('2', 'id:1')", connection=conn
+            )
+            backend.execute("UPDATE study_pack_job_receipts SET result_json='{}'", connection=conn)
+            assert backend.execute("SELECT result_json FROM study_pack_job_receipts", connection=conn).scalar == "{}"
+            assert not backend.execute(
+                "SELECT has_table_privilege(current_user, 'study_pack_job_receipts', 'DELETE')", connection=conn
+            ).scalar
+            backend.execute("RESET ROLE", connection=conn)
+            backend.execute(f"DROP OWNED BY {role}", connection=conn)
+            backend.execute(f"DROP ROLE {role}", connection=conn)
+    finally:
+        db.close_all_connections()
+
+
+@pytest.mark.parametrize("kind", ["sqlite", "postgresql"])
+def test_reopen_rejects_malformed_receipt_table_without_unique_job_key(request, tmp_path, kind):
+    backend = request.getfixturevalue("pg_restricted_backend") if kind == "postgresql" else None
+    path = tmp_path / "partial.db"
+    db = CharactersRAGDB(path, client_id="2", backend=backend)
+    try:
+        with db.transaction() as conn:
+            if backend:
+                conn.execute("ALTER TABLE study_pack_job_receipts DROP CONSTRAINT study_pack_job_receipts_pkey")
+            else:
+                conn.execute("DROP TABLE study_pack_job_receipts")
+                conn.execute("CREATE TABLE study_pack_job_receipts(client_id TEXT, job_key TEXT, result_json TEXT)")
+        db.close_connection()
+        with pytest.raises(CharactersRAGDBError, match="study_pack_job_receipts schema"):
+            CharactersRAGDB(path, client_id="2", backend=backend)
+    finally:
+        db.close_all_connections()

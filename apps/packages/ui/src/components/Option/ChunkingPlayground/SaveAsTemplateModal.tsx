@@ -8,11 +8,11 @@ import {
   InputNumber,
   Collapse,
   Typography,
-  Space,
-  Alert
+  Space
 } from "antd"
 import { useQueryClient } from "@tanstack/react-query"
 
+import { Alert } from "@/components/ui/primitives/Alert"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import {
   createChunkingTemplate,
@@ -206,10 +206,11 @@ export const SaveAsTemplateModal: React.FC<SaveAsTemplateModalProps> = ({
       <div className="space-y-4">
         {error && (
           <Alert
-            type="error"
+            variant="error"
             title={error}
-            closable
-            onClose={() => setError(null)}
+            dismissible
+            dismissLabel={t("common:close", "Close")}
+            onDismiss={() => setError(null)}
           />
         )}
 

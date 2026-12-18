@@ -20,9 +20,11 @@ def test_attachment_schema_creates_table_before_index() -> None:
     pg_migrations._ensure_pg_job_attachments_schema(cursor)
     assert cursor.statements == [
         "CREATE TABLE IF NOT EXISTS job_attachments ( id SERIAL PRIMARY KEY, "
-        "job_id INTEGER NOT NULL, kind TEXT NOT NULL, content_text TEXT, url TEXT, "
+        "job_id INTEGER NOT NULL, job_uuid TEXT, kind TEXT NOT NULL, content_text TEXT, url TEXT, "
         "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW() );",
+        "ALTER TABLE job_attachments ADD COLUMN IF NOT EXISTS job_uuid TEXT",
         "CREATE INDEX IF NOT EXISTS idx_job_attachments_job ON job_attachments(job_id)",
+        "CREATE INDEX IF NOT EXISTS idx_job_attachments_identity ON job_attachments(job_id, job_uuid, id)",
     ]
 
 

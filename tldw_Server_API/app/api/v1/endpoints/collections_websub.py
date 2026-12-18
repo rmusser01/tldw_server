@@ -8,20 +8,29 @@ Two routers:
 
 from __future__ import annotations
 
+import asyncio
 import json
+import sqlite3
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Path, Query, Request, Response
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.Watchlists_DB_Deps import get_watchlists_db_for_user
 from tldw_Server_API.app.api.v1.schemas.collections_websub_schemas import (
     WebSubSubscribeRequest,
     WebSubSubscriptionResponse,
     WebSubUnsubscribeResponse,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
+from tldw_Server_API.app.core.Watchlists import websub
+
+# How long a hub is asked to wait before it sends a locked or deactivated owner's push again (TASK-15852).
+_BLOCKED_OWNER_RETRY_AFTER_SECONDS = 3600
 
 _WEBSUB_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -40,6 +49,8 @@ _WEBSUB_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     UnicodeDecodeError,
     ValueError,
+    EgressPolicyError,
+    NetworkError,
 )
 
 # ---------------------------------------------------------------------------
@@ -77,19 +88,24 @@ async def websub_subscribe(
 ) -> WebSubSubscriptionResponse:
     # Validate source exists
     try:
-        source = db.get_source(feed_id)
+        source = await asyncio.to_thread(db.get_source, feed_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="feed_not_found") from None
 
     # Check for existing active subscription
-    existing = db.get_websub_subscription_for_source(feed_id)
-    if existing and existing.state in ("pending", "verified"):
+    existing = await asyncio.to_thread(db.get_websub_subscription_for_source, feed_id)
+    if existing and existing.state in ("pending", "verified", "subscribe_failed"):
+        if existing.state != "verified" and existing.updated_at <= websub.retry_cutoff():
+            claimed = await asyncio.to_thread(db.transition_websub_subscription, existing, "pending")
+            if claimed is not None and not await websub.send_attempt(claimed, "subscribe", log=logger):
+                await asyncio.to_thread(db.transition_websub_subscription, claimed, "subscribe_failed")
+            existing = await asyncio.to_thread(db.get_websub_subscription, existing.id)
         return _sub_to_response(existing)
 
     # Fetch feed once — validate and discover hub URL from the same response
     try:
-        from tldw_Server_API.app.core.Watchlists.fetchers import discover_hub_url
         from tldw_Server_API.app.core.http_client import afetch
+        from tldw_Server_API.app.core.Watchlists.fetchers import discover_hub_url
 
         resp = await afetch(method="GET", url=source.url, timeout=10.0)
         status = getattr(resp, "status_code", None) or getattr(resp, "status", 0)
@@ -123,47 +139,21 @@ async def websub_subscribe(
         raise HTTPException(status_code=403, detail="hub_url_blocked_by_egress_policy")
 
     # Generate token + secret, create DB record
-    from tldw_Server_API.app.core.Watchlists.websub import (
-        build_callback_url,
-        generate_callback_token,
-        generate_secret,
-        send_subscribe_request,
-    )
-
-    token = generate_callback_token()
-    secret = generate_secret()
-    callback_url = build_callback_url(token, user_id=current_user.id)
-
-    sub = db.create_websub_subscription(
+    token = websub.generate_callback_token()
+    websub.build_callback_url(token, user_id=current_user.id)
+    sub = await asyncio.to_thread(
+        db.create_websub_subscription,
         source_id=feed_id,
         hub_url=hub_url,
         topic_url=topic_url,
         callback_token=token,
-        secret=secret,
+        secret=websub.generate_secret(),
         lease_seconds=payload.lease_seconds,
     )
 
-    # Send subscribe request to hub (async, best-effort)
-    try:
-        result = await send_subscribe_request(
-            hub_url=hub_url,
-            callback_url=callback_url,
-            topic_url=topic_url,
-            secret=secret,
-            lease_seconds=payload.lease_seconds,
-        )
-        if not result.get("ok"):
-            logger.warning("WebSub: hub returned non-2xx for subscribe")
-    except _WEBSUB_NONCRITICAL_EXCEPTIONS:
-        logger.warning("WebSub: subscribe request failed")
-
-    # Re-fetch to get latest state
-    try:
-        sub = db.get_websub_subscription(sub.id)
-    except _WEBSUB_NONCRITICAL_EXCEPTIONS:
-        pass
-
-    return _sub_to_response(sub)
+    if sub.callback_token == token and not await websub.send_attempt(sub, "subscribe", log=logger):
+        await asyncio.to_thread(db.transition_websub_subscription, sub, "subscribe_failed")
+    return _sub_to_response(await asyncio.to_thread(db.get_websub_subscription, sub.id))
 
 
 @router.delete(
@@ -176,27 +166,14 @@ async def websub_unsubscribe(
     current_user: User = Depends(get_request_user),
     db: WatchlistsDatabase = Depends(get_watchlists_db_for_user),
 ) -> WebSubUnsubscribeResponse:
-    sub = db.get_websub_subscription_for_source(feed_id)
+    sub, claimed = await asyncio.to_thread(db.request_websub_cancellation, feed_id, websub.retry_cutoff())
     if not sub:
         raise HTTPException(status_code=404, detail="no_websub_subscription")
 
-    # Send unsubscribe to hub
-    from tldw_Server_API.app.core.Watchlists.websub import build_callback_url, send_unsubscribe_request
-
-    try:
-        callback_url = build_callback_url(sub.callback_token, user_id=sub.user_id)
-        await send_unsubscribe_request(
-            hub_url=sub.hub_url,
-            callback_url=callback_url,
-            topic_url=sub.topic_url,
-            secret=sub.secret,
-        )
-    except _WEBSUB_NONCRITICAL_EXCEPTIONS:
-        logger.warning("WebSub: unsubscribe request failed")
-
-    db.update_websub_subscription(sub.id, {"state": "unsubscribed"})
-
-    return WebSubUnsubscribeResponse(message="unsubscribed", state="unsubscribed")
+    if claimed and not await websub.send_attempt(sub, "unsubscribe", log=logger):
+        await asyncio.to_thread(db.transition_websub_subscription, sub, "unsubscribe_failed")
+    current = await asyncio.to_thread(db.get_websub_subscription, sub.id)
+    return WebSubUnsubscribeResponse(message=current.state, state=current.state)
 
 
 @router.get(
@@ -209,7 +186,7 @@ async def websub_status(
     current_user: User = Depends(get_request_user),
     db: WatchlistsDatabase = Depends(get_watchlists_db_for_user),
 ) -> WebSubSubscriptionResponse:
-    sub = db.get_websub_subscription_for_source(feed_id)
+    sub = await asyncio.to_thread(db.get_websub_subscription_for_source, feed_id)
     if not sub:
         raise HTTPException(status_code=404, detail="no_websub_subscription")
     return _sub_to_response(sub)
@@ -249,7 +226,7 @@ async def websub_verify_callback(
     and optionally ``hub.lease_seconds``. We echo back ``hub.challenge`` as
     plain text with 200 if everything checks out.
     """
-    sub = _lookup_subscription_by_token(callback_token, user_id=user_id)
+    sub = await asyncio.to_thread(_lookup_subscription_by_token, callback_token, user_id=user_id)
     if not sub:
         raise HTTPException(status_code=404, detail="unknown_callback_token")
 
@@ -257,21 +234,14 @@ async def websub_verify_callback(
     if sub.topic_url != hub_topic:
         raise HTTPException(status_code=404, detail="topic_mismatch")
 
-    db = WatchlistsDatabase(user_id=user_id)
-
-    if hub_mode == "subscribe":
-        from datetime import datetime, timedelta, timezone
-
-        patch: dict[str, Any] = {"state": "verified", "verified_at": datetime.now(timezone.utc).isoformat()}
-        if hub_lease_seconds is not None and hub_lease_seconds > 0:
-            patch["lease_seconds"] = hub_lease_seconds
-            patch["expires_at"] = (datetime.now(timezone.utc) + timedelta(seconds=hub_lease_seconds)).isoformat()
-        db.update_websub_subscription(sub.id, patch)
-    elif hub_mode == "unsubscribe":
-        db.update_websub_subscription(sub.id, {"state": "unsubscribed"})
-    else:
+    if hub_mode not in ("subscribe", "unsubscribe"):
         raise HTTPException(status_code=400, detail="unsupported_hub_mode")
-
+    lease = hub_lease_seconds if hub_lease_seconds and hub_lease_seconds > 0 else sub.lease_seconds or websub._DEFAULT_LEASE_SECONDS
+    confirmed = await asyncio.to_thread(
+        websub.existing_websub_operation, user_id, WatchlistsDatabase.confirm_websub_subscription, sub, hub_mode, lease,
+    )
+    if not confirmed:
+        raise HTTPException(status_code=404, detail="subscription_intent_changed")
     return Response(content=hub_challenge, media_type="text/plain", status_code=200)
 
 
@@ -296,12 +266,7 @@ async def websub_push_callback(
     Validates HMAC signature, parses feed XML, and upserts items into Collections.
     Item processing runs in a background task so the hub gets a fast 200 ack.
     """
-    sub = _lookup_subscription_by_token(callback_token, user_id=user_id)
-    if not sub:
-        raise HTTPException(status_code=404, detail="unknown_callback_token")
-
-    if sub.state not in ("verified", "pending"):
-        raise HTTPException(status_code=410, detail="subscription_not_active")
+    sub = await asyncio.to_thread(_active_subscription_by_token, callback_token, user_id)
 
     body = await request.body()
 
@@ -312,6 +277,20 @@ async def websub_push_callback(
     if not verify_hub_signature(body, signature_header, sub.secret):
         logger.warning("WebSub: invalid signature")
         raise HTTPException(status_code=403, detail="invalid_signature")
+
+    # A locked or deactivated owner: the hub is asked to send the push again later and nothing is stored. Checked
+    # only after the token and the signature, so the answer tells an anonymous caller nothing about the account.
+    # The owner is the subscription's, the account the push would be written to, not the id in the path.
+    if await blocked_owners.owner_blocked_async(sub.user_id):
+        logger.debug("WebSub: push for source {} not processed: {}", sub.source_id, blocked_owners.OWNER_BLOCKED_REASON)
+        raise HTTPException(
+            status_code=503,
+            detail="temporarily_unavailable",
+            headers={"Retry-After": str(_BLOCKED_OWNER_RETRY_AFTER_SECONDS)},
+        )
+
+    # Unsubscribe may have committed while the signed request body or owner check was pending.
+    sub = await asyncio.to_thread(_active_subscription_by_token, callback_token, user_id)
 
     # Parse items from push XML
     from tldw_Server_API.app.core.Watchlists.websub import parse_push_items
@@ -340,10 +319,19 @@ def _lookup_subscription_by_token(callback_token: str, *, user_id: int):
     correct per-user database (fixing the previous hard-coded ``user_id=1``).
     """
     try:
-        db = WatchlistsDatabase(user_id=user_id)
-        return db.get_websub_subscription_by_token(callback_token)
-    except _WEBSUB_NONCRITICAL_EXCEPTIONS:
-        return None
+        return websub.existing_websub_operation(user_id, WatchlistsDatabase.get_websub_subscription_by_token, callback_token)
+    except (DatabaseError, sqlite3.Error, OSError) as exc:
+        logger.bind(error_type=type(exc).__name__).warning("WebSub callback storage unavailable")
+        raise HTTPException(status_code=503, detail="temporarily_unavailable") from None
+
+
+def _active_subscription_by_token(callback_token: str, user_id: int):
+    sub = _lookup_subscription_by_token(callback_token, user_id=user_id)
+    if sub is None:
+        raise HTTPException(status_code=404, detail="unknown_callback_token")
+    if sub.state not in ("verified", "pending", "subscribe_failed"):
+        raise HTTPException(status_code=410, detail="subscription_not_active")
+    return sub
 
 
 def _record_push_timestamp(sub) -> None:
@@ -359,7 +347,6 @@ def _record_push_timestamp(sub) -> None:
 
 def _process_and_record_push(sub, items: list[dict[str, Any]]) -> None:
     """Process push items and update timestamp (runs in background)."""
-    from datetime import datetime, timezone
 
     try:
         _process_push_items(sub, items)

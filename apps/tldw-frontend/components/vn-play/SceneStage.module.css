@@ -1,0 +1,10 @@
+@keyframes scene-asset-enter {
+  from { opacity: 0.65; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .asset[data-scene-asset-loaded] {
+    animation: scene-asset-enter 180ms ease-out;
+  }
+}

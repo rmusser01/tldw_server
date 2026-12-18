@@ -138,16 +138,30 @@ describe("e2e page object contracts", () => {
     expect(source).toContain('expect(page.getByLabel(/Monitors table/i)).toBeVisible()')
     expect(source).toContain('getByTestId("watchlists-help-icon").click()')
     expect(source).toContain('getByTestId("watchlists-command-nav-activity").click()')
-    expect(source).toContain('getByRole("tab", { name: /^Updates$/ }).click()')
-    expect(source).toContain("watchlists-secondary-activity")
+    expect(source).toContain('getByRole("tab", { name: /Updates/i }).click()')
+    expect(source).toContain("Activity runs table")
     expect(source).toContain("watchlists-item-row-9001")
     expect(source).toContain("NotificationsPage")
+  })
+
+  it("waits for the watchlist palette transition before each navigation command", () => {
+    const source = readFileSync(watchlistJourneySpecPath, "utf8")
+
+    expect(source).toContain("not.toHaveClass(/ant-zoom-(enter|appear)/)")
+    expect(source.match(/await openWatchlistCommandPalette\(page\)/g)).toHaveLength(2)
+    expect(source.match(/expect\(commandPalette\)\.toBeHidden\(\)/g)).toHaveLength(2)
+    expect(source).not.toContain("waitForTimeout")
   })
 
   it("requires exact supported saves and source lineage in the notes to flashcards journey", () => {
     const source = readFileSync(notesFlashcardsJourneySpecPath, "utf8")
     expect(source).toContain("assertBiologyCardSet(generated.flashcards)")
-    expect(source).toContain("expect(saves).toHaveLength(5)")
+    expect(source).toContain("expect(saves).toHaveLength(1)")
+    expect(source).toContain("expect(new URL(bulkSave.url()).pathname).toBe('/api/v1/flashcards/bulk')")
+    expect(source).toContain("expect(bulkSave.ok()).toBe(true)")
+    expect(source).toContain("expect(payload).toHaveLength(5)")
+    expect(source).toContain("expect(bulkResult.count).toBe(5)")
+    expect(source).toContain("expect(bulkResult.items).toHaveLength(5)")
     expect(source).toContain("expect(new Set(savedCards.map((card) => card.uuid)).size).toBe(5)")
     expect(source).toContain("expect(stored.items).toHaveLength(5)")
     expect(source).toContain("source_ref_id: noteId")

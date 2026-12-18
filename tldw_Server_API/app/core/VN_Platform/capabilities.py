@@ -6,11 +6,11 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 
-from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
-from tldw_Server_API.app.core.VN_Assets.constants import (
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
     DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
     DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
 )
+from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 
 VN_BASE_PATH = "/api/v1/vn"
 VN_SCRIPTED_GENERATION_OUTPUT_SCHEMAS = ["narrative_dialogue", "choice_set", "scene_update"]

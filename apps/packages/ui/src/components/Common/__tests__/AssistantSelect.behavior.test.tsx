@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
   realSelection: false,
   ownerReady: null as Promise<void> | null,
   ownerFailed: false,
-  assistantMeta: { isLoading: false, assistantKey: "alice", isCurrent: () => true, setRenderValue: vi.fn() },
+  assistantMeta: { isLoading: false, assistantKey: "alice", isCurrent: (): boolean => true, setRenderValue: vi.fn() },
   listAllCharacters: vi.fn(async () => []),
   listPersonaProfiles: vi.fn(async () => []),
   getPersonaProfile: vi.fn(async () => null),
@@ -237,7 +237,7 @@ describe("AssistantSelect behavior", () => {
     const user = userEvent.setup()
     const f = renderAssistantSelect({ onTrackedSelection: tracked, trackedSelectionLoading: true })
     await user.click(screen.getByRole("button", { name: "Select character or persona" }))
-    const card = await screen.findByRole("button", { name: "Loading Card", exact: true })
+    const card = await screen.findByRole("button", { name: "Loading Card" })
     expect(card).toBeDisabled()
     expect(screen.getByRole("status")).toHaveTextContent("Loading models before tracked chat selection")
     expect(tracked).not.toHaveBeenCalled()
@@ -248,19 +248,35 @@ describe("AssistantSelect behavior", () => {
     expect(tracked.mock.calls[0][0].metadata.selectionMode).toBe("tracked")
   })
 
+  it("waits for the first model catalog before staging a tracked scene pick", async () => {
+    mocks.historySelection = {}
+    const stage = vi.fn()
+    const user = userEvent.setup()
+    const picker = renderAssistantSelect({ onSelectionChange: stage, trackedSelectionLoading: true })
+    await user.click(screen.getByTestId("character-select"))
+    const choice = await screen.findByRole("button", { name: "Alpha" })
+    expect(choice).toBeDisabled()
+    expect(screen.getByRole("status")).toHaveTextContent("Loading models before tracked chat selection")
+    expect(stage).not.toHaveBeenCalled()
+    picker.rerenderAssistantSelect({ onSelectionChange: stage, trackedSelectionLoading: false })
+    await waitFor(() => expect(choice).toBeEnabled())
+    await user.click(choice)
+    expect(stage).toHaveBeenCalledOnce()
+  })
+
   it("keeps unsupported persona guidance independent of model loading", async () => {
     mocks.historySelection = {}
     mocks.listPersonaProfiles.mockResolvedValueOnce([{ id: "persona-loading", name: "Persona Loading" }])
     const user = userEvent.setup()
     renderAssistantSelect({ initialTab: "persona", onTrackedSelection: vi.fn(), trackedSelectionLoading: true })
     await user.click(screen.getByRole("button", { name: "Select character or persona" }))
-    expect(await screen.findByRole("button", { name: "Persona Loading", exact: true })).toBeDisabled()
+    expect(await screen.findByRole("button", { name: "Persona Loading" })).toBeDisabled()
     expect(screen.getAllByRole("status")).toHaveLength(1)
     expect(screen.getByRole("status")).toHaveTextContent("Tracked persona chat is unavailable here")
     const overlay = screen.getByRole("button", { name: "Use a persona prompt overlay" })
     expect(overlay).toBeEnabled()
     await user.click(overlay)
-    expect(screen.getByRole("button", { name: "Persona Loading", exact: true })).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Persona Loading" })).toBeEnabled()
   })
 
   it("keeps an ordinary overlay selectable while tracked model discovery is loading", async () => {
@@ -269,7 +285,7 @@ describe("AssistantSelect behavior", () => {
     const user = userEvent.setup()
     renderAssistantSelect({ selectionModePreference: "overlay", trackedSelectionLoading: true, onTrackedSelection: vi.fn() })
     await user.click(screen.getByRole("button", { name: "Select character or persona" }))
-    expect(await screen.findByRole("button", { name: "Overlay Card", exact: true })).toBeEnabled()
+    expect(await screen.findByRole("button", { name: "Overlay Card" })).toBeEnabled()
   })
 
   it("uses the actual compact sheet and picker without fallback writes after refusal or outer close", async () => {
@@ -514,6 +530,25 @@ describe("AssistantSelect behavior", () => {
     await user.click(screen.getByRole("tab", { name: "Personas" }))
     expect(await screen.findByRole("button", { name: "Guide Persona" })).toBeDisabled()
     expect(screen.queryByRole("button", { name: "Use a persona prompt overlay" })).toBeNull()
+    expect(mocks.setSelectedAssistant).not.toHaveBeenCalled()
+    expect(mocks.updateSettings).not.toHaveBeenCalled()
+  })
+
+  it.each(["persona", "character"])("stages a %s in the scene picker without carrying a persona overlay across tabs", async kind => {
+    mocks.historySelection = { getCurrent: () => ({ owner: null }) }
+    const user = userEvent.setup()
+    const stage = vi.fn()
+    renderAssistantSelect({ onSelectionChange: stage, allowPersonaOverlay: true })
+    await user.click(screen.getByTestId("character-select"))
+    await user.click(screen.getByRole("tab", { name: "Personas" }))
+    expect(await screen.findByRole("button", { name: "Guide Persona" })).toBeDisabled()
+    await user.click(screen.getByRole("button", { name: "Use a persona prompt overlay" }))
+    expect(stage).not.toHaveBeenCalled()
+    if (kind === "character") await user.click(screen.getByRole("tab", { name: "Characters" }))
+    await user.click(await screen.findByRole("button", { name: kind === "character" ? "Alpha" : "Guide Persona" }))
+    expect(stage).toHaveBeenCalledWith(expect.objectContaining({
+      kind, metadata: expect.objectContaining({ selectionMode: kind === "character" ? "tracked" : "overlay" })
+    }))
     expect(mocks.setSelectedAssistant).not.toHaveBeenCalled()
     expect(mocks.updateSettings).not.toHaveBeenCalled()
   })
@@ -830,6 +865,21 @@ describe("AssistantSelect behavior", () => {
     expect(
       await screen.findByText(/could not load personas/i)
     ).toBeInTheDocument()
+  })
+
+  it("distinguishes selected and unselected options with shared theme colors", async () => {
+    const user = userEvent.setup()
+    renderAssistantSelect({
+      labelOverride: "Pick a character",
+      selection: { kind: "character", id: "char-1", name: "Alpha" }
+    })
+
+    await user.click(screen.getByRole("button", { name: "Pick a character" }))
+
+    expect(await screen.findByRole("button", { name: "Alpha" })).toHaveClass("bg-primary/10")
+    expect(screen.getByRole("button", { name: "Beta" })).toHaveClass("bg-bg", "hover:bg-surface2")
+    await user.click(screen.getByRole("tab", { name: "Personas" }))
+    expect(await screen.findByRole("button", { name: "Guide Persona" })).toHaveClass("bg-bg")
   })
 
   it("does not select a character when its favorite star is clicked", async () => {
@@ -1571,6 +1621,130 @@ describe("AssistantSelect behavior", () => {
       expect(mocks.setSelectedAssistant).not.toHaveBeenCalled()
     })
     expect(mocks.updateSettings).not.toHaveBeenCalled()
+  })
+
+  describe("Character & scene options", () => {
+    const characters = [{ id: "7", name: "Mira" }, { id: "8", name: "Captain Reyes" }]
+    const openPicker = async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(await screen.findByRole("button", { name: /Select character or persona|Mira/ }))
+      return screen.findByRole("tabpanel")
+    }
+
+    it("lists No character first and picks it", async () => {
+      mocks.listAllCharacters.mockResolvedValue(characters)
+      const onSelect = vi.fn()
+      const user = userEvent.setup()
+      renderAssistantSelect({
+        selection: { kind: "character", id: "7", name: "Mira" },
+        onSelectionChange: vi.fn(),
+        noneOption: { label: "No character", selected: false, onSelect }
+      })
+      const panel = await openPicker(user)
+      await within(panel).findByRole("button", { name: "Captain Reyes" })
+      expect(within(panel).getAllByRole("button")[0]).toHaveAccessibleName("No character")
+      await user.click(within(panel).getByRole("button", { name: "No character" }))
+      expect(onSelect).toHaveBeenCalledOnce()
+      await waitFor(() => expect(screen.queryByRole("tabpanel")).not.toBeInTheDocument())
+    })
+
+    it("labels each row with the note for the selection it would apply", async () => {
+      mocks.listAllCharacters.mockResolvedValue(characters)
+      const entryNote = vi.fn((candidate: { id: string }) =>
+        candidate.id === "8" ? "Starts a new chat" : null
+      )
+      const user = userEvent.setup()
+      renderAssistantSelect({ selection: null, onSelectionChange: vi.fn(), entryNote })
+      const panel = await openPicker(user)
+      const row = await within(panel).findByRole("button", { name: "Captain Reyes" })
+      expect(row).toHaveTextContent("Starts a new chat")
+      expect(row).toHaveAccessibleDescription("Starts a new chat")
+      expect(within(panel).getByRole("button", { name: "Mira" })).not.toHaveTextContent("Starts a new chat")
+      expect(entryNote).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "8", metadata: expect.objectContaining({ selectionMode: "tracked" }) })
+      )
+    })
+
+    it("never labels the selected row", async () => {
+      mocks.listAllCharacters.mockResolvedValue(characters)
+      const user = userEvent.setup()
+      renderAssistantSelect({
+        selection: { kind: "character", id: "8", name: "Captain Reyes" },
+        onSelectionChange: vi.fn(),
+        entryNote: () => "Starts a new chat"
+      })
+      await user.click(await screen.findByRole("button", { name: /Captain Reyes|Select character or persona/ }))
+      const panel = await screen.findByRole("tabpanel")
+      const selected = await within(panel).findByRole("button", { name: "Captain Reyes" })
+      expect(selected).not.toHaveTextContent("Starts a new chat")
+      expect(within(panel).getByRole("button", { name: "Mira" })).toHaveTextContent("Starts a new chat")
+    })
+
+    it("adds nothing without the new props", async () => {
+      mocks.listAllCharacters.mockResolvedValue(characters)
+      const user = userEvent.setup()
+      renderAssistantSelect({ selection: null, onSelectionChange: vi.fn() })
+      const panel = await openPicker(user)
+      await within(panel).findByRole("button", { name: "Mira" })
+      expect(within(panel).queryByRole("button", { name: "No character" })).not.toBeInTheDocument()
+      expect(panel).not.toHaveTextContent("Starts a new chat")
+      expect(screen.getByRole("button", { name: "Optional scene context" })).toBeInTheDocument()
+    })
+
+    it("marks the selected row with a check and aria-current when asked", async () => {
+      mocks.listAllCharacters.mockResolvedValue(characters)
+      const user = userEvent.setup()
+      renderAssistantSelect({
+        selection: { kind: "character", id: "8", name: "Captain Reyes" },
+        onSelectionChange: vi.fn(),
+        markSelected: true
+      })
+      await user.click(await screen.findByRole("button", { name: /Captain Reyes|Select character or persona/ }))
+      const panel = await screen.findByRole("tabpanel")
+      const selected = await within(panel).findByRole("button", { name: "Captain Reyes" })
+      expect(selected).toHaveAttribute("aria-current", "true")
+      expect(within(selected).getByTestId("assistant-select-check")).toBeInTheDocument()
+      expect(within(panel).getByRole("button", { name: "Mira" })).not.toHaveAttribute("aria-current")
+    })
+
+    it("marks No character when it is the selection", async () => {
+      mocks.listAllCharacters.mockResolvedValue(characters)
+      const user = userEvent.setup()
+      renderAssistantSelect({
+        selection: null,
+        onSelectionChange: vi.fn(),
+        markSelected: true,
+        noneOption: { label: "No character", selected: true, onSelect: vi.fn() }
+      })
+      const panel = await openPicker(user)
+      await within(panel).findByRole("button", { name: "Mira" })
+      const none = within(panel).getByRole("button", { name: "No character" })
+      expect(none).toHaveAttribute("aria-current", "true")
+      expect(within(none).getByTestId("assistant-select-check")).toBeInTheDocument()
+    })
+
+    it("marks nothing without markSelected", async () => {
+      mocks.listAllCharacters.mockResolvedValue(characters)
+      const user = userEvent.setup()
+      renderAssistantSelect({
+        selection: { kind: "character", id: "8", name: "Captain Reyes" },
+        onSelectionChange: vi.fn(),
+        noneOption: { label: "No character", selected: false, onSelect: vi.fn() }
+      })
+      await user.click(await screen.findByRole("button", { name: /Captain Reyes|Select character or persona/ }))
+      const panel = await screen.findByRole("tabpanel")
+      await within(panel).findByRole("button", { name: "Captain Reyes" })
+      expect(panel.querySelector("[aria-current]")).toBeNull()
+      expect(within(panel).queryByTestId("assistant-select-check")).not.toBeInTheDocument()
+    })
+
+    it("leaves out its scene button when the host has its own", async () => {
+      mocks.listAllCharacters.mockResolvedValue(characters)
+      const user = userEvent.setup()
+      renderAssistantSelect({ selection: null, onSelectionChange: vi.fn(), hideActorSettings: true })
+      const panel = await openPicker(user)
+      await within(panel).findByRole("button", { name: "Mira" })
+      expect(screen.queryByRole("button", { name: "Optional scene context" })).not.toBeInTheDocument()
+    })
   })
 
   it("clears the active server chat when selecting a different tracked character", async () => {

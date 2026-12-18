@@ -2,7 +2,9 @@
 # Description:
 #
 # Imports
+import asyncio
 import base64
+import io
 import json
 import os
 import pathlib
@@ -10,17 +12,22 @@ import struct
 import zlib
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
+from weakref import WeakValueDictionary
 
 #
 # Third-party Libraries
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi import Path as FastAPIPath
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from loguru import logger
+from PIL import Image
 from starlette import status
+from starlette.concurrency import run_in_threadpool
 
+from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 
 # Constants for file upload validation
 MAX_CHARACTER_FILE_SIZE = 10 * 1024 * 1024  # 10MB max file size
@@ -178,31 +185,23 @@ from tldw_Server_API.app.api.v1.schemas.world_book_schemas import (
     WorldBookStatistics,
     WorldBookUpdate,
     WorldBookWithEntries,
+    validate_bulk_entry_operation,
 )
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
     create_new_character_from_data,
     delete_character_from_db,
     get_character_details,
-    import_and_save_character_from_file,
     restore_character_from_db,
-    search_characters_by_query_text,
     update_existing_character_details,
 )
-from tldw_Server_API.app.core.Character_Chat.character_limits import get_character_limits
-from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import get_character_rate_limiter
 from tldw_Server_API.app.core.Character_Chat.constants import MAX_RECURSIVE_DEPTH
 from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector import (
     PersonaExemplarSelectorConfig,
-    select_character_exemplars,
-)
-from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings import (
-    score_exemplars_with_embeddings,
-    upsert_character_exemplar_embeddings,
-    delete_character_exemplar_embeddings,
 )
 from tldw_Server_API.app.core.Character_Chat.world_book_manager import WorldBookService
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import current_connection_state
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -210,6 +209,12 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
     RestoreWindowExpiredError,
 )
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
+import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
+import tldw_Server_API.app.core.Character_Chat.character_limits as _character_limits
+import tldw_Server_API.app.core.Character_Chat.character_rate_limiter as _character_rate_limiter
+import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings as _persona_exemplar_embeddings
+import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector as _persona_exemplar_selector
 
 _CHARACTERS_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -240,6 +245,9 @@ _EXEMPLAR_SEARCH_HYBRID_CANDIDATE_CAP = 200
 _EXEMPLAR_SEARCH_HYBRID_MIN_POOL = 40
 _EXEMPLAR_SEARCH_HYBRID_VECTOR_WEIGHT = 0.55
 _EXEMPLAR_SEARCH_HYBRID_LEXICAL_WEIGHT = 0.45
+_EXEMPLAR_MUTATION_LOCKS: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str | None, int], asyncio.Lock] = (
+    WeakValueDictionary()
+)
 _CHARACTERS_RESTORE_RETENTION_ENV_KEY = "CHARACTERS_RESTORE_RETENTION_DAYS"
 _CHARACTERS_RESTORE_RETENTION_DEFAULT_DAYS = 30
 _CHARACTER_REVERT_FIELDS = (
@@ -559,6 +567,12 @@ def _resolve_exemplar_embedding_user_id(db: CharactersRAGDB) -> str | None:
     return user_id or None
 
 
+def _exemplar_mutation_lock(db: CharactersRAGDB, character_id: int) -> asyncio.Lock:
+    """Keep row mutations and vector writes ordered for one collection on this server loop."""
+    key = (asyncio.get_running_loop(), _resolve_exemplar_embedding_user_id(db), character_id)
+    return _EXEMPLAR_MUTATION_LOCKS.setdefault(key, asyncio.Lock())
+
+
 def _sync_exemplar_embeddings_best_effort(
     *,
     db: CharactersRAGDB,
@@ -569,7 +583,7 @@ def _sync_exemplar_embeddings_best_effort(
     if not user_id or not exemplars:
         return
     try:
-        upsert_character_exemplar_embeddings(
+        _persona_exemplar_embeddings.upsert_character_exemplar_embeddings(
             user_id=user_id,
             character_id=character_id,
             exemplars=exemplars,
@@ -602,7 +616,7 @@ def _delete_exemplar_embeddings_best_effort(
     if not user_id or not exemplar_ids:
         return
     try:
-        delete_character_exemplar_embeddings(
+        _persona_exemplar_embeddings.delete_character_exemplar_embeddings(
             user_id=user_id,
             character_id=character_id,
             exemplar_ids=exemplar_ids,
@@ -654,33 +668,34 @@ def _search_character_exemplars_hybrid_best_effort(
     search_request: CharacterExemplarSearchRequest,
 ) -> tuple[list[dict[str, Any]], int]:
     """Run best-effort lexical+embedding hybrid search with safe lexical fallback."""
-    normalized_query = str(search_request.query or "").strip()
-    if not normalized_query or not search_request.use_embedding_scores:
+    filters = search_request.filter
+
+    def search_page(query: str | None, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
         return db.search_character_exemplars(
             character_id,
-            query=search_request.query,
-            emotion=search_request.filter.emotion,
-            scenario=search_request.filter.scenario,
-            rhetorical=search_request.filter.rhetorical,
-            limit=search_request.limit,
-            offset=search_request.offset,
+            query=query,
+            emotion=filters.emotion,
+            scenario=filters.scenario,
+            rhetorical=filters.rhetorical,
+            limit=limit,
+            offset=offset,
         )
 
-    base_window = max(1, int(search_request.limit) + int(search_request.offset))
+    limit, offset = search_request.limit, search_request.offset
+    normalized_query = str(search_request.query or "").strip()
+    if not (normalized_query and search_request.use_embedding_scores):
+        return search_page(search_request.query, limit, offset)
+    user_id = _resolve_exemplar_embedding_user_id(db)
+    if not user_id:
+        return search_page(search_request.query, limit, offset)
+
+    base_window = max(1, limit + offset)
     candidate_pool_size = min(
         _EXEMPLAR_SEARCH_HYBRID_CANDIDATE_CAP,
         max(_EXEMPLAR_SEARCH_HYBRID_MIN_POOL, base_window * 4),
     )
 
-    lexical_candidates, _ = db.search_character_exemplars(
-        character_id,
-        query=normalized_query,
-        emotion=search_request.filter.emotion,
-        scenario=search_request.filter.scenario,
-        rhetorical=search_request.filter.rhetorical,
-        limit=candidate_pool_size,
-        offset=0,
-    )
+    lexical_candidates, lexical_total = search_page(search_request.query, candidate_pool_size, 0)
     lexical_scores = _build_lexical_rank_scores(lexical_candidates)
 
     candidate_map: dict[str, dict[str, Any]] = {}
@@ -691,7 +706,10 @@ def _search_character_exemplars_hybrid_best_effort(
 
     if len(candidate_map) < candidate_pool_size:
         try:
-            listed = db.list_character_exemplars(character_id, limit=candidate_pool_size, offset=0)
+            if filters.emotion or filters.scenario or filters.rhetorical:
+                listed, _ = search_page(None, candidate_pool_size, 0)
+            else:
+                listed = db.list_character_exemplars(character_id, limit=candidate_pool_size, offset=0)
             for item in listed:
                 exemplar_id = str(item.get("id") or "").strip()
                 if exemplar_id and exemplar_id not in candidate_map:
@@ -705,13 +723,8 @@ def _search_character_exemplars_hybrid_best_effort(
     if not all_candidates:
         return [], 0
 
-    user_id = _resolve_exemplar_embedding_user_id(db)
-    if not user_id:
-        total = len(lexical_candidates)
-        return lexical_candidates[search_request.offset:search_request.offset + search_request.limit], total
-
     try:
-        embedding_scores = score_exemplars_with_embeddings(
+        embedding_scores = _persona_exemplar_embeddings.score_exemplars_with_embeddings(
             normalized_query,
             all_candidates,
             user_id=user_id,
@@ -720,11 +733,12 @@ def _search_character_exemplars_hybrid_best_effort(
         )
     except _CHARACTERS_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning("Hybrid exemplar search embedding scoring failed for character {}: {}", character_id, exc)
-        total = len(lexical_candidates)
-        return lexical_candidates[search_request.offset:search_request.offset + search_request.limit], total
+        embedding_scores = {}
     if not embedding_scores:
-        total = len(lexical_candidates)
-        return lexical_candidates[search_request.offset:search_request.offset + search_request.limit], total
+        end = min(offset + limit, lexical_total)
+        if offset < end and end > len(lexical_candidates):
+            return search_page(search_request.query, limit, offset)
+        return lexical_candidates[offset:end], lexical_total
 
     ranked: list[dict[str, Any]] = []
     for item in all_candidates:
@@ -761,7 +775,7 @@ def _search_character_exemplars_hybrid_best_effort(
 
     sorted_items = [entry["item"] for entry in ranked]
     total = len(sorted_items)
-    return sorted_items[search_request.offset:search_request.offset + search_request.limit], total
+    return sorted_items[offset:offset + limit], total
 
 
 # --- API Endpoints ---
@@ -791,7 +805,7 @@ async def import_character_endpoint(
     """
     try:
         try:
-            limits = get_character_limits()
+            limits = _character_limits.get_character_limits()
             max_import_size_mb = int(limits.max_import_size_mb)
             max_import_bytes = max_import_size_mb * 1024 * 1024
         except _CHARACTERS_NONCRITICAL_EXCEPTIONS:
@@ -832,7 +846,7 @@ async def import_character_endpoint(
             )
 
         # Check rate limits
-        rate_limiter = get_character_rate_limiter()
+        rate_limiter = _character_rate_limiter.get_character_rate_limiter()
         await rate_limiter.check_rate_limit(current_user.id, "character_import")
         rate_limiter.check_import_size(len(file_content_bytes))
 
@@ -846,7 +860,7 @@ async def import_character_endpoint(
         # Use the detected type from validation
         file_type_validated = detected_type
 
-        success, message, char_id = import_and_save_character_from_file(
+        success, message, char_id = _Character_Chat_Lib_facade.import_and_save_character_from_file(
             db,
             file_content=file_content_bytes,
             file_type=file_type_validated,
@@ -1027,7 +1041,7 @@ async def get_rate_limit_status(
     current_user: User = Depends(get_request_user)
 ):
     """Get current rate limit usage statistics for the authenticated user."""
-    rate_limiter = get_character_rate_limiter()
+    rate_limiter = _character_rate_limiter.get_character_rate_limiter()
     stats = await rate_limiter.get_usage_stats(current_user.id)
     return stats
 
@@ -1041,7 +1055,7 @@ async def create_new_character_endpoint(
 ):
     try:
         # Check rate limits
-        rate_limiter = get_character_rate_limiter()
+        rate_limiter = _character_rate_limiter.get_character_rate_limiter()
         await rate_limiter.check_rate_limit(current_user.id, "character_create")
 
         # Check character count limit. The helper expects the current count
@@ -1195,40 +1209,45 @@ async def create_character_exemplars_endpoint(
 ):
     """Create one or multiple exemplars for a character."""
     try:
-        if not db.get_character_card_by_id(character_id):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Character with ID {character_id} not found.",
-            )
-
-        if isinstance(exemplar_payload, list):
-            if not exemplar_payload:
+        async with _exemplar_mutation_lock(db, character_id):
+            if not db.get_character_card_by_id(character_id):
                 raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Exemplar payload list cannot be empty.",
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Character with ID {character_id} not found.",
                 )
-            created_items: list[CharacterExemplarResponse] = []
-            created_rows_for_sync: list[dict[str, Any]] = []
-            for exemplar in exemplar_payload:
-                flattened = _flatten_character_exemplar_payload(exemplar.model_dump(exclude_none=False))
-                created = db.add_character_exemplar(character_id, flattened)
-                created_items.append(_convert_db_exemplar_to_response_model(created))
-                created_rows_for_sync.append(created)
-            _sync_exemplar_embeddings_best_effort(
-                db=db,
-                character_id=character_id,
-                exemplars=created_rows_for_sync,
-            )
-            return created_items
 
-        flattened = _flatten_character_exemplar_payload(exemplar_payload.model_dump(exclude_none=False))
-        created = db.add_character_exemplar(character_id, flattened)
-        _sync_exemplar_embeddings_best_effort(
-            db=db,
-            character_id=character_id,
-            exemplars=[created],
-        )
-        return _convert_db_exemplar_to_response_model(created)
+            if isinstance(exemplar_payload, list):
+                if not exemplar_payload:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Exemplar payload list cannot be empty.",
+                    )
+                created_items: list[CharacterExemplarResponse] = []
+                created_rows_for_sync: list[dict[str, Any]] = []
+                with db.transaction():
+                    for exemplar in exemplar_payload:
+                        flattened = _flatten_character_exemplar_payload(exemplar.model_dump(exclude_none=False))
+                        created = db.add_character_exemplar(character_id, flattened)
+                        created_items.append(_convert_db_exemplar_to_response_model(created))
+                        created_rows_for_sync.append(created)
+                await await_owned_worker(
+                    asyncio.to_thread(
+                        _sync_exemplar_embeddings_best_effort,
+                        db=db,
+                        character_id=character_id,
+                        exemplars=created_rows_for_sync,
+                    )
+                )
+                return created_items
+
+            flattened = _flatten_character_exemplar_payload(exemplar_payload.model_dump(exclude_none=False))
+            created = db.add_character_exemplar(character_id, flattened)
+            await await_owned_worker(
+                asyncio.to_thread(
+                    _sync_exemplar_embeddings_best_effort, db=db, character_id=character_id, exemplars=[created]
+                )
+            )
+            return _convert_db_exemplar_to_response_model(created)
     except InputError as e:
         raise map_db_error_to_http(e) from e
     except ConflictError as e:
@@ -1296,24 +1315,25 @@ async def update_character_exemplar_endpoint(
 ):
     """Update a character exemplar."""
     try:
-        if not db.get_character_card_by_id(character_id):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Character with ID {character_id} not found.",
+        async with _exemplar_mutation_lock(db, character_id):
+            if not db.get_character_card_by_id(character_id):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Character with ID {character_id} not found.",
+                )
+            flattened = _flatten_character_exemplar_payload(update_data.model_dump(exclude_unset=True))
+            updated = db.update_character_exemplar(character_id, exemplar_id, flattened)
+            if not updated:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Exemplar '{exemplar_id}' not found for character {character_id}.",
+                )
+            await await_owned_worker(
+                asyncio.to_thread(
+                    _sync_exemplar_embeddings_best_effort, db=db, character_id=character_id, exemplars=[updated]
+                )
             )
-        flattened = _flatten_character_exemplar_payload(update_data.model_dump(exclude_unset=True))
-        updated = db.update_character_exemplar(character_id, exemplar_id, flattened)
-        if not updated:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Exemplar '{exemplar_id}' not found for character {character_id}.",
-            )
-        _sync_exemplar_embeddings_best_effort(
-            db=db,
-            character_id=character_id,
-            exemplars=[updated],
-        )
-        return _convert_db_exemplar_to_response_model(updated)
+            return _convert_db_exemplar_to_response_model(updated)
     except InputError as e:
         raise map_db_error_to_http(e) from e
     except CharactersRAGDBError as e:
@@ -1345,30 +1365,31 @@ async def delete_character_exemplar_endpoint(
 ):
     """Soft-delete a character exemplar."""
     try:
-        existing = db.get_character_exemplar_by_id(character_id, exemplar_id, include_deleted=True)
-        if not existing:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Exemplar '{exemplar_id}' not found for character {character_id}.",
+        async with _exemplar_mutation_lock(db, character_id):
+            existing = db.get_character_exemplar_by_id(character_id, exemplar_id, include_deleted=True)
+            if not existing:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Exemplar '{exemplar_id}' not found for character {character_id}.",
+                )
+
+            deleted = db.soft_delete_character_exemplar(character_id, exemplar_id)
+            if not deleted:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=f"Failed to delete exemplar '{exemplar_id}'.",
+                )
+            await await_owned_worker(
+                asyncio.to_thread(
+                    _delete_exemplar_embeddings_best_effort, db=db, character_id=character_id, exemplar_ids=[exemplar_id]
+                )
             )
 
-        deleted = db.soft_delete_character_exemplar(character_id, exemplar_id)
-        if not deleted:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to delete exemplar '{exemplar_id}'.",
+            return CharacterExemplarDeletionResponse(
+                message=f"Exemplar '{exemplar_id}' soft-deleted for character {character_id}.",
+                character_id=character_id,
+                exemplar_id=exemplar_id,
             )
-        _delete_exemplar_embeddings_best_effort(
-            db=db,
-            character_id=character_id,
-            exemplar_ids=[exemplar_id],
-        )
-
-        return CharacterExemplarDeletionResponse(
-            message=f"Exemplar '{exemplar_id}' soft-deleted for character {character_id}.",
-            character_id=character_id,
-            exemplar_id=exemplar_id,
-        )
     except CharactersRAGDBError as e:
         logger.error(f"DB error deleting exemplar {exemplar_id} for character {character_id}: {e}", exc_info=True)
         raise map_db_error_to_http(e, default_detail="Failed to delete character exemplar") from e
@@ -1404,7 +1425,8 @@ async def search_character_exemplars_endpoint(
                 detail=f"Character with ID {character_id} not found.",
             )
 
-        results, total = _search_character_exemplars_hybrid_best_effort(
+        results, total = await asyncio.to_thread(
+            _search_character_exemplars_hybrid_best_effort,
             db=db,
             character_id=character_id,
             search_request=search_request,
@@ -1466,7 +1488,7 @@ async def select_character_exemplars_debug_endpoint(
             embedding_user_id = _resolve_exemplar_embedding_user_id(db)
 
             def _embedding_callback(user_turn: str, candidates: list[dict[str, Any]]) -> dict[str, float]:
-                return score_exemplars_with_embeddings(
+                return _persona_exemplar_embeddings.score_exemplars_with_embeddings(
                     user_turn,
                     candidates,
                     user_id=embedding_user_id,
@@ -1476,7 +1498,8 @@ async def select_character_exemplars_debug_endpoint(
 
             embedding_callback = _embedding_callback
 
-        selected_result = select_character_exemplars(
+        selected_result = await asyncio.to_thread(
+            _persona_exemplar_selector.select_character_exemplars,
             db=db,
             character_id=character_id,
             user_turn=request.user_turn,
@@ -1627,23 +1650,12 @@ async def get_character_versions_diff_endpoint(
                 detail="from_version and to_version must be different.",
             )
 
-        history_entries = db.get_character_version_history(character_id, limit=500)
-        from_entry = next(
-            (
-                entry
-                for entry in history_entries
-                if int(entry.get("version") or -1) == from_version
-            ),
-            None,
-        )
-        to_entry = next(
-            (
-                entry
-                for entry in history_entries
-                if int(entry.get("version") or -1) == to_version
-            ),
-            None,
-        )
+        snapshots = {
+            int(entry["version"]): entry
+            for entry in db.get_character_version_history(character_id, versions=(from_version, to_version))
+        }
+        from_entry = snapshots.get(from_version)
+        to_entry = snapshots.get(to_version)
 
         if not from_entry:
             raise HTTPException(
@@ -1740,15 +1752,8 @@ async def revert_character_to_version_endpoint(
             )
 
         target_version = int(revert_request.target_version)
-        history_entries = db.get_character_version_history(character_id, limit=500)
-        target_entry = next(
-            (
-                entry
-                for entry in history_entries
-                if int(entry.get("version") or -1) == target_version
-            ),
-            None,
-        )
+        snapshots = db.get_character_version_history(character_id, versions=(target_version,))
+        target_entry = snapshots[0] if snapshots else None
         if not target_entry:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -1975,7 +1980,7 @@ async def search_characters_endpoint(
     if not query.strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Search query cannot be empty.")
     try:
-        results_db = search_characters_by_query_text(db, query, limit=limit)
+        results_db = _Character_Chat_Lib_facade.search_characters_by_query_text(db, query, limit=limit)
         return [_convert_db_char_to_response_model(card, backend_type=db.backend_type) for card in results_db]
     except CharactersRAGDBError as e:
         logger.error(f"DB error searching characters for '{query}': {e}", exc_info=True)
@@ -2701,6 +2706,7 @@ async def process_context_with_world_info(
                 skipped_entries_due_to_budget=int(
                     result.get("skipped_entries_due_to_budget", 0)
                 ),
+                skipped_entry_ids=list(result.get("skipped_entry_ids") or []),
                 diagnostics=list(result.get("diagnostics") or []),
             )
 
@@ -2783,28 +2789,11 @@ async def import_world_book(
     try:
         service = WorldBookService(db)
 
-        world_book_id = service.import_world_book(
-            data={
-                "world_book": import_data.world_book,
-                "entries": import_data.entries
-            },
-            merge_on_conflict=import_data.merge_on_conflict
+        outcome = service.import_world_book_with_outcome(
+            {"world_book": import_data.world_book, "entries": import_data.entries},
+            merge_on_conflict=import_data.merge_on_conflict,
         )
-
-        # Get the imported/merged book
-        book = service.get_world_book(world_book_id)
-        if not book:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to retrieve world book after import"
-            )
-
-        return WorldBookImportResponse(
-            world_book_id=world_book_id,
-            name=book['name'],
-            entries_imported=len(import_data.entries),
-            merged=import_data.merge_on_conflict and book['version'] > 1
-        )
+        return WorldBookImportResponse(**outcome)
 
     except InputError as e:
         logger.warning(f"Input error importing world book: {e}")
@@ -2913,37 +2902,21 @@ async def get_world_book_statistics(
 @router.post("/world-books/entries/bulk", response_model=BulkOperationResponse,
              summary="Bulk operations on entries", tags=["World Books"])
 async def bulk_entry_operations(
-        operation: BulkEntryOperation,
+        operation: BulkEntryOperation = Depends(validate_bulk_entry_operation),
         db: CharactersRAGDB = Depends(get_chacha_db_for_user)
 ):
     """Perform bulk operations on world book entries."""
     try:
         service = WorldBookService(db)
 
-        affected_count = 0
-        failed_ids = []
-
-        for entry_id in operation.entry_ids:
-            try:
-                if operation.operation == "delete":
-                    success = service.delete_entry(entry_id)
-                elif operation.operation == "enable":
-                    success = service.update_entry(entry_id, enabled=True)
-                elif operation.operation == "disable":
-                    success = service.update_entry(entry_id, enabled=False)
-                elif operation.operation == "set_priority" and operation.priority is not None:
-                    success = service.update_entry(entry_id, priority=operation.priority)
-                else:
-                    success = False
-
-                if success:
-                    affected_count += 1
-                else:
-                    failed_ids.append(entry_id)
-
-            except _CHARACTERS_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Failed to perform {operation.operation} on entry {entry_id}: {e}")
-                failed_ids.append(entry_id)
+        affected = service.mutate_entries(
+            operation.entry_ids,
+            enabled={"enable": True, "disable": False}.get(operation.operation),
+            priority=operation.priority if operation.operation == "set_priority" else None,
+            delete=operation.operation == "delete",
+        )
+        affected_count = len(affected)
+        failed_ids = list(dict.fromkeys(entry_id for entry_id in operation.entry_ids if entry_id not in affected))
 
         message = f"Operation '{operation.operation}' completed: {affected_count} entries affected"
         if failed_ids:
@@ -2969,6 +2942,42 @@ async def bulk_entry_operations(
 # ========================================================================
 
 
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_PNG_TEXT_CHUNK_TYPES = frozenset({b"tEXt", b"zTXt", b"iTXt"})
+_PNG_CARD_TEXT_KEYWORDS = frozenset({"chara", "character", "ccv3"})
+
+
+def _rewrite_png_with_chara_chunk(image_data: bytes, text_chunk: bytes) -> Optional[bytes]:
+    """Strip prior character-card text chunks and insert *text_chunk* before IEND."""
+    if not image_data.startswith(_PNG_SIGNATURE):
+        return None
+    chunks = [_PNG_SIGNATURE]
+    pos = len(_PNG_SIGNATURE)
+    total = len(image_data)
+    while pos + 8 <= total:
+        length = struct.unpack(">I", image_data[pos : pos + 4])[0]
+        chunk_type = image_data[pos + 4 : pos + 8]
+        data_start = pos + 8
+        data_end = data_start + length
+        chunk_end = data_end + 4
+        if chunk_end > total:
+            return None
+        if chunk_type == b"IEND":
+            if length != 0:
+                return None
+            chunks.append(text_chunk)
+            chunks.append(image_data[pos:chunk_end])
+            return b"".join(chunks)
+        if chunk_type in _PNG_TEXT_CHUNK_TYPES:
+            keyword = image_data[data_start:data_end].partition(b"\x00")[0].decode("latin-1").lower()
+            if keyword in _PNG_CARD_TEXT_KEYWORDS:
+                pos = chunk_end
+                continue
+        chunks.append(image_data[pos:chunk_end])
+        pos = chunk_end
+    return None
+
+
 def _encode_png_with_chara_metadata(
     image_data: Optional[bytes],
     card_json: str,
@@ -2988,15 +2997,24 @@ def _encode_png_with_chara_metadata(
     chunk_crc = struct.pack(">I", zlib.crc32(chunk_type + text_data) & 0xFFFFFFFF)
     text_chunk = chunk_length + chunk_type + text_data + chunk_crc
 
-    if image_data and image_data[:8] == b"\x89PNG\r\n\x1a\n":
-        # Insert tEXt chunk before the IEND chunk (last 12 bytes of a valid PNG).
-        iend_pos = image_data.rfind(b"IEND")
-        if iend_pos >= 4:
-            iend_start = iend_pos - 4  # length field is 4 bytes before type
-            return image_data[:iend_start] + text_chunk + image_data[iend_start:]
+    # Public avatar ingestion normally stores WebP. Preserve its pixels when
+    # the requested card carrier is PNG, retaining the fallback for invalid images.
+    if image_data and not image_data.startswith(_PNG_SIGNATURE):
+        try:
+            with Image.open(io.BytesIO(image_data)) as source, io.BytesIO() as converted:
+                with source.convert("RGBA") as rgba:
+                    rgba.save(converted, format="PNG")
+                image_data = converted.getvalue()
+        except (OSError, ValueError, Image.DecompressionBombError):
+            image_data = None
+
+    if image_data:
+        rewritten = _rewrite_png_with_chara_chunk(image_data, text_chunk)
+        if rewritten is not None:
+            return rewritten
 
     # Fallback: generate a minimal 1x1 transparent PNG.
-    png_header = b"\x89PNG\r\n\x1a\n"
+    png_header = _PNG_SIGNATURE
 
     # IHDR chunk
     ihdr_data = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)  # 1x1 RGBA
@@ -3025,6 +3043,36 @@ def _encode_png_with_chara_metadata(
     return png_header + ihdr + text_chunk + idat + iend
 
 
+def _export_card_fields(character: dict[str, Any]) -> dict[str, Any]:
+    """Build fields shared by V2, V3, and PNG metadata from current or legacy rows."""
+
+    def text(field: str, default: str = "") -> str:
+        value = character.get(field)
+        return default if value is None else str(value)
+
+    def strings(field: str) -> list[str]:
+        value = character.get(field)
+        return [str(item) for item in value if item is not None] if isinstance(value, list) else []
+
+    extensions = character.get("extensions")
+    return {
+        "name": text("name"),
+        "description": text("description"),
+        "personality": text("personality"),
+        "scenario": text("scenario"),
+        "first_mes": text("first_message"),
+        "mes_example": text("message_example"),
+        "creator_notes": text("creator_notes"),
+        "system_prompt": text("system_prompt"),
+        "post_history_instructions": text("post_history_instructions"),
+        "alternate_greetings": strings("alternate_greetings"),
+        "tags": strings("tags"),
+        "creator": text("creator"),
+        "character_version": text("character_version", "1.0"),
+        "extensions": dict(extensions) if isinstance(extensions, dict) else {},
+    }
+
+
 @router.get(
     "/{character_id:int}/export",
     response_model=None,
@@ -3044,7 +3092,8 @@ async def export_character(
     character_id: int = FastAPIPath(..., description="Character ID to export", gt=0),
     format: str = Query("v3", description="Export format (v3, v2, json, png)"),
     include_world_books: bool = Query(False, description="Include associated world books"),
-    db: CharactersRAGDB = Depends(get_chacha_db_for_user)
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    http_request: Request = None,
 ):
     """
     Export a character in various formats.
@@ -3061,19 +3110,20 @@ async def export_character(
     Raises:
         HTTPException: 404 if character not found
     """
+    # Standalone callers can own thread-local reads or an open transaction. A
+    # plain SQLite memory database also exists only on its creating connection.
+    if http_request is not None and not db.is_memory_db:
+        operation = current_connection_state(db)
+        if operation is None or not operation.tx_depth:
+            return await run_in_threadpool(_export_character, db, character_id, format, include_world_books)
+    return _export_character(db, character_id, format, include_world_books)
+
+
+def _export_character(
+    db: CharactersRAGDB, character_id: int, format: str, include_world_books: bool
+) -> dict[str, Any] | Response:
+    """Serialize the character and its selected attachments in the same DB operation."""
     try:
-        def _as_export_str(value: Any, default: str = "") -> str:
-            if value is None:
-                return default
-            if isinstance(value, str):
-                return value
-            return str(value)
-
-        def _as_export_str_list(value: Any) -> list[str]:
-            if not isinstance(value, list):
-                return []
-            return [str(item) for item in value if item is not None]
-
         # Get character
         character = get_character_details(db, character_id)
         if not character:
@@ -3082,141 +3132,54 @@ async def export_character(
                 detail=f"Character with ID {character_id} not found"
             )
 
-        get_character_world_books_fn = getattr(db, "get_character_world_books", None)
-        character_world_books: list[dict[str, Any]] = []
-        if (format == "v2" or include_world_books) and callable(get_character_world_books_fn):
-            result = get_character_world_books_fn(character_id)
-            if isinstance(result, list):
-                character_world_books = result
-
-        # Build export data based on format
-        if format == "v3":
-            # Character Card V3 format
+        v2 = format in {"v2", "png"}
+        if v2 or format == "v3":
+            version = "2" if v2 else "3"
             export_data = {
-                "spec": "chara_card_v3",
-                "spec_version": "3.0",
-                "data": {
-                    "name": _as_export_str(character.get("name")),
-                    "description": _as_export_str(character.get("description")),
-                    "personality": _as_export_str(character.get("personality")),
-                    "scenario": _as_export_str(character.get("scenario")),
-                    "first_mes": _as_export_str(character.get("first_message")),
-                    "mes_example": _as_export_str(character.get("message_example")),
-                    "creator_notes": _as_export_str(character.get("creator_notes")),
-                    "system_prompt": _as_export_str(character.get("system_prompt")),
-                    "post_history_instructions": _as_export_str(character.get("post_history_instructions")),
-                    "alternate_greetings": character.get('alternate_greetings', []),
-                    "tags": character.get('tags', []),
-                    "creator": _as_export_str(character.get("creator")),
-                    "character_version": _as_export_str(character.get("character_version"), default="1.0"),
-                    "extensions": character.get('extensions', {})
-                }
-            }
-        elif format == "v2":
-            # Character Card V2 format
-            extensions = character.get("extensions")
-            if not isinstance(extensions, dict):
-                extensions = {}
-            if character_world_books:
-                extensions = extensions.copy()
-                extensions.setdefault(
-                    "world_book_links",
-                    [
-                        wb["world_book_id"]
-                        for wb in character_world_books
-                        if isinstance(wb.get("world_book_id"), int)
-                    ],
-                )
-
-            export_data = {
-                "spec": "chara_card_v2",
-                "spec_version": "2.0",
-                "data": {
-                    "name": _as_export_str(character.get("name")),
-                    "description": _as_export_str(character.get("description")),
-                    "personality": _as_export_str(character.get("personality")),
-                    "scenario": _as_export_str(character.get("scenario")),
-                    "first_mes": _as_export_str(character.get("first_message")),
-                    "mes_example": _as_export_str(character.get("message_example")),
-                    "creator_notes": _as_export_str(character.get("creator_notes")),
-                    "system_prompt": _as_export_str(character.get("system_prompt")),
-                    "post_history_instructions": _as_export_str(character.get("post_history_instructions")),
-                    "alternate_greetings": _as_export_str_list(character.get("alternate_greetings")),
-                    "tags": _as_export_str_list(character.get("tags")),
-                    "creator": _as_export_str(character.get("creator")),
-                    "character_version": _as_export_str(character.get("character_version"), default="1.0"),
-                    "extensions": extensions,
-                }
+                "spec": f"chara_card_v{version}",
+                "spec_version": f"{version}.0",
+                "data": _export_card_fields(character),
             }
         else:
-            # Raw JSON format
-            export_data = character
+            export_data = dict(character)
 
-        # Add world books if requested
-        if include_world_books:
-            if character_world_books:
-                world_books = character_world_books
-            elif callable(get_character_world_books_fn):
-                fetched = get_character_world_books_fn(character_id)
-                world_books = fetched if isinstance(fetched, list) else []
-            else:
-                world_books = []
-            if world_books:
-                export_data["world_books"] = []
-                for wb in world_books:
-                    wb_data = db.get_world_book(wb['world_book_id'])
-                    if wb_data:
-                        entries = db.get_world_book_entries(wb['world_book_id'])
-                        wb_data['entries'] = entries or []
-                        export_data["world_books"].append(wb_data)
+        if v2 or include_world_books:
+            service = WorldBookService(db)
+            books = service.get_character_world_books(character_id)
+            if books:
+                if v2:
+                    # Attached books supersede link hints saved by another installation.
+                    export_data["data"]["extensions"]["world_book_links"] = [book["id"] for book in books]
+                if include_world_books:
+                    export_data["world_books"] = [
+                        {**book, "entries": service.export_entries(book["id"])} for book in books
+                    ]
 
-        # Add character image if present
-        if character.get('image'):
-            import base64
-            encoded_image = base64.b64encode(character['image']).decode('utf-8')
-            if format == "v2":
-                export_data["data"]["char_image"] = encoded_image
-            export_data["character_image"] = encoded_image
-
-        logger.info(f"Exported character {character_id} in format {format}")
-
-        # PNG export: embed V2 card JSON in PNG tEXt metadata chunk.
+        image_bytes = character.get("image")
         if format == "png":
-            # Build V2 card JSON for embedding (standard interchange format).
-            v2_data: dict[str, Any] = {
-                "spec": "chara_card_v2",
-                "spec_version": "2.0",
-                "data": {
-                    "name": _as_export_str(character.get("name")),
-                    "description": _as_export_str(character.get("description")),
-                    "personality": _as_export_str(character.get("personality")),
-                    "scenario": _as_export_str(character.get("scenario")),
-                    "first_mes": _as_export_str(character.get("first_message")),
-                    "mes_example": _as_export_str(character.get("message_example")),
-                    "creator_notes": _as_export_str(character.get("creator_notes")),
-                    "system_prompt": _as_export_str(character.get("system_prompt")),
-                    "post_history_instructions": _as_export_str(character.get("post_history_instructions")),
-                    "alternate_greetings": _as_export_str_list(character.get("alternate_greetings")),
-                    "tags": _as_export_str_list(character.get("tags")),
-                    "creator": _as_export_str(character.get("creator")),
-                    "character_version": _as_export_str(character.get("character_version"), default="1.0"),
-                    "extensions": character.get("extensions") if isinstance(character.get("extensions"), dict) else {},
-                },
-            }
-            card_json_str = json.dumps(v2_data, ensure_ascii=False)
-
-            image_bytes = character.get("image") if isinstance(character.get("image"), bytes) else None
-            png_bytes = _encode_png_with_chara_metadata(image_bytes, card_json_str)
-
-            safe_name = (character.get("name") or "character").replace(" ", "_")[:50]
+            # The binary carrier already supplies the avatar to PNG importers.
+            card_json = json.dumps(jsonable_encoder(export_data), ensure_ascii=False)
+            png_bytes = _encode_png_with_chara_metadata(image_bytes, card_json)
+            basename = pathlib.PureWindowsPath(character.get("name") or "character").name
+            safe_name = basename.replace(" ", "_")[:50] or "character"
             return Response(
                 content=png_bytes,
                 media_type="image/png",
                 headers={
-                    "Content-Disposition": f'attachment; filename="{safe_name}.png"',
+                    "Content-Disposition": content_disposition(
+                        "attachment", f"{safe_name}.png", unicode_fallback="character.png"
+                    ),
                 },
             )
 
+        if image_bytes:
+            encoded_image = base64.b64encode(image_bytes).decode("ascii")
+            export_data["character_image"] = encoded_image
+            if format in {"v2", "v3"}:
+                export_data["data"]["char_image"] = encoded_image
+            else:
+                export_data.pop("image", None)
+        logger.info(f"Exported character {character_id} in format {format}")
         return export_data
 
     except HTTPException:

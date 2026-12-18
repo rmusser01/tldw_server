@@ -92,7 +92,7 @@ def test_attachments_and_sla_sqlite(tmp_path):
     j = jm.create_job(domain="ps", queue="default", job_type="slow", payload={}, owner_user_id="u")
     # Attach a log
     att_id = jm.add_job_attachment(int(j["id"]), kind="log", content_text="started")
-    items = jm.list_job_attachments(int(j["id"]))
+    items = jm.list_job_attachments(int(j["id"]), job_uuid=j["uuid"])
     assert any(i["id"] == att_id for i in items)
 
     # SLA: very small thresholds to trigger
@@ -107,6 +107,11 @@ def test_attachments_and_sla_sqlite(tmp_path):
     finally:
         conn.close()
     acq = jm.acquire_next_job(domain="ps", queue="default", lease_seconds=1, worker_id="w")
+    assert acq is not None
+    assert any(
+        item.get("kind") == "tag" and "SLA breach: queue_latency" in (item.get("content_text") or "")
+        for item in jm.list_job_attachments(int(j["id"]), job_uuid=j["uuid"])
+    )
     # After acquire, continue to completion to tag duration as well
     # Backdate started_at to force duration breach
     conn2 = jm._connect()

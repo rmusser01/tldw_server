@@ -19,6 +19,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
 from tldw_Server_API.app.core.exceptions import AdapterError
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled,
     is_explicit_pytest_runtime,
@@ -51,6 +52,7 @@ def extract_openai_content(response: Any) -> str | None:
         Extracted text content or None
     """
     if isinstance(response, dict):
+        raise_if_content_filtered(response)  # refused (moderation or the provider's filter): the step fails
         try:
             choices = response.get("choices") or []
             if choices:
@@ -124,6 +126,14 @@ def resolve_context_user_id(context: dict[str, Any]) -> str | None:
     """
     raw = context.get("user_id") or context.get("inputs", {}).get("user_id")
     return resolve_user_id_value(raw, allow_none=True)
+
+
+def resolve_context_user_int(context: dict[str, Any]) -> int | None:
+    """Workflow context user as an int, or None when absent or non-numeric."""
+    try:
+        return int(resolve_context_user_id(context))
+    except (TypeError, ValueError):
+        return None
 
 
 def workflow_chroma_manager(user_id: str) -> Any:

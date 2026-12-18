@@ -66,3 +66,29 @@ def test_media_source_falls_back_to_transcript_when_chunk_lookup_raises_database
     _expect_equal(item.locator["media_id"], 9, "expected normalized media id")
     _expect_equal(item.locator["timestamp_seconds"], 61.0, "expected timestamp fallback locator")
     _expect_contains(item.evidence_text, "Transcript fallback", "expected transcript evidence")
+
+    calls.clear()
+    with pytest.raises(DatabaseError, match="chunk lookup failed"):
+        resolver.resolve([StudySourceSelection(
+            source_type="media", source_id="9", locator={"chunk_index": 4, "chunk_id": "saved-chunk"},
+        )])
+    _expect_equal(
+        calls,
+        ["get_media_by_id", "get_unvectorized_chunks_in_range"],
+        "expected saved chunk lookup to fail without transcript fallback",
+    )
+
+
+def test_saved_chunk_uuid_picks_its_row_when_chunk_types_share_an_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.StudyPacks import source_resolver
+
+    monkeypatch.setattr(source_resolver, "get_media_by_id", lambda *_args, **_kwargs: {"id": 9, "title": "Guide"})
+    monkeypatch.setattr(source_resolver, "get_unvectorized_chunks_in_range", lambda *_args: [
+        {"uuid": "other-chunk", "chunk_text": "Other chunk type."},
+        {"uuid": "selected-chunk", "chunk_text": "Selected evidence."},
+    ])
+    item, = StudySourceResolver(media_db=object()).resolve([
+        StudySourceSelection(source_type="media", source_id="9", locator={"chunk_index": 4, "chunk_id": "selected-chunk"}),
+    ]).items
+    assert item.evidence_text == "Selected evidence."
+    assert item.locator == {"media_id": 9, "chunk_index": 4, "chunk_id": "selected-chunk"}

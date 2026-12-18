@@ -9,6 +9,7 @@ import pytest
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio import (
     optimization_engine as optimization_engine_module,
 )
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connections
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.services import (
     jobs_worker,
 )
@@ -168,6 +169,7 @@ async def test_rejected_completion_compensates_late_core_jobs_cancellation(
             }
 
     job = {
+        "_prompt_completion_applied": True,
         "id": 41,
         "uuid": "job-41",
         "domain": "prompt_studio",
@@ -472,12 +474,7 @@ async def test_mcts_broadcaster_checks_expected_uuid_on_latest_row(
         async def broadcast_event(self, **kwargs: Any) -> None:
             events.append(dict(kwargs))
 
-    monkeypatch.setattr(
-        optimization_engine_module.mcts_optimizer_module,
-        "ws_connection_manager",
-        object(),
-        raising=True,
-    )
+    monkeypatch.setattr(ws_connections, "current", lambda: object())
     monkeypatch.setattr(
         optimization_engine_module.mcts_optimizer_module,
         "EventBroadcaster",
@@ -496,3 +493,47 @@ async def test_mcts_broadcaster_checks_expected_uuid_on_latest_row(
     assert len(events) == expected_event_count
     if events:
         assert events[0]["data"]["optimization_uuid"] == expected_uuid
+
+
+@pytest.mark.asyncio
+async def test_four_way_jobs_completion_and_recovery(tmp_path, isolated_db, monkeypatch):
+    """Exercise real lease fencing, credential callbacks and redacted no-call replay."""
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.job_processor import JobProcessor
+    from tldw_Server_API.tests.prompt_studio.integration.test_ablation_admission import selection
+    from tldw_Server_API.tests.prompt_studio.integration.test_ablation_worker import experiment
+    from tldw_Server_API.tests.prompt_studio.unit.test_optimization_job_provider_runtime import (
+        _RESOLVED_KEY,
+        _Handle,
+        _install_runtime_and_memberships,
+        _RuntimeFactory,
+    )
+
+    db = isolated_db
+    data = selection(db)
+    data["model_config"] = {"provider": "openai", "model": "gpt-4o-mini"}
+    payload, oid, calls, _ = await experiment(db, monkeypatch, data)
+    manager = JobManager(db_path=tmp_path / "ablation-jobs.sqlite")
+    runtime = _RuntimeFactory(_Handle(api_key=_RESOLVED_KEY, app_config={"openai_api": {"model": "gpt-4o-mini"}}), [])
+    _install_runtime_and_memberships(monkeypatch, runtime)
+    monkeypatch.setattr(jobs_worker, "_get_processor", lambda user_id: JobProcessor(db))
+    monkeypatch.setattr(jobs_worker, "_jobs_manager", lambda: manager)
+    monkeypatch.setattr(jobs_worker, "_auth_mode", lambda: "single_user")
+    manager.create_job(
+        domain="prompt_studio", queue="default", job_type="optimization", payload=payload, owner_user_id="7"
+    )
+    acquired = manager.acquire_next_job(
+        domain="prompt_studio", queue="default", lease_seconds=120, worker_id="ablation"
+    )
+    result = await jobs_worker._handle_job(acquired, job_manager=manager)
+    assert len(calls) == 8 and result["status"] == "completed"
+    held = result["final_metrics"]["held_out"]
+    assert "Secret answer" not in str(result) and not {"examples", "rows", "run_id"}.intersection(held)
+    assert held["recommended_prompt_id"] == db.get_optimization(oid)["optimized_prompt_id"]
+    replay = await jobs_worker._handle_job(acquired, job_manager=manager)
+    assert replay["final_metrics"] == result["final_metrics"] and len(calls) == 8
+    with db.transaction() as conn:
+        conn.execute("UPDATE prompt_studio_test_runs SET scores='{}' WHERE project_id=?", (data["project_id"],))
+    with pytest.raises(jobs_worker.PromptStudioJobError):
+        await jobs_worker._handle_job(acquired, job_manager=manager)
+    assert len(calls) == 8

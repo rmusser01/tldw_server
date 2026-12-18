@@ -10,9 +10,9 @@ from typing import Any, Optional
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError, PromptStudioDatabase
-from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.gateway_call import call_prompt_studio_llm
 
 ########################################################################################################################
 # Enums and Data Classes
@@ -67,14 +67,15 @@ class PromptTemplate:
 
 
 def _call_openai_adapter(request: dict[str, Any]) -> dict[str, Any]:
-    registry = get_registry()
-    adapter = registry.get_adapter("openai")
-    if adapter is None:
-        raise ChatConfigurationError(provider="openai", message="OpenAI adapter unavailable.")
-    return adapter.chat(request)
+    return call_prompt_studio_llm("openai", request)
 
 ########################################################################################################################
 # Generation Templates
+
+_SECTION_HEADING = re.compile(
+    r"^[ \t]*(?:#{1,6}[ \t]+)?(?P<bold>\*\*|__)?"
+    r"(?P<section>SYSTEM_PROMPT|USER_PROMPT|INSTRUCTIONS):(?P=bold)?"
+)
 
 GENERATION_TEMPLATES = {
     "default": {
@@ -212,6 +213,8 @@ INSTRUCTIONS:
                 "template_used": template_name
             }
 
+        except LLMPolicyRefusal:
+            raise  # moderation refusals reach the caller as 400, not as a database error
         except Exception as e:
             logger.error(f"Failed to generate prompt: {e}")
             raise DatabaseError(f"Failed to generate prompt: {e}") from e
@@ -344,44 +347,25 @@ INSTRUCTIONS:
 
         raise ValueError("LLM response did not contain any assistant content.")
 
-    def _parse_generation_response(self, response: str) -> tuple:
-        """
-        Parse the LLM generation response.
+    def _parse_generation_response(self, response: str) -> tuple[str, str, str]:
+        """Read the generated sections and require both prompt bodies before storage."""
+        sections: dict[str, list[str]] = {"SYSTEM_PROMPT": [], "USER_PROMPT": [], "INSTRUCTIONS": []}
+        current = None
+        for line in response.splitlines():
+            heading = _SECTION_HEADING.match(line)
+            if heading:
+                current = sections[heading["section"]]
+                inline = line[heading.end():].lstrip()
+                if inline:
+                    current.append(inline)
+            elif current is not None:
+                current.append(line)
 
-        Args:
-            response: LLM response text
-
-        Returns:
-            Tuple of (system_prompt, user_prompt, instructions)
-        """
-        lines = response.split('\n')
-
-        system_prompt = ""
-        user_prompt = ""
-        instructions = ""
-
-        current_section = None
-
-        for line in lines:
-            if "SYSTEM_PROMPT:" in line:
-                current_section = "system"
-            elif "USER_PROMPT:" in line:
-                current_section = "user"
-            elif "INSTRUCTIONS:" in line:
-                current_section = "instructions"
-            elif current_section:
-                if current_section == "system":
-                    system_prompt += line + "\n"
-                elif current_section == "user":
-                    user_prompt += line + "\n"
-                elif current_section == "instructions":
-                    instructions += line + "\n"
-
-        return (
-            system_prompt.strip(),
-            user_prompt.strip(),
-            instructions.strip()
-        )
+        bodies = {section: "\n".join(lines).strip() for section, lines in sections.items()}
+        for section in ("SYSTEM_PROMPT", "USER_PROMPT"):
+            if not bodies[section]:
+                raise ValueError(f"Missing or empty {section} section in generated prompt.")
+        return bodies["SYSTEM_PROMPT"], bodies["USER_PROMPT"], bodies["INSTRUCTIONS"]
 
     def get_available_templates(self) -> list[dict[str, Any]]:
         """

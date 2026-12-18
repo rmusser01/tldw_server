@@ -3,29 +3,29 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from threading import RLock
 from typing import Any, Callable
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.Persona.live_claims import LIVE_CONTROL_PREFS_KEY, creation_claims, creation_key_digest
 from tldw_Server_API.app.core.Persona.live_conversation import persona_live_turn_registry
 from tldw_Server_API.app.core.Persona.live_voice_runtime import persona_live_voice_registry
 from tldw_Server_API.app.core.Persona.session_manager import SessionManager
 from tldw_Server_API.app.core.Persona.session_materialization import (
     DEFAULT_PERSONA_ID,
+    activate_persona_session,
     ensure_default_persona_profile,
-    materialize_persona_session,
+    persist_persona_session,
 )
 from tldw_Server_API.app.core.Personalization.companion_activity import normalize_persona_activity_surface
 
-LIVE_CONTROL_PREFS_KEY = "persona_live_control"
 _TERMINAL_STATUSES = {"closed", "archived"}
 _CAPABILITIES = {"text": True, "voice": False, "browser_microphone_required": False}
 _generation_lock = RLock()
-_live_session_mutation_lock = RLock()
 _last_focus_generation = 0
 _PREFERENCE_UPDATE_RETRIES = 3
-_FOCUS_RECONCILIATION_PASSES = 3
 _SESSION_SCAN_PAGE_SIZE = 200
 _FOCUSED_SESSION_LOOKUP_LIMIT = 1000
 
@@ -137,7 +137,11 @@ def _live_preferences_patch(
     if idempotency_key is not ...:
         if idempotency_key is None:
             live.pop("create_idempotency_key", None)
+            live.pop("create_key_digests", None)
         else:
+            claims = creation_claims(live, row.get("activity_surface"))
+            claims.add(creation_key_digest(row.get("activity_surface"), str(idempotency_key)))
+            live["create_key_digests"] = sorted(claims)
             live["create_idempotency_key"] = str(idempotency_key)
     if live:
         preferences[LIVE_CONTROL_PREFS_KEY] = live
@@ -151,12 +155,14 @@ def _update_preferences(db: CharactersRAGDB, *, row: dict[str, Any], user_id: st
     if not session_id:
         return
     expected_version = row.get("version")
-    db.update_persona_session(
+    updated = db.update_persona_session(
         session_id=session_id,
         user_id=user_id,
         update_data={"preferences_json": preferences},
         expected_version=int(expected_version) if expected_version is not None else None,
     )
+    if not updated:
+        raise ConflictError("Persona session changed during Live update.", entity="persona_sessions", entity_id=session_id)
 
 
 def _update_live_control_preferences(
@@ -276,8 +282,7 @@ def _iter_persona_session_rows(
     persona_id: str | None = None,
     surface: str | None = None,
     include_deleted: bool = False,
-) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
+) -> Iterator[dict[str, Any]]:
     offset = 0
     while True:
         page = db.list_persona_sessions(
@@ -288,11 +293,10 @@ def _iter_persona_session_rows(
             limit=_SESSION_SCAN_PAGE_SIZE,
             offset=offset,
         )
-        rows.extend(page)
+        yield from page
         if len(page) < _SESSION_SCAN_PAGE_SIZE:
-            break
+            return
         offset += _SESSION_SCAN_PAGE_SIZE
-    return rows
 
 
 def _focused_session_rows(
@@ -388,80 +392,17 @@ def _focused_session_id(rows: list[dict[str, Any]]) -> str | None:
     return winner_id
 
 
-def _clear_other_focused_sessions(
-    db: CharactersRAGDB,
-    *,
-    user_id: str,
-    target_session_id: str,
-    focused_rows: list[dict[str, Any]],
-) -> list[str]:
-    """Clear known non-target focused rows and report rows that still conflicted."""
-    conflicted_session_ids: list[str] = []
-    for existing in focused_rows:
-        existing_id = str(existing.get("id") or "").strip()
-        if not existing_id or existing_id == target_session_id:
-            continue
-        try:
-            _update_live_control_preferences(
-                db,
-                row=existing,
-                user_id=user_id,
-                focus={"focused": False},
-            )
-        except ConflictError:
-            conflicted_session_ids.append(existing_id)
-    return conflicted_session_ids
-
-
-def _non_target_focused_rows(rows: list[dict[str, Any]], *, target_session_id: str) -> list[dict[str, Any]]:
-    """Return focused rows that do not represent the desired target session."""
-    return [
-        row
-        for row in rows
-        if str(row.get("id") or "").strip() != target_session_id and _focus_metadata(row).get("focused")
-    ]
-
-
-def _reconcile_focused_sessions(
-    db: CharactersRAGDB,
-    *,
-    user_id: str,
-    target_session_id: str,
-    initially_focused_rows: list[dict[str, Any]],
+def _clear_previous_focus(
+    db: CharactersRAGDB, *, user_id: str, session_id: str, rows: list[dict[str, Any]],
 ) -> None:
-    """Run bounded focus cleanup until only the target row remains focused."""
-    focused_rows = initially_focused_rows
-    for _ in range(_FOCUS_RECONCILIATION_PASSES):
-        _clear_other_focused_sessions(
-            db,
-            user_id=user_id,
-            target_session_id=target_session_id,
-            focused_rows=focused_rows,
-        )
-        remaining = _non_target_focused_rows(
-            _focused_session_rows(db, user_id=user_id),
-            target_session_id=target_session_id,
-        )
-        if not remaining:
+    """Clear stale winners in pages within the owner's transaction."""
+    while True:
+        for other in rows:
+            if other["id"] != session_id:
+                _update_live_control_preferences(db, row=other, user_id=user_id, focus={"focused": False})
+        rows = [row for row in _focused_session_rows(db, user_id=user_id) if row["id"] != session_id]
+        if not rows:
             return
-        focused_rows = remaining
-
-    target_row = db.get_persona_session(target_session_id, user_id=user_id, include_deleted=False)
-    if target_row is not None:
-        try:
-            _update_live_control_preferences(
-                db,
-                row=target_row,
-                user_id=user_id,
-                focus={"focused": False},
-            )
-        except ConflictError:
-            pass
-    raise ConflictError(
-        "Unable to reconcile focused Persona Live sessions.",
-        entity="persona_sessions",
-        entity_id=target_session_id,
-    )
 
 
 def list_live_session_summaries(
@@ -515,17 +456,10 @@ def _find_session_by_idempotency_key(
     surface: str | None,
     idempotency_key: str,
 ) -> dict[str, Any] | None:
-    rows = _iter_persona_session_rows(
-        db,
-        user_id=user_id,
-        persona_id=persona_id,
-        surface=normalize_persona_activity_surface(surface),
-    )
+    digest = creation_key_digest(surface, idempotency_key)
+    rows = _iter_persona_session_rows(db, user_id=user_id, persona_id=persona_id)
     for row in rows:
-        if _is_terminal(row):
-            continue
-        live = _live_control_preferences(row)
-        if str(live.get("create_idempotency_key") or "") == idempotency_key:
+        if not _is_terminal(row) and digest in creation_claims(_live_control_preferences(row), row.get("activity_surface")):
             return row
     return None
 
@@ -561,87 +495,33 @@ def create_or_resume_live_session(
     stream_registry: PersonaLiveStreamRegistry = persona_live_stream_registry,
 ) -> dict[str, Any]:
     """Create or resume a Persona Live session using the requested reuse policy and focus it."""
-    with _live_session_mutation_lock:
-        return _create_or_resume_live_session_unlocked(
-            db,
-            session_manager=session_manager,
-            user_id=user_id,
-            persona_id=persona_id,
-            reuse_policy=reuse_policy,
-            idempotency_key=idempotency_key,
-            surface=surface,
-            stream_registry=stream_registry,
+    with db.persona_state_store.live_control_transaction(user_id):
+        resolved_persona_id = _resolve_live_control_persona_id(db, user_id=user_id, persona_id=persona_id)
+        requested_key = str(idempotency_key or "").strip() or None
+        row = None
+        if requested_key:
+            row = _find_session_by_idempotency_key(
+                db, user_id=user_id, persona_id=resolved_persona_id, surface=surface, idempotency_key=requested_key,
+            )
+        if row is None and reuse_policy == "resume_compatible":
+            row = _find_resume_compatible_session(db, user_id=user_id, persona_id=resolved_persona_id, surface=surface)
+        live_surface = normalize_persona_activity_surface(surface)
+        materialized = persist_persona_session(
+            db, session_manager=session_manager, user_id=user_id, persona_id=resolved_persona_id,
+            resume_session_id=row["id"] if row else None, surface=live_surface,
+        )
+        if requested_key:
+            _update_live_control_preferences(
+                db, row=materialized.session_row, user_id=user_id, idempotency_key=requested_key,
+            )
+        summary = _focus_live_session_unlocked(
+            db, user_id=user_id, session_id=materialized.session_id, stream_registry=stream_registry,
         )
 
-
-def _create_or_resume_live_session_unlocked(
-    db: CharactersRAGDB,
-    *,
-    session_manager: SessionManager,
-    user_id: str,
-    persona_id: str,
-    reuse_policy: str,
-    idempotency_key: str | None,
-    surface: str | None,
-    stream_registry: PersonaLiveStreamRegistry,
-) -> dict[str, Any]:
-    """Create or resume a live session while the caller holds the mutation lock."""
-    resolved_persona_id = _resolve_live_control_persona_id(db, user_id=user_id, persona_id=persona_id)
-    requested_key = str(idempotency_key or "").strip() or None
-    row: dict[str, Any] | None = None
-
-    if requested_key:
-        row = _find_session_by_idempotency_key(
-            db,
-            user_id=user_id,
-            persona_id=resolved_persona_id,
-            surface=surface,
-            idempotency_key=requested_key,
-        )
-
-    if row is None and reuse_policy == "resume_compatible":
-        row = _find_resume_compatible_session(
-            db,
-            user_id=user_id,
-            persona_id=resolved_persona_id,
-            surface=surface,
-        )
-
-    if row is None:
-        materialized = materialize_persona_session(
-            db,
-            session_manager=session_manager,
-            user_id=user_id,
-            persona_id=resolved_persona_id,
-            surface=surface,
-        )
-        row = materialized.session_row
-    else:
-        materialized = materialize_persona_session(
-            db,
-            session_manager=session_manager,
-            user_id=user_id,
-            persona_id=resolved_persona_id,
-            resume_session_id=str(row.get("id") or ""),
-            surface=surface,
-        )
-        row = materialized.session_row
-
-    if requested_key:
-        _update_live_control_preferences(
-            db,
-            row=row,
-            user_id=user_id,
-            idempotency_key=requested_key,
-        )
-        row = db.get_persona_session(str(row.get("id") or ""), user_id=user_id, include_deleted=False) or row
-
-    return focus_live_session(
-        db,
-        user_id=user_id,
-        session_id=str(row.get("id") or ""),
-        stream_registry=stream_registry,
+    activate_persona_session(
+        db, session_manager=session_manager, user_id=user_id, materialized=materialized, surface=live_surface,
     )
+    return summary
 
 
 def focus_live_session(
@@ -652,7 +532,7 @@ def focus_live_session(
     stream_registry: PersonaLiveStreamRegistry = persona_live_stream_registry,
 ) -> dict[str, Any]:
     """Mark one non-terminal Persona Live session as focused and clear prior focused rows."""
-    with _live_session_mutation_lock:
+    with db.persona_state_store.live_control_transaction(user_id):
         return _focus_live_session_unlocked(
             db,
             user_id=user_id,
@@ -668,28 +548,20 @@ def _focus_live_session_unlocked(
     session_id: str,
     stream_registry: PersonaLiveStreamRegistry,
 ) -> dict[str, Any]:
-    """Focus a live session while the caller holds the mutation lock."""
+    """Focus a live session inside the caller's owner-scoped database transaction."""
     row = _load_owned_session_or_raise(db, user_id=user_id, session_id=session_id)
     if _is_terminal(row):
         raise ValueError("Cannot focus a terminal persona session.")
     generation = _next_focus_generation()
     focused_at = _utc_now_iso()
     previously_focused_rows = _focused_session_rows(db, user_id=user_id)
-    fresh_target_row = db.get_persona_session(session_id, user_id=user_id, include_deleted=False) or row
     _update_live_control_preferences(
         db,
-        row=fresh_target_row,
+        row=row,
         user_id=user_id,
         focus={"focused": True, "focused_at": focused_at, "focus_generation": generation},
     )
-    # Reconcile the pre-focus snapshot first, then any rows that became focused
-    # during concurrent requests so only the target session remains focused.
-    _reconcile_focused_sessions(
-        db,
-        user_id=user_id,
-        target_session_id=session_id,
-        initially_focused_rows=previously_focused_rows,
-    )
+    _clear_previous_focus(db, user_id=user_id, session_id=session_id, rows=previously_focused_rows)
     row = db.get_persona_session(session_id, user_id=user_id, include_deleted=False) or row
     return build_live_session_summary(
         db,
@@ -708,29 +580,25 @@ def stop_live_session(
     stream_registry: PersonaLiveStreamRegistry = persona_live_stream_registry,
 ) -> dict[str, Any]:
     """Stop a Persona Live session and remove live-control focus/idempotency metadata."""
-    row = _load_owned_session_or_raise(db, user_id=user_id, session_id=session_id)
-    if _is_terminal(row):
-        persona_live_turn_registry.cancel(user_id=user_id, session_id=session_id)
-        persona_live_voice_registry.clear(user_id=user_id, session_id=session_id)
-        stream_registry.stop(user_id=user_id, session_id=session_id)
-        return build_live_session_summary(
-            db,
-            user_id=user_id,
-            row=row,
-            is_focused=False,
-            stream_registry=stream_registry,
-        )
-    fresh_row = db.get_persona_session(session_id, user_id=user_id, include_deleted=False) or row
-    preferences = _live_preferences_patch(fresh_row, focus={"focused": False}, idempotency_key=None)
-    db.update_persona_session(
-        session_id=session_id,
-        user_id=user_id,
-        update_data={"status": "closed", "preferences_json": preferences},
-    )
+    with db.persona_state_store.live_control_transaction(user_id):
+        row = _load_owned_session_or_raise(db, user_id=user_id, session_id=session_id)
+        if not _is_terminal(row):
+            if _focus_metadata(row).get("focused"):
+                focused_rows = _focused_session_rows(db, user_id=user_id)
+                if _focused_session_id(focused_rows) == session_id:
+                    _clear_previous_focus(db, user_id=user_id, session_id=session_id, rows=focused_rows)
+            preferences = _live_preferences_patch(row, focus={"focused": False}, idempotency_key=None)
+            updated = db.update_persona_session(
+                session_id=session_id, user_id=user_id,
+                update_data={"status": "closed", "preferences_json": preferences},
+                expected_version=row["version"],
+            )
+            if not updated:
+                raise ConflictError("Persona session changed during stop.", entity="persona_sessions", entity_id=session_id)
+            row = _load_owned_session_or_raise(db, user_id=user_id, session_id=session_id)
     persona_live_turn_registry.cancel(user_id=user_id, session_id=session_id)
     persona_live_voice_registry.clear(user_id=user_id, session_id=session_id)
     stream_registry.stop(user_id=user_id, session_id=session_id)
-    row = db.get_persona_session(session_id, user_id=user_id, include_deleted=False) or row
     return build_live_session_summary(
         db,
         user_id=user_id,

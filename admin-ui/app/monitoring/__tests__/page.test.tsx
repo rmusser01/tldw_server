@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, cleanup } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import MonitoringPage from '../page';
 import { normalizeHealthStatus } from '../status-utils';
@@ -312,26 +312,35 @@ describe('MonitoringPage', () => {
     consoleError.mockRestore();
   });
 
-  it('refreshes metrics history on interval polling', async () => {
-    vi.useFakeTimers();
-    apiMock.getMonitoringMetrics.mockResolvedValue([
-      { timestamp: '2026-02-17T00:00:00.000Z', cpu: 5, memory: 10, disk_usage: 20, throughput: 2, active_connections: 1, queue_depth: 0 },
-    ]);
-
+  it.each([[404, 'Metrics history is unsupported by this server.'], [503, 'Metrics history could not be loaded.']])('distinguishes a history response with status %d', async (status, message) => {
+    apiMock.getMonitoringMetrics.mockRejectedValue(Object.assign(new Error('History unavailable'), { status }));
     render(<MonitoringPage />);
-    await flushPromises();
-    await flushPromises();
-    const baselineCalls = apiMock.getMonitoringMetrics.mock.calls.length;
-    expect(baselineCalls).toBeGreaterThanOrEqual(2);
+    expect(await screen.findByText(String(message))).toBeTruthy();
+  });
 
-    // Advance past the 60s auto-refresh interval; both the 60s full-page
-    // auto-refresh and the 5-minute metrics-history poll may fire.
-    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
-    await flushPromises();
-
-    expect(apiMock.getMonitoringMetrics.mock.calls.length).toBeGreaterThan(baselineCalls);
-
-    expectLoadDataCalls();
+  it('requests history once per deliberate range and never automatically while paused or hidden', async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    try {
+      render(<MonitoringPage />);
+      await act(flushPromises);
+      expect(apiMock.getMonitoringMetrics).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Pause auto-refresh' }));
+      await act(async () => vi.advanceTimersByTimeAsync(6 * 60_000));
+      expect(apiMock.getMonitoringMetrics).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByTestId('monitoring-time-range-6h'));
+      await act(flushPromises);
+      expect(apiMock.getMonitoringMetrics).toHaveBeenCalledTimes(2);
+      visibility.mockReturnValue('hidden');
+      fireEvent.click(screen.getByRole('button', { name: 'Resume auto-refresh' }));
+      await act(async () => vi.advanceTimersByTimeAsync(6 * 60_000));
+      expect(apiMock.getMonitoringMetrics).toHaveBeenCalledTimes(2);
+      visibility.mockReturnValue('visible');
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(apiMock.getMonitoringMetrics).toHaveBeenCalledTimes(3);
+    } finally {
+      visibility.mockRestore();
+    }
   });
 
   it('creates a watchlist and reloads data', async () => {

@@ -116,7 +116,7 @@ def test_get_arxiv_by_id_sanitizes_parse_failures(monkeypatch: pytest.MonkeyPatc
     def fail_parse(_xml_content: str) -> None:
         raise ValueError("arxiv parse path at /private/arxiv-feed.xml")
 
-    monkeypatch.setattr(arxiv, "fetch_arxiv_xml", lambda _paper_id: "<feed />")
+    monkeypatch.setattr(arxiv, "_fetch_arxiv_xml", lambda _paper_id, **_: "<feed />")
     monkeypatch.setattr(arxiv, "parse_arxiv_feed", fail_parse)
 
     item, error = arxiv.get_arxiv_by_id("2401.00001")
@@ -128,10 +128,10 @@ def test_get_arxiv_by_id_sanitizes_parse_failures(monkeypatch: pytest.MonkeyPatc
 
 
 def test_get_arxiv_by_id_sanitizes_fetch_failures(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail_fetch_xml(_paper_id: str) -> None:
+    def fail_fetch_xml(_paper_id: str, **_kwargs) -> None:
         raise RuntimeError("arxiv by-id token at /private/arxiv-by-id.xml")
 
-    monkeypatch.setattr(arxiv, "fetch_arxiv_xml", fail_fetch_xml)
+    monkeypatch.setattr(arxiv, "_fetch_arxiv_xml", fail_fetch_xml)
 
     item, error = arxiv.get_arxiv_by_id("paper-id-from-/private/request")
 
@@ -154,6 +154,9 @@ def test_fetch_arxiv_xml_uses_https_export_endpoint(monkeypatch: pytest.MonkeyPa
     class FakeResponse:
         status_code = 200
         text = "<feed />"
+
+        def close(self) -> None:
+            pass
 
     def fake_fetch(**kwargs: Any) -> FakeResponse:
         captured["url"] = kwargs["url"]

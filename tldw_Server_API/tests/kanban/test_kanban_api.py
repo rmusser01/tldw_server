@@ -176,6 +176,47 @@ def test_board_list_pagination_legacy_page_params(client_with_kanban_db):
     assert len(payload["boards"]) <= 2
 
 
+def test_board_name_and_archive_pages_scope_counts_and_literal_matches(monkeypatch, request):
+    """Gallery and archive filters apply before paging and counting."""
+    monkeypatch.setenv("KANBAN_MAX_BOARDS_PER_USER", "250")
+    client, db = request.getfixturevalue("client_with_kanban_db")
+    archived = db.create_board("Older 100%_archive", "older-archive")
+    db.archive_board(archived["id"])
+    target = db.create_board("Older 100%_active", "older-active")
+    other = db.create_board("Older 100XXactive", "other-active")
+    removed = db.create_board("Deleted 100%_active", "removed")
+    db.delete_board(removed["id"])
+    for idx in range(200):
+        db.create_board(f"Recent board {idx}", f"recent-{idx}")
+
+    other_id = "another-board-owner"
+    other_owner = KanbanDB(str(DatabasePaths.get_kanban_db_path(other_id)), user_id=other_id)
+    try:
+        foreign = other_owner.create_board("Private 100%_archive", "foreign-archive")
+        other_owner.archive_board(foreign["id"])
+        other_owner.create_board("Private 100%_active", "foreign-active")
+    finally:
+        other_owner.close()
+
+    path = "/api/v1/kanban/boards"
+    assert client.get(f"{path}/{removed['id']}").status_code == 404  # nosec B101 - deleted-board contract.
+    active = client.get(path, params={"name": "100%_A", "limit": 1}).json()
+    assert [row["id"] for row in active["boards"]] == [target["id"]]  # nosec B101 - pytest contract assertion.
+    assert active["pagination"] == {"limit": 1, "offset": 0, "total": 1, "has_more": False}  # nosec B101 - pytest contract assertion.
+    assert client.get(path, params={"name": "missing"}).json()["pagination"]["total"] == 0  # nosec B101 - pytest contract assertion.
+
+    mixed = client.get(path, params={"include_archived": True, "limit": 200}).json()
+    assert len(mixed["boards"]) == 200  # nosec B101 - pytest contract assertion.
+    assert mixed["pagination"]["total"] == 203  # nosec B101 - pytest contract assertion.
+    assert archived["id"] not in {row["id"] for row in mixed["boards"]}  # nosec B101 - pytest contract assertion.
+    archive = client.get(path, params={"archived_only": True, "name": "100%_"}).json()
+    assert [row["id"] for row in archive["boards"]] == [archived["id"]]  # nosec B101 - pytest contract assertion.
+    assert archive["pagination"]["total"] == 1  # nosec B101 - pytest contract assertion.
+    last = client.get(path, params={"limit": 100, "offset": 200}).json()
+    assert {row["id"] for row in last["boards"]} == {other["id"], target["id"]}  # nosec B101 - pytest contract assertion.
+    assert last["pagination"] == {"limit": 100, "offset": 200, "total": 202, "has_more": False}  # nosec B101 - pytest contract assertion.
+
+
 def test_board_create_db_error_is_sanitized(client_with_kanban_db, monkeypatch):
 
     client, db = client_with_kanban_db
@@ -3868,3 +3909,166 @@ def test_generated_draft_late_failure_is_sanitized_and_atomic(client_with_kanban
     response = client.post("/api/v1/kanban/boards/import", json={"data": draft})
     assert response.status_code == 500 and response.json()["detail"] == "Failed to import board"  # nosec B101 - do not expose storage internals.
     assert len(calls) == 2 and db.list_boards()[1] == 0  # nosec B101 - late real failure leaves no partial board.
+
+
+@pytest.mark.parametrize("kind", ["board", "list", "card", "transition", "replay"])
+def test_contending_mounted_writes_use_one_version_and_receipt(client_with_kanban_db, monkeypatch, kind):
+    """Run requests in separate workers against the same file after both clients obtained version one."""
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    from threading import Event
+
+    from fastapi import Request
+
+    from tldw_Server_API.app.api.v1.API_Deps.kanban_deps import get_kanban_db_for_user
+
+    client, first = client_with_kanban_db
+    board = first.create_board("Research", client_id="board")
+    source = first.create_list(board["id"], "Queue", client_id="queue")
+    target = first.create_list(board["id"], "Published", client_id="published")
+    card = first.create_card(source["id"], "Draft", client_id="card")
+    workflow = kind in {"transition", "replay"}
+    if workflow:
+        first.upsert_workflow_policy(
+            board_id=board["id"],
+            transitions=[
+                {
+                    "from_status_key": "todo",
+                    "to_status_key": "impl",
+                    "requires_claim": False,
+                    "auto_move_list_id": target["id"],
+                }
+            ],
+        )
+        original = first.get_card_workflow_state(card["id"])
+        url = f"/api/v1/kanban/workflow/cards/{card['id']}/transition"
+        marker = "UPDATE KANBAN_CARD_WORKFLOW_STATE"
+    else:
+        original = {"board": board, "list": source, "card": card}[kind]
+        url = f"/api/v1/kanban/{kind}s/{original['id']}"
+        marker = f"UPDATE KANBAN_{kind.upper()}S"
+    expected_version = original["version"]
+    field = "title" if kind == "card" else "name"
+
+    with KanbanDB(first.db_path, user_id="integration_test_user") as second, closing(TestClient(client.app)) as other:
+
+        def select_worker(request: Request):
+            return second if request.headers.get("X-Test-Worker") == "two" else first
+
+        monkeypatch.setitem(client.app.dependency_overrides, get_kanban_db_for_user, select_worker)
+        pending = Event()
+        contender = Event()
+        resume = Event()
+
+        def trace_first(sql):
+            if " ".join(sql.upper().split()).startswith(marker) and not pending.is_set():
+                pending.set()
+                resume.wait(10)
+
+        def trace_second(sql):
+            if " ".join(sql.upper().split()).startswith(("BEGIN IMMEDIATE", marker)):
+                contender.set()
+
+        def observe(db, callback):
+            connect = db._connect
+
+            def traced_connection():
+                conn = connect()
+                conn.set_trace_callback(callback)
+                return conn
+
+            monkeypatch.setattr(db, "_connect", traced_connection)
+
+        observe(first, trace_first)
+        observe(second, trace_second)
+
+        def send(session, worker):
+            headers = {"X-Test-Worker": worker, "X-Expected-Version": str(expected_version)}
+            if workflow:
+                return session.post(
+                    url,
+                    headers=headers,
+                    json={
+                        "to_status_key": "impl",
+                        "actor": "editor",
+                        "expected_version": expected_version,
+                        "idempotency_key": "shared" if kind == "replay" else worker,
+                        "correlation_id": "workflow-request",
+                    },
+                )
+            return session.patch(url, headers=headers, json={field: worker})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            left = pool.submit(send, client, "one")
+            try:
+                assert pending.wait(10), "first request did not reach its update"
+                right = pool.submit(send, other, "two")
+                assert contender.wait(10), "second worker did not attempt a write"
+            finally:
+                resume.set()
+            results = [left.result(timeout=10), right.result(timeout=10)]
+
+    assert sorted(response.status_code for response in results) == ([200, 200] if kind == "replay" else [200, 409])
+    winner = next(response.json() for response in results if response.status_code == 200)
+    assert winner["version"] == expected_version + 1
+    if workflow:
+        assert first.get_card(card["id"])["list_id"] == target["id"]
+        events = first.list_card_workflow_events(card_id=card["id"])
+        assert len(events) == 1 and events[0]["after_snapshot"]["version"] == winner["version"]
+        if kind == "replay":
+            assert results[0].json() == results[1].json()
+        else:
+            assert next(r for r in results if r.status_code == 409).json()["detail"]["code"] == "version_conflict"
+    else:
+        assert client.get(url).json()[field] == winner[field]
+        assert first.get_board_activities(board["id"], action_type=f"{kind}_updated")[1] == 1
+        assert client.patch(url, json={}).json()["version"] == winner["version"]
+        assert client.patch(url, headers={"X-Expected-Version": str(expected_version)}, json={}).status_code == 409
+        ordinary = client.patch(url, json={field: "Unversioned"})
+        assert (ordinary.status_code, ordinary.json()["version"]) == (200, expected_version + 2)
+        getattr(first, f"delete_{kind}")(original["id"])
+        assert client.patch(url, json={field: "Retired"}).status_code == 404
+
+
+def test_mounted_approval_rejects_a_historical_state_without_a_pending_record(client_with_kanban_db):
+    from contextlib import closing
+
+    client, db = client_with_kanban_db
+    board = db.create_board("History", client_id="board")
+    queue = db.create_list(board["id"], "Queue", client_id="queue")
+    card = db.create_card(queue["id"], "Draft", client_id="card")
+    db.upsert_workflow_policy(
+        board_id=board["id"],
+        transitions=[
+            {"from_status_key": "todo", "to_status_key": "impl", "requires_claim": False, "requires_approval": True}
+        ],
+    )
+    base = f"/api/v1/kanban/workflow/cards/{card['id']}"
+    initial = client.get(f"{base}/state").json()
+    requested = client.post(
+        f"{base}/transition",
+        json={
+            "to_status_key": "impl",
+            "actor": "editor",
+            "expected_version": initial["version"],
+            "idempotency_key": "first-request",
+            "correlation_id": "review",
+        },
+    )
+    assert requested.status_code == 200
+    with closing(db._connect()) as conn:
+        conn.execute("DELETE FROM kanban_card_workflow_approvals WHERE card_id = ?", (card["id"],))
+        conn.execute("DELETE FROM kanban_card_workflow_events WHERE card_id = ?", (card["id"],))
+    decision = client.post(
+        f"{base}/approval",
+        json={
+            "reviewer": "reviewer",
+            "decision": "approved",
+            "expected_version": requested.json()["version"],
+            "idempotency_key": "decision",
+            "correlation_id": "review",
+        },
+    )
+    assert decision.status_code == 409 and decision.json()["detail"]["code"] == "approval_required"
+    assert client.get(f"{base}/state").json() == requested.json()
+    assert client.get(f"{base}/events").json()["events"] == []

@@ -4,6 +4,7 @@ import { CopyPlus, Pencil, Play, Save, Star, Trash2 } from "lucide-react"
 
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import { useAudioPresets } from "@/hooks/useAudioPresets"
+import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
 import type { AudioPreset, AudioPresetKind } from "@/types/audio-presets"
 
 type AudioPresetControlsProps = {
@@ -136,8 +137,10 @@ export const AudioPresetControls: React.FC<AudioPresetControlsProps> = ({
 
   const handleApply = React.useCallback(async () => {
     if (!selectedPreset) return
+    const revision = getAuthConnectionRevision()
     try {
       const validation = await validatePreset(selectedPreset.id)
+      if (revision !== getAuthConnectionRevision()) return
       if (validation.warnings.length > 0) {
         notification.warning({
           message: "Preset needs attention",
@@ -146,7 +149,7 @@ export const AudioPresetControls: React.FC<AudioPresetControlsProps> = ({
       }
       await onApply(selectedPreset.config || {}, selectedPreset)
     } catch (error: unknown) {
-      notifyFailure("Preset validation failed", error)
+      if (revision === getAuthConnectionRevision()) notifyFailure("Preset validation failed", error)
     }
   }, [notification, notifyFailure, onApply, selectedPreset, validatePreset])
 

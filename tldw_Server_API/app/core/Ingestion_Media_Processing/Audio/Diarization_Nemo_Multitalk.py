@@ -132,20 +132,12 @@ def _calculate_speaker_stats(segments: list[dict[str, Any]]) -> list[dict[str, A
 
 
 def normalize_multitalk_segments(results: list[dict[str, Any]], audio_duration: float) -> list[dict[str, Any]]:
-    if not results:
-        return []
-
-    max_seg_time = 1.0
-    for segment in results:
-        end_time = float(segment.get("end_time", 0) or 0)
-        if end_time > max_seg_time:
-            max_seg_time = end_time
-    seg_to_sec = audio_duration / max_seg_time if max_seg_time > 0 else 1.0
-
+    """Preserve NeMo SegLST's absolute seconds, clipped to the recording."""
+    clip_end = max(0.0, audio_duration)
     normalized: list[dict[str, Any]] = []
     for idx, segment in enumerate(results):
-        start = float(segment.get("start_time", 0) or 0) * seg_to_sec
-        end = float(segment.get("end_time", 0) or 0) * seg_to_sec
+        start = min(clip_end, max(0.0, float(segment.get("start_time") or 0)))
+        end = min(clip_end, max(start, float(segment.get("end_time") or 0)))
         speaker = str(segment.get("speaker", "speaker_0"))
         speaker_idx = _parse_speaker_idx(speaker)
         words_field = segment.get("words")

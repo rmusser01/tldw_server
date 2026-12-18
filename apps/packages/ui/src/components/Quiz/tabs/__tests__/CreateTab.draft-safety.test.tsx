@@ -1,6 +1,10 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import {
+  expectInsideDesignSystemAlert,
+  expectInsideDesignSystemAlertAsync
+} from "@/test-utils/designSystemAlert"
 import { CreateTab } from "../CreateTab"
 import { useCreateQuestionMutation, useCreateQuizMutation } from "../../hooks"
 
@@ -78,9 +82,10 @@ describe("CreateTab draft safety", () => {
 
     render(<CreateTab onNavigateToTake={() => {}} />)
 
-    expect(screen.getByText("Saved draft found")).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole("button", { name: "Restore" }))
+    const notice = expectInsideDesignSystemAlert("Saved draft found")
+    expect(notice).toHaveAttribute("role", "alert")
+    expect(notice).toHaveTextContent("Restore your previous Create Quiz draft?")
+    fireEvent.click(within(notice).getByRole("button", { name: "Restore" }))
 
     await waitFor(() => {
       expect(screen.getByDisplayValue("Recovered Quiz")).toBeInTheDocument()
@@ -88,6 +93,39 @@ describe("CreateTab draft safety", () => {
     expect(screen.getByText(/Questions/)).toHaveTextContent("(1)")
     expect(screen.getByDisplayValue("Recovered question?")).toBeInTheDocument()
   }, 15000)
+
+  it("discards the saved draft without restoring it into the form", () => {
+    const key = "quiz-create-draft-v1"
+    const draft = JSON.stringify({ name: "Discarded Quiz", questions: [], updatedAt: Date.now() })
+    window.localStorage.setItem(key, draft)
+
+    render(<CreateTab onNavigateToTake={() => {}} />)
+
+    const notice = expectInsideDesignSystemAlert("Saved draft found")
+    // Simulate a save from another tab after the recovery prompt opens.
+    window.localStorage.setItem(key, draft)
+    expect(window.localStorage.getItem(key)).toBe(draft)
+    fireEvent.click(within(notice).getByRole("button", { name: "Discard" }))
+
+    expect(notice).not.toBeInTheDocument()
+    expect(screen.getByLabelText("Quiz Name")).toHaveValue("")
+    expect(window.localStorage.getItem(key)).toBeNull()
+  })
+
+  it("remembers dismissal of the Create Quiz orientation across mounts", () => {
+    const first = render(<CreateTab onNavigateToTake={() => {}} />)
+
+    const orientation = expectInsideDesignSystemAlert("Create a Quiz")
+    expect(orientation).toHaveAttribute("role", "alert")
+    expect(orientation).toHaveTextContent("Tip: start with 5 to 10 questions.")
+    fireEvent.click(within(orientation).getByRole("button", { name: "Close" }))
+    expect(orientation).not.toBeInTheDocument()
+
+    first.unmount()
+    render(<CreateTab onNavigateToTake={() => {}} />)
+
+    expect(screen.queryByTestId("quiz-create-orientation")).not.toBeInTheDocument()
+  })
 
   it("discards persisted and pending question drafts when switching to OSCE", async () => {
     window.localStorage.setItem(
@@ -146,28 +184,33 @@ describe("CreateTab draft safety", () => {
     expect(event.defaultPrevented).toBe(true)
   })
 
-  it("shows storage warning when draft autosave cannot write", async () => {
-    const storagePrototype = Object.getPrototypeOf(window.localStorage)
+  it("dismisses an autosave storage warning for the current mount only", async () => {
+    const text = "Draft autosave unavailable: your progress will not be preserved if you leave."
+    const setItem = Storage.prototype.setItem
     const setItemSpy = vi
-      .spyOn(storagePrototype, "setItem")
-      .mockImplementation(() => {
-        throw new Error("storage unavailable")
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key === "quiz-create-draft-v1") {
+          throw new Error("storage unavailable")
+        }
+        setItem.call(this, key, value)
       })
 
-    render(<CreateTab onNavigateToTake={() => {}} />)
+    try {
+      const first = render(<CreateTab onNavigateToTake={() => {}} />)
+      fireEvent.click(screen.getByRole("button", { name: /Add Your First Question/i }))
+      const warning = await expectInsideDesignSystemAlertAsync(text)
+      expect(warning).toHaveAttribute("role", "alert")
+      fireEvent.click(within(warning).getByRole("button", { name: "Close" }))
+      expect(warning).not.toBeInTheDocument()
+      expect(screen.getByTestId("quiz-create-orientation")).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole("button", { name: /Add Your First Question/i }))
-
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 350))
-    })
-
-    expect(
-      screen.getByText(
-        "Draft autosave unavailable: your progress will not be preserved if you leave."
-      )
-    ).toBeInTheDocument()
-
-    setItemSpy.mockRestore()
+      first.unmount()
+      render(<CreateTab onNavigateToTake={() => {}} />)
+      fireEvent.click(screen.getByRole("button", { name: /Add Your First Question/i }))
+      expect(await expectInsideDesignSystemAlertAsync(text)).toHaveAttribute("role", "alert")
+    } finally {
+      setItemSpy.mockRestore()
+    }
   })
 })

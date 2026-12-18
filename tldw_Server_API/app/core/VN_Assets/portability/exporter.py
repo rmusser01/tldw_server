@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
+from tldw_Server_API.app.core.Utils.path_utils import staged_output_path
 from tldw_Server_API.app.core.VN_Assets.manifest import build_manifest
 from tldw_Server_API.app.core.VN_Assets.models import VNAssetItem, VNAssetPack, VNAssetSlot
 from tldw_Server_API.app.core.VN_Assets.portability.archive import validate_archive_members
@@ -78,7 +79,7 @@ class VNPackExporter:
         warnings: list[str] = []
         self._progress(progress, "collecting_assets", {"item_count": len(items)})
         archive_path = self._archive_path(pack)
-        try:
+        with staged_output_path(archive_path):
             with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                 exported_items, asset_checksums, asset_fingerprints = await self._export_items(
                     items,
@@ -174,28 +175,25 @@ class VNPackExporter:
                     "signatures/README.md": b"Signatures are reserved for future VN pack versions.\n",
                 }
                 _write_payloads_to_archive(archive, archive_payloads)
-        except Exception:
-            archive_path.unlink(missing_ok=True)
-            raise
-        validate_archive_members(archive_path)
+            validate_archive_members(archive_path)
 
-        archive_hash = sha256_file(archive_path)
-        file_size_bytes = archive_path.stat().st_size
-        self._progress(
-            progress,
-            "completed",
-            {
-                "archive_sha256": archive_hash,
-                "file_size_bytes": file_size_bytes,
-            },
-        )
-        return VNPackExportResult(
-            archive_path=archive_path,
-            archive_sha256=archive_hash,
-            canonical_payload_fingerprint=payload_fingerprint,
-            file_size_bytes=file_size_bytes,
-            warnings=warnings,
-        )
+            archive_hash = sha256_file(archive_path)
+            file_size_bytes = archive_path.stat().st_size
+            self._progress(
+                progress,
+                "completed",
+                {
+                    "archive_sha256": archive_hash,
+                    "file_size_bytes": file_size_bytes,
+                },
+            )
+            return VNPackExportResult(
+                archive_path=archive_path,
+                archive_sha256=archive_hash,
+                canonical_payload_fingerprint=payload_fingerprint,
+                file_size_bytes=file_size_bytes,
+                warnings=warnings,
+            )
 
     async def _export_items(
         self,

@@ -9,6 +9,7 @@ from starlette.requests import Request
 
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as emb_mod
+import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 
 
@@ -107,7 +108,7 @@ async def test_embeddings_model_warmup_allowed_with_admin_role(monkeypatch):
         return [[0.1, 0.2]]
 
     monkeypatch.setattr(
-        emb_mod,
+        emb_runtime,
         "create_embeddings_batch_async",
         _fake_create_embeddings_batch_async,
     )

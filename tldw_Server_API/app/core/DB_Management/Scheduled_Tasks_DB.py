@@ -826,10 +826,12 @@ class ScheduledTasksTransaction:
         run_id: str | None = None,
         review_state: str | None = None,
         kind: str | None = None,
+        destination: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[ResultRow], int]:
         _validate_limit_offset(limit, offset)
+        destination_path = f"$.{destination}" if destination is not None else None
         filter_params: list[Any] = [
             owner_id,
             definition_id,
@@ -840,6 +842,8 @@ class ScheduledTasksTransaction:
             review_state,
             kind,
             kind,
+            destination_path,
+            destination_path,
         ]
         with self._connect() as conn:
             total_row = conn.execute(
@@ -851,6 +855,8 @@ class ScheduledTasksTransaction:
                     AND (? IS NULL OR run_id = ?)
                     AND (? IS NULL OR review_state = ?)
                     AND (? IS NULL OR kind = ?)
+                    AND CASE WHEN ? IS NULL THEN 1
+                             ELSE json_type(visibility_destination_json, ?) IS NOT 'false' END
                 """,
                 filter_params,
             ).fetchone()
@@ -863,6 +869,8 @@ class ScheduledTasksTransaction:
                     AND (? IS NULL OR run_id = ?)
                     AND (? IS NULL OR review_state = ?)
                     AND (? IS NULL OR kind = ?)
+                    AND CASE WHEN ? IS NULL THEN 1
+                             ELSE json_type(visibility_destination_json, ?) IS NOT 'false' END
                 ORDER BY created_at DESC, id DESC
                 LIMIT ? OFFSET ?
                 """,
@@ -2580,8 +2588,9 @@ class ScheduledTasksDatabase:
         result_summary: str | None = None,
         completed_at: str | None = None,
         execution_claim_id: str | None = None,
+        finding: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Update an agent-task run row through the normalized run table."""
+        """Update a legacy run and its optional finding in one transaction."""
         with self._connect() as conn:
             begin_immediate_if_needed(conn)
             row = conn.execute(
@@ -2599,7 +2608,8 @@ class ScheduledTasksDatabase:
             run_summary["legacy_status"] = status
             if result_summary is not None:
                 run_summary["result_summary"] = result_summary
-            updated = ScheduledTasksTransaction(conn).update_run(
+            tx = ScheduledTasksTransaction(conn)
+            updated = tx.update_run(
                 owner_id=current.owner_id,
                 run_id=current.id,
                 patch={
@@ -2610,6 +2620,23 @@ class ScheduledTasksDatabase:
                     "ended_at": completed_at,
                 },
             )
+            if finding is not None:
+                # Publication uses the policy committed when the run finishes.
+                definition = tx.get_definition(current.owner_id, current.definition_id)
+                if definition is not None and definition.visibility_policy in {"findings_only", "every_run", "owner"}:
+                    destinations = {
+                        "home": definition.notification_policy.get("home_enabled") is not False,
+                        "results": definition.notification_policy.get("results_enabled") is not False,
+                    }
+                    if any(destinations.values()):
+                        tx.create_result(
+                            owner_id=current.owner_id,
+                            definition_id=current.definition_id,
+                            run_id=current.id,
+                            kind="finding",
+                            visibility_destination=destinations,
+                            **finding,
+                        )
         return _legacy_scheduled_task_run_from_run(updated)
 
     def get_scheduled_task_run_by_slot(

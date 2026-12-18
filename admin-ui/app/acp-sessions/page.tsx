@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { PermissionGuard } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
@@ -18,6 +18,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Pause, Play, RefreshCw, MessageSquare, XCircle, Wifi, WifiOff, Gauge } from 'lucide-react';
+import { Pagination } from '@/components/ui/pagination';
+import { useUrlMultiState } from '@/lib/use-url-state';
 import { ExportMenu } from '@/components/ui/export-menu';
 import { exportACPSessions, ExportFormat } from '@/lib/export';
 import { AccessibleIconButton } from '@/components/ui/accessible-icon-button';
@@ -57,65 +59,53 @@ interface ACPSessionListResponse {
   total: number;
 }
 
-export default function ACPSessionsPage() {
+const pageSize = 20;
+const filterDefaults = { page: 1, status: '', agent_type: '', user_id: '' };
+
+function ACPSessionsContent() {
   const [sessions, setSessions] = useState<ACPSession[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [statusFilterDraft, setStatusFilterDraft] = useState<string>('');
-  const [agentTypeFilterDraft, setAgentTypeFilterDraft] = useState('');
-  const [userIdFilterDraft, setUserIdFilterDraft] = useState('');
-  const [appliedFilters, setAppliedFilters] = useState<{
-    status: string;
-    agentType: string;
-    userId: string;
-  }>({
-    status: '',
-    agentType: '',
-    userId: '',
-  });
+  const [{ page: rawPage, status, agent_type: agentType, user_id: userId }, setFilters] = useUrlMultiState(filterDefaults);
+  const page = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+  const [statusFilterDraft, setStatusFilterDraft] = useState(status);
+  const [agentTypeFilterDraft, setAgentTypeFilterDraft] = useState(agentType);
+  const [userIdFilterDraft, setUserIdFilterDraft] = useState(userId);
+  useEffect(() => {
+    setStatusFilterDraft(status);
+    setAgentTypeFilterDraft(agentType);
+    setUserIdFilterDraft(userId);
+  }, [status, agentType, userId]);
   const loadingRef = useRef(false);
   const latestRequestIdRef = useRef(0);
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
   const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
-  const [userMap, setUserMap] = useState<Record<number, UserInfo>>({});
+  const [userMap, setUserMap] = useState<Record<number, UserInfo | null>>({});
   const confirm = useConfirm();
   const toast = useToast();
 
-  // Load user map for resolving IDs to names
+  const visibleOwners = [...new Set(sessions.map(session => session.user_id))].sort((a, b) => a - b).join(',');
   useEffect(() => {
-    let cancelled = false;
-    const loadUsers = async () => {
+    let current = true;
+    if (!visibleOwners) return;
+    const lookups = visibleOwners.split(',').map(async id => {
       try {
-        const items: UserInfo[] = [];
-        let page = 1;
-        let pages = 1;
-
-        while (!cancelled && page <= pages) {
-          const response = await api.getUsersPage({ page: String(page), limit: '200' });
-          items.push(...(Array.isArray(response?.items) ? response.items : []));
-          pages = Math.max(1, response?.pages ?? 1);
-          if (!response?.items?.length) {
-            break;
-          }
-          page += 1;
-        }
-
-        if (cancelled) return;
-        const map: Record<number, UserInfo> = {};
-        items.forEach((u) => { map[u.id] = u; });
-        setUserMap(map);
+        return [id, await api.getUser(id)] as const;
       } catch {
-        // Best-effort — keep numeric IDs as fallback
+        return [id, null] as const;
       }
-    };
-    void loadUsers();
-    return () => { cancelled = true; };
-  }, []);
+    });
+    void Promise.all(lookups).then(entries => {
+      if (current) setUserMap(Object.fromEntries(entries));
+    });
+    return () => { current = false; };
+  }, [visibleOwners]);
 
-  const resolveUserLabel = (userId: number) => {
-    const info = userMap[userId];
-    return info?.username || info?.email || String(userId);
+  const resolveUserLabel = (id: number) => {
+    const owner = userMap[id];
+    if (owner === null) return `User ${id} (unavailable)`;
+    return owner?.username || owner?.email || `User ${id}`;
   };
 
   const loadSessions = useCallback(async () => {
@@ -125,12 +115,17 @@ export default function ACPSessionsPage() {
     setLoading(true);
     setError('');
     try {
-      const params: Record<string, string> = {};
-      if (appliedFilters.status) params.status = appliedFilters.status;
-      if (appliedFilters.agentType) params.agent_type = appliedFilters.agentType;
-      if (appliedFilters.userId) params.user_id = appliedFilters.userId;
+      const params: Record<string, string> = { limit: String(pageSize), offset: String((page - 1) * pageSize) };
+      if (status) params.status = status;
+      if (agentType) params.agent_type = agentType;
+      if (userId) params.user_id = userId;
       const response = await api.getACPSessions(params) as ACPSessionListResponse;
       if (latestRequestIdRef.current !== requestId) return;
+      const lastPage = Math.max(1, Math.ceil(response.total / pageSize));
+      if (page > lastPage) {
+        setFilters({ page: lastPage });
+        return;
+      }
       setSessions(response.sessions || []);
       setTotal(response.total || 0);
       setLastRefreshed(new Date());
@@ -144,10 +139,13 @@ export default function ACPSessionsPage() {
         setLoading(false);
       }
     }
-  }, [appliedFilters]);
+  }, [agentType, page, setFilters, status, userId]);
 
   useEffect(() => {
-    loadSessions();
+    setSessions([]);
+    setTotal(0);
+    void loadSessions();
+    return () => { latestRequestIdRef.current += 1; };
   }, [loadSessions]);
 
   // Auto-refresh: 15-second interval, paused when tab is not visible
@@ -176,12 +174,13 @@ export default function ACPSessionsPage() {
     : null;
 
   const handleApplyFilters = useCallback(() => {
-    setAppliedFilters({
+    setFilters({
+      page: 1,
       status: statusFilterDraft,
-      agentType: agentTypeFilterDraft.trim(),
-      userId: userIdFilterDraft.trim(),
+      agent_type: agentTypeFilterDraft.trim(),
+      user_id: userIdFilterDraft.trim(),
     });
-  }, [statusFilterDraft, agentTypeFilterDraft, userIdFilterDraft]);
+  }, [setFilters, statusFilterDraft, agentTypeFilterDraft, userIdFilterDraft]);
 
   const handleCloseSession = useCallback(async (sessionId: string) => {
     const ok = await confirm({
@@ -328,6 +327,7 @@ export default function ACPSessionsPage() {
                 </span>
               )}
               <ExportMenu
+                label="Export current page"
                 onExport={(format: ExportFormat) => exportACPSessions(sessions, format)}
                 disabled={sessions.length === 0}
               />
@@ -525,6 +525,15 @@ export default function ACPSessionsPage() {
                   </Table>
                 </div>
               )}
+              {total > 0 && (
+                <Pagination
+                  currentPage={page}
+                  pageSize={pageSize}
+                  totalItems={total}
+                  totalPages={Math.ceil(total / pageSize)}
+                  onPageChange={next => setFilters({ page: next })}
+                />
+              )}
             </CardContent>
           </Card>
           {/* Set Budget Dialog */}
@@ -571,4 +580,9 @@ export default function ACPSessionsPage() {
       </ResponsiveLayout>
     </PermissionGuard>
   );
+}
+
+
+export default function ACPSessionsPage() {
+  return <Suspense fallback={null}><ACPSessionsContent /></Suspense>;
 }

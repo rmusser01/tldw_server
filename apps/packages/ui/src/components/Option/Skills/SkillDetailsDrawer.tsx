@@ -1,8 +1,10 @@
 import React from "react"
 import { useQuery } from "@tanstack/react-query"
-import { Alert, Button, Drawer, Spin, Tag } from "antd"
+import { Button, Drawer, Spin, Tag } from "antd"
 import { Copy, MessageSquare, Pen, Play, Plus } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { Alert } from "@/components/ui/primitives/Alert"
+import { Badge } from "@/components/ui/primitives/Badge"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 
 interface SkillDetailsDrawerProps {
@@ -91,21 +93,25 @@ export const SkillDetailsDrawer: React.FC<SkillDetailsDrawerProps> = ({
 
       {detailsQuery.isError && (
         <Alert
-          type="error"
-          showIcon
-          title={t("option:skills.detailsLoadError", {
-            defaultValue: "Failed to load skill details"
-          })}
-          action={(
-            <Button
-              size="small"
-              className="min-h-11"
-              onClick={() => void detailsQuery.refetch()}
-            >
-              {t("common:tryAgain", { defaultValue: "Try again" })}
-            </Button>
+          variant="error"
+          role="status"
+          aria-live="off"
+          title={(
+            <span role="alert" className="text-text">
+              {t("option:skills.detailsLoadError", {
+                defaultValue: "Failed to load skill details"
+              })}
+            </span>
           )}
-        />
+        >
+          <Button
+            size="small"
+            className="min-h-11"
+            onClick={() => void detailsQuery.refetch()}
+          >
+            {t("common:tryAgain", { defaultValue: "Try again" })}
+          </Button>
+        </Alert>
       )}
 
       {detailsQuery.data && (
@@ -217,11 +223,11 @@ export const SkillDetailsDrawer: React.FC<SkillDetailsDrawerProps> = ({
                   </Tag>
                 )}
                 {!detailsQuery.data.runtime.auto_invocation_enabled && (
-                  <Tag color="warning">
+                  <Badge variant="warning">
                     {t("option:skills.runtimeAutoOff", {
                       defaultValue: "Auto invocation off"
                     })}
-                  </Tag>
+                  </Badge>
                 )}
               </div>
             </section>

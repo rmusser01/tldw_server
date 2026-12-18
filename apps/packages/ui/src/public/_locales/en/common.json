@@ -1,12 +1,12 @@
 {
   "pageAssist": {
-    "message": "tldw Assistant"
+    "message": "tldw"
   },
   "titles_options": {
-    "message": "tldw Assistant"
+    "message": "tldw"
   },
   "titles_sidepanel": {
-    "message": "tldw Assistant"
+    "message": "tldw"
   },
   "dismiss": {
     "message": "Dismiss"
@@ -569,6 +569,9 @@
   "serverChats": {
     "message": "Server chats"
   },
+  "chatChangedRetryFailed": {
+    "message": "This chat changed on the server. Refresh and try again."
+  },
   "serverChatLoadError": {
     "message": "Failed to load server chat. Check your connection and try again."
   },
@@ -684,7 +687,376 @@
     "message": "Are you sure you want to cancel the download? This will stop the download process. If supported by the provider, you can resume later."
   },
   "privateModeSaveErrorTitle": {
-    "message": "tldw Assistant can't save data"
+    "message": "tldw can't save data"
+  },
+  "requestError_signInAgain": {
+    "message": "Sign in again or check your API key in Settings."
+  },
+  "requestError_forbidden": {
+    "message": "Your account does not have permission for this action."
+  },
+  "requestError_tooLarge": {
+    "message": "Try again with less content."
+  },
+  "requestError_rateLimited": {
+    "message": "Wait a moment and try again."
+  },
+  "requestError_scopeChanged": {
+    "message": "The active server or account changed. Reopen the page and try again."
+  },
+  "requestError_chatRequestFailed": {
+    "message": "Could not complete the chat request."
+  },
+  "requestError_continueFailed": {
+    "message": "Could not confirm the continued reply."
+  },
+  "requestError_characterImportFailed": {
+    "message": "Could not confirm the character import."
+  },
+  "requestError_checkCharacterFile": {
+    "message": "Check that the file is a valid character card, or choose another file."
+  },
+  "requestError_reviewCharacterImport": {
+    "message": "Check the character list before importing again."
+  },
+  "requestError_reloadCharacterList": {
+    "message": "Reload the character list before trying again."
+  },
+  "requestError_portraitChangeFailed": {
+    "message": "Could not confirm the character portrait change."
+  },
+  "requestError_favoriteChangeFailed": {
+    "message": "Could not confirm the favorite change."
+  },
+  "requestError_portraitChangedRefresh": {
+    "message": "Portrait change saved. Reload the page to see the latest portrait."
+  },
+  "requestError_portraitImageReadFailed": {
+    "message": "Could not read this image. Choose another image and try again."
+  },
+  "requestError_personaImageSaveFailed": {
+    "message": "Could not save your image. Choose a smaller image or check your browser storage settings."
+  },
+  "requestError_personaImageRemoveFailed": {
+    "message": "Could not remove your image. Check your browser storage settings and try again."
+  },
+  "requestError_personaImageVisibilityFailed": {
+    "message": "Your image was saved. Check the large portraits setting to display it."
+  },
+  "requestError_saveReplyToNotesFailed": {
+    "message": "Could not confirm the save to Notes."
+  },
+  "requestError_saveReplyToFlashcardsFailed": {
+    "message": "Could not confirm the save to Flashcards."
+  },
+  "requestError_reviewSavedReplyNote": {
+    "message": "Check Notes before trying again."
+  },
+  "requestError_reviewSavedReplyFlashcard": {
+    "message": "Check Flashcards and Notes before trying again."
+  },
+  "requestError_chatSaveStartFailed": {
+    "message": "Could not start saving this chat."
+  },
+  "requestError_chatSaveUnconfirmed": {
+    "message": "Could not confirm the chat save."
+  },
+  "requestError_chatSaveIncomplete": {
+    "message": "Earlier messages still need to be saved."
+  },
+  "requestError_reopenChatForSave": {
+    "message": "Reopen this chat and try again."
+  },
+  "requestError_reviewChatSave": {
+    "message": "Check your chat history before trying again."
+  },
+  "requestError_chatSaveReconnect": {
+    "message": "Reconnect to the server, then retry saving this chat."
+  },
+  "requestError_chatSaveHistoryChanged": {
+    "message": "The saved chat history changed. Keep this chat and check the history on the server before trying again."
+  },
+  "requestError_followUpResearchUnconfirmed": {
+    "message": "Could not confirm the follow-up research run."
+  },
+  "requestError_reviewFollowUpResearch": {
+    "message": "Check linked research runs before starting another."
+  },
+  "requestError_undoUnconfirmed": {
+    "message": "Could not confirm the undo."
+  },
+  "requestError_reviewUndo": {
+    "message": "Check what was restored before trying again."
+  },
+  "requestError_chatRestoreUnconfirmed": {
+    "message": "Could not confirm the chat restore."
+  },
+  "requestError_chatRestoreSyncUnavailable": {
+    "message": "Chat restore is unavailable while synchronization is active on this server."
+  },
+  "requestError_reviewChatRemoval": {
+    "message": "Refresh Chat history and check Trash before trying again."
+  },
+  "requestError_chatNamedTrashUnconfirmed": {
+    "message": "Could not confirm whether \"{{title}}\" moved to Trash."
+  },
+  "requestError_chatTrashUnconfirmed": {
+    "message": "Could not confirm the move to Trash."
+  },
+  "requestError_chatTrashSyncUnavailable": {
+    "message": "This chat cannot be moved to Trash with its current synchronization settings."
+  },
+  "requestError_chatTrashSyncNotApplied": {
+    "message": "The server accepted the move to Trash. Chat history could not be updated. Refresh Chat history and Trash before trying again."
+  },
+  "requestError_chatNamedDeleteUnconfirmed": {
+    "message": "Could not confirm whether \"{{title}}\" was permanently deleted."
+  },
+  "requestError_chatDeleteUnconfirmed": {
+    "message": "Could not confirm permanent deletion."
+  },
+  "requestError_chatDeleteSyncUnavailable": {
+    "message": "Permanent deletion is unavailable while chat synchronization is active on this server."
+  },
+  "requestError_reviewChatMetadata": {
+    "message": "Refresh Chat history and check the saved chat before trying again."
+  },
+  "requestError_chatMetadataSyncUnavailable": {
+    "message": "This chat cannot be edited with its current synchronization settings."
+  },
+  "requestError_chatMetadataSyncNotApplied": {
+    "message": "The server accepted the chat change. Chat history could not be updated."
+  },
+  "requestError_chatTitleChangeUnconfirmed": {
+    "message": "Could not confirm the chat title change."
+  },
+  "requestError_chatTopicChangeUnconfirmed": {
+    "message": "Could not confirm the chat topic change."
+  },
+  "requestError_chatStatusChangeUnconfirmed": {
+    "message": "Could not confirm the chat status change."
+  },
+  "requestError_localChatTitleChangeUnconfirmed": {
+    "message": "Could not confirm the title on this device. Reopen the chat and try again."
+  },
+  "requestError_chatTitleDeviceCopyFailed": {
+    "message": "Chat title saved. The copy on this device could not be updated."
+  },
+  "requestError_reviewShareLinks": {
+    "message": "Refresh the share links and check what changed before trying again."
+  },
+  "requestError_shareLinksLoadFailed": {
+    "message": "Could not load share links."
+  },
+  "requestError_chatShareCreateUnconfirmed": {
+    "message": "Could not confirm that a share link was created."
+  },
+  "requestError_chatShareRevokeUnconfirmed": {
+    "message": "Could not confirm that the share link was revoked."
+  },
+  "requestError_chatShareCreatedAddressUnavailable": {
+    "message": "Share link created. Refresh the share links to find it."
+  },
+  "requestError_chatShareCopyAddressUnavailable": {
+    "message": "Could not find the link to copy. Refresh the share links and try again."
+  },
+  "requestError_chatShareCreatedCopyFailed": {
+    "message": "Share link created. Select the link below to copy it manually."
+  },
+  "requestError_chatShareCopyFailed": {
+    "message": "Select the link below to copy it manually."
+  },
+  "requestError_chatShareManualCopyLabel": {
+    "message": "Share link to copy"
+  },
+  "requestError_reviewChatFolderCreate": {
+    "message": "Check the folder list before trying again."
+  },
+  "requestError_checkChatAvailability": {
+    "message": "Check whether the chat is still in History."
+  },
+  "requestError_checkDeviceHistory": {
+    "message": "Check device history and try again."
+  },
+  "requestError_deviceChatLoadFailed": {
+    "message": "Could not open this chat on this device."
+  },
+  "requestError_chatFolderOpenFailed": {
+    "message": "Could not open this chat."
+  },
+  "requestError_chatFoldersLoadFailed": {
+    "message": "Could not load folders."
+  },
+  "requestError_chatTagsLoadFailed": {
+    "message": "Could not load tags."
+  },
+  "requestError_contextOptionsLoadFailed": {
+    "message": "Could not load context options."
+  },
+  "requestError_contextSelectionUnconfirmed": {
+    "message": "Could not confirm the context changes."
+  },
+  "requestError_reviewContextSelection": {
+    "message": "Check the selected options before trying again."
+  },
+  "requestError_chatExportFailed": {
+    "message": "Could not export this chat."
+  },
+  "requestError_chatExportAccountUnverified": {
+    "message": "Could not verify the active account. Try exporting again."
+  },
+  "requestError_chatExportDeviceReadFailed": {
+    "message": "Could not read this chat on this device. Check device history and try again."
+  },
+  "requestError_chatExportDownloadFailed": {
+    "message": "Could not start the download. Check your browser download settings and try again."
+  },
+  "requestError_chatFolderCreateUnconfirmed": {
+    "message": "Could not confirm that the folder was created."
+  },
+  "requestError_reviewChatFolderChanges": {
+    "message": "Check the selected chats' folders before trying again."
+  },
+  "requestError_reviewChatTagChanges": {
+    "message": "Check the tags on the selected chats before trying again."
+  },
+  "requestError_chatFolderChangesPartial": {
+    "message": "Saved {{saved}} of {{total}} folder changes."
+  },
+  "requestError_chatFolderChangesUnconfirmed": {
+    "message": "Could not confirm the folder changes."
+  },
+  "requestError_chatTagChangesPartial": {
+    "message": "Applied {{saved}} of {{total}} tag changes."
+  },
+  "requestError_chatTagChangesUnconfirmed": {
+    "message": "Could not confirm the tag updates."
+  },
+  "requestError_reviewWikilinks": {
+    "message": "Check the renamed note and its links before trying again."
+  },
+  "requestError_wikilinksAlreadyResolve": {
+    "message": "The note still has this title, so links to it already resolve."
+  },
+  "requestError_chooseUniqueNoteTitle": {
+    "message": "Another note has the same title. Choose a unique title and try again."
+  },
+  "requestError_chooseLinkableNoteTitle": {
+    "message": "Choose a title that can be used in a link and try again."
+  },
+  "requestError_checkRenamedNote": {
+    "message": "Reload Notes and check whether the renamed note is still available."
+  },
+  "requestError_checkNoteAvailability": {
+    "message": "Reload Notes and check whether this note is still available."
+  },
+  "requestError_reloadNoteCollections": {
+    "message": "Reload Collections before trying again."
+  },
+  "requestError_reviewNoteCollectionChange": {
+    "message": "Reload Collections and check what changed before trying again."
+  },
+  "requestError_chooseSmallerNoteAttachment": {
+    "message": "Choose a smaller file."
+  },
+  "requestError_chooseNoteAttachment": {
+    "message": "Check the file or choose a different one."
+  },
+  "requestError_reviewNoteAttachmentUpload": {
+    "message": "Use Insert uploaded attachment to check before uploading again."
+  },
+  "requestError_allowMicrophone": {
+    "message": "Allow microphone access in your browser, then try again."
+  },
+  "requestError_chooseMicrophone": {
+    "message": "Connect a microphone or choose another input, then try again."
+  },
+  "requestError_checkMicrophone": {
+    "message": "Check the microphone in your device settings, then try again."
+  },
+  "requestError_checkVoiceSpeech": {
+    "message": "Check your speech model and voice in Settings, then try again."
+  },
+  "requestError_chooseAnotherChatModel": {
+    "message": "Choose another chat model and try again."
+  },
+  "requestError_checkVoiceProviderCredentials": {
+    "message": "Check the credentials for your chat provider in Settings."
+  },
+  "requestError_checkAudioLimits": {
+    "message": "Check the audio limits for your account before trying again."
+  },
+  "requestError_checkDictationModel": {
+    "message": "Check the transcription model in Settings, then try again."
+  },
+  "requestError_checkDictationAvailability": {
+    "message": "Check that your server supports dictation."
+  },
+  "requestError_retryDictationSpeech": {
+    "message": "Speak into the microphone and try again."
+  },
+  "requestError_dictationFailed": {
+    "message": "Could not transcribe your speech."
+  },
+  "requestError_allowClipPlayback": {
+    "message": "Allow audio playback in your browser, then try again."
+  },
+  "requestError_downloadClipForPlayback": {
+    "message": "Download it and open it in another audio player."
+  },
+  "requestError_microphoneUnavailable": {
+    "message": "Could not access the microphone."
+  },
+  "requestError_voiceChatDisconnected": {
+    "message": "Voice chat disconnected."
+  },
+  "requestError_voiceChatConnectionFailed": {
+    "message": "Could not connect to voice chat."
+  },
+  "requestError_voiceChatSpeechSetup": {
+    "message": "Voice chat needs a supported speech model and voice."
+  },
+  "requestError_voiceReplyAudioFailed": {
+    "message": "Could not play the voice reply."
+  },
+  "requestError_voiceChatStopped": {
+    "message": "Voice chat stopped."
+  },
+  "requestError_voiceChatAutoSendUnavailable": {
+    "message": "Voice chat may miss when you stop speaking. If your turn doesn't send, type it in Chat."
+  },
+  "requestError_voiceChatHistoryUnavailable": {
+    "message": "This voice turn may be missing from chat history. Copy anything you want to keep."
+  },
+  "requestError_voiceChatWarning": {
+    "message": "Voice chat is still running. If it stops responding, start it again."
+  },
+  "requestError_clipPlayFailed": {
+    "message": "Could not play this clip."
+  },
+  "requestError_readAloudFailed": {
+    "message": "Could not read this text aloud."
+  },
+  "requestError_chooseSpeechFormat": {
+    "message": "Try another speech provider or choose MP3 or WAV in Settings."
+  },
+  "requestError_checkReadAloudSetup": {
+    "message": "Check the speech provider, its credentials, and the voice in Settings."
+  },
+  "requestError_chatMessageNotAdded": {
+    "message": "Your message wasn't added to the chat."
+  },
+  "requestError_connection": {
+    "message": "Check the server connection and try again."
+  },
+  "requestError_retry": {
+    "message": "Try again."
+  },
+  "requestError_reattach": {
+    "message": "Remove the file and attach it again."
+  },
+  "requestError_attachmentCheckFailed": {
+    "message": "Could not check this attachment."
   },
   "error_label": {
     "message": "Error"
@@ -707,11 +1079,44 @@
   "error_friendlyGenericHint": {
     "message": "Try again in a moment, or open Health & diagnostics to inspect server health."
   },
+  "error_chatRequestScopeChangedSummary": {
+    "message": "The chat or its connection changed."
+  },
+  "error_chatRequestScopeChangedHint": {
+    "message": "Check your server and sign-in, then open the chat or draft you want to use."
+  },
   "error_providerUnavailableSummary": {
     "message": "Couldn't reach {{model}}."
   },
   "error_providerUnavailableSummaryGeneric": {
     "message": "Couldn't reach this model's provider."
+  },
+  "error_selectedModel": {
+    "message": "the selected model"
+  },
+  "error_providerKeySummary": {
+    "message": "The provider rejected the credentials for {{model}}."
+  },
+  "error_providerKeyHint": {
+    "message": "Check the provider key and its access to this model, then retry."
+  },
+  "error_openModelSettings": {
+    "message": "Open model settings"
+  },
+  "error_providerQuotaSummary": {
+    "message": "The provider reached a rate limit or quota for {{model}}."
+  },
+  "error_configuredProviderEndpoint": {
+    "message": "Configured provider endpoint"
+  },
+  "error_providerQuotaHint": {
+    "message": "Check the provider's quota or billing. For a temporary rate limit, retry later or switch models."
+  },
+  "error_unattributedKeySummary": {
+    "message": "An API key was rejected."
+  },
+  "error_unattributedKeyHint": {
+    "message": "Check the key used for this request, then retry."
   },
   "error_providerUnavailableHint": {
     "message": "Your tldw server is fine, but this model's provider didn't respond. Start the provider or switch models."
@@ -927,7 +1332,7 @@
     "message": "Search your knowledge base and context"
   },
   "commandPalette_toggleWebSearch": {
-    "message": "Toggle Web Search"
+    "message": "Toggle web search"
   },
   "commandPalette_toggleWebDesc": {
     "message": "Search the internet"
@@ -945,7 +1350,7 @@
     "message": "Toggle Sidebar"
   },
   "commandPalette_toggleSidebarDesc": {
-    "message": "Show or hide the chat sidebar"
+    "message": "Show or hide the sidebar"
   },
   "commandPalette_placeholder": {
     "message": "Search commands, settings, and prompts…"
@@ -977,17 +1382,47 @@
   "commandPalette_categoryRecent": {
     "message": "Recent"
   },
+  "commandPalette_categoryChats": {
+    "message": "Chats"
+  },
+  "commandPalette_categoryNotes": {
+    "message": "Notes"
+  },
+  "commandPalette_searchingContent": {
+    "message": "Searching chats and notes…"
+  },
+  "commandPalette_contentSearchFailed": {
+    "message": "Chats and notes could not be searched."
+  },
+  "commandPalette_chatSearchFailed": {
+    "message": "Could not search chats."
+  },
+  "commandPalette_noteSearchFailed": {
+    "message": "Could not search notes."
+  },
+  "commandPalette_someContentSearchFailed": {
+    "message": "Some content could not be searched."
+  },
+  "commandPalette_newNote": {
+    "message": "New note"
+  },
+  "commandPalette_untitledChat": {
+    "message": "Untitled chat"
+  },
+  "commandPalette_untitledNote": {
+    "message": "Untitled note"
+  },
   "featureHints_knowledge_title": {
-    "message": "Search your knowledge"
+    "message": "Search & Context"
   },
   "featureHints_knowledge_description": {
-    "message": "Open the knowledge search panel to find snippets and insert them into your chat."
+    "message": "Open Search & Context to find snippets and insert them into your chat."
   },
   "featureHints_moreTools_title": {
-    "message": "More tools available"
+    "message": "Tools"
   },
   "featureHints_moreTools_description": {
-    "message": "Access vision mode, image upload, quick ingest, and the full app."
+    "message": "Web search and MCP tools are under Tools; images, quick ingest and Open in full page are under More tools."
   },
   "featureHints_commandPalette_title": {
     "message": "Quick commands"
@@ -1003,6 +1438,45 @@
   },
   "chatSidebar_title": {
     "message": "Chats"
+  },
+  "undo_action": {
+    "message": "Undo"
+  },
+  "undo_dismiss": {
+    "message": "Dismiss"
+  },
+  "undo_failed": {
+    "message": "Couldn't restore. Try again."
+  },
+  "undo_restoredStatus": {
+    "message": "Restored."
+  },
+  "undo_restored": {
+    "message": "Restored successfully"
+  },
+  "undo_restoreFailed": {
+    "message": "Failed to restore"
+  },
+  "undo_restorePartial": {
+    "message": "Undo partly complete"
+  },
+  "undo_expired": {
+    "message": "This Undo window ended. Refresh the list to see the latest changes."
+  },
+  "undo_restoreItemsUnconfirmed": {
+    "message": "Some items were restored. Could not confirm the rest."
+  },
+  "undo_restoreItemsFailed_one": {
+    "message": "Could not restore {{count}} item."
+  },
+  "undo_restoreItemsFailed_other": {
+    "message": "Could not restore {{count}} items."
+  },
+  "chatSidebar_historyLandmark": {
+    "message": "Chat history"
+  },
+  "chatSidebar_menuTitle": {
+    "message": "Menu"
   },
   "chatSidebar_newChat": {
     "message": "New Chat"
@@ -1134,7 +1608,7 @@
     "message": "Opening sidebar to save note..."
   },
   "contextSaveToNotesDeliveryFailed": {
-    "message": "Could not open the sidebar to save this note. Check that the tldw Assistant sidebar is allowed on this site and try again."
+    "message": "Could not open the sidebar to save this note. Check that the tldw sidebar is allowed on this site and try again."
   },
   "hfSendPageRejected": {
     "message": "[tldw] Page send request rejected by tldw_server"
@@ -1152,25 +1626,25 @@
     "message": "[tldw] Something went wrong while sending this page to tldw_server. Check that your tldw_server and the extension are running, then try again."
   },
   "hfPullInProgress": {
-    "message": "[tldw Assistant] A model pull request is already in progress. Please wait for it to finish before starting another one."
+    "message": "[tldw] A model pull request is already in progress. Please wait for it to finish before starting another one."
   },
   "hfPullConfirm": {
-    "message": "[tldw Assistant] Do you want to send a request to your tldw_server to pull the \"$1\" model? This is independent of the huggingface.co website. Your server will start pulling the model after you confirm."
+    "message": "[tldw] Do you want to send a request to your tldw_server to pull the \"$1\" model? This is independent of the huggingface.co website. Your server will start pulling the model after you confirm."
   },
   "hfPullSending": {
-    "message": "[tldw Assistant] Sending a request to your tldw_server to pull \"$1\". Check the extension icon or your tldw_server logs for progress."
+    "message": "[tldw] Sending a request to your tldw_server to pull \"$1\". Check the extension icon or your tldw_server logs for progress."
   },
   "hfPullErrorWithDetail": {
-    "message": "[tldw Assistant] Failed to send a pull request for \"$1\": $2. Check Settings → tldw server and try again."
+    "message": "[tldw] Failed to send a pull request for \"$1\": $2. Check Settings → tldw server and try again."
   },
   "hfPullError": {
-    "message": "[tldw Assistant] Failed to send a pull request for \"$1\". Check Settings → tldw server and try again."
+    "message": "[tldw] Failed to send a pull request for \"$1\". Check Settings → tldw server and try again."
   },
   "hfPullSuccess": {
-    "message": "[tldw Assistant] Request sent to your tldw_server to pull \"$1\". Monitor the extension icon or tldw_server logs for status."
+    "message": "[tldw] Request sent to your tldw_server to pull \"$1\". Monitor the extension icon or tldw_server logs for status."
   },
   "hfPullException": {
-    "message": "[tldw Assistant] Something went wrong while sending a pull request for \"$1\" to your tldw_server. Check that your tldw_server and the extension are running, then try again."
+    "message": "[tldw] Something went wrong while sending a pull request for \"$1\" to your tldw_server. Check that your tldw_server and the extension are running, then try again."
   },
   "stepLabel": {
     "message": "Welcome"
@@ -1320,7 +1794,7 @@
     "message": "No active tab found for contextual action."
   },
   "contextCopilotPopupDeliveryFailed": {
-    "message": "Could not open the contextual popup. Check that tldw Assistant is allowed on this site and try again."
+    "message": "Could not open the contextual popup. Check that tldw is allowed on this site and try again."
   },
   "popupStop": {
     "message": "Stop"
@@ -1447,6 +1921,63 @@
   },
   "help_tutorialsHint": {
     "message": "Complete tutorials to learn the interface"
+  },
+  "help_glossary": {
+    "message": "Glossary"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Chat"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "A series of messages between you and a model."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Temporary chat"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "A chat that stays out of your chat history."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Saved"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "The app stored your latest changes on this device or on the server."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Tag"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "A label you add to make related notes or chats easier to find."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Character"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "A role with instructions that shape how the model replies."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Avatar"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "The artwork shown for a character."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Knowledge"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Sources you can search and use to support answers."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Search & Context"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "The panel where you find sources and choose what the model can read in a chat."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Compare models"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "On the full chat page, send the same message to several models and compare their replies."
   },
   "shortcuts_title": {
     "message": "Keyboard Shortcuts"
@@ -2056,6 +2587,12 @@
   "shortcuts_searchThread": {
     "message": "Search this conversation"
   },
+  "shortcuts_navigateChatTurns": {
+    "message": "Previous or next message (focus Chat messages)"
+  },
+  "shortcuts_switchModel": {
+    "message": "Switch model"
+  },
   "shortcuts_toggleArtifacts": {
     "message": "Toggle artifacts panel (when available)"
   },
@@ -2126,17 +2663,44 @@
   "chatSidebar_groups_older": {
     "message": "Older"
   },
-  "chatSidebar_movedToTrash": {
-    "message": "Moved to Trash"
+  "chatSidebar_movedChatToTrash": {
+    "message": "Moved \"{{title}}\" to Trash."
   },
-  "chatSidebar_undoTrash": {
-    "message": "Undo"
+  "chatSidebar_movedChatsToTrash_one": {
+    "message": "Moved {{count}} chat to Trash."
+  },
+  "chatSidebar_movedChatsToTrash_other": {
+    "message": "Moved {{count}} chats to Trash."
+  },
+  "chatSidebar_moveToTrashProgress": {
+    "message": "Moved {{deleted}} of {{total}} chats to Trash."
+  },
+  "chatSidebar_permanentDeleteProgress": {
+    "message": "Permanently deleted {{deleted}} of {{total}} chats."
+  },
+  "chatSidebar_undoPartialRestored": {
+    "message": "Restored {{restored}} of {{total}} chats."
+  },
+  "chatSidebar_undoNamedUnconfirmed": {
+    "message": "Could not confirm the restore of \"{{title}}\"."
+  },
+  "chatSidebar_stillInTrashNamed": {
+    "message": "\"{{title}}\" is still in Trash."
+  },
+  "chatSidebar_stillInTrash_one": {
+    "message": "{{count}} chat is still in Trash."
+  },
+  "chatSidebar_stillInTrash_other": {
+    "message": "{{count}} chats are still in Trash."
   },
   "chatSidebar_viewTrash": {
     "message": "View Trash"
   },
   "chatSidebar_permanentlyDeleted": {
     "message": "Chat permanently deleted."
+  },
+  "chatSidebar_chatsPermanentlyDeleted": {
+    "message": "Chats permanently deleted."
   },
   "chatSidebar_noSearchMatches": {
     "message": "No chats match “{{query}}”"
@@ -2198,6 +2762,12 @@
   "codeCopied": {
     "message": "Copied"
   },
+  "copyFailed": {
+    "message": "Couldn't copy"
+  },
+  "copyFailedHint": {
+    "message": "Select the text and copy it with Ctrl+C (⌘C on a Mac)."
+  },
   "table_scrollForMore": {
     "message": "Scroll for more columns →"
   },
@@ -2221,5 +2791,113 @@
   },
   "regenerateMessage_failed": {
     "message": "We could not confirm the new reply. Your original exchange and draft are kept. Reload this chat and review recovery before regenerating again."
+  },
+  "chatSidebar_chatSettings": {
+    "message": "Chat settings"
+  },
+  "chatSidebar_addToFolder": {
+    "message": "Add to folder…"
+  },
+  "chatSidebar_exportMarkdown": {
+    "message": "Markdown"
+  },
+  "chatSidebar_exportJson": {
+    "message": "JSON"
+  },
+  "chatSidebar_exportSuccess": {
+    "message": "Chat exported."
+  },
+  "chatSidebar_exporting": {
+    "message": "Exporting chat…"
+  },
+  "chatSidebar_exportTooLarge": {
+    "message": "This chat is too large to export here. Use Chatbooks to export it."
+  },
+  "saveToNotesUnavailable": {
+    "message": "Notes isn't available on this server."
+  },
+  "openNote": {
+    "message": "Open note"
+  },
+  "back": {
+    "message": "Back"
+  },
+  "clear": {
+    "message": "Clear"
+  },
+  "disabled": {
+    "message": "Disabled"
+  },
+  "enabled": {
+    "message": "Enabled"
+  },
+  "no": {
+    "message": "No"
+  },
+  "yes": {
+    "message": "Yes"
+  },
+  "pagination_itemsPerPage": {
+    "message": "{{count}} / page"
+  },
+  "relativeTime_inMinutesShort": {
+    "message": "in {{count}}m"
+  },
+  "relativeTime_inHoursShort": {
+    "message": "in {{count}}h"
+  },
+  "relativeTime_inDaysShort": {
+    "message": "in {{count}}d"
+  },
+  "relativeTime_minutesAgo_one": {
+    "message": "{{count}} minute ago"
+  },
+  "relativeTime_minutesAgo_other": {
+    "message": "{{count}} minutes ago"
+  },
+  "relativeTime_hoursAgo_one": {
+    "message": "{{count}} hour ago"
+  },
+  "relativeTime_hoursAgo_other": {
+    "message": "{{count}} hours ago"
+  },
+  "relativeTime_daysAgo_one": {
+    "message": "{{count}} day ago"
+  },
+  "relativeTime_daysAgo_other": {
+    "message": "{{count}} days ago"
+  },
+  "relativeTime_inMinutes_one": {
+    "message": "in {{count}} minute"
+  },
+  "relativeTime_inMinutes_other": {
+    "message": "in {{count}} minutes"
+  },
+  "relativeTime_inHours_one": {
+    "message": "in {{count}} hour"
+  },
+  "relativeTime_inHours_other": {
+    "message": "in {{count}} hours"
+  },
+  "relativeTime_inDays_one": {
+    "message": "in {{count}} day"
+  },
+  "relativeTime_inDays_other": {
+    "message": "in {{count}} days"
+  },
+  "reasoning_edit": {
+    "message": "Edit thinking"
+  },
+  "reasoning_invalidEdit": {
+    "message": "Enter thinking text and keep any thinking tags balanced."
+  },
+  "modelSettings_conversation_instructionsElsewhere": {
+    "message": "Instructions are set in their own window."
+  },
+  "modelSettings_conversation_editInInstructions": {
+    "message": "Edit in Instructions"
+  },
+  "modelSettings_scopeHelpChat": {
+    "message": "Temperature, top-p, top-k and penalties are saved with this chat; Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately; conversation controls save separately to this chat."
   }
 }

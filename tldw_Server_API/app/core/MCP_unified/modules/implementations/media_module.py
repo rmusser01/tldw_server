@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
+from fastapi import HTTPException
 from loguru import logger
 
 from ....DB_Management.db_path_utils import DatabasePaths
@@ -1403,6 +1404,16 @@ class MediaModule(BaseModule):
                 allowed_media_ids=media_ids_filter,
                 query_vector=query_vector,
             )
+        except HTTPException as exc:
+            from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
+            if not is_embeddings_refusal(exc):
+                raise
+            # An admin denial or a bad embeddings configuration: the client gets the code as an authorization error.
+            detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+            code = str(detail.get("error_code") or "provider_request_invalid")
+            logger.bind(error_code=code).warning("MCP semantic media search refused by the embeddings runtime")
+            raise PermissionError(f"{code}: {detail.get('message') or ''}".rstrip()) from None
         except _MEDIA_MODULE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"Semantic retrieval failed, falling back to empty set: {exc}")
             docs = []

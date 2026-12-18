@@ -318,3 +318,52 @@ def test_persona_optional_target_normalization_remains_valid_and_idempotent(
         {"target_id": f"{kind}-only", kind: payload}
     ]
     assert recipe.normalize_run_config(normalized) == normalized  # nosec B101 - pytest contract assertion
+
+
+@pytest.mark.parametrize(
+    ("config", "rows", "error"),
+    [
+        ({"personas": [{"id": "same"}, {"id": "same"}]}, None, "target"),
+        (
+            {"targets": [{"target_id": " x ", "persona": {"id": "p"}}, {"target_id": "x", "character": {"id": "c"}}]},
+            None,
+            "target",
+        ),
+        (None, [{"case_id": " x "}, {"scenario_id": "x"}], "case"),
+        (None, [{"expected_candidate_id": "unknown"}], "candidate"),
+        (None, [{"expected_candidate_id": "", "candidates": [{"id": ""}]}], "candidate"),
+        (None, [{"expected_candidate_id": "x", "candidates": [{"id": "x"}, {"candidate_id": " x "}]}], "candidate"),
+    ],
+)
+def test_duplicate_or_unobservable_identity_fails_validation(config, rows, error):
+    recipe = get_builtin_recipe_registry().get_recipe("persona_dialogue_tree_robustness")
+    base = _scenario_dataset()[0]
+    samples = [dict(base, **row) for row in rows] if rows else [base]
+    if rows:
+        for sample, row in zip(samples, rows, strict=True):
+            if "scenario_id" in row:
+                sample.pop("case_id", None)
+    result = recipe.validate_dataset(samples, run_config=config or _run_config())
+    assert not result["valid"]
+    assert error in " ".join(result["errors"]).lower()
+
+
+@pytest.mark.parametrize("part", ["targets", "scenarios", "candidates"])
+def test_excess_cardinality_before_collection_iteration(monkeypatch, part):
+    class NoIteration(list):
+        def __iter__(self):
+            pytest.fail(f"iterated rejected {part}")
+
+    monkeypatch.setenv("EVALUATIONS_PERSONA_DIALOGUE_MAX_WORK", "3")
+    config = {"persona": {"id": "a"}}
+    rows = _scenario_dataset()
+    if part == "targets":
+        config = {"targets": NoIteration([{}] * 4)}
+    elif part == "scenarios":
+        rows = NoIteration(rows * 4)
+    else:
+        rows[0]["candidates"] = NoIteration([{}] * 3)
+    with pytest.raises(ValueError, match="3"):
+        get_builtin_recipe_registry().get_recipe("persona_dialogue_tree_robustness").validate_dataset(
+            rows, run_config=config
+        )

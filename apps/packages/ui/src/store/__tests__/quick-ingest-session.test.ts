@@ -12,6 +12,27 @@ describe("quick ingest session store", () => {
     sessionStorage.clear()
   })
 
+  it.each([
+    [423, "account_locked", { code: "account_locked" }],
+    [423, "resource_locked", {}],
+    [401, "account_locked", {}],
+  ] as const)("retains only the confirmed account lock from an extract-only error (%i, %s)", (httpStatus, code, expected) => {
+    const store = createQuickIngestSessionStore()
+    store.getState().setAuthority("verified-test-owner")
+    store.getState().createDraftSession()
+    store.getState().upsertSession({ results: [{
+      id: "source", type: "html", status: "error", omitDataOnReload: true, httpStatus,
+      data: { code, content: "private extracted text" },
+    }] })
+
+    const restored = createQuickIngestSessionStore()
+    restored.getState().setAuthority("verified-test-owner")
+    const [item] = restored.getState().session!.results
+    expect(item.httpStatus).toBe(httpStatus)
+    expect(item.data).toEqual(expected)
+    expect(sessionStorage.getItem(STORAGE_KEY)).not.toContain("private extracted text")
+  })
+
   it("persists a hidden completed session and rehydrates it in the same tab", () => {
     const store = createQuickIngestSessionStore()
     store.getState().setAuthority("verified-test-owner")

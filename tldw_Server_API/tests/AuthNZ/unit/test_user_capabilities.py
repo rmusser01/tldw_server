@@ -37,6 +37,8 @@ READS = {
     [
         ([], ["user"], False),
         ([], ["admin"], True),
+        (["users.read"], ["super_admin"], False),
+        (["users.read"], ["user"], False),
         (["*"], ["user"], True),
         (["system.configure"], ["user"], False),
     ],
@@ -58,6 +60,7 @@ def test_audio_diagnostic_capability_matches_server_admin_guard(
 
     assert capabilities.status_code == 200
     assert capabilities.json()["can_run_audio_diagnostics"] is expected
+    assert capabilities.json()["can_access_admin"] is expected
     assert protected.status_code == (200 if expected else 403)
 
 
@@ -87,7 +90,7 @@ def app(monkeypatch):
         list_user_notifications=Mock(return_value=[]),
         count_user_notifications=Mock(return_value=0),
     )
-    monkeypatch.setattr(notifications, "RemindersService", Mock())
+    monkeypatch.setattr("tldw_Server_API.app.core.Reminders.reminders_service.RemindersService", Mock())
     application.dependency_overrides[monitoring.get_topic_monitoring_db] = lambda: SimpleNamespace(
         list_alerts=Mock(return_value=[]),
     )
@@ -125,7 +128,10 @@ def test_decisions_match_real_protected_read_routes(app, permissions, roles, adm
         response = client.get("/api/v1/users/me/capabilities?user_id=99")
         assert response.status_code == 200
         assert response.headers["cache-control"] == "no-store"
-        assert response.json() == {"user_id": 7, **dict(zip(READS, expected)), "can_run_audio_diagnostics": expected_audio}
+        assert response.json() == {
+            "user_id": 7, **dict(zip(READS, expected)),
+            "can_run_audio_diagnostics": expected_audio, "can_access_admin": expected_audio,
+        }
         for capability, allowed in zip(READS, expected):
             protected = client.get(READS[capability])
             assert protected.status_code == (200 if allowed else 403), protected.text
@@ -144,7 +150,7 @@ def test_requires_authentication(app):
 @pytest.mark.parametrize("error", [HTTPException(status_code=503, detail="unavailable"), RuntimeError("guard failed")])
 def test_unexpected_guard_failure_is_not_a_denied_capability(app, monkeypatch, error):
     app.dependency_overrides[get_auth_principal] = lambda: AuthPrincipal(kind="user", user_id=7)
-    monkeypatch.setattr(users, "RequirePermission", lambda _permission: AsyncMock(side_effect=error), raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.RequirePermission", lambda _permission: AsyncMock(side_effect=error), raising=False)
     with TestClient(app, raise_server_exceptions=False) as client:
         response = client.get("/api/v1/users/me/capabilities")
     assert response.status_code == getattr(error, "status_code", 500)

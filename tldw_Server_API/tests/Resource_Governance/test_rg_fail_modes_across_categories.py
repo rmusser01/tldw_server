@@ -414,7 +414,8 @@ async def test_a_connection_redis_closed_while_idle_does_not_start_the_cooldown(
     from tldw_Server_API.app.core.Resource_Governance import governor_redis
 
     async with _redis_that_closes_its_first_connection() as address:
-        raw = aioredis.from_url(f"redis://{address}", socket_timeout=1)
+        # The stand-in speaks RESP2 only; redis-py 8.2 otherwise opens with HELLO 3 and expects a map back.
+        raw = aioredis.from_url(f"redis://{address}", socket_timeout=1, protocol=2)
         client = governor_redis._stop_calling_redis_while_unreachable(raw, cooldown_s=10)
         assert await client.ping()  # the connection the stand-in then closes
         await asyncio.sleep(0.05)

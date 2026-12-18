@@ -2,7 +2,7 @@ import React from "react";
 import { useTranslation } from "react-i18next";
 import {
   useInfiniteQuery,
-  useQuery,
+  useQueries,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useLiveQuery } from "dexie-react-hooks";
@@ -314,38 +314,51 @@ export function LocalChatList({
     retry: false,
     refetchOnWindowFocus: false,
   });
-  const rows = React.useMemo(() => {
+  const { rows, previewPages } = React.useMemo(() => {
     const unique = new Map<string, HistoryInfo>();
-    for (const page of history.data?.pages ?? [])
+    const previewPages: string[][] = [];
+    for (const page of history.data?.pages ?? []) {
+      const ids: string[] = [];
       for (const row of page.histories) {
         if (
           scope &&
           isReadableOnDeviceHistory(row, scope, readOptions, query) &&
           !unique.has(row.id)
-        )
+        ) {
           unique.set(row.id, row);
+          ids.push(row.id);
+        }
       }
-    return [...unique.values()];
+      if (ids.length) previewPages.push(ids);
+    }
+    return { rows: [...unique.values()], previewPages };
   }, [history.data, scope, readOptions, query]);
-  const ids = rows.map((row) => row.id);
-  const metadata = useQuery({
-    queryKey: ["historyMetadata", "on-device", profileId, ownerKey, ids],
-    enabled: !!scope && ids.length > 0,
-    queryFn: async () => {
-      if (!scope?.isCurrent())
-        throw new Error("on_device_history_scope_changed");
-      const value = await pageAssistDatabase.getHistoriesWithMetadata(
-        ids,
-        scope,
-        { includeCachedServerChats },
-      );
-      if (!scope.isCurrent())
-        throw new Error("on_device_history_scope_changed");
-      return value;
-    },
-    retry: false,
-    refetchOnWindowFocus: false,
+  const previewQueries = useQueries({
+    queries: previewPages.map((ids) => ({
+      queryKey: ["historyMetadata", "on-device", profileId, ownerKey, includeCachedServerChats, ids],
+      queryFn: async () => {
+        if (!scope?.isCurrent())
+          throw new Error("on_device_history_scope_changed");
+        const value = await pageAssistDatabase.getHistoriesWithMetadata(
+          ids,
+          scope,
+          { includeCachedServerChats },
+        );
+        if (!scope.isCurrent())
+          throw new Error("on_device_history_scope_changed");
+        return value;
+      },
+      retry: false,
+      refetchOnWindowFocus: false,
+    })),
   });
+  const excerpts = new Map<string, string>();
+  for (const page of previewQueries) {
+    page.data?.forEach(({ lastMessage }, id) => {
+      if (lastMessage) excerpts.set(id, lastMessage.content);
+    });
+  }
+  const failedPreviews = previewQueries.filter((page) => page.isError);
   const load = useLoadLocalConversation(
     { ...loadDependencies, setSelectedModel, setSystemPrompt },
     {
@@ -762,9 +775,8 @@ export function LocalChatList({
             {group.items.map((row) => {
               const title =
                 row.title || t("common:untitled", { defaultValue: "Untitled" });
-              const excerpt = metadata.data
-                ?.get(row.id)
-                ?.lastMessage?.content.replace(/[#*_`~\[\]]/g, "")
+              const excerpt = excerpts.get(row.id)
+                ?.replace(/[#*_`~\[\]]/g, "")
                 .slice(0, 90);
               return (
                 <button
@@ -878,7 +890,7 @@ export function LocalChatList({
               : history.refetch());
           },
         )}
-      {metadata.isError &&
+      {failedPreviews.length > 0 &&
         rows.length > 0 &&
         error(
           t("common:chatSidebar.local.previewError", {
@@ -886,7 +898,7 @@ export function LocalChatList({
               "Message previews are unavailable. You can still open a chat.",
           }),
           () => {
-            void metadata.refetch();
+            for (const page of failedPreviews) void page.refetch();
           },
         )}
       {selectionFailed && (

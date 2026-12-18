@@ -687,12 +687,14 @@ describe("ChatbooksPlaygroundPage OpenWebUI import mode", () => {
         }
       ]
     })
-    tldwClientMock.getChatbookImportJob.mockResolvedValueOnce({
-      job_id: "import-job-1",
-      status: "completed",
-      chatbook_name: "OpenWebUI import",
-      completed_at: "2026-07-09T12:00:03Z",
-      metadata: { source_format: "openwebui_db" }
+    tldwClientMock.listChatbookImportJobs.mockResolvedValueOnce({
+      jobs: [{
+        job_id: "import-job-1",
+        status: "completed",
+        chatbook_name: "OpenWebUI import",
+        completed_at: "2026-07-09T12:00:03Z",
+        metadata: { source_format: "openwebui_db" }
+      }]
     })
     tldwClientMock.listOpenWebUIImportScopes.mockResolvedValueOnce({
       scopes: [

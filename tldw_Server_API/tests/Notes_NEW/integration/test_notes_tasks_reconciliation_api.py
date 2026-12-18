@@ -11,12 +11,16 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
+from tldw_Server_API.app.api.v1.endpoints.notes_tasks import router as tasks_router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Notes_Tasks.models import TaskActor
+from tldw_Server_API.app.core.Notes_Tasks.service import NotesTaskService
 
 pytestmark = pytest.mark.integration
 
-TASK_OWNER_USER_ID = "notes_tasks_api_user"
+TASK_OWNER_USER_ID = "1"
 TASK_DATASET_ID = "local-unbound"
 
 
@@ -43,6 +47,7 @@ def notes_tasks_client(tmp_path: Path) -> Generator[tuple[TestClient, Characters
         return db
 
     fastapi_app = FastAPI()
+    fastapi_app.include_router(tasks_router, prefix="/api/v1/notes")
     fastapi_app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
     fastapi_app.dependency_overrides[get_request_user] = override_user
     fastapi_app.dependency_overrides[get_chacha_db_for_user] = override_db_dep
@@ -390,3 +395,73 @@ def test_note_create_update_and_conflict_reconcile_tasks_after_successful_saves(
     tasks_after_conflict = _tasks_by_text(db, note_id)
     assert tasks_after_conflict["Alpha"]["status"] == "done"
     assert tasks_after_conflict["Beta"]["status"] == "open"
+
+
+def test_bounded_sweeps_unlink_removed_checklists_after_out_of_band_edits(
+    notes_tasks_client: tuple[TestClient, CharactersRAGDB],
+) -> None:
+    client, db = notes_tasks_client
+    task_ids = set()
+    note_ids = set()
+    for name in ("Alpha", "Beta"):
+        created = client.post("/api/v1/notes/", json={"title": name, "content": f"* [ ] {name}"})
+        assert created.status_code == 201, created.text  # nosec B101
+        note = created.json()
+        note_ids.add(note["id"])
+        task_ids.add(_tasks_by_text(db, note["id"])[name]["id"])
+        db.update_note(note["id"], {"content": "Checklist removed"}, expected_version=note["version"])
+
+    def list_live() -> dict:
+        response = client.get("/api/v1/notes/tasks", params={"projection_status": "live"})
+        assert response.status_code == 200, response.text  # nosec B101
+        return response.json()
+
+    before = list_live()
+    assert before["reconciliation"]["status"] == "incomplete"  # nosec B101
+    assert before["reconciliation"]["remaining_stale_notes"] == 2  # nosec B101
+    assert {task["id"] for task in before["tasks"]} == task_ids  # nosec B101
+    scope = {"owner_user_id": TASK_OWNER_USER_ID, "dataset_id": TASK_DATASET_ID}
+    assert {row["id"] for row in db.candidate_notes_for_task_discovery(**scope)} == note_ids  # nosec B101
+    service = NotesTaskService()
+    actor = TaskActor(actor_type="system", actor_id="sweep")
+    for remaining in (1, 0):
+        result = service.reconcile_stale_notes(db=db, owner_user_id=TASK_OWNER_USER_ID, limit=1, actor=actor)
+        assert (result.processed_notes, result.remaining_stale_notes) == (1, remaining)  # nosec B101
+        assert result.results[0].unlinked_count == 1  # nosec B101
+        assert result.results[0].note_id in note_ids  # nosec B101
+        reported = list_live()
+        assert reported["reconciliation"]["remaining_stale_notes"] == remaining  # nosec B101
+        assert len(reported["tasks"]) == remaining  # nosec B101
+
+    assert reported["reconciliation"]["status"] == "clean"  # nosec B101
+    repeat = service.reconcile_stale_notes(db=db, owner_user_id=TASK_OWNER_USER_ID, limit=1, actor=actor)
+    assert repeat.processed_notes == repeat.remaining_stale_notes == 0  # nosec B101
+    detached = db.list_tasks(**scope, projection_status="unlinked")
+    assert {task["id"] for task in detached} == task_ids  # nosec B101
+
+
+def test_postgres_removed_checklist_is_discovered_only_in_its_bound_dataset(pg_database_config: DatabaseConfig) -> None:
+    from tldw_Server_API.tests.Notes_NEW.integration.test_notes_tasks_postgres_compatibility import _bound_task_graph
+
+    owner = "960009"
+    backend, db, service, note, task, target = _bound_task_graph(pg_database_config, owner=owner)
+    try:
+        scope = {"owner_user_id": owner, "dataset_id": target}
+        task_id = task["id"]
+        assert db.task_store.list_live_projected_tasks(**scope, note_id=note) == [{  # nosec B101
+            "task": db.get_task(**scope, task_id=task_id),
+            "projection": db.get_task_projection(**scope, task_id=task_id),
+        }]
+        version = int(db.get_note_by_id(note)["version"])
+        db.update_note(note, {"content": "Checklist removed"}, expected_version=version)
+        assert db.count_candidate_notes_for_task_discovery(**scope, note_id=note) == 1  # nosec B101
+        assert db.count_candidate_notes_for_task_discovery(  # nosec B101
+            owner_user_id=owner, dataset_id=TASK_DATASET_ID, note_id=note,
+        ) == 0
+        result = service.reconcile_stale_notes(db=db, owner_user_id=owner, limit=1, actor=TaskActor(actor_type="system"))
+        assert (result.processed_notes, result.remaining_stale_notes) == (1, 0)  # nosec B101
+        assert result.results[0].unlinked_task_ids == [task_id]  # nosec B101
+        assert db.get_task(**scope, task_id=task_id)["projection_status"] == "unlinked"  # nosec B101
+    finally:
+        db.close_all_connections()
+        backend.get_pool().close_all()

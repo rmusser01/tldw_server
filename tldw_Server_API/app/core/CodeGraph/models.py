@@ -85,6 +85,17 @@ class WorkspaceResolution:
 
 
 @dataclass(frozen=True)
+class CachedExtraction:
+    """Persisted inputs of an atomically published per-file graph."""
+
+    generation: str
+    stat_key: str
+    imports: str
+    content_hash: str
+    status: str
+
+
+@dataclass(frozen=True)
 class IndexedFile:
     """Persisted file inventory row for a workspace-relative source file."""
 

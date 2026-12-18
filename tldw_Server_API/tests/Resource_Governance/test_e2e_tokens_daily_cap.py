@@ -84,7 +84,6 @@ async def _init_authnz_sqlite(db_path, monkeypatch) -> None:
         import tldw_Server_API.app.core.Usage.usage_tracker as _ut
 
         _ut._tokens_daily_ledger = None  # type: ignore[attr-defined]
-        _ut._tokens_legacy_backfill_done = set()  # type: ignore[attr-defined]
     except Exception:
         _ = None
 
@@ -197,7 +196,7 @@ async def test_e2e_chat_tokens_daily_cap_denies(monkeypatch, tmp_path, rg_backen
             False,
         )
 
-    monkeypatch.setattr(chat_ep, "build_context_and_messages", _stub_build_context_and_messages, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.build_context_and_messages", _stub_build_context_and_messages, raising=False)
 
     try:
         with _with_rg_middleware(app):
@@ -255,27 +254,24 @@ async def test_e2e_embeddings_tokens_daily_cap_denies(monkeypatch, tmp_path, rg_
     _reset_rg_state(app)
 
     # Patch embeddings execution to avoid external dependencies.
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as _emb_ep
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
+    import tldw_Server_API.app.core.Embeddings.engine_execution as emb_engine
 
     cache_scope_sensitive_values: list[bool] = []
 
-    async def _fake_create_embeddings_batch_async(
-        *,
-        texts,
-        provider,
-        model_id=None,
-        dimensions=None,
-        api_key=None,
-        api_url=None,
-        metadata=None,
-        cache_scope_sensitive: bool = False,
-    ):
-        _ = (provider, model_id, dimensions, api_key, api_url, metadata)
-        cache_scope_sensitive_values.append(cache_scope_sensitive)
+    async def _fake_provider(texts, provider, model_id, config, metadata=None, dimensions=None):
+        _ = (provider, model_id, metadata, dimensions)
+        cache_scope_sensitive_values.append(config.get("_runtime_credentials_private"))
         return [[0.0, 0.0, 0.0] for _t in (texts or [])]
 
-    monkeypatch.setattr(_emb_ep, "EMBEDDINGS_AVAILABLE", True, raising=False)
-    monkeypatch.setattr(_emb_ep, "create_embeddings_batch_async", _fake_create_embeddings_batch_async, raising=False)
+    monkeypatch.setattr(emb_engine, "EMBEDDINGS_AVAILABLE", True)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", _fake_provider)
+
+    async def _cache_miss(_key):
+        return None
+
+    # Both backend params embed the same text in one process; a cached vector would skip the provider call.
+    monkeypatch.setattr(emb_runtime.embedding_cache, "get", _cache_miss)
 
     body = {
         "model": "text-embedding-3-small",

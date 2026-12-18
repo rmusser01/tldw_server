@@ -173,7 +173,7 @@ async def test_concurrent_sse_helpers_keep_transport_failures_bounded_and_isolat
 async def test_real_openai_401_and_403_refresh_certificates_are_isolated(monkeypatch):
     import httpx
 
-    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+    from tldw_Server_API.app.core.Chat import completion_stream_response as stream_response
     from tldw_Server_API.app.core.Chat.Chat_Deps import SanitizedProviderStreamError
     from tldw_Server_API.app.core.LLM_Calls.providers import openai_adapter
     from tldw_Server_API.app.core.LLM_Calls.providers.openai_adapter import OpenAIAdapter
@@ -231,7 +231,7 @@ async def test_real_openai_401_and_403_refresh_certificates_are_isolated(monkeyp
             "api_key": str(status_code),
             "stream": True,
         }
-        wrapped = chat_endpoint._sanitize_provider_stream_call(
+        wrapped = stream_response._sanitize_provider_stream_call(
             lambda: OpenAIAdapter().stream(request),
             state,
         )()
@@ -672,7 +672,7 @@ async def test_registered_openai_stream_disconnect_drains_blocked_read_before_ru
     """Repeated disconnect cancellation cannot outlive a sync provider read."""
     from starlette.responses import StreamingResponse
 
-    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+    from tldw_Server_API.app.core.Chat import completion_stream_response as stream_response
     from tldw_Server_API.app.core.Chat.bounded_daemon import BoundedDaemonPool
     from tldw_Server_API.app.core.LLM_Calls import bounded_daemon as bounded_daemon_module
     from tldw_Server_API.app.core.LLM_Calls.adapter_registry import ChatProviderRegistry
@@ -737,7 +737,7 @@ async def test_registered_openai_stream_disconnect_drains_blocked_read_before_ru
             }
         )
     )
-    chat_endpoint._attach_credential_runtime_cleanup(
+    stream_response._attach_credential_runtime_cleanup(
         response,
         Runtime(),  # type: ignore[arg-type]
         sanitize_provider_errors=False,

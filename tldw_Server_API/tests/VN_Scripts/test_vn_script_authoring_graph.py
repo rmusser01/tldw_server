@@ -611,6 +611,9 @@ def test_service_graph_methods_require_ownership(chacha_db: CharactersRAGDB) -> 
         other_service.get_draft_graph(script["id"])
 
     with pytest.raises(ValueError, match="script_not_found"):
+        other_service.build_stored_draft_graph(owner_service.get_script_with_draft(script["id"]))
+
+    with pytest.raises(ValueError, match="script_not_found"):
         other_service.preview_draft_graph(script["id"], _program())
 
 

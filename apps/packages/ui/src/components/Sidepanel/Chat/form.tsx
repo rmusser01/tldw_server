@@ -1,4 +1,6 @@
 import { useModelPickerOpenRequests } from "./useModelPickerOpenRequests"
+import { useSidepanelOpenFullPage } from "./hooks/useSidepanelOpenFullPage"
+import { composerShortcutHint } from "@/components/Option/Playground/composer-shortcut-hint"
 import { isSavedRoleplayConversation } from "@/hooks/chat/roleplay-resume-source"
 import { captureChatDispatchSource } from "@/hooks/chat/chat-dispatch-source"
 import { resolveModelSelectorSelection, type ModelSelectorDescriptor } from "@/hooks/playground/modelSelectorUtils"
@@ -25,8 +27,6 @@ import React from "react"
 import useDynamicTextareaSize from "~/hooks/useDynamicTextareaSize"
 import { useMessage } from "~/hooks/useMessage"
 import {
-  Checkbox,
-  Dropdown,
   Input,
   InputNumber,
   Modal,
@@ -38,6 +38,8 @@ import {
   Tooltip,
   message
 } from "antd"
+import { MenuButton } from "@/components/a11y/MenuButton"
+import { menuCheckboxItem } from "@/components/a11y/menu-checkbox-item"
 import { SidepanelPersistenceSwitch } from "./SidepanelPersistenceSwitch"
 import { useWebUI } from "~/store/webui"
 import { defaultEmbeddingModelForRag } from "~/services/tldw-server"
@@ -68,7 +70,7 @@ import { getIsSimpleInternetSearch } from "@/services/search"
 import { useStorage } from "@plasmohq/storage/hook"
 import { useSttSettings } from "@/hooks/useSttSettings"
 import { useVoiceChatSettings } from "@/hooks/useVoiceChatSettings"
-import { useVoiceChatStream } from "@/hooks/useVoiceChatStream"
+import { useBoundVoiceChatStream } from "@/hooks/useBoundVoiceChatStream"
 import { useVoiceChatMessages } from "@/hooks/useVoiceChatMessages"
 import { useComposerEvents } from "@/hooks/useComposerEvents"
 import { appendDictationTranscript } from "@/components/Chat/composer/utils"
@@ -95,7 +97,7 @@ import { useComposerAttachments } from "@/components/Chat/composer/hooks/useComp
 import { useSlashCommands, type SlashCommandItem } from "@/hooks/useSlashCommands"
 import { useTabMentions, type TabInfo } from "~/hooks/useTabMentions"
 import { useDeferredComposerInput } from "@/hooks/playground"
-import { KnowledgePanel } from "@/components/Knowledge"
+import { SidepanelKnowledgeSheet } from "./SidepanelKnowledgeSheet"
 import { ChatQueuePanel } from "@/components/Common/ChatQueuePanel"
 import { ModelSelect, type ModelSelectHandle } from "@/components/Common/ModelSelect"
 import { useSidepanelStartupModel } from "./hooks/useSidepanelStartupModel"
@@ -110,11 +112,12 @@ import { PromptAssistComposerAction } from "@/components/Chat/composer/PromptAss
 import { ContextChips } from "@/components/Sidepanel/Chat/ContextChips"
 import { SlashCommandMenu } from "@/components/Sidepanel/Chat/SlashCommandMenu"
 import { MentionsMenu, type MentionMenuItem } from "@/components/Sidepanel/Chat/MentionsMenu"
+import { useComposerCombobox } from "@/hooks/useComposerCombobox"
 import {
   shouldEnableOptionalResource,
   useChatSurfaceCoordinatorStore
 } from "@/store/chat-surface-coordinator"
-import { ModelParamsPanel } from "@/components/Sidepanel/Chat/ModelParamsPanel"
+import { SidepanelRuntimeChip } from "./SidepanelRuntimeChip"
 import { CurrentChatModelSettings } from "@/components/Common/Settings/CurrentChatModelSettings"
 import { ActorPopout } from "@/components/Common/Settings/ActorPopout"
 import { DocumentGeneratorDrawer } from "@/components/Common/Playground/DocumentGeneratorDrawer"
@@ -127,9 +130,9 @@ import {
 import { ConnectionPhase } from "@/types/connection"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus"
+import { useLegacyTtsSelection } from "@/hooks/useTtsCatalogScope"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import {
-  normalizeVoiceConversationRuntimeError,
   isVoiceConversationAuthReady,
   resolveVoiceConversationAvailability,
   resolveVoiceConversationTtsConfig,
@@ -177,6 +180,12 @@ import {
 } from "@/utils/chat-model-availability"
 import { createSafeStorage } from "@/utils/safe-storage"
 import {
+  describeAttachmentCheckError,
+  describeChatRequestError,
+  describeVoiceConversationError,
+  describeVoiceConversationWarning
+} from "@/utils/server-error-message"
+import {
   isFreshChatState,
   resolveCharacterSelectionId,
   shouldApplyDefaultCharacter,
@@ -190,7 +199,7 @@ import {
 import { useComposerEnabledPreference } from "@/components/Chat/composer/hooks/useComposerEnabledPreference"
 import { browser } from "wxt/browser"
 import type { Character } from "@/types/character"
-import type { QueuedRequest } from "@/utils/chat-request-queue"
+import { QueuedRequestBlockedError, type QueuedRequest } from "@/utils/chat-request-queue"
 import { AudioSourcePicker } from "@/components/Common/AudioSourcePicker"
 import { CharacterControlsSheet } from "@/components/Sidepanel/Chat/CharacterControlsSheet"
 import { getSidepanelOverlayResumeMarkerKey } from "@/utils/sidepanel-overlay-resume"
@@ -204,6 +213,7 @@ import {
   prepareChatDocumentAttachmentsForSend,
   withDefaultDocumentDecision
 } from "@/services/chat-document-processing"
+import { documentProcessingRecoveryHint, documentProcessingStatusLabel } from "@/components/Common/Playground/document-processing-labels"
 import {
   isChatSubmitSuccess,
   normalizeChatSubmitResult, shouldRestoreDraftAfterSubmit,
@@ -214,7 +224,11 @@ export type SidepanelWebUiOpenSource = {
   draft: string
   state: ReturnType<typeof useStoreMessageOption.getState>
   isCurrent: () => boolean
+  /** The configured WebUI ("Open in WebUI"); otherwise the opener resolves one. */
+  webUiUrl?: string
 }
+/** What the header shows for the composer's "Open in full page". */
+export type SidepanelFullPageInfo = { description?: string; notReadyReason?: string | null }
 
 type Props = {
   dropedFile: File | undefined;
@@ -228,7 +242,7 @@ type Props = {
     overrides: SidepanelChatWebUiHandoffOverrides | undefined,
     source: SidepanelWebUiOpenSource
   ) => Promise<boolean | void> | boolean | void
-  onWebUiOpenReady?: (action: (() => Promise<boolean>) | null) => void
+  onWebUiOpenReady?: (action: (() => Promise<boolean>) | null, info?: SidepanelFullPageInfo) => void
 }
 
 
@@ -302,7 +316,7 @@ export const SidepanelForm = ({
   }, [isConnectionReady])
   const { data: chatModels, isFetching: chatModelsLoading } = useChatModelCatalog(isConnectionReady)
   useSidepanelStartupModel({ enabled: isConnectionReady, models: chatModels })
-  // Opens the model picker (Casual chip or Pro control row) when a send is blocked by the model (XS-02).
+  // Opens the model picker (the chip in Casual and v5, else the Pro control row) when a send is blocked by the model (XS-02).
   const modelPickerRef = React.useRef<ModelSelectHandle>(null)
   useModelPickerOpenRequests(modelPickerRef) // the history review's "Switch model" (CC-02)
   const voiceChatModelOptions = React.useMemo(() => {
@@ -365,10 +379,9 @@ export const SidepanelForm = ({
     [canonicalConnectionConfig, canonicalConnectionLoading]
   )
   const [ttsProvider] = useStorage("ttsProvider", "browser")
-  const [tldwTtsModel] = useStorage("tldwTtsModel", "kokoro")
-  const [tldwTtsVoice] = useStorage("tldwTtsVoice", "af_heart")
+  const { model: tldwTtsModel, voice: tldwTtsVoice, format: tldwTtsResponseFormat } =
+    useLegacyTtsSelection(ttsProvider === "tldw" || ttsProvider === "browser")
   const [tldwTtsSpeed] = useStorage("tldwTtsSpeed", 1)
-  const [tldwTtsResponseFormat] = useStorage("tldwTtsResponseFormat", "mp3")
   const [openAITTSModel] = useStorage("openAITTSModel", "tts-1")
   const [openAITTSVoice] = useStorage("openAITTSVoice", "alloy")
   const [elevenLabsModel] = useStorage("elevenLabsModel", "")
@@ -473,8 +486,8 @@ export const SidepanelForm = ({
   const isNextgenV5Composer =
     nextgenComposerEnabled && nextgenComposerVariant === "v5"
   const composerCardClass = isNextgenV5Composer
-    ? "relative w-full min-w-0 max-w-[64rem] rounded-[22px] duration-100"
-    : `relative w-full min-w-0 max-w-[64rem] rounded-3xl border border-border/80 bg-surface/95 shadow-card backdrop-blur-lg duration-100 ${cardPadding}`
+    ? "relative flex min-h-0 w-full min-w-0 max-w-[64rem] flex-col rounded-[22px] duration-100"
+    : `relative flex min-h-0 w-full min-w-0 max-w-[64rem] flex-col rounded-3xl border border-border/80 bg-surface/95 shadow-card backdrop-blur-lg duration-100 ${cardPadding}`
   const { deferredInput: deferredComposerInput } = useDeferredComposerInput(
     form.values.message || ""
   )
@@ -753,32 +766,18 @@ export const SidepanelForm = ({
   )
   const voiceChatAvailable = voiceConversationAvailability.available
 
-  const voiceChat = useVoiceChatStream({
+  const voiceChat = useBoundVoiceChatStream({
     active: voiceChatEnabled && voiceChatAvailable,
-    onTranscript: (text) => {
-      voiceChatMessages.beginTurn(text)
-    },
-    onAssistantDelta: (delta) => {
-      voiceChatMessages.appendAssistantDelta(delta)
-    },
-    onAssistantMessage: (text) => {
-      void voiceChatMessages.finalizeAssistant(text)
-    },
-    onError: (msg) => {
-      const runtimeError = normalizeVoiceConversationRuntimeError(msg)
-      notification.error({
-        message: t("playground:voiceChat.errorTitle", "Voice chat error"),
-        description: runtimeError.message
-      })
-      void voiceChatMessages.failTurn(runtimeError.reason)
-      setVoiceChatEnabled(false)
-    },
-    onWarning: (msg) => {
-      notification.warning({
-        message: t("playground:voiceChat.warningTitle", "Voice chat warning"),
-        description: msg
-      })
-    }
+    voiceChatMessages,
+    onErrorToast: (error, cause) => notification.error({
+      message: t("playground:voiceChat.errorTitle", "Voice chat error"),
+      description: describeVoiceConversationError(error, cause, t)
+    }),
+    onWarningToast: (warningType) => notification.warning({
+      message: t("playground:voiceChat.warningTitle", "Voice chat warning"),
+      description: describeVoiceConversationWarning(warningType, t)
+    }),
+    onDisableVoiceChat: () => setVoiceChatEnabled(false)
   })
 
   React.useEffect(() => {
@@ -793,7 +792,7 @@ export const SidepanelForm = ({
   }, [markOptionalPanelEngaged, setOptionalPanelVisible, voiceChatEnabled])
 
   const [debouncedPlaceholder, setDebouncedPlaceholder] = React.useState<string>(
-    t("form.textarea.placeholder")
+    `${t("playground:composer.calmPlaceholder", "Write a message…")} (${composerShortcutHint(t, false)})`
   )
   const placeholderTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const {
@@ -945,7 +944,7 @@ export const SidepanelForm = ({
         current.historyId === expected.historyId && current.serverChatId === expected.serverChatId
     }
   }, [handoffSelectionIsCurrent, isDraftOwnerCurrent, getHandoffInputRevision, handoffInputRevision, draftAddress, sourceDraftRevision, historyId, serverChatId])
-  const openChatInWebUiWithDocumentHandoff = React.useCallback(async () => {
+  const openChatInWebUiWithDocumentHandoff = React.useCallback(async (webUiUrl?: string) => {
     if (!draftReady || !onOpenChatInWebUi) return false
     const sourceIsCurrent = captureHandoffGuard()
     if (!sourceIsCurrent() || currentDocumentSelectionKeyRef.current !== currentDocumentSelectionKey) return false
@@ -955,7 +954,7 @@ export const SidepanelForm = ({
     const state = useStoreMessageOption.getState()
     const current = () => !controller.signal.aborted && documentWebUiHandoffRef.current === controller && sourceIsCurrent() &&
       currentDocumentSelectionKeyRef.current === currentDocumentSelectionKey
-    const source: SidepanelWebUiOpenSource = { draft: form.getValues().message, state, isCurrent: current }
+    const source: SidepanelWebUiOpenSource = { draft: form.getValues().message, state, isCurrent: current, webUiUrl }
     try {
       if (contextFiles.length === 0) {
         const opened = await onOpenChatInWebUi(undefined, source)
@@ -978,9 +977,6 @@ export const SidepanelForm = ({
       return false
     }
   }, [draftReady, captureHandoffGuard, currentDocumentSelectionKey, contextFiles, form, notification, onOpenChatInWebUi, t])
-  React.useLayoutEffect(() => {
-    onWebUiOpenReady?.(draftReady && onOpenChatInWebUi ? openChatInWebUiWithDocumentHandoff : null)
-  }, [draftReady, onOpenChatInWebUi, onWebUiOpenReady, openChatInWebUiWithDocumentHandoff])
   React.useLayoutEffect(() => () => onWebUiOpenReady?.(null), [onWebUiOpenReady])
   const trackedSelectionPendingRef = React.useRef<{
     isCurrent: () => boolean
@@ -1568,6 +1564,13 @@ export const SidepanelForm = ({
   const [selectedCharacterId, setSelectedCharacterId] = React.useState<
     string | null
   >(storedCharacterId)
+  // XP-09: the one "Open in full page" action; the header runs it through onWebUiOpenReady.
+  const fullPage = useSidepanelOpenFullPage({ draftReady, draftText: form.values.message, handoffSourceKey, captureHandoffGuard,
+    hasVisiblePageContext: pageContextActive || selectedDocuments.length > 0, getVisiblePageContext: getVisiblePageContextForHandoff,
+    selectedCharacterId, openInWebUi: onOpenChatInWebUi ? openChatInWebUiWithDocumentHandoff : undefined, hasConversation: Boolean(historyId || serverChatId) && !temporaryChat,
+    hasAttachments: contextFiles.length > 0 || Boolean(form.values.image), draftOwnerState: draftOwnerVerificationState })
+  React.useLayoutEffect(() => { onWebUiOpenReady?.(draftReady ? fullPage.open : null, { description: fullPage.description, notReadyReason: fullPage.disabledReason }) },
+    [draftReady, fullPage.open, fullPage.description, fullPage.disabledReason, onWebUiOpenReady])
 
   React.useEffect(() => {
     setSelectedCharacterId((prev) =>
@@ -1797,17 +1800,14 @@ export const SidepanelForm = ({
                   normalizeDocumentPreflightResponse(response, prev)
                 )
               } catch (error) {
-                console.error("Sidepanel document preflight failed:", error)
+                const processingBlockedReason = describeAttachmentCheckError(error, t)
                 setContextFiles((prev) =>
                   prev.map((file) =>
                     batchFileIds.has(file.id)
                       ? {
                           ...file,
                           processingStatus: "blocked",
-                          processingBlockedReason: t(
-                            "sidepanel:composer.documentPreflightFailed",
-                            "Document preflight failed. Try again or remove the file."
-                          )
+                          processingBlockedReason
                         }
                       : file
                   )
@@ -1830,10 +1830,10 @@ export const SidepanelForm = ({
             })
           })
         }
-      } catch (error: any) {
+      } catch {
         notification.error({
           message: t("sidepanel:composer.fileAddError", "Failed to add file"),
-          description: error?.message || ""
+          description: t("sidepanel:composer.fileReadRetry", "Choose the file again to retry.")
         })
       } finally {
         event.target.value = ""
@@ -1905,6 +1905,9 @@ export const SidepanelForm = ({
   }, [filteredTabs, mentionQuery, staticMentionItems, tabMentionsEnabled])
 
   const showMentionMenu = Boolean(mentionPosition) && tabMentionsEnabled
+  // The textarea points into whichever suggestion menu shows (AX-12).
+  const slashCombobox = useComposerCombobox({ open: showSlashMenu, count: filteredSlashCommands.length, activeIndex: slashActiveIndex })
+  const mentionCombobox = useComposerCombobox({ open: showMentionMenu, count: mentionItems.length, activeIndex: mentionActiveIndex })
 
   React.useEffect(() => {
     if (!showMentionMenu) {
@@ -2166,8 +2169,8 @@ export const SidepanelForm = ({
         message: t("error", { defaultValue: "Error" }),
         description: intent.imageCommandMissingProvider
           ? t(
-              "imageCommand.missingProvider",
-              "Pick an Image provider in More tools or use /generate-image:<provider> <prompt>."
+              "sidepanel:composer.imageProviderMissing",
+              "Name the image provider: /generate-image:<provider> <prompt>."
             )
           : t(
               "imageCommand.invalidUsage",
@@ -2355,17 +2358,12 @@ export const SidepanelForm = ({
           )
         }
         notification.error({
-          message: t(
-            "playground:documentProcessing.sendBlockedTitle",
-            "Document processing blocked"
-          ),
-          description:
-            firstBlockedOrFailed?.processingBlockedReason ||
-            firstBlockedOrFailed?.processingError ||
-            t(
-              "playground:documentProcessing.sendBlockedBody",
-              "Resolve the document processing issue before sending."
-            )
+          message: documentProcessingStatusLabel("blocked", t),
+          description: documentProcessingRecoveryHint(
+            firstBlockedOrFailed?.processingRecoveryActions ?? preparedDocumentAttachments.recoveryActions,
+            t,
+            preparedDocumentAttachments.turnMetadata.status
+          )
         })
         return
       }
@@ -2450,7 +2448,7 @@ export const SidepanelForm = ({
             markPromptAssistAttemptSaved(promptAssistAttemptId, true)
             clearDraft(promptAssistAttemptId)
           } else if (shouldRestoreDraftAfterSubmit(outcome)) {
-            restorePromptAssistAttempt(promptAssistAttemptId)
+            restorePromptAssistAttempt(promptAssistAttemptId, outcome.status === "failed" ? outcome.restoreDraftIsCurrent : undefined)
           }
         },
         onSendError: () => {
@@ -3061,7 +3059,7 @@ export const SidepanelForm = ({
       const validationError = validateQueuedRequest(item)
       if (validationError) {
         form.setFieldError("message", validationError)
-        throw new Error(validationError)
+        throw new QueuedRequestBlockedError(validationError)
       }
 
       const sourceContext = (item.sourceContext ?? null) as SidepanelQueuedSourceContext | null
@@ -3070,7 +3068,7 @@ export const SidepanelForm = ({
       const assertPreparationCurrent = () => {
         assertQueuedDispatchCurrent()
         assertDispatchReady()
-        if (dispatchIsCurrent?.() === false || sceneCapture?.isCurrent() === false) throw new Error(t(
+        if (dispatchIsCurrent?.() === false || sceneCapture?.isCurrent() === false) throw new QueuedRequestBlockedError(t(
           "playground:composer.queueChatChanged", "This chat or setup changed. Review the queued request before running it again."
         ))
       }
@@ -3086,7 +3084,7 @@ export const SidepanelForm = ({
           item.snapshot.selectedSystemPrompt ||
           item.snapshot.toolChoice === "required"
         )
-          throw new Error(
+          throw new QueuedRequestBlockedError(
             t(
               "playground:composer.roleplayResumeContext",
               "This conversation uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
@@ -3111,7 +3109,7 @@ export const SidepanelForm = ({
       assertPreparationCurrent()
       modelSettings.setActiveSettingsScope(queuedModelSelection.settingsScope ?? null)
       assertPreparationCurrent()
-      if (useStoreChatModelSettings.getState().activeSettingsScope !== (queuedModelSelection.settingsScope ?? undefined)) throw new Error(t(
+      if (useStoreChatModelSettings.getState().activeSettingsScope !== (queuedModelSelection.settingsScope ?? undefined)) throw new QueuedRequestBlockedError(t(
         "playground:composer.queueChatChanged", "This chat or setup changed. Review the queued request before running it again."
       ))
       dispatchIsCurrent = captureChatDispatchSource({
@@ -3266,12 +3264,14 @@ export const SidepanelForm = ({
         )
       : null
 
+  const describeDispatchError = React.useCallback((error: unknown) => describeChatRequestError(error, t), [t])
   const queue = useComposerQueue({
     isConnectionReady: isConnectionReady && conversationMetadata.isReady,
     isStreaming: isSending,
     queuedMessages,
     setQueuedMessages,
     sendQueuedRequest,
+    describeDispatchError,
     canCommitDispatchResult: () => queuedCompletionIsCurrent() && conversationMetadata.isQueuedCompletionCurrent(),
     stopStreamingRequest,
     resolveConversationId: resolveQueueConversationId,
@@ -3352,8 +3352,8 @@ export const SidepanelForm = ({
           message: t("error", { defaultValue: "Error" }),
           description: intent.imageCommandMissingProvider
             ? t(
-                "imageCommand.missingProvider",
-                "Pick an Image provider in More tools or use /generate-image:<provider> <prompt>."
+                "sidepanel:composer.imageProviderMissing",
+                "Name the image provider: /generate-image:<provider> <prompt>."
               )
             : t(
                 "imageCommand.invalidUsage",
@@ -3489,6 +3489,10 @@ export const SidepanelForm = ({
   const primaryActionLabel = primaryAction.label
   const primaryActionTitle = primaryAction.title
   const primaryActionAriaLabel = primaryAction.ariaLabel
+  const deliveryOptionsLabel = t(
+    "playground:composer.sendOptions",
+    "Open message delivery options"
+  )
   const v5DocumentProcessingFacet = React.useMemo(() => {
     if (contextFiles.length === 0) return null
 
@@ -3617,7 +3621,7 @@ export const SidepanelForm = ({
   // Debounce placeholder changes to prevent flashing on flaky connections
   React.useEffect(() => {
     const targetPlaceholder = isConnectionReady
-      ? t("form.textarea.placeholder")
+      ? `${t("playground:composer.calmPlaceholder", "Write a message…")} (${composerShortcutHint(t, false)})`
       : uxState === "testing"
         ? t(
             "sidepanel:composer.connectingPlaceholder",
@@ -3649,7 +3653,7 @@ export const SidepanelForm = ({
   return (
     <React.Profiler id="sidepanel-form-root" onRender={onComposerRenderProfile}>
       <div
-        className={`flex w-full min-w-0 flex-col items-center ${composerPadding}`}>
+        className={`flex min-h-0 w-full min-w-0 flex-col items-center ${composerPadding}`}>
       <div className="flex w-full justify-end"><ChatDraftRecovery creationRecovery={creationRecovery} onReviewCreatedChat={reviewCreatedChat} onCopyCreationText={copyCreationText} onFindConversations={onFindConversations} listDrafts={listRetainedDrafts} copyDraft={copyRetainedDraft} onRestore={onRecoverDraft} disabled={!draftReady} draftOwnerVerificationState={draftOwnerVerificationState} retryDraftOwnerVerification={retryDraftOwnerVerification} /></div>
       <QuickPromptInsertionReview form={form} ready={draftReady}
         destinationKey={JSON.stringify([draftOwnerKey, historyId, serverChatId, draftAddress, sourceDraftRevision])}
@@ -3664,27 +3668,19 @@ export const SidepanelForm = ({
         blockedReason={creationRecovery.unavailable || (creationRecovery.active && !["prepared", "settled"].includes(creationRecovery.active.state)) ? t("sidepanel:greetingPicker.reviewCreation", "Review the previous save in Recover drafts before saving another opening.") : null}
           inputRevision={form.getRevision()} onStartGreeting={startCharacterGreeting} onStartWithMessage={() => textareaRef.current?.focus()} className="mb-3" />
       <div
-        className={`relative z-10 flex w-full min-w-0 flex-col items-center justify-center ${composerGap} text-body`}>
-        <div className="relative flex w-full min-w-0 flex-row justify-center gap-2">
+        className={`relative z-10 flex min-h-0 w-full min-w-0 flex-col items-center justify-center ${composerGap} text-body`}>
+        <div className="relative flex min-h-0 w-full min-w-0 flex-row justify-center gap-2">
           <div
             className={composerCardClass}>
-            <div>
-              {/* Inline Model Parameters Panel (Pro mode only) */}
-              {wrapComposerProfile(
-                "sidepanel-model-params-panel",
-                <ModelParamsPanel
-                  onOpenFullSettings={handleOpenModelSettings}
-                  selectedModel={selectedModel}
-                />
-              )}
-              <div className="flex">
+            <div className="flex min-h-0 flex-col">
+              <div className="flex min-h-0">
                 <form
                   data-prompt-assist-collision-surface
                   onSubmit={(event) => {
                     event.preventDefault()
                     void submitForm()
                   }}
-                  className="min-w-0 flex-1 flex flex-col items-center"
+                  className="min-h-0 min-w-0 flex-1 flex flex-col items-center"
                 >
                   <input
                     id="file-upload"
@@ -3693,7 +3689,7 @@ export const SidepanelForm = ({
                     className="sr-only"
                     ref={attachmentHandler.fileInputRef}
                     accept="image/*"
-                    multiple={false}
+                    multiple
                     tabIndex={-1}
                     aria-hidden="true"
                     aria-label={t("playground:actions.attachImage", "Attach image") as string}
@@ -3712,11 +3708,20 @@ export const SidepanelForm = ({
                     onChange={handleContextFileChange}
                   />
                   <div
-                    className={`flex w-full min-w-0 flex-col px-1 ${
+                    className={`flex min-h-0 w-full min-w-0 flex-col px-1 ${
                       !isConnectionReady
                         ? "rounded-md border border-dashed border-warn bg-warn/10"
                         : ""
                     }`}>
+                    <div data-sidepanel-dock-optional className="min-h-0 w-full overflow-y-auto overscroll-contain">{/* XS-15: optional rows scroll here; the textarea and Send below never do. */}
+                    {/* XS-15: model parameters as one Runtime chip (Pro mode only) */}
+                    {wrapComposerProfile(
+                      "sidepanel-model-params-panel",
+                      <SidepanelRuntimeChip
+                        onOpenFullSettings={handleOpenModelSettings}
+                        selectedModel={selectedModel}
+                      />
+                    )}
                     {/* Connection status indicator when disconnected */}
                     {wrapComposerProfile(
                       "sidepanel-connection-status",
@@ -3726,11 +3731,11 @@ export const SidepanelForm = ({
                         onOpenSettings={openSettings}
                       />
                     )}
-                    {/* Knowledge Search: search KB, insert snippets, ask directly */}
+                    {/* XS-15: Search & Context opens as an overlay sheet */}
                     {isProMode && (
                       wrapComposerProfile(
                         "sidepanel-knowledge-panel",
-                        <KnowledgePanel
+                        <SidepanelKnowledgeSheet
                           onInsert={handleKnowledgeInsert}
                           onAsk={handleKnowledgeAsk}
                           open={knowledgePanelOpen}
@@ -3803,6 +3808,7 @@ export const SidepanelForm = ({
                           />
                         )
                       : null}
+                    </div>
                     {(() => {
                       const composerTextareaShellNode = (
                         <div className="relative min-w-0">
@@ -3815,11 +3821,9 @@ export const SidepanelForm = ({
                             activeIndex={slashActiveIndex}
                             onActiveIndexChange={setSlashActiveIndex}
                             onSelect={handleSlashCommandPick}
-                            emptyLabel={t(
-                              "common:commandPalette.noResults",
-                              "No results found"
-                            )}
+                            emptyLabel={t("common:commandPalette.noResults", "No results found")}
                             className="relative mx-3 mb-2"
+                            listboxId={slashCombobox.listboxId}
                           />
                           <MentionsMenu
                             open={showMentionMenu}
@@ -3827,11 +3831,9 @@ export const SidepanelForm = ({
                             activeIndex={mentionActiveIndex}
                             onActiveIndexChange={setMentionActiveIndex}
                             onSelect={handleMentionSelect}
-                            emptyLabel={t(
-                              "sidepanel:composer.noMentions",
-                              "No matches found"
-                            )}
+                            emptyLabel={t("sidepanel:composer.noMentions", "No matches found")}
                             className="relative mx-3 mb-2"
+                            listboxId={mentionCombobox.listboxId}
                           />
                           <textarea
                             id="textarea-message"
@@ -3840,6 +3842,7 @@ export const SidepanelForm = ({
                             data-testid="chat-input"
                             className="w-full resize-none border-0 bg-transparent px-3 py-2 text-body text-text placeholder:text-text-muted/80 focus-within:outline-none focus:ring-0 focus-visible:ring-0 ring-0 dark:ring-0"
                             aria-label={t("sidepanel:composer.messageAriaLabel", "Message input")}
+                            {...(showMentionMenu ? mentionCombobox : slashCombobox).inputProps}
                             onPaste={handlePaste}
                             rows={1}
                             style={{ minHeight: `${textareaMinHeight}px` }}
@@ -3854,7 +3857,7 @@ export const SidepanelForm = ({
                                 setTyping(false)
                               }
                             }}
-                            placeholder={debouncedPlaceholder || t("form.textarea.placeholder")}
+                            placeholder={debouncedPlaceholder || `${t("playground:composer.calmPlaceholder", "Write a message…")} (${composerShortcutHint(t, false)})`}
                             {...messageInputProps}
                             onChange={(event) => {
                               messageInputProps.onChange(event)
@@ -3902,7 +3905,7 @@ export const SidepanelForm = ({
                       const composerInlineMessagesNode = (
                         <>
                           {personaSubmitDisabledReason && <p role="status" className="px-2 py-1 text-sm text-text-muted">{personaSubmitDisabledReason}</p>}
-                          {isConnectionReady && !isProMode && <ModelSelect
+                          {isConnectionReady && (!isProMode || isNextgenV5Composer) && <ModelSelect
                             ref={modelPickerRef}
                             iconClassName="size-4"
                             showSelectedName
@@ -4042,19 +4045,7 @@ export const SidepanelForm = ({
                               chatLoopStatus={chatLoopState.status}
                               pendingApprovalsCount={chatLoopState.pendingApprovals.length}
                               runningToolCount={chatLoopState.inflightToolCallIds.length}
-                              draftReady={draftReady}
-                              handoffSourceKey={handoffSourceKey}
-                              captureHandoffGuard={captureHandoffGuard}
-                              draftMessage={form.values.message}
-                              hasVisiblePageContextForHandoff={
-                                pageContextActive || selectedDocuments.length > 0
-                              }
-                              getVisiblePageContextForHandoff={
-                                getVisiblePageContextForHandoff
-                              }
-                              onOpenChatInWebUi={
-                                openChatInWebUiWithDocumentHandoff
-                              }
+                              fullPage={fullPage}
                               modelPickerRef={modelPickerRef}
                             />
                           )}
@@ -4068,7 +4059,6 @@ export const SidepanelForm = ({
                               className="flex min-w-0 flex-wrap items-center gap-2">
                               {/* L15: gap-2 provides visual separation */}
                               <>
-                                {!primaryAction.showStop ? (
                                   <>
                                     <Tooltip
                                       title={t("playground:actions.upload", "Attach image")}
@@ -4077,7 +4067,7 @@ export const SidepanelForm = ({
                                         type="button"
                                         onClick={openUploadDialog}
                                         data-testid="chat-upload-image-inline"
-                                        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                                        className="inline-flex min-h-8 min-w-8 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center rounded-md border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                                         aria-label={t(
                                           "playground:actions.upload",
                                           "Attach image"
@@ -4101,7 +4091,7 @@ export const SidepanelForm = ({
                                         <button
                                           type="button"
                                           onClick={handleVoiceChatToggle}
-                                          disabled={!voiceChatAvailable || streaming}
+                                          disabled={!voiceChatAvailable || isSending}
                                           className={`rounded-md border p-1 transition hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50 ${voiceChatToneClass}`}
                                           aria-label={voiceChatStatusLabel}
                                         >
@@ -4196,7 +4186,7 @@ export const SidepanelForm = ({
                                         onClick={() =>
                                           setCharacterControlsOpen(true)
                                         }
-                                        className="inline-flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                                        className="inline-flex h-8 w-8 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 items-center justify-center rounded-md border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                                         aria-label={t(
                                           "playground:characterRail.title",
                                           "Character controls"
@@ -4206,7 +4196,7 @@ export const SidepanelForm = ({
                                       </button>
                                     </Tooltip>
                                   </>
-                                ) : (
+                                {primaryAction.showStop && (
                                   <Tooltip title={t("tooltip.stopStreaming")}>
                                     <button
                                       type="button"
@@ -4244,7 +4234,7 @@ export const SidepanelForm = ({
                                           }
                                         : undefined
                                     }
-                                    className="inline-flex min-h-[44px] items-center gap-2 rounded-l-md border border-border bg-surface px-3 text-sm text-text transition-colors hover:bg-surface2"
+                                    className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-2 rounded-l-md border border-border bg-surface px-3 text-sm text-text transition-colors hover:bg-surface2"
                                   >
                                     {!shouldQueuePrimaryAction && sendWhenEnter ? (
                                       <svg
@@ -4263,9 +4253,9 @@ export const SidepanelForm = ({
                                     ) : null}
                                     {primaryActionLabel}
                                   </button>
-                                  <Dropdown
-                                    trigger={["click"]}
+                                  <MenuButton
                                     menu={{
+                                      "aria-label": deliveryOptionsLabel,
                                       items: [
                                         {
                                           key: "send-section",
@@ -4275,18 +4265,12 @@ export const SidepanelForm = ({
                                             "Send options"
                                           ),
                                           children: [
-                                            {
-                                              key: 1,
-                                              label: (
-                                                <Checkbox
-                                                  checked={sendWhenEnter}
-                                                  onChange={(e) =>
-                                                    setSendWhenEnter(e.target.checked)
-                                                  }>
-                                                  {t("sendWhenEnter")}
-                                                </Checkbox>
-                                              )
-                                            }
+                                            menuCheckboxItem(
+                                              "send-when-enter",
+                                              t("sendWhenEnter"),
+                                              sendWhenEnter,
+                                              setSendWhenEnter
+                                            )
                                           ]
                                         },
                                         {
@@ -4301,71 +4285,48 @@ export const SidepanelForm = ({
                                             "Conversation options"
                                           ),
                                           children: [
-                                            {
-                                              key: 2,
-                                              label: (
-                                                <Checkbox
-                                                  checked={chatMode === "rag"}
-                                                  onChange={(e) => {
-                                                    setChatMode(
-                                                      e.target.checked
-                                                        ? "rag"
-                                                        : "normal"
-                                                    )
-                                                  }}>
-                                                  {t("common:chatWithCurrentPage")}
-                                                </Checkbox>
-                                              )
-                                            },
-                                            {
-                                              key: 3,
-                                              label: (
-                                                <Checkbox
-                                                  checked={useOCR}
-                                                  onChange={(e) =>
-                                                    setUseOCR(e.target.checked)
-                                                  }>
-                                                  {t("useOCR")}
-                                                </Checkbox>
-                                              )
-                                            }
+                                            menuCheckboxItem(
+                                              "search-context",
+                                              t("common:chatWithCurrentPage"),
+                                              chatMode === "rag",
+                                              (checked) => setChatMode(checked ? "rag" : "normal")
+                                            ),
+                                            menuCheckboxItem(
+                                              "ocr",
+                                              t("useOCR"),
+                                              useOCR,
+                                              setUseOCR
+                                            )
                                           ]
                                         }
                                       ]
                                     }}
                                   >
-                                    <button
-                                      type="button"
-                                      aria-label={
-                                        t(
-                                          "playground:composer.sendOptions",
-                                          "Open message delivery options"
-                                        ) as string
-                                      }
-                                      title={
-                                        t(
-                                          "playground:composer.sendOptions",
-                                          "Open message delivery options"
-                                        ) as string
-                                      }
-                                      className="inline-flex min-h-[44px] items-center rounded-r-md border border-l-0 border-border bg-surface px-2 text-text transition-colors hover:bg-surface2"
-                                    >
-                                      <svg
-                                        xmlns="http://www.w3.org/2000/svg"
-                                        fill="none"
-                                        viewBox="0 0 24 24"
-                                        strokeWidth={1.5}
-                                        stroke="currentColor"
-                                        className="w-4 h-4"
+                                    {(triggerProps) => (
+                                      <button
+                                        {...triggerProps}
+                                        type="button"
+                                        aria-label={deliveryOptionsLabel}
+                                        title={deliveryOptionsLabel}
+                                        className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-r-md border border-l-0 border-border bg-surface px-2 text-text transition-colors hover:bg-surface2"
                                       >
-                                        <path
-                                          strokeLinecap="round"
-                                          strokeLinejoin="round"
-                                          d="m19.5 8.25-7.5 7.5-7.5-7.5"
-                                        />
-                                      </svg>
-                                    </button>
-                                  </Dropdown>
+                                        <svg
+                                          xmlns="http://www.w3.org/2000/svg"
+                                          fill="none"
+                                          viewBox="0 0 24 24"
+                                          strokeWidth={1.5}
+                                          stroke="currentColor"
+                                          className="w-4 h-4"
+                                        >
+                                          <path
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            d="m19.5 8.25-7.5 7.5-7.5-7.5"
+                                          />
+                                        </svg>
+                                      </button>
+                                    )}
+                                  </MenuButton>
                                   </Space.Compact>
                                 </SidepanelComposerControlArea>
                                 <Tooltip
@@ -4436,7 +4397,7 @@ export const SidepanelForm = ({
                                     <button
                                       type="button"
                                       onClick={handleVoiceChatToggle}
-                                      disabled={!voiceChatAvailable || streaming}
+                                      disabled={!voiceChatAvailable || isSending}
                                       className={`h-11 w-11 min-h-[44px] min-w-[44px] rounded-full border p-0 transition hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50 ${voiceChatToneClass}`}
                                       aria-label={voiceChatStatusLabel}
                                     >
@@ -4732,7 +4693,6 @@ export const SidepanelForm = ({
                           "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
                         const v5InlineSlot = (
                           <>
-                            {!primaryAction.showStop ? (
                               <>
                                 <Tooltip
                                   title={t(
@@ -4808,7 +4768,7 @@ export const SidepanelForm = ({
                                       <button
                                         type="button"
                                         onClick={handleVoiceChatToggle}
-                                        disabled={!voiceChatAvailable || streaming}
+                                        disabled={!voiceChatAvailable || isSending}
                                         className={`${v5ActionButtonClass} ${voiceChatToneClass}`}
                                         aria-label={voiceChatStatusLabel}
                                       >
@@ -4884,7 +4844,7 @@ export const SidepanelForm = ({
                                   </button>
                                 </Tooltip>
                               </>
-                            ) : (
+                            {primaryAction.showStop && (
                               <Tooltip title={t("tooltip.stopStreaming")}>
                                 <button
                                   type="button"
@@ -4984,19 +4944,19 @@ export const SidepanelForm = ({
                           )
 
                         return (
-                          <div data-testid="nextgen-composer-wrapper">
+                          <div data-testid="nextgen-composer-wrapper" data-sidepanel-dock-essential className="w-full shrink-0">
                             {variantNode}
                           </div>
                         )
                       }
 
                       return (
-                        <>
+                        <div data-sidepanel-dock-essential className="w-full shrink-0">
                           {composerTextareaShellNode}
                           {composerInlineMessagesNode}
                           {composerResponseStatusNode}
                           {composerControlAreaNode}
-                        </>
+                        </div>
                       )
                     })()}
                   </div>

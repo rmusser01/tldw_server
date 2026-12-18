@@ -125,9 +125,14 @@ async def test_failed_source_preserves_good_content_and_recovers_without_duplica
     assert {item.source_id: item.status for item in items} == {  # nosec B101 - Pytest failure-state regression assertion.
         source.id: "error" if source.id == failed.id else "ingested" for source in sources
     }
-    assert run.status == "failed"  # nosec B101 - Pytest failure-state regression assertion.
-    with pytest.raises(KeyError):
-        db.get_briefing_occurrence_for_run(run.id)
+    # One good source is enough to brief, but the run is never reported as a success.
+    assert first["status"] == run.status == ("partial" if include_success else "failed")  # nosec B101 - Pytest failure-state regression assertion.
+    assert "feeds had problems" in run.error_msg  # nosec B101 - Pytest failure-state regression assertion.
+    if include_success:
+        assert db.get_briefing_occurrence_for_run(run.id).artifact_status == "ready"  # nosec B101 - Pytest failure-state regression assertion.
+    else:
+        with pytest.raises(KeyError):
+            db.get_briefing_occurrence_for_run(run.id)
     stats = json.loads(run.stats_json)
     assert stats["items_ingested"] == int(include_success)  # nosec B101 - Pytest failure-state regression assertion.
     assert stats["source_errors"] == 1  # nosec B101 - Pytest failure-state regression assertion.
@@ -238,3 +243,103 @@ async def test_invalid_feed_is_distinct_from_valid_empty_feed(monkeypatch, histo
     else:
         assert result["status"] == 200  # nosec B101 - Empty valid feed is successful, not a parse failure.
         assert result["etag"] == '"feed"'  # nosec B101 - Valid feed caching contract.
+
+
+def _backoff_job(tmp_path, monkeypatch, user_id, *, consec_errors):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setenv("TEST_MODE", "0")
+    monkeypatch.setenv("TLDW_TEST_MODE", "0")
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    monkeypatch.setenv("JOBS_DB_URL", "sqlite:///" + str(tmp_path / "jobs.db"))
+    monkeypatch.setenv("MONITORING_NOTIFY_ENABLED", "false")
+    db = WatchlistsDatabase.for_user(user_id)
+    source = db.create_source(
+        name="Waiting",
+        url="https://example.test/waiting",
+        source_type="rss",
+        active=True,
+        settings_json=None,
+        tags=[],
+        group_ids=[],
+    )
+    db.update_source_scrape_meta(
+        source.id,
+        status="error:404" if consec_errors else "not_modified_backoff:3600",
+        defer_until=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+        consec_errors=consec_errors,
+    )
+    job = db.create_job(
+        name="Waiting monitor",
+        description=None,
+        scope_json=json.dumps({"sources": [source.id]}),
+        schedule_expr=None,
+        schedule_timezone="UTC",
+        active=True,
+        max_concurrency=None,
+        per_host_delay_ms=None,
+        retry_policy_json=None,
+        output_prefs_json=json.dumps({"briefing_pipeline": {"text": {"enabled": True}}}),
+    )
+    return db, job
+
+
+@pytest.mark.asyncio
+async def test_source_in_error_backoff_still_counts_as_failing(monkeypatch, tmp_path):
+    db, job = _backoff_job(tmp_path, monkeypatch, 9702, consec_errors=2)
+
+    result = await run_watchlist_job(9702, job.id)
+
+    run = db.get_run(result["run_id"])
+    assert run.status == "failed"  # nosec B101 - Pytest failure-state regression assertion.
+    entry = json.loads(run.stats_json)["source_statuses"][0]
+    assert entry["status"] == "error:backoff"  # nosec B101 - Pytest failure-state regression assertion.
+    assert "2 failed attempts" in entry["error"]  # nosec B101 - Pytest failure-state regression assertion.
+    with pytest.raises(KeyError):
+        db.get_briefing_occurrence_for_run(run.id)
+
+
+@pytest.mark.asyncio
+async def test_unchanged_source_in_backoff_is_not_a_failure(monkeypatch, tmp_path):
+    db, job = _backoff_job(tmp_path, monkeypatch, 9703, consec_errors=0)
+
+    result = await run_watchlist_job(9703, job.id)
+
+    run = db.get_run(result["run_id"])
+    assert run.status == "succeeded"  # nosec B101 - Pytest failure-state regression assertion.
+    assert json.loads(run.stats_json)["source_statuses"][0]["status"] == "deferred"  # nosec B101 - Pytest failure-state regression assertion.
+
+
+@pytest.mark.asyncio
+async def test_feed_with_some_unreadable_articles_is_partial(monkeypatch, tmp_path):
+    db, job = _backoff_job(tmp_path, monkeypatch, 9704, consec_errors=0)
+    source = db.list_sources(q=None, tag_names=None, limit=10, offset=0)[0][0]
+    db.clear_source_defer_until(source.id)
+
+    async def external_feed(url, **_kwargs):
+        return {
+            "status": 200,
+            "items": [
+                {"url": "https://example.test/good", "title": "Good", "summary": "Good"},
+                {"url": "https://example.test/denied", "title": "Denied", "summary": "Denied"},
+            ],
+        }
+
+    def external_article(url):
+        if url.endswith("/denied"):
+            return article_failure_result("extraction_error")
+        return {"title": "Good", "content": "The Selene telescope is ready.", "extraction_successful": True}
+
+    monkeypatch.setattr(pipeline, "fetch_rss_feed_history", external_feed)
+    monkeypatch.setattr(pipeline, "fetch_rss_feed", external_feed)
+    monkeypatch.setattr(orchestration, "scrape_article_blocking", external_article)
+
+    result = await run_watchlist_job(9704, job.id)
+
+    entry = json.loads(db.get_run(result["run_id"]).stats_json)["source_statuses"][0]
+    assert result["status"] == "partial"  # nosec B101 - Pytest failure-state regression assertion.
+    assert entry["status"] == "partial:extraction"  # nosec B101 - Pytest failure-state regression assertion.
+    assert entry["error"] == "1 of 2 articles could not be read"  # nosec B101 - Pytest failure-state regression assertion.
+    # The feed answered, so unreadable articles must not count toward pausing it.
+    feed = db.get_source(source.id)
+    assert feed.consec_errors == 0 and feed.last_success_at  # nosec B101 - Pytest failure-state regression assertion.

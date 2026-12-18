@@ -275,7 +275,7 @@ def test_sources_check_now_reports_run_errors_and_missing_sources(client_with_us
     async def _raise_run_error(*_args, **_kwargs):
         raise RuntimeError("run_failed")
 
-    monkeypatch.setattr(watchlists_endpoints, "run_watchlist_job", _raise_run_error)
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.pipeline.run_watchlist_job", _raise_run_error)
 
     c = client_with_user
     src_resp = c.post(
@@ -315,7 +315,7 @@ def test_sources_check_now_preserves_source_failure_status(client_with_user, mon
             db.update_source_scrape_meta(source_id, status=source_status)
         return {"run_id": None, "status": "failed"}
 
-    monkeypatch.setattr(endpoints, "run_watchlist_job", failed_run)
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.pipeline.run_watchlist_job", failed_run)
     response = client_with_user.post("/api/v1/watchlists/sources", json={
         "name": "Failed source", "url": "https://example.com/failure.xml", "source_type": "rss",
     })
@@ -1158,7 +1158,7 @@ def test_watchlists_outputs_variants_and_ingest(client_with_user, monkeypatch):
     monkeypatch.setenv("TEST_MODE", "1")
 
     class DummyTTS:
-        async def generate_speech(self, req):  # noqa: ARG002 - signature used by TTS service
+        async def generate_speech(self, req, **_kwargs):  # noqa: ARG002 - signature used by TTS service
             yield b"FAKEAUDIO"
 
     async def _fake_get_tts_service_v2(*args, **kwargs):  # noqa: ARG002
@@ -1251,6 +1251,10 @@ def test_watchlists_outputs_variants_and_ingest(client_with_user, monkeypatch):
     tts_outputs = [o for o in outputs if o.get("type") == "tts_audio"]
     assert mece_outputs
     assert tts_outputs
+    assert {o["version"] for o in [base_output, *mece_outputs, *tts_outputs]} == {1}
+    next_request = c.post("/api/v1/watchlists/outputs", json={"run_id": run_id, "title": "Next independent output"})
+    assert next_request.status_code == 200, next_request.text
+    assert next_request.json()["version"] == 2
     assert all(o.get("media_item_id") for o in mece_outputs)
     assert all(o.get("media_item_id") for o in tts_outputs)
 
@@ -1353,7 +1357,7 @@ def test_preview_site_sources_returns_items(client_with_user, monkeypatch):
 
     from tldw_Server_API.app.api.v1.endpoints import watchlists as watchlists_endpoints
 
-    monkeypatch.setattr(watchlists_endpoints, "fetch_site_items_with_rules", _fake_fetch)
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.fetchers.fetch_site_items_with_rules", _fake_fetch)
 
     # Create site source
     src_body = {
@@ -1489,18 +1493,27 @@ def test_output_reports_only_default_omits_external_delivery_plan(client_with_us
     assert "delivery_plan" not in output.json().get("metadata", {})
 
 
-def test_output_creation_schedules_pending_enrichment(client_with_user, monkeypatch):
+@pytest.mark.parametrize("queue_engine", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def test_output_creation_schedules_pending_enrichment(client_with_user, monkeypatch, tmp_path, queue_engine, request):
     c = client_with_user
     monkeypatch.setenv("TEST_MODE", "1")
-    scheduled: list[dict[str, object]] = []
+    import asyncio
+    from urllib.parse import quote
 
-    async def fake_schedule_output_enrichment(**kwargs):
-        scheduled.append(kwargs)
+    from tldw_Server_API.app.core.Scheduler import SchedulerConfig, TaskStatus, create_scheduler
+    from tldw_Server_API.app.services import outputs_service
+    from tldw_Server_API.app.services import watchlist_output_enrichment_recovery as recovery
 
-    endpoint_mod = import_module("tldw_Server_API.app.api.v1.endpoints.watchlists")
+    queue_url = f"sqlite:///{tmp_path / 'scheduler.db'}"
+    if queue_engine == "postgres":
+        pg = request.getfixturevalue("pg_temp_db")
+        monkeypatch.setenv("PGPASSWORD", pg["password"])
+        queue_url = f"postgresql://{quote(pg['user'])}@{pg['host']}:{pg['port']}/{pg['database']}"
 
-    monkeypatch.setattr(endpoint_mod, "schedule_output_enrichment", fake_schedule_output_enrichment)
+    async def unavailable():
+        raise RuntimeError("Scheduler offline")
 
+    monkeypatch.setattr("tldw_Server_API.app.core.Scheduler.get_global_scheduler", unavailable)
     r = c.post(
         "/api/v1/watchlists/sources",
         json={
@@ -1533,6 +1546,7 @@ def test_output_creation_schedules_pending_enrichment(client_with_user, monkeypa
         json={
             "run_id": run_id,
             "title": "Enriched Digest",
+            "grouping": {"group_by": "source", "sort_groups_by": "item_count", "ungrouped_label": "Other"},
             "briefing_summary": {
                 "enabled": True,
                 "llm_provider": "mock",
@@ -1546,11 +1560,36 @@ def test_output_creation_schedules_pending_enrichment(client_with_user, monkeypa
     metadata = output.get("metadata") or {}
     assert metadata["enrichment_status"] == "pending"
     assert metadata["summary_status"] == "pending"
-    assert len(scheduled) == 1
-    assert scheduled[0]["output_id"] == output["id"]
-    assert scheduled[0]["user_id"] == 555
-    assert scheduled[0]["summary_config"].llm_provider == "mock"
-    assert callable(scheduled[0]["fallback_submitter"])
+    assert metadata["_enrichment_summary_config"]["llm_provider"] == "mock"
+    assert c.get(f"/api/v1/watchlists/outputs/{output['id']}").status_code == 200
+
+    summaries = []
+    async def summary(items, **kwargs):
+        summaries.append(([item["id"] for item in items], [group["name"] for group in kwargs["groups"]]))
+        return "Recovered enrichment"
+
+    monkeypatch.setattr(outputs_service, "generate_briefing_summary", summary)
+    async def recover():
+        config = SchedulerConfig(database_url=queue_url, base_path=tmp_path)
+        queue = await create_scheduler(config)
+        try:
+            await recovery.redrive_pending_output_enrichments(queue)
+            await recovery.redrive_pending_output_enrichments(queue)
+            await queue.write_buffer.flush()
+            key = f"watchlists-output-enrichment:555:{output['id']}"
+            task_id = await queue.backend.get_task_by_idempotency_key(key)
+            assert task_id
+            finished = await queue.wait_for_task(task_id, timeout=15)
+            assert finished.status == TaskStatus.COMPLETED
+            assert finished.handler == "watchlists_enrich_output"
+        finally:
+            await queue.stop()
+
+    asyncio.run(recover())
+    assert summaries == [(metadata["item_ids"], ["Enrichment Feed"])]
+    recovered = c.get(f"/api/v1/watchlists/outputs/{output['id']}").json()["metadata"]
+    assert recovered["briefing_summary_text"] == "Recovered enrichment"
+    assert recovered["enrichment_status"] == "completed"
 
 
 def test_outputs_generate_audio_payload_triggers_workflow_and_updates_run_stats(client_with_user, monkeypatch):
@@ -1890,6 +1929,79 @@ def test_output_summaries_return_a_quota_refusal_as_402(client_with_user, monkey
     assert r.json()["total"] == 0
 
 
+def test_output_renders_article_fallback_then_an_uncached_provider_answer(client_with_user, monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as summarization
+
+    source = "Markets {today} and {text}."
+    captured = []
+
+    def chat(request, timeout=None):
+        captured.append((request["model"], request["messages"][0]["content"]))
+        if len(captured) == 1:
+            raise TimeoutError("temporary provider failure")
+        return {"choices": [{"message": {"content": "Adapter answer."}}]}
+
+    providers = {"openai": SimpleNamespace(chat=chat)}
+    monkeypatch.setattr(summarization, "get_registry", lambda: SimpleNamespace(get_adapter=providers.get))
+    db = WatchlistsDatabase.for_user(555)
+    job = db.create_job(
+        name="News",
+        description=None,
+        scope_json="{}",
+        schedule_expr=None,
+        schedule_timezone="UTC",
+        active=True,
+        max_concurrency=None,
+        per_host_delay_ms=None,
+        retry_policy_json=None,
+        output_prefs_json=None,
+    )
+    feed = db.create_source(
+        name="Source",
+        url="https://example.test/feed",
+        source_type="rss",
+        active=True,
+        settings_json=None,
+        tags=[],
+        group_ids=[],
+    )
+    run = db.create_run(job.id, status="finished")
+    db.record_scraped_item(
+        run_id=run.id,
+        job_id=job.id,
+        source_id=feed.id,
+        media_id=None,
+        media_uuid=None,
+        url="https://example.test/news",
+        title="News",
+        content=source,
+        summary="Display excerpt.",
+        published_at=None,
+        tags=[],
+        status="ingested",
+    )
+    CollectionsDatabase.for_user(555).create_output_template(
+        "summary-proof", "briefing", "md", "{{ items[0].llm_summary or items[0].summary }}", None, False
+    )
+    payload = {
+        "run_id": run.id,
+        "template_name": "summary-proof",
+        "summarize": True,
+        "summarize_prompt": "Describe: {text}",
+        "llm_provider": "openai",
+        "llm_model": "article-model",
+    }
+    for expected in ("Display excerpt.", "Adapter answer."):
+        output = client_with_user.post("/api/v1/watchlists/outputs", json=payload)
+        assert output.status_code == 200, output.text
+        file = client_with_user.get(f"/api/v1/watchlists/outputs/{output.json()['id']}/download")
+        assert file.status_code == 200, file.text
+        assert file.text == expected
+    assert captured == [("article-model", f"Describe: {source}")] * 2
+
+
 def _over_quota_run(c, monkeypatch) -> tuple[int, list[list[dict]]]:
     """A finished run for a user over an LLM quota; returns the run id and the summary calls made."""
     from tldw_Server_API.app.api.v1.endpoints import watchlists as watchlists_endpoint
@@ -1902,7 +2014,7 @@ def _over_quota_run(c, monkeypatch) -> tuple[int, list[list[dict]]]:
         summarized.append(items)
         return items
 
-    monkeypatch.setattr(watchlists_endpoint, "summarize_items_for_output", _summarize)
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.summarize_items_for_output", _summarize)
     r = c.post(
         "/api/v1/watchlists/sources",
         json={"name": "Quota Feed", "url": "https://example.com/quota.xml", "source_type": "rss", "tags": ["quota"]},
@@ -1916,23 +2028,37 @@ def _over_quota_run(c, monkeypatch) -> tuple[int, list[list[dict]]]:
     return int(r.json()["id"]), summarized
 
 
-def test_output_summaries_refuse_an_over_quota_user_before_any_summary(client_with_user, monkeypatch):
-    """An over-quota user asking for summaries gets the 402 before any summary call (TASK-13864), whatever keys
-    they stored: summaries run on the server's key (TASK-13956)."""
-    from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402, own_keys_for_every_provider
+@pytest.mark.parametrize("own_key", [True, False], ids=["own-key", "server-key"])
+def test_output_summaries_name_their_provider_to_the_llm_quota(client_with_user, monkeypatch, own_key):
+    """The summaries' boundary names the request's provider (TASK-15426): an over-limit user with their own key for
+    it is served, with the handle passed to the summaries; any other is refused before any summary or output."""
+    from tldw_Server_API.app.api.v1.endpoints import watchlists as watchlists_endpoint
+    from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
+    from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402, users_own_key
 
     c = client_with_user
-    run_id, summarized = _over_quota_run(c, monkeypatch)
-    asked = own_keys_for_every_provider(monkeypatch)
+    run_id, _ = _over_quota_run(c, monkeypatch)
+    asked = users_own_key(monkeypatch, "openai" if own_key else "anthropic")
+    seen: list[tuple] = []
+
+    async def _summarize(items, **kwargs):
+        seen.append((getattr(kwargs.get("provider_credentials"), "api_key", None), current_llm_call_context().prechecked))
+        return items
+
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.summarize_items_for_output", _summarize)
 
     r = c.post("/api/v1/watchlists/outputs", json={"run_id": run_id, "summarize": True, "llm_provider": "openai"})
 
-    assert_llm_quota_402(r)
-    assert summarized == []
-    assert asked == []
-    r = c.get("/api/v1/watchlists/outputs", params={"run_id": run_id})
-    assert r.status_code == 200, r.text
-    assert r.json()["total"] == 0
+    assert asked == ["openai"]
+    if own_key:
+        assert r.status_code == 200, r.text
+        assert seen == [("sk-users-own-key", False)]
+    else:
+        assert_llm_quota_402(r)
+        assert seen == []
+        r = c.get("/api/v1/watchlists/outputs", params={"run_id": run_id})
+        assert r.status_code == 200, r.text
+        assert r.json()["total"] == 0
 
 
 def test_output_without_summaries_is_not_refused_for_an_over_quota_user(client_with_user, monkeypatch):

@@ -15,6 +15,8 @@ export interface User {
   created_at: string;
   updated_at: string;
   last_login?: string;
+  /** Set while the account is security-locked (ADR 104); the users list sends it. */
+  security_locked_at?: string | null;
 }
 
 export interface UserWithKeyCount extends User {
@@ -38,6 +40,25 @@ export interface Team {
   description?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface OrganizationInviteCreate {
+  role_to_grant: 'admin' | 'lead' | 'member';
+  team_id?: number | null;
+  max_uses: number;
+  expiry_days: number;
+  description?: string | null;
+  allowed_email_domain?: string | null;
+}
+
+export interface OrganizationInvite extends Omit<OrganizationInviteCreate, 'expiry_days'> {
+  id: number;
+  org_id: number;
+  code: string;
+  uses_count: number;
+  is_active: boolean;
+  created_at: string | null;
+  expires_at: string | null;
 }
 
 export interface RegistrationCode {
@@ -105,6 +126,8 @@ export interface ApiKey {
   created_at: string;
   expires_at?: string;
   revoked_at?: string;
+  status?: string | null;
+  suspended_at?: string | null;
   last_used_at?: string;
 }
 
@@ -155,6 +178,13 @@ export interface Permission {
   id: number;
   name: string;
   description?: string;
+}
+
+export interface RolePermissionMatrixPage {
+  roles: Role[];
+  permissions: Permission[];
+  grants: { role_id: number; permission_id: number }[];
+  total_roles: number;
 }
 
 export interface AuditLog {
@@ -321,14 +351,15 @@ export interface RetentionPolicyPreviewResponse {
 
 export interface ProviderSecret {
   provider: string;
-  created_at: string;
-  updated_at: string;
+  key_hint?: string | null;
+  last_used_at?: string | null;
 }
 
 export interface LLMProviderOverride {
   provider: string;
   is_enabled?: boolean;
   allowed_models?: string[];
+  denied_models?: string[];
   config?: Record<string, unknown>;
   credential_fields?: Record<string, unknown>;
   has_api_key?: boolean;
@@ -339,6 +370,7 @@ export interface LLMProviderOverride {
 
 export interface LLMProvider {
   name: string;
+  is_configured?: boolean;
   enabled: boolean;
   models?: string[];
   default_model?: string;
@@ -380,15 +412,16 @@ export interface SecurityAlertStatus {
 }
 
 export interface CompliancePosture {
-  overall_score: number;
-  mfa_adoption_pct: number;
-  mfa_enabled_count: number;
-  total_users: number;
-  key_rotation_compliance_pct: number;
-  keys_needing_rotation: number;
-  keys_total: number;
+  overall_score: number | null;
+  mfa_adoption_pct: number | null;
+  mfa_enabled_count: number | null;
+  total_users: number | null;
+  key_rotation_compliance_pct: number | null;
+  keys_needing_rotation: number | null;
+  keys_total: number | null;
   rotation_threshold_days: number;
-  audit_logging_enabled: boolean;
+  audit_logging_enabled: boolean | null;
+  audit_basis?: 'assumed_baseline';
 }
 
 export type SystemDependencyStatus = 'healthy' | 'degraded' | 'down' | 'unknown';
@@ -517,26 +550,67 @@ export interface VoiceAnalyticsSummary {
   usage_by_day: VoiceAnalytics[];
 }
 
-export type { IncidentEvent, IncidentItem, IncidentNotifyResponse, IncidentsResponse } from './incidents';
+export type {
+  IncidentEvent,
+  IncidentItem,
+  IncidentNotifyResponse,
+  IncidentsResponse,
+  IncidentWebhookNotifyRequest,
+  IncidentWebhookNotifyResponse,
+} from './incidents';
 export type {
   WebhookCatalog,
   WebhookCatalogItem,
   WebhookCreateRequest,
   WebhookDeleteResponse,
+  WebhookDelivery,
+  WebhookDeliveryAttempt,
+  WebhookDeliveryAttemptState,
+  WebhookDeliveryBacklog,
+  WebhookDeliveryCapability,
+  WebhookDeliveryComponent,
+  WebhookDeliveryHistoryItem,
+  WebhookDeliveryKind,
+  WebhookDeliveryListResponse,
+  WebhookDeliveryReason,
+  WebhookDeliveryRuntimeReason,
+  WebhookDeliveryState,
   WebhookErrorResponse,
   WebhookLimits,
   WebhookListResponse,
   WebhookMigrationStatus,
+  WebhookOffsetPaginationMeta,
   WebhookPatchRequest,
   WebhookRegistration,
+  WebhookRedeliveryRequest,
+  WebhookRedeliveryResponse,
   WebhookSecretResponse,
   WebhookStatus,
+  WebhookTestRequest,
+  WebhookTestResponse,
 } from './webhooks';
 export type { EmailDeliveryStatus, EmailDeliveryItem, EmailDeliveryListResponse } from './email-deliveries';
 
 // ============================================
 // Billing & Subscription Types
 // ============================================
+
+export interface ByokUsagePage {
+  items: { user_id: number; username: string | null; provider: string;
+    requests: number; total_tokens: number; total_cost_usd: number }[];
+  total: number;
+  unattributed_requests: number;
+}
+
+export interface HostedBillingCapabilities {
+  plans_read: boolean;
+  plans_create: boolean;
+  plans_update: boolean;
+  plans_delete: boolean;
+  features_read: boolean;
+  features_update: boolean;
+  checkout: boolean;
+}
 
 export type PlanTier = 'free' | 'pro' | 'enterprise';
 export type SubscriptionStatus = 'active' | 'past_due' | 'canceled' | 'trialing' | 'incomplete';
@@ -637,6 +711,12 @@ export interface ComplianceReportSchedule {
   enabled: boolean;
   created_at: string | null;
   last_sent_at: string | null;
+  next_run_at?: string | null;
+  last_delivery?: {
+    attempted_at: string;
+    trigger: 'scheduled' | 'manual' | 'retry';
+    recipients: Record<string, 'pending' | 'sending' | 'sent' | 'failed' | 'unconfirmed' | 'simulated' | 'skipped'>;
+  } | null;
 }
 
 export interface DigestPreference {
@@ -646,4 +726,34 @@ export interface DigestPreference {
   frequency: 'daily' | 'weekly' | 'off';
   enabled: boolean;
   created_at?: string;
+}
+
+export interface JobSlaPolicy {
+  domain: string;
+  queue: string;
+  job_type: string;
+  max_queue_latency_seconds: number | null;
+  max_duration_seconds: number | null;
+  enabled: boolean | 0 | 1;
+}
+
+export interface JobSlaBreach {
+  job_id: number;
+  domain: string;
+  queue: string;
+  job_type: string;
+  status: string;
+  breach_kinds: string[];
+  wait_seconds?: number;
+  max_wait_seconds?: number;
+  processing_seconds?: number;
+  max_processing_seconds?: number;
+}
+
+export interface JobAttachment {
+  id: number;
+  kind: string;
+  content_text: string | null;
+  url: string | null;
+  created_at: string;
 }

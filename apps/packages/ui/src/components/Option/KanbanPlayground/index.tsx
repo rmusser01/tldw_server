@@ -10,7 +10,7 @@ import {
   Input,
   Badge
 } from "antd"
-import type { MenuProps } from "antd"
+import type { MenuProps, RefSelectProps } from "antd"
 import {
   Plus,
   Kanban,
@@ -31,6 +31,7 @@ import { BoardView } from "./BoardView"
 import { ImportPanel } from "./ImportPanel"
 import { ArchivedItemsDrawer } from "./ArchivedItemsDrawer"
 import { BoardGallery } from "./BoardGallery"
+import { BoardLoadError, BoardPageControls, useBoardPage } from "./BoardBrowser"
 import { useKanbanShortcuts } from "./useKanbanShortcuts"
 
 const GenerateBoardDialog = lazy(() => import("./GenerateBoardDialog"))
@@ -54,7 +55,7 @@ const KanbanWorkspace = () => {
   const { t } = useTranslation(["settings", "common"])
   const queryClient = useQueryClient()
   const { api, key, isActive } = useKanbanScope()
-  const { listBoards, getBoard, createBoard, deleteBoard, archiveBoard, exportBoard, createList } = api
+  const { getBoard, createBoard, deleteBoard, archiveBoard, exportBoard, createList } = api
 
   // Board selection state
   const [selectedBoardId, setSelectedBoardId] = useState<number | null>(null)
@@ -77,26 +78,20 @@ const KanbanWorkspace = () => {
     startAddList: () => void
   } | null>(null)
 
-  // Fetch boards list
-  const {
-    data: boardsData,
-    isLoading: boardsLoading,
-    refetch: refetchBoards
-  } = useQuery({
-    queryKey: key("kanban-boards"),
-    queryFn: () => listBoards({ limit: 100 }),
-    staleTime: 60 * 1000
-  })
+  const browser = useBoardPage()
+  const selectRef = useRef<RefSelectProps>(null)
 
   // Fetch selected board with lists and cards
   const {
     data: boardData,
     isLoading: boardLoading,
+    error: boardError,
     refetch: refetchBoard
   } = useQuery({
     queryKey: key("kanban-board", selectedBoardId),
     queryFn: () => getBoard(selectedBoardId!),
     enabled: selectedBoardId !== null,
+    retry: false,
     staleTime: 30 * 1000
   })
 
@@ -141,6 +136,7 @@ const KanbanWorkspace = () => {
       if (!isActive()) return
       message.success("Board archived")
       queryClient.invalidateQueries({ queryKey: key("kanban-boards") })
+      queryClient.invalidateQueries({ queryKey: key("kanban-boards-archived") })
       setSelectedBoardId(null)
     },
     onError: () => {
@@ -233,12 +229,17 @@ const KanbanWorkspace = () => {
     onNewList: () => boardShortcutRef.current?.startAddList()
   })
 
-  const boards = boardsData?.boards ?? []
+  const boards = browser.page?.boards ?? []
 
   const boardSelectorOptions = boards.map((b) => ({
     value: b.id,
     label: b.name
   }))
+
+  if (boardData && !browser.denied && !boardError &&
+      !boards.some((board) => board.id === boardData.id)) {
+    boardSelectorOptions.push({ value: boardData.id, label: boardData.name })
+  }
 
   // Actions dropdown menu items
   const actionsMenuItems: MenuProps["items"] = [
@@ -275,20 +276,33 @@ const KanbanWorkspace = () => {
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex items-center gap-2 text-sm text-text-muted">
-          <span>Boards</span>
-          <Badge
-            count={boards.length}
-            showZero
-            styles={{ indicator: BADGE_INDICATOR_STYLE }}
-          />
+          <span>{browser.name ? "Matching boards" : "Boards"}</span>
+          {browser.page && (
+            <Badge
+              count={browser.page.pagination?.total ?? boards.length}
+              overflowCount={Number.MAX_SAFE_INTEGER}
+              showZero
+              styles={{ indicator: BADGE_INDICATOR_STYLE }}
+            />
+          )}
         </div>
+        <Input.Search
+          aria-label="Search boards by name"
+          placeholder="Search boards by name"
+          maxLength={255}
+          allowClear
+          style={{ width: 220 }}
+          onSearch={browser.search}
+        />
         <Select
+          ref={selectRef}
+          aria-label="Select a board"
           placeholder="Select a board"
           style={{ width: 200 }}
           value={selectedBoardId}
-          onChange={setSelectedBoardId}
+          onChange={(id) => setSelectedBoardId(id ?? null)}
           options={boardSelectorOptions}
-          loading={boardsLoading}
+          loading={browser.busy}
           allowClear
           onClear={() => setSelectedBoardId(null)}
         />
@@ -306,7 +320,7 @@ const KanbanWorkspace = () => {
           aria-label="Refresh boards"
           icon={<RefreshCw className="w-4 h-4" />}
           onClick={() => {
-            refetchBoards()
+            void browser.refetch()
             if (selectedBoardId) refetchBoard()
           }}
         />
@@ -315,7 +329,7 @@ const KanbanWorkspace = () => {
   )
 
   const renderContent = () => {
-    const isLoading = selectedBoardId ? boardLoading : boardsLoading
+    const isLoading = selectedBoardId ? boardLoading : browser.loading
 
     if (isLoading) {
       return (
@@ -326,11 +340,30 @@ const KanbanWorkspace = () => {
     }
 
     if (!selectedBoardId) {
+      if (!browser.page || (browser.error && !boards.length)) return null
+      if (browser.name && boards.length === 0) {
+        return <p role="status">No boards match your search.</p>
+      }
+      if (browser.page.pagination?.total && !boards.length) return null
       return (
         <BoardGallery
           boards={boards}
           onSelectBoard={setSelectedBoardId}
           onCreateBoard={() => setCreateModalOpen(true)}
+        />
+      )
+    }
+
+    if (boardError) {
+      return (
+        <BoardLoadError
+          error={boardError}
+          subject="board"
+          retry={() => void refetchBoard()}
+          back={() => {
+            setSelectedBoardId(null)
+            selectRef.current?.focus()
+          }}
         />
       )
     }
@@ -358,6 +391,8 @@ const KanbanWorkspace = () => {
   return (
     <div className="kanban-playground">
       {renderHeader()}
+      {browser.error && <BoardLoadError error={browser.error} subject="boards" retry={() => void browser.refetch()} />}
+      <BoardPageControls browser={browser} />
 
       <div className="min-h-[500px]">{renderContent()}</div>
 

@@ -12,6 +12,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Claims_Extraction.claims_delivery_receipts import claim_destination
 from tldw_Server_API.app.core.Claims_Extraction.monitoring import (
     record_claims_review_email_delivery,
     record_claims_review_webhook_delivery,
@@ -84,12 +85,14 @@ def record_review_assignment_notifications(
 ) -> list[int]:
     if not assignments:
         return []
-    uuids = [str(item.get("uuid")) for item in assignments if item.get("uuid")]
+    uuids = list(dict.fromkeys(str(item["uuid"]) for item in assignments if item.get("uuid")))
     if not uuids:
         return []
-    rows = db.get_claims_by_uuid(uuids)
-    row_by_uuid = {str(row.get("uuid")): row for row in rows if row.get("uuid")}
-    inserted_ids: list[int] = []
+    row_by_uuid = {}
+    for start in range(0, len(uuids), 500):
+        rows = db.get_claims_by_uuid(uuids[start:start + 500])
+        row_by_uuid.update((str(row["uuid"]), row) for row in rows if row.get("uuid"))
+    notifications = []
     for item in assignments:
         claim_uuid = str(item.get("uuid") or "")
         row = row_by_uuid.get(claim_uuid)
@@ -104,22 +107,15 @@ def record_review_assignment_notifications(
             "reviewer_id": item.get("reviewer_id"),
             "review_group": item.get("review_group"),
         }
-        try:
-            created = db.insert_claim_notification(
-                user_id=str(owner_user_id),
-                kind="review_assignment",
-                target_user_id=str(item.get("reviewer_id")) if item.get("reviewer_id") is not None else None,
-                target_review_group=str(item.get("review_group")) if item.get("review_group") else None,
-                resource_type="claim",
-                resource_id=str(row.get("id") or ""),
-                payload_json=json.dumps(payload),
-            )
-            notif_id = created.get("id")
-            if notif_id is not None:
-                inserted_ids.append(int(notif_id))
-        except _CLAIMS_NOTIFICATION_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"Failed to insert review assignment notification: {exc}")
-    return inserted_ids
+        notifications.append((
+            str(item["reviewer_id"]) if item.get("reviewer_id") is not None else None,
+            str(item["review_group"]) if item.get("review_group") else None,
+            str(row.get("id") or ""),
+            json.dumps(payload),
+        ))
+    if not notifications:
+        return []
+    return db.insert_claim_assignment_notifications(user_id=str(owner_user_id), assignments=notifications)
 
 
 def record_watchlist_cluster_notifications(
@@ -301,36 +297,24 @@ def _deliver_review_webhook(
 
 async def _deliver_review_email(
     *,
-    recipients: list[str],
+    recipient: str,
     subject: str,
     html_body: str,
     text_body: str,
 ) -> bool:
-    if not recipients:
-        return False
     try:
         from tldw_Server_API.app.core.AuthNZ.email_service import get_email_service
     except ImportError:
         return False
     service = get_email_service()
-    deliveries: list[bool] = []
-    for addr in recipients:
-        try:
-            ok = await service.send_email(
-                to_email=addr,
-                subject=subject,
-                html_body=html_body,
-                text_body=text_body,
-            )
-            deliveries.append(bool(ok))
-        except _CLAIMS_NOTIFICATION_NONCRITICAL_EXCEPTIONS:
-            deliveries.append(False)
-    return any(deliveries)
+    return bool(await service.send_email(
+        to_email=recipient, subject=subject, html_body=html_body, text_body=text_body,
+    ))
 
 
 def _deliver_review_email_sync(
     *,
-    recipients: list[str],
+    recipient: str,
     subject: str,
     html_body: str,
     text_body: str,
@@ -340,7 +324,7 @@ def _deliver_review_email_sync(
     try:
         ok = asyncio.run(
             _deliver_review_email(
-                recipients=recipients,
+                recipient=recipient,
                 subject=subject,
                 html_body=html_body,
                 text_body=text_body,
@@ -444,60 +428,48 @@ def deliver_claim_review_notifications_now(
         if not owner_rows:
             return {"outcome": "skipped", "reason": "notifications_owner_mismatch", "notification_ids": normalized_ids}
 
-        pending_id_set: set[int] = set()
-        notifications: list[dict[str, Any]] = []
-        for row in owner_rows:
-            if row.get("delivered_at"):
-                continue
-            notifications.append(_normalize_notification_row(row))
-            raw_row_id = row.get("id")
-            if isinstance(raw_row_id, bool):
-                continue
-            try:
-                pending_id = int(raw_row_id)
-            except (TypeError, ValueError):
-                continue
-            if pending_id in normalized_ids:
-                pending_id_set.add(pending_id)
+        requested = set(normalized_ids)
+        notifications = {
+            int(row["id"]): _normalize_notification_row(row)
+            for row in owner_rows if row["id"] in requested and not row.get("delivered_at")
+        }
         if not notifications:
             return {"outcome": "skipped", "reason": "already_delivered", "notification_ids": normalized_ids}
-        pending_ids = [notification_id for notification_id in normalized_ids if notification_id in pending_id_set]
 
-        payload = _build_review_digest_payload(user_id=str(owner_user_id), notifications=notifications)
-        delivery_results: dict[str, bool] = {}
+        destinations = []
+        if channels["slack"]:
+            destinations.append(("slack", config_row["slack_webhook_url"]))
+        if channels["webhook"]:
+            destinations.append(("webhook", config_row["webhook_url"]))
+        for address in dict.fromkeys(_parse_email_recipients(config_row.get("email_recipients"))):
+            destinations.append(("email", address))
 
-        slack_url = config_row.get("slack_webhook_url")
-        webhook_url = config_row.get("webhook_url")
-        recipients = _parse_email_recipients(config_row.get("email_recipients"))
-
-        if channels.get("slack") and slack_url:
-            slack_text = f"Claims review notifications: {len(notifications)} items"
-            delivery_results["slack"] = _deliver_review_webhook(
-                url=str(slack_url),
-                payload={"text": slack_text},
-                channel="slack",
-            )
-
-        if channels.get("webhook") and webhook_url:
-            delivery_results["webhook"] = _deliver_review_webhook(
-                url=str(webhook_url),
-                payload=payload,
-                channel="webhook",
-            )
-
-        if channels.get("email") and recipients:
-            html_body, text_body = _build_review_email_bodies(notifications)
-            delivery_results["email"] = _deliver_review_email_sync(
-                recipients=recipients,
-                subject=f"Claims review notifications ({len(notifications)})",
-                html_body=html_body,
-                text_body=text_body,
-            )
-
-        if not delivery_results or not all(delivery_results.values()):
+        pending_ids = sorted(notifications)
+        complete = set(pending_ids)
+        for channel, address in destinations:
+            with claim_destination(
+                db, source="review", owner=str(owner_user_id), ids=pending_ids,
+                channel=channel, address=address,
+            ) as attempt:
+                items = [notifications[i] for i in pending_ids if i in attempt.pending]
+                if items:
+                    if channel == "email":
+                        html_body, text_body = _build_review_email_bodies(items)
+                        attempt.accepted = _deliver_review_email_sync(
+                            recipient=address, subject=f"Claims review notifications ({len(items)})",
+                            html_body=html_body, text_body=text_body,
+                        )
+                    else:
+                        payload = (
+                            {"text": f"Claims review notifications: {len(items)} items"}
+                            if channel == "slack" else
+                            _build_review_digest_payload(user_id=str(owner_user_id), notifications=items)
+                        )
+                        attempt.accepted = _deliver_review_webhook(url=address, payload=payload, channel=channel)
+            complete.intersection_update(attempt.delivered)
+        marked = db.mark_claim_notifications_delivered(sorted(complete)) if complete else 0
+        if len(complete) < len(pending_ids):
             return {"outcome": "failed", "reason": "delivery_failed", "notification_ids": normalized_ids}
-
-        marked = db.mark_claim_notifications_delivered(pending_ids)
         return {"outcome": "ok", "notification_ids": normalized_ids, "delivered": int(marked)}
 
 

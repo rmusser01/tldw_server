@@ -98,3 +98,31 @@ def test_jobs_stats_shape_and_filters_postgres(monkeypatch, jobs_pg_dsn):
         assert only["domain"] == "chatbooks"
         assert only["queue"] == "default"
         assert only["job_type"] == "export"
+
+
+def test_daily_throughput_respects_scope_and_duration_samples_postgres(jobs_pg_dsn):
+    import psycopg
+
+    from tldw_Server_API.app.core.DB_Management.jobs_queue_stats_repository import JobsQueueStatsRepository
+
+    with psycopg.connect(jobs_pg_dsn) as connection:
+        connection.execute("""
+            INSERT INTO jobs (domain,queue,job_type,status,completed_at,started_at)
+            SELECT 'audit','batch','export','completed',now() - interval '1 hour',now() - interval '2 hours'
+            FROM generate_series(1, 149)
+        """)
+        connection.execute("""
+            INSERT INTO jobs_archive(id,uuid,domain,queue,job_type,status,completed_at)
+            VALUES (999,'archived','audit','batch','export','completed',now() - interval '1 hour')
+        """)
+        connection.execute("""
+            INSERT INTO jobs(domain,queue,job_type,status,completed_at)
+            VALUES ('other','batch','export','completed',now() - interval '1 hour')
+        """)
+    repo = JobsQueueStatsRepository(JobManager(backend="postgres", db_url=jobs_pg_dsn))
+    result = repo.daily_throughput(domain="audit", queue="batch", job_type="export")
+    assert result["completed"] == 150
+    assert float(result["average_processing_seconds"]) == 3600
+    assert repo.daily_throughput(domain="other", queue="batch", job_type="export") == {
+        "completed": 1, "average_processing_seconds": None,
+    }

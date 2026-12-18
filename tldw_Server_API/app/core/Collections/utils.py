@@ -96,8 +96,8 @@ def find_highlight_span(
             candidate = text[start_offset:candidate_end]
             if candidate == quote:
                 return start_offset, candidate_end
-        if anchor_strategy == "exact_offset":
-            return None
+    if anchor_strategy == "exact_offset":
+        return None
 
     matches = [m.start() for m in re.finditer(re.escape(quote), text)]
     case_insensitive = False

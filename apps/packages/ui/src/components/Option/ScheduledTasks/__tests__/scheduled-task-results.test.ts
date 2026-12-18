@@ -150,15 +150,13 @@ describe("scheduled task result helpers", () => {
     expect(resolveScheduledTaskResultsCapabilityMode({})).toBe("projected_signals")
     expect(
       resolveScheduledTaskResultsCapabilityMode({
-        "/api/v1/scheduled-tasks/results": {
-          get: {}
-        }
+        "/api/v1/scheduled-tasks/results": ["get"]
       })
     ).toBe("normalized_results_read")
     expect(
       resolveScheduledTaskResultsCapabilityMode({
-        "/api/v1/scheduled-tasks/results": { get: {} },
-        "/api/v1/scheduled-tasks/results/{result_id}/review": { post: {} }
+        "/api/v1/scheduled-tasks/results": ["get"],
+        "/api/v1/scheduled-tasks/results/{result_id}/review": ["post"]
       })
     ).toBe("normalized_results_mutation")
   })
@@ -640,6 +638,16 @@ describe("scheduled task result helpers", () => {
         created_at: "2030-01-01T09:10:00Z",
         source_task_id: "watchlist_job:release",
         source_task_run_id: "102"
+      },
+      {
+        id: 19,
+        kind: "automation_run_succeeded",
+        title: "Daily question",
+        message: "The deployment failed because the registry was unreachable.",
+        severity: "info",
+        created_at: "2030-01-01T09:15:00Z",
+        source_domain: "scheduled_tasks",
+        source_job_id: 103
       }
     ])
 

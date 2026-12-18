@@ -6,6 +6,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter } from "react-router-dom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { clearCapabilityProbeCacheForTests, serverSupportsPath } from "@/services/tldw/capability-probe"
 
 const mocks = vi.hoisted(() => ({
   useCanonicalConnectionConfig: vi.fn(),
@@ -211,6 +212,7 @@ describe("IntegrationManagementPage", () => {
       mock.mockReset()
     }
     fetchMock.mockReset()
+    clearCapabilityProbeCacheForTests()
     mocks.useCanonicalConnectionConfig.mockReturnValue({
       config: {
         serverUrl: "http://127.0.0.1:8000",
@@ -228,6 +230,15 @@ describe("IntegrationManagementPage", () => {
         }
       })
     })
+  })
+
+  it("uses the schema already fetched by an admin page for personal integrations", async () => {
+    await serverSupportsPath("http://127.0.0.1:8000", "/api/v1/admin/billing/overview")
+    mocks.listPersonalIntegrations.mockResolvedValue({ scope: "personal", items: [] })
+
+    renderWithQueryClient(<IntegrationManagementPage scope="personal" />)
+    await waitFor(() => expect(mocks.listPersonalIntegrations).toHaveBeenCalledOnce())
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it("renders personal slack and discord cards and hides telegram", async () => {

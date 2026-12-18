@@ -84,7 +84,10 @@ Base prefix: `/api/v1/media`
   - `POST /mediawiki/ingest-dump` - Process and persist; streams item events.
   - `POST /mediawiki/process-dump` - Process only; streams item events.
 - Web content ingestion:
-  - `POST /ingest-web-content` - Multi-mode scraping (individual, sitemap, url_level, recursive) with optional analysis/chunking and persistence.
+  - `POST /ingest-web-content` - Multi-mode scraping (individual, sitemap, url_level, recursive_scraping) with optional analysis/chunking and persistence.
+    Set `perform_rolling_summarization` with `perform_analysis` to summarize each article in chunks, passing each intermediate summary to the next chunk. Individual and sitemap ingestion require an explicit `api_name` for rolling summaries. URL-level and recursive ingestion use their ordinary default provider when it is omitted.
+    Article summaries share the process-wide synchronous provider limit (`CHAT_SYNC_ADAPTER_MAX_WORKERS`). When it is full, the extracted article is retained with an empty summary or analysis, `analysis_status="failed"`, and an `analysis_error`. Cancelling a batch drains its active provider call and skips remaining chunks and articles.
+    Requests with `perform_translation` or `perform_confabulation_check_of_analysis` enabled receive HTTP 422 before scraping. Web ingestion currently has no translation or confabulation stage.
   - `POST /process-web-scraping` - Process scraping jobs without persistence.
 
 ### Media Item Details

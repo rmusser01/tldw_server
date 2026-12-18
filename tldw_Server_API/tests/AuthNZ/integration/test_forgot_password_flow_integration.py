@@ -1,24 +1,19 @@
-import os
 import json
-import re
-import asyncio
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.main import app
-from tldw_Server_API.tests.helpers.app_main_state import reload_app_main
 
 pytestmark = pytest.mark.integration
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_forgot_password_email_and_reset_flow(tmp_path, monkeypatch):
-    """End-to-end: forgot-password sends mock email with token; token resets password.
+async def test_forgot_password_sends_reset_token_by_email(tmp_path, monkeypatch):
+    """forgot-password mints a reset token and mails it; it does not call /reset-password.
 
-    Uses dependency override for DB transaction to avoid needing full migrations.
-    Email delivery uses the built-in mock provider with file output.
+    Uses dependency overrides for the DB transaction and the JWT service to avoid needing full migrations.
+    A stub email service writes the sent mail to a JSON file.
     """
 
     # Prepare output folder and patch email service to record sends
@@ -32,29 +27,11 @@ async def test_forgot_password_email_and_reset_flow(tmp_path, monkeypatch):
     import tldw_Server_API.app.core.AuthNZ.email_service as email_service_mod
     def _get_email_service():
         return _StubEmailSvc()
-    email_service_mod.get_email_service = _get_email_service  # type: ignore
+    # monkeypatch throughout: stubs left in place broke later tests' MFA, reset and mail (TASK-15679).
+    monkeypatch.setattr(email_service_mod, "get_email_service", _get_email_service)
 
-    # Provide a lightweight stub for mfa_service to avoid optional deps (qrcode)
-    import sys, types
-    mfa_stub = types.ModuleType("mfa_service")
-    setattr(mfa_stub, "get_mfa_service", lambda: None)
-    sys.modules['tldw_Server_API.app.core.AuthNZ.mfa_service'] = mfa_stub
-
-    # Force Postgres-branch code paths without real DB
-    async def _is_pg() -> bool:
-        return True
-
-    # Reload app so auth router mounts with stubbed MFA
-    _app = reload_app_main().app
-
-    # Patch is_postgres_backend on the auth endpoints module after reload
-    import tldw_Server_API.app.api.v1.endpoints.auth as auth
-    auth.is_postgres_backend = _is_pg  # type: ignore
-    # Ensure endpoint uses our stubbed email service
-    auth._get_email_service = _get_email_service  # type: ignore
-    # Simplify input validation for the test
-    from types import SimpleNamespace
-    auth.get_input_validator = lambda: SimpleNamespace(validate_email=lambda _e: (True, None))  # type: ignore
+    # forgot-password reaches the stubbed mail through email_service.get_email_service; it does not read
+    # is_postgres_backend, and alice@example.com passes the real email validator.
 
     # Stub DB adapter used by endpoints
     class _StubDB:
@@ -83,18 +60,18 @@ async def test_forgot_password_email_and_reset_flow(tmp_path, monkeypatch):
     async def _override_db_tx():
         return _StubDB()
 
-    _app.dependency_overrides[get_db_transaction] = _override_db_tx
+    app.dependency_overrides[get_db_transaction] = _override_db_tx
 
-    # Also override JWT service dep to avoid token verification brittleness
+    # The route mints and hashes the reset token through the JWT service dep.
     class _StubJWT:
-        def verify_token(self, token: str, token_type: str | None = None):
-            return {"sub": 123, "type": "password_reset"}
-        def hash_token(self, token: str) -> str:
+        def create_password_reset_token(self, user_id, email, expires_in_hours=1) -> str:
+            return f"stub-reset-token-for-{user_id}-{email}"
+        def hash_password_reset_token(self, token: str) -> str:
             return "htok"
     from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_jwt_service_dep
-    _app.dependency_overrides[get_jwt_service_dep] = lambda: _StubJWT()
+    app.dependency_overrides[get_jwt_service_dep] = lambda: _StubJWT()
 
-    with TestClient(_app) as client:
+    with TestClient(app) as client:
         # 1) Forgot-password: triggers mock email write
         r = client.post(
             "/api/v1/auth/forgot-password",
@@ -105,19 +82,13 @@ async def test_forgot_password_email_and_reset_flow(tmp_path, monkeypatch):
 
         # Read stubbed email payload to obtain reset token
         f = out_dir / "last_password_reset.json"
-        token: str
-        if f.exists():
-            data = json.loads(f.read_text())
-            token = data.get("reset_token")
-            assert token and isinstance(token, str)
-        else:
-            # Fallback: generate a reset token directly via JWTService for coverage
-            from tldw_Server_API.app.core.AuthNZ.settings import get_settings as _get_settings
-            from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService as _JWTService
-            token = _JWTService(_get_settings()).create_password_reset_token(user_id=123, email="alice@example.com")
-
-        # Basic assertion on token shape from the flow (integration with email harness)
-        assert isinstance(token, str) and len(token) > 20
+        assert f.exists(), "forgot-password did not send the mail through the stub"
+        # The route mails the token it minted, to the user it looked up.
+        assert json.loads(f.read_text()) == {
+            "to": "alice@example.com",
+            "username": "alice",
+            "reset_token": "stub-reset-token-for-123-alice@example.com",
+        }
 
     # Cleanup overrides
-    _app.dependency_overrides.clear()
+    app.dependency_overrides.clear()

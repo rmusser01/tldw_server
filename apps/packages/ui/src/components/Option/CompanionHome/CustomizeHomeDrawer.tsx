@@ -1,16 +1,25 @@
 import React from "react"
+import { RotateCcw, X } from "lucide-react"
 
 import {
   moveCompanionHomeCard,
-  setCompanionHomeCardVisibility,
-  type CompanionHomeLayoutCard
+  setCompanionHomeCardVisibility
 } from "@/store/companion-home-layout"
 
-type CustomizeHomeDrawerProps = {
+export type CustomizableHomeCard = {
+  id: string
+  title: string
+  kind: "system" | "core"
+  fixed: boolean
+  visible: boolean
+}
+
+type CustomizeHomeDrawerProps<T extends CustomizableHomeCard> = {
   open: boolean
-  layout: CompanionHomeLayoutCard[]
+  layout: T[]
   onClose: () => void
-  onLayoutChange: (nextLayout: CompanionHomeLayoutCard[]) => void
+  onLayoutChange: (nextLayout: T[]) => void
+  onResetToDefault?: () => void
 }
 
 const FOCUSABLE_SELECTOR = [
@@ -29,12 +38,13 @@ const getFocusableElements = (container: HTMLElement): HTMLElement[] =>
       element.getAttribute("aria-hidden") !== "true"
   )
 
-export function CustomizeHomeDrawer({
+export function CustomizeHomeDrawer<T extends CustomizableHomeCard>({
   open,
   layout,
   onClose,
-  onLayoutChange
-}: CustomizeHomeDrawerProps) {
+  onLayoutChange,
+  onResetToDefault
+}: CustomizeHomeDrawerProps<T>) {
   const drawerRef = React.useRef<HTMLDivElement | null>(null)
 
   React.useEffect(() => {
@@ -117,35 +127,35 @@ export function CustomizeHomeDrawer({
     >
       <button
         aria-label="Close customize home"
-        className="absolute inset-0 h-full w-full cursor-default bg-slate-950/35"
+        className="absolute inset-0 h-full w-full cursor-default bg-black/40"
         onClick={onClose}
         tabIndex={-1}
         type="button"
       />
-      <aside className="absolute right-0 top-0 flex h-full w-full max-w-md flex-col border-l border-border/80 bg-surface shadow-2xl">
-        <div className="flex items-start justify-between gap-3 border-b border-border/70 px-5 py-4">
+      <aside className="absolute right-0 top-0 flex h-full w-full max-w-md flex-col border-l border-border bg-surface shadow-xl">
+        <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
           <div>
             <h2
-              className="text-lg font-semibold text-text"
+              className="m-0 text-base font-semibold text-text"
               id="customize-home-drawer-title"
             >
               Customize Home
             </h2>
-            <p className="mt-1 text-sm text-text-muted">
-              Keep system cards fixed, then hide or reorder the rest for this
-              surface.
+            <p className="mb-0 mt-1 text-xs text-text-muted">
+              Keep system zones pinned, then hide or reorder the remaining sections.
             </p>
           </div>
           <button
-            className="rounded-full border border-border bg-bg/70 px-3 py-1 text-sm font-medium text-text transition-colors hover:border-primary/40 hover:bg-primary/5"
+            className="inline-flex items-center gap-1 rounded-md border border-border bg-bg px-2.5 py-1.5 text-xs font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             onClick={onClose}
             type="button"
           >
-            Close
+            <X className="size-3.5" aria-hidden="true" />
+            <span>Close</span>
           </button>
         </div>
 
-        <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
+        <div className="flex-1 space-y-2.5 overflow-y-auto px-5 py-4">
           {layout.map((card, index) => {
             const previousMovable = layout
               .slice(0, index)
@@ -157,13 +167,13 @@ export function CustomizeHomeDrawer({
             return (
               <div
                 key={card.id}
-                className="rounded-2xl border border-border/70 bg-bg/60 px-4 py-4"
+                className="rounded-xl border border-border bg-bg p-3.5"
                 data-testid={`companion-home-layout-row-${card.id}`}
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div>
+                  <div className="min-w-0">
                     <div className="text-sm font-semibold text-text">{card.title}</div>
-                    <p className="mt-1 text-sm text-text-muted">
+                    <p className="mb-0 mt-0.5 text-xs text-text-muted">
                       {card.fixed
                         ? "Always shown"
                         : card.visible
@@ -171,16 +181,16 @@ export function CustomizeHomeDrawer({
                           : "Hidden on this surface"}
                     </p>
                   </div>
-                  <span className="rounded-full border border-border/70 bg-surface px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-text-muted">
-                    {card.fixed ? "System" : "Custom"}
+                  <span className="shrink-0 rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted">
+                    {card.fixed ? "Pinned" : "Optional"}
                   </span>
                 </div>
 
                 {!card.fixed ? (
-                  <div className="mt-4 flex flex-wrap gap-2">
+                  <div className="mt-3 flex flex-wrap gap-1.5">
                     <button
                       aria-label={`${card.visible ? "Hide" : "Show"} ${card.title}`}
-                      className="rounded-full border border-border bg-surface px-3 py-1.5 text-sm font-medium text-text transition-colors hover:border-primary/40 hover:bg-primary/5"
+                      className="rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       onClick={() =>
                         onLayoutChange(
                           setCompanionHomeCardVisibility(layout, card.id, !card.visible)
@@ -192,7 +202,7 @@ export function CustomizeHomeDrawer({
                     </button>
                     <button
                       aria-label={`Move ${card.title} up`}
-                      className="rounded-full border border-border bg-surface px-3 py-1.5 text-sm font-medium text-text transition-colors hover:border-primary/40 hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-text transition-colors hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       disabled={!previousMovable}
                       onClick={() =>
                         onLayoutChange(moveCompanionHomeCard(layout, card.id, "up"))
@@ -203,7 +213,7 @@ export function CustomizeHomeDrawer({
                     </button>
                     <button
                       aria-label={`Move ${card.title} down`}
-                      className="rounded-full border border-border bg-surface px-3 py-1.5 text-sm font-medium text-text transition-colors hover:border-primary/40 hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-text transition-colors hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       disabled={!nextMovable}
                       onClick={() =>
                         onLayoutChange(moveCompanionHomeCard(layout, card.id, "down"))
@@ -218,6 +228,27 @@ export function CustomizeHomeDrawer({
             )
           })}
         </div>
+
+        {onResetToDefault ? (
+          <div className="flex items-center justify-between gap-2 border-t border-border px-5 py-3">
+            <button
+              type="button"
+              onClick={onResetToDefault}
+              data-testid="customize-home-reset"
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-bg px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              <RotateCcw className="size-3.5" aria-hidden="true" />
+              <span>Reset to default</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-md bg-primaryStrong px-3 py-1.5 text-xs font-medium text-primary-strong-foreground transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              Done
+            </button>
+          </div>
+        ) : null}
       </aside>
     </div>
   )

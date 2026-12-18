@@ -356,29 +356,65 @@ export const SourceReviewPlanDrawer: React.FC<SourceReviewPlanDrawerProps> = ({
     title
   ])
 
+  const createDisabledHint = React.useMemo(() => {
+    if (canCreate || createMutation.isPending) return null
+    if (!title.trim()) {
+      return t("option:flashcards.sourceReviewHintTitle", {
+        defaultValue: "Enter a plan title to continue."
+      })
+    }
+    if (sourceItems.length === 0) {
+      if (sourceId.trim().length > 0) {
+        return t("option:flashcards.sourceReviewHintClickAdd", {
+          defaultValue: "Click \"Add source\" to attach the source ID above."
+        })
+      }
+      return t("option:flashcards.sourceReviewHintSources", {
+        defaultValue: "Add at least one source item to schedule."
+      })
+    }
+    if (timezoneError) return timezoneError
+    if (rowErrors.some(Boolean)) {
+      return t("option:flashcards.sourceReviewHintSchedule", {
+        defaultValue: "Fix highlighted schedule errors."
+      })
+    }
+    return null
+  }, [canCreate, createMutation.isPending, rowErrors, sourceId, sourceItems.length, t, timezoneError, title])
+
   return (
     <Drawer
       open={open}
       onClose={onClose}
       destroyOnClose
       size="large"
+      styles={{ wrapper: { maxWidth: "100vw" } }}
       title={t("option:flashcards.sourceReviewPlanTitle", {
         defaultValue: "Schedule source review"
       })}
       footer={
-        <div className="flex justify-end gap-2">
-          <Button onClick={onClose}>
-            {t("common:cancel", { defaultValue: "Cancel" })}
-          </Button>
-          <Button
-            type="primary"
-            disabled={!canCreate}
-            loading={createMutation.isPending}
-            onClick={() => void handleCreate()}>
-            {t("option:flashcards.sourceReviewCreatePlan", {
-              defaultValue: "Create plan"
-            })}
-          </Button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {createDisabledHint ? (
+            <Text type="secondary" className="text-xs">
+              {createDisabledHint}
+            </Text>
+          ) : (
+            <span />
+          )}
+          <div className="flex justify-end gap-2">
+            <Button onClick={onClose}>
+              {t("common:cancel", { defaultValue: "Cancel" })}
+            </Button>
+            <Button
+              type="primary"
+              disabled={!canCreate}
+              loading={createMutation.isPending}
+              onClick={() => void handleCreate()}>
+              {t("option:flashcards.sourceReviewCreatePlan", {
+                defaultValue: "Create plan"
+              })}
+            </Button>
+          </div>
         </div>
       }>
       <div className="space-y-5">

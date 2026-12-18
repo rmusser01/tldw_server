@@ -2,6 +2,7 @@ import asyncio
 from typing import List
 
 import numpy as np
+import pytest
 
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Transcript_TreeSegmentation import (
     TreeSegmenter,
@@ -122,3 +123,31 @@ def test_segments_metadata_preserved():
     assert "Alice" in segs[0]["speakers"] and "Bob" in segs[1]["speakers"]
     assert segs[0]["start_time"] == entries[0]["start"]
     assert segs[1]["end_time"] == entries[-1]["end"]
+
+
+# ---- TASK-13950.222 (M5): a custom embedder's retry runs on the same, still open, loop -------------------------
+
+_TWO = [{"composite": "x", "speaker": "A"}, {"composite": "y", "speaker": "B"}]
+
+
+def test_a_custom_embedder_that_fails_once_is_retried():
+    calls: list[int] = []
+
+    async def flaky(chunks: list[str]) -> list[list[float]]:
+        calls.append(len(chunks))
+        if len(calls) == 1:
+            raise ConnectionError("transient embedder failure")
+        return [[1.0, 0.0] for _ in chunks]
+
+    segmenter = TreeSegmenter(configs={}, entries=_TWO, embedder=flaky)
+
+    assert [block["embedding"] for block in segmenter.blocks] == [[1.0, 0.0], [1.0, 0.0]]
+    assert calls == [2, 2]
+
+
+def test_a_custom_embedder_that_keeps_failing_raises_its_own_error():
+    async def broken(_chunks: list[str]) -> list[list[float]]:
+        raise ConnectionError("embedder down")
+
+    with pytest.raises(ConnectionError, match="embedder down"):  # not "Event loop is closed"
+        TreeSegmenter(configs={}, entries=_TWO, embedder=broken)

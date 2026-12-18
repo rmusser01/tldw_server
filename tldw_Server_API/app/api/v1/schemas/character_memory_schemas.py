@@ -1,9 +1,11 @@
 """Pydantic schemas for cross-session character memory endpoints."""
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
 
 
@@ -61,6 +63,12 @@ class CharacterMemoryResponse(BaseModel):
     archived: bool
     created_at: str
     last_modified: str
+
+    @field_validator("created_at", "last_modified", mode="before")
+    @classmethod
+    def _format_driver_timestamp(cls, value: object) -> object:
+        """Serialize native PostgreSQL timestamps while preserving SQLite's stored text."""
+        return value.isoformat() if isinstance(value, datetime) else value
 
 
 class CharacterMemoryListResponse(BaseModel):

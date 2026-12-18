@@ -10,14 +10,12 @@ import { Button } from '@/components/ui/button';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { api } from '@/lib/api-client';
-import { getKeyAgeIndicator, resolveUnifiedApiKeyStatus, type ApiKeyMetadataLike } from '@/lib/api-keys-hub';
 import { formatDateTime } from '@/lib/format';
 import { isSecurityHealthData } from '@/lib/type-guards';
 import type { SecurityHealthData } from '@/types';
 import { TableSkeleton } from '@/components/ui/skeleton';
 import { ShieldAlert, ShieldCheck, RefreshCw, AlertTriangle, Key, Users, Lock } from 'lucide-react';
 import Link from 'next/link';
-import { CardSkeleton } from '@/components/ui/skeleton';
 
 type SecurityAlertStatus = {
   total_alerts?: number;
@@ -39,39 +37,31 @@ type SecurityRiskFactor = {
   key: 'users_without_mfa' | 'keys_over_180d' | 'failed_logins_24h' | 'suspicious_activity';
   label: string;
   description: string;
-  value: number;
+  value: number | null;
   weight: number;
   cap: number;
-  contribution: number;
-  severity: SecurityRiskFactorSeverity;
+  contribution: number | null;
+  severity: SecurityRiskFactorSeverity | null;
   remediationHref: string;
   remediationLabel: string;
 };
 
 type SecurityRiskBreakdownContext = {
-  totalUsers: number;
-  sampledUsers: number;
-  estimatedFromSample: boolean;
-  usersWithoutMfa: number;
-  agedApiKeys: number;
-  failedLogins24h: number;
-  suspiciousActivity: number;
+  keyCoverage: { known: number; examined: number } | null;
+  usersWithoutMfa: number | null;
+  agedApiKeys: number | null;
+  failedLogins24h: number | null;
+  suspiciousActivity: number | null;
 };
 
 type SecurityRiskBreakdown = {
   factors: SecurityRiskFactor[];
-  estimatedScore: number;
+  estimatedScore: number | null;
   context: SecurityRiskBreakdownContext;
 };
 
-const USER_PAGE_LIMIT = 100;
-const MAX_USERS_FOR_KEY_SCAN = 200;
-
-const toNonNegativeInt = (value: unknown) => {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return 0;
-  return Math.max(0, Math.round(parsed));
-};
+const countOrUnknown = (value: unknown) =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
@@ -137,26 +127,6 @@ const getRiskFactorSeverityVariant = (severity: SecurityRiskFactorSeverity): 'ou
   return 'outline';
 };
 
-const normalizeApiKeyList = (value: unknown): ApiKeyMetadataLike[] => {
-  if (Array.isArray(value)) {
-    return value as ApiKeyMetadataLike[];
-  }
-  if (!isRecord(value)) return [];
-  if (Array.isArray(value.items)) return value.items as ApiKeyMetadataLike[];
-  if (Array.isArray(value.keys)) return value.keys as ApiKeyMetadataLike[];
-  return [];
-};
-
-const countAgedActiveKeys = (keys: ApiKeyMetadataLike[]) => {
-  return keys.reduce((count, key) => {
-    const status = resolveUnifiedApiKeyStatus(key.status, key.expires_at);
-    if (status !== 'active') return count;
-    const age = getKeyAgeIndicator(key.created_at ?? null);
-    if (!age || age.ageDays <= 180) return count;
-    return count + 1;
-  }, 0);
-};
-
 const buildRiskBreakdown = (context: SecurityRiskBreakdownContext): SecurityRiskBreakdown => {
   const baseFactors = [
     {
@@ -166,8 +136,6 @@ const buildRiskBreakdown = (context: SecurityRiskBreakdownContext): SecurityRisk
       value: context.usersWithoutMfa,
       weight: 3,
       cap: 40,
-      contribution: Math.min(40, context.usersWithoutMfa * 3),
-      severity: 'low',
       remediationHref: '/users?mfa=disabled',
       remediationLabel: 'Review MFA-disabled users',
     },
@@ -178,8 +146,6 @@ const buildRiskBreakdown = (context: SecurityRiskBreakdownContext): SecurityRisk
       value: context.agedApiKeys,
       weight: 2,
       cap: 25,
-      contribution: Math.min(25, context.agedApiKeys * 2),
-      severity: 'low',
       remediationHref: '/api-keys?status=active',
       remediationLabel: 'Review active API keys',
     },
@@ -190,8 +156,6 @@ const buildRiskBreakdown = (context: SecurityRiskBreakdownContext): SecurityRisk
       value: context.failedLogins24h,
       weight: 1,
       cap: 20,
-      contribution: Math.min(20, context.failedLogins24h),
-      severity: 'low',
       remediationHref: '/audit?action=login.failed',
       remediationLabel: 'Inspect failed login events',
     },
@@ -202,22 +166,18 @@ const buildRiskBreakdown = (context: SecurityRiskBreakdownContext): SecurityRisk
       value: context.suspiciousActivity,
       weight: 4,
       cap: 20,
-      contribution: Math.min(20, context.suspiciousActivity * 4),
-      severity: 'low',
       remediationHref: '/monitoring',
       remediationLabel: 'Open monitoring alerts',
     },
-  ] satisfies SecurityRiskFactor[];
+  ] satisfies Omit<SecurityRiskFactor, 'severity' | 'contribution'>[];
 
-  const factors: SecurityRiskFactor[] = baseFactors.map((factor) => ({
-    ...factor,
-    severity: getRiskFactorSeverity(factor.contribution),
-  }));
-
-  const estimatedScore = Math.min(
-    100,
-    factors.reduce((sum, factor) => sum + factor.contribution, 0),
-  );
+  const factors: SecurityRiskFactor[] = baseFactors.map(factor => {
+    const partialAge = factor.key === 'keys_over_180d' && context.keyCoverage?.known !== context.keyCoverage?.examined;
+    const contribution = factor.value === null || partialAge ? null : Math.min(factor.cap, factor.value * factor.weight);
+    return { ...factor, contribution, severity: contribution === null ? null : getRiskFactorSeverity(contribution) };
+  });
+  const complete = context.keyCoverage?.known === context.keyCoverage?.examined && factors.every(factor => factor.value !== null);
+  const estimatedScore = complete ? Math.min(100, factors.reduce((sum, factor) => sum + (factor.contribution ?? 0), 0)) : null;
 
   return {
     factors,
@@ -226,84 +186,25 @@ const buildRiskBreakdown = (context: SecurityRiskBreakdownContext): SecurityRisk
   };
 };
 
-const buildFallbackRiskContext = (health: SecurityHealthData): SecurityRiskBreakdownContext => ({
-  totalUsers: 0,
-  sampledUsers: 0,
-  estimatedFromSample: false,
-  usersWithoutMfa: 0,
-  agedApiKeys: 0,
-  failedLogins24h: toNonNegativeInt(health.failed_logins_24h),
-  suspiciousActivity: toNonNegativeInt(health.suspicious_activity),
-});
-
-const loadRiskBreakdownContext = async (health: SecurityHealthData): Promise<SecurityRiskBreakdownContext> => {
-  const mfaAdoptionRate = Math.min(100, Math.max(0, Number(health.mfa_adoption_rate ?? 0)));
-  const failedLogins24h = toNonNegativeInt(health.failed_logins_24h);
-  const suspiciousActivity = toNonNegativeInt(health.suspicious_activity);
-
-  let totalUsers = 0;
-  const sampledUsers: Array<{ id: number }> = [];
-
-  let page = 1;
-  let pages = 1;
-
-  while (page <= pages && sampledUsers.length < MAX_USERS_FOR_KEY_SCAN) {
-    const usersPage = await api.getUsersPage({
-      page: String(page),
-      limit: String(USER_PAGE_LIMIT),
-    });
-
-    totalUsers = Math.max(totalUsers, Number(usersPage.total ?? 0));
-    pages = usersPage.pages > 0
-      ? usersPage.pages
-      : Math.max(1, Math.ceil((usersPage.total ?? 0) / Math.max(usersPage.limit || USER_PAGE_LIMIT, 1)));
-
-    usersPage.items.forEach((user) => {
-      if (sampledUsers.length < MAX_USERS_FOR_KEY_SCAN) {
-        sampledUsers.push({ id: user.id });
-      }
-    });
-
-    if (usersPage.items.length === 0) break;
-    page += 1;
-  }
-
-  if (totalUsers === 0) {
-    totalUsers = sampledUsers.length;
-  }
-
-  const usersWithoutMfa = totalUsers > 0
-    ? Math.round(totalUsers * ((100 - mfaAdoptionRate) / 100))
-    : 0;
-
-  const keyResults = await Promise.allSettled(
-    sampledUsers.map(async (user) => {
-      const response = await api.getUserApiKeys(String(user.id), { include_revoked: true });
-      return normalizeApiKeyList(response);
-    })
-  );
-
-  const agedDetected = keyResults.reduce((count, result) => {
-    if (result.status !== 'fulfilled') return count;
-    return count + countAgedActiveKeys(result.value);
-  }, 0);
-
-  const sampledCount = sampledUsers.length;
-  const estimatedFromSample = totalUsers > sampledCount && sampledCount > 0;
-  const agedApiKeys = estimatedFromSample
-    ? Math.round((agedDetected / sampledCount) * totalUsers)
-    : agedDetected;
-
+async function loadRiskBreakdownContext(health: SecurityHealthData): Promise<SecurityRiskBreakdownContext> {
+  const [mfa, keys] = await Promise.allSettled([
+    api.getUsersPage({ page: '1', limit: '1', mfa_enabled: 'false' }),
+    api.getApiKeyInventory({ page: '1', limit: '1' }),
+  ]);
+  const summary = keys.status === 'fulfilled' ? keys.value?.summary : undefined;
+  const known = countOrUnknown(summary?.age_known);
+  const examined = countOrUnknown(summary?.examined);
+  const aged = countOrUnknown(summary?.needs_rotation);
+  const coverage = known !== null && examined !== null && known <= examined && aged !== null && aged <= known
+    ? { known, examined } : null;
   return {
-    totalUsers,
-    sampledUsers: sampledCount,
-    estimatedFromSample,
-    usersWithoutMfa,
-    agedApiKeys: Math.max(0, agedApiKeys),
-    failedLogins24h,
-    suspiciousActivity,
+    keyCoverage: coverage,
+    agedApiKeys: coverage && (coverage.examined === 0 || coverage.known > 0) ? aged : null,
+    usersWithoutMfa: mfa.status === 'fulfilled' ? countOrUnknown(mfa.value.total) : null,
+    failedLogins24h: countOrUnknown(health.failed_logins_24h),
+    suspiciousActivity: countOrUnknown(health.suspicious_activity),
   };
-};
+}
 
 export default function SecurityPage() {
   const router = useRouter();
@@ -333,7 +234,7 @@ export default function SecurityPage() {
             const context = await loadRiskBreakdownContext(healthResult.value);
             setRiskBreakdown(buildRiskBreakdown(context));
           } catch {
-            setRiskBreakdown(buildRiskBreakdown(buildFallbackRiskContext(healthResult.value)));
+            setRiskBreakdown(null);
           } finally {
             setRiskBreakdownLoading(false);
           }
@@ -468,7 +369,7 @@ export default function SecurityPage() {
                       <div className="mb-3 flex items-center justify-between">
                         <h3 className="text-sm font-semibold">Risk factor breakdown</h3>
                         <Badge variant="outline" data-testid="risk-breakdown-estimated-score">
-                          Estimated {riskBreakdown?.estimatedScore ?? 0}/100
+                          {riskBreakdownLoading ? 'Loading…' : riskBreakdown?.estimatedScore == null ? 'Incomplete evidence' : `Estimated ${riskBreakdown.estimatedScore}/100`}
                         </Badge>
                       </div>
                       <div className="mb-3 flex flex-wrap gap-3 text-xs text-muted-foreground" data-testid="risk-weight-legend">
@@ -501,17 +402,19 @@ export default function SecurityPage() {
                                       <div className="font-medium">{factor.label}</div>
                                       <div className="text-xs text-muted-foreground">{factor.description}</div>
                                     </TableCell>
-                                    <TableCell>{factor.value}</TableCell>
+                                    <TableCell>{factor.value === null ? 'Unavailable'
+                                      : factor.key === 'keys_over_180d' && riskBreakdown.context.keyCoverage?.known !== riskBreakdown.context.keyCoverage?.examined
+                                        ? `At least ${factor.value}` : factor.value}</TableCell>
                                     <TableCell>{factor.weight}</TableCell>
                                     <TableCell>
-                                      <div>{factor.contribution}</div>
-                                      <div className="text-xs text-muted-foreground">
+                                      <div>{factor.contribution ?? 'Unavailable'}</div>
+                                      {factor.contribution !== null && <div className="text-xs text-muted-foreground">
                                         min({factor.cap}, {factor.value} x {factor.weight})
-                                      </div>
+                                      </div>}
                                     </TableCell>
                                     <TableCell>
-                                      <Badge variant={getRiskFactorSeverityVariant(factor.severity)}>
-                                        {factor.severity}
+                                      <Badge variant={factor.severity ? getRiskFactorSeverityVariant(factor.severity) : 'outline'}>
+                                        {factor.severity ?? 'Unavailable'}
                                       </Badge>
                                     </TableCell>
                                     <TableCell>
@@ -524,13 +427,13 @@ export default function SecurityPage() {
                               </TableBody>
                             </Table>
                           </div>
-                          <p className="mt-2 text-xs text-muted-foreground">
-                            Calculation: {riskBreakdown.factors.map((factor) => factor.contribution).join(' + ')} = {riskBreakdown.estimatedScore}
-                          </p>
+                          {riskBreakdown.estimatedScore !== null && <p className="mt-2 text-xs text-muted-foreground">
+                            Calculation: {riskBreakdown.factors.map(factor => factor.contribution).join(' + ')} = {riskBreakdown.estimatedScore}
+                          </p>}
                           <p className="text-xs text-muted-foreground">
-                            {riskBreakdown.context.estimatedFromSample
-                              ? `API key-age factor estimated from ${riskBreakdown.context.sampledUsers} sampled users out of ${riskBreakdown.context.totalUsers}.`
-                              : `API key-age factor calculated from ${riskBreakdown.context.sampledUsers} users.`}
+                            {riskBreakdown.context.keyCoverage
+                              ? `Age classification available for ${riskBreakdown.context.keyCoverage.known} of ${riskBreakdown.context.keyCoverage.examined} key records.`
+                              : 'Key inventory coverage unavailable.'}
                           </p>
                         </>
                       ) : (

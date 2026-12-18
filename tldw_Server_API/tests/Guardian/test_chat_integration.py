@@ -14,6 +14,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
+from tldw_Server_API.app.core.Chat.chat_service import (
+    execute_non_stream_call,
+    moderate_input_messages,
+)
 from tldw_Server_API.app.core.DB_Management.Guardian_DB import GuardianDB
 from tldw_Server_API.app.core.Moderation.moderation_service import (
     ModerationPolicy,
@@ -26,10 +32,6 @@ from tldw_Server_API.app.core.Moderation.supervised_policy import (
 )
 from tldw_Server_API.app.core.Monitoring.self_monitoring_service import (
     SelfMonitoringService,
-)
-from tldw_Server_API.app.core.Chat.chat_service import (
-    moderate_input_messages,
-    execute_non_stream_call,
 )
 
 
@@ -82,7 +84,7 @@ class _FakeModerationService:
     def __init__(self, base_policy: ModerationPolicy):
         self._policy = base_policy
 
-    def get_effective_policy(self, user_id=None):
+    def get_effective_policy(self, user_id=None, surface=None):
         return self._policy
 
     def evaluate_action_with_match(self, text, policy, phase):
@@ -402,7 +404,7 @@ class TestGuardianModerationProxy:
 
         base_svc = _make_moderation_service(ModerationPolicy(enabled=False))
         proxy = GuardianModerationProxy(base_svc, engine, "child1")
-        result_policy = proxy.get_effective_policy("child1")
+        result_policy = proxy.get_effective_policy("child1", surface=None)
 
         assert result_policy.enabled is True
         assert len(result_policy.block_patterns) >= 1
@@ -425,7 +427,7 @@ class TestGuardianModerationProxy:
         base_svc = _make_moderation_service(base_policy)
 
         proxy = GuardianModerationProxy(base_svc, engine, "child1")
-        result = proxy.get_effective_policy("child1")
+        result = proxy.get_effective_policy("child1", surface=None)
 
         assert result is base_policy
 
@@ -555,10 +557,9 @@ class TestOutputSelfMonitoringE2E:
     @pytest.mark.asyncio
     async def test_non_stream_output_block(self, db, selfmon, monkeypatch):
         """Output containing trigger text should be blocked (HTTPException 400)."""
-        from tldw_Server_API.app.core.Chat import chat_service
 
-        monkeypatch.setattr(chat_service, "log_llm_usage", _noop_async)
-        monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+        monkeypatch.setattr(_usage_tracker, "log_llm_usage", _noop_async)
+        monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
         db.create_self_monitoring_rule(
             user_id="user1",
@@ -610,10 +611,9 @@ class TestOutputSelfMonitoringE2E:
     @pytest.mark.asyncio
     async def test_non_stream_output_redact(self, db, selfmon, monkeypatch):
         """Output containing trigger text should be redacted in the returned payload."""
-        from tldw_Server_API.app.core.Chat import chat_service
 
-        monkeypatch.setattr(chat_service, "log_llm_usage", _noop_async)
-        monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+        monkeypatch.setattr(_usage_tracker, "log_llm_usage", _noop_async)
+        monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
         db.create_self_monitoring_rule(
             user_id="user1",
@@ -665,10 +665,9 @@ class TestOutputSelfMonitoringE2E:
     @pytest.mark.asyncio
     async def test_non_stream_output_no_trigger(self, db, selfmon, monkeypatch):
         """Clean output should pass through unchanged."""
-        from tldw_Server_API.app.core.Chat import chat_service
 
-        monkeypatch.setattr(chat_service, "log_llm_usage", _noop_async)
-        monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+        monkeypatch.setattr(_usage_tracker, "log_llm_usage", _noop_async)
+        monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
         db.create_self_monitoring_rule(
             user_id="user1",

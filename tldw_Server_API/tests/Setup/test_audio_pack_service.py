@@ -200,8 +200,8 @@ def test_register_imported_audio_pack_persists_canonical_default_tts_choice(tmp_
     update_kwargs = readiness_store.update.call_args.kwargs
     assert update_kwargs["tts_choice"] is None
     assert update_kwargs["selection_key"] == "v2:cpu_local:balanced"
-    assert update_kwargs["imported_packs"][-1]["tts_choice"] is None
-    assert update_kwargs["imported_packs"][-1]["selection_key"] == "v2:cpu_local:balanced"
+    assert update_kwargs["append_imported_pack"]["tts_choice"] is None
+    assert update_kwargs["append_imported_pack"]["selection_key"] == "v2:cpu_local:balanced"
 
 
 def test_register_imported_audio_pack_rejects_noncanonical_selection_key(tmp_path):

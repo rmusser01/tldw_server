@@ -41,6 +41,8 @@
   "save": "Save",
   "saved": "Saved",
   "saveError": "Failed to save project",
+  "saveCapacityError": "Audiobook storage is full. Free space and save again.",
+  "saveMissingAudio": "Chapter audio is missing. Regenerate the chapter and save again.",
   "projectTitle": "Project Title",
   "projectTitlePlaceholder": "My Audiobook",
   "stats": {

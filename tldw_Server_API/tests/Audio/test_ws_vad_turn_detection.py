@@ -36,6 +36,73 @@ class _DummyWebSocket:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("site", ["result_callback", "full_callback", "send"])
+async def test_moderation_failure_stops_unified_callbacks_and_snapshots(monkeypatch, site):
+    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified as unified
+    from tldw_Server_API.app.core.exception_types import ModerationExecutionError
+
+    instances = []
+
+    class Transcriber:
+        def __init__(self, config):
+            self.text = "private transcript"
+            self.cleaned = False
+            instances.append(self)
+
+        def initialize(self):
+            pass
+
+        async def process_audio_chunk(self, data):
+            return {
+                "type": "transcription",
+                "text": "safe prefix" if site == "full_callback" else self.text,
+                "is_final": True,
+                "segments": [{"text": "safe segment" if site == "full_callback" else "private segment"}],
+            }
+
+        def get_full_transcript(self):
+            return self.text
+
+        def reset(self):
+            self.text = ""
+
+        def cleanup(self):
+            self.cleaned = True
+
+    class Socket(_DummyWebSocket):
+        async def send_json(self, payload):
+            if site == "send" and payload.get("type") == "transcription":
+                raise ModerationExecutionError("worker_crashed")
+            await super().send_json(payload)
+
+    async def fail(*args):
+        raise ModerationExecutionError("worker_crashed")
+
+    monkeypatch.setattr(unified, "UnifiedStreamingTranscriber", Transcriber)
+    monkeypatch.setattr(unified, "SileroTurnDetector", lambda **kw: SimpleNamespace(available=True, observe=lambda x: False))
+    config = json.dumps({"type": "config", "model": "parakeet", "sample_rate": 16000})
+    frames = [
+        config,
+        json.dumps({"type": "audio", "data": base64.b64encode(b"1234").decode("ascii")}),
+        json.dumps({"type": "stop"}),
+    ]
+    ws = Socket(frames)
+    with pytest.raises(ModerationExecutionError, match="worker_crashed"):
+        await unified.handle_unified_websocket(
+            ws,
+            unified.UnifiedStreamingConfig(),
+            on_transcript_result=fail if site == "result_callback" else None,
+            on_full_transcript=fail if site == "full_callback" else None,
+        )
+    assert not any(frame.get("type") in {"done", "error"} for frame in ws.sent)
+    assert not any(frame.get("type") == "full_transcript" for frame in ws.sent)
+    assert "private transcript" not in json.dumps(ws.sent)
+    assert "private segment" not in json.dumps(ws.sent)
+    assert instances[0].text == ""
+    assert instances[0].cleaned
+
+
+@pytest.mark.asyncio
 async def test_vad_auto_commit_triggers_full_transcript(monkeypatch):
     """Auto-commit should emit a full_transcript frame when VAD signals EOS."""
     class _StubTranscriber:
@@ -290,8 +357,8 @@ def test_silero_turn_detector_triggers_after_silence(monkeypatch):
 
     # First chunk marks speech
     assert detector.observe(b"\x00" * (512 * 4)) is False
-    # Wait beyond turn_stop_secs to simulate silence
-    time.sleep(0.06)
+    # One 32 ms frame falls short of 50 ms of silence.
+    assert detector.observe(bytes(512 * 4)) is False
     assert detector.observe(b"\x00" * (512 * 4)) is True
 
 
@@ -330,10 +397,8 @@ def test_silero_turn_detector_honors_min_utterance(monkeypatch):
     assert detector.available
 
     assert detector.observe(b"\x00" * (512 * 4)) is False  # speech observed
-    time.sleep(0.06)  # silence shorter than min_utterance guard
-    assert detector.observe(b"\x00" * (512 * 4)) is False
-    time.sleep(0.5)  # now above min_utterance
-    assert detector.observe(b"\x00" * (512 * 4)) is True
+    # More silence cannot make a short utterance longer.
+    assert detector.observe(bytes(20 * 512 * 4)) is False
 
 
 def test_silero_turn_detector_fails_open_on_torchscript_error(monkeypatch):
@@ -354,8 +419,8 @@ def test_silero_turn_detector_fails_open_on_torchscript_error(monkeypatch):
 
     import types
 
-    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.VAD_Lib as vlib
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified as unified
+    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.VAD_Lib as vlib
 
     monkeypatch.setattr(vlib, "_lazy_import_silero_vad", lambda: ("model", [None, None, None, _RaisingVADIterator, None]))
     fake_torch = types.SimpleNamespace(jit=types.SimpleNamespace(Error=_FakeJitError), from_numpy=lambda arr: arr)
@@ -383,15 +448,34 @@ def test_silero_turn_detector_real_vad_end_to_end(monkeypatch, tmp_path):
 
     Skips when Silero VAD is not available locally.
     """
-    try:
-        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.VAD_Lib import _lazy_import_silero_vad
+    import configparser
+    import importlib.util
+    import os
 
-        model, utils = _lazy_import_silero_vad()
-    except Exception as err:  # pragma: no cover - depends on local deps/cache
-        pytest.skip(f"Silero VAD unavailable: {err}")
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Streaming_Unified as unified
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import VAD_Lib
 
-    if not model or not utils or len(utils) < 4:
-        pytest.skip("Silero VAD unavailable")
+    # The ONNX export can run without importing Torch. Some ASR tests provide
+    # a lightweight torch module without the hub API.
+    torch_home = Path(os.environ.get("TORCH_HOME", Path.home() / ".cache" / "torch"))
+    local = VAD_Lib._find_local_silero_repo(torch_home / "hub")
+    root = VAD_Lib._repo_root_with_models()
+    if local is None and root is not None:
+        local = VAD_Lib._find_local_silero_repo(root / "models")
+    if local is None:
+        pytest.skip("Silero VAD unavailable locally")
+
+    cfg = configparser.ConfigParser()
+    if importlib.util.find_spec("torchaudio") is None or not hasattr(VAD_Lib._lazy_import_torch(), "hub"):
+        # The hub iterator imports torchaudio. Exercise the native ONNX export
+        # of the same cached model on hosts with only the ONNX dependencies.
+        pytest.importorskip("onnxruntime")
+        model_path = local / "src" / "silero_vad" / "data" / "silero_vad.onnx"
+        cfg["Diarization"] = {"vad_backend": "onnx_silero", "onnx_model_path": str(model_path)}
+    else:
+        model, utils = VAD_Lib._lazy_import_torch().hub.load(str(local), "silero_vad", source="local")
+        monkeypatch.setattr(VAD_Lib, "_lazy_import_silero_vad", lambda: (model, utils))
+    monkeypatch.setattr(unified, "load_comprehensive_config", lambda: cfg)
 
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified import SileroTurnDetector
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib import convert_to_wav
@@ -419,8 +503,7 @@ def test_silero_turn_detector_real_vad_end_to_end(monkeypatch, tmp_path):
         turn_stop_secs=0.2,
         min_utterance_secs=0.2,
     )
-    if not detector.available:
-        pytest.skip(f"Silero VAD not initialized: {detector.unavailable_reason}")
+    assert detector.available, detector.unavailable_reason
 
     now = [1000.0]
     monkeypatch.setattr(time, "time", lambda: now[0])
@@ -438,12 +521,11 @@ def test_silero_turn_detector_real_vad_end_to_end(monkeypatch, tmp_path):
 
 def test_silero_turn_detector_logs_fail_open(monkeypatch):
 
-
     """
     When Silero VAD cannot be initialized, we should log a warning and continue without auto-commit.
     """
-    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.VAD_Lib as vlib
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified as unified
+    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.VAD_Lib as vlib
 
     def _raise_import_error():
 
@@ -476,8 +558,8 @@ def test_silero_turn_detector_logs_fail_open(monkeypatch):
 
 
 def test_silero_turn_detector_surfaces_specific_loader_reason(monkeypatch):
-    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.VAD_Lib as vlib
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified as unified
+    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.VAD_Lib as vlib
 
     monkeypatch.setattr(vlib, "_lazy_import_silero_vad", lambda: (None, None))
     monkeypatch.setattr(
@@ -636,8 +718,8 @@ def test_silero_consumes_all_windows_after_early_speech(silero_detector_factory)
     np.testing.assert_array_equal(np.concatenate(detector._iterator.windows), audio)
 
 
-def test_silero_turn_reset_discards_only_vad_tail(silero_detector_factory, monkeypatch):
-    """The next turn must not inherit the preceding detector's incomplete window."""
+def test_silero_turn_reset_preserves_audio_after_boundary(silero_detector_factory, monkeypatch):
+    """Partial audio after the commit boundary belongs to the next turn."""
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified as unified
 
     now = [1000.0]
@@ -645,10 +727,10 @@ def test_silero_turn_reset_discards_only_vad_tail(silero_detector_factory, monke
     detector = silero_detector_factory()
     assert detector.observe(np.zeros(512, dtype=np.float32).tobytes()) is False
     now[0] = 1000.2
-    assert detector.observe(np.zeros(512 + 256, dtype=np.float32).tobytes()) is True
+    assert detector.observe(np.zeros(4 * 512 + 256, dtype=np.float32).tobytes()) is True
     assert detector._iterator.reset_calls == 1
     assert detector.observe(np.zeros(256, dtype=np.float32).tobytes()) is False
-    assert len(detector._iterator.windows) == 2
+    assert len(detector._iterator.windows) == 6
 
 
 @pytest.mark.parametrize("stage", ["initialization", "observe", "reset"])
@@ -689,7 +771,7 @@ def test_silero_typed_script_error_recovers_without_private_diagnostics(
         if stage == "reset":
             assert detector.observe(np.zeros(512, dtype=np.float32).tobytes()) is False
             now[0] = 1000.2
-        assert detector.observe(np.zeros(513, dtype=np.float32).tobytes()) is False
+        assert detector.observe(np.zeros(4 * 512 + 1, dtype=np.float32).tobytes()) is False
     assert detector.available is False
     assert detector._vad_audio_remainder.size == 0
     assert detector.unavailable_reason == (
@@ -869,7 +951,8 @@ def test_silero_active_speech_state_consumes_windows_then_commits_once(
     silence = np.zeros(512 * 3, dtype=np.float32).tobytes()
     assert detector.observe(silence) is False
     now[0] = 1000.85
-    assert detector.observe(silence) is True
+    assert detector.observe(silence) is False
+    assert detector.observe(np.zeros(512 * 2, dtype=np.float32).tobytes()) is True
     assert detector.last_trigger_at == 1000.85
     assert detector._iterator.reset_calls == 1
     now[0] = 1001.1

@@ -79,8 +79,8 @@ def test_punctuation_is_a_literal_search_when_fts_rejects_it(db: CharactersRAGDB
 def test_punctuation_fallback_keeps_count_ranking_pagination_and_scope(db: CharactersRAGDB, order_by: str) -> None:
     """Keep counts, score normalization, pages and workspace ownership after fallback."""
     marker = "ALICE-CEDAR-SIDEPANEL-742"
-    db.upsert_workspace("ws-a", "A")
-    db.upsert_workspace("ws-b", "B")
+    db.workspace_store.upsert_workspace("ws-a", "A")
+    db.workspace_store.upsert_workspace("ws-b", "B")
     _add(db, "own-a", marker, workspace="ws-a")
     _add(db, "own-b", f"{marker} extended title", workspace="ws-a")
     _add(db, "foreign", marker, owner="bob", workspace="ws-a")
@@ -154,7 +154,7 @@ def test_unrelated_database_errors_are_not_retried(db: CharactersRAGDB, monkeypa
     """Propagate unrelated storage errors after exactly one database attempt."""
     attempts = []
 
-    def fail(query: str, params: Any) -> NoReturn:
+    def fail(query: str, params: Any, **_kwargs: Any) -> NoReturn:
         """Inject a non-parser storage failure and record its sole attempted query."""
         attempts.append(query)
         raise CharactersRAGDBError("storage failure") from sqlite3.OperationalError(message)
@@ -172,16 +172,16 @@ def test_literal_retry_failure_is_propagated_without_further_retries(db: Charact
     original = db.execute_query
     attempts = []
 
-    def fail_after_parse_error(query: str, params: Any) -> Any:
+    def fail_after_parse_error(query: str, params: Any, **kwargs: Any) -> Any:
         """Allow the original FTS parse error, then fail the single literal fallback."""
         attempts.append(params)
         if len(attempts) == 1:
-            return original(query, params)
+            return original(query, params, **kwargs)
         raise CharactersRAGDBError("literal read failed") from sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(db, "execute_query", fail_after_parse_error)
     with pytest.raises(CharactersRAGDBError, match="literal read failed"):
-        _ids(db, "cedar-maple", paged=paged)
+        _ids(db, "cedar -maple", paged=paged)  # FTS5 rejects the NOT operator here
     assert len(attempts) == 2
 
 
@@ -192,8 +192,8 @@ def test_postgres_punctuation_preserves_scoped_search(pg_database_config: Databa
     database = CharactersRAGDB(db_path=":memory:", client_id="alice", backend=backend)
     try:
         marker = "ALICE-CEDAR-SIDEPANEL-742"
-        database.upsert_workspace("ws-a", "A")
-        database.upsert_workspace("ws-b", "B")
+        database.workspace_store.upsert_workspace("ws-a", "A")
+        database.workspace_store.upsert_workspace("ws-b", "B")
         _add(database, "own", marker, workspace="ws-a")
         _add(database, "foreign", marker, owner="bob", workspace="ws-a")
         _add(database, "other-workspace", marker, workspace="ws-b")

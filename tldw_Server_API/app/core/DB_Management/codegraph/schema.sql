@@ -17,6 +17,21 @@ CREATE TABLE IF NOT EXISTS files (
     errors TEXT NOT NULL DEFAULT '[]'
 );
 
+CREATE TABLE IF NOT EXISTS file_extractions (
+    path TEXT PRIMARY KEY REFERENCES files(path) ON DELETE CASCADE,
+    generation TEXT NOT NULL,
+    stat_key TEXT NOT NULL,
+    import_inputs TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS resolution_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    generation INTEGER NOT NULL DEFAULT 0,
+    completed_generation INTEGER,
+    completed_scope TEXT
+);
+INSERT OR IGNORE INTO resolution_state(id) VALUES (1);
+
 CREATE TABLE IF NOT EXISTS nodes (
     id TEXT PRIMARY KEY,
     identity_key TEXT NOT NULL,

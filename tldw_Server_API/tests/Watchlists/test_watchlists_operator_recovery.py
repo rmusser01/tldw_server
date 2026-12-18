@@ -99,7 +99,7 @@ async def test_retry_run_audio_reuses_job_audio_config_without_rerunning_ingesti
         )
     )
     rerun_job = AsyncMock()
-    monkeypatch.setattr(watchlists, "run_watchlist_job", rerun_job)
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.pipeline.run_watchlist_job", rerun_job)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Watchlists.audio_briefing_workflow.trigger_audio_briefing",
         trigger,
@@ -166,10 +166,14 @@ async def test_retry_run_audio_marks_output_audio_stale(monkeypatch):
         error_msg=None,
     )
     job = SimpleNamespace(id=7, output_prefs_json=json.dumps({"generate_audio": True}))
-    db = MagicMock()
+    db = MagicMock(user_id=945)
     db.get_run.return_value = run
     db.get_job.return_value = job
-    db.update_run.return_value = run
+    def update_run(run_id, *, stats_json, connection):
+        run.stats_json = stats_json
+        return run
+
+    db.update_run.side_effect = update_run
 
     output_row = SimpleNamespace(
         id=55,
@@ -191,7 +195,8 @@ async def test_retry_run_audio_marks_output_audio_stale(monkeypatch):
             }
         ),
     )
-    collections_db = MagicMock()
+    collections_db = MagicMock(user_id=945)
+    collections_db.get_output_artifact.return_value = output_row
     collections_db.list_output_artifacts.return_value = ([output_row], 1)
     collections_db.update_output_artifact_metadata.return_value = output_row
 
@@ -403,7 +408,7 @@ async def test_retry_run_delivery_redelivers_latest_output_and_updates_metadata(
             "delivery_status_counts": {"sent": 1},
         }
     ]
-    metadata_update = json.loads(collections_db.update_output_artifact_metadata.call_args.kwargs["metadata_json"])
+    metadata_update = collections_db.patch_output_artifact_metadata.call_args.kwargs["updates"]
     assert metadata_update["delivery_retry_results"][0]["channel"] == "email"
     assert "provider" not in metadata_update["delivery_retry_results"][0]
     assert "subject" not in metadata_update["delivery_retry_results"][0]
@@ -551,12 +556,12 @@ async def test_retry_run_delivery_uses_target_collections_db_and_does_not_fallba
     assert result.output_id == 55
     current_collections_db.list_output_artifacts.assert_not_called()
     target_collections_db.list_output_artifacts.assert_called_once()
-    target_collections_db.update_output_artifact_metadata.assert_called_once()
+    target_collections_db.patch_output_artifact_metadata.assert_called_once()
     assert service_instances[0].user_id == 947
     assert service_instances[0].user_email is None
     assert email_kwargs[0]["fallback_to_user_email"] is False
     assert chatbook_kwargs[0]["metadata"]["job_id"] == 0
-    metadata_update = json.loads(target_collections_db.update_output_artifact_metadata.call_args.kwargs["metadata_json"])
+    metadata_update = target_collections_db.patch_output_artifact_metadata.call_args.kwargs["updates"]
     assert metadata_update["chatbook_document_id"] == 222
     assert metadata_update["delivery_retry_results"][1] == {
         "channel": "chatbook",

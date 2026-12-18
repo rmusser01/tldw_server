@@ -136,12 +136,12 @@ describe("generateImageOcclusionAssets", () => {
       {
         type: "fillRect",
         args: [100, 100, 300, 200],
-        fillStyle: "rgba(15, 23, 42, 0.78)"
+        fillStyle: "rgba(15, 23, 42, 0.98)"
       },
       {
         type: "strokeRect",
         args: [100, 100, 300, 200],
-        strokeStyle: "rgba(255, 255, 255, 0.92)",
+        strokeStyle: "rgba(255, 255, 255, 0.96)",
         lineWidth: 3
       }
     ])
@@ -150,7 +150,7 @@ describe("generateImageOcclusionAssets", () => {
       {
         type: "fillRect",
         args: [100, 100, 300, 200],
-        fillStyle: "rgba(250, 204, 21, 0.22)"
+        fillStyle: "rgba(250, 204, 21, 0.24)"
       },
       {
         type: "strokeRect",
@@ -176,7 +176,7 @@ describe("generateImageOcclusionAssets", () => {
     expect(secondPrompt.operations[1]).toEqual({
       type: "fillRect",
       args: [660, 120, 240, 200],
-      fillStyle: "rgba(15, 23, 42, 0.78)"
+      fillStyle: "rgba(15, 23, 42, 0.98)"
     })
   })
 
@@ -197,7 +197,7 @@ describe("generateImageOcclusionAssets", () => {
     expect(prompt.operations[1]).toEqual({
       type: "fillRect",
       args: [160, 160, 480, 320],
-      fillStyle: "rgba(15, 23, 42, 0.78)"
+      fillStyle: "rgba(15, 23, 42, 0.98)"
     })
   })
 })

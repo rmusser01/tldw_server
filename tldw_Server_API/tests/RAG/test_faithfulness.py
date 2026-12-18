@@ -240,17 +240,16 @@ class TestParseJsonArray:
         result = _parse_json_array(text)
         assert result == ["a", "b"]
 
-    def test_empty_array(self):
-        result = _parse_json_array("[]")
+    @pytest.mark.parametrize("text", ["[]", 'Claims: {"claims":[]} (done)', "Here are the claims: []"])
+    def test_empty_array(self, text):
+        result = _parse_json_array(text)
         assert result == []
 
-    def test_malformed_text_returns_empty(self):
-        result = _parse_json_array("this is not json at all")
-        assert result == []
-
-    def test_empty_string_returns_empty(self):
-        result = _parse_json_array("")
-        assert result == []
+    @pytest.mark.parametrize(
+        "text", ["this is not json at all", "", '{"claims":[ID]}', '{"claims":[]', 'Claims: {"claims":["nested"]']
+    )
+    def test_malformed_extraction_is_distinct_from_empty_claims(self, text):
+        assert _parse_json_array(text) is None
 
     def test_embedded_json_array_with_trailing_text(self):
         """Trailing text after the JSON array is tolerated thanks to raw_decode."""
@@ -280,10 +279,9 @@ class TestParseJsonArray:
         result = _parse_json_array(text)
         assert result == ["claim A", "claim B"]
 
-    def test_not_an_array_returns_empty(self):
-        """If the JSON is valid but not an array, return empty list."""
-        result = _parse_json_array('{"key": "value"}')
-        assert result == []
+    @pytest.mark.parametrize("text", ['{"key":"value"}', '"[]"', '[{}]', '[null]', '["", "  "]'])
+    def test_invalid_claim_shape_is_unavailable(self, text):
+        assert _parse_json_array(text) is None
 
     def test_nested_brackets(self):
         """Array with strings containing bracket characters."""
@@ -366,11 +364,9 @@ class TestParseJsonObject:
         result = _parse_json_object('["a", "b"]')
         assert result == {}
 
-    def test_multiple_braces_returns_first_valid(self):
-        """When text contains multiple opening braces, find the first valid object."""
+    def test_incomplete_verdict_does_not_recover_a_nested_object(self):
         text = 'prefix {invalid json here {"supported": true, "reasoning": "ok"}'
-        result = _parse_json_object(text)
-        assert result["supported"] is True
+        assert _parse_json_object(text) == {}
 
     def test_nested_braces_in_string_value(self):
         """JSON object with brace characters inside string values."""
@@ -668,24 +664,55 @@ class TestFaithfulnessEvaluatorDetailed:
         assert result.claims[0].claim == "Valid claim"
         assert result.claims[1].claim == "Another claim"
 
-    async def test_verification_response_missing_fields(self):
-        """When verification JSON lacks fields, defaults should be used."""
+    @pytest.mark.parametrize(
+        ("value", "supported"),
+        [(True, True), (False, False), (" TRUE ", True), ("false", False), (1, True), (0, False)],
+    )
+    async def test_judge_boolean_representations(self, value, supported):
         llm = MockLLM(
-            claim_extraction_response='["Some claim"]',
-            default_verification="{}",  # No supported or reasoning fields
+            claim_extraction_response='{"claims":["Some claim"]}',
+            default_verification=json.dumps([{"supported": value}]),
         )
-        evaluator = FaithfulnessEvaluator(llm=llm)
-
-        result = await evaluator.evaluate_detailed(
-            response="Some claim.",
-            context="Some context.",
-        )
-
-        assert len(result.claims) == 1
-        # Missing "supported" defaults to False
-        assert result.claims[0].supported is False
-        # Missing "reasoning" defaults to "No reasoning provided."
+        result = await FaithfulnessEvaluator(llm).evaluate_detailed("Some claim.", "Some context.")
+        assert result.score == float(supported)
+        assert result.claims[0].supported is supported
         assert result.claims[0].reasoning == "No reasoning provided."
+
+    @pytest.mark.parametrize("text", [
+        '[]]', '[] ["factual assertion"]', '{"claims":[]}}', '[] (more below) [',
+        '"claims": []', 'null []', '[] true', '[] 1e2', '[]garbage', 'garbage[]', '[] , 42',
+        '[]<broken>', '{"claims":[], "weight":NaN}',
+        'The answer is "[]', 'Output: "claims": []',
+        '[] Correction: ["factual assertion"]', '{"claims":["Fact"],"claims":[]}',
+        '```json\n[]\n', '```json\n[] malformed content\n```',
+        '{"claims":<think>bad</think>[]}',
+    ])
+    async def test_corrupt_extraction_does_not_certify_no_claims(self, text):
+        llm = MockLLM(claim_extraction_response=text)
+        result = await FaithfulnessEvaluator(llm).evaluate_detailed("A factual assertion.", "Context.")
+        assert result.score is None and result.failure_code == "invalid_model_output"
+        assert len(llm.call_log) == 1
+
+    @pytest.mark.parametrize(
+        "judgment",
+        [
+            "{}", "malformed", '{"supported":null}', '{"supported":"maybe"}', '{"supported":[]}',
+            '{"supported":2}', '[{"supported":true},{"supported":false}]',
+            '{"supported":true}]', '{"supported":true} {"supported":false}',
+            '{"supported":true} Correction: {"supported":false}',
+            '{"supported":false,"supported":true}', '"verdict": {"supported":true}',
+        ],
+    )
+    async def test_malformed_claim_leaves_whole_response_unscored(self, judgment):
+        llm = MockLLM(
+            claim_extraction_response='["First", "Second"]',
+            verification_responses={"Second": judgment},
+        )
+        result = await FaithfulnessEvaluator(llm).evaluate_detailed("First. Second.", "Context.")
+        assert result.score is None
+        assert result.verification_available is False
+        assert result.failure_code == "invalid_model_output"
+        assert result.to_dict()["unsupported_claims"] == 0
 
     async def test_to_dict_integration(self):
         """Verify the full to_dict output structure after evaluation."""

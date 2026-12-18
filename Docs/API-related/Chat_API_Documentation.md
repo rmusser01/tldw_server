@@ -43,6 +43,12 @@ Knowledge-save accepts `conversation_id`, an optional `message_id`, and a nonemp
 any note or card is created. Notes and cards retain the conversation/message
 backlinks. The Chat UI opens a question/answer editor before saving a flashcard.
 
+Omitting `export_to` or sending `"none"` returns `export_status="not_requested"`.
+For `"notion"` and `"wiki"`, the status is `"skipped_disabled"` when chat
+connectors are off and `"unavailable"` when they are on. Both targets currently
+lack an outbound exporter. A successful save still returns the local note and
+optional flashcard IDs, with `export_job_id` set to null.
+
 ## Auth + Rate Limits
 - Single-user: `X-API-KEY: <key>`
 - Multi-user: `Authorization: Bearer <JWT>`
@@ -118,6 +124,8 @@ Provider-specific extensions:
 Saved grammar resource notes:
 - Grammars are user-scoped and stored in the chat domain.
 - Grammar records expose `validation_status` as `unchecked | valid | invalid`.
+- PATCH accepts `is_archived`, `validation_error`, and `last_validated_at`. Send `null` to clear a description, error, or validation timestamp. List archived grammars with `include_archived=true`.
+- To protect an edit against concurrent changes, include the version returned by GET. A stale edit receives HTTP 409. Fetch the current record before retrying.
 - `DELETE /api/v1/chat/grammars/{grammar_id}` soft-deletes unless `hard_delete=true` is sent.
 
 Minimal example (non-streaming):
@@ -351,7 +359,9 @@ Image message example:
 - `503` Service/configuration issue (e.g., missing API key, busy queue)
 
 ### Streaming (`stream = true`)
+
 - HTTP status is usually `200` for successful connection establishment.
+- If the provider rate-limits the request before the stream opens, the endpoint returns HTTP `429` with `detail.error_code` set to `provider_rate_limited`. Once the stream is open, the same code appears in an SSE `error.code` before the final `[DONE]`. The code also covers an exhausted provider quota.
 - Provider or validation errors are surfaced as SSE frames:
   - `data: {"error": {"message": "...", "type": "<ErrorClass>"}}`
   - followed by `data: [DONE]`

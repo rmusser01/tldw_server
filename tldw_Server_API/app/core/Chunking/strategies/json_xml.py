@@ -6,13 +6,15 @@ Handles structured data formats while preserving structure and relationships.
 
 import json
 import re
-import xml.etree.ElementTree as ET
-from typing import Any, Optional
-from xml.etree.ElementTree import ParseError
+from collections.abc import Iterator
+from typing import Any, NamedTuple
 
 from loguru import logger
 
 from ..base import BaseChunkingStrategy, ChunkMetadata, ChunkResult
+from ..exceptions import InvalidInputError
+from ..security_logger import get_security_logger
+from ._xml_source import read_xml_source, xml_windows
 
 
 # Local helpers to read optional configuration from config.txt / env
@@ -45,11 +47,6 @@ def _get_chunking_str(key: str, default: str) -> str:
     except (ImportError, AttributeError, KeyError, ValueError) as e:
         logger.debug(f"_get_chunking_str: config lookup failed for '{key}', using default='{default}': {e}")
         return default
-import contextlib
-
-from ..exceptions import InvalidInputError
-from ..security_logger import get_security_logger
-
 # Precompiled XML security patterns (ASCII-only)
 _DOCTYPE_SYSTEM_RE = re.compile(r'<!DOCTYPE\s+[^>]*\bSYSTEM\b', re.IGNORECASE)
 _ENTITY_DECL_RE = re.compile(r'<!ENTITY\b', re.IGNORECASE)
@@ -60,6 +57,35 @@ def _contains_unsafe_xml_decls(text: str) -> bool:
     if not text:
         return False
     return bool(_DOCTYPE_SYSTEM_RE.search(text) or _ENTITY_DECL_RE.search(text))
+
+
+class _JSONMember(NamedTuple):
+    key: str | None
+    start: int
+    value_start: int
+    end: int
+
+
+_JSON_WHITESPACE = re.compile(r"\s*").match
+
+
+def _json_members(source: str, start: int) -> Iterator[_JSONMember]:
+    """Read member coordinates from one already validated JSON container."""
+    decoder = json.JSONDecoder()
+    is_object = source[start] == "{"
+    cursor = _JSON_WHITESPACE(source, start + 1).end()
+    while source[cursor] not in "]}":
+        member_start = cursor
+        key = None
+        if is_object:
+            key, after_key = decoder.raw_decode(source, cursor)
+            colon = _JSON_WHITESPACE(source, after_key).end()
+            cursor = _JSON_WHITESPACE(source, colon + 1).end()
+        end = decoder.raw_decode(source, cursor)[1]
+        yield _JSONMember(key, member_start, cursor, end)
+        cursor = _JSON_WHITESPACE(source, end).end()
+        if source[cursor] == ",":
+            cursor = _JSON_WHITESPACE(source, cursor + 1).end()
 
 
 class JSONChunkingStrategy(BaseChunkingStrategy):
@@ -241,8 +267,6 @@ class JSONChunkingStrategy(BaseChunkingStrategy):
                     continue
                 start_char = window[0][0]
                 end_char = window[-1][1]
-                with contextlib.suppress(Exception):
-                    end_char = self._expand_end_to_grapheme_boundary(text, end_char, options=options)
                 chunk_text = text[start_char:end_char]
                 md = ChunkMetadata(
                     index=idx,
@@ -258,260 +282,28 @@ class JSONChunkingStrategy(BaseChunkingStrategy):
                 results.append(ChunkResult(text=chunk_text, metadata=md))
                 idx += 1
 
-        if isinstance(json_data, list):
-            spans = self._scan_top_level_array_spans(text)
-            if not spans or len(spans) != len(json_data):
-                logger.debug("Array span scan mismatch; falling back to serialized element search")
-                spans = []
-                cursor = 0
-                for item in json_data:
-                    try:
-                        item_str = json.dumps(item, ensure_ascii=False)
-                    except Exception:
-                        item_str = str(item)
-                    idx = text.find(item_str, cursor)
-                    if idx == -1:
-                        idx = cursor
-                    end = min(len(text), idx + len(item_str))
-                    spans.append((idx, end))
-                    cursor = end
-            _emit_chunks(spans, {'output_format': output_format})
-            return results
+        if not isinstance(json_data, (list, dict)):
+            raise InvalidInputError(
+                "JSON must be a top-level array or object. "
+                f"Got: {type(json_data).__name__}"
+            )
 
+        start = _JSON_WHITESPACE(text).end()
+        members = list(_json_members(text, start))
+        method_opts = {"output_format": output_format}
         if isinstance(json_data, dict):
-            chunkable_key = options.get('chunkable_key', 'data')
-            preserve_metadata = options.get('preserve_metadata', True)
-            pairs = self._scan_top_level_object_pairs(text)
-            key_map = {p.get('key'): p for p in pairs if p.get('key') is not None}
-
-            def _emit_pair_chunks(pair_spans: list[tuple[int, int]], note: dict[str, Any]) -> None:
-                _emit_chunks(pair_spans, {**note, 'chunkable_key': chunkable_key, 'preserve_metadata': preserve_metadata})
-
-            if chunkable_key in json_data:
-                target = json_data[chunkable_key]
-                pair = key_map.get(chunkable_key)
-                if pair and isinstance(target, list):
-                    vstart, vend = pair.get('value_span') or (None, None)
-                    if isinstance(vstart, int) and isinstance(vend, int) and vstart < vend:
-                        sub = text[vstart:vend]
-                        sub_spans = self._scan_top_level_array_spans(sub)
-                        if sub_spans:
-                            spans = [(vstart + s, vstart + e) for (s, e) in sub_spans]
-                            _emit_chunks(spans, {'output_format': output_format, 'chunkable_key': chunkable_key})
-                            return results
-                elif pair and isinstance(target, dict):
-                    vstart, vend = pair.get('value_span') or (None, None)
-                    if isinstance(vstart, int) and isinstance(vend, int) and vstart < vend:
-                        sub = text[vstart:vend]
-                        sub_pairs = self._scan_top_level_object_pairs(sub)
-                        if sub_pairs:
-                            spans = [(vstart + p['pair_span'][0], vstart + p['pair_span'][1]) for p in sub_pairs]
-                            _emit_chunks(spans, {'output_format': output_format, 'chunkable_key': chunkable_key})
-                            return results
-
-            # Default: chunk by top-level keys
-            pair_spans = [p['pair_span'] for p in pairs]
-            _emit_pair_chunks(pair_spans, {'output_format': output_format, 'chunkable_key': chunkable_key})
-            return results
-
-        raise InvalidInputError(
-            "JSON must be a top-level array or object. "
-            f"Got: {type(json_data).__name__}"
-        )
-
-    def _scan_top_level_array_spans(self, text: str) -> list[tuple[int, int]]:
-        """Return spans of top-level array elements in the original JSON text."""
-        spans: list[tuple[int, int]] = []
-        n = len(text)
-        i = 0
-        while i < n and text[i].isspace():
-            i += 1
-        if i >= n or text[i] != '[':
-            return spans
-        i += 1
-        depth = 1
-        in_str = False
-        esc = False
-        elem_start: Optional[int] = None
-        last_non_ws: Optional[int] = None
-        while i < n:
-            ch = text[i]
-            if in_str:
-                if esc:
-                    esc = False
-                elif ch == '\\':
-                    esc = True
-                elif ch == '"':
-                    in_str = False
-                i += 1
-                continue
-            if ch == '"':
-                in_str = True
-                if depth == 1 and elem_start is None:
-                    elem_start = i
-                    last_non_ws = i
-                i += 1
-                continue
-            if ch in '[{':
-                if depth == 1 and elem_start is None:
-                    elem_start = i
-                    last_non_ws = i
-                depth += 1
-                i += 1
-                continue
-            if ch in ']}':
-                if depth == 1:
-                    if elem_start is not None:
-                        end = (last_non_ws + 1) if last_non_ws is not None else i
-                        spans.append((elem_start, end))
-                        elem_start = None
-                        last_non_ws = None
-                    depth -= 1
-                    i += 1
-                    break
-                depth -= 1
-                if elem_start is not None and not ch.isspace():
-                    last_non_ws = i
-                i += 1
-                continue
-            if depth == 1:
-                if ch == ',':
-                    if elem_start is not None:
-                        end = (last_non_ws + 1) if last_non_ws is not None else i
-                        spans.append((elem_start, end))
-                        elem_start = None
-                        last_non_ws = None
-                elif not ch.isspace():
-                    if elem_start is None:
-                        elem_start = i
-                    last_non_ws = i
-            i += 1
-        return spans
-
-    def _scan_top_level_object_pairs(self, text: str) -> list[dict[str, Any]]:
-        """Return spans for top-level key/value pairs in the original JSON text."""
-        pairs: list[dict[str, Any]] = []
-        n = len(text)
-        i = 0
-        while i < n and text[i].isspace():
-            i += 1
-        if i >= n or text[i] != '{':
-            return pairs
-        i += 1
-        depth = 1
-        in_str = False
-        esc = False
-        pair_start: Optional[int] = None
-        last_non_ws: Optional[int] = None
-        key_buf: Optional[list[str]] = None
-        reading_key = False
-        current_key: Optional[str] = None
-        expecting_key = True
-        expecting_value = False
-        value_start: Optional[int] = None
-        while i < n:
-            ch = text[i]
-            if in_str:
-                if esc:
-                    esc = False
-                elif ch == '\\':
-                    esc = True
-                elif ch == '"':
-                    in_str = False
-                    if reading_key and key_buf is not None:
-                        key_raw = '"' + ''.join(key_buf) + '"'
-                        try:
-                            current_key = json.loads(key_raw)
-                        except Exception:
-                            current_key = ''.join(key_buf)
-                        reading_key = False
-                        expecting_key = False
-                    if pair_start is not None:
-                        last_non_ws = i
-                else:
-                    if reading_key and key_buf is not None:
-                        key_buf.append(ch)
-                i += 1
-                continue
-            if ch == '"':
-                in_str = True
-                if depth == 1 and expecting_key:
-                    reading_key = True
-                    key_buf = []
-                    if pair_start is None:
-                        pair_start = i
-                if depth == 1 and expecting_value and value_start is None:
-                    value_start = i
-                    expecting_value = False
-                if pair_start is not None:
-                    last_non_ws = i
-                i += 1
-                continue
-            if ch in '[{':
-                if depth == 1 and expecting_value and value_start is None:
-                    value_start = i
-                    expecting_value = False
-                if pair_start is not None and not ch.isspace():
-                    last_non_ws = i
-                depth += 1
-                i += 1
-                continue
-            if ch in ']}':
-                if depth == 1:
-                    if pair_start is not None:
-                        end = (last_non_ws + 1) if last_non_ws is not None else i
-                        pairs.append({
-                            'key': current_key,
-                            'pair_span': (pair_start, end),
-                            'value_span': (value_start if value_start is not None else pair_start, end),
-                        })
-                        pair_start = None
-                        last_non_ws = None
-                        current_key = None
-                        value_start = None
-                        expecting_key = True
-                        expecting_value = False
-                    depth -= 1
-                    i += 1
-                    break
-                depth -= 1
-                if pair_start is not None and not ch.isspace():
-                    last_non_ws = i
-                i += 1
-                continue
-            if depth == 1:
-                if ch == ':':
-                    expecting_value = True
-                    i += 1
-                    continue
-                if ch == ',':
-                    if pair_start is not None:
-                        end = (last_non_ws + 1) if last_non_ws is not None else i
-                        pairs.append({
-                            'key': current_key,
-                            'pair_span': (pair_start, end),
-                            'value_span': (value_start if value_start is not None else pair_start, end),
-                        })
-                    pair_start = None
-                    last_non_ws = None
-                    current_key = None
-                    value_start = None
-                    expecting_key = True
-                    expecting_value = False
-                    i += 1
-                    continue
-                if not ch.isspace():
-                    if pair_start is None:
-                        pair_start = i
-                    last_non_ws = i
-                    if expecting_value and value_start is None:
-                        value_start = i
-                        expecting_value = False
+            chunkable_key = options.get("chunkable_key", "data")
+            method_opts["chunkable_key"] = chunkable_key
+            target = json_data.get(chunkable_key)
+            if isinstance(target, (list, dict)) and target:
+                # json.loads resolves duplicate object keys to their last occurrence.
+                selected = next(m for m in reversed(members) if m.key == chunkable_key)
+                members = list(_json_members(text, selected.value_start))
             else:
-                if pair_start is not None and not ch.isspace():
-                    last_non_ws = i
-            i += 1
-        return pairs
+                method_opts["preserve_metadata"] = options.get("preserve_metadata", True)
+
+        _emit_chunks([(member.start, member.end) for member in members], method_opts)
+        return results
 
     def _chunk_json_list(self,
                         json_list: list[Any],
@@ -741,394 +533,57 @@ class XMLChunkingStrategy(BaseChunkingStrategy):
         Returns:
             List of XML strings or text representations
         """
+        return [result.text for result in self.chunk_with_metadata(text, max_size, overlap, **options)]
+
+    def chunk_with_metadata(
+        self, text: str, max_size: int, overlap: int = 0, **options
+    ) -> list[ChunkResult]:
+        """Return decoded text or valid XML fragments with lexical source ranges."""
         if not self.validate_parameters(text, max_size, overlap):
             return []
-
-        # Security check
         if len(text) > self.MAX_XML_SIZE:
             raise InvalidInputError(
                 f"XML text size ({len(text)} bytes) exceeds maximum "
                 f"allowed size ({self.MAX_XML_SIZE} bytes)"
             )
 
-        # Parse XML with security hardening against XXE attacks
+        if _contains_unsafe_xml_decls(text):
+            logger.error("XML contains unsafe DOCTYPE SYSTEM or ENTITY declaration")
+            self._security_logger.log_xxe_attempt(text[:500], source="xml_chunk")
+            raise InvalidInputError("XML contains unsafe DOCTYPE SYSTEM or ENTITY declaration which is not allowed for security reasons")
         try:
-            # Try to use defusedxml if available (most secure)
-            try:
-                import defusedxml.ElementTree as DefusedET
+            from defusedxml import common as defused_common
+            from defusedxml.ElementTree import ParseError
+        except ImportError:
+            raise InvalidInputError("Secure XML parsing requires the 'defusedxml' package.") from None
 
-                # Import the common submodule explicitly to reference exception types
-                from defusedxml import common as defused_common
-
-                # Additional pre-check for unsafe DOCTYPE SYSTEM / ENTITY declarations
-                if _contains_unsafe_xml_decls(text):
-                    logger.error("XML contains unsafe DOCTYPE SYSTEM or ENTITY declaration")
-                    self._security_logger.log_xxe_attempt(text[:500], source="xml_chunk")
-                    raise InvalidInputError("XML contains unsafe DOCTYPE SYSTEM or ENTITY declaration which is not allowed for security reasons")
-
-                try:
-                    root = DefusedET.fromstring(text)
-                    logger.debug("Using defusedxml for secure XML parsing")
-                except (defused_common.EntitiesForbidden,
-                        defused_common.ExternalReferenceForbidden,
-                        defused_common.DTDForbidden,
-                        defused_common.NotSupportedError) as e:
-                    logger.error(f"Blocked potential XXE attack: {e}")
-                    raise InvalidInputError(f"XML contains forbidden constructs (potential XXE attack): {e}") from None
-            except ImportError:
-                raise InvalidInputError(
-                    "Secure XML parsing requires the 'defusedxml' package."
-                ) from None
+        try:
+            document = read_xml_source(text)
+        except defused_common.DefusedXmlException as e:
+            logger.error(f"Blocked potential XXE attack: {e}")
+            raise InvalidInputError(f"XML contains forbidden constructs (potential XXE attack): {e}") from None
         except ParseError as e:
             logger.error(f"Invalid XML data: {e}")
             raise InvalidInputError(f"Invalid XML data: {e}") from e
 
-        # Get options
-        output_format = options.get('output_format', 'text')
-        include_paths = options.get('include_paths', True)
-
-        # Extract XML structure
-        elements = self._extract_xml_elements(root)
-
-        if not elements:
-            return []
-
-        # Chunk elements
-        chunks = self._chunk_xml_elements(elements, max_size, overlap, **options)
-
-        # Convert to requested format
-        result = []
-        for chunk in chunks:
-            if output_format == 'xml':
-                # Reconstruct XML from elements
-                result.append(self._elements_to_xml(chunk, root.tag, root.attrib))
+        output_format = options.get("output_format", "text")
+        include_paths = options.get("include_paths", True)
+        results = []
+        for index, window in enumerate(xml_windows(document.contents, max_size, overlap)):
+            if output_format == "xml":
+                rendered = document.fragment(window)
+            elif include_paths:
+                rendered = "\n".join(f"[{document.path(entry)}]: {entry.text.strip()}" for entry in window)
             else:
-                # Convert to text
-                result.append(self._elements_to_text(chunk, include_paths))
-
-        return result
-
-    def chunk_with_metadata(self,
-                            text: str,
-                            max_size: int,
-                            overlap: int = 0,
-                            **options) -> list[ChunkResult]:
-        """Chunk XML data and return results with source offsets."""
-        if not self.validate_parameters(text, max_size, overlap):
-            return []
-
-        if len(text) > self.MAX_XML_SIZE:
-            raise InvalidInputError(
-                f"XML text size ({len(text)} bytes) exceeds maximum "
-                f"allowed size ({self.MAX_XML_SIZE} bytes)"
-            )
-
-        try:
-            try:
-                import defusedxml.ElementTree as DefusedET
-                from defusedxml import common as defused_common
-
-                if _contains_unsafe_xml_decls(text):
-                    logger.error("XML contains unsafe DOCTYPE SYSTEM or ENTITY declaration")
-                    self._security_logger.log_xxe_attempt(text[:500], source="xml_chunk")
-                    raise InvalidInputError("XML contains unsafe DOCTYPE SYSTEM or ENTITY declaration which is not allowed for security reasons")
-
-                try:
-                    root = DefusedET.fromstring(text)
-                    logger.debug("Using defusedxml for secure XML parsing")
-                except (defused_common.EntitiesForbidden,
-                        defused_common.ExternalReferenceForbidden,
-                        defused_common.DTDForbidden,
-                        defused_common.NotSupportedError) as e:
-                    logger.error(f"Blocked potential XXE attack: {e}")
-                    raise InvalidInputError(f"XML contains forbidden constructs (potential XXE attack): {e}") from None
-            except ImportError:
-                raise InvalidInputError(
-                    "Secure XML parsing requires the 'defusedxml' package."
-                ) from None
-        except ParseError as e:
-            logger.error(f"Invalid XML data: {e}")
-            raise InvalidInputError(f"Invalid XML data: {e}") from e
-
-        output_format = options.get('output_format', 'text')
-        include_paths = options.get('include_paths', True)
-
-        elements_raw = self._extract_xml_elements_with_raw(root)
-        if not elements_raw:
-            return []
-
-        # Map element content to source spans using rolling search for stability.
-        cursor = 0
-        element_entries: list[tuple[str, str, ET.Element, int, int]] = []
-        for path, raw_text, elem in elements_raw:
-            raw = raw_text
-            if not raw:
-                continue
-            idx = text.find(raw, cursor)
-            if idx == -1:
-                stripped = raw.strip()
-                if stripped:
-                    idx = text.find(stripped, cursor)
-                    if idx != -1:
-                        raw = stripped
-            if idx == -1:
-                idx = cursor
-            end = min(len(text), idx + len(raw))
-            cursor = end
-            element_entries.append((path, raw, elem, idx, end))
-
-        # Chunk elements by word count, with overlap in element units.
-        if max_size <= 0:
-            raise ValueError("max_size must be positive")
-        if overlap >= len(element_entries) and len(element_entries) > 0:
-            logger.warning(f"Overlap {overlap} >= total elements. Setting to 0.")
-            overlap = 0
-
-        chunks: list[list[tuple[str, str, ET.Element, int, int]]] = []
-        current_chunk: list[tuple[str, str, ET.Element, int, int]] = []
-        current_word_count = 0
-
-        for entry in element_entries:
-            _path, raw, _elem, _s, _e = entry
-            content = raw.strip()
-            if not content:
-                continue
-            word_count = len(content.split())
-
-            if current_word_count + word_count > max_size and current_chunk:
-                chunks.append(current_chunk)
-                if overlap > 0 and len(current_chunk) > overlap:
-                    current_chunk = current_chunk[-overlap:]
-                    current_word_count = sum(len(e[1].strip().split()) for e in current_chunk)
-                else:
-                    current_chunk = []
-                    current_word_count = 0
-
-            current_chunk.append(entry)
-            current_word_count += word_count
-
-        if current_chunk:
-            chunks.append(current_chunk)
-
-        results: list[ChunkResult] = []
-        for idx, chunk in enumerate(chunks):
-            start_char = min(e[3] for e in chunk)
-            end_char = max(e[4] for e in chunk)
-            with contextlib.suppress(Exception):
-                end_char = self._expand_end_to_grapheme_boundary(text, end_char, options=options)
-            # Build chunk text in requested output format (offsets still refer to source).
-            if output_format == 'xml':
-                chunk_elements = [(p, t.strip(), el) for (p, t, el, _s, _e) in chunk]
-                chunk_text = self._elements_to_xml(chunk_elements, root.tag, root.attrib)
-            else:
-                chunk_elements = [(p, t.strip(), el) for (p, t, el, _s, _e) in chunk]
-                chunk_text = self._elements_to_text(chunk_elements, include_paths)
-            md = ChunkMetadata(
-                index=idx,
-                start_char=start_char,
-                end_char=end_char,
-                word_count=len(chunk_text.split()) if chunk_text else 0,
+                rendered = "\n".join(entry.text.strip() for entry in window)
+            metadata = ChunkMetadata(
+                index=index,
+                start_char=window[0].start,
+                end_char=window[-1].end,
+                word_count=len(rendered.split()),
                 language=self.language,
-                method='xml',
-                options={'output_format': output_format, 'include_paths': include_paths},
+                method="xml",
+                options={"output_format": output_format, "include_paths": include_paths},
             )
-            results.append(ChunkResult(text=chunk_text, metadata=md))
-
+            results.append(ChunkResult(text=rendered, metadata=metadata))
         return results
-
-    def _extract_xml_elements(self,
-                             element: ET.Element,
-                             path: str = "") -> list[tuple[str, str, ET.Element]]:
-        """
-        Recursively extract XML elements with paths.
-
-        Args:
-            element: XML element to process
-            path: Current path in XML tree
-
-        Returns:
-            List of (path, text_content, element) tuples
-        """
-        results = []
-
-        # Build current path
-        current_path = f"{path}/{element.tag}" if path else element.tag
-
-        # Get element text content
-        text_content = ""
-        if element.text:
-            text_content = element.text.strip()
-
-        # Add current element if it has content
-        if text_content:
-            results.append((current_path, text_content, element))
-
-        # Process children
-        for child in element:
-            results.extend(self._extract_xml_elements(child, current_path))
-            # Also get tail text
-            if child.tail:
-                tail_text = child.tail.strip()
-                if tail_text:
-                    results.append((f"{current_path}/{child.tag}[tail]", tail_text, child))
-
-        return results
-
-    def _extract_xml_elements_with_raw(self,
-                                       element: ET.Element,
-                                       path: str = "") -> list[tuple[str, str, ET.Element]]:
-        """Extract XML elements preserving raw text for offset mapping."""
-        results = []
-        current_path = f"{path}/{element.tag}" if path else element.tag
-
-        raw_text = element.text if element.text is not None else ""
-        if raw_text and raw_text.strip():
-            results.append((current_path, raw_text, element))
-
-        for child in element:
-            results.extend(self._extract_xml_elements_with_raw(child, current_path))
-            if child.tail:
-                tail_text = child.tail
-                if tail_text and tail_text.strip():
-                    results.append((f"{current_path}/{child.tag}[tail]", tail_text, child))
-
-        return results
-
-    def _chunk_xml_elements(self,
-                           elements: list[tuple[str, str, ET.Element]],
-                           max_size: int,
-                           overlap: int,
-                           **options) -> list[list[tuple[str, str, ET.Element]]]:
-        """
-        Chunk XML elements by content size.
-
-        Args:
-            elements: List of (path, content, element) tuples
-            max_size: Maximum words per chunk
-            overlap: Number of elements to overlap
-            **options: Additional options
-
-        Returns:
-            List of chunked element lists
-        """
-        if max_size <= 0:
-            raise ValueError("max_size must be positive")
-
-        if overlap >= len(elements) and len(elements) > 0:
-            logger.warning(f"Overlap {overlap} >= total elements. Setting to 0.")
-            overlap = 0
-
-        chunks = []
-        current_chunk = []
-        current_word_count = 0
-
-        for _i, (path, content, elem) in enumerate(elements):
-            word_count = len(content.split())
-
-            # Check if adding this element exceeds max_size
-            if current_word_count + word_count > max_size and current_chunk:
-                # Save current chunk
-                chunks.append(current_chunk)
-
-                # Handle overlap
-                if overlap > 0 and len(current_chunk) > overlap:
-                    # Keep last 'overlap' elements
-                    current_chunk = current_chunk[-overlap:]
-                    current_word_count = sum(len(c.split()) for _, c, _ in current_chunk)
-                else:
-                    current_chunk = []
-                    current_word_count = 0
-
-            # Add element to current chunk
-            current_chunk.append((path, content, elem))
-            current_word_count += word_count
-
-        # Add remaining elements
-        if current_chunk:
-            chunks.append(current_chunk)
-
-        return chunks
-
-    def _elements_to_text(self,
-                         elements: list[tuple[str, str, ET.Element]],
-                         include_paths: bool) -> str:
-        """
-        Convert XML elements to text representation.
-
-        Args:
-            elements: List of (path, content, element) tuples
-            include_paths: Whether to include element paths
-
-        Returns:
-            Text representation
-        """
-        lines = []
-
-        for path, content, _ in elements:
-            if include_paths:
-                lines.append(f"[{path}]: {content}")
-            else:
-                lines.append(content)
-
-        return '\n'.join(lines)
-
-    def _elements_to_xml(self,
-                        elements: list[tuple[str, str, ET.Element]],
-                        root_tag: str,
-                        root_attrib: dict[str, str]) -> str:
-        """
-        Reconstruct XML from elements, preserving hierarchy based on path.
-
-        Args:
-            elements: List of (path, content, element) tuples
-            root_tag: Root element tag
-            root_attrib: Root element attributes
-
-        Returns:
-            XML string
-        """
-        # Create new root
-        new_root = ET.Element(root_tag, root_attrib)
-
-        # Track added elements and path-to-element mapping
-        orig_to_new: dict[ET.Element, ET.Element] = {}
-        path_to_element: dict[str, ET.Element] = {root_tag: new_root}
-
-        for path, content, elem in elements:
-            is_tail = path.endswith("[tail]")
-            base_path = path[:-6] if is_tail else path
-
-            # Parse path to reconstruct hierarchy
-            # Path format: "root/parent/child" or "root/parent[0]/child[1]"
-            path_parts = base_path.split('/')
-
-            # Build parent path and ensure all ancestors exist
-            current_parent = new_root
-            current_path = root_tag
-
-            for _i, part in enumerate(path_parts[1:-1] if len(path_parts) > 1 else []):
-                # Strip array index if present (e.g., "item[0]" -> "item")
-                tag_name = part.split('[')[0] if '[' in part else part
-                current_path = f"{current_path}/{part}"
-
-                if current_path not in path_to_element:
-                    # Create intermediate element
-                    intermediate = ET.SubElement(current_parent, tag_name)
-                    path_to_element[current_path] = intermediate
-
-                current_parent = path_to_element[current_path]
-
-            new_elem = orig_to_new.get(elem)
-            if new_elem is None:
-                # Add the actual element as child of its parent
-                new_elem = ET.SubElement(current_parent, elem.tag, elem.attrib)
-                orig_to_new[elem] = new_elem
-                path_to_element[base_path] = new_elem
-
-            if is_tail:
-                if content:
-                    new_elem.tail = (new_elem.tail or "") + content
-            else:
-                new_elem.text = content
-
-        return ET.tostring(new_root, encoding='unicode')

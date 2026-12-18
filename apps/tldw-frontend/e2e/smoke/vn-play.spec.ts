@@ -11,7 +11,9 @@ const fulfillJson = async (route: Route, status: number, data: unknown) => {
 };
 
 test.describe('VN play smoke', () => {
-  test('creates a story session and submits a mocked choice', async ({ page }) => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test('creates a story session and fits the stage at phone width', async ({ page }) => {
     await seedAuth(page);
     await page.addInitScript(() => {
       localStorage.setItem('assistant_setup_dismissed', 'true');
@@ -144,6 +146,7 @@ test.describe('VN play smoke', () => {
           scene_state: {
             scene_version: 1,
             location_key: 'archive',
+            background: { item_id: 13, content_url: '/icon/128.png' },
             visible_choices: [{ id: 'c2', text: 'Step inside' }],
           },
         };
@@ -175,7 +178,55 @@ test.describe('VN play smoke', () => {
     await page.getByRole('button', { name: 'Open the door' }).click();
 
     await expect(page.getByText('The door opens onto the archive.')).toBeVisible();
+    const background = page.getByAltText('Scene background');
+    await expect(background).toBeVisible();
+    await expect.poll(() => background.evaluate(
+      (image) => image.getBoundingClientRect().right <= document.documentElement.clientWidth,
+    )).toBe(true);
     await expect(page.getByText('Scene version')).toBeVisible();
     await expect(page.getByText('1').first()).toBeVisible();
   });
+});
+
+test('keeps generation history with the session in the address bar', async ({ page }) => {
+  await seedAuth(page);
+  const titles = ['First Door', 'Second Door'];
+  const sessions = titles.map((title, index) => ({
+    id: index + 1, title, mode: 'freeform', primary_character_id: 1, vn_asset_pack_id: 2,
+    scene_version: 1, scene_state: { scene_version: 1 },
+  }));
+  const history: number[] = [];
+  await page.route(/\/api\/v1\/vn\/vn-play\/sessions(?:[/?].*)?$/, async (route) => {
+    const path = new URL(route.request().url()).pathname.split('/sessions')[1];
+    if (!path) return fulfillJson(route, 200, sessions);
+    const match = path.match(/^\/(\d+)\/script\/generations$/);
+    if (match) {
+      history.push(Number(match[1]));
+      return fulfillJson(route, 200, { items: [], pagination: { limit: 25, offset: 0, total: 0, has_more: false } });
+    }
+    return fulfillJson(route, 200, []);
+  });
+
+  await page.goto('/vn-play/sessions/9999/generations', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByText('Session 9999 was not found.')).toBeVisible({ timeout: SMOKE_LOAD_TIMEOUT });
+  expect(history).toEqual([]);
+
+  await page.getByRole('button', { name: /Second Door/ }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/vn-play\/sessions\/2\/generations$/);
+  await expect(page.getByText('Selected session: Second Door')).toBeVisible();
+  await expect.poll(() => history.at(-1)).toBe(2);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.getByText('Selected session: Second Door')).toBeVisible({ timeout: SMOKE_LOAD_TIMEOUT });
+  expect(history).not.toContain(1);
+
+  await page.goBack();
+  await expect(page.getByText('Session 9999 was not found.')).toBeVisible();
+  await page.getByRole('link', { name: 'Back to sessions' }).click();
+  await expect(page.getByText('Selected session: First Door')).toBeVisible();
+  await expect.poll(() => history.at(-1)).toBe(1);
+
+  await page.goto('/vn-play/sessions/bad/generations', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByText('Invalid session ID.')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Back to sessions' })).toHaveAttribute('href', '/vn-play');
 });

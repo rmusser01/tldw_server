@@ -7,10 +7,12 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
 )
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Notes.organization_capture import capture_plan, stable_note_id
 from tldw_Server_API.app.core.Sync.v2 import server_origin
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
@@ -72,6 +74,30 @@ def _assert_uuid4(value: str) -> None:
     parsed = UUID(value)
     assert parsed.version == 4
     assert str(parsed) == value
+
+
+@pytest.mark.parametrize(("notes_limit", "blob_limit", "attachment_limit"), [(4, 8, 2), (8, 4, 2), (8, None, 4)])
+def test_active_clip_attachment_uses_notes_and_sync_limits(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, notes_limit, blob_limit, attachment_limit,
+):
+    db, store, sync_service = build_ready_notes_sync_stack(tmp_path)
+    sync_service.settings = replace(sync_service.settings, max_blob_bytes=blob_limit, max_attachment_bytes=attachment_limit)
+    _patch_active_service(monkeypatch, sync_service)
+    monkeypatch.setitem(config.settings, "NOTES_ATTACHMENT_MAX_BYTES", notes_limit)
+    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", lambda _user: tmp_path)
+    clipper = WebClipperService(db=db, user_id="user-1")
+    request = _request(clip_id="sync-attachment-limit")
+    request.attachments = [
+        WebClipperSaveRequest.AttachmentPayload(
+            slot=slot, file_name=f"{slot}.txt", media_type="text/plain", text_content=content,
+        )
+        for slot, content in [("exact", "🙂"), ("over", "🙂!")]
+    ]
+    first = clipper.save_clip(request)
+    retry = clipper.save_clip(request)
+    assert first.status == retry.status == "saved_with_warnings"
+    assert [(item.slot, item.size_bytes) for item in retry.attachments] == [("exact", 4)]
+    assert len(_clip_envelopes(store)) == 1
 
 
 def test_active_ready_arbitrary_clip_id_maps_to_owner_scoped_uuid_note(
@@ -139,14 +165,20 @@ def test_inactive_note_only_save_is_safe_for_later_active_organization_capture(
     ]
 
 
+@pytest.mark.parametrize("truncated", [False, True])
 def test_active_exact_retry_reuses_envelopes_version_and_response(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
+    truncated: bool,
 ) -> None:
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
     db, sync_store, sync_service = build_ready_notes_sync_stack(tmp_path)
     _patch_active_service(monkeypatch, sync_service)
     clipper = WebClipperService(db=db, user_id="user-1")
     request = _request(clip_id="  clip-123  ", keywords=["alpha"])
+
+    if truncated:
+        request.content = WebClipperSaveRequest.ContentPayload(visible_body="終" * 15_000)
 
     assert request.clip_id == "clip-123"
 
@@ -159,6 +191,9 @@ def test_active_exact_retry_reuses_envelopes_version_and_response(
     assert status.clip_id == "clip-123"
     assert status.note.id == first.note.id
     assert second.note.version == first.note.version
+    if truncated:
+        assert status.content_budget["full_extract_spillover"] == request.content.visible_body
+        assert status.attachments == []
     assert [envelope.client_envelope_id for envelope in _clip_envelopes(sync_store)] == [
         envelope.client_envelope_id for envelope in first_envelopes
     ]
@@ -333,3 +368,24 @@ def test_active_not_ready_states_write_nothing(
     assert db.get_note_by_id(stable_note_id("web-clipper", "user-1\0clip-123")) is None
     assert db.get_keyword_by_text("must-not-write") is None
     assert _clip_envelopes(sync_store) == []
+
+
+def test_historical_sync_retry_projects_current_keywords_to_existing_workspace(tmp_path, monkeypatch):
+    db, _store, sync_service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, sync_service)
+    db.workspace_store.upsert_workspace("desk", "Desk")
+    service = WebClipperService(db=db, user_id="user-1")
+    first = _request(keywords=["old"])
+    first.destination_mode = "both"
+    first.workspace = WebClipperSaveRequest.WorkspacePayload(workspace_id="desk")
+    newer = first.model_copy(deep=True)
+    newer.note.title = "Updated title"
+    newer.note.keywords = ["zulu", "current"]
+
+    assert service.save_clip(first).status == "saved"
+    updated = service.save_clip(newer)
+    before = db.workspace_store.list_workspace_notes("desk")
+    retried = service.save_clip(first)
+
+    assert retried.workspace_placement == updated.workspace_placement
+    assert db.workspace_store.list_workspace_notes("desk") == before

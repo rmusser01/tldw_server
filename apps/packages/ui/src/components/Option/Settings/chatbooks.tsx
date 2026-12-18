@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react"
-import { Alert, Input, Switch } from "antd"
+import { Input, Switch } from "antd"
 import { Loader2 } from "lucide-react"
 import { Link } from "react-router-dom"
 import { useTranslation } from "react-i18next"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
@@ -144,9 +145,8 @@ export const ChatbooksSettings = () => {
 
       {capabilities && !capabilities.hasChatbooks && (
         <Alert
-          type="info"
-          showIcon
-          message={t(
+          variant="info"
+          title={t(
             "settings:chatbooks.unavailable",
             "Chatbooks are not available on this server."
           )}

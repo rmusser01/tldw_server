@@ -63,7 +63,7 @@ async def test_sqlite_backend_basic():
             assert size == 0
 
             # Acknowledge task
-            ack_result = await backend.ack(task_id, {"result": "success"})
+            ack_result = await backend.ack(task_id, {"result": "success"}, lease_id=dequeued.lease_id)
             assert ack_result is True
 
             # Task should be completed

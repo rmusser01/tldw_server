@@ -4,7 +4,6 @@
 # This replaces the placeholder with a production-ready implementation
 #
 # Imports
-import asyncio
 import contextlib
 import json
 import logging
@@ -16,16 +15,25 @@ from typing import Any, Optional
 from fastapi import HTTPException
 
 from tldw_Server_API.app.api.v1.schemas.media_request_models import ScrapeMethod
+from tldw_Server_API.app.core.config import load_and_log_configs
 from tldw_Server_API.app.core.exceptions import ResourceNotFoundError
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
-from tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib import (
-    scrape_from_sitemap,
-)
+from tldw_Server_API.app.core.Web_Scraping.contracts.execution import CrawlOutcome, CrawlReport, successful_article
+from tldw_Server_API.app.core.Web_Scraping.contracts.requests import CrawlRequest
+from tldw_Server_API.app.core.Web_Scraping.jobs.projections import public_crawl_outcome
 from tldw_Server_API.app.core.Web_Scraping.orchestration import scrape_article
+from tldw_Server_API.app.core.Web_Scraping.orchestration.crawl import execute_crawl
+from tldw_Server_API.app.core.Web_Scraping.summary_execution import (
+    mark_analysis_state,
+    record_web_summary,
+    run_web_summary,
+)
 
 # Import the enhanced service
 from tldw_Server_API.app.services.enhanced_web_scraping_service import (
+    _check_service_active,
     get_web_scraping_service,
+    raise_for_empty_failed_crawl,
 )
 
 #
@@ -45,48 +53,6 @@ def _has_analysis_provider(api_name: Optional[str]) -> bool:
     return bool(provider) and provider.lower() != "none"
 
 
-def _analysis_error_detail(value: Any) -> Optional[str]:
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text.lower().startswith("error:"):
-        return None
-    return text.split(":", 1)[1].strip() or "Analysis failed."
-
-
-def _mark_analysis_state(
-    article: dict[str, Any],
-    field_name: str,
-    status: str,
-    message: str,
-) -> dict[str, Any]:
-    article[field_name] = None
-    article["analysis_status"] = status
-    article["analysis_error"] = message
-    warnings = article.setdefault("warnings", [])
-    if isinstance(warnings, list) and message not in warnings:
-        warnings.append(message)
-    return article
-
-
-def _sanitize_analysis_result(
-    article: dict[str, Any],
-    field_name: str,
-    value: Any,
-) -> bool:
-    detail = _analysis_error_detail(value)
-    if not detail:
-        return False
-    normalized = detail.lower()
-    status = (
-        "skipped"
-        if "provider is required" in normalized or "no api specified" in normalized
-        else "failed"
-    )
-    _mark_analysis_state(article, field_name, status, detail)
-    return True
-
-
 def _normalize_strategy_value(crawl_strategy: Optional[str]) -> Optional[str]:
     if crawl_strategy is None:
         return None
@@ -96,8 +62,6 @@ def _normalize_strategy_value(crawl_strategy: Optional[str]) -> Optional[str]:
     if value in {"best-first", "bestfirst"}:
         return "best_first"
     return value
-
-
 
 
 async def process_web_scraping_task(
@@ -128,6 +92,8 @@ async def process_web_scraping_task(
     auto_chunking_goal: str = "balanced",
     auto_chunking_use_llm: bool = False,
     summary_prompt_overrides: Mapping[str, str] | None = None,
+    include_extracted_content: bool = False,
+    recursive_summarization: bool = False,
 ) -> dict[str, Any]:
     """
     Enhanced web scraping with production features:
@@ -176,12 +142,12 @@ async def process_web_scraping_task(
         except (TypeError, ValueError):
             raise HTTPException(
                 status_code=400,
-                detail=(f"score_threshold must be a float between 0.0 and 1.0; " f"got {score_threshold!r}."),
+                detail=(f"score_threshold must be a float between 0.0 and 1.0; got {score_threshold!r}."),
             ) from None
         if not 0.0 <= normalized_score_threshold <= 1.0:
             raise HTTPException(
                 status_code=400,
-                detail=("score_threshold must be between 0.0 and 1.0 inclusive; " f"got {normalized_score_threshold}."),
+                detail=(f"score_threshold must be between 0.0 and 1.0 inclusive; got {normalized_score_threshold}."),
             )
 
     if normalized_crawl_strategy is not None:
@@ -219,6 +185,8 @@ async def process_web_scraping_task(
         custom_cookies=custom_cookies,
         mode=mode,
         priority=priority,
+        include_extracted_content=include_extracted_content,
+        recursive_summarization=recursive_summarization,
         user_id=user_id,
         user_agent=user_agent,
         custom_headers=custom_headers,
@@ -232,35 +200,87 @@ async def process_web_scraping_task(
     )
 
 
+class _IngestArticles(list[dict[str, Any]]):
+    """Keep the existing list API while retaining empty-crawl terminal facts."""
+
+    def __init__(self, articles: list[dict[str, Any]], outcome: CrawlOutcome | None, service_status: str | None):
+        super().__init__(articles)
+        self.crawl_outcome = public_crawl_outcome(outcome) if outcome is not None else None
+        self.service_status = service_status
+
+
+def _article_metadata(overrides: list[str], index: int, extracted: str | None, default: str) -> str:
+    """Prefer the positional override, then metadata the extractor actually found."""
+    if index < len(overrides) and overrides[index].strip():
+        return overrides[index]
+    # Article extraction strategies return "N/A" for an absent title or byline.
+    if extracted and extracted.strip() and extracted != "N/A":
+        return extracted
+    return default
+
+
+async def _ingest_sitemap_report(url: str, allow_llm_extraction: bool, max_pages: int | None) -> CrawlReport:
+    """Consume the existing collector before compatibility list reduction."""
+    config = (load_and_log_configs() or {}).get("web_scraper", {})
+    if max_pages is None:
+        max_pages = max(1, config.get("web_crawl_max_pages", 100))
+    options = {"allow_llm_extraction": allow_llm_extraction}
+    report = await execute_crawl(
+        CrawlRequest(url, max_pages=max_pages),
+        profile="legacy_sitemap",
+        options=options,
+        supplied=frozenset(options),
+        config=config,
+        credentials={},
+    )
+    raise_for_empty_failed_crawl(report)
+    _check_service_active()
+    return report
+
+
 def _ingest_crawl_articles(service_result: Any) -> list[dict[str, Any]]:
     """Recover articles and release temporary payloads not exposed by ingestion.
 
     Missing enhanced payloads raise ResourceNotFoundError with their result ID.
     Malformed stored envelopes still release their storage before propagating.
     """
-    if isinstance(service_result, dict) and service_result.get("ephemeral_id"):
-        result_id = service_result["ephemeral_id"]
-        try:
+    outcome = service_result.get("crawl_outcome") if isinstance(service_result, dict) else None
+    service_status = service_result.get("service_status") if isinstance(service_result, dict) else None
+    ephemeral_id = service_result.get("ephemeral_id") if isinstance(service_result, dict) else None
+    result_id = ephemeral_id or (
+        service_result.get("media_id")
+        if isinstance(service_result, dict) and service_result.get("status") == "ephemeral-ok"
+        else None
+    )
+    known_outcome = None
+    try:
+        known_outcome = CrawlOutcome(**outcome) if outcome is not None else None
+        if ephemeral_id:
             stored = ephemeral_storage.get_data(result_id)
             if stored is None:
                 raise ResourceNotFoundError("Web crawl results", result_id, "expired before ingestion")
             service_result = stored["result"]
-        finally:
+        if isinstance(service_result, dict):
+            outcome = service_result.get("crawl_outcome", outcome)
+            service_status = service_result.get("service_status", service_status)
+            service_result = service_result.get("articles") or service_result.get("results") or []
+        articles = service_result if isinstance(service_result, list) else []
+        terminal = CrawlOutcome(**outcome) if outcome is not None else None
+        known_outcome = known_outcome or terminal
+        if terminal is not None:
+            raise_for_empty_failed_crawl(CrawlReport(tuple(articles), terminal))
+        _check_service_active()
+        for article in articles:
+            if isinstance(article, dict) and "summary" in article and "analysis" not in article:
+                article["analysis"] = article.get("summary")
+        return _IngestArticles(articles, terminal, service_status)
+    except Exception as error:  # noqa: BLE001 - preserve known receipt facts through normalization failures
+        if known_outcome is not None:
+            error.crawl_outcome = public_crawl_outcome(known_outcome)
+        raise
+    finally:
+        if result_id:
             ephemeral_storage.remove_data(result_id)
-    elif (
-        isinstance(service_result, dict)
-        and service_result.get("status") == "ephemeral-ok"
-        and service_result.get("media_id")
-    ):
-        # Legacy crawls also store a copy, but already return the articles inline.
-        ephemeral_storage.remove_data(service_result["media_id"])
-    if isinstance(service_result, dict):
-        service_result = service_result.get("articles") or service_result.get("results") or []
-    articles = service_result if isinstance(service_result, list) else []
-    for article in articles:
-        if isinstance(article, dict) and "summary" in article and "analysis" not in article:
-            article["analysis"] = article.get("summary")
-    return articles
 
 
 async def ingest_web_content_orchestrate(
@@ -331,26 +351,30 @@ async def ingest_web_content_orchestrate(
         Shared summarization helper for sitemap/individual scraping.
         Mirrors the previous ingest_web_content summarization behavior.
         """
+        _check_service_active()
         if not getattr(request, "perform_analysis", False):
             article["analysis"] = None
             return article
 
+        if not successful_article(article):
+            return mark_analysis_state(article, "analysis", "skipped", "No content to analyze.")
         content = article.get("content", "")
         if not content:
-            return _mark_analysis_state(article, "analysis", "skipped", "No content to analyze.")
+            return mark_analysis_state(article, "analysis", "skipped", "No content to analyze.")
 
         api_name = getattr(request, "api_name", None)
         if not _has_analysis_provider(api_name):
-            return _mark_analysis_state(
+            return mark_analysis_state(
                 article,
                 "analysis",
                 "skipped",
                 _ANALYSIS_PROVIDER_REQUIRED_MESSAGE,
             )
 
-        analysis_results = await asyncio.to_thread(
+        analysis_results = await run_web_summary(
             analyze,
             input_data=content,
+            recursive_summarization=getattr(request, "perform_rolling_summarization", False),
             custom_prompt_arg=(summary_prompt_overrides or {}).get(
                 "user", getattr(request, "custom_prompt", None) or "Summarize this article."
             ),
@@ -360,14 +384,7 @@ async def ingest_web_content_orchestrate(
                 "system", getattr(request, "system_prompt", None) or "Act as a professional summarizer."
             ),
         )
-        if not _sanitize_analysis_result(article, "analysis", analysis_results):
-            article["analysis"] = analysis_results
-
-        if getattr(request, "perform_rolling_summarization", False):
-            logging.info("Performing rolling summarization (placeholder).")
-        if getattr(request, "perform_confabulation_check_of_analysis", False):
-            logging.info("Performing confabulation check of analysis (placeholder).")
-
+        record_web_summary(article, "analysis", analysis_results)
         return article
 
     def parse_cookies() -> Optional[list[dict[str, Any]]]:
@@ -416,23 +433,10 @@ async def ingest_web_content_orchestrate(
         titles = getattr(request, "titles", None) or []
         authors = getattr(request, "authors", None) or []
         keywords = getattr(request, "keywords", None) or []
-        num_urls = len(urls)
-
-        if len(titles) < num_urls:
-            titles += ["Untitled"] * (num_urls - len(titles))
-        if len(authors) < num_urls:
-            authors += ["Unknown"] * (num_urls - len(authors))
-        if len(keywords) < num_urls:
-            keywords += ["no_keyword_set"] * (num_urls - len(keywords))
-
         custom_cookies_list = parse_cookies()
 
         results: list[dict[str, Any]] = []
         for i, url in enumerate(urls):
-            title_ = titles[i]
-            author_ = authors[i]
-            kw_ = keywords[i]
-
             try:
                 article_data = await scrape_article(
                     url,
@@ -476,9 +480,9 @@ async def ingest_web_content_orchestrate(
                 logging.warning(f"Failed to scrape: {url}")
                 continue
 
-            article_data["title"] = title_ or article_data.get("title")
-            article_data["author"] = author_ or article_data.get("author")
-            article_data["keywords"] = kw_
+            article_data["title"] = _article_metadata(titles, i, article_data.get("title"), "Untitled")
+            article_data["author"] = _article_metadata(authors, i, article_data.get("author"), "Unknown")
+            article_data["keywords"] = keywords[i] if i < len(keywords) else "no_keyword_set"
 
             article_data = await maybe_summarize_one(article_data)
             results.append(article_data)
@@ -493,18 +497,14 @@ async def ingest_web_content_orchestrate(
 
         sitemap_url = urls[0]
 
-        def scrape_in_thread() -> list[dict[str, Any]]:
-            return scrape_from_sitemap(
-                sitemap_url,
-                allow_llm_extraction=bool(request.perform_analysis),
-            )
-
-        loop = asyncio.get_running_loop()
-        results = await loop.run_in_executor(None, scrape_in_thread)
+        report = await _ingest_sitemap_report(
+            sitemap_url, bool(request.perform_analysis), getattr(request, "max_pages", None)
+        )
+        results = list(report.articles)
 
         if not results:
             logging.warning("No articles returned from sitemap scraping.")
-            return []
+            return _IngestArticles([], report.outcome, "completed")
 
         summarized: list[dict[str, Any]] = []
         for r in results:
@@ -514,7 +514,7 @@ async def ingest_web_content_orchestrate(
             summarized_article = await maybe_summarize_one(r)
             summarized.append(summarized_article)
 
-        return summarized
+        return _IngestArticles(summarized, report.outcome, "completed")
 
     # URL LEVEL: route to enhanced service (friendly ingest)
     if scrape_method == ScrapeMethod.URL_LEVEL:
@@ -543,6 +543,7 @@ async def ingest_web_content_orchestrate(
                 max_pages=requested_max_pages,
                 max_depth=level,
                 summarize_checkbox=bool(getattr(request, "perform_analysis", False)),
+                recursive_summarization=getattr(request, "perform_rolling_summarization", False),
                 summary_prompt_overrides=summary_prompt_overrides,
                 custom_prompt=getattr(request, "custom_prompt", None),
                 api_name=getattr(request, "api_name", None),
@@ -599,6 +600,7 @@ async def ingest_web_content_orchestrate(
                 max_pages=max_pages,
                 max_depth=max_depth,
                 summarize_checkbox=bool(getattr(request, "perform_analysis", False)),
+                recursive_summarization=getattr(request, "perform_rolling_summarization", False),
                 summary_prompt_overrides=summary_prompt_overrides,
                 custom_prompt=getattr(request, "custom_prompt", None),
                 api_name=getattr(request, "api_name", None),

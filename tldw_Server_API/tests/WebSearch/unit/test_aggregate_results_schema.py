@@ -1,4 +1,5 @@
 import os
+
 import pytest
 
 pytestmark = pytest.mark.unit
@@ -6,6 +7,7 @@ pytestmark = pytest.mark.unit
 
 def test_aggregate_results_schema(monkeypatch):
     from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
 
     # Arrange: fake LLM call returns a simple string
     def fake_chat_api_call(**kwargs):
@@ -14,8 +16,8 @@ def test_aggregate_results_schema(monkeypatch):
     def fake_summarize(**kwargs):
         return "Chunk summary."
 
-    monkeypatch.setattr(ws, "chat_api_call", lambda *args, **kwargs: fake_chat_api_call(**kwargs))
-    monkeypatch.setattr(ws, "summarize", lambda *args, **kwargs: fake_summarize(**kwargs))
+    monkeypatch.setattr(workflow, "chat_api_call", lambda *args, **kwargs: fake_chat_api_call(**kwargs))
+    monkeypatch.setattr(workflow, "summarize", lambda *args, **kwargs: fake_summarize(**kwargs))
 
     relevant_results = {
         "0": {"content": "Snippet 1", "reasoning": "Relevant due to match"},

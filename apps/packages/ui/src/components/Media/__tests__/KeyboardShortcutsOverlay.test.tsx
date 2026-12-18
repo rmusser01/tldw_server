@@ -34,12 +34,21 @@ describe('KeyboardShortcutsOverlay', () => {
     expect(screen.getByText('Next page')).toBeInTheDocument()
   })
 
-  it('displays General section', () => {
-    render(<KeyboardShortcutsOverlay open={true} onClose={vi.fn()} />)
+  it('displays General section and scopes multi-review shortcuts', () => {
+    const { rerender } = render(<KeyboardShortcutsOverlay open={true} onClose={vi.fn()} />)
     expect(screen.getByText('General')).toBeInTheDocument()
     expect(screen.getByText('Focus search')).toBeInTheDocument()
     expect(screen.getByText('Show/hide this help')).toBeInTheDocument()
     expect(screen.getByText('Close overlay')).toBeInTheDocument()
+    expect(screen.queryByText('Clear large selection in multi-review')).not.toBeInTheDocument()
+
+    rerender(
+      <KeyboardShortcutsOverlay
+        open={true}
+        onClose={vi.fn()}
+        includeMultiReviewShortcuts
+      />
+    )
     expect(screen.getByText('Clear large selection in multi-review')).toBeInTheDocument()
   })
 

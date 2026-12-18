@@ -273,6 +273,7 @@ class NotionConnector(BaseConnector):
             bt = b.get(t) or {}
             lines: list[str] = []
             indent = "  " * depth
+            is_list_item = t in {"bulleted_list_item", "numbered_list_item"}
             # Headings
             if t in {"heading_1", "heading_2", "heading_3"}:
                 text = _rich_text_to_md(bt.get("rich_text") or [])
@@ -284,23 +285,14 @@ class NotionConnector(BaseConnector):
                 if text:
                     lines.append(text)
             # Lists
-            elif t in {"bulleted_list_item", "numbered_list_item"}:
+            elif is_list_item:
                 text = _rich_text_to_md(bt.get("rich_text") or [])
                 bullet = "-" if t == "bulleted_list_item" else "1."
                 lines.append(f"{indent}{bullet} {text}")
-                if b.get("has_children"):
-                    kids = await _fetch_children(b.get("id"))
-                    for kb in kids:
-                        lines.extend(await _render_block(kb, depth + 1))
             # Toggle
             elif t == "toggle":
                 text = "".join(_escape_html_text(p.get("plain_text") or "") for p in bt.get("rich_text") or [])
                 lines.append(f"<details><summary>{text}</summary>")
-                if b.get("has_children"):
-                    kids = await _fetch_children(b.get("id"))
-                    for kb in kids:
-                        lines.extend(await _render_block(kb, depth))
-                lines.append("</details>")
             # Code block
             elif t == "code":
                 lang = _sanitize_code_language(bt.get("language"))
@@ -310,13 +302,13 @@ class NotionConnector(BaseConnector):
             # Quote
             elif t == "quote":
                 text = _rich_text_to_md(bt.get("rich_text") or [])
-                lines.append(f"> {text}")
+                lines.append(text)
             # Callout
             elif t == "callout":
                 text = _rich_text_to_md(bt.get("rich_text") or [])
                 emoji = (bt.get("icon") or {}).get("emoji") if isinstance(bt.get("icon"), dict) else None
                 prefix = f"{_escape_markdown_text(emoji)} " if emoji else ""
-                lines.append(f"> {prefix}{text}")
+                lines.append(f"{prefix}{text}")
             # Table (render table and its rows)
             elif t == "table":
                 if b.get("has_children"):
@@ -339,6 +331,8 @@ class NotionConnector(BaseConnector):
                         lines.append("| " + " | ".join(["---"] * len(head_cells)) + " |")
                         for r in body_rows:
                             lines.append("| " + " | ".join(r) + " |")
+                # Table children are rows, already consumed by the table renderer.
+                return lines
             # Image (external URL if available, include caption)
             elif t == "image":
                 cap = _rich_text_to_md(bt.get("caption") or [])
@@ -353,14 +347,25 @@ class NotionConnector(BaseConnector):
                     lines.append(f"![{alt}]({safe_src})")
                 else:
                     lines.append(f"![{alt}]")
-            # Unsupported types: render a placeholder and children if any
+            # Unsupported types retain their place before their children.
             else:
                 typename = re.sub(r"[^A-Za-z0-9_:-]", "", str(t or "unknown")) or "unknown"
                 lines.append(f"<!-- unsupported block: {typename} -->")
-                if b.get("has_children"):
-                    kids = await _fetch_children(b.get("id"))
-                    for kb in kids:
-                        lines.extend(await _render_block(kb, depth))
+            if b.get("has_children"):
+                child_depth = depth + 1 if is_list_item else depth
+                for child in await _fetch_children(b["id"]):
+                    lines.extend(await _render_block(child, child_depth))
+            if t == "toggle":
+                lines.append("</details>")
+            elif t in {"quote", "callout"}:
+                # Keep every physical line of nested code, lists and tables inside the quote.
+                lines = [
+                    "> " + line if line else ">"
+                    for rendered in lines
+                    for line in rendered.split("\n")
+                ]
+                # A blank line ends Markdown's lazy continuation before the next sibling.
+                lines.append("")
             return lines
 
         # Render the whole page
@@ -368,6 +373,8 @@ class NotionConnector(BaseConnector):
         lines: list[str] = []
         for b in top_level:
             lines.extend(await _render_block(b, 0))
+        if lines and lines[-1] == "":
+            lines.pop()
         md = "\n".join(lines).encode("utf-8")
         return md
 

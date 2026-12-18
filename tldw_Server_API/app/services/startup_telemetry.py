@@ -17,13 +17,16 @@ def initialize_startup_telemetry(
 
     try:
         telemetry_manager = _initialize_telemetry()
-        if _otel_available():
-            logger.info(
-                f"App Startup: OpenTelemetry initialized for service: {telemetry_manager.config.service_name}"
-            )
-        else:
-            logger.warning("App Startup: OpenTelemetry not available, using fallback metrics")
+        if not telemetry_manager.initialized:
+            if telemetry_manager.config.sdk_disabled:
+                logger.info("App Startup: OpenTelemetry disabled, using fallback metrics")
+            elif not _otel_available():
+                logger.warning("App Startup: OpenTelemetry not available, using fallback metrics")
+            else:
+                logger.warning("App Startup: OpenTelemetry initialization failed, using fallback metrics")
+            return telemetry_manager
 
+        logger.info(f"App Startup: OpenTelemetry initialized for service: {telemetry_manager.config.service_name}")
         try:
             if _instrument_fastapi_app(app, telemetry_manager):
                 logger.info("App Startup: FastAPI instrumentation enabled")

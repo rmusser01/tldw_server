@@ -2,6 +2,7 @@
 # Description: Audio health endpoints.
 import asyncio
 import copy
+import importlib.machinery
 import importlib.util
 import os
 import platform
@@ -21,19 +22,19 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     TokenScopeGuard,
     User,
     check_rate_limit,
-    get_auth_principal,
     get_request_user,
 )
 from tldw_Server_API.app.api.v1.endpoints.audio.audio_tts import get_tts_service
 from tldw_Server_API.app.api.v1.schemas.audio_health import SttCapabilitiesResponse
 from tldw_Server_API.app.core.Audio.error_payloads import _http_error_detail
 from tldw_Server_API.app.core.Audio.transcription_service import _map_openai_audio_model_to_whisper
-from tldw_Server_API.app.core.Ingestion_Media_Processing.transcription_models import get_transcription_models_payload
-from tldw_Server_API.app.core.Logging.log_context import ensure_request_id
 from tldw_Server_API.app.core.TTS.circuit_breaker import build_qwen_runtime_breaker_key
-from tldw_Server_API.app.core.TTS.tts_config import get_tts_config_manager
 from tldw_Server_API.app.core.TTS.tts_service_v2 import TTSServiceV2
-from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.Ingestion_Media_Processing.transcription_models as _transcription_models
+import tldw_Server_API.app.core.Logging.log_context as _log_context
+import tldw_Server_API.app.core.TTS.tts_config as _tts_config
+import tldw_Server_API.app.core.Utils.pydantic_compat as _pydantic_compat
 
 router = APIRouter(
     tags=["Audio"],
@@ -146,7 +147,7 @@ def _serialize_tts_caps_for_health(tts_service: TTSServiceV2, caps: Any) -> Any:
     if isinstance(caps, dict):
         return dict(caps)
     try:
-        dumped = model_dump_compat(caps)
+        dumped = _pydantic_compat.model_dump_compat(caps)
         if isinstance(dumped, dict):
             return dumped
     except Exception:
@@ -255,7 +256,7 @@ def _normalize_provider_api_key(provider_name: str, raw_key: Any) -> Optional[st
 
 def _load_auth_provider_configs() -> tuple[bool, dict[str, Any]]:
     try:
-        config_manager = get_tts_config_manager()
+        config_manager = _tts_config.get_tts_config_manager()
         return True, {
             provider_name: config_manager.get_provider_config(provider_name) for provider_name in _AUTH_HEALTH_PROVIDERS
         }
@@ -292,6 +293,12 @@ def _provider_has_auth_failure(
             continue
         error_analysis = breaker_status.get("error_analysis")
         if not isinstance(error_analysis, dict):
+            continue
+        # Current breakers track unresolved authentication failures independently
+        # from historical counts. Older snapshots only provide the counts.
+        if "authentication_failed" in error_analysis:
+            if error_analysis["authentication_failed"]:
+                return True
             continue
         error_categories = error_analysis.get("error_categories")
         if not isinstance(error_categories, dict):
@@ -399,6 +406,12 @@ def _enrich_external_provider_auth_health(
 
 def _module_spec_available(module_name: str) -> bool:
     try:
+        # find_spec on a dotted name imports its parent, which can load model libraries.
+        parent, _, _ = module_name.rpartition(".")
+        if parent:
+            spec = importlib.util.find_spec(parent)
+            locations = getattr(spec, "submodule_search_locations", None)
+            return bool(locations and importlib.machinery.PathFinder.find_spec(module_name, locations))
         return importlib.util.find_spec(module_name) is not None
     except Exception:
         return False
@@ -498,6 +511,34 @@ def _sanitize_health_path_value(value: Any) -> Any:
     return text
 
 
+def _apply_kitten_readiness(
+    health: dict[str, Any],
+    provider_details: dict[str, Any],
+    capability_envelopes: list[dict[str, Any]],
+    factory: Any,
+) -> None:
+    """Kitten can accept requests before the selected model has loaded."""
+    detail = provider_details.get("kitten_tts")
+    if not isinstance(detail, dict) or detail.get("availability") != "enabled":
+        return
+    registry = getattr(factory, "registry", None)
+    adapter = getattr(registry, "_adapters", {}).get("kitten_tts")
+    runtime_info = (
+        adapter.get_runtime_readiness()
+        if adapter is not None
+        else {"runtime_ready": False, "runtime_reason": "model_not_loaded", "runtime_model": None}
+    )
+    detail.update(runtime_info)
+    if not runtime_info["runtime_ready"]:
+        failed = runtime_info["runtime_reason"] == "model_load_failed"
+        availability = "unhealthy" if failed else "unprepared"
+        detail.update(status=availability, availability=availability, failed=failed)
+    for entry in capability_envelopes:
+        if entry.get("provider") == "kitten_tts":
+            entry.update(runtime_info, availability=detail["availability"])
+    _recompute_health_rollup(health, provider_details, capability_envelopes)
+
+
 @router.get("/health", dependencies=[Depends(get_request_user)])
 async def get_tts_health(request: Request, tts_service: TTSServiceV2 = Depends(get_tts_service)):
     """
@@ -513,9 +554,7 @@ async def get_tts_health(request: Request, tts_service: TTSServiceV2 = Depends(g
         else:
             status_map = status_data
 
-        capabilities = await tts_service.get_capabilities()
-        if not isinstance(capabilities, dict):
-            capabilities = {}
+        capabilities: dict[str, Any] = {}
         provider_details = status_map.get("providers", {})
         if not isinstance(provider_details, dict):
             provider_details = {}
@@ -533,9 +572,9 @@ async def get_tts_health(request: Request, tts_service: TTSServiceV2 = Depends(g
         try:
             from tldw_Server_API.app.core.TTS.adapter_registry import get_tts_factory
 
-            factory = await get_tts_factory()
+            factory = getattr(tts_service, "factory", None) or await get_tts_factory()
             registry = getattr(factory, "registry", None)
-            list_caps = getattr(registry, "list_capabilities", None)
+            list_caps = getattr(registry, "snapshot_capabilities", None)
             if callable(list_caps):
                 entries = list_caps(include_disabled=True)
                 if asyncio.iscoroutine(entries):
@@ -571,8 +610,11 @@ async def get_tts_health(request: Request, tts_service: TTSServiceV2 = Depends(g
                             capabilities[provider_name] = serialized_caps
                         current_details = provider_details.get(provider_name)
                         if isinstance(current_details, dict):
-                            current_details.setdefault("availability", availability)
-                            current_details.setdefault("status", availability)
+                            current_details["availability"] = availability
+                            if availability != "enabled":
+                                current_details["status"] = availability
+                            else:
+                                current_details.setdefault("status", availability)
                             if runtime_name:
                                 current_details.setdefault("runtime", runtime_name)
                             current_details.setdefault("breaker_key", breaker_key)
@@ -589,10 +631,8 @@ async def get_tts_health(request: Request, tts_service: TTSServiceV2 = Depends(g
             logger.debug("TTS health envelope enrichment failed")
 
         if capability_envelopes:
-            if not total_providers:
-                total_providers = len(capability_envelopes)
-            if not available_providers:
-                available_providers = sum(1 for entry in capability_envelopes if entry.get("availability") == "enabled")
+            total_providers = len(capability_envelopes)
+            available_providers = sum(1 for entry in capability_envelopes if entry.get("availability") == "enabled")
 
         health_status = "healthy" if available_providers > 0 else "unhealthy"
 
@@ -637,13 +677,8 @@ async def get_tts_health(request: Request, tts_service: TTSServiceV2 = Depends(g
                 _recompute_health_rollup(health, provider_details, capability_envelopes)
 
         try:
-            from tldw_Server_API.app.core.TTS.adapter_registry import TTSProvider
-
-            if factory is None:
-                from tldw_Server_API.app.core.TTS.adapter_registry import get_tts_factory
-
-                factory = await get_tts_factory()
-            adapter = await factory.registry.get_adapter(TTSProvider.KOKORO)
+            context = getattr(getattr(factory, "registry", None), "get_kokoro_health_context", None)
+            adapter = context() if callable(context) else None
             if adapter:
                 backend = "onnx" if getattr(adapter, "use_onnx", True) else "pytorch"
                 runtime_ready, runtime_reason, runtime_diagnostics = _evaluate_kokoro_runtime(adapter)
@@ -686,31 +721,12 @@ async def get_tts_health(request: Request, tts_service: TTSServiceV2 = Depends(g
         except Exception:
             logger.debug("Kokoro health enrichment failed")
 
-        # Kitten registry availability means its lazy adapter can accept requests;
-        # only a successful selected-model load proves assets and dependencies ready.
-        kitten_detail = provider_details.get("kitten_tts")
-        if isinstance(kitten_detail, dict):
-            registry = getattr(factory, "registry", None)
-            cached_adapters = getattr(registry, "_adapters", {})
-            kitten_adapter = cached_adapters.get("kitten_tts")
-            if kitten_adapter is not None:
-                runtime_info = kitten_adapter.get_runtime_readiness()
-                kitten_detail.update(runtime_info)
-                if not runtime_info["runtime_ready"]:
-                    failed = runtime_info["runtime_reason"] == "model_load_failed"
-                    availability = "unhealthy" if failed else "unprepared"
-                    kitten_detail.update(status=availability, availability=availability, failed=failed)
-                for entry in capability_envelopes:
-                    if entry.get("provider") == "kitten_tts":
-                        entry.update(runtime_info)
-                        if not runtime_info["runtime_ready"]:
-                            entry["availability"] = kitten_detail["availability"]
-                _recompute_health_rollup(health, provider_details, capability_envelopes)
+        _apply_kitten_readiness(health, provider_details, capability_envelopes, factory)
 
         return health
     except Exception as e:
         logger.exception("Error getting TTS health")
-        request_id = ensure_request_id(request)
+        request_id = _log_context.ensure_request_id(request)
         payload = _http_error_detail("TTS health check failed", request_id, exc=e)
         return {"status": "error", **payload, "timestamp": datetime.utcnow().isoformat()}
 
@@ -739,7 +755,7 @@ async def collect_setup_tts_health() -> dict[str, Any]:
         }
     except Exception as exc:  # noqa: BLE001
         logger.exception("TTS setup health collection failed")
-        request_id = ensure_request_id(request)
+        request_id = _log_context.ensure_request_id(request)
         payload = _http_error_detail("TTS health check failed", request_id, exc=exc)
         return {
             "status": "error",
@@ -796,7 +812,7 @@ def _set_cached_stt_capabilities(payload: dict[str, Any]) -> None:
 
 
 def _stt_catalog_entries() -> list[dict[str, Any]]:
-    catalog = get_transcription_models_payload()
+    catalog = _transcription_models.get_transcription_models_payload()
     categories = catalog.get("categories") if isinstance(catalog, dict) else {}
     all_models = catalog.get("all_models") if isinstance(catalog, dict) else []
     metadata_by_id: dict[str, dict[str, Any]] = {}
@@ -897,7 +913,7 @@ def get_stt_capabilities(
         logger.warning("STT capabilities: transcription modules unavailable ({})", type(exc).__name__)
         audio_files = None
 
-    ensure_request_id(request)
+    _log_context.ensure_request_id(request)
     cached_payload = _get_cached_stt_capabilities()
     if cached_payload is not None:
         return cached_payload
@@ -972,7 +988,7 @@ def get_stt_capabilities(
 async def _authorize_stt_health_warm(request: Request, warm: bool = Query(default=False)) -> None:
     """Reserve model warm-up for admins; plain status needs any authenticated caller."""
     if warm:
-        principal = await get_auth_principal(request)
+        principal = await _auth_deps.get_auth_principal(request)
         await RequireRole("admin")(principal)
 
 
@@ -1000,7 +1016,7 @@ async def get_stt_health(
     """
     from datetime import datetime
 
-    request_id = ensure_request_id(request)
+    request_id = _log_context.ensure_request_id(request)
     try:
         import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib as stt_lib
         from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Files as audio_files
@@ -1067,7 +1083,9 @@ async def get_stt_health(
     if warm and provider_raw == "whisper":
         device = getattr(stt_lib, "processing_choice", "cpu")
         try:
-            stt_lib.get_whisper_model(resolved_model, device, check_download_status=False)
+            await asyncio.to_thread(
+                stt_lib.get_whisper_model, resolved_model, device, check_download_status=False
+            )
             warm_info = {"ok": True, "device": device}
             # Warm-up succeeded, so the model is ready to serve requests.
             health["available"] = True

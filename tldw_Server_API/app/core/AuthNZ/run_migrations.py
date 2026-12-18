@@ -7,23 +7,53 @@
 #
 
 import argparse
+import asyncio
+import os
 import sys
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
+import asyncpg
 from loguru import logger
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent.parent))
 
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
-from tldw_Server_API.app.core.AuthNZ.migrations import (
-    apply_authnz_migrations,
-    check_migration_status,
-    rollback_authnz_migrations,
-)
-from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+def _hub_revision_target(parser: argparse.ArgumentParser) -> tuple[str, int]:
+    dsn = os.environ.get("TLDW_AUTHNZ_MIGRATION_DSN", "").strip()
+    if not dsn:
+        parser.error("--mcp-hub-revisions requires TLDW_AUTHNZ_MIGRATION_DSN")
+    try:
+        target = urlsplit(dsn)
+        port = target.port if target.port is not None else 5432
+        if (
+            target.scheme in {"postgres", "postgresql"}
+            and target.hostname
+            and "," not in target.hostname
+            and target.username
+            and target.path.lstrip("/")
+            and 1 <= port <= 65535
+        ):
+            query = parse_qs(target.query, keep_blank_values=True)
+            if {"host", "hostaddr", "port", "user", "database", "dbname", "service", "servicefile"} & query.keys():
+                parser.error("TLDW_AUTHNZ_MIGRATION_DSN cannot supply target options in query parameters")
+            return dsn, port
+    except ValueError:
+        pass
+    parser.error("TLDW_AUTHNZ_MIGRATION_DSN must specify an explicit PostgreSQL host, user, and database")
+
+
+async def _install_hub_revisions(dsn: str, port: int) -> None:
+    from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_mcp_permission_profile_revisions_pg
+
+    # The opt-in deployment command owns this connection; the serving pool stays guarded.
+    connection = await asyncpg.connect(dsn, port=port, timeout=5.0, command_timeout=30.0)
+    try:
+        await ensure_mcp_permission_profile_revisions_pg(connection, hub_schema="public")
+    finally:
+        await connection.close(timeout=5.0)
 
 
 def _resolve_sqlite_db_path(db_url: str) -> Optional[Path]:
@@ -36,6 +66,8 @@ def _resolve_sqlite_db_path(db_url: str) -> Optional[Path]:
 
     if scheme not in {"sqlite", "file", ""}:
         return None
+
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 
     _, _, fs_path = DatabasePool._resolve_sqlite_paths(db_url)
     if not fs_path or fs_path == ":memory:":
@@ -73,13 +105,44 @@ def main():
         action="store_true",
         help="Force migration even if database appears up to date"
     )
+    parser.add_argument(
+        "--mcp-hub-revisions",
+        action="store_true",
+        help="Install PostgreSQL Hub profile revisions with TLDW_AUTHNZ_MIGRATION_DSN",
+    )
 
     args = parser.parse_args()
+
+    if args.mcp_hub_revisions:
+        if args.db_path is not None or args.status or args.rollback is not None or args.target is not None or args.force:
+            parser.error("--mcp-hub-revisions cannot be combined with SQLite migration options")
+        dsn, port = _hub_revision_target(parser)
+
+        from tldw_Server_API.app.core.exceptions import SchemaReadinessError
+
+        try:
+            asyncio.run(_install_hub_revisions(dsn, port))
+        except SchemaReadinessError:
+            logger.error("MCP Hub revision migration refused: verify the public Hub relation and migration authority.")
+            sys.exit(1)
+        except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, ValueError) as exc:
+            logger.error("MCP Hub revision migration failed ({})", type(exc).__name__)
+            sys.exit(1)
+        print("PostgreSQL MCP Hub profile revisions are installed.")
+        return
+
+    from tldw_Server_API.app.core.AuthNZ.migrations import (
+        apply_authnz_migrations,
+        check_migration_status,
+        rollback_authnz_migrations,
+    )
 
     # Get database path
     if args.db_path:
         db_path = Path(args.db_path)
     else:
+        from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
         settings = get_settings()
         db_url = settings.DATABASE_URL
         db_path = _resolve_sqlite_db_path(db_url)

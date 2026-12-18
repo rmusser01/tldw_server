@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, HttpUrl, model_validator, validator
+from pydantic import BaseModel, ConfigDict, HttpUrl, model_validator, validator
 
 from tldw_Server_API.app.api.v1.schemas._compat import Field
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
@@ -508,6 +508,22 @@ class ReadingArchiveResponse(BaseModel):
     created_at: str | None = None
     retention_until: str | None = None
     download_url: str
+
+
+class ReadingArchiveSelectRequest(BaseModel):
+    """Deliberately keep an existing output for the inspected native item."""
+
+    model_config = ConfigDict(extra="forbid")
+    output_id: int = Field(ge=1, strict=True)
+    expected_item_created_at: str = Field(min_length=1, max_length=64)
+
+
+class ReadingArchiveSelectResponse(BaseModel):
+    output_id: int
+    download_url: str
+    media_type: str
+    size: int
+    digest: str
 
 
 class ReadingDeleteResponse(BaseModel):

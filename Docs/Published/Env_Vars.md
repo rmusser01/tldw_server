@@ -28,6 +28,7 @@ Note: Secrets should be set via environment or `.env`. `config.txt` is supported
 ## Storage
 - `USER_DB_BASE_DIR`: Base directory for per-user DBs and assets (defined in `tldw_Server_API.app.core.config`). Defaults to `Databases/user_databases` under the repo root; relative paths resolve from repo root and `~` expands. Override via environment variable or `Config_Files/config.txt` as needed.
 - `USER_DB_BASE_DIR_ALLOWED_ROOTS` / `TLDW_USER_DB_BASE_DIR_ALLOWED_ROOTS`: Optional allowlist for setup-time changes to `USER_DB_BASE_DIR`. Comma- or colon-separated list of parent directories permitted for the new base.
+- `TLDW_AUDIO_PACK_ASSET_ROOTS`: Optional OS path-separator (`:` on POSIX, `;` on Windows) list of additional operator-approved directories whose local audio model files may be read and hashed during offline audio pack import/export (in addition to project `models/`, the Hugging Face hub cache, and `audio_packs/assets/`).
 - `USER_DB_BASE`: Deprecated alias for `USER_DB_BASE_DIR` (used only by rewrite cache resolution).
 
 ## Unified Circuit Breaker (Registry + Cross-Worker Semantics)
@@ -41,11 +42,19 @@ Note: Secrets should be set via environment or `.env`. `config.txt` is supported
 
 Operational notes:
 - For multi-worker deployments, prefer `CIRCUIT_BREAKER_REGISTRY_MODE=persistent`.
+- In persistent mode, `half_open_calls` counts unexpired probe leases across workers. A replacement worker can continue a partially completed recovery once a slot is available. The admin listing reads source membership, recovery state and active leases in one registry snapshot.
+- A probe that finishes after its lease expires still returns its provider result or error to the caller. Only a result recorded while its lease is live can count toward the shared recovery threshold or reopen the breaker.
 - If `CIRCUIT_BREAKER_PERSIST_MAX_RETRIES` is too low under heavy write contention, `circuit_breaker_persist_conflicts_total` may spike and stale local mutations can be dropped after retry exhaustion.
 - If `CIRCUIT_BREAKER_HALF_OPEN_LEASE_TTL_SECONDS` is too high, abandoned probe slots take longer to self-heal; if too low, long-running probes can lose their lease before completion.
 
 ## OCR (PDF pipeline)
 - `OCR_PAGE_CONCURRENCY`: Global per-page OCR concurrency cap (default `1`). The PDF pipeline applies `min(OCR_PAGE_CONCURRENCY, backend profile max_page_concurrency)` before dispatching page OCR work.
+
+### Local OCR commands
+- `TESSERACT_OCR_TIMEOUT_SEC` sets the Tesseract command deadline per page.
+- `DOTS_OCR_TIMEOUT_SEC` sets the Dots parser deadline per page, including external overrides.
+- `CHATLLM_OCR_TIMEOUT_SEC` sets the ChatLLM CLI page deadline. Its existing HTTP modes use the same variable as an integer request timeout.
+- CLI deadlines default to 60 seconds. Fractional seconds are accepted. Invalid values, nonpositive values and values above 86400 seconds use the default. A timeout produces empty text and a provider warning for the affected page.
 
 ### Llama.cpp OCR
 - `LLAMACPP_OCR_MODE`: `auto|remote|managed|cli`.
@@ -102,10 +111,11 @@ Config file overrides (`Config_Files/config.txt`)
 - `TEST_MODE`: Enables test-friendly behaviors (`true|1|yes`). Used across modules to:
   - Relax or bypass certain rate limiter keys (e.g., client IP) to avoid false positives in tests.
   - Prefer offline/test-safe code paths (e.g., RAG/Chunking avoid network downloads; health endpoints may expose additional diagnostics in tests).
-- `DISABLE_NLTK_DOWNLOADS`: Prevent NLTK dataset downloads (`1|true|yes`).
-  - RAG query features and Chunking modules will not attempt to download `punkt`, `wordnet`, or `stopwords` when this is set; they degrade gracefully to local fallbacks.
-- `ALLOW_NLTK_DOWNLOADS`: Force-enable NLTK downloads even when running tests (`1|true|yes`).
-  - Overrides `TEST_MODE`/`DISABLE_NLTK_DOWNLOADS`/pytest auto-detection to allow downloads for development scenarios that require full NLTK resources.
+- `ROUTES_STABLE_ONLY`, `ROUTES_DISABLE`, `ROUTES_ENABLE`, `ROUTES_EXPERIMENTAL`: route-toggle overrides, honoured only in a test runtime (pytest or `TEST_MODE`). In production, `[API-Routes]` in `config.txt` is authoritative.
+- `ALLOW_NLTK_DOWNLOADS`: Opt in to automatic first-use NLTK corpus downloads (`1|true|yes`).
+  - Default is offline in both production and tests: RAG query features use already-installed corpora and degrade gracefully to local fallbacks without network downloads.
+  - To provision corpora offline before startup, run `python -m nltk.downloader stopwords wordnet punkt_tab` in the server environment (request `punkt` instead of `punkt_tab` on older NLTK versions using pickle-based Punkt), and set `NLTK_DATA` to the installed data directory when using a custom location.
+- `DISABLE_NLTK_DOWNLOADS`: Legacy flag (`1|true|yes`), now a no-op because automatic NLTK downloads are off by default in both production and tests. Still logged in skip diagnostics; `ALLOW_NLTK_DOWNLOADS` opts back in when set.
 
 ### Jobs Postgres (Test-only Helpers)
 - `RUN_PG_JOBS_TESTS`: Enable Jobs outbox Postgres tests (`1|true|yes`). Disabled by default due to environment variability.
@@ -127,6 +137,10 @@ Config file overrides (`Config_Files/config.txt`)
 - `RAG_PRECOMPUTED_SPANS_MAX_VECTORS_PER_CORPUS`: Cap on stored span vectors per corpus (default `200000`). Config key: `[RAG] precomputed_spans_max_vectors_per_corpus`.
 - `RAG_PRECOMPUTED_SPANS_MAX_MB_PER_CORPUS`: Cap on precomputed span storage per corpus in MB (default `512`). Config key: `[RAG] precomputed_spans_max_mb_per_corpus`.
 - `RAG_PRECOMPUTED_SPANS_RETENTION_DAYS`: Retention window for precomputed spans before GC (default `30`). Config key: `[RAG] precomputed_spans_retention_days`.
+- `RAG_INCLUDE_PARENT_DOCUMENT`: Default for `include_parent_document` when a RAG request leaves it unset (`true` enables; default `false`). Config key: `[RAG] include_parent_document`. An explicit request value or a `rag_profile` still wins.
+- `RAG_PARENT_MAX_TOKENS`: Default for `parent_max_tokens` when a RAG request leaves it unset (default `1200`). Config key: `[RAG] parent_max_tokens`.
+- `RAG_INCLUDE_SIBLING_CHUNKS`: Default for `include_sibling_chunks` on `/rag/search` requests that leave it unset (`true` enables; default `false`). Config key: `[RAG] include_sibling_chunks`.
+- `RAG_SIBLING_WINDOW`: Default for `sibling_window` when a RAG request leaves it unset (0-50; default `1`). Config key: `[RAG] sibling_window`.
 
 ### RAG Guardrails (Production Defaults)
 - `RAG_GUARDRAILS_STRICT`: When `true`, enable strict guardrails in the unified pipeline (enables numeric fidelity and hard citations by default). Useful for non-prod environments where you still want strict behavior.
@@ -219,6 +233,18 @@ Notes:
 - `PROMPT_STUDIO_JOBS_WORKER_ENABLED`: Enable the in-process Prompt Studio jobs worker (`true|false`, default follows route policy for `prompt-studio`).
 - `PRIVILEGE_SNAPSHOT_WORKER_ENABLED`: Enable the in-process privilege snapshot jobs worker (`true|false`, default follows route policy for `privileges`).
 
+## Calendar External Sync
+These settings are environment-only (including values supplied through `.env`); there are no Calendar `config.txt` overrides or aliases. They are read on demand, without a Calendar settings cache.
+
+- `CALENDAR_SYNC_JOBS_WORKER_ENABLED`: Opt in to the Calendar Jobs consumer (default `false`).
+- `CALENDAR_SYNC_SCHEDULER_ENABLED`: Opt in to the recurring due-binding scan that enqueues Calendar Jobs (default `false`). Both flags also require the existing `calendar` route policy with `default_stable=false`; a true flag does not bypass route admission or its test-runtime rules. Flags accept the shared case-insensitive, whitespace-trimmed truthy values `1`, `true`, `yes`, `y`, `on`, `enabled`; unset, blank and unrecognized values are false.
+- `CALENDAR_SYNC_WORKER_ID`: Calendar consumer identity. Unset or empty uses `calendar-sync-worker-<pid>`. The selected value is stripped, so a whitespace-only explicit identity becomes empty.
+- `CALENDAR_SYNC_LEASE_SECONDS`: Integer lease passed to the Calendar worker. Only an unset value inherits `JOBS_LEASE_SECONDS`; if both are unset, the Calendar default is `120`. An empty Calendar value selects `120` rather than inheriting Jobs; an empty inherited Jobs value also selects `120`.
+- `CALENDAR_SYNC_RENEW_THRESHOLD_SECONDS`: Integer renewal threshold passed to the worker (default `10`; empty also uses `10`).
+- `CALENDAR_SYNC_RENEW_JITTER_SECONDS`: Integer renewal jitter passed to the worker (default `0`; empty also uses `0`). Worker integer settings accept surrounding whitespace on valid integers, but whitespace-only or invalid integers raise during worker initialization. This Calendar layer adds no bounds or clamping.
+- `CALENDAR_SYNC_SCHEDULER_INTERVAL_SECONDS`: Due-binding scan interval in seconds (default `60`; empty also uses `60`). Parsed as a float with a minimum of `5`; invalid values or guarded read/parse errors fall back to `60`. There is no finite-value check (`nan` selects `5`, positive infinity remains infinite). An explicit runtime `interval_seconds` argument bypasses environment parsing and the minimum.
+- `CALENDAR_SECRET_ENCRYPTION_KEY`: Required strict-base64-encoded 32-byte encryption key for external-account credentials; no default or fallback to other encryption keys. Read from the environment only, stripped and used with the existing AES-GCM helpers. Missing/blank keys, unavailable encryption, invalid key material or decryption failures fail closed; plaintext credentials are not persisted. The key is not part of aggregate/effective configuration or configuration logging.
+
 ## Embeddings Jobs
 - `EMBEDDINGS_JOBS_BACKEND`: Backend is fixed to "core"; this environment variable exists for compatibility and is ignored.
 - `EMBEDDINGS_JOBS_QUEUE`: Queue for embeddings stage jobs (default `default`).
@@ -255,6 +281,9 @@ Notes:
 - `DATA_TABLES_LLM_MAX_TOKENS`: LLM response token budget for table generation (default `2000`).
 - `DATA_TABLES_LLM_TEMPERATURE`: LLM temperature for table generation (default `0.2`).
 
+## Moderation Worker
+- `SYSTEMROOT` and `WINDIR`: OS-provided Windows paths passed to the isolated moderation worker for native startup. These are not moderation settings; the worker does not inherit the rest of the server environment.
+
 ## Chat Commands & Weather
 - `CHAT_COMMANDS_ENABLED`: Enable slash-command preprocessing (`true|false`, default `false`).
 - `CHAT_COMMAND_INJECTION_MODE`: Slash-command injection mode (`system|preface|replace`, default `system`).
@@ -273,7 +302,7 @@ Notes:
 
 ## Chatbooks
 - `CHATBOOKS_JOBS_BACKEND`: Backend is fixed to "core"; this environment variable exists for compatibility and is ignored.
-- `CHATBOOKS_CORE_WORKER_ENABLED`: Enable shared Chatbooks worker when backend=core (default `true`).
+- `CHATBOOKS_CORE_WORKER_ENABLED`: Enable the in-process Chatbooks worker outside sidecar mode (default `true`).
 - `CHATBOOKS_SIGNED_URLS`: Require HMAC-signed download URLs (`true|false`, default `false`).
 - `CHATBOOKS_SIGNING_SECRET`: Secret key used for download URL signing (required when signed URLs are enabled).
 - `CHATBOOKS_ENFORCE_EXPIRY`: Enforce job `expires_at` on download (`true|false`, default `true`).
@@ -287,6 +316,26 @@ Notes:
 - `CHATBOOKS_TEMPLATE_TIMEZONE`: Default timezone used for Chatbooks template rendering (default `UTC`).
 - `CHATBOOKS_TEMPLATE_LOCALE`: Optional default locale used for Chatbooks template rendering.
 - `CHATBOOKS_IMPORT_DICT_STRICT`: When true, skip dictionaries with fatal validation errors instead of importing with warnings.
+
+## Notes Trash Retention
+Notes in Trash are deleted permanently once they have stayed there past the retention window (ADR-142 §5, decision 28 of #3101). Each purge tells Sync v2 devices with an id-only tombstone when it needs one; a note whose tombstone Sync cannot take yet (a blocked dataset, a Sync failure) stays in Trash until a later pass. Settings are read by `core/config_sections/notes.py`.
+
+The first time the worker runs, the server records the date in `Databases/notes_trash_retention.json` and keeps it when the worker is turned off and on again. Nothing is purged until the retention window has passed since that date, so notes already in Trash at the upgrade get the full window from the first run. Removing the file restarts that grace period.
+- `NOTES_TRASH_PURGE_ENABLED`: Run the retention worker (`true|false`). Unset means on, except in test mode, where it is off like the storage cleanup worker.
+- `NOTES_TRASH_RETENTION_DAYS`: Days a note stays in Trash before the worker deletes it (default `30`). `0` or less turns the worker off, and `GET /api/v1/notes/trash` then reports `trash_retention_days: null`.
+- `NOTES_TRASH_PURGE_INTERVAL_SEC`: Seconds between passes (default `86400`, minimum `60`).
+- `NOTES_TRASH_PURGE_BATCH`: Notes purged per owner per query (default `200`, clamped to `1..1000`).
+
+## Sync v2 Outbox
+A chat a completion saves without a Sync selection is published to the owner's Sync v2 devices through an outbox (#3182): the save records what it wrote, and a drain publishes it. A direct message or chat delete, and a Notes Trash purge, whose id-only tombstone Sync could not take at once wait there too. The outbox is drained right after a completion's last save, at the start of the owner's next device push or pull, and by a background sweep that catches what neither published (a blocked dataset, a busy projection fence, a Sync outage). Within one process an owner is drained by one drain at a time; a drain that finds the owner taken leaves the rows to it. None of these drains ever fails a save, a reply, a push or a pull. A completion's reply never waits for its drain, which runs in the background. A push or pull waits for its drain first, at most `SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC`, so the device receives the rows in that exchange. Settings are read by `core/config_sections/sync_outbox.py`.
+- `SYNC_V2_OUTBOX_DRAIN_ENABLED`: Run the background sweep (`true|false`). Unset means on, except in test mode, where it is off like the Notes Trash worker. The drains after a save and at a push or pull run either way.
+- `SYNC_V2_OUTBOX_DRAIN_INTERVAL_SEC`: Seconds between sweeps (default `300`, minimum `30`). Each process's first sweep waits a random part of it, up to a quarter, so processes started together do not sweep together.
+- `SYNC_V2_OUTBOX_DRAIN_BATCH`: Outbox rows drained per owner per sweep, and the most rows a drain after a save or at a push or pull looks at (default `200`, clamped to `1..1000`).
+- `SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC`: Seconds a device's push or pull waits for its drain before it goes on (default `2`, clamped to `0..30`, fractions allowed). A drain still running then finishes in the background, and the devices get the rows on their next pull. `0` starts the drain without waiting. This bounds the wait, not the drain: a drain still running keeps the owner's Sync projection fence, so a push's own envelopes can queue behind it, on PostgreSQL for up to the fence's 10-second lock timeout, after which the push answers a retryable `sync_projection_busy` for them. A completion's reply does not use this wait.
+- `SYNC_V2_OUTBOX_STALE_WARN_SEC`: A row still waiting to be published this many seconds after it was saved is logged once as a warning by the sweep (default `86400`, minimum `60`, maximum `31536000`, a year; a larger value is clamped to it).
+
+## Flashcards
+- `FLASHCARDS_IMPORT_MAX_BODY_BYTES`: Maximum HTTP request body size in bytes (including JSON framing or multipart headers/boundaries) for flashcard text imports (`/api/v1/flashcards/import` and `/api/v1/flashcards/import/json`, default `67108864` / 64 MiB; values below `1` clamp to `1`).
 
 ## Audio Jobs
 - `AUDIO_JOBS_WORKER_ENABLED`: Enable the in-process Audio Jobs worker (`true|false`, default `false`; it also needs the `audio-jobs` route enabled). When true, the worker starts at app startup and polls the Jobs backend for the `audio` domain pipeline stages.
@@ -408,6 +457,7 @@ The following env vars are retained as **deprecated compatibility knobs** during
 - `JWT_SECRET_KEY`: JWT signing secret (>=32 chars). Required for `multi_user` in production.
 - `ACCESS_TOKEN_EXPIRE_MINUTES`: Access token lifetime (default 30).
 - `REFRESH_TOKEN_EXPIRE_DAYS`: Refresh token lifetime (default 7).
+- `MAX_SESSIONS_PER_USER`: Live signed-in sessions per user (default 4, minimum 1). One more sign-in revokes the least recently active session of the same browser install, else the user's least recently active session; sign-in is never refused. API keys are not sessions. Sign-ins that send no install id (scripts, the CLI wizard, the admin-ui login route, OIDC redirects) share one group and replace each other first, so scripts should use API keys.
 - `PUBLIC_WEB_BASE_URL`: Public web app origin used for hosted auth links (for example `https://app.example.com`). When unset, auth emails fall back to `BASE_URL`.
 - `PUBLIC_PASSWORD_RESET_PATH`: Public hosted path for password reset completion (default `/auth/reset-password`).
 - `PUBLIC_EMAIL_VERIFICATION_PATH`: Public hosted path for email verification completion (default `/auth/verify-email`).
@@ -461,6 +511,8 @@ Config file support (optional):
 - `CHAT_SAVE_DEFAULT`: Persist new chats by default (`true|false`).
 - `DEFAULT_CHAT_SAVE`: Legacy alias; same as above.
 - `CHAT_STREAM_INCLUDE_METADATA`: Include `tldw_*` IDs in chat SSE streaming chunks (`true|false`, default `true`). Set `false` for strict OpenAI streaming compatibility.
+- `CHAT_MAX_TOOL_CALLS`: Default per-turn cap for server-side auto-executed tool calls (default `250`, clamped to `1..CHAT_MAX_TOOL_CALLS_CAP`). Can be overridden per request via `max_tool_calls`.
+- `CHAT_MAX_TOOL_CALLS_CAP`: Hard server ceiling for per-turn auto-executed tool calls, bounding both `CHAT_MAX_TOOL_CALLS` and per-request `max_tool_calls` (default `1000`, clamped to `1..10000`).
 - `PERSONA_EXEMPLAR_DEFAULT_BUDGET_TOKENS`: Default persona exemplar budget for character chat when request override is omitted (default `600`, clamped to `1..20000`).
 - `PERSONA_IOO_BUDGET_AUTO_ADJUST_ENABLED`: Auto-adjust persona exemplar budget after sustained IOO alerts (`true|false`, default `true`).
 - `PERSONA_IOO_BUDGET_AUTO_REDUCTION_FACTOR`: Multiplicative downshift applied when auto-adjust triggers (default `0.75`, clamped to `0.10..0.95`).
@@ -525,6 +577,9 @@ Runtime overrides (non-persistent) are available via API:
 - `EMBEDDINGS_DEDUPE_TTL_SECONDS`: Dedupe window for worker replay suppression. Defaults to `3600` seconds. Workers compute a stage-specific dedupe key (or use `dedupe_key`/`idempotency_key` if provided) and suppress processing if the same key was seen within this TTL.
 - `TRUSTED_HF_REMOTE_CODE_MODELS`: Comma-separated allowlist patterns for models that require `trust_remote_code=True` (e.g., `NovaSearch/stella_en_400M_v5,BAAI/*bge*`). This allowlist is also consulted by the Transformers reranker; `mxbai-rerank*` models are auto-enabled for reranking without extra config.
 - `ALLOW_ZERO_EMBEDDINGS_MEDIA_TYPES`: Comma-separated media types that may legitimately yield zero embeddings (e.g., `audio,video`). When set, media-embeddings jobs for these types complete successfully even if no vectors are stored.
+- `EMBEDDINGS_SYNC_BRIDGE_TIMEOUT_SECONDS`: Deadline in seconds for one synchronous embeddings call run on the shared embeddings loop thread, counted from submit (default `300`; `[Embeddings] sync_bridge_timeout_seconds`). On expiry the call is cancelled and fails with a retryable timeout. Whole seconds: a value that is not an integer is ignored and the default applies, and values below 1 are raised to 1; there is no unlimited setting.
+- `EMBEDDINGS_SYNC_BRIDGE_WORKERS`: Worker threads of the embeddings loop thread's default executor, which runs in-process engine work for synchronous callers (default `4`; `[Embeddings] sync_bridge_workers`).
+- `EMBEDDINGS_SYNC_BRIDGE_MAX_INFLIGHT`: Synchronous embeddings calls the loop thread runs at once; further calls wait, and the wait counts toward their deadline (default `8`; `[Embeddings] sync_bridge_max_inflight`).
 
 ### Backpressure & Quotas
 - `EMB_BACKPRESSURE_MAX_DEPTH`: Maximum depth across core embeddings queues (`embeddings:chunking`, `embeddings:embedding`, `embeddings:storage`, `embeddings:content`) before ingest/embeddings endpoints return HTTP 429 with `Retry-After`. Default: `25000`.
@@ -598,6 +653,13 @@ Quick start (local dev):
 - `MODELSTUDIO_IMAGE_REGION`: Region preset for Model Studio image backend when no explicit base URL override is set (`sg|cn|us`).
 - `MODELSTUDIO_IMAGE_MODEL`: Env override for Model Studio default image model.
 
+## Web Search - DeepSeek
+- `DEEPSEEK_SEARCH_API_KEY`: API key for DeepSeek's standalone Search API (`POST https://api.deepseek.com/v1/tools/search`). Precedence: explicit argument > `DEEPSEEK_SEARCH_API_KEY` > `SEARCH_ENGINE_API_KEY_DEEPSEEK` > `[Search-Engines] search_engine_api_key_deepseek` > `DEEPSEEK_API_KEY` > `[API] deepseek_api_key`.
+- `SEARCH_ENGINE_API_KEY_DEEPSEEK`: Alias for `DEEPSEEK_SEARCH_API_KEY`.
+- `DEEPSEEK_SEARCH_API_URL`: Override URL for DeepSeek Search API (default `https://api.deepseek.com/v1/tools/search`). Overrides `SEARCH_ENGINE_API_URL_DEEPSEEK` and `[Search-Engines] search_engine_api_url_deepseek`.
+- `SEARCH_ENGINE_API_URL_DEEPSEEK`: Alias for `DEEPSEEK_SEARCH_API_URL`.
+- `DEEPSEEK_SEARCH_NEED_CONTENT`: Default `need_content` boolean for DeepSeek search requests (`true|false`, default `false`). Overrides `[Search-Engines] search_engine_deepseek_need_content`; per-request `deepseek_need_content` takes precedence when provided.
+
 ## MCP Unified
 - `MCP_JWT_SECRET`: Secret used by the MCP server for issuing/verifying tokens.
 - `MCP_API_KEY_SALT`: Salt used for API key hashing/derivation.
@@ -656,7 +718,7 @@ Quick start (local dev):
 - `SCHEDULER_DATABASE_URL`: Database URL for the core task scheduler. Defaults to `sqlite:///PROJECT_ROOT/Databases/scheduler.db` (test mode uses a per-process temp file). Set this to place the scheduler DB alongside other DBs.
 - `SCHEDULER_BASE_PATH`: Base path for the scheduler’s payload storage. Defaults to `PROJECT_ROOT/Databases/scheduler`.
 - `WORKFLOWS_SCHEDULER_DATABASE_URL`: Optional override for the Workflows Scheduler (cron) persistence; if using SQLite and not set, it defaults to the per-user path under `USER_DB_BASE_DIR/<user_id>/workflows/workflows_scheduler.db`.
-- `WORKFLOWS_SCHEDULER_RESCAN_SEC`: Interval (seconds) for the Workflows Scheduler to rescan all users for new/removed schedules. Default: `600`.
+- `WORKFLOWS_SCHEDULER_RESCAN_SEC` sets the number of seconds between recurring schedule reconciliations. An unset, empty, or invalid value uses `30`. Integers below `1` use one second. Set `WORKFLOWS_SCHEDULER_ENABLED=false` to turn off the recurring scheduler.
 - `POINTS_MODEL_PATH`: HF model path when running locally (e.g., `tencent/POINTS-Reader`).
 - `POINTS_PROMPT`: Optional prompt override.
 
@@ -717,9 +779,9 @@ Operator notes:
   - `OTEL_METRICS_EXPORTER`: Comma list of metrics exporters (`prometheus` by default).
   - `OTEL_TRACES_EXPORTER`: Comma list of traces exporters (`console` by default).
 
-- Prometheus (pull/endpoint exporter)
-  - `PROMETHEUS_HOST`: Bind host for Prometheus exporter (default `0.0.0.0`).
-  - `PROMETHEUS_PORT`: Bind port for Prometheus exporter (default `9090`).
+- Prometheus scraping
+  - The ASGI server serves `/metrics` and `/api/v1/metrics/text` on its configured host and port. Point the scraper at this address and provide credentials with the `system.logs` permission.
+  - `PROMETHEUS_HOST` and `PROMETHEUS_PORT` are legacy telemetry configuration values. Configure the app listener with the ASGI server's host and port options.
 
 - OTLP (push exporters for traces/metrics)
   - `OTEL_EXPORTER_OTLP_ENDPOINT`: e.g., `http://otel-collector:4317`.
@@ -729,7 +791,7 @@ Operator notes:
 
 Notes
 - Metrics/OTEL wiring is initialized in the server; see `tldw_Server_API/app/core/Metrics/telemetry.py` for defaults.
-- When `OTEL_METRICS_EXPORTER` includes `prometheus`, the server exposes a scrape endpoint consumed by Prometheus; the port/host are controlled by `PROMETHEUS_*` above.
+- Including `prometheus` in `OTEL_METRICS_EXPORTER` adds OpenTelemetry measurements to the existing scrape routes. The monitoring Compose configuration scrapes `app:8000` and exposes the Prometheus service on port `9090`.
 
 ### Quick Defaults
 
@@ -747,8 +809,8 @@ Notes
 | `METRICS_CUMULATIVE_SERIES_MAX_PER_METRIC` | `10000`   | Hard cap for cumulative label sets per metric |
 | `OTEL_METRICS_EXPORTER`         | `prometheus`        | Comma-separated exporters |
 | `OTEL_TRACES_EXPORTER`          | `console`           | Comma-separated exporters |
-| `PROMETHEUS_HOST`               | `0.0.0.0`           | Bind host for Prometheus exporter |
-| `PROMETHEUS_PORT`               | `9090`              | Bind port for Prometheus exporter |
+| `PROMETHEUS_HOST`               | `127.0.0.1`         | Legacy telemetry configuration value |
+| `PROMETHEUS_PORT`               | `9090`              | Legacy telemetry configuration value |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`   | (empty)             | e.g., `http://otel-collector:4317` |
 | `OTEL_EXPORTER_OTLP_PROTOCOL`   | `grpc`              | `grpc` or `http/protobuf` |
 | `OTEL_EXPORTER_OTLP_HEADERS`    | (empty)             | Optional headers string |
@@ -856,3 +918,18 @@ Notes:
 - Snapshot guard: CI compares the live privilege route registry (collected at runtime) against `tldw_Server_API/tests/fixtures/privilege_route_registry_snapshot.json`. If the snapshot drifts, CI fails with guidance to rerun `python Helper_Scripts/update_privilege_registry_snapshot.py` and commit the refreshed file. Use this script whenever you intentionally add or modify FastAPI routes or privilege dependencies.
 
 - `AUTOMATION_MESSAGE_ENCRYPTION_KEY`: Base64-encoded 32-byte key for the scheduled-automation encrypted message store (`agent_task` raw prompts; per-owner sqlite under `USER_DB_BASE_DIR`). Falls back to `BYOK_ENCRYPTION_KEY` when unset; `BYOK_SECONDARY_ENCRYPTION_KEY` is honored as a secondary for dual-read during key rotation (store-native re-encryption is a tracked follow-up — keep the retired key as secondary until it lands). No key resolvable: agent_task authoring refuses with `message_store_unavailable` (fail closed).
+
+## Performance Tuning
+- `CHACHA_HEALTH_PROBE_TTL_SECS`: TTL (seconds) for skipping repeated ChaCha DB health probes on recently-verified connections (default `60`).
+- `EMBEDDINGS_CONTEXTUAL_CONCURRENCY`: Max concurrent contextual-embedding LLM calls per batch (default `4`).
+- `JOBS_EMPTY_POLL_MAX_SLEEP_SEC`: Upper bound (seconds) on exponential backoff when a jobs worker polls an empty queue.
+- `RAG_LATE_CHUNK_MAX_DOCS`: Maximum number of documents processed by late-chunking expansion in a single RAG query.
+- `SCRAPER_SITEMAP_CONCURRENCY`: Max concurrent URL fetches when scraping filtered sitemaps (default `8`).
+- `WATCHLISTS_SOURCE_SCOPE_MAX`: Cap on source-scope expansion size for watchlist queries.
+- `WATCHLISTS_STARTER_LISTS_FILE`: Optional path to a custom Watchlists starter feed lists YAML catalog (absolute or relative to the repository root; supports `extends_default: true` to merge onto `tldw_Server_API/Config_Files/watchlist_starter_lists.yaml`).
+- `WORKFLOWS_PAUSE_POLL_SEC`: Initial poll interval (seconds) when a workflow run is paused.
+- `WORKFLOWS_PAUSE_POLL_MAX_SEC`: Maximum poll interval (seconds) under exponential backoff while a workflow run is paused.
+
+## Speculative Voice Turns (ADR-138 / M10)
+- `TLDW_VOICE_SPECULATIVE_TURN_ENABLED`: Master server capability switch enabling cohort-gated speculative voice turn pre-generation (`true|false|1|0`). Default `0` (disabled).
+- `TLDW_VOICE_SPECULATIVE_ROLLOUT_PERCENT`: Integer percentage (`0..100`) of user cohorts eligible for speculative voice turns when `TLDW_VOICE_SPECULATIVE_TURN_ENABLED` is enabled. Default `0`.

@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from tldw_Server_API.app.core.Character_Chat.emote_directives import validate_emote_events_for_text
 from tldw_Server_API.app.core.Character_Chat.character_behavior_snapshot import (
     build_behavior_snapshot,
     is_credential_key,
@@ -39,6 +40,19 @@ from tldw_Server_API.app.core.Chat.generation_metadata import (
     GENERATION_METADATA_KEYS,
     GenerationMetadataError,
     validate_generation_metadata,
+)
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    CONTINUATION_METADATA_KEYS,
+    PROVIDER_CONTINUATION_KEY,
+    RETAINED_THINKING_KEY,
+    RetainedThinkingError,
+    validate_provider_continuation,
+    validate_retained_thinking,
+)
+from tldw_Server_API.app.core.Chat.video_tombstone import (
+    VIDEO_TOMBSTONE_KEY,
+    VideoTombstoneError,
+    validate_video_tombstone,
 )
 from tldw_Server_API.app.core.Chat.history_selection import (
     HistorySelectionError,
@@ -170,9 +184,28 @@ def _unsupported(reason: str) -> None:
     raise HistorySelectionError("unsupported_native_fork_" + reason)
 
 
-_SUMMARY_POLICY = {"enabled", "thresholdMessages", "messageThreshold", "windowMessages", "recentWindowMessages"}
-_SUMMARY_CACHE = {"content", "sourceRange", "updatedAt", "compressedCount"}
-_EXCLUDED_SETTINGS = {"updatedAt", "characterMemoryExtraction", "roleplayPendingGreetingV1"}
+_SUMMARY_POLICY = {
+    "enabled",
+    "thresholdMessages",
+    "messageThreshold",
+    "windowMessages",
+    "recentWindowMessages",
+    "auxiliaryModel",
+}
+_SUMMARY_CACHE = {
+    "content",
+    "sourceRange",
+    "updatedAt",
+    "compressedCount",
+    "boundaryMessageId",
+    "archivedCount",
+}
+_EXCLUDED_SETTINGS = {
+    "updatedAt",
+    "characterMemoryExtraction",
+    "roleplayPendingGreetingV1",
+    "compactionBoundary",
+}
 _UNSUPPORTED_SETTINGS = {
     "assistantOverlay",
     "deepResearchAttachment",
@@ -180,6 +213,8 @@ _UNSUPPORTED_SETTINGS = {
     "deepResearchPinnedAttachment",
 }
 _METADATA_FIELDS = {
+    "emote_events",
+    "mood_label",
     "sender_role",
     "sender_name",
     "tool_name",
@@ -189,7 +224,8 @@ _METADATA_FIELDS = {
     "image_details",
     "status",
     "rag_context",
-} | GENERATION_METADATA_KEYS
+    VIDEO_TOMBSTONE_KEY,
+} | GENERATION_METADATA_KEYS | CONTINUATION_METADATA_KEYS
 
 
 def _project_settings(settings: dict[str, Any], selected_ids: set[str]) -> dict[str, Any]:
@@ -478,17 +514,50 @@ def _project_messages(
         if "rag_context" in extra:
             extra["rag_context"] = _project_citations(extra["rag_context"])
             effects.add("historical_citations")
+        # Run-bound provider continuation handles must never cross a native fork boundary (D03 / ADR-138).
+        if PROVIDER_CONTINUATION_KEY in extra:
+            raw_continuation = extra.pop(PROVIDER_CONTINUATION_KEY)
+            try:
+                validate_provider_continuation(raw_continuation)
+            except RetainedThinkingError:
+                _unsupported("metadata")
+        retained_thinking = None
+        if RETAINED_THINKING_KEY in extra:
+            raw_thinking = extra.pop(RETAINED_THINKING_KEY)
+            try:
+                retained_thinking = validate_retained_thinking(raw_thinking)
+            except RetainedThinkingError:
+                _unsupported("metadata")
+        video_tombstone = None
+        if VIDEO_TOMBSTONE_KEY in extra:
+            raw_tombstone = extra.pop(VIDEO_TOMBSTONE_KEY)
+            try:
+                video_tombstone = validate_video_tombstone(raw_tombstone)
+            except VideoTombstoneError:
+                _unsupported("metadata")
         # Server-settled generation metadata is retained as allow-listed data.
         generation = {key: extra.pop(key) for key in GENERATION_METADATA_KEYS if key in extra}
         try:
             generation = validate_generation_metadata(generation)
         except GenerationMetadataError:
             _unsupported("metadata")
+        events = []
+        if "emote_events" in extra or "mood_label" in extra:
+            try:
+                events = validate_emote_events_for_text(extra.pop("emote_events", None), text)
+            except ValueError:
+                _unsupported("metadata")
+            if not events or extra.get("mood_label") != events[-1].state:
+                _unsupported("metadata")
         if any(
             not isinstance(value, str) for key, value in extra.items() if key not in {"rag_context", "image_details"}
         ):
             _unsupported("metadata")
         extra.update(generation)
+        if retained_thinking is not None:
+            extra[RETAINED_THINKING_KEY] = retained_thinking
+        if video_tombstone is not None:
+            extra[VIDEO_TOMBSTONE_KEY] = video_tombstone
         role = extra.get("sender_role")
         if role is None:
             sender = row.get("role")
@@ -505,6 +574,10 @@ def _project_messages(
             role = map_sender_to_role(sender, accepted_names[0] if accepted_names else None)
         if role not in {"user", "assistant", "system", "tool"}:
             _unsupported("role")
+        if events:
+            if role != "assistant":
+                _unsupported("metadata")
+            extra["emote_events"] = [event.model_dump() for event in events]
         if extra.get("status") not in {None, "complete", "completed", "stopped", "failed"}:
             raise HistorySelectionError("unsettled_message")
         images = _wire_json(row.get("images", []))

@@ -92,4 +92,24 @@ describe('mediaMetadataSearchRequest', () => {
     expect(filter.value).toBe('')
     expect(filter.id.length).toBeGreaterThan(0)
   })
+
+  it('includes collection_id query param when a positive server collectionId is provided', () => {
+    const scoped = buildMetadataSearchPath({
+      filters: [{ id: '1', field: 'journal', op: 'icontains', value: 'Nature' }],
+      matchMode: 'all',
+      page: 1,
+      perPage: 20,
+      collectionId: 42
+    })
+    expect(scoped).toContain('collection_id=42')
+
+    const unscoped = buildMetadataSearchPath({
+      filters: [{ id: '1', field: 'journal', op: 'icontains', value: 'Nature' }],
+      matchMode: 'all',
+      page: 1,
+      perPage: 20,
+      collectionId: null
+    })
+    expect(unscoped).not.toContain('collection_id=')
+  })
 })

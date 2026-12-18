@@ -1,17 +1,18 @@
-import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import logoImage from "@/assets/icon.png"
 import { useMessage } from "@/hooks/useMessage"
 import { Link } from "react-router-dom"
 import { Tooltip } from "antd"
-import { Bot, CogIcon, ExternalLink, LayoutDashboard, Menu, Pencil, Volume2 } from "lucide-react"
+import { Bot, CogIcon, ExternalLink, Layers, Menu, Pencil, Volume2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import React from "react"
 import { StatusDot } from "./StatusDot"
 import { browser } from "wxt/browser"
-import { useAntdNotification } from "@/hooks/useAntdNotification"
 import { TtsClipsDrawer } from "./TtsClipsDrawer"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
-import { CHAT_PATH } from "@/routes/route-paths"
+import {
+  sidepanelFullPageCopy,
+  sidepanelFullPageTarget
+} from "./hooks/useSidepanelOpenFullPage"
 
 /**
  * Keyboard focus ring for header controls. A box-shadow ring is used because
@@ -21,19 +22,42 @@ const HEADER_FOCUS_RING_CLASS =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
 const HEADER_ICON_CONTROL_CLASS = `rounded-md p-1.5 text-text-muted hover:bg-surface2 hover:text-text sm:p-2 ${HEADER_FOCUS_RING_CLASS}`
 
+/** Opens an extension full-page route in a new tab (a plain window on the web). */
+const openOptionsRoute = (route: string) => {
+  const url = browser.runtime?.getURL ? browser.runtime.getURL(`/options.html#${route}` as "/options.html") : route
+  if (browser.tabs?.create) {
+    browser.tabs.create({ url }).catch(() => {
+      window.open(url, "_blank")
+    })
+    return
+  }
+  window.open(url, "_blank")
+}
+
 type SidepanelHeaderSimpleProps = {
   chatReady?: boolean
   sidebarOpen?: boolean
   setSidebarOpen?: (open: boolean) => void
   activeTitle?: string
-  onRenameTitle?: (nextTitle: string) => void
+  titleTargetKey?: string
+  onRenameTitle?: (nextTitle: string) => boolean | void | Promise<boolean | void>
   /**
    * The conversation's full title for an edit to start from. `activeTitle`
    * is the tab label, truncated for display, so it is used only when this is
    * missing or resolves to null.
    */
   loadEditableTitle?: () => Promise<string | null>
-  onOpenChatInWebUi?: () => Promise<boolean | void> | boolean | void
+  /** The composer's one "Open in full page" action (XP-09). */
+  onOpenFullPage?: () => Promise<boolean | void> | boolean | void
+  /** The composer's description of what it carries. */
+  fullPageDescription?: string
+  /** Why the composer can't open it yet (draft not restored or not verified). */
+  notReadyReason?: string | null
+  /**
+   * The page's visually hidden h1; the chat page leaves it as "Chat"
+   * (AX-14). `null` for a page that renders its own h1.
+   */
+  heading?: string | null
 }
 
 /**
@@ -50,14 +74,18 @@ export const SidepanelHeaderSimple = ({
   sidebarOpen: propSidebarOpen,
   setSidebarOpen: propSetSidebarOpen,
   activeTitle,
+  titleTargetKey,
   onRenameTitle,
   loadEditableTitle,
-  onOpenChatInWebUi
+  onOpenFullPage,
+  fullPageDescription,
+  notReadyReason,
+  heading
 }: SidepanelHeaderSimpleProps = {}) => {
-  const historySelection = useHistorySelectionContext()
   const { temporaryChat } = useMessage()
   const { t } = useTranslation(["sidepanel", "common", "option"])
-  const notification = useAntdNotification()
+  const audioClipsLabel = t("playground:ttsClips.title", "Audio clips")
+  const fullPageTarget = sidepanelFullPageTarget()
   const { capabilities } = useServerCapabilities()
   const [localSidebarOpen, setLocalSidebarOpen] = React.useState(false)
   const [ttsClipsOpen, setTtsClipsOpen] = React.useState(false)
@@ -66,8 +94,10 @@ export const SidepanelHeaderSimple = ({
   // The title an edit started from; submitting it unchanged renames nothing.
   const [titleBaseline, setTitleBaseline] = React.useState(activeTitle || "")
   const [titleLoading, setTitleLoading] = React.useState(false)
+  const [titleSaving, setTitleSaving] = React.useState(false)
   const titleRequestRef = React.useRef(0)
-  const titleBlurActionRef = React.useRef<"submit" | "cancel" | null>(null)
+  const pendingTitleSave = React.useRef<number | null>(null)
+  const cancelTitleOnBlur = React.useRef(false)
   const titleInputRef = React.useRef<HTMLInputElement>(null)
   const fullChatHandoffDescriptionId = React.useId()
   const isControlled = typeof propSidebarOpen === "boolean"
@@ -81,21 +111,13 @@ export const SidepanelHeaderSimple = ({
   const sidebarToggleLabel = sidebarOpen
     ? t("common:chatSidebar.collapse", "Collapse sidebar")
     : t("common:chatSidebar.expand", "Expand sidebar")
-  const usesExtensionExpansion = Boolean(historySelection && (browser.runtime.id || !onOpenChatInWebUi))
-  const usesWebUiHandoff = Boolean(onOpenChatInWebUi && !usesExtensionExpansion)
-  const openFullChatLabel = usesExtensionExpansion
-    ? t("playground:historySelection.expand", "Expand in full page")
-    : usesWebUiHandoff
-      ? t("sidepanel:header.openFullChatWebui", "Open full chat in WebUI")
-      : t("sidepanel:header.openFullChatExtension", "Open full extension chat")
+  const fullPageCopy = sidepanelFullPageCopy(t, fullPageTarget)
+  const openFullChatLabel = fullPageCopy.label
   const openFullChatDescription = !chatReady
-    ? t("sidepanel:header.restoreBeforeExpand", "Restore or start a conversation before opening it in a full page.")
-    : usesExtensionExpansion
-      ? t("playground:historySelection.expandDescription", "Opens this selected history in the extension full page. Active streaming stays in this panel.")
-      : usesWebUiHandoff
-        ? t("sidepanel:header.openFullChatWebuiHandoffDescription", "Opens the configured WebUI with a draft and selected chat options. Device-local history may be unavailable there.")
-        : t("sidepanel:header.openFullChatExtensionDescription", "Opens /chat in the extension full page. Use Copy draft & page references in composer tools to carry a bounded copy.")
-
+    ? notReadyReason ?? t("sidepanel:header.restoreBeforeExpand", "Restore or start a conversation before opening it in a full page.")
+    : onOpenFullPage
+      ? fullPageDescription ?? fullPageCopy.description
+      : t("sidepanel:openFullPage.routeOnlyDescription", "Opens the chat page in a new tab. Drafts and page references stay here.")
 
   const handleSidebarToggle = React.useCallback(() => {
     const next = !sidebarOpen
@@ -106,13 +128,16 @@ export const SidepanelHeaderSimple = ({
     propSetSidebarOpen?.(next)
   }, [isControlled, propSetSidebarOpen, sidebarOpen])
 
-  React.useEffect(() => {
-    titleRequestRef.current++
-    setDraftTitle(activeTitle || "")
-    setTitleBaseline(activeTitle || "")
+  React.useLayoutEffect(() => {
+    cancelTitleOnBlur.current = false
     setTitleLoading(false)
+    setTitleSaving(false)
     setIsEditingTitle(false)
-  }, [activeTitle])
+    return () => {
+      titleRequestRef.current += 1
+      pendingTitleSave.current = null
+    }
+  }, [titleTargetKey])
 
   React.useEffect(() => {
     if (!isEditingTitle || titleLoading) return
@@ -142,83 +167,47 @@ export const SidepanelHeaderSimple = ({
   }, [activeTitle, loadEditableTitle])
 
   const cancelTitleEdit = React.useCallback(() => {
-    titleRequestRef.current++
+    titleRequestRef.current += 1
     setTitleLoading(false)
     setDraftTitle(activeTitle || "")
     setIsEditingTitle(false)
   }, [activeTitle])
 
-  const submitTitleEdit = React.useCallback(() => {
-    if (titleLoading) return
+  const submitTitleEdit = React.useCallback(async () => {
+    if (titleLoading || pendingTitleSave.current !== null) return
     const trimmed = draftTitle.trim()
-    if (!trimmed) {
-      setDraftTitle(activeTitle || "")
-      setIsEditingTitle(false)
+    if (!trimmed || trimmed === titleBaseline.trim() || !onRenameTitle) {
+      cancelTitleEdit()
       return
     }
-    if (trimmed !== titleBaseline.trim()) {
-      onRenameTitle?.(trimmed)
-    }
-    setIsEditingTitle(false)
-  }, [activeTitle, draftTitle, onRenameTitle, titleBaseline, titleLoading])
-
-  const webUiOpenAttemptRef = React.useRef(0)
-  const mountedRef = React.useRef(false)
-  const webUiViewRef = React.useRef({ chatReady, onOpenChatInWebUi, activeTitle })
-  webUiViewRef.current = { chatReady, onOpenChatInWebUi, activeTitle }
-  React.useLayoutEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
-
-  const openFullScreen = React.useCallback(async () => {
-    if (!chatReady) return
-    const showFailure = () => {
-      notification.error({
-        message: t(
-          "sidepanel:header.openFullScreenFailed",
-          "Unable to open full-screen view."
-        )
-      })
-    }
-    if (onOpenChatInWebUi && !usesExtensionExpansion) {
-      const attempt = ++webUiOpenAttemptRef.current
-      const expected = webUiViewRef.current
-      const current = () => webUiOpenAttemptRef.current === attempt && mountedRef.current && webUiViewRef.current.chatReady &&
-        webUiViewRef.current.onOpenChatInWebUi === expected.onOpenChatInWebUi && webUiViewRef.current.activeTitle === expected.activeTitle
-      Promise.resolve(onOpenChatInWebUi()).catch((error) => {
-        if (!current()) return
-        console.error("Failed to open WebUI chat handoff:", error)
-        showFailure()
-      })
-      return
-    }
-    const route = historySelection ? await historySelection.prepareExpansionPath() : CHAT_PATH
-    if (!route) { showFailure(); return }
-    const url = browser.runtime.getURL(`/options.html#${route}`)
-    const openFallback = () => {
-      const opened = window.open(url, "_blank")
-      if (!opened) {
-        showFailure()
+    const request = titleRequestRef.current
+    pendingTitleSave.current = request
+    setTitleSaving(true)
+    try {
+      if ((await onRenameTitle(trimmed)) !== false && request === titleRequestRef.current) {
+        setIsEditingTitle(false)
+      }
+    } finally {
+      if (pendingTitleSave.current === request) {
+        pendingTitleSave.current = null
+        setTitleSaving(false)
       }
     }
-    if (browser.tabs?.create) {
-      browser.tabs.create({ url }).catch((error) => {
-        console.error("Failed to open full-screen tab:", error)
-        openFallback()
-      })
-      return
-    }
-    openFallback()
-  }, [chatReady, historySelection, notification, onOpenChatInWebUi, t, usesExtensionExpansion])
+  }, [cancelTitleEdit, draftTitle, onRenameTitle, titleBaseline, titleLoading])
 
-  const openDashboard = React.useCallback(() => {
-    const url = browser.runtime.getURL("/options.html#/flashcards")
-    if (browser.tabs?.create) {
-      browser.tabs.create({ url }).catch(() => {
-        window.open(url, "_blank")
+  const openFullScreen = React.useCallback(() => {
+    if (!chatReady) return
+    if (onOpenFullPage) {
+      void Promise.resolve(onOpenFullPage()).catch((error) => {
+        console.error("[sidepanel] Open in full page failed:", error)
       })
       return
     }
-    window.open(url, "_blank")
-  }, [])
+    // Clipper, Companion and Persona have no composer: open the chat page alone.
+    openOptionsRoute("/chat")
+  }, [chatReady, onOpenFullPage])
+
+  const openFlashcards = React.useCallback(() => openOptionsRoute("/flashcards"), [])
 
   return (
     <div
@@ -226,6 +215,11 @@ export const SidepanelHeaderSimple = ({
       data-testid="chat-header"
       className="absolute top-0 z-10 flex h-11 w-full items-center justify-between border-b border-border bg-surface/95 px-2 py-2 sm:px-3 text-body text-text backdrop-blur data-[istemporary-chat='true']:bg-purple-50 data-[istemporary-chat='true']:dark:bg-purple-900/30"
     >
+      {heading === null ? null : (
+        <h1 className="sr-only">
+          {heading ?? t("sidepanel:header.modePlayground", "Chat")}
+        </h1>
+      )}
       {/* Left: Sidebar toggle + Status dot + Logo + Title */}
       <div className="flex min-w-0 flex-1 items-center gap-1 pr-1 sm:gap-2">
         <Tooltip
@@ -260,26 +254,24 @@ export const SidepanelHeaderSimple = ({
                 ref={titleInputRef}
                 value={draftTitle}
                 disabled={titleLoading}
+                readOnly={titleSaving}
                 onChange={(event) => setDraftTitle(event.target.value)}
                 onBlur={() => {
-                  if (!onRenameTitle) return
-                  const action = titleBlurActionRef.current
-                  titleBlurActionRef.current = null
-                  if (action === "cancel") {
+                  if (cancelTitleOnBlur.current) {
+                    cancelTitleOnBlur.current = false
                     cancelTitleEdit()
                     return
                   }
-                  submitTitleEdit()
+                  void submitTitleEdit()
                 }}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
                     event.preventDefault()
-                    titleBlurActionRef.current = "submit"
-                    event.currentTarget.blur()
+                    void submitTitleEdit()
                   }
                   if (event.key === "Escape") {
                     event.preventDefault()
-                    titleBlurActionRef.current = "cancel"
+                    cancelTitleOnBlur.current = true
                     event.currentTarget.blur()
                   }
                 }}
@@ -322,13 +314,13 @@ export const SidepanelHeaderSimple = ({
 
       {/* Right: Full-screen + Settings */}
       <div className="flex shrink-0 items-center sm:gap-1">
-        <Tooltip title={t("playground:ttsClips.title", "TTS clips")}>
+        <Tooltip title={audioClipsLabel}>
           <button
             type="button"
             onClick={() => setTtsClipsOpen(true)}
-            aria-label={t("playground:ttsClips.title", "TTS clips")}
+            aria-label={audioClipsLabel}
             className={HEADER_ICON_CONTROL_CLASS}
-            title={t("playground:ttsClips.title", "TTS clips")}
+            title={audioClipsLabel}
             data-testid="chat-open-tts-clips"
           >
             <Volume2 className="size-4" aria-hidden="true" />
@@ -347,16 +339,17 @@ export const SidepanelHeaderSimple = ({
             </Link>
           </Tooltip>
         ) : null}
-        <Tooltip title={t("sidepanel:header.openDashboard", "Open dashboard")}>
+        {/* XS-12: named for what it opens, with the Flashcards nav icon. */}
+        <Tooltip title={t("sidepanel:header.openFlashcards", "Flashcards")}>
           <button
             type="button"
-            onClick={openDashboard}
-            aria-label={t("sidepanel:header.openDashboard", "Open dashboard")}
+            onClick={openFlashcards}
+            aria-label={t("sidepanel:header.openFlashcards", "Flashcards")}
             className={HEADER_ICON_CONTROL_CLASS}
-            title={t("sidepanel:header.openDashboard", "Open dashboard")}
-            data-testid="chat-open-dashboard"
+            title={t("sidepanel:header.openFlashcards", "Flashcards")}
+            data-testid="chat-open-flashcards"
           >
-            <LayoutDashboard className="size-4" aria-hidden="true" />
+            <Layers className="size-4" aria-hidden="true" />
           </button>
         </Tooltip>
         <Tooltip title={openFullChatDescription}>

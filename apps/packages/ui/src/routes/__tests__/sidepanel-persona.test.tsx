@@ -598,7 +598,7 @@ describe("SidepanelPersona", () => {
     await waitForLiveSessionPanel()
     const diagnostics = await screen.findByTestId("persona-buddy-diagnostics")
 
-    expect(diagnostics).toHaveTextContent("Persona Buddy degraded")
+    expect(diagnostics).toHaveTextContent("Persona avatar degraded")
     expect(diagnostics).toHaveTextContent("Visual pack did not load")
     expect(diagnostics).toHaveTextContent("Pack ID: pack-1")
     expect(screen.getByRole("button", { name: "Connect" })).toBeInTheDocument()
@@ -650,7 +650,7 @@ describe("SidepanelPersona", () => {
     await waitForLiveSessionPanel()
     const diagnostics = await screen.findByTestId("persona-buddy-diagnostics")
 
-    expect(diagnostics).toHaveTextContent("Persona Buddy degraded")
+    expect(diagnostics).toHaveTextContent("Persona avatar degraded")
     expect(diagnostics).toHaveTextContent("Profile")
     expect(diagnostics).toHaveTextContent("Load failed")
     expect(diagnostics).toHaveTextContent("Profile service offline")
@@ -1606,7 +1606,7 @@ describe("SidepanelPersona", () => {
       expect(screen.getByTestId("assistant-setup-overlay")).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole("button", { name: "Open Buddy builder" }))
+    fireEvent.click(screen.getByRole("button", { name: "Open avatar builder" }))
 
     await waitFor(() => {
       expect(screen.queryByTestId("assistant-setup-overlay")).not.toBeInTheDocument()
@@ -5127,7 +5127,7 @@ describe("SidepanelPersona", () => {
                   idx: 0,
                   tool: "rag_search",
                   args: { query: "private search" },
-                  description: "Review the original Buddy search"
+                  description: "Review the original avatar search"
                 }
               ]
             }
@@ -5165,7 +5165,7 @@ describe("SidepanelPersona", () => {
       )
       const ws = MockWebSocket.instances[0]
       act(() => ws.emitOpen())
-      const plan = await screen.findByText(/Review the original Buddy search/)
+      const plan = await screen.findByText(/Review the original avatar search/)
       const checkbox = within(plan.closest("label")!).getByRole("checkbox")
       expect(checkbox).not.toBeChecked()
       expect(
@@ -5273,7 +5273,7 @@ describe("SidepanelPersona", () => {
       </React.StrictMode>
     )
     await screen.findByText(
-      "Reviewing this Buddy session. Setup is still incomplete."
+      "Reviewing this avatar session. Setup is still incomplete."
     )
     expect(
       screen.queryByRole("tab", { name: "Profiles" })
@@ -5331,7 +5331,7 @@ describe("SidepanelPersona", () => {
     expect(screen.getByTestId("assistant-setup-overlay")).toBeInTheDocument()
     expect(
       screen.queryByText(
-        "Reviewing this Buddy session. Setup is still incomplete."
+        "Reviewing this avatar session. Setup is still incomplete."
       )
     ).not.toBeInTheDocument()
   })
@@ -6845,6 +6845,8 @@ describe("SidepanelPersona", () => {
 
   it("loads, saves, restores, and archives persona state docs from sidepanel controls", async () => {
     const confirmSpy = vi.spyOn(window, "confirm")
+    let acknowledgeSave!: () => void
+    const pendingSave = new Promise<void>((resolve) => { acknowledgeSave = resolve })
     mocks.getConfig.mockResolvedValue({
       serverUrl: "http://127.0.0.1:8000",
       authMode: "single-user",
@@ -6906,7 +6908,7 @@ describe("SidepanelPersona", () => {
       }
       if (path.includes("/persona/profiles/research_assistant/state")) {
         if (method === "PUT") {
-          return Promise.resolve({
+          return pendingSave.then(() => ({
             ok: true,
             json: async () => ({
               persona_id: "research_assistant",
@@ -6915,7 +6917,7 @@ describe("SidepanelPersona", () => {
               heartbeat_md: init?.body?.heartbeat_md ?? null,
               last_modified: "2026-02-22T08:00:00Z"
             })
-          })
+          }))
         }
         return Promise.resolve({
           ok: true,
@@ -6994,6 +6996,20 @@ describe("SidepanelPersona", () => {
           (putCall?.[1] as { body?: { soul_md?: string } } | undefined)?.body?.soul_md
         ).toBe("updated soul draft")
       })
+
+      fireEvent.change(soulInput, { target: { value: "typed while saving" } })
+      await act(async () => { acknowledgeSave() })
+      expect(soulInput).toHaveValue("typed while saving")
+      expect(screen.getByTestId("persona-state-dirty-tag")).toHaveTextContent("unsaved")
+
+      fireEvent.click(screen.getByTestId("persona-state-save-button"))
+      await waitFor(() => {
+        expect(screen.getByTestId("persona-state-dirty-tag")).toHaveTextContent(/^saved$/)
+      })
+      expect(mocks.fetchWithAuth).toHaveBeenCalledWith(
+        "/api/v1/persona/profiles/research_assistant/state",
+        expect.objectContaining({ method: "PUT", body: expect.objectContaining({ soul_md: "typed while saving" }) })
+      )
 
       fireEvent.click(screen.getByTestId("persona-state-history-button"))
       await screen.findByText("archived soul version")

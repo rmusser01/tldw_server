@@ -2,10 +2,12 @@
 
 import React from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { OutputsTab } from "../OutputsTab"
 
 const mocks = vi.hoisted(() => ({
+  getEvidence: vi.fn(),
   createWatchlistOutputMock: vi.fn(),
   fetchWatchlistJobsMock: vi.fn(),
   fetchWatchlistOutputsMock: vi.fn(),
@@ -126,8 +128,11 @@ vi.mock("@/utils/dateFormatters", () => ({
 }))
 
 vi.mock("@/services/watchlists", () => ({
+  getWatchlistOutputEvidence: mocks.getEvidence,
+  recordWatchlistsOnboardingTelemetry: async () => undefined,
   createWatchlistOutput: (...args: any[]) => mocks.createWatchlistOutputMock(...args),
   fetchWatchlistJobs: (...args: any[]) => mocks.fetchWatchlistJobsMock(...args),
+  fetchWatchlists: async () => ({ items: [], total: 0 }),
   fetchWatchlistOutputs: (...args: any[]) => mocks.fetchWatchlistOutputsMock(...args),
   fetchWatchlistTemplates: (...args: any[]) => mocks.fetchWatchlistTemplatesMock(...args),
   downloadWatchlistOutput: (...args: any[]) => mocks.downloadWatchlistOutputMock(...args),
@@ -136,6 +141,12 @@ vi.mock("@/services/watchlists", () => ({
 
 vi.mock("@/store/watchlists", () => ({
   useWatchlistsStore: (selector: (state: any) => unknown) => selector(mocks.storeStateRef.current)
+}))
+
+vi.mock("../ReportBuilderDrawer", () => ({
+  ReportBuilderDrawer: ({ onCreated }: { onCreated: (result: { id: number }) => void }) => (
+    <button onClick={() => onCreated({ id: 888 })}>Finish report</button>
+  )
 }))
 
 vi.mock("../OutputPreviewDrawer", () => ({
@@ -167,17 +178,12 @@ const buildOutput = (overrides: Record<string, unknown> = {}) => ({
 })
 
 const baseState = (overrides: Record<string, unknown> = {}) => ({
-  outputs: [],
-  outputsLoading: false,
-  outputsTotal: 0,
   outputsPage: 1,
   outputsPageSize: 20,
   outputsJobFilter: null,
   outputsRunFilter: null,
   outputPreviewOpen: false,
   selectedOutputId: null,
-  setOutputs: vi.fn(),
-  setOutputsLoading: vi.fn(),
   setOutputsPage: vi.fn(),
   setOutputsPageSize: vi.fn(),
   setOutputsJobFilter: vi.fn(),
@@ -195,11 +201,9 @@ const baseState = (overrides: Record<string, unknown> = {}) => ({
 describe("OutputsTab regenerate modal", () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.storeStateRef.current = baseState({
-      outputs: [buildOutput()],
-      outputsTotal: 1
-    })
-    mocks.fetchWatchlistOutputsMock.mockResolvedValue({ items: [], total: 0, has_more: false })
+    mocks.getEvidence.mockResolvedValue({ output_id: 18, immutable_snapshot: false, snapshot: null })
+    mocks.storeStateRef.current = baseState()
+    mocks.fetchWatchlistOutputsMock.mockResolvedValue({ items: [buildOutput()], total: 1, has_more: false })
     mocks.fetchWatchlistJobsMock.mockResolvedValue({ items: [], total: 0, has_more: false })
     mocks.fetchWatchlistTemplatesMock.mockResolvedValue({
       items: [
@@ -220,10 +224,17 @@ describe("OutputsTab regenerate modal", () => {
     mocks.downloadWatchlistOutputBinaryMock.mockResolvedValue(new ArrayBuffer(0))
   })
 
+  it("opens the exact report that was just created even if the list is filtered", async () => {
+    render(<OutputsTab />)
+    fireEvent.click(await screen.findByRole("button", { name: "Create report" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Finish report" }))
+    expect(mocks.storeStateRef.current.openOutputPreview).toHaveBeenCalledWith(888)
+  })
+
   it("hydrates template defaults in regenerate modal for text outputs", async () => {
     render(<OutputsTab />)
 
-    fireEvent.click(screen.getByRole("button", { name: "Regenerate" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Regenerate" }))
 
     await waitFor(() => {
       expect(mocks.fetchWatchlistTemplatesMock).toHaveBeenCalledTimes(1)
@@ -234,60 +245,74 @@ describe("OutputsTab regenerate modal", () => {
       "briefing_markdown"
     )
     expect(
-      screen.getByTestId("outputs-regenerate-template-version-select")
+      await screen.findByTestId("outputs-regenerate-template-version-select")
     ).toHaveAttribute("data-value", "4")
   })
 
-  it("hides template overrides and submits constrained payload for audio outputs", async () => {
-    mocks.storeStateRef.current = baseState({
-      outputs: [
-        buildOutput({
-          format: "mp3",
-          type: "tts_audio",
-          title: "Morning Audio",
-          metadata: {
-            template_name: "newsletter_html",
-            template_version: 2
-          }
-        })
-      ],
-      outputsTotal: 1
+  it("uses the exact immutable inputs and original settings for a text revision", async () => {
+    mocks.getEvidence.mockResolvedValue({
+      output_id: 18, immutable_snapshot: true,
+      snapshot: { run_id: 91, job_id: 4, preset: "news_briefing", included_count: 3, included_items: [{ id: 1 }, { id: 2 }, { id: 5 }] }
     })
-
     render(<OutputsTab />)
-
-    fireEvent.click(screen.getByRole("button", { name: "Regenerate" }))
-
+    fireEvent.click(await screen.findByRole("button", { name: "Regenerate" }))
     const modal = screen.getByTestId("antd-modal")
-    expect(
-      within(modal).getByText(
-        "Audio outputs regenerate using run audio settings. Template overrides are unavailable."
-      )
-    ).toBeInTheDocument()
-    expect(within(modal).queryByTestId("outputs-regenerate-template")).not.toBeInTheDocument()
-
+    expect(await within(modal).findByText(/3 original updates/)).toBeVisible()
     fireEvent.click(within(modal).getByRole("button", { name: "Regenerate" }))
-
-    await waitFor(() => {
-      expect(mocks.createWatchlistOutputMock).toHaveBeenCalledTimes(1)
-    })
-
-    expect(mocks.createWatchlistOutputMock).toHaveBeenCalledWith(
+    await waitFor(() => expect(mocks.createWatchlistOutputMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        run_id: 91,
-        type: "tts_audio",
-        title: "Morning Audio"
+        run_id: 91, item_ids: [1, 2, 5], format: "md", report_preset: "news_briefing",
+        template_version: 4, generate_audio: false, generate_tts: false,
+        deliveries: { email: { enabled: false }, chatbook: { enabled: false } }
       })
-    )
-    const payload = mocks.createWatchlistOutputMock.mock.calls[0][0]
-    expect(payload).not.toHaveProperty("template_name")
-    expect(payload).not.toHaveProperty("template_version")
+    ))
+  })
+
+  it("retains the Watchlist and exact inputs on a combined revision", async () => {
+    mocks.getEvidence.mockResolvedValue({
+      output_id: 18, immutable_snapshot: true,
+      snapshot: {
+        run_id: 91, job_id: 4, watchlist_id: 42, preset: "news_briefing", included_count: 2,
+        included_items: [{ id: 1, run_id: 91, job_id: 4 }, { id: 5, run_id: 92, job_id: 7 }]
+      }
+    })
+    render(<OutputsTab />)
+    fireEvent.click(await screen.findByRole("button", { name: "Regenerate" }))
+    const modal = screen.getByTestId("antd-modal")
+    expect(await within(modal).findByText(/2 original updates/)).toBeVisible()
+    fireEvent.click(within(modal).getByRole("button", { name: "Regenerate" }))
+    await waitFor(() => expect(mocks.createWatchlistOutputMock).toHaveBeenCalledWith(
+      expect.objectContaining({ selection_watchlist_id: 42, item_ids: [1, 5], include_excluded_items: false })
+    ))
+  })
+
+  it("requires re-selection when the snapshot is incomplete", async () => {
+    mocks.getEvidence.mockResolvedValue({ output_id: 18, immutable_snapshot: false, snapshot: null })
+    render(<OutputsTab />)
+    fireEvent.click(await screen.findByRole("button", { name: "Regenerate" }))
+    const modal = screen.getByTestId("antd-modal")
+    expect(await within(modal).findByText(/original inputs unavailable/i)).toBeVisible()
+    fireEvent.click(within(modal).getByRole("button", { name: "Regenerate" }))
+    expect(mocks.createWatchlistOutputMock).not.toHaveBeenCalled()
+  })
+
+  it("routes audio-only artifacts to Activity without creating a text report", async () => {
+    mocks.fetchWatchlistOutputsMock.mockResolvedValue({
+      items: [buildOutput({ format: "mp3", type: "tts_audio" })], total: 1
+    })
+    render(<OutputsTab />)
+    fireEvent.click(await screen.findByRole("button", { name: "Regenerate" }))
+    const modal = screen.getByTestId("antd-modal")
+    expect(within(modal).queryByTestId("outputs-regenerate-template")).toBeNull()
+    fireEvent.click(within(modal).getByRole("button", { name: "Open Activity" }))
+    expect(mocks.storeStateRef.current.openRunDetail).toHaveBeenCalledWith(91)
+    expect(mocks.createWatchlistOutputMock).not.toHaveBeenCalled()
   })
 
   it("restores focus to regenerate trigger when modal closes", async () => {
     render(<OutputsTab />)
 
-    const trigger = screen.getByRole("button", { name: "Regenerate" })
+    const trigger = await screen.findByRole("button", { name: "Regenerate" })
     trigger.focus()
     fireEvent.click(trigger)
 
@@ -310,8 +335,6 @@ describe("OutputsTab regenerate modal", () => {
     const openRunDetail = vi.fn()
     const openJobForm = vi.fn()
     mocks.storeStateRef.current = baseState({
-      outputs: [buildOutput()],
-      outputsTotal: 1,
       setActiveTab,
       setRunsJobFilter,
       setRunsStatusFilter,
@@ -321,7 +344,7 @@ describe("OutputsTab regenerate modal", () => {
 
     render(<OutputsTab />)
 
-    fireEvent.click(screen.getByTestId("watchlists-output-open-job-18"))
+    fireEvent.click(await screen.findByTestId("watchlists-output-open-job-18"))
     expect(setActiveTab).toHaveBeenCalledWith("jobs")
     expect(openJobForm).toHaveBeenCalledWith(4)
 
@@ -333,8 +356,8 @@ describe("OutputsTab regenerate modal", () => {
   })
 
   it("renders delivery state only when output metadata contains delivery statuses", async () => {
-    mocks.storeStateRef.current = baseState({
-      outputs: [
+    mocks.fetchWatchlistOutputsMock.mockResolvedValue({
+      items: [
         buildOutput({
           id: 18,
           metadata: {
@@ -349,12 +372,13 @@ describe("OutputsTab regenerate modal", () => {
           metadata: {}
         })
       ],
-      outputsTotal: 2
+      total: 2,
+      has_more: false
     })
 
     render(<OutputsTab />)
 
-    expect(screen.getByTestId("outputs-row-18")).toHaveTextContent("email Sent")
+    expect(await screen.findByTestId("outputs-row-18")).toHaveTextContent("email Sent")
     expect(screen.getByTestId("outputs-row-19")).toHaveTextContent("-")
   })
 })

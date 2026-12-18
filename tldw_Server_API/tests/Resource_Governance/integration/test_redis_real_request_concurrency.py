@@ -73,7 +73,7 @@ async def test_a_lost_lease_script_falls_back_to_counting_in_python(real_redis, 
         tags={"policy_id": "limits.test_concurrent"},
     )
     first, _ = await gov.reserve(lease)  # loads the script
-    gov._concurrency_lua_sha = _LOST_SHA
+    gov._multi_lua_sha = _LOST_SHA
 
     second, _ = await gov.reserve(lease)
     third, _ = await gov.reserve(lease)

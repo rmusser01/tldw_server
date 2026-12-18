@@ -3,7 +3,8 @@ from __future__ import annotations
 import datetime
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoints
 from tldw_Server_API.app.api.v1.endpoints import chat_dictionaries as chat_dictionary_endpoints
@@ -47,62 +48,106 @@ def test_process_text_dictionary_ids_validation_names_dictionary_ids_field():
     assert "included_dictionary_ids" not in message
 
 
-@pytest.mark.asyncio
-async def test_process_text_dictionary_ids_share_one_token_budget(monkeypatch):
-    calls: list[tuple[int, int | None]] = []
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def dictionary_processor(request):
+    """Mount the production route with a real private dictionary database."""
+    if request.param == "postgres":
+        backend = request.getfixturevalue("pg_restricted_backend")
+        db = CharactersRAGDB(":memory:", client_id="1", backend=backend)
+        request.addfinalizer(db.close_all_connections)
+    else:
+        db = request.getfixturevalue("chacha_db")
+    app = FastAPI()
+    app.include_router(chat_dictionary_endpoints.router, prefix="/api/v1/chat")
+    app.dependency_overrides[chat_dictionary_endpoints.get_chacha_db_for_user] = lambda: db
+    with TestClient(app) as client:
+        yield ChatDictionaryService(db), client
 
-    class FakeChatDictionaryService:
-        def __init__(self, db):
-            self.db = db
 
-        def get_dictionary(self, dictionary_id: int):
-            return {"id": dictionary_id}
+def process_dictionaries(client, **request):
+    response = client.post("/api/v1/chat/dictionaries/process", json=request)
+    assert response.status_code == 200, response.text  # nosec B101
+    return response.json()
 
-        def process_text(
-            self,
-            text: str,
-            *,
-            dictionary_id: int,
-            token_budget: int | None,
-            return_stats: bool,
-            **_kwargs,
-        ):
-            assert return_stats is True
-            calls.append((dictionary_id, token_budget))
-            requested_budget = 3
-            used_budget = (
-                requested_budget
-                if token_budget is None
-                else min(requested_budget, token_budget)
-            )
-            return f"{text}|{dictionary_id}", {
-                "replacements": 1,
-                "iterations": 1,
-                "entries_used": [dictionary_id],
-                "token_budget_used": used_budget,
-                "token_budget_exceeded": token_budget is not None
-                and used_budget < requested_budget,
-            }
 
-    monkeypatch.setattr(
-        chat_dictionary_endpoints,
-        "ChatDictionaryService",
-        FakeChatDictionaryService,
+@pytest.mark.parametrize("later_default", [None, 1, 20])
+def test_ordered_dictionary_budget_checks_the_evolving_output(dictionary_processor, later_default):
+    service, client = dictionary_processor
+    empty = service.create_dictionary("Empty", default_token_budget=10)
+    misses = service.create_dictionary("No match")
+    service.add_entry(misses, "rain", "showers")
+    expand = service.create_dictionary("Z expand", default_token_budget=1)
+    expand_id = service.add_entry(expand, "seed", "red leaf")
+    rename = service.create_dictionary("A rename", default_token_budget=later_default)
+    rename_id = service.add_entry(rename, "leaf", "bud")
+    overflow_id = service.add_entry(rename, "bud", "young bud")
+    later = service.create_dictionary("Later")
+    service.add_entry(later, "red", "blue")
+
+    result = process_dictionaries(
+        client, text="seed", dictionary_ids=[empty, misses, expand, rename, later],
+        token_budget=2, chat_id="ordered",
     )
 
-    response = await chat_dictionary_endpoints.process_text_with_dictionaries(
-        ProcessTextRequest(
-            text="hello",
-            dictionary_ids=[101, 202, 303],
-            token_budget=5,
-        ),
-        db=object(),
-    )
+    assert result["processed_text"] == "red bud"  # nosec B101
+    assert result["token_budget_exceeded"] is True  # nosec B101
+    assert result["token_budget_used"] == 2  # nosec B101
+    assert result["replacements"] == 2  # nosec B101
+    assert result["entries_used"] == [expand_id, rename_id]  # nosec B101
+    for dictionary_id, expected_ids in [(empty, []), (misses, []), (expand, [expand_id]), (rename, [rename_id])]:
+        events, total = service.list_transform_activity(dictionary_id)
+        assert total == 1  # nosec B101
+        event = events[0]
+        assert (event["entries_used"], event["replacements"], event["token_budget_used"]) == (  # nosec B101
+            expected_ids, len(expected_ids), 2,
+        )
+    assert service.list_transform_activity(later)[1] == 0  # nosec B101
+    assert service.get_entry(rename_id)["usage_count"] == 1  # nosec B101
+    assert service.get_entry(overflow_id)["usage_count"] == 0  # nosec B101
 
-    assert calls == [(101, 5), (202, 2)]
-    assert response.token_budget_used == 5
-    assert response.token_budget_exceeded is True
-    assert response.entries_used == [101, 202]
+
+def test_ordered_dictionary_can_shorten_an_over_budget_input(dictionary_processor):
+    service, client = dictionary_processor
+    shorten = service.create_dictionary("Shorten")
+    service.add_entry(shorten, "red leaf", "seed")
+    result = process_dictionaries(client, text="red leaf", dictionary_ids=[shorten], token_budget=1)
+    assert (result["processed_text"], result["token_budget_exceeded"]) == ("seed", False)  # nosec B101
+
+
+def test_ordered_dictionary_without_request_limit_uses_pass_defaults(dictionary_processor):
+    service, client = dictionary_processor
+    expand = service.create_dictionary("Expand")
+    service.add_entry(expand, "seed", "red leaf")
+    limited = service.create_dictionary("Limited", default_token_budget=2)
+    entry = service.add_entry(limited, "leaf", "young leaf")
+
+    result = process_dictionaries(client, text="seed", dictionary_ids=[expand, limited])
+
+    assert (result["processed_text"], result["token_budget_exceeded"]) == ("red leaf", True)  # nosec B101
+    assert result["token_budget_used"] == 2  # nosec B101
+    assert service.get_entry(entry)["usage_count"] == 0  # nosec B101
+    assert service.list_transform_activity(expand)[0][0]["token_budget_used"] is None  # nosec B101
+
+
+def test_ordered_dictionary_rejection_preserves_single_dictionary_activity(dictionary_processor):
+    service, client = dictionary_processor
+    empty = service.create_dictionary("Empty")
+    expand = service.create_dictionary("Expand")
+    entry = service.add_entry(expand, "seed", "red leaf")
+
+    limited = process_dictionaries(client, text="seed", dictionary_ids=[empty, expand], token_budget=1)
+    assert (limited["processed_text"], limited["entries_used"], limited["token_budget_exceeded"]) == (  # nosec B101
+        "seed", [], True,
+    )
+    events, _ = service.list_transform_activity(expand)
+    assert (events[0]["processed_text_preview"], events[0]["replacements"]) == ("seed", 0)  # nosec B101
+
+    single = process_dictionaries(client, text="seed", dictionary_id=expand, token_budget=1)
+    assert (single["processed_text"], single["entries_used"], single["token_budget_used"]) == (  # nosec B101
+        "red leaf", [entry], 1,
+    )
+    assert single["token_budget_exceeded"] is True  # nosec B101
+    assert service.get_entry(entry)["usage_count"] == 1  # nosec B101
 
 
 def test_chat_dictionary_service_initializes_legacy_entries_table_without_sort_order(
@@ -487,8 +532,7 @@ async def test_bulk_dictionary_entry_operations_sanitizes_unexpected_error(
         raise RuntimeError("bulk response backend unavailable")
 
     monkeypatch.setattr(
-        chat_dictionary_endpoints,
-        "BulkOperationResponse",
+        "tldw_Server_API.app.api.v1.schemas.chat_dictionary_schemas.BulkOperationResponse",
         _raise_unexpected_response_error,
     )
 

@@ -90,10 +90,17 @@ for raw in sys.stdin:
         continue
 
     if method == "tools/list":
+        if params.get("cursor") == "page-two":
+            send({"jsonrpc": "2.0", "id": request_id, "result": {"tools": [
+                {"name": "docs.defaulted", "description": 7, "inputSchema": "bad", "metadata": []},
+                {"name": 42, "description": "invalid"},
+            ]}})
+            continue
         send({
             "jsonrpc": "2.0",
             "id": request_id,
             "result": {
+                "nextCursor": "page-two",
                 "tools": [
                     {
                         "name": "docs.search",
@@ -104,8 +111,6 @@ for raw in sys.stdin:
                         },
                         "metadata": {"category": "read"},
                     },
-                    {"name": "docs.defaulted", "description": 7, "inputSchema": "bad", "metadata": []},
-                    {"name": 42, "description": "invalid"},
                 ]
             },
         })

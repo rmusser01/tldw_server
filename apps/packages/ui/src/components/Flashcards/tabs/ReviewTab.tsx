@@ -3,6 +3,7 @@ import { isInactiveFlashcardReviewSessionError, useFlashcardReviewRun } from "..
 import {
   Button,
   Card,
+  Drawer,
   Empty,
   Input,
   Segmented,
@@ -13,13 +14,14 @@ import {
   Tooltip,
   Typography
 } from "antd"
-import { X, Minus, Check, Star, Calendar, Undo2, HelpCircle, Loader2 } from "lucide-react"
+import { ArrowLeft, X, Minus, Check, Star, Calendar, Undo2, HelpCircle, Loader2, PauseCircle, Clock } from "lucide-react"
 import { useTranslation } from "react-i18next"
-import { useNavigate } from "react-router-dom"
+import { useInRouterContext, useNavigate } from "react-router-dom"
+import { SafeFlashcardLink } from "../components/SafeFlashcardLink"
 import { Alert } from "@/components/ui/primitives"
 import { LoadingState } from "@/components/ui/feedback/LoadingState"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
-import type { DeckReviewPromptSide, Flashcard, FlashcardUpdate } from "@/services/flashcards"
+import type { Deck, DeckReviewPromptSide, Flashcard, FlashcardStateAction, FlashcardUpdate } from "@/services/flashcards"
 import type {
   SourceReviewFlashcardsIntent,
   SourceReviewHandoffPayload
@@ -27,12 +29,14 @@ import type {
 import { getSetting, setSetting } from "@/services/settings/registry"
 import { FLASHCARDS_REVIEW_ONBOARDING_DISMISSED_SETTING } from "@/services/settings/ui-settings"
 import { trackFlashcardsShortcutHintTelemetry } from "@/utils/flashcards-shortcut-hint-telemetry"
-import { FLASHCARDS_HELP_LINKS } from "../constants"
+import { FLASHCARDS_DRAWER_WRAPPER_STYLE, FLASHCARDS_HELP_LINKS } from "../constants"
 import {
   useDecksQuery,
   useCramQueueQuery,
   useReviewQuery,
   useReviewFlashcardMutation,
+  useUndoLastReviewMutation,
+  useFlashcardStateMutation,
   useEndFlashcardReviewSessionMutation,
   useFlashcardAssistantQuery,
   useFlashcardAssistantRespondMutation,
@@ -56,6 +60,7 @@ import {
   SourceReviewDuePanel
 } from "../components"
 import { RecentStudySessions } from "../components/RecentStudySessions"
+import { StudyPackCardBrowser } from "../components/StudyPackCardBrowser"
 import { calculateIntervals } from "../utils/calculateIntervals"
 import {
   formatFlashcardLongDateTime,
@@ -98,8 +103,12 @@ interface ReviewTabProps {
   onNavigateToManageDeck?: (deckId: number) => void
   onNavigateToSchedulerDeck?: (deckId: number) => void
   onNavigateToExportDeck?: (deckId: number) => void
+  onDeleteDeck?: (deck: Deck) => void
+  onShareDeck?: (deck: Deck) => void
+  onNavigateToReviewPlans?: () => void
   onSourceReviewGenerate?: (intent: SourceReviewFlashcardsIntent) => void
   onSourceReviewQuiz?: (payload: SourceReviewHandoffPayload) => void
+  onFocusModeChange?: (active: boolean) => void
 }
 
 interface ReviewFailureState {
@@ -129,12 +138,20 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
   onNavigateToManageDeck,
   onNavigateToSchedulerDeck,
   onNavigateToExportDeck,
+  onDeleteDeck,
+  onShareDeck,
+  onNavigateToReviewPlans,
   onSourceReviewGenerate,
-  onSourceReviewQuiz
+  onSourceReviewQuiz,
+  onFocusModeChange
 }) => {
   const { t } = useTranslation(["option", "common"])
   const navigate = useNavigate()
+  const inRouterContext = useInRouterContext()
   const message = useAntdMessage()
+  const promptContainerRef = React.useRef<HTMLDivElement | null>(null)
+  const answerContainerRef = React.useRef<HTMLDivElement | null>(null)
+  const [liveAnnouncement, setLiveAnnouncement] = React.useState("")
   const reportUiError = React.useCallback(
     (error: unknown, operation: string, fallback: string) => {
       const mapped = mapFlashcardsUiError(error, {
@@ -172,6 +189,9 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
   const [reviewedCount, setReviewedCount] = React.useState(0)
   const [localOverrideCard, setLocalOverrideCard] = React.useState<Flashcard | null>(null)
   const [editDrawerOpen, setEditDrawerOpen] = React.useState(false)
+  const [browseDeckId, setBrowseDeckId] = React.useState<number | null>(null)
+  const closeCardBrowser = React.useCallback(() => setBrowseDeckId(null), [])
+  const browseOpen = isActive && reviewDeckId != null && browseDeckId === reviewDeckId
   const [showRatingRationale, setShowRatingRationale] = React.useState(false)
   const [reviewMode, setReviewMode] = React.useState<"due" | "cram">("due")
   const [cramTag, setCramTag] = React.useState("")
@@ -200,11 +220,11 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
   const answerStartTimeRef = React.useRef<number | null>(null)
 
   // Queries and mutations
-  const directPathVisibilityOptions = React.useMemo(
-    () => (forceShowWorkspaceItems && reviewDeckId != null ? { includeWorkspaceItems: true } : undefined),
-    [forceShowWorkspaceItems, reviewDeckId]
+  const visibilityOptions = React.useMemo(
+    () => (forceShowWorkspaceItems ? { includeWorkspaceItems: true } : undefined),
+    [forceShowWorkspaceItems]
   )
-  const decksQuery = useDecksQuery()
+  const decksQuery = useDecksQuery(visibilityOptions)
   const directPathDecksQuery = useDecksQuery(
     forceShowWorkspaceItems && reviewDeckId != null
       ? { includeWorkspaceItems: true }
@@ -212,18 +232,19 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
   )
   const reviewQuery = useReviewQuery(reviewDeckId, {
     enabled: reviewMode === "due",
-    ...(directPathVisibilityOptions ?? {})
+    ...(visibilityOptions ?? {})
   })
   const cramTagFilter = cramTag.trim() || undefined
   const reviewMutation = useReviewFlashcardMutation()
+  const undoReviewMutation = useUndoLastReviewMutation()
+  const stateMutation = useFlashcardStateMutation()
   const updateMutation = useUpdateFlashcardMutation()
   const resetSchedulingMutation = useResetFlashcardSchedulingMutation()
   const deleteMutation = useDeleteFlashcardMutation()
-  const dueCountsQuery = useDueCountsQuery(reviewDeckId, directPathVisibilityOptions)
+  const dueCountsQuery = useDueCountsQuery(reviewDeckId, visibilityOptions)
   const deckDueCountsQuery = useDeckDueCountsQuery()
-  const analyticsSummaryQuery = useReviewAnalyticsSummaryQuery(reviewDeckId, directPathVisibilityOptions)
-  const hasCardsQuery = useHasCardsQuery(directPathVisibilityOptions)
-  const nextDueQuery = useNextDueQuery(reviewDeckId, directPathVisibilityOptions)
+  const analyticsSummaryQuery = useReviewAnalyticsSummaryQuery(reviewDeckId, visibilityOptions)
+  const hasCardsQuery = useHasCardsQuery(visibilityOptions)
   const endReviewSessionMutation = useEndFlashcardReviewSessionMutation()
   const activeCramTagFilter = reviewMode === "cram" ? cramTagFilter : undefined
   const reviewRun = useFlashcardReviewRun({
@@ -256,12 +277,16 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     (dueCountsQuery.data.due ?? 0) === 0 &&
     (dueCountsQuery.data.new ?? 0) === 0 &&
     (dueCountsQuery.data.learning ?? 0) === 0
+  const nextDueQuery = useNextDueQuery(reviewDeckId, {
+    enabled: isActive && isDueModeCaughtUp,
+    ...(visibilityOptions ?? {})
+  })
   const shouldLoadCramQueue =
     reviewMode === "cram" || (isActive && isDueModeCaughtUp)
   const cramQueueQuery = useCramQueueQuery(reviewDeckId, activeCramTagFilter, {
     enabled: shouldLoadCramQueue,
     ...(reviewMode === "cram" ? {} : { limit: CRAM_AVAILABILITY_LIMIT }),
-    ...(directPathVisibilityOptions ?? {})
+    ...(visibilityOptions ?? {})
   })
   const nextDueInfo = nextDueQuery.data
   const nextDueRelativeLabel = nextDueInfo?.nextDueAt
@@ -287,12 +312,17 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     reviewMode === "cram" && (cramQueueQuery.isLoading || cramQueueQuery.isFetching)
   const deckDashboardAnalyticsQuery = useReviewAnalyticsSummaryQuery(null, {
     enabled: isActive && !activeCard && !isReviewCardLoading && !isCramQueueLoading,
-    ...(directPathVisibilityOptions ?? {})
+    ...(visibilityOptions ?? {})
   })
+  // Gate eager Study Assistant fetch on assistantOpen (ADR-144 / A6)
   const assistantQuery = useFlashcardAssistantQuery(activeCard?.uuid, {
-    enabled: isActive && !!activeCard
+    enabled: isActive && !!activeCard && assistantOpen
   })
   const assistantRespondMutation = useFlashcardAssistantRespondMutation()
+  const isFocusReviewMode = Boolean(activeCard)
+  React.useEffect(() => {
+    onFocusModeChange?.(isActive && isFocusReviewMode)
+  }, [isActive, isFocusReviewMode, onFocusModeChange])
   const remainingReviewCount =
     reviewMode === "cram"
       ? pendingCramCards.length
@@ -318,8 +348,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     hasCardsQuery.data === true &&
     !canShowAllDeckDashboard &&
     (isDueModeCaughtUp || isCramCompletionRecoveryState)
-  const showTopBarCreateCta =
-    !activeCard && !canShowAllDeckDashboard && !isCompletionRecoveryState
+  const showTopBarCreateCta = false
   const handleDashboardReviewDeck = React.useCallback(
     (deckId: number) => {
       onReviewDeckChange(deckId)
@@ -654,20 +683,34 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
           }
         }, 10000) // 10 second undo window
 
-        const dueLabel =
-          (reviewResult.due_at
-            ? formatFlashcardRelativeTime(reviewResult.due_at)
-            : null) ??
-          t("option:flashcards.nextReviewUnknown", {
-            defaultValue: "soon"
-          })
-        const intervalLabel = formatFlashcardReviewGap(reviewResult, t)
+        if (reviewResult.queue_state === "suspended" && reviewResult.suspended_reason === "leech") {
+          message.warning(
+            t("option:flashcards.leechAutoSuspendedNotice", {
+              defaultValue:
+                "Card suspended as a leech after repeated lapses. Edit or unsuspend it in Library."
+            })
+          )
+        } else {
+          const dueLabel =
+            (reviewResult.due_at
+              ? formatFlashcardRelativeTime(reviewResult.due_at)
+              : null) ??
+            t("option:flashcards.nextReviewUnknown", {
+              defaultValue: "soon"
+            })
+          const intervalLabel = formatFlashcardReviewGap(reviewResult, t)
 
-        message.success(
-          t("option:flashcards.reviewSavedWithSchedule", {
-            defaultValue: "Saved. Next review {{due}} (next review gap: {{interval}}).",
-            due: dueLabel,
-            interval: intervalLabel
+          message.success(
+            t("option:flashcards.reviewSavedWithSchedule", {
+              defaultValue: "Saved. Next review {{due}} (next review gap: {{interval}}).",
+              due: dueLabel,
+              interval: intervalLabel
+            })
+          )
+        }
+        setLiveAnnouncement(
+          t("option:flashcards.nextCardReadyAnnouncement", {
+            defaultValue: "Rating saved. Loading next card."
           })
         )
         return true
@@ -830,30 +873,52 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     [currentDeckName, forceShowWorkspaceItems, navigate, onReviewDeckChange, reviewDeckId]
   )
 
-  // Handle undo - re-present the last reviewed card
-  const handleUndoReview = React.useCallback(() => {
+  // Handle atomic server-side undo (ADR-144) — rolls back the last review on server before re-presenting
+  const handleUndoReview = React.useCallback(async () => {
     const undoState = buildReviewUndoState(lastReviewedCard, reviewedCount)
-    if (!undoState) return
+    if (!undoState || undoReviewMutation.isPending) return
 
-    // Clear the undo state and countdown
     if (undoTimeoutRef.current) {
       window.clearTimeout(undoTimeoutRef.current)
     }
     if (undoIntervalRef.current) {
       window.clearInterval(undoIntervalRef.current)
     }
+
+    let restoredCard: Flashcard = undoState.overrideCard
+    try {
+      const undoResponse = await undoReviewMutation.mutateAsync(undoState.overrideCard.uuid)
+      if (undoResponse && typeof undoResponse === "object") {
+        const maybeEnvelope = undoResponse as { card?: Flashcard | null; uuid?: string }
+        if (maybeEnvelope.card && typeof maybeEnvelope.card.uuid === "string") {
+          restoredCard = maybeEnvelope.card
+        } else if (typeof maybeEnvelope.uuid === "string") {
+          restoredCard = undoResponse as unknown as Flashcard
+        }
+      }
+    } catch (error: unknown) {
+      reportUiError(
+        error,
+        "undoing the last rating",
+        t("option:flashcards.undoReviewFailed", {
+          defaultValue: "Could not roll back the last rating."
+        })
+      )
+      return
+    }
+
     setShowUndoButton(false)
     setUndoCountdown(0)
     setReviewedCount(undoState.nextReviewedCount)
     if (reviewMode === "cram") {
       setPracticedCramCardIds(ids => {
         const next = new Set(ids)
-        next.delete(undoState.overrideCard.uuid)
+        next.delete(restoredCard.uuid)
         return next
       })
     }
 
-    const shouldRevealOnCurrent = activeCard?.uuid === undoState.overrideCard.uuid
+    const shouldRevealOnCurrent = activeCard?.uuid === restoredCard.uuid
     if (shouldRevealOnCurrent) {
       autoRevealAnswerRef.current = false
       setShowAnswer(true)
@@ -861,14 +926,59 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     } else {
       autoRevealAnswerRef.current = true
     }
-    setLocalOverrideCard(undoState.overrideCard)
+    setLocalOverrideCard(restoredCard)
 
     message.info(
-      t("option:flashcards.undoReviewHint", {
-        defaultValue: "Rate this card again to update your response"
+      t("option:flashcards.undoReviewRestored", {
+        defaultValue: "Last rating undone. Choose a new rating."
       })
     )
-  }, [activeCard?.uuid, lastReviewedCard, reviewedCount, reviewMode, message, t])
+  }, [activeCard?.uuid, lastReviewedCard, reviewedCount, reviewMode, message, reportUiError, t, undoReviewMutation])
+
+  const handleUpdateCardStateFromReview = React.useCallback(
+    async (action: FlashcardStateAction) => {
+      if (!activeCard) return
+      try {
+        await stateMutation.mutateAsync({
+          uuid: activeCard.uuid,
+          action,
+          expectedVersion: activeCard.version
+        })
+        const actionLabel =
+          action === "suspend"
+            ? t("option:flashcards.cardSuspendedNotice", { defaultValue: "Card suspended." })
+            : action === "unsuspend"
+              ? t("option:flashcards.cardUnsuspendedNotice", { defaultValue: "Card unsuspended." })
+              : action === "bury"
+                ? t("option:flashcards.cardBuriedNotice", { defaultValue: "Card buried until tomorrow." })
+                : t("option:flashcards.cardUnburiedNotice", { defaultValue: "Card returned to queue." })
+        message.success(actionLabel)
+        setEditDrawerOpen(false)
+        setShowAnswer(false)
+        if (reviewOverrideCard) onClearOverride?.()
+        if (localOverrideCard?.uuid === activeCard.uuid) setLocalOverrideCard(null)
+      } catch (error: unknown) {
+        reportUiError(
+          error,
+          "updating card state",
+          t("option:flashcards.cardStateUpdateFailed", { defaultValue: "Failed to update card state." })
+        )
+      }
+    },
+    [activeCard, localOverrideCard?.uuid, message, onClearOverride, reportUiError, reviewOverrideCard, stateMutation, t]
+  )
+
+  const handleExitFocusReview = React.useCallback(() => {
+    setAllDeckReviewStarted(false)
+    setLocalOverrideCard(null)
+    if (reviewOverrideCard) onClearOverride?.()
+    if (reviewDeckId != null) {
+      onReviewDeckChange(undefined)
+    }
+    if (reviewMode === "cram") {
+      setReviewMode("due")
+    }
+  }, [onClearOverride, onReviewDeckChange, reviewDeckId, reviewMode, reviewOverrideCard])
 
   const renderUndoRatingAction = () => {
     if (!showUndoButton || !lastReviewedCard) return null
@@ -877,22 +987,23 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
         <Button
           type="text"
           icon={<Undo2 className="size-4" />}
-          onClick={handleUndoReview}
+          loading={undoReviewMutation.isPending}
+          onClick={() => void handleUndoReview()}
           className="text-text-muted hover:text-text min-h-11 focus:ring-2 focus:ring-primary focus:ring-offset-2"
           aria-label={t("option:flashcards.undoRatingAria", {
-            defaultValue: "Re-rate last card, {{seconds}} seconds remaining",
+            defaultValue: "Undo last rating, {{seconds}} seconds remaining",
             seconds: undoCountdown
           })}
           data-testid="flashcards-review-undo-rating"
         >
           <span className="flex items-center gap-2">
             {t("option:flashcards.undoRating", {
-              defaultValue: "Re-rate last card"
+              defaultValue: "Undo last rating"
             })}
             <span
               className="inline-flex items-center justify-center min-w-6 h-6 px-1.5 rounded-full bg-surface2 text-xs font-medium tabular-nums"
               role="timer"
-              aria-live="polite"
+              aria-live="off"
             >
               {undoCountdown}s
             </span>
@@ -938,11 +1049,19 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     cramQueueQuery.isSuccess, isCramQueueLoading, pendingCramCards.length, activeCard,
     reviewRun.isPending, activeReviewSessionId, completeReviewSession])
 
-  // Track when the answer is shown (for auto-timing)
+  // Track when the answer is shown (for auto-timing & a11y focus)
   const handleShowAnswer = React.useCallback(() => {
     setShowAnswer(true)
     answerStartTimeRef.current = Date.now()
-  }, [])
+    setLiveAnnouncement(
+      t("option:flashcards.answerRevealedAnnouncement", {
+        defaultValue: "Answer revealed. Choose a rating from 1 to 4."
+      })
+    )
+    window.requestAnimationFrame(() => {
+      answerContainerRef.current?.focus()
+    })
+  }, [t])
 
   const handleOpenEdit = React.useCallback(() => {
     if (!activeCard) return
@@ -1071,9 +1190,14 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     setShowAnswer(false)
     setAssistantOpen(false)
     setEditDrawerOpen(false)
+    setBrowseDeckId(null)
     if (undoTimeoutRef.current) window.clearTimeout(undoTimeoutRef.current)
     if (undoIntervalRef.current) window.clearInterval(undoIntervalRef.current)
   }, [reviewScopeKey, reviewRun.authorityRevision])
+
+  React.useEffect(() => {
+    if (!isActive) closeCardBrowser()
+  }, [closeCardBrowser, isActive])
 
   React.useEffect(() => {
     if (reviewOverrideCard) {
@@ -1081,138 +1205,306 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     }
   }, [reviewOverrideCard])
 
-  // Keyboard shortcuts for review
+  // Keyboard shortcuts for review — disabled whenever any drawer/modal is open
   useFlashcardShortcuts({
-    enabled: isActive && !!activeCard,
+    enabled: isActive && !!activeCard && !browseOpen && !editDrawerOpen && !assistantOpen,
     showingAnswer: showAnswer,
     onFlip: handleShowAnswer,
     onRate: onSubmitReview,
     onEdit: handleOpenEdit,
-    onUndo: showUndoButton ? handleUndoReview : undefined
+    onUndo: showUndoButton ? () => void handleUndoReview() : undefined
   })
 
   return (
     <div>
-      <div
-        className={`mb-3 flex flex-wrap items-center gap-2 ${
-          activeCard ? "rounded border border-border/70 bg-surface2/60 p-2" : ""
-        }`}
-        data-testid="flashcards-review-topbar"
-      >
-        <Select
-          placeholder={t("option:flashcards.selectDeck", {
-            defaultValue: "Select deck (optional)"
-          })}
-          allowClear
-          loading={decksQuery.isLoading || directPathDecksQuery.isLoading}
-          value={reviewDeckId ?? undefined}
-          className="min-w-64 max-w-full flex-1"
-          onChange={(v) => {
-            onReviewDeckChange(v)
-            if (reviewOverrideCard) {
-              onClearOverride?.()
-            }
-          }}
-          data-testid="flashcards-review-deck-select"
-          options={availableDecks.map((d) => ({
-            label:
-              ((deckDueCountsQuery.data?.[d.id]?.due ?? 0) > 0)
-                ? t("option:flashcards.deckWithDueCount", {
-                    defaultValue: "{{deckName}} ({{count}} due)",
-                    deckName: d.name,
-                    count: deckDueCountsQuery.data?.[d.id]?.due ?? 0
-                  })
-                : d.name,
-            value: d.id
-          }))}
-        />
-        <Segmented
-          value={reviewMode}
-          onChange={(value) => {
-            setReviewMode(value as "due" | "cram")
-          }}
-          options={[
-            {
-              label: t("option:flashcards.reviewModeDueOnly", {
-                defaultValue: "Due only"
-              }),
-              value: "due"
-            },
-            {
-              label: t("option:flashcards.reviewModeCram", {
-                defaultValue: "Cram"
-              }),
-              value: "cram"
-            }
-          ]}
-          data-testid="flashcards-review-mode-toggle"
-        />
-        <Segmented
-          value={effectivePromptSide}
-          onChange={(value) => {
-            setSessionReviewPromptSide(value as DeckReviewPromptSide)
-          }}
-          disabled={isPromptSideLockedToFront}
-          options={[
-            {
-              label: t("option:flashcards.reviewPromptSideFront", {
-                defaultValue: "Front first"
-              }),
-              value: "front"
-            },
-            {
-              label: t("option:flashcards.reviewPromptSideBack", {
-                defaultValue: "Back first"
-              }),
-              value: "back"
-            }
-          ]}
-          data-testid="flashcards-review-prompt-side-toggle"
-        />
-        {reviewMode === "cram" && (
-          <>
-            <Input
-              allowClear
-              value={cramTag}
-              onChange={(event) => setCramTag(event.target.value)}
-              placeholder={t("option:flashcards.cramTagFilterPlaceholder", {
-                defaultValue: "Filter cram by tag (optional)"
-              })}
-              className="min-w-56 max-w-full flex-1"
-              data-testid="flashcards-review-cram-tag"
-            />
-            <Space size={6}>
-              <Text type="secondary" className="text-xs">
-                {t("option:flashcards.cramUpdateSchedule", {
-                  defaultValue: "Update schedule"
-                })}
-              </Text>
-              <Switch
-                checked={cramUpdatesSchedule}
-                onChange={setCramUpdatesSchedule}
-                data-testid="flashcards-review-cram-update-schedule"
-              />
-            </Space>
-          </>
-        )}
-        {showTopBarCreateCta && (
-          <Button
-            type="primary"
-            className="min-h-11"
-            onClick={onNavigateToCreate}
-            data-testid="flashcards-review-create-cta"
-          >
-            {t("option:flashcards.noDueCreateCta", { defaultValue: "Create card" })}
-          </Button>
-        )}
-      </div>
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {liveAnnouncement}
+      </span>
 
-      {onSourceReviewGenerate && onSourceReviewQuiz ? (
-        <SourceReviewDuePanel
-          isActive={isActive}
-          onSourceReviewGenerate={onSourceReviewGenerate}
-          onSourceReviewQuiz={onSourceReviewQuiz}
-        />
+      {isFocusReviewMode ? (
+        <div
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2"
+          data-testid="flashcards-focus-header"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="small"
+              icon={<ArrowLeft className="size-4" aria-hidden="true" />}
+              onClick={handleExitFocusReview}
+              data-testid="flashcards-focus-exit"
+            >
+              {t("option:flashcards.exitToDecks", { defaultValue: "Decks" })}
+            </Button>
+            <Text strong className="text-sm">
+              {currentDeckName ?? t("option:flashcards.allDecks", { defaultValue: "All decks" })}
+            </Text>
+            <Segmented
+              size="small"
+              value={reviewMode}
+              onChange={(value) => {
+                setReviewMode(value as "due" | "cram")
+              }}
+              options={[
+                {
+                  label: t("option:flashcards.reviewModeDueOnly", {
+                    defaultValue: "Due only"
+                  }),
+                  value: "due"
+                },
+                {
+                  label: t("option:flashcards.reviewModeCram", {
+                    defaultValue: "Cram"
+                  }),
+                  value: "cram"
+                }
+              ]}
+              data-testid="flashcards-review-mode-toggle"
+            />
+            <Segmented
+              size="small"
+              value={effectivePromptSide}
+              onChange={(value) => {
+                setSessionReviewPromptSide(value as DeckReviewPromptSide)
+              }}
+              disabled={isPromptSideLockedToFront}
+              options={[
+                {
+                  label: t("option:flashcards.reviewPromptSideFront", {
+                    defaultValue: "Front first"
+                  }),
+                  value: "front"
+                },
+                {
+                  label: t("option:flashcards.reviewPromptSideBack", {
+                    defaultValue: "Back first"
+                  }),
+                  value: "back"
+                }
+              ]}
+              data-testid="flashcards-review-prompt-side-toggle"
+            />
+            {reviewMode === "cram" && (
+              <>
+                <Input
+                  size="small"
+                  allowClear
+                  value={cramTag}
+                  onChange={(event) => setCramTag(event.target.value)}
+                  placeholder={t("option:flashcards.cramTagFilterPlaceholder", {
+                    defaultValue: "Filter cram by tag (optional)"
+                  })}
+                  className="w-44 max-w-full"
+                  data-testid="flashcards-review-cram-tag"
+                />
+                <Space size={4}>
+                  <Text type="secondary" className="text-xs">
+                    {t("option:flashcards.cramUpdateSchedule", {
+                      defaultValue: "Update schedule"
+                    })}
+                  </Text>
+                  <Switch
+                    size="small"
+                    aria-label={t("option:flashcards.cramUpdateSchedule", {
+                      defaultValue: "Update schedule"
+                    })}
+                    checked={cramUpdatesSchedule}
+                    onChange={setCramUpdatesSchedule}
+                    data-testid="flashcards-review-cram-update-schedule"
+                  />
+                </Space>
+              </>
+            )}
+          </div>
+          <Space wrap size="small">
+            {reviewDeckId != null && (
+              <Button
+                size="small"
+                onClick={() => setBrowseDeckId(reviewDeckId)}
+                onKeyDown={(event) => {
+                  if (event.key === " ") event.stopPropagation()
+                }}
+              >
+                {t("option:flashcards.studyPackBrowseCards", { defaultValue: "Browse cards" })}
+              </Button>
+            )}
+            <Button
+              size="small"
+              icon={<Clock className="size-3.5" aria-hidden="true" />}
+              loading={stateMutation.isPending}
+              onClick={() => void handleUpdateCardStateFromReview("bury")}
+              data-testid="flashcards-focus-bury"
+            >
+              {t("option:flashcards.buryShort", { defaultValue: "Bury" })}
+            </Button>
+            <Button
+              size="small"
+              icon={<PauseCircle className="size-3.5" aria-hidden="true" />}
+              loading={stateMutation.isPending}
+              onClick={() => void handleUpdateCardStateFromReview("suspend")}
+              data-testid="flashcards-focus-suspend"
+            >
+              {t("option:flashcards.suspendShort", { defaultValue: "Suspend" })}
+            </Button>
+            {activeReviewSessionId != null && (
+              <Button
+                size="small"
+                loading={reviewRun.isPending}
+                onClick={async () => {
+                  await completeReviewSession("manual")
+                  message.success(
+                    t("option:flashcards.sessionEndedNotice", {
+                      defaultValue: "Study session saved."
+                    })
+                  )
+                }}
+                data-testid="flashcards-review-end-session"
+              >
+                {t("option:flashcards.endSession", { defaultValue: "End Session" })}
+              </Button>
+            )}
+          </Space>
+        </div>
+      ) : (
+        <div
+          className="mb-3 flex flex-wrap items-center gap-2"
+          data-testid="flashcards-review-topbar"
+        >
+          <Select
+            placeholder={t("option:flashcards.selectDeck", {
+              defaultValue: "Select deck (optional)"
+            })}
+            allowClear
+            loading={decksQuery.isLoading || directPathDecksQuery.isLoading}
+            value={reviewDeckId ?? undefined}
+            className="min-w-64 max-w-full flex-1"
+            onChange={(v) => {
+              onReviewDeckChange(v)
+              if (reviewOverrideCard) {
+                onClearOverride?.()
+              }
+            }}
+            data-testid="flashcards-review-deck-select"
+            options={availableDecks.map((d) => ({
+              label:
+                ((deckDueCountsQuery.data?.[d.id]?.total ?? 0) > 0)
+                  ? t("option:flashcards.deckWithDueCount", {
+                      defaultValue: "{{deckName}} ({{count}} ready)",
+                      deckName: d.name,
+                      count: deckDueCountsQuery.data?.[d.id]?.total ?? 0
+                    })
+                  : d.name,
+              value: d.id
+            }))}
+          />
+          {isActive && reviewDeckId != null ? (
+            <Button
+              onClick={() => setBrowseDeckId(reviewDeckId)}
+              onKeyDown={(event) => {
+                if (event.key === " ") event.stopPropagation()
+              }}
+            >
+              {t("option:flashcards.studyPackBrowseCards", { defaultValue: "Browse cards" })}
+            </Button>
+          ) : null}
+          <Segmented
+            value={reviewMode}
+            onChange={(value) => {
+              setReviewMode(value as "due" | "cram")
+            }}
+            options={[
+              {
+                label: t("option:flashcards.reviewModeDueOnly", {
+                  defaultValue: "Due only"
+                }),
+                value: "due"
+              },
+              {
+                label: t("option:flashcards.reviewModeCram", {
+                  defaultValue: "Cram"
+                }),
+                value: "cram"
+              }
+            ]}
+            data-testid="flashcards-review-mode-toggle"
+          />
+          <Segmented
+            value={effectivePromptSide}
+            onChange={(value) => {
+              setSessionReviewPromptSide(value as DeckReviewPromptSide)
+            }}
+            disabled={isPromptSideLockedToFront}
+            options={[
+              {
+                label: t("option:flashcards.reviewPromptSideFront", {
+                  defaultValue: "Front first"
+                }),
+                value: "front"
+              },
+              {
+                label: t("option:flashcards.reviewPromptSideBack", {
+                  defaultValue: "Back first"
+                }),
+                value: "back"
+              }
+            ]}
+            data-testid="flashcards-review-prompt-side-toggle"
+          />
+          {reviewMode === "cram" && (
+            <>
+              <Input
+                allowClear
+                value={cramTag}
+                onChange={(event) => setCramTag(event.target.value)}
+                placeholder={t("option:flashcards.cramTagFilterPlaceholder", {
+                  defaultValue: "Filter cram by tag (optional)"
+                })}
+                className="min-w-56 max-w-full flex-1"
+                data-testid="flashcards-review-cram-tag"
+              />
+              <Space size={6}>
+                <Text type="secondary" className="text-xs">
+                  {t("option:flashcards.cramUpdateSchedule", {
+                    defaultValue: "Update schedule"
+                  })}
+                </Text>
+                <Switch
+                  aria-label={t("option:flashcards.cramUpdateSchedule", {
+                    defaultValue: "Update schedule"
+                  })}
+                  checked={cramUpdatesSchedule}
+                  onChange={setCramUpdatesSchedule}
+                  data-testid="flashcards-review-cram-update-schedule"
+                />
+              </Space>
+            </>
+          )}
+        </div>
+      )}
+
+      <StudyPackCardBrowser
+        deckId={reviewDeckId}
+        deckName={currentDeckName}
+        open={browseOpen}
+        onClose={closeCardBrowser}
+      />
+
+      {!isFocusReviewMode && onSourceReviewGenerate && onSourceReviewQuiz ? (
+        <div className="space-y-1">
+          <SourceReviewDuePanel
+            isActive={isActive}
+            onSourceReviewGenerate={onSourceReviewGenerate}
+            onSourceReviewQuiz={onSourceReviewQuiz}
+          />
+          {onNavigateToReviewPlans && (
+            <div className="mb-3 flex justify-end">
+              <Button type="link" size="small" onClick={onNavigateToReviewPlans}>
+                {t("option:flashcards.manageReviewPlansLink", {
+                  defaultValue: "Manage all source review plans"
+                })}
+              </Button>
+            </div>
+          )}
+        </div>
       ) : null}
 
       {isCramMode && cramQueueQuery.isError && (
@@ -1296,14 +1588,18 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
           }}
           onOpenScheduler={onNavigateToSchedulerDeck}
           onExportDeck={onNavigateToExportDeck}
+          onDeleteDeck={onDeleteDeck}
+          onShareDeck={onShareDeck}
         />
       )}
 
-      <ReviewAnalyticsSummary
-        summary={analyticsSummaryQuery.data}
-        isLoading={analyticsSummaryQuery.isLoading}
-        selectedDeckId={reviewDeckId ?? null}
-      />
+      {!isFocusReviewMode && (
+        <ReviewAnalyticsSummary
+          summary={analyticsSummaryQuery.data}
+          isLoading={analyticsSummaryQuery.isLoading}
+          selectedDeckId={reviewDeckId ?? null}
+        />
+      )}
 
       {remainingReviewCount > 0 && (
         <ReviewProgress
@@ -1318,7 +1614,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
       )}
 
       {activeCard ? (
-        <Card data-testid="flashcards-review-active-card">
+        <Card data-testid="flashcards-review-active-card" className="mx-auto max-w-3xl">
           <div className="flex flex-col gap-3">
             <div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1332,6 +1628,12 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                     {activeSchedulerLabel}
                   </Tag>
                 )}
+                {activeCard.scheduler_type === "fsrs" &&
+                  (activeCard.stability != null || activeCard.fsrs_state) && (
+                    <Tag color="geekblue" data-testid="flashcards-review-fsrs-metrics">
+                      {`S ${(activeCard.stability ?? activeCard.fsrs_state?.stability ?? 0).toFixed(1)}d · D ${(activeCard.difficulty ?? activeCard.fsrs_state?.difficulty ?? 0).toFixed(1)}`}
+                    </Tag>
+                  )}
                 {activeCard.tags?.map((tag) => (
                   <Tag key={tag}>{tag}</Tag>
                 ))}
@@ -1348,7 +1650,11 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                     }
                   >
                     {activeCardSource.href ? (
-                      <a href={activeCardSource.href}>{activeCardSource.label}</a>
+                      inRouterContext && activeCardSource.href.startsWith("/") ? (
+                        <SafeFlashcardLink to={activeCardSource.href}>{activeCardSource.label}</SafeFlashcardLink>
+                      ) : (
+                        <a href={activeCardSource.href}>{activeCardSource.label}</a>
+                      )
                     ) : (
                       activeCardSource.label
                     )}
@@ -1375,11 +1681,11 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
               </div>
             </div>
 
-            <div>
-              <Title level={5} className="!mb-2">
+            <div ref={promptContainerRef} tabIndex={-1} className="focus:outline-none">
+              <h2 className="mb-2 text-sm font-semibold text-text-muted">
                 {promptLabel}
-              </Title>
-              <div className="rounded border border-border bg-surface p-3 text-sm text-text">
+              </h2>
+              <div className="rounded border border-border bg-surface p-4 text-sm text-text">
                 <MarkdownWithBoundary
                   content={promptContent}
                   size="sm"
@@ -1389,11 +1695,11 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
             </div>
 
             {showAnswer && (
-              <div>
-                <Title level={5} className="!mb-2">
+              <div ref={answerContainerRef} tabIndex={-1} className="focus:outline-none">
+                <h2 className="mb-2 text-sm font-semibold text-text-muted">
                   {answerLabel}
-                </Title>
-                <div className="rounded border border-border bg-surface p-3 text-sm text-text">
+                </h2>
+                <div className="rounded border border-border bg-surface p-4 text-sm text-text">
                   <MarkdownWithBoundary
                     content={answerContent}
                     size="sm"
@@ -1412,24 +1718,30 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
               </div>
             )}
 
-            <div className="relative flex flex-col gap-2">
-              <div>
-                <Button
-                  type="default"
-                  icon={<HelpCircle className="size-4" />}
-                  onClick={() => setAssistantOpen((open) => !open)}
-                  aria-expanded={assistantOpen}
-                  data-testid="flashcards-review-assistant-toggle"
-                >
-                  {assistantOpen
-                    ? t("option:flashcards.hideReviewHelp", {
-                        defaultValue: "Hide help"
-                      })
-                    : t("option:flashcards.needReviewHelp", {
-                        defaultValue: "Need help?"
-                      })}
-                </Button>
-              </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Button
+                type="default"
+                icon={<HelpCircle className="size-4" />}
+                onClick={() => setAssistantOpen(true)}
+                aria-expanded={assistantOpen}
+                data-testid="flashcards-review-assistant-toggle"
+              >
+                {t("option:flashcards.needReviewHelp", {
+                  defaultValue: "Need help?"
+                })}
+              </Button>
+            </div>
+
+            <Drawer
+              placement="right"
+              styles={{ wrapper: FLASHCARDS_DRAWER_WRAPPER_STYLE }}
+              open={assistantOpen}
+              onClose={() => setAssistantOpen(false)}
+              title={t("option:flashcards.studyAssistantTitle", {
+                defaultValue: "Study assistant"
+              })}
+              destroyOnClose={false}
+            >
               {assistantOpen && (
                 <FlashcardStudyAssistantPanel
                   key={activeCard.uuid}
@@ -1444,25 +1756,10 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                   isResponding={assistantRespondMutation.isPending}
                   onReloadContext={() => assistantQuery.refetch()}
                   onRespond={handleAssistantRespond}
-                  defaultExpanded={showAnswer}
+                  defaultExpanded
                 />
               )}
-            </div>
-
-            {activeReviewSessionId != null && (
-              <div className="flex justify-end">
-                <Button
-                  type="default"
-                  loading={reviewRun.isPending}
-                  onClick={() => {
-                    void completeReviewSession("manual")
-                  }}
-                  data-testid="flashcards-review-end-session"
-                >
-                  End Session
-                </Button>
-              </div>
-            )}
+            </Drawer>
 
             <div className="mt-2 flex flex-col gap-3">
               {!showAnswer ? (
@@ -1474,6 +1771,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                   >
                     <Button
                       type="primary"
+                      className="min-h-12 w-full sm:w-auto sm:self-center sm:px-10"
                       onClick={handleShowAnswer}
                       data-testid="flashcards-review-show-answer"
                       aria-label={t("option:flashcards.shortcutFlipAria", {
@@ -1529,38 +1827,41 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                         defaultValue: "How well did you remember this card?"
                       })}
                     </Text>
-                    <div className="flex flex-wrap gap-2 justify-center" role="group" aria-label={t("option:flashcards.ratingGroup", { defaultValue: "Rating options" })}>
-                      {ratingOptions.map((opt) => {
-                        const Icon = opt.icon
-                        return (
-                          <Tooltip
-                            key={opt.value}
-                            title={`${opt.description} (${opt.key})`}
-                          >
-                            <Button
-                              onClick={() => onSubmitReview(opt.value)}
-                              aria-label={`${opt.label}: ${opt.description} Press ${opt.key}`}
-                              className={`${opt.bgClass} ${opt.primary ? "!px-6" : ""} min-h-11 focus:ring-2 focus:ring-offset-2 focus:ring-current focus:outline-none`}
-                              data-testid={`flashcards-review-rate-${opt.key}`}
+                    <div className="sticky bottom-0 z-10 -mx-2 bg-surface/95 px-2 py-2 sm:static sm:mx-0 sm:bg-transparent sm:p-0">
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="group" aria-busy={reviewRun.isRating} aria-label={t("option:flashcards.ratingGroup", { defaultValue: "Rating options" })}>
+                        {ratingOptions.map((opt) => {
+                          const Icon = opt.icon
+                          return (
+                            <Tooltip
+                              key={opt.value}
+                              title={`${opt.description} (${opt.key})`}
                             >
-                              <div className="flex flex-col items-center gap-0.5">
-                                {/* Larger icons (24px) for colorblind accessibility */}
-                                <Icon className="size-6" aria-hidden="true" />
-                                <span className="font-medium">
-                                  {opt.label}
-                                  {/* Keyboard shortcut badge for additional visual differentiation */}
-                                  <span className="ml-1.5 inline-flex items-center justify-center w-5 h-5 rounded text-xs font-bold bg-black/20">
-                                    {opt.key}
+                              <Button
+                                disabled={reviewRun.isRating}
+                                onClick={() => onSubmitReview(opt.value)}
+                                aria-label={`${opt.label}: ${opt.description} Press ${opt.key}`}
+                                className={`${opt.bgClass} h-auto min-h-12 w-full py-2 focus:ring-2 focus:ring-offset-2 focus:ring-current focus:outline-none`}
+                                data-testid={`flashcards-review-rate-${opt.key}`}
+                              >
+                                <div className="flex flex-col items-center gap-0.5">
+                                  {/* Larger icons (24px) for colorblind accessibility */}
+                                  <Icon className="size-6" aria-hidden="true" />
+                                  <span className="font-medium">
+                                    {opt.label}
+                                    {/* Keyboard shortcut badge for additional visual differentiation */}
+                                    <span className="ml-1.5 inline-flex items-center justify-center w-5 h-5 rounded text-xs font-bold bg-black/20">
+                                      {opt.key}
+                                    </span>
                                   </span>
-                                </span>
-                                <span className="text-xs opacity-80">
-                                  {opt.interval}
-                                </span>
-                              </div>
-                            </Button>
-                          </Tooltip>
-                        )
-                      })}
+                                  <span className="text-xs opacity-80">
+                                    {opt.interval}
+                                  </span>
+                                </div>
+                              </Button>
+                            </Tooltip>
+                          )
+                        })}
+                      </div>
                     </div>
                     {reviewFailure && (
                       <Alert
@@ -1635,22 +1936,22 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                       <div className="rounded border border-border bg-surface p-2 text-xs text-text-muted">
                         <Text className="block text-xs">
                           {t("option:flashcards.ratingMapAgain", {
-                            defaultValue: "Again = 0: forgot it, repeat very soon."
+                            defaultValue: "Again (1): Forgot it — repeat soon."
                           })}
                         </Text>
                         <Text className="block text-xs">
                           {t("option:flashcards.ratingMapHard", {
-                            defaultValue: "Hard = 2: remembered with strain, keep gap short."
+                            defaultValue: "Hard (2): Remembered with effort — shorter review gap."
                           })}
                         </Text>
                         <Text className="block text-xs">
                           {t("option:flashcards.ratingMapGood", {
-                            defaultValue: "Good = 3: normal recall, use the default schedule step."
+                            defaultValue: "Good (3): Normal recall — standard spaced interval."
                           })}
                         </Text>
                         <Text className="block text-xs">
                           {t("option:flashcards.ratingMapEasy", {
-                            defaultValue: "Easy = 5: effortless recall, jump to a longer gap."
+                            defaultValue: "Easy (4): Effortless recall — longest interval jump."
                           })}
                         </Text>
                       </div>
@@ -1855,7 +2156,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                   {/* Celebratory state with session stats */}
                   {reviewedCount > 0 && (
                     <div className="text-center mb-3">
-                      <Text className="text-4xl">🎉</Text>
+                      <Text className="text-4xl" aria-hidden="true">🎉</Text>
                       <div className="mt-2">
                         <Text strong className="text-lg">
                           {isCramMode
@@ -2002,6 +2303,11 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
       )}
       {selectedStudySessionId != null && (
         <div className="mt-4">
+          <div className="mb-2 flex justify-end">
+            <Button size="small" onClick={() => setSelectedStudySessionId(null)}>
+              {t("common:close", { defaultValue: "Close session summary" })}
+            </Button>
+          </div>
           <StudySuggestionsPanel
             anchorType="flashcard_review_session"
             anchorId={selectedStudySessionId}
@@ -2009,30 +2315,35 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
           />
         </div>
       )}
-      <div className="mt-4">
-        <RecentStudySessions
-          deckId={reviewDeckId ?? null}
-          decks={availableDecks}
-          selectedSessionId={selectedStudySessionId}
-          onOpenSession={(sessionId) => {
-            setSelectedStudySessionId(sessionId)
-          }}
-          isActive={isActive}
-        />
-      </div>
+      {!isFocusReviewMode && hasCardsQuery.data !== false && (
+        <div className="mt-4">
+          <RecentStudySessions
+            deckId={reviewDeckId ?? null}
+            decks={availableDecks}
+            selectedSessionId={selectedStudySessionId}
+            onOpenSession={(sessionId) => {
+              setSelectedStudySessionId((prev) => (prev === sessionId ? null : sessionId))
+            }}
+            isActive={isActive}
+          />
+        </div>
+      )}
       <FlashcardEditDrawer
         open={editDrawerOpen}
         onClose={() => setEditDrawerOpen(false)}
         card={activeCard ?? null}
         onSave={handleSaveEdit}
         onDelete={handleDeleteFromReview}
+        confirmDelete
         onResetScheduling={handleResetSchedulingFromReview}
+        onUpdateState={handleUpdateCardStateFromReview}
         isLoading={
           updateMutation.isPending ||
           deleteMutation.isPending ||
-          resetSchedulingMutation.isPending
+          resetSchedulingMutation.isPending ||
+          stateMutation.isPending
         }
-        decks={decksQuery.data || []}
+        decks={availableDecks}
         decksLoading={decksQuery.isLoading}
       />
     </div>

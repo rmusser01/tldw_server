@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({
   afterRead: null as (() => void) | null,
   writes: vi.fn(),
 }));
-function collection<T>(input: () => T[]) {
+function collection<T>(input: () => T[], keyOf?: (row: T) => unknown) {
   let select = input;
   const api = {
     reverse() {
@@ -51,6 +51,13 @@ function collection<T>(input: () => T[]) {
       const result = select();
       state.afterRead?.();
       return result.length ? structuredClone(result[result.length - 1]) : undefined;
+    },
+    async lastKey() {
+      if (state.fail) throw new Error("storage unavailable");
+      if (!keyOf) throw new Error("Missing test index");
+      const rows = select();
+      state.afterRead?.();
+      return rows.length ? keyOf(rows[rows.length - 1]) : undefined;
     },
     async each(callback: (row: T) => void) {
       if (state.fail) throw new Error("storage unavailable");
@@ -115,6 +122,7 @@ function table<T extends { id: string }>(rows: () => T[]) {
               return (includeLower ? low >= 0 : low > 0) && (includeUpper ? high <= 0 : high < 0);
             })
             .sort(byIndexThenPrimaryKey(field as string)),
+          row => indexValue(row, field as string),
         ),
       above: (value: unknown) =>
         collection(() =>

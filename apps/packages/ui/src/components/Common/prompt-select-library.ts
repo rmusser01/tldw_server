@@ -80,21 +80,27 @@ export const matchesServerPromptSearch = (
 }
 
 export type ServerPromptApplication =
-  | { kind: "system"; content: string }
+  | { kind: "system"; content: string; userContent?: string }
   | { kind: "quick"; content: string }
   | { kind: "empty" }
 
 /**
- * Decide how a server prompt applies, using the same rule as a pulled local
- * copy: a prompt with system text is a system prompt, otherwise a quick prompt.
+ * Decide how a server prompt applies, preserving both system and user prompts
+ * when a dual prompt is selected.
  */
 export const resolveServerPromptApplication = (detail: {
   system_prompt?: string | null
   user_prompt?: string | null
 }): ServerPromptApplication => {
   const systemText = detail.system_prompt ?? ""
-  if (systemText.trim()) return { kind: "system", content: systemText }
   const userText = detail.user_prompt ?? ""
+  if (systemText.trim()) {
+    return {
+      kind: "system",
+      content: systemText,
+      ...(userText.trim() ? { userContent: userText } : {})
+    }
+  }
   if (userText.trim()) return { kind: "quick", content: userText }
   return { kind: "empty" }
 }

@@ -13,6 +13,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.exceptions import AdapterError
+from tldw_Server_API.app.core.LLM_Calls.provider_results import OUTPUT_REFUSAL_TEXT, content_filter_refusal
 from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Workflows.adapters._common import extract_openai_content
@@ -186,8 +187,9 @@ async def run_llm_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
     call_args = {k: v for k, v in call_args.items() if v is not None}
 
     if stream:
-        stream_iter = await perform_chat_api_call_async(**call_args)
+        stream_iter = await perform_chat_api_call_async(**call_args, llm_surface="workflows.step")
         text = ""
+        ours = False  # the output hook's refusal delta was seen (wording by origin)
         async for line in stream_iter:
             if not line:
                 continue
@@ -208,6 +210,9 @@ async def run_llm_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
                     if choices:
                         delta = choices[0].get("delta") or {}
                         chunk = delta.get("content")
+                        ours = ours or chunk == OUTPUT_REFUSAL_TEXT
+                        if choices[0].get("finish_reason") == "content_filter":
+                            raise content_filter_refusal(ours=ours)  # refused: the step fails, no text is its output
                         if isinstance(chunk, str) and chunk:
                             text += chunk
                             try:
@@ -220,7 +225,7 @@ async def run_llm_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
             text += raw
         return {"text": text, "streamed": True}
 
-    response = await perform_chat_api_call_async(**call_args)
+    response = await perform_chat_api_call_async(**call_args, llm_surface="workflows.step")
     text = extract_openai_content(response) or ""
     out: dict[str, Any] = {"text": text}
     metadata: dict[str, Any] = {}
@@ -291,6 +296,7 @@ async def run_llm_with_tools_adapter(config: dict[str, Any], context: dict[str, 
                 return {"__status__": "cancelled"}
 
             response = await perform_chat_api_call_async(
+                llm_surface="workflows.step",
                 messages=messages,
                 api_provider=provider,
                 model=model,
@@ -400,6 +406,7 @@ async def run_llm_compare_adapter(config: dict[str, Any], context: dict[str, Any
             try:
                 messages = [{"role": "user", "content": prompt}]
                 response = await perform_chat_api_call_async(
+                    llm_surface="workflows.step",
                     messages=messages,
                     api_provider=provider,
                     model=model,
@@ -492,6 +499,7 @@ Provide specific, actionable feedback."""
 
         messages = [{"role": "user", "content": critique_prompt}]
         response = await perform_chat_api_call_async(
+            llm_surface="workflows.step",
             messages=messages,
             api_provider=provider,
             model=model,
@@ -515,6 +523,7 @@ Revise the content to address the critique while maintaining the original intent
 
             messages = [{"role": "user", "content": revise_prompt}]
             response = await perform_chat_api_call_async(
+                llm_surface="workflows.step",
                 messages=messages,
                 api_provider=provider,
                 model=model,

@@ -7,6 +7,7 @@ Implements speaker identification using vector embeddings approach.
 # Imports
 import contextlib
 import importlib.util
+import re
 import threading
 import time
 from enum import Enum
@@ -356,15 +357,32 @@ class DiarizationService:
         logger.info("Initializing DiarizationService...")
 
         # Use provided config loader or default
-        if config_loader is None:
-            config_loader = self._default_config_loader
-
-        # Load configuration
-        self.config = config_loader()
+        self.config = (config_loader or self._default_config_loader)()
+        # Correct the contradictory window in previously shipped disk profiles
+        # only when the caller inherits both settings.
+        if (config_loader is None
+                and not {'segment_duration', 'max_segment_duration'}.intersection(config or {})
+                and (self.config.get('segment_duration'), self.config.get('max_segment_duration')) == (30.0, 3.0)):
+            self.config['segment_duration'] = DEFAULT_SEGMENT_DURATION
 
         # Override with provided config
         if config:
             self.config.update(config)
+
+        logger.debug(f"Diarization service configuration: {self.config}")
+
+        # Validate configuration
+        self._validate_config(self.config)
+
+        # Model storage (lazy loaded)
+        self._vad_model = None
+        self._vad_utils = None
+        self._embedding_model = None
+        self._model_lock = threading.RLock()
+
+        # Check availability (without importing)
+        # Public attribute - can be accessed directly by callers
+        self.is_available = self._check_availability()
 
     async def propose_human_edit_boundaries(
         self,
@@ -426,21 +444,6 @@ class DiarizationService:
         except _DIARIZATION_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to propose edit boundaries: {e}")
             raise
-
-        logger.debug(f"Diarization service configuration: {self.config}")
-
-        # Validate configuration
-        self._validate_config(self.config)
-
-        # Model storage (lazy loaded)
-        self._vad_model = None
-        self._vad_utils = None
-        self._embedding_model = None
-        self._model_lock = threading.RLock()
-
-        # Check availability (without importing)
-        # Public attribute - can be accessed directly by callers
-        self.is_available = self._check_availability()
 
     def _check_availability(self) -> bool:
         """Check if all required dependencies are available."""
@@ -608,8 +611,9 @@ class DiarizationService:
 
         # Embedding device validation
         valid_devices = [e.value for e in EmbeddingDevice]
-        if config['embedding_device'] not in valid_devices:
-            raise ValueError(f"embedding_device must be one of {valid_devices}")
+        device = config['embedding_device']
+        if device not in valid_devices and not (isinstance(device, str) and re.fullmatch(r'cuda:[0-9]+', device)):
+            raise ValueError(f"embedding_device must be one of {valid_devices} or cuda:<index>")
 
         # Clustering method validation
         valid_methods = [m.value for m in ClusteringMethod]
@@ -1044,154 +1048,66 @@ class DiarizationService:
                 logger.warning("onnxruntime or NumPy unavailable; using fallback full-span for diarization VAD")
                 return _fallback_full_span()
 
+            from .silero_frames import UnsupportedSignature, load_predictor, probability_spans
+
             try:
-                # Convert waveform to 1-D float32 numpy array
-                if hasattr(waveform, "detach") and hasattr(waveform, "cpu"):
-                    try:
-                        audio_np = waveform.detach().cpu().numpy().astype("float32")
-                    except _DIARIZATION_NONCRITICAL_EXCEPTIONS:
-                        audio_np = np_mod.asarray(waveform, dtype=np_mod.float32).reshape(-1)
-                else:
-                    audio_np = np_mod.asarray(waveform, dtype=np_mod.float32).reshape(-1)
-
-                if audio_np.ndim != 1:
-                    audio_np = audio_np.reshape(-1)
-
-                model_path_cfg = self.config.get('onnx_model_path') or "models/silero_vad/silero_vad_v6.onnx"
-                model_path = Path(model_path_cfg).expanduser()
-                if not model_path.is_absolute():
-                    model_path = (Path.cwd() / model_path).resolve()
-                if not model_path.is_file():
-                    logger.warning(f"Silero ONNX VAD model not found at {model_path}; using fallback full-span")
-                    return _fallback_full_span()
-
-                session = ort.InferenceSession(str(model_path), providers=ort.get_available_providers())
-                input_meta = session.get_inputs()[0]
-                input_name = input_meta.name
-
-                # Common Silero layout is [batch, channels, samples]; accept 2D or 3D as well.
-                if len(input_meta.shape) == 3:
-                    audio_in = audio_np.reshape(1, 1, -1)
-                elif len(input_meta.shape) == 2:
-                    audio_in = audio_np.reshape(1, -1)
-                else:
-                    # Some ONNX exports use dynamic dimensions (None) for one or
-                    # more axes. In those cases, reshaping to input_meta.shape
-                    # would fail. Fall back to a simple [batch, samples] layout.
-                    audio_in = audio_np.reshape(1, -1)
-
-                outputs = session.run(None, {input_name: audio_in})
-                if not outputs:
-                    logger.debug("ONNX VAD session returned no outputs; using fallback full-span")
-                    return _fallback_full_span()
-
-                probs = np_mod.asarray(outputs[0]).reshape(-1)
-                if probs.size == 0:
-                    logger.debug("ONNX VAD returned empty probability array; using fallback full-span")
-                    return _fallback_full_span()
-
-                # Derive window size from total samples and probability frames.
-                num_frames = int(probs.size)
-                window_size_samples = max(1, int(len(audio_np) / num_frames))
-
-                threshold = float(self.config.get('vad_threshold', DEFAULT_VAD_THRESHOLD))
-                min_silence_secs = float(self.config.get('vad_min_silence_duration', 0.25))
-                speech_pad_ms = int(self.config.get('speech_pad_ms', 400))
-                min_silence_frames = max(1, int((min_silence_secs * sample_rate) / window_size_samples))
-                pad_samples = int((speech_pad_ms / 1000.0) * sample_rate)
-
-                speech_timestamps: list[dict[str, float]] = []
-                in_speech = False
-                start_frame = 0
-                silence_run = 0
-
-                for idx, p in enumerate(probs):
-                    if p >= threshold:
-                        if not in_speech:
-                            in_speech = True
-                            start_frame = idx
-                        silence_run = 0
-                    else:
-                        if in_speech:
-                            silence_run += 1
-                            if silence_run >= min_silence_frames:
-                                # Close current speech region
-                                end_frame = max(start_frame, idx - silence_run)
-                                start_sample = max(0, start_frame * window_size_samples - pad_samples)
-                                end_sample = min(len(audio_np), (end_frame + 1) * window_size_samples + pad_samples)
-                                if end_sample > start_sample:
-                                    speech_timestamps.append({
-                                        'start': float(start_sample) / sample_rate,
-                                        'end': float(end_sample) / sample_rate,
-                                    })
-                                in_speech = False
-                                silence_run = 0
-
-                # Flush trailing region if still in speech
-                if in_speech:
-                    start_sample = max(0, start_frame * window_size_samples - pad_samples)
-                    end_sample = len(audio_np)
-                    if end_sample > start_sample:
-                        speech_timestamps.append({
-                            'start': float(start_sample) / sample_rate,
-                            'end': float(end_sample) / sample_rate,
-                        })
-
-                if not speech_timestamps:
-                    logger.debug("ONNX VAD produced no speech regions; using fallback full-span")
-                    return _fallback_full_span()
-
-                return speech_timestamps
-
-            except _DIARIZATION_NONCRITICAL_EXCEPTIONS as outer_onnx:
-                logger.warning(f"ONNX-based VAD detection failed: {outer_onnx}; using fallback full-span")
+                model_path = self.config.get("onnx_model_path") or "models/silero_vad/silero_vad_v6.onnx"
+                predictor = load_predictor(ort, Path(model_path).expanduser().resolve(), sample_rate)
+                if hasattr(waveform, "detach"):
+                    waveform = waveform.detach().cpu().numpy()
+                return probability_spans(
+                    predictor, np_mod.asarray(waveform, dtype=np_mod.float32).reshape(-1), sample_rate,
+                    float(self.config.get("vad_threshold", DEFAULT_VAD_THRESHOLD)),
+                    float(self.config.get("vad_min_silence_duration", 0.25)),
+                    int(self.config.get("speech_pad_ms", 400)),
+                )
+            except UnsupportedSignature as exc:
+                if not allow_fallback:
+                    raise DiarizationError("unsupported_onnx_signature") from exc
+                logger.warning("ONNX Silero unavailable reason=unsupported_onnx_signature")
+                return _fallback_full_span()
+            except _DIARIZATION_NONCRITICAL_EXCEPTIONS as exc:
+                logger.warning("ONNX Silero detection failed error_type={}", type(exc).__name__)
                 return _fallback_full_span()
 
         try:
             # Ensure VAD model is loaded
             if not self._vad_model:
-                self._load_vad_model()
-
-            # Validate VAD utilities are loaded
-            if not self._vad_utils or 'get_speech_timestamps' not in self._vad_utils:
-                logger.debug("VAD utilities missing get_speech_timestamps; using fallback")
-                return _fallback_full_span()
-
-            if streaming and 'VADIterator' in self._vad_utils:
-                # Use streaming VAD for lower memory usage
                 try:
+                    self._load_vad_model()
+                except DiarizationError:
+                    if not allow_fallback:
+                        raise
+                    return _fallback_full_span()
+
+            speech_timestamps: list[dict]
+            if streaming and self._vad_utils and 'VADIterator' in self._vad_utils:
+                try:
+                    from copy import deepcopy
+
+                    from .silero_frames import iterator_spans
+
                     VADIterator = self._get_vad_utility('VADIterator')
                     vad_iterator = VADIterator(
-                        model=self._vad_model,
+                        model=deepcopy(self._vad_model) if hasattr(self._vad_model, "reset_states") else self._vad_model,
                         threshold=self.config['vad_threshold'],
                         sampling_rate=sample_rate,
                         min_silence_duration_ms=int(self.config['vad_min_silence_duration'] * 1000),
                         speech_pad_ms=int(self.config.get('vad_speech_pad_ms', 30))
                     )
 
-                    # Process in chunks for streaming
-                    chunk_size = int(sample_rate * 10)  # 10 second chunks
-                    speech_timestamps = []
-
-                    for i in range(0, len(waveform), chunk_size):
-                        chunk = waveform[i:i + chunk_size]
-                        speech_dict = vad_iterator(chunk, return_seconds=False)
-
-                        if speech_dict:
-                            # Adjust timestamps for chunk offset
-                            for ts in speech_dict.get('speech_timestamps', []):
-                                ts['start'] = ts['start'] + i
-                                ts['end'] = ts['end'] + i
-                                speech_timestamps.append(ts)
-
-                    # Reset iterator
-                    vad_iterator.reset_states()
+                    speech_timestamps = iterator_spans(vad_iterator, waveform, sample_rate)
 
                 except _DIARIZATION_NONCRITICAL_EXCEPTIONS as e:
                     logger.warning(f"Streaming VAD failed, falling back to standard VAD: {e}")
                     streaming = False
 
+            else:
+                streaming = False
+
             if not streaming:
+                if not self._vad_utils or 'get_speech_timestamps' not in self._vad_utils:
+                    return _fallback_full_span()
                 # Standard (non-streaming) VAD
                 # Get the speech detection function using safe getter
                 get_speech_timestamps = self._get_vad_utility('get_speech_timestamps')
@@ -1635,26 +1551,18 @@ class DiarizationService:
             # Can't check without numpy, assume multiple speakers
             return False
 
-        sklearn_modules = _lazy_import_sklearn()
-        if not sklearn_modules or 'normalize' not in sklearn_modules:
-            # Can't normalize without sklearn, assume multiple speakers
-            return False
-
         try:
-            # Ensure embeddings are normalized
-            normalize = sklearn_modules['normalize']
-            normalized = normalize(embeddings, axis=1, norm='l2')
-
-            # Compute pairwise cosine similarities
-            similarities = normalized @ normalized.T
-
-            # Calculate average similarity (excluding diagonal)
             n = len(embeddings)
-            if n <= 1:
-                return True  # Single embedding is single speaker
+            if n < 2:
+                return n == 1
 
-            # Sum all similarities minus diagonal, divide by number of pairs
-            avg_similarity = (similarities.sum() - n) / (n * (n - 1))
+            # Clustering already normalized the rows. The sum of their pairwise
+            # dot products equals the squared length of the feature sum.
+            # Subtract one per row, including zero vectors, as before.
+            feature_sum = np.sum(embeddings, axis=0, dtype=np.float64)
+            avg_similarity = (feature_sum @ feature_sum - n) / (n * (n - 1))
+            # Rounded float32 unit vectors can yield a cosine just above 1.
+            avg_similarity = min(avg_similarity, 1.0)
 
             logger.debug(f"Average cosine similarity: {avg_similarity:.3f}, threshold: {threshold}")
 
@@ -1700,37 +1608,52 @@ class DiarizationService:
             diarization_segments: list[dict],
             transcription_segments: list[dict]
     ) -> list[dict]:
-        """Align diarization results with transcription segments."""
-        aligned = []
+        """Assign the longest overlapping speaker turn to each transcript segment."""
+        aligned = list(transcription_segments)
+        if not diarization_segments or not transcription_segments:
+            return aligned
 
-        for trans_seg in transcription_segments:
-            # Find overlapping diarization segments
-            overlaps = []
+        # Close intervals before opening others at the same time. A pair is
+        # visited exactly once, when the later of its two intervals opens.
+        events = []
+        for is_transcript, segments in ((False, diarization_segments), (True, transcription_segments)):
+            for index, segment in enumerate(segments):
+                start, end = segment['start'], segment['end']
+                if end > start:
+                    events.append((start, True, is_transcript, index))
+                    events.append((end, False, is_transcript, index))
 
-            for diar_seg in diarization_segments:
-                # Check for overlap
-                overlap_start = max(trans_seg['start'], diar_seg['start'])
-                overlap_end = min(trans_seg['end'], diar_seg['end'])
-
-                if overlap_end > overlap_start:
-                    overlap_duration = overlap_end - overlap_start
-                    overlaps.append((diar_seg['speaker_id'], overlap_duration))
-
-            # Assign speaker based on maximum overlap
-            if overlaps:
-                # Sort by overlap duration
-                overlaps.sort(key=lambda x: x[1], reverse=True)
-                speaker_id = overlaps[0][0]
-
-                # Create aligned segment
-                aligned_seg = trans_seg.copy()
-                aligned_seg['speaker_id'] = speaker_id
-                aligned_seg['speaker_label'] = f"{SPEAKER_LABEL_PREFIX}{speaker_id}"
-                aligned.append(aligned_seg)
+        active_transcripts = {}
+        active_turns = {}
+        best = {}
+        for timestamp, opening, is_transcript, index in sorted(events):
+            if is_transcript:
+                active, others = active_transcripts, active_turns
+                segments = transcription_segments
             else:
-                # No overlap found, keep original
-                aligned.append(trans_seg)
+                active, others = active_turns, active_transcripts
+                segments = diarization_segments
+            if not opening:
+                del active[index]
+                continue
 
+            end = segments[index]['end']
+            active[index] = end
+            for other, other_end in others.items():
+                transcript, turn = (index, other) if is_transcript else (other, index)
+                overlap = min(end, other_end) - timestamp
+                previous = best.get(transcript)
+                if (previous is None or overlap > previous[0]
+                        or (overlap == previous[0] and turn < previous[1])):
+                    best[transcript] = (overlap, turn)
+
+        for transcript, (_, turn) in best.items():
+            speaker = diarization_segments[turn]['speaker_id']
+            aligned[transcript] = {
+                **transcription_segments[transcript],
+                'speaker_id': speaker,
+                'speaker_label': f"{SPEAKER_LABEL_PREFIX}{speaker}",
+            }
         return aligned
 
     def _calculate_speaker_stats(self, segments: list[dict]) -> list[dict]:

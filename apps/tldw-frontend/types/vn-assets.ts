@@ -106,6 +106,9 @@ export interface VNAssetItem {
   generation_job_id?: string | null;
   depth_kind?: string | null;
   parent_item_id?: number | null;
+  has_alpha?: boolean | null;
+  trim_status?: string;
+  crop_box?: Record<string, number> | null;
 }
 
 export interface VNAssetGenerationRequest {
@@ -121,6 +124,13 @@ export interface VNAssetGenerationPreflight {
   worker_health: 'unknown';
   local_workers_enabled: boolean;
   warnings: string[];
+  storage?: {
+    registered_bytes: number | null;
+    approved_bytes: number | null;
+    estimated_output_bytes: number | null;
+    unknown_output_count: number;
+    estimate_fits_quota: boolean | null;
+  };
   slots: Array<{
     slot_id: number;
     backend: string | null;

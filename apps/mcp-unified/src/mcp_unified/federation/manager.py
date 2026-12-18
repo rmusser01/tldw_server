@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
+from mcp_unified.federation.tool_discovery import IncompleteToolCatalog
 from mcp_unified.storage.models import AuditEvent, ExternalServerDefinition
 
 from .models import (
@@ -77,6 +78,9 @@ class ExternalFederationManager:
                         target_id=server.id,
                     )
                     await self._refresh_server_tools_unlocked(server.id)
+            except asyncio.CancelledError:
+                await asyncio.shield(self._stop_unlocked())
+                raise
             except Exception as exc:  # noqa: BLE001 - adapters may raise arbitrary lifecycle errors.
                 if current_server is not None:
                     self._last_errors[current_server.id] = self._exception_summary(exc)
@@ -117,7 +121,8 @@ class ExternalFederationManager:
                 except Exception as exc:  # noqa: BLE001 - adapters may raise arbitrary discovery errors.
                     errors[target_id] = "external_server_discovery_failed"
                     self._last_errors[target_id] = self._exception_summary(exc)
-                    self._clear_server_tools(target_id)
+                    if not isinstance(exc, IncompleteToolCatalog):
+                        self._clear_server_tools(target_id)
                     audit_error = await self._audit_best_effort(
                         "external_server.discovery",
                         payload={

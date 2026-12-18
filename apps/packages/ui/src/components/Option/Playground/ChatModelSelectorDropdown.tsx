@@ -1,14 +1,42 @@
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
 import { Dropdown, Input, Select, Tooltip } from "antd"
-import { ArrowRight, ChevronDown, HelpCircle } from "lucide-react"
+import { ArrowRight, ChevronDown, GitCompare, HelpCircle } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
 import type { ModelSortMode } from "@/hooks/playground"
 import type { ComposerModelReadiness } from "./hooks/useComposerModelReadiness"
+import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
 
 // The search box, not the scope control's radio inputs, takes focus on open.
 const MODEL_SEARCH_INPUT = 'input:not([type="radio"]):not([type="checkbox"])'
+const MODEL_LIST_ITEM = "[role='menuitem']:not([aria-disabled='true'])"
+
+/**
+ * ArrowDown from the search box, or from the Sort control while its own
+ * options are closed, moves into the model list; ArrowUp on the first model
+ * returns to the search (AX-01). Runs in the capture phase, ahead of the
+ * controls' own handlers (a closed Select would open on ArrowDown). Returns
+ * true when it moved focus.
+ */
+const moveBetweenSearchAndList = (popup: HTMLElement, event: React.KeyboardEvent) => {
+  const target = event.target as HTMLElement
+  const first = popup.querySelector<HTMLElement>(MODEL_LIST_ITEM)
+  if (!first || event.altKey || event.ctrlKey || event.metaKey) return false
+  if (event.key === "ArrowDown") {
+    const entry = target.matches(MODEL_SEARCH_INPUT)
+    const listOpen = target.getAttribute("aria-expanded") === "true"
+    if (!entry || listOpen) return false
+    first.focus()
+    return true
+  }
+  if (event.key === "ArrowUp" && target === first) {
+    popup.querySelector<HTMLInputElement>(MODEL_SEARCH_INPUT)?.focus()
+    return true
+  }
+  return false
+}
 
 type ChatModelSelectorDropdownProps = {
   apiModelLabel: string
@@ -43,6 +71,8 @@ type ChatModelSelectorDropdownProps = {
   setModelDropdownOpen: (open: boolean, restoreFocus?: boolean) => void
   setModelSearchQuery: (query: string) => void
   setModelSortMode?: (mode: ModelSortMode) => void
+  /** An action at the foot of the menu, above "Help me choose a model"; it closes the menu. */
+  footerAction?: { label: string; onClick: () => void; disabled?: boolean; reason?: string }
 }
 
 export const ChatModelSelectorDropdown = React.memo(
@@ -67,9 +97,12 @@ export const ChatModelSelectorDropdown = React.memo(
     selectedModel,
     setModelDropdownOpen,
     setModelSearchQuery,
-    setModelSortMode = () => undefined
+    setModelSortMode = () => undefined,
+    footerAction
   }: ChatModelSelectorDropdownProps) {
     const { t } = useTranslation(["playground", "common"])
+    const announce = useAnnounce()
+    const footerReasonId = React.useId()
     const selectorRef = React.useRef<HTMLButtonElement>(null)
     const popupRef = React.useRef<HTMLDivElement>(null)
     const returningFocusRef = React.useRef(false)
@@ -134,7 +167,6 @@ export const ChatModelSelectorDropdown = React.memo(
       modelSelectorWarning ||
       readinessWarning
     const switchTarget = readinessShown ? modelReadiness?.switchTarget ?? null : null
-    const [switchAnnouncement, setSwitchAnnouncement] = React.useState("")
     // The aria-label replaces the chip's content (and the Tooltip overrides
     // aria-describedby), so the name carries the status: the model, the
     // status word when the explanation does not already say it, then the
@@ -150,21 +182,19 @@ export const ChatModelSelectorDropdown = React.memo(
       .join(". ")
     // The switch button unmounts once the new model is selected, so focus
     // moves to the chip and the change is announced (CC-01).
-    const handleSwitchToTarget = React.useCallback(() => {
+    const handleSwitchToTarget = () => {
       if (!switchTarget || !modelReadiness) return
       modelReadiness.switchToTarget()
-      // Clear first so a repeat switch to the same model is announced again.
-      setSwitchAnnouncement("")
-      window.setTimeout(() => setSwitchAnnouncement(
+      selectorRef.current?.focus()
+      announce(
         String(
           t("playground:composer.modelReadiness.switchedTo", {
             defaultValue: "Switched to {{model}}",
             model: switchTarget.modelLabel
           } as never)
         )
-      ), 0)
-      selectorRef.current?.focus()
-    }, [modelReadiness, switchTarget, t])
+      )
+    }
 
     return (
       <>
@@ -203,6 +233,11 @@ export const ChatModelSelectorDropdown = React.memo(
               }
             }}
             className="flex max-h-[calc(100dvh-16px)] min-w-0 flex-col overflow-y-auto rounded-lg border border-border bg-surface shadow-lg"
+            onKeyDownCapture={(event) => {
+              if (!moveBetweenSearchAndList(event.currentTarget, event)) return
+              event.preventDefault()
+              event.stopPropagation()
+            }}
             onKeyDown={(event) => {
               // Keep Tab available to the search, sort, menu and help controls.
               if (event.key === "Tab") event.stopPropagation()
@@ -267,6 +302,27 @@ export const ChatModelSelectorDropdown = React.memo(
               {menu}
             </div>
             <div className="shrink-0 border-t border-border p-2">
+              {footerAction ? (
+                <div className="mb-1.5">
+                  <button
+                    type="button"
+                    disabled={footerAction.disabled}
+                    aria-describedby={footerAction.reason ? footerReasonId : undefined}
+                    className="flex w-full items-center gap-1.5 rounded px-1 py-1 text-left text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
+                    onClick={() => {
+                      setModelDropdownOpen(false)
+                      footerAction.onClick()
+                    }}>
+                    <GitCompare className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{footerAction.label}</span>
+                  </button>
+                  {footerAction.reason ? (
+                    <p id={footerReasonId} className="px-1 text-[11px] text-text-muted">
+                      {footerAction.reason}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
               <Link
                 to="/docs/models"
                 className="flex items-center gap-1.5 text-xs !text-text underline underline-offset-2"
@@ -308,8 +364,9 @@ export const ChatModelSelectorDropdown = React.memo(
             aria-label={chipAccessibleName}
             aria-haspopup="menu"
             aria-expanded={modelDropdownOpen}
+            data-tutorial-prompt-blocker
             data-testid="model-selector"
-            className={`inline-flex min-h-[44px] min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-lg border border-transparent px-2 text-xs transition-colors ${
+            className={`${COMPOSER_TOOLBAR_TOKENS.textControl} min-w-0 max-w-full cursor-pointer border border-transparent transition-colors ${
               statusWarning
                 ? "bg-warn/10 text-text hover:bg-warn/20"
                 : "bg-transparent text-text hover:bg-surface2"
@@ -339,19 +396,11 @@ export const ChatModelSelectorDropdown = React.memo(
           type="button"
           data-testid="model-readiness-switch"
           onClick={handleSwitchToTarget}
-          className="inline-flex min-h-[44px] min-w-0 max-w-full items-center rounded-lg border border-border px-2 text-xs text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className={`${COMPOSER_TOOLBAR_TOKENS.textControl} min-w-0 max-w-full border border-border text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
         >
           <span className="truncate">{switchTarget.label}</span>
         </button>
       ) : null}
-      <span
-        aria-live="polite"
-        aria-atomic="true"
-        data-testid="model-readiness-announcement"
-        className="sr-only"
-      >
-        {switchAnnouncement}
-      </span>
       </>
     )
   }

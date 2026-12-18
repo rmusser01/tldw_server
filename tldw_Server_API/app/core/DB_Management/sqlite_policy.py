@@ -4,7 +4,8 @@ import asyncio
 import inspect
 import sqlite3
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -79,6 +80,56 @@ def configure_sqlite_connection(
 
     if cache_size is not None:
         conn.execute(f"PRAGMA cache_size={int(cache_size)}")
+
+
+def _supported_user_version(conn: sqlite3.Connection, name: str, supported: int) -> int:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > supported:
+        raise sqlite3.DatabaseError(f"{name} schema version {version} is newer than supported version {supported}")
+    return version
+
+
+def open_versioned_sqlite_connection(path: str, name: str, supported: int) -> sqlite3.Connection:
+    """Open an agent store, checking compatibility before changing its journal mode."""
+    conn = sqlite3.connect(path, timeout=10)
+    try:
+        _supported_user_version(conn, name, supported)
+        conn.row_factory = sqlite3.Row
+        configure_sqlite_connection(conn)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+@contextmanager
+def sqlite_schema_upgrade(conn: sqlite3.Connection, name: str, supported: int) -> Iterator[int]:
+    """Skip the write lock on current stores and serialize older-schema upgrades."""
+    current = _supported_user_version(conn, name, supported)
+    if current == supported:
+        yield current
+        return
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        # A different binary may have finished migrating while this connection waited.
+        current = _supported_user_version(conn, name, supported)
+        yield current
+        if current < supported:
+            conn.execute(f"PRAGMA user_version={int(supported)}")
+
+
+def execute_sqlite_schema(conn: sqlite3.Connection, schema: str) -> None:
+    """Execute schema SQL without implicitly committing a caller's transaction."""
+    if not conn.in_transaction:
+        conn.executescript(schema)
+        return
+    start = 0
+    for end, character in enumerate(schema, 1):
+        if character == ";" and sqlite3.complete_statement(schema[start:end]):
+            conn.execute(schema[start:end])
+            start = end
+    if schema[start:].strip():
+        conn.execute(schema[start:])
 
 
 def _sqlite_readonly_uri(db_path: Path) -> str:

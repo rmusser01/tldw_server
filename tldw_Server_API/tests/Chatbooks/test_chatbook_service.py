@@ -110,7 +110,7 @@ def test_conversation_pipeline_omits_and_distrusts_local_startup(service: Chatbo
     db = CharactersRAGDB(tmp_path / "startup-transport.db", client_id="test_user")
     service.db = db
     try:
-        db.upsert_workspace("chatbook-private-origin-marker", "Private origin")
+        db.workspace_store.upsert_workspace("chatbook-private-origin-marker", "Private origin")
         character_id = db.add_character_card({"name": "Transport", "system_prompt": "Help."})
         source_id = db.add_conversation(
             {"title": "Transport source", "character_id": character_id},
@@ -131,6 +131,8 @@ def test_conversation_pipeline_omits_and_distrusts_local_startup(service: Chatbo
             assert forbidden not in json.dumps(content.conversations).encode()
 
         payload = json.loads(encoded)
+        # Import it as a chat from another device: with its own id it would be a conflict here.
+        payload["id"] = "startup-boundary-from-another-device"
         payload["name"] = "Imported startup boundary"
         payload["assistant_startup"] = {
             "schema_version": 1, "source": "workspace_default",

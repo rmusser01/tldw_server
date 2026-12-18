@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
 
+from tldw_Server_API.app.core.Embeddings.provider_resolution import split_provider_model
 from tldw_Server_API.app.core.Embeddings.request_types import (
     EmbeddingPolicyDecision,
     EmbeddingPolicyError,
@@ -36,6 +37,20 @@ KNOWN_EMBEDDING_PROVIDERS = frozenset(
         "mlx",
     }
 )
+# Listed (known, so the answer is "not implemented", not "unknown") but with no engine behind them.
+UNIMPLEMENTED_EMBEDDING_PROVIDERS: frozenset[str] = frozenset({"mistral", "voyage"})
+
+
+def unimplemented_provider_message(provider: object, model: object = None) -> str | None:
+    """Return the refusal text when the provider (or the model's ``provider:`` prefix) has no implementation."""
+    candidates = [str(provider or "").strip().lower()]
+    if model:
+        prefix = split_provider_model(str(model))[0]
+        candidates.append((prefix or "").lower())
+    for key in candidates:
+        if key in UNIMPLEMENTED_EMBEDDING_PROVIDERS:
+            return f"Provider '{key}' not implemented"
+    return None
 DEFAULT_FALLBACK_CHAINS = {
     "openai": ["openai", "huggingface", "onnx", "local_api"],
     "huggingface": ["huggingface", "onnx", "local_api"],
@@ -204,9 +219,10 @@ def resolve_fallback_chain(
     if isinstance(settings_fallback_chain, Mapping):
         chain = settings_fallback_chain.get(primary_provider)
         if isinstance(chain, list) and chain:
-            return _dedupe_provider_chain(
+            deduped = _dedupe_provider_chain(
                 [primary_provider] + [provider for provider in chain if isinstance(provider, str)]
             )
+            return deduped[:1] + [p for p in deduped[1:] if p not in UNIMPLEMENTED_EMBEDDING_PROVIDERS]
     return _dedupe_provider_chain(DEFAULT_FALLBACK_CHAINS.get(primary_provider, [primary_provider]))
 
 
@@ -385,6 +401,7 @@ __all__ = [
     "DEFAULT_FALLBACK_MODEL_MAP",
     "KNOWN_EMBEDDING_PROVIDERS",
     "OPENAI_DIMENSIONS_MODELS",
+    "UNIMPLEMENTED_EMBEDDING_PROVIDERS",
     "adjust_dimensions",
     "decide_and_apply_l2",
     "dimension_policy",
@@ -394,5 +411,6 @@ __all__ = [
     "map_model_for_provider",
     "resolve_fallback_chain",
     "supports_openai_dimensions",
+    "unimplemented_provider_message",
     "validate_dimensions_request",
 ]

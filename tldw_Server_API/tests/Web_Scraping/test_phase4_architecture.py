@@ -107,6 +107,23 @@ def _imported_names(path: Path, module: str) -> set[str]:
     return names
 
 
+def _names_taken_from(path: Path, module: str) -> set[str]:
+    """Top-level from-imports of ``module`` plus attributes read through a top-level ``import module as alias``."""
+    tree = _tree(path)
+    aliases = {
+        alias.asname or alias.name
+        for node in tree.body
+        if isinstance(node, ast.Import)
+        for alias in node.names
+        if alias.name == module
+    }
+    return _imported_names(path, module) | {
+        node.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in aliases
+    }
+
+
 def _imported_names_at_any_scope(path: Path, module: str) -> set[str]:
     return {
         alias.name
@@ -381,10 +398,14 @@ def test_phase4b_moved_consumers_import_canonical_content_and_extraction_facades
         node
         for node in execute_job.body
         if isinstance(node, ast.If)
-        and isinstance(node.test, ast.Attribute)
-        and isinstance(node.test.value, ast.Name)
-        and node.test.value.id == "self"
-        and node.test.attr == "parent_scraper"
+        and isinstance(node.test, ast.Compare)
+        and isinstance(node.test.left, ast.Attribute)
+        and isinstance(node.test.left.value, ast.Name)
+        and node.test.left.value.id == "self"
+        and node.test.left.attr == "parent_scraper"
+        and isinstance(node.test.ops[0], ast.IsNot)
+        and isinstance(node.test.comparators[0], ast.Constant)
+        and node.test.comparators[0].value is None
     )
     fallback_imports = [node for node in parent_scraper_branch.orelse if isinstance(node, ast.ImportFrom)]
     assert len(fallback_imports) == 1
@@ -497,9 +518,7 @@ def test_phase4b_crawl_bound_article_helper_forwards_guarded_html_to_canonical_e
 ) -> None:
     from tldw_Server_API.app.core.Web_Scraping import Article_Extractor_Lib as article
 
-    acquire = AsyncMock(
-        return_value="<html><head><title>Browser title</title></head><article>Body</article></html>"
-    )
+    acquire = AsyncMock(return_value="<html><head><title>Browser title</title></head><article>Body</article></html>")
 
     class GuardedBrowser:
         """Provide deterministic rendered HTML without a native browser."""
@@ -520,9 +539,7 @@ def test_phase4b_crawl_bound_article_helper_forwards_guarded_html_to_canonical_e
     monkeypatch.setattr(article, "convert_html_to_markdown", lambda content: f"markdown:{content}")
     monkeypatch.setattr(article, "GuardedArticleBrowser", GuardedBrowser)
 
-    result = asyncio.run(
-        article.scrape_article_async(None, "https://example.com/article", allow_llm_extraction=False)
-    )
+    result = asyncio.run(article.scrape_article_async(None, "https://example.com/article", allow_llm_extraction=False))
 
     assert calls == [
         (
@@ -1089,7 +1106,8 @@ def test_watchlists_endpoint_imports_validation_from_canonical_facade() -> None:
     fetchers_module = "tldw_Server_API.app.core.Watchlists.fetchers"
 
     assert _imported_names(ENDPOINT_PATH, facade_module) == {"validate_selector_rules"}
-    assert _imported_names(ENDPOINT_PATH, fetchers_module) == {
+    # TASK-13950.20 E3 reads collaborators through a module alias (`_fetchers.fetch_site_items_with_rules`).
+    assert _names_taken_from(ENDPOINT_PATH, fetchers_module) == {
         "fetch_rss_feed",
         "fetch_site_items_with_rules",
     }

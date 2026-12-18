@@ -5,7 +5,7 @@ import { ConfigProvider } from "antd"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { ACPPlayground } from "../index"
+import { ACPPlaygroundContent as ACPPlayground } from "../index"
 import { useACPSessionsStore } from "@/store/acp-sessions"
 
 const boundaries = vi.hoisted(() => ({

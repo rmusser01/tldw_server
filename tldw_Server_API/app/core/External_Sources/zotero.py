@@ -276,6 +276,8 @@ class ZoteroConnector(BaseConnector, ReferenceManagerAdapter):
 
     @staticmethod
     def _next_cursor(headers: dict[str, str], start: int, count: int) -> str | None:
+        if not count:
+            return None
         total_results = str(headers.get("Total-Results") or "").strip()
         if not total_results:
             return None
@@ -365,11 +367,16 @@ class ZoteroConnector(BaseConnector, ReferenceManagerAdapter):
         attachment_key = str(data.get("key") or raw_attachment.get("key") or "").strip()
         if not attachment_key:
             return None
-        size_bytes = data.get("filesize")
-        try:
-            size_value = int(size_bytes) if size_bytes is not None else None
-        except (TypeError, ValueError):
-            size_value = None
+        enclosure = (raw_attachment.get("links") or {}).get("enclosure")
+        enclosure_length = enclosure.get("length") if isinstance(enclosure, dict) else None
+        sizes = []
+        for hint in (data.get("filesize"), enclosure_length):
+            try:
+                size = int(hint)
+            except (TypeError, ValueError):
+                continue
+            if size >= 0:
+                sizes.append(size)
         return ReferenceAttachmentCandidate(
             provider=self.name,
             provider_item_key=provider_item_key,
@@ -377,7 +384,7 @@ class ZoteroConnector(BaseConnector, ReferenceManagerAdapter):
             title=str(data.get("title") or "").strip() or None,
             source_url=self._attachment_source_url(raw_attachment),
             mime_type=mime_type,
-            size_bytes=size_value,
+            size_bytes=max(sizes, default=None),
             metadata={
                 "link_mode": link_mode,
                 "filename": str(data.get("filename") or "").strip() or None,
@@ -533,45 +540,52 @@ class ZoteroConnector(BaseConnector, ReferenceManagerAdapter):
         account: dict[str, Any],
         provider_item_key: str,
     ) -> list[ReferenceAttachmentCandidate]:
-        resp = await afetch(
-            method="GET",
-            url=f"{_ZOTERO_API_BASE}/{self._library_path(account)}/items/{provider_item_key}/children",
-            headers=self._build_headers(account),
-            params={"format": "json"},
-            timeout=30,
-        )
-        try:
-            resp.raise_for_status()
-            payload = resp.json() or []
-        finally:
-            close = getattr(resp, "aclose", None)
-            if callable(close):
-                await close()
-
+        url = f"{_ZOTERO_API_BASE}/{self._library_path(account)}/items/{provider_item_key}/children"
+        headers = self._build_headers(account)
         attachments: list[ReferenceAttachmentCandidate] = []
-        for raw_attachment in payload:
-            if not isinstance(raw_attachment, dict):
-                continue
-            candidate = self._normalize_attachment_candidate(
-                raw_attachment,
-                provider_item_key=provider_item_key,
-            )
-            if candidate is not None:
-                attachments.append(candidate)
+        seen_keys: set[str] = set()
+        cursor = None
+        while True:
+            params, start = self._build_paging_params(cursor, 100)
+            resp = await afetch(method="GET", url=url, headers=headers, params=params, timeout=30)
+            try:
+                resp.raise_for_status()
+                payload = resp.json() or []
+                cursor = self._next_cursor(resp.headers, start, len(payload))
+            finally:
+                close = getattr(resp, "aclose", None)
+                if callable(close):
+                    await close()
+
+            previous_count = len(seen_keys)
+            for child in payload:
+                if not isinstance(child, dict):
+                    continue
+                key = str((child.get("data") or {}).get("key") or child.get("key") or "").strip()
+                if not key or key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                candidate = self._normalize_attachment_candidate(child, provider_item_key=provider_item_key)
+                if candidate is not None:
+                    attachments.append(candidate)
+            if cursor is None or (start and len(seen_keys) == previous_count):
+                break
         return attachments
 
     async def download_file(
         self,
         account: dict[str, Any],
         file_id: str,
+        *,
+        max_bytes: int | None = None,
         **kwargs: Any,
     ) -> bytes:
-        _ = kwargs
         resp = await afetch(
             method="GET",
             url=f"{_ZOTERO_API_BASE}/{self._library_path(account)}/items/{quote(file_id, safe='')}/file",
             headers=self._build_headers(account),
             timeout=60,
+            max_response_bytes=max_bytes,
         )
         try:
             resp.raise_for_status()
@@ -585,9 +599,12 @@ class ZoteroConnector(BaseConnector, ReferenceManagerAdapter):
         self,
         account: dict[str, Any],
         attachment: ReferenceAttachmentCandidate,
+        *,
+        max_bytes: int | None = None,
     ) -> bytes:
         return await self.download_file(
             account,
             attachment.attachment_key,
             mime_type=attachment.mime_type,
+            max_bytes=max_bytes,
         )

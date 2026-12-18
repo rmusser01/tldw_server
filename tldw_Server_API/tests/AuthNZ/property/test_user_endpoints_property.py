@@ -2,6 +2,7 @@
 Property-based tests for user endpoints.
 """
 
+import contextlib
 from datetime import timezone
 from unittest.mock import AsyncMock
 
@@ -13,6 +14,26 @@ from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 
 from tldw_Server_API.app.main import app
+
+
+@contextlib.contextmanager
+def _no_identity_write_limit():
+    """The fake connections of these tests hold no counter rows: no limit is reached and counts go nowhere
+    (TASK-15641). A manual swap, because hypothesis forbids the function-scoped monkeypatch fixture."""
+    from tldw_Server_API.app.core.AuthNZ import identity_write_limits
+
+    async def _not_limited(_conn, _user_id, _kind):
+        return None
+
+    async def _count_nothing(_conn, _user_id, _kind):
+        return None
+
+    originals = (identity_write_limits.seconds_until_allowed, identity_write_limits.count)
+    identity_write_limits.seconds_until_allowed, identity_write_limits.count = _not_limited, _count_nothing
+    try:
+        yield
+    finally:
+        identity_write_limits.seconds_until_allowed, identity_write_limits.count = originals
 
 
 class TestUserEndpointsProperty:
@@ -82,15 +103,16 @@ class TestUserEndpointsProperty:
         app.dependency_overrides[get_db_transaction] = mock_get_db_transaction
 
         try:
-            async with AsyncClient(
-                transport=ASGITransport(app=app),
-                base_url="http://test",
-            ) as client:
-                response = await client.put(
-                    "/api/v1/users/me",
-                    headers={"Authorization": f"Bearer {valid_access_token}"},
-                    json={"email": email},
-                )
+            with _no_identity_write_limit():
+                async with AsyncClient(
+                    transport=ASGITransport(app=app),
+                    base_url="http://test",
+                ) as client:
+                    response = await client.put(
+                        "/api/v1/users/me",
+                        headers={"Authorization": f"Bearer {valid_access_token}"},
+                        json={"email": email, "current_password": test_user["password"]},
+                    )
         finally:
             users_endpoints.update_user_email = original_update_email
 
@@ -128,6 +150,8 @@ class TestUserEndpointsProperty:
 
         mock_conn = AsyncMock()
         mock_conn.fetchval = AsyncMock(return_value=test_user_copy["password_hash"])
+        # The account-lock read (PostgreSQL branch): the row is not locked.
+        mock_conn.fetchrow = AsyncMock(return_value={"security_locked_at": None, "credentials_valid_after": None})
         mock_conn.execute = AsyncMock()
         mock_conn.commit = AsyncMock()
 
@@ -151,18 +175,19 @@ class TestUserEndpointsProperty:
         app.dependency_overrides[get_db_transaction] = mock_get_db_transaction
         app.dependency_overrides[get_password_service_dep] = lambda: password_service
 
-        async with AsyncClient(
-            transport=ASGITransport(app=app),
-            base_url="http://test",
-        ) as client:
-            response = await client.post(
-                "/api/v1/users/change-password",
-                headers={"Authorization": f"Bearer {valid_access_token}"},
-                json={
-                    "current_password": "Current@Pass#2024",
-                    "new_password": new_password,
-                },
-            )
+        with _no_identity_write_limit():
+            async with AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="http://test",
+            ) as client:
+                response = await client.post(
+                    "/api/v1/users/change-password",
+                    headers={"Authorization": f"Bearer {valid_access_token}"},
+                    json={
+                        "current_password": "Current@Pass#2024",
+                        "new_password": new_password,
+                    },
+                )
 
         assert response.status_code in [200, 400, 422]
 

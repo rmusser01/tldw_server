@@ -1,8 +1,6 @@
+from tldw_Server_API.app.core.DB_Management.vn_asset_slot_state import derive_slot_status
 from tldw_Server_API.app.core.VN_Assets.models import SlotReadiness
-from tldw_Server_API.app.core.VN_Assets.state import (
-    derive_pack_readiness,
-    derive_slot_status,
-)
+from tldw_Server_API.app.core.VN_Assets.state import derive_pack_readiness
 
 
 def test_slot_status_prefers_reviewing_over_approved_when_drafts_remain() -> None:

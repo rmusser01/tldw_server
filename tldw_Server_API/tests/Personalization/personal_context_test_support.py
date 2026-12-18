@@ -22,7 +22,11 @@ from tldw_profile_core import (
 )
 from tldw_profile_core.models import ActorType
 
-NOW = datetime(2026, 8, 30, 12, 0, tzinfo=UTC)
+# Pending proposals expire exactly 90 days after creation, and the repository checks that against
+# the wall clock. Fixed calendar dates therefore stop working once they are 90 days old, so fixture
+# times sit on a day ten days before the real date.
+FIXTURE_DAY = (datetime.now(UTC) - timedelta(days=10)).replace(hour=0, minute=0, second=0, microsecond=0)
+NOW = FIXTURE_DAY + timedelta(hours=12)
 
 
 def encoded_master_key(byte: bytes = b"m") -> str:

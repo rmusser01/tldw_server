@@ -5,6 +5,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useChatActions as useRawChatActions } from "../useChatActions";
+import { getChatSubmitIssueMessage, type ChatSubmitResult } from "../chat-action-utils";
 import {
   HistorySelectionContext,
   useHistorySelection,
@@ -25,6 +26,7 @@ import { buildChatToolFilterState } from "@/utils/chat-tools";
 import type { ActorSceneRead } from "@/services/actor-settings";
 import { NativeHistorySettingsReadError } from "../native-character-preflight";
 import { watchChatAccountChanges } from "@/services/chat-account-boundary";
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error";
 
 const {
   addChatMessageMock,
@@ -346,7 +348,8 @@ const createHookOptions = ({
   historyId?: string | null;
   serverChatId?: string | null;
 } = {}) => ({
-  t: (_key: string, fallback?: string) => fallback || _key,
+  t: (_key: string, fallback?: string | { defaultValue?: string }) =>
+    typeof fallback === "string" ? fallback : fallback?.defaultValue ?? _key,
   notification: {
     error: vi.fn(),
     warning: vi.fn(),
@@ -356,9 +359,9 @@ const createHookOptions = ({
   abortController: null,
   setAbortController: vi.fn(),
   messages: [],
-  setMessages: vi.fn(() => events.push("setMessages")),
+  setMessages: vi.fn<Parameters<typeof useRawChatActions>[0]["setMessages"]>(() => { events.push("setMessages"); }),
   history: [],
-  setHistory: vi.fn(() => events.push("setHistory")),
+  setHistory: vi.fn<Parameters<typeof useRawChatActions>[0]["setHistory"]>(() => { events.push("setHistory"); }),
   historyId,
   setHistoryId: vi.fn((id: string | null) => useStoreMessageOption.getState().setHistoryId(id)),
   temporaryChat: false,
@@ -521,6 +524,33 @@ describe("useChatActions Compare service prompt snapshot", () => {
     });
   });
 
+  it("retains an explicit captured owner for a temporary image turn without service prompts", async () => {
+    const options = {
+      ...createHookOptions({ webSearch: false }),
+      temporaryChat: true,
+      compareModeActive: false,
+    };
+    const { result } = renderHook(() =>
+      useChatActions(options as unknown as Parameters<typeof useChatActions>[0]),
+    );
+
+    await act(async () => {
+      await result.current.onSubmit({
+        message: "Draw this",
+        image: "",
+        imageBackendOverride: "comfyui",
+        requestOverrides: { requestScope: snapshot.requestScope },
+      });
+    });
+
+    expect(loadServicePromptSnapshotMock).toHaveBeenCalledWith([], {
+      signal: expect.any(AbortSignal),
+      requestScope: snapshot.requestScope,
+    });
+    expect(normalChatModeMock.mock.calls[0]?.[6].servicePromptSnapshot).toBe(snapshot);
+    expect(releaseSnapshotMock).toHaveBeenCalledTimes(1);
+  });
+
   describe("qualified scene command preparation", () => {
     let restoreProfile: () => void;
     beforeEach(async () => {
@@ -613,7 +643,7 @@ describe("useChatActions Compare service prompt snapshot", () => {
       const view = mount();
       const original = { ...createDefaultActorSettings(), isEnabled: true, notes: "SAVED FRESH COMPARE SCENE" };
       const source = captureCurrentActorSceneTarget(view.controller)!;
-      expect(await service.saveActorSettingsForChat({ target: source, expectedRecord: null, settings: original })).toBe(true);
+      expect(await service.saveActorSettingsForChat({ historyId: null, serverChatId: null, target: source, expectedRecord: null, settings: original })).toBe(true);
       normalChatModeMock.mockResolvedValue({ status: "submitted" });
       let result: unknown;
       await act(async () => { result = await view.result.current.onSubmit({ message: "Compare with the saved fresh scene", image: "" }); });
@@ -729,6 +759,38 @@ describe("useChatActions Compare service prompt snapshot", () => {
       expect(useStoreMessageOption.getState().history).toEqual(replacementHistory);
       expect(view.options.notification.error).not.toHaveBeenCalled();
     });
+    it("does not restore a draft after normal dispatch started", async () => {
+      normalChatModeMock.mockRejectedValueOnce(createServicePromptScopeChangedError("request_config_scope_changed"));
+      const view = mount(false, false);
+
+      let outcome!: ChatSubmitResult;
+      await act(async () => {
+        outcome = await view.result.current.onSubmit({ message: "Look this up", image: "" });
+      });
+
+      expect(normalChatModeMock).toHaveBeenCalledOnce();
+      expect(outcome).toMatchObject({ status: "failed" });
+      expect(outcome).not.toHaveProperty("restoreDraft");
+    });
+    it.each(["normal", "Compare", "per-model"] as const)("uses plain recovery copy for a %s reply refusal", async mode => {
+      const error = Object.assign(new Error("provider_limit at https://model.example/internal"), { status: 429 });
+      normalChatModeMock.mockRejectedValue(error);
+      const view = mount(mode !== "normal", mode !== "normal");
+      const description = "Could not complete the chat request. Wait a moment and try again.";
+
+      await act(async () => {
+        if (mode === "per-model") {
+          await view.result.current.sendPerModelReply({ message: "Follow-up", clusterId: "original-cluster", modelId: "model-b" });
+        } else {
+          const outcome = await view.result.current.onSubmit({ message: "Follow-up", image: "" });
+          expect(getChatSubmitIssueMessage(outcome)).toBe(description);
+          expect(outcome).not.toHaveProperty("restoreDraft");
+        }
+      });
+
+      expect(normalChatModeMock).toHaveBeenCalled();
+      expect(view.options.notification.error).toHaveBeenCalledWith({ message: "error", description });
+    });
     it.each(["publication", "error"])("does not expose a retired per-model reply %s in New", async boundary => {
       const held = deferred<void>();
       const entered = vi.fn();
@@ -786,6 +848,7 @@ describe("useChatActions Compare service prompt snapshot", () => {
       const view = mount();
       const load = view.loadConversation.getMockImplementation()!;
       view.loadConversation.mockImplementationOnce((target, bookmark, accepted) => load(target, bookmark, receipt => {
+        if (receipt.owner.kind !== "local") throw new Error("Expected a local Compare history");
         const saved = saveMessageMock.mock.calls[0][0];
         const node = { id: saved.id, revision: "retained-question-revision", parent_id: null, role: "user", settled: true };
         const capture = { status: "captured" as const, purpose: "send" as const, view: receipt.view,
@@ -1091,7 +1154,7 @@ describe("useChatActions Compare service prompt snapshot", () => {
     );
   });
 
-  it("leaves no shared UI or title state when scoped title generation returns 412", async () => {
+  it("keeps the Comparison draft when scoped title generation refuses the send", async () => {
     const scopeChangedError = Object.assign(new Error("scope changed"), {
       status: 412,
       details: { code: "request_config_scope_changed" },
@@ -1106,10 +1169,13 @@ describe("useChatActions Compare service prompt snapshot", () => {
     options.setMessages.mockClear();
     options.setHistory.mockClear();
 
+    let outcome!: ChatSubmitResult;
     await act(async () => {
-      await result.current.onSubmit({ message: "Compare this", image: "" });
+      outcome = await result.current.onSubmit({ message: "Compare this", image: "" });
     });
 
+    expect(outcome).toMatchObject({ status: "failed", restoreDraft: true });
+    expect(outcome.status === "failed" && outcome.restoreDraftIsCurrent?.()).toBe(true);
     expect(options.setMessages).not.toHaveBeenCalled();
     expect(options.setHistory).not.toHaveBeenCalled();
     expect(runChatPersistenceTransactionMock).not.toHaveBeenCalled();
@@ -1458,11 +1524,19 @@ describe("useChatActions Compare service prompt snapshot", () => {
     });
   });
 
-  it("does not create a shared user message or history when snapshot loading fails", async () => {
-    loadServicePromptSnapshotMock.mockRejectedValueOnce(
-      new Error("Workflow prompts are unavailable"),
-    );
-    const options = createHookOptions();
+  const scopeChangeDescription = "Your message wasn't added to the chat. The active server or account changed. Reopen the page and try again.";
+  it.each([
+    { name: "workflow unavailable", compareModeActive: true, restoreDraft: false,
+      error: new Error("Workflow prompts are unavailable"), description: "Could not complete the chat request. Try again." },
+    ...[true, false].map(compareModeActive => ({
+      name: "request scope changed", compareModeActive, restoreDraft: true,
+      error: createServicePromptScopeChangedError("request_config_scope_changed"), description: scopeChangeDescription
+    }))
+  ])("handles prompt preflight failure ($name, Compare=$compareModeActive)", async ({ error, description, restoreDraft, compareModeActive }) => {
+    loadServicePromptSnapshotMock.mockRejectedValueOnce(error);
+    const options = { ...createHookOptions({ webSearch: compareModeActive }), compareModeActive };
+    options.t = (key, fallback?: string | { defaultValue?: string }) =>
+      typeof fallback === "string" ? fallback : fallback?.defaultValue ?? key;
     const { result } = renderHook(() =>
       useChatActions(
         options as unknown as Parameters<typeof useChatActions>[0],
@@ -1472,10 +1546,22 @@ describe("useChatActions Compare service prompt snapshot", () => {
     options.setMessages.mockClear();
     options.setHistory.mockClear();
 
+    let outcome!: ChatSubmitResult;
     await act(async () => {
-      await result.current.onSubmit({ message: "Compare this", image: "" });
+      outcome = await result.current.onSubmit({ message: "Compare this", image: "" });
     });
 
+    expect(outcome.status).toBe("failed");
+    expect(getChatSubmitIssueMessage(outcome)).toBe(description);
+    if (restoreDraft) {
+      expect(outcome).toMatchObject({ restoreDraft: true });
+      const sourceIsCurrent = outcome.status === "failed" ? outcome.restoreDraftIsCurrent : undefined;
+      expect(sourceIsCurrent?.()).toBe(true);
+      act(() => { useStoreMessageOption.getState().startNewChatDraft(); });
+      expect(sourceIsCurrent?.()).toBe(false);
+    } else {
+      expect(outcome).not.toHaveProperty("restoreDraft");
+    }
     expect(options.setMessages).not.toHaveBeenCalled();
     expect(options.setHistory).not.toHaveBeenCalled();
     expect(generateTitleMock).not.toHaveBeenCalled();
@@ -1485,7 +1571,7 @@ describe("useChatActions Compare service prompt snapshot", () => {
     expect(releaseSnapshotMock).not.toHaveBeenCalled();
     expect(options.notification.error).toHaveBeenCalledWith({
       message: "error",
-      description: "Workflow prompts are unavailable",
+      description,
     });
   });
 
@@ -1764,7 +1850,41 @@ describe("useChatActions Compare service prompt snapshot", () => {
       expect(modeMock).not.toHaveBeenCalled();
       expect(options.notification.error).toHaveBeenCalledWith({
         message: "error",
-        description: "Workflow prompts are unavailable",
+        description: "Could not complete the chat request. Try again.",
+      });
+    },
+  );
+
+  it.each(["gpt-4o", "openrouter:anthropic/claude-3.5-sonnet"])(
+    "keeps the selected comparison thread and attachments when replying to %s",
+    async (modelId) => {
+      const image = "data:image/png;base64,AA==";
+      const clusterId = "cluster-1";
+      const shared = {
+        id: "question", name: "You", isBot: false, clusterId,
+        messageType: "compare:user", message: "Shared prompt", images: [image], sources: [],
+      };
+      const selected = {
+        id: "selected", name: "Assistant", isBot: true, clusterId,
+        messageType: "compare:reply", modelId, message: "Selected answer", sources: [],
+      };
+      const sibling = { ...selected, id: "sibling", modelId: "another-model", message: "Sibling answer" };
+      const uploadedFiles = [{ id: "upload-1", filename: "notes.txt", content: "Notes" }];
+      const options = { ...createHookOptions({ webSearch: false }), messages: [shared, selected, sibling], uploadedFiles };
+      const { result } = renderHook(() => useChatActions(options as unknown as Parameters<typeof useChatActions>[0]));
+
+      await act(async () => {
+        await result.current.sendPerModelReply({ clusterId, modelId, message: "Follow up" });
+      });
+
+      expect(normalChatModeMock).toHaveBeenCalledTimes(1);
+      expect(normalChatModeMock.mock.calls[0][6]).toMatchObject({
+        selectedModel: modelId, modelIdOverride: modelId, clusterId,
+        userParentMessageId: selected.id, uploadedFiles,
+        historyForModel: [
+          { role: "user", content: shared.message, image },
+          { role: "assistant", content: selected.message },
+        ],
       });
     },
   );
@@ -2228,6 +2348,7 @@ describe("useChatActions owned continuation prompt publication", () => {
       name: "Assistant",
       isBot: true,
       message: "Existing answer.",
+      sources: [],
     },
   ];
   const originalHistory: ChatHistory = [
@@ -2251,6 +2372,7 @@ describe("useChatActions owned continuation prompt publication", () => {
       name: "Assistant",
       isBot: true,
       message: "Replacement source answer.",
+      sources: [],
     },
   ];
   const replacementHistory: ChatHistory = [

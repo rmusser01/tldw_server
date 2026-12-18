@@ -257,6 +257,7 @@ class ResourceMutation:
         self.expected_uuid = expected_uuid
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.limit = limit
+        self.next_after_id: int | None = None
         self.expired_recovery_limit = expired_recovery_limit
         self.rows: dict[int, dict[str, Any]] = {}
         self.heads: dict[contracts.ResourceScope, dict[str, Any]] = {}
@@ -321,6 +322,9 @@ class ResourceMutation:
     def __enter__(self) -> ResourceMutation:
         """Discover, lock heads, then lock/revalidate the exact candidate population."""
         preliminary = self._select(self.original_where, self.original_params, limit=self.limit)
+        # Advance past the discovered page even if a candidate disappears before its row lock.
+        if self.limit and self.expired_recovery_limit is None and len(preliminary) == self.limit:
+            self.next_after_id = preliminary[-1]["id"]
         if self.expected_uuid is not None:
             preliminary = [row for row in preliminary if str(row["uuid"] or "") == str(self.expected_uuid)]
         candidates = {}

@@ -4,11 +4,15 @@ import re
 from collections.abc import Callable
 
 from fastapi import FastAPI
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from starlette.types import Message, Receive, Scope, Send
 
+from tldw_Server_API.app.core import recovery_fence
+from tldw_Server_API.app.core.AuthNZ.bearer_only_ingress import classify_bearer_only_ingress
 from tldw_Server_API.app.services.app_lifecycle import is_lifecycle_draining
 
 CORS_EXPOSE_HEADERS: tuple[str, ...] = (
@@ -16,6 +20,7 @@ CORS_EXPOSE_HEADERS: tuple[str, ...] = (
     "ETag",
     "Last-Modified",
     "Retry-After",
+    "Idempotency-Replayed",
     "Content-Length",
     "X-Request-ID",
     "traceparent",
@@ -117,6 +122,33 @@ class DrainGateMiddleware(BaseHTTPMiddleware):
     def __init__(self, app: FastAPI) -> None:
         super().__init__(app)
 
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if recovery_fence.configured():
+            if scope["type"] == "lifespan":
+                try:
+                    await run_in_threadpool(recovery_fence.start_worker)
+                except (OSError, recovery_fence.Refused):
+                    await receive()
+                    await send({"type": "lifespan.startup.failed", "message": "Recovery fence closed"})
+                    return
+            elif not await run_in_threadpool(recovery_fence.admitted):
+                if scope["type"] == "websocket":
+                    await send({"type": "websocket.close", "code": 1013})
+                else:
+                    await JSONResponse({"status": "not_ready"}, status_code=503)(scope, receive, send)
+                return
+            elif scope["type"] == "websocket":
+                async def gated_receive() -> Message:
+                    message = await receive()
+                    if message["type"] == "websocket.receive" and not await run_in_threadpool(recovery_fence.admitted):
+                        await send({"type": "websocket.close", "code": 1013})
+                        return {"type": "websocket.disconnect", "code": 1013}
+                    return message
+
+                await super().__call__(scope, gated_receive, send)
+                return
+        await super().__call__(scope, receive, send)
+
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         if is_lifecycle_draining(request.app) and not _is_allowlisted_control_plane_path(request):
             response = JSONResponse(
@@ -124,6 +156,7 @@ class DrainGateMiddleware(BaseHTTPMiddleware):
                 status_code=503,
             )
             return _apply_drain_gate_cors_headers(request, response)
+        classify_bearer_only_ingress(request)
         return await call_next(request)
 
 

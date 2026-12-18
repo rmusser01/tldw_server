@@ -1,5 +1,7 @@
 """Allow-list for generation metadata on settled assistant replies (D7 P2)."""
 
+import json
+
 import pytest
 
 from tldw_Server_API.app.core.Chat.generation_metadata import (
@@ -19,7 +21,7 @@ def test_allow_list_names_the_settlement_keys_and_status_vocabulary():
     assert set(GENERATION_STATUSES) == {"complete", "stopped", "interrupted", "length", "error"}
 
 
-def test_sanitize_strips_unknown_keys_and_unknown_usage_fields():
+def test_sanitize_filters_metadata_and_emits_keys_in_canonical_order():
     cleaned = sanitize_generation_metadata(
         {
             "model_id": "gpt-4o-mini",
@@ -31,13 +33,15 @@ def test_sanitize_strips_unknown_keys_and_unknown_usage_fields():
             "sender_role": "assistant",
         }
     )
-    assert cleaned == {
-        "model_id": "gpt-4o-mini",
-        "provider": "openai",
-        "finish_reason": "stop",
-        "generation_status": "complete",
-        "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7},
-    }
+    assert json.dumps(cleaned) == json.dumps(
+        {
+            "finish_reason": "stop",
+            "generation_status": "complete",
+            "model_id": "gpt-4o-mini",
+            "provider": "openai",
+            "usage": {"completion_tokens": 4, "prompt_tokens": 3, "total_tokens": 7},
+        }
+    )
 
 
 @pytest.mark.parametrize("status", ["done", 1, None, "Complete"])

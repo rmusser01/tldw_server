@@ -426,7 +426,7 @@ async def main():
         elif case == 'failure':
             from tldw_Server_API.app.core.AuthNZ.exceptions import StorageError
             from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaUnavailableError
-            from tldw_Server_API.app.core.Billing.enforcement import BillingEnforcer, UsageSummary
+            from tldw_Server_API.app.core.Billing.enforcement import BillingEnforcer, LimitCategory
             import time
             await service.check_quota(user, 0)
             await service.reserve_native_bytes(owner, 'retained-before-read-failure', 2 * 1048576)
@@ -447,7 +447,7 @@ async def main():
             except NativeQuotaUnavailableError:
                 check_failed = True
             billing = BillingEnforcer()
-            billing._usage_cache[51] = (UsageSummary(org_id=51, storage_bytes=3 * 1048576), time.time())
+            billing._usage_cache[51] = {LimitCategory.STORAGE_MB: (3 * 1048576, time.time())}
             billing_failed = False
             try:
                 await billing.get_org_usage(51)
@@ -506,8 +506,8 @@ async def main():
         elif case == 'shared':
             import time
             from tldw_Server_API.app.core.AuthNZ.repos.storage_quotas_repo import AuthnzStorageQuotasRepo
-            from tldw_Server_API.app.core.Billing.enforcement import BillingEnforcer, UsageSummary
-            from tldw_Server_API.app.api.v1.endpoints.storage_helpers import _to_quota_status
+            from tldw_Server_API.app.core.Billing.enforcement import BillingEnforcer, LimitCategory
+            from tldw_Server_API.app.api.v1.utils.storage_helpers import _to_quota_status
             for member in members:
                 await service.set_user_quota(member, 100)
             await pool.execute('INSERT INTO organizations (id,name) VALUES (?, ?)', 51, 'native-quota-org')
@@ -540,7 +540,7 @@ async def main():
             user_components = user_response.quota.legacy_used_mb == 0 and user_response.quota.native_used_mb == user_actual_native
             await service.reserve_native_bytes(replace(owners[1], org_id=None, team_id=None), 'global', 1048576)
             billing = BillingEnforcer()
-            billing._usage_cache[51] = (UsageSummary(org_id=51, storage_bytes=3 * 1048576), time.time())
+            billing._usage_cache[51] = {LimitCategory.STORAGE_MB: (3 * 1048576, time.time())}
             summaries = [await billing.get_org_usage(51), await billing.get_org_usage(51)]
             # These intentionally invalid/legacy states are fixtures, not serving writes.
             backend = 'postgres' if pool.pool is not None else 'sqlite'
@@ -568,7 +568,7 @@ async def main():
             print('RUNTIME_RESULT=' + json.dumps({'outcomes': sorted(outcomes), 'pool_totals': [org['used_mb'], team['used_mb']],
                 'components': [mapped.legacy_used_mb, mapped.native_used_mb], 'user_components': user_components,
                 'billing': [summary.storage_bytes // 1048576 for summary in summaries],
-                'cached_legacy': billing._usage_cache[51][0].storage_bytes // 1048576, 'null_member_excluded': null_member_excluded,
+                'cached_legacy': billing._usage_cache[51][LimitCategory.STORAGE_MB][0] // 1048576, 'null_member_excluded': null_member_excluded,
                 'same_key_cleanup': replay.state == 'active' and denied,
                 'remaining': remaining['used_mb'], 'stored_pool_legacy': (await quotas.get_team_quota(52))['used_mb']}))
         elif case == 'recalculate':

@@ -5,18 +5,16 @@ Code-aware chunking strategy that segments source files into logical blocks
 Notes:
 - Supports brace-based languages (C/C++/Java/C#/Go/Rust/JS/TS/Swift/Kotlin) and
   indentation-based languages (Python, Ruby) with best-effort detection.
-- Returns chunks as plain strings; metadata can be added by the caller.
+- Plain strings and metadata use the same original source ranges.
 """
 
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
+from collections.abc import Iterator
 from dataclasses import dataclass
 
-from loguru import logger
-
-from ..base import BaseChunkingStrategy, ChunkMetadata, ChunkResult
+from ._code_spans import CodeBlock, SourceCodeStrategy
 
 
 @dataclass
@@ -26,7 +24,7 @@ class _Header:
     line_index: int
 
 
-class CodeChunkingStrategy(BaseChunkingStrategy):
+class CodeChunkingStrategy(SourceCodeStrategy):
     """Heuristic, language-agnostic code chunker."""
 
     # Regex patterns for various languages
@@ -169,13 +167,13 @@ class CodeChunkingStrategy(BaseChunkingStrategy):
             i += 1
         return len(lines)
 
-    def _find_block_for_header_braces(self, lines: list[str], header_idx: int) -> int:
+    def _find_block_for_header_braces(self, lines: list[str], header_idx: int, next_header: int) -> int:
         # For brace languages: find first '{' after header, then match braces
         i = header_idx
         # find start brace
         brace_count = 0
         found = False
-        while i < len(lines):
+        while i < next_header:
             line = lines[i]
             if '{' in line:
                 brace_count = line.count('{') - line.count('}')
@@ -184,12 +182,14 @@ class CodeChunkingStrategy(BaseChunkingStrategy):
                     return i + 1
                 i += 1
                 break
+            if line.rstrip().endswith(';'):
+                return i + 1  # A declaration without a body cannot own the following symbol.
             # In some languages, the brace may be on the next line after signature
             i += 1
         if not found:
             # Fallback: single-line or no brace; use until next header or blank line
             j = header_idx + 1
-            while j < len(lines) and lines[j].strip():
+            while j < next_header and lines[j].strip():
                 j += 1
             return j
         # Now find when brace_count returns to zero from this point
@@ -223,345 +223,21 @@ class CodeChunkingStrategy(BaseChunkingStrategy):
             break
         return (start, end)
 
-    def _pack_blocks(self, blocks: list[tuple[int, int]], lines: list[str], max_chars: int, overlap_chars: int) -> list[str]:
-        # Greedy pack blocks into chunks respecting max_chars; use simple character overlap
-        chunks: list[str] = []
-        buf = ''
-        for (s, e) in blocks:
-            text = '\n'.join(lines[s:e]).rstrip()
-            if not text:
-                continue
-            if not buf:
-                buf = text
-            elif len(buf) + 2 + len(text) <= max_chars:
-                buf = f"{buf}\n\n{text}"
-            else:
-                if buf:
-                    chunks.append(buf)
-                if len(text) > max_chars:
-                    # Split oversized block into non-overlapping windows.
-                    # Overlap is added later via prefixing tails.
-                    t = text
-                    while t:
-                        part = t[:max_chars]
-                        chunks.append(part)
-                        t = '' if len(t) <= max_chars else t[max_chars:]
-                    buf = ''
-                else:
-                    buf = text
-        if buf:
-            chunks.append(buf)
-        # Add overlap between consecutive chunks if requested
-        if overlap_chars > 0 and len(chunks) > 1:
-            overlapped: list[str] = []
-            prev = ''
-            for i, ch in enumerate(chunks):
-                if i == 0:
-                    overlapped.append(ch)
-                    prev = ch
-                    continue
-                tail = prev[-overlap_chars:] if prev else ''
-                if tail:
-                    overlapped.append(f"{tail}{ch}")
-                else:
-                    overlapped.append(ch)
-                prev = ch
-            return overlapped
-        return chunks
-
-    def chunk(self, text: str, max_size: int, overlap: int = 0, **options) -> list[str]:
-        if not self.validate_parameters(text, max_size, overlap):
-            return []
-        language = str(options.get('language') or self.language or 'text')
-        lines = text.splitlines()
-        if not lines:
-            return []
-
-        try:
-            # Identify headers per language
-            headers = self._find_headers(lines, language)
-            blocks: list[tuple[int, int]] = []
-            if headers:
-                # Only split out the leading import/comment prefix when we also
-                # found later code headers. Otherwise the full file is the block.
-                imp_s, imp_e = self._extract_import_block(lines)
-                if imp_e > imp_s:
-                    blocks.append((imp_s, imp_e))
-                for _idx, h in enumerate(headers):
-                    start = h.line_index
-                    if self._is_brace_lang(language):
-                        end = self._find_block_for_header_braces(lines, start)
-                    else:
-                        end = self._find_block_for_header_indent(lines, start)
-                    # Ensure monotonic and non-overlapping
-                    if blocks and start < blocks[-1][1]:
-                        start = blocks[-1][1]
-                    if end <= start:
-                        continue
-                    blocks.append((start, end))
-            else:
-                # Fallback: treat the whole file as one block
-                blocks.append((0, len(lines)))
-
-            chunks = self._pack_blocks(blocks, lines, max_chars=max_size, overlap_chars=overlap)
-            logger.info(f"CodeChunkingStrategy produced {len(chunks)} chunks (language={language})")
-            return chunks
-        except Exception as e:
-            logger.warning(f"Code chunking failed, falling back to whole text: {e}")
-            return [text]
-
-    def chunk_with_metadata(self, text: str, max_size: int, overlap: int = 0, **options) -> list[ChunkResult]:
-        if not self.validate_parameters(text, max_size, overlap):
-            return []
-        language = str(options.get('language') or self.language or 'text')
-        # Preserve line endings for accurate char offsets
-        lines_ke = text.splitlines(keepends=True)
-        if not lines_ke:
-            return []
-        # Build cumulative char positions for each line start
-        line_starts = []
-        pos = 0
-        for ln in lines_ke:
-            line_starts.append(pos)
-            pos += len(ln)
-        total_chars = pos
-
-        # Helper to convert (start_line, end_line_exclusive) -> (start_char, end_char)
-        def span_chars(s_line: int, e_line: int) -> tuple:
-            # Clamp indices safely
-            s_char = 0 if not 0 <= s_line < len(line_starts) else line_starts[s_line]
-            e_char = line_starts[e_line] if 0 <= e_line < len(line_starts) else total_chars
-            if e_char < s_char:
-                e_char = s_char
-            return s_char, e_char
-
-        # Derive structured blocks (imports and headers)
-        # Use non-keepends lines for regex detection
-        lines = [ln.rstrip('\n').rstrip('\r') for ln in lines_ke]
-        blocks: list[tuple[int, int, str, str | None]] = []  # (s_line, e_line_excl, block_type, name)
+    def _symbol_blocks(self, text: str, lines: list[str], language: str) -> Iterator[CodeBlock]:
         headers = self._find_headers(lines, language)
-        if headers:
-            imp_s, imp_e = self._extract_import_block(lines)
-            if imp_e > imp_s:
-                blocks.append((imp_s, imp_e, 'imports', None))
-            for h in headers:
-                s = h.line_index
-                if self._is_brace_lang(language):
-                    e = self._find_block_for_header_braces(lines, s)
-                else:
-                    e = self._find_block_for_header_indent(lines, s)
-                if blocks and s < blocks[-1][1]:
-                    s = blocks[-1][1]
-                if e <= s:
-                    continue
-                # Normalize header kinds
-                kind_map = {
-                    'def': 'function', 'func': 'function', 'function': 'function', 'fn': 'function',
-                    'class': 'class', 'struct': 'struct', 'enum': 'enum', 'trait': 'trait', 'impl': 'impl', 'module': 'module',
-                }
-                btype = kind_map.get(h.kind, h.kind)
-                blocks.append((s, e, btype, h.name))
-        if not blocks:
-            blocks.append((0, len(lines), 'module', None))
-
-        # Greedy pack blocks into chunks
-        results: list[ChunkResult] = []
-        buf_start_char = None
-        buf_end_char = None
-        buf_blocks: list[tuple[int, int, str, str | None]] = []
-
-        def flush_chunk():
-            nonlocal buf_start_char, buf_end_char, buf_blocks
-            if buf_start_char is None or buf_end_char is None:
-                return
-            end_char = buf_end_char
-            # Expand end bound to avoid splitting graphemes in metadata
-            try:
-                end_char = self._expand_end_to_grapheme_boundary(text, end_char)
-            except Exception:
-                end_char = buf_end_char
-            ch_text = text[buf_start_char:end_char]
-            # Compute line span for this chunk
-            # Find first line index where start_char >= line_start
-            start_line_idx = 0
-            for i, ls in enumerate(line_starts):
-                if ls <= buf_start_char:
-                    start_line_idx = i
-                else:
-                    break
-            end_line_idx = start_line_idx
-            for i, ls in enumerate(line_starts):
-                if ls < end_char:
-                    end_line_idx = i
-                else:
-                    break
-            md = ChunkMetadata(
-                index=len(results),
-                start_char=buf_start_char,
-                end_char=end_char,
-                word_count=len(ch_text.split()),
-                language=language,
-                method='code',
-                options={
-                    'start_line': start_line_idx + 1,
-                    'end_line': end_line_idx + 1,
-                    'lines_in_chunk': (end_line_idx - start_line_idx + 1),
-                    'blocks': [
-                        {
-                            'type': btype,
-                            'name': name,
-                            'start_line': s + 1,
-                            'end_line': e,
-                        }
-                        for (s, e, btype, name) in buf_blocks
-                    ],
-                }
-            )
-            results.append(ChunkResult(text=ch_text, metadata=md))
-            buf_start_char = None
-            buf_end_char = None
-            buf_blocks = []
-
-        for (s_line, e_line, btype, name) in blocks:
-            s_char, e_char = span_chars(s_line, e_line)
-            blen = e_char - s_char
-            if buf_start_char is None:
-                if blen <= max_size:
-                    buf_start_char = s_char
-                    buf_end_char = e_char
-                    buf_blocks = [(s_line, e_line, btype, name)]
-                else:
-                    # Split oversized block into windows; overlap is applied via prefixing tails.
-                    start = s_char
-                    while start < e_char:
-                        end = min(e_char, start + max_size)
-                        # Calculate line indices
-                        try:
-                            end_expanded = self._expand_end_to_grapheme_boundary(text, end)
-                        except Exception:
-                            end_expanded = end
-                        ch_text = text[start:end_expanded]
-                        start_line_idx = max(0, max([i for i, ls in enumerate(line_starts) if ls <= start], default=0))
-                        end_line_idx = max(start_line_idx, max([i for i, ls in enumerate(line_starts) if ls < end_expanded], default=start_line_idx))
-                        md = ChunkMetadata(
-                            index=len(results),
-                            start_char=start,
-                            end_char=end_expanded,
-                            word_count=len(ch_text.split()),
-                            language=language,
-                            method='code',
-                            options={
-                                'start_line': start_line_idx + 1,
-                                'end_line': end_line_idx + 1,
-                                'lines_in_chunk': (end_line_idx - start_line_idx + 1),
-                                'blocks': [
-                                    {'type': btype, 'name': name, 'start_line': s_line + 1, 'end_line': e_line}
-                                ],
-                                'partial_block': True,
-                            }
-                        )
-                        results.append(ChunkResult(text=ch_text, metadata=md))
-                        if end_expanded >= e_char:
-                            break
-                        # Split continues without intra-block overlap; overlap is applied via prefixing tails.
-                        start = start + max_size
-                    # Reset buffer
-                    buf_start_char = None
-                    buf_end_char = None
-                    buf_blocks = []
+        if not headers:
+            return
+        _, end = self._extract_import_block(lines)
+        if end:
+            yield CodeBlock(0, end, "imports")
+        braces = self._is_brace_lang(language)
+        for index, header in enumerate(headers):
+            if header.line_index < end:
+                continue  # Nested headers already belong to their enclosing declaration.
+            if braces:
+                next_header = headers[index + 1].line_index if index + 1 < len(headers) else len(lines)
+                end = self._find_block_for_header_braces(lines, header.line_index, next_header)
             else:
-                # Try to add current block into buffer
-                new_len = (e_char - buf_start_char)
-                if new_len <= max_size:
-                    buf_end_char = e_char
-                    buf_blocks.append((s_line, e_line, btype, name))
-                else:
-                    flush_chunk()
-                    # Start new buffer with current block (or split if needed)
-                    if (e_char - s_char) <= max_size:
-                        buf_start_char = s_char
-                        buf_end_char = e_char
-                        buf_blocks = [(s_line, e_line, btype, name)]
-                    else:
-                        # Split oversized block as above
-                        start = s_char
-                        while start < e_char:
-                            end = min(e_char, start + max_size)
-                            try:
-                                end_expanded = self._expand_end_to_grapheme_boundary(text, end)
-                            except Exception:
-                                end_expanded = end
-                            ch_text = text[start:end_expanded]
-                            start_line_idx = max(0, max([i for i, ls in enumerate(line_starts) if ls <= start], default=0))
-                            end_line_idx = max(start_line_idx, max([i for i, ls in enumerate(line_starts) if ls < end_expanded], default=start_line_idx))
-                            md = ChunkMetadata(
-                                index=len(results),
-                                start_char=start,
-                                end_char=end_expanded,
-                                word_count=len(ch_text.split()),
-                                language=language,
-                                method='code',
-                                options={
-                                    'start_line': start_line_idx + 1,
-                                    'end_line': end_line_idx + 1,
-                                    'lines_in_chunk': (end_line_idx - start_line_idx + 1),
-                                    'blocks': [
-                                        {'type': btype, 'name': name, 'start_line': s_line + 1, 'end_line': e_line}
-                                    ],
-                                    'partial_block': True,
-                                }
-                            )
-                            results.append(ChunkResult(text=ch_text, metadata=md))
-                            if end_expanded >= e_char:
-                                break
-                            # Split continues without intra-block overlap; overlap is applied via prefixing tails.
-                            start = start + max_size
-                        buf_start_char = None
-                        buf_end_char = None
-                        buf_blocks = []
-
-        # Flush any remaining buffer
-        flush_chunk()
-
-        # Apply prefix-tail overlap so chunks can grow beyond max_size while preserving metadata offsets.
-        if overlap > 0 and results:
-            def _line_index_for_char(pos: int) -> int:
-                if pos <= 0:
-                    return 0
-                if pos >= total_chars:
-                    return max(0, len(line_starts) - 1)
-                return max(0, bisect_right(line_starts, pos) - 1)
-
-            prev = results[0]
-            for cur in results[1:]:
-                try:
-                    prev_start = int(prev.metadata.start_char)
-                    prev_end = int(prev.metadata.end_char)
-                    cur_start = int(cur.metadata.start_char)
-                    cur_end = int(cur.metadata.end_char)
-                except Exception:
-                    prev = cur
-                    continue
-                prev_len = max(0, prev_end - prev_start)
-                tail_len = min(overlap, prev_len)
-                if tail_len <= 0:
-                    prev = cur
-                    continue
-                new_start = max(0, prev_end - tail_len)
-                if new_start < cur_start and cur_end > new_start:
-                    cur.metadata.start_char = new_start
-                    cur.metadata.char_count = cur_end - new_start
-                    cur.metadata.overlap_with_previous = tail_len
-                    prev.metadata.overlap_with_next = tail_len
-                    cur.text = text[new_start:cur_end]
-                    cur.metadata.word_count = len(cur.text.split()) if cur.text else 0
-                    if isinstance(cur.metadata.options, dict):
-                        start_line_idx = _line_index_for_char(new_start)
-                        end_line_idx = _line_index_for_char(cur_end - 1 if cur_end > 0 else 0)
-                        cur.metadata.options['start_line'] = start_line_idx + 1
-                        cur.metadata.options['end_line'] = end_line_idx + 1
-                        cur.metadata.options['lines_in_chunk'] = (end_line_idx - start_line_idx + 1)
-                prev = cur
-
-        logger.info(f"CodeChunkingStrategy produced {len(results)} chunks with metadata (language={language})")
-        return results
+                end = self._find_block_for_header_indent(lines, header.line_index)
+            kind = "function" if header.kind in ("def", "func", "fn") else header.kind
+            yield CodeBlock(header.line_index, end, kind, header.name)

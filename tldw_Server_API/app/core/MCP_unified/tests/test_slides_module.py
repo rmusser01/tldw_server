@@ -361,13 +361,13 @@ async def test_slides_templates_export_and_rag(monkeypatch, tmp_path):
         base64.b64decode(exported_pdf["content_base64"]) == b"pdf", f"Unexpected pdf export payload: {exported_pdf!r}"
     )
 
-    async def _fake_rag_pipeline(**kwargs):
+    async def _fake_rag_pipeline(rcfg):
         doc = SimpleNamespace(metadata={"title": "Doc"}, content="RAG content")
         return SimpleNamespace(documents=[doc], generated_answer=None)
 
     import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as rag_pipeline
 
-    monkeypatch.setattr(rag_pipeline, "unified_rag_pipeline", _fake_rag_pipeline)
+    monkeypatch.setattr(rag_pipeline, "run_rag_pipeline", _fake_rag_pipeline)
     mod._get_generator = lambda: FakeGenerator()  # type: ignore[attr-defined]
 
     rag_out = await mod.execute_tool(
@@ -377,6 +377,52 @@ async def test_slides_templates_export_and_rag(monkeypatch, tmp_path):
     )
     _ensure(rag_out["success"] is True, f"Unexpected RAG output: {rag_out!r}")
 
+
+
+@pytest.mark.asyncio
+async def test_slides_from_rag_embeddings_refusal_is_an_authorization_error(monkeypatch, tmp_path):
+    """An admin-denied embedding model is the MCP authorization error with its code, not "Internal error"."""
+    from fastapi import HTTPException
+
+    import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as rag_pipeline
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+    from tldw_Server_API.app.core.MCP_unified.protocol import ErrorCode, RequestContext
+    from tldw_Server_API.app.core.MCP_unified.tests.test_tool_use_reporting_protocol import _protocol
+
+    refusal = HTTPException(
+        status_code=403,
+        detail={"error_code": "model_denied", "message": "The selected model is disabled by administrator policy."},
+    )
+    _ensure(is_embeddings_refusal(refusal), "the refusal the embeddings runtime raises (TASK-13950.221)")
+    queries: list[str] = []
+
+    async def denied_pipeline(rcfg):
+        queries.append(rcfg.request.query)
+        raise refusal
+
+    monkeypatch.setattr(rag_pipeline, "run_rag_pipeline", denied_pipeline)
+    protocol, _ = _protocol(module=SlidesModule(ModuleConfig(name="slides")))
+    context = RequestContext(
+        request_id="denied-slides", user_id="1", client_id="client-1", db_paths={"media": str(tmp_path / "media.db")}
+    )
+
+    response = await protocol.process_request(
+        {
+            "jsonrpc": "2.0",
+            "id": "denied-slides",
+            "method": "tools/call",
+            "params": {"name": "slides.generate.from_rag", "arguments": {"query": "denied slides", "top_k": 1}},
+        },
+        context,
+    )
+
+    _ensure(response.error is not None, f"Expected an error response: {response!r}")
+    _ensure(response.error.code == ErrorCode.AUTHORIZATION_ERROR, f"Unexpected error: {response.error!r}")
+    _ensure(
+        response.error.message == "model_denied: The selected model is disabled by administrator policy.",
+        f"Unexpected message: {response.error.message!r}",
+    )
+    _ensure(queries == ["denied slides"], f"Unexpected pipeline calls: {queries!r}")
 
 @pytest.mark.asyncio
 async def test_slides_reorder_requires_exact_permutation():

@@ -60,7 +60,12 @@ def test_checks_out_dev_and_runs_the_queue_module_with_the_builtin_token():
     assert checkout["uses"] == CHECKOUT_ACTION
     assert checkout["with"] == {"ref": "dev", "persist-credentials": False}
     assert advance["run"] == "python3 -m Helper_Scripts.ci.merge_queue"
-    assert advance["env"] == {"GH_TOKEN": "${{ github.token }}", "MERGE_QUEUE": "${{ vars.MERGE_QUEUE }}"}
+    assert advance["env"] == {
+        "GH_TOKEN": "${{ github.token }}", "MERGE_QUEUE": "${{ vars.MERGE_QUEUE }}",
+        # Batching (TASK-15790); this job never lands, so it never holds the App token.
+        "MERGE_QUEUE_BATCH": "${{ vars.MERGE_QUEUE_BATCH }}", "MERGE_QUEUE_BATCH_MAX": "${{ vars.MERGE_QUEUE_BATCH_MAX }}",
+    }
+    assert "environment" not in _wf()["jobs"]["queue"]
     assert (REPO_ROOT / "Helper_Scripts" / "ci" / "merge_queue.py").is_file()
     assert (REPO_ROOT / "Helper_Scripts" / "ci" / "__init__.py").is_file()
     assert "secrets." not in WORKFLOW.read_text(encoding="utf-8"), "no PAT, App key or deploy key (spec 3)"

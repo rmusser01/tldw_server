@@ -18,7 +18,7 @@ describe("Watchlists Stage 2 setup copy contract", () => {
     expect(getNestedValue(labels, "setupWizard.presets.news.label")).toBe("News")
     expect(getNestedValue(labels, "setupWizard.presets.general.label")).toBe("General")
     expect(getNestedValue(labels, "setupWizard.presets.blank.label")).toBe("Blank")
-    expect(getNestedValue(labels, "setupWizard.startModes.sources.label")).toBe("Start from sources")
+    expect(getNestedValue(labels, "setupWizard.startModes.sources.label")).toBe("Start from feeds")
     expect(getNestedValue(labels, "setupWizard.startModes.topic.label")).toBe("Start from topic")
     expect(getNestedValue(labels, "setupWizard.startModes.report_goal.label")).toBe(
       "Start from report goal"

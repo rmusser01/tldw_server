@@ -197,8 +197,13 @@ const derivedNote = {
 
 // antd-heavy page: each interaction can take seconds on a loaded runner.
 describe("NotesManagerPage stage 43 notes studio entry", { timeout: 60_000 }, () => {
+  let deriveError: unknown
+  let derivedNoteReadError: unknown
+
   beforeEach(() => {
     vi.clearAllMocks()
+    deriveError = undefined
+    derivedNoteReadError = undefined
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue("source-1")
     mockSetSetting.mockResolvedValue(undefined)
@@ -234,10 +239,12 @@ describe("NotesManagerPage stage 43 notes studio entry", { timeout: 60_000 }, ()
       }
 
       if (path === "/api/v1/notes/derived-1" && method === "GET") {
+        if (derivedNoteReadError) throw derivedNoteReadError
         return derivedNote
       }
 
       if (path === "/api/v1/notes/studio/derive" && method === "POST") {
+        if (deriveError) throw deriveError
         return {
           note: derivedNote,
           studio_document: {
@@ -283,7 +290,7 @@ describe("NotesManagerPage stage 43 notes studio entry", { timeout: 60_000 }, ()
     })
   })
 
-  it("shows Notes Studio in more actions and blocks empty markdown selections", async () => {
+  it("shows Notes Studio in more actions and defaults to full note when no text is selected", async () => {
     renderPage()
 
     const textarea = await screen.findByPlaceholderText("Write your note here... (Markdown supported)")
@@ -291,39 +298,31 @@ describe("NotesManagerPage stage 43 notes studio entry", { timeout: 60_000 }, ()
       expect((textarea as HTMLTextAreaElement).value).toContain("Selected excerpt for studio.")
     })
 
-    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    fireEvent.click(screen.getByTestId("notes-study-menu-button"))
     const studioAction = await screen.findByText("Notes Studio")
     expect(studioAction).toBeInTheDocument()
 
     fireEvent.click(studioAction)
 
-    await waitFor(() => {
-      expect(mockMessageWarning).toHaveBeenCalledWith("Select Markdown text before opening Notes Studio.")
-    })
-
-    expect(
-      mockBgRequest.mock.calls.some(([request]) => (request as { path?: string }).path === "/api/v1/notes/studio/derive")
-    ).toBe(false)
+    const modal = await screen.findByTestId("notes-studio-create-modal")
+    expect(within(modal).getByTestId("notes-studio-excerpt-input")).toHaveValue(sourceNote.content)
   })
 
-  it("prompts WYSIWYG users to switch to markdown before launching Notes Studio", async () => {
+  it("allows launching Notes Studio directly from Rich mode using full note content", async () => {
     renderPage()
 
-    await screen.findByPlaceholderText("Write your note here... (Markdown supported)")
+    const textarea = await screen.findByPlaceholderText("Write your note here... (Markdown supported)")
+    await waitFor(() => {
+      expect((textarea as HTMLTextAreaElement).value).toContain("Selected excerpt for studio.")
+    })
 
     fireEvent.click(screen.getByTestId("notes-input-mode-wysiwyg"))
 
-    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    fireEvent.click(screen.getByTestId("notes-study-menu-button"))
     fireEvent.click(await screen.findByText("Notes Studio"))
 
-    expect(await screen.findByText("Notes Studio works from Markdown selections only.")).toBeInTheDocument()
-
-    const switchButton = screen.getByRole("button", { name: "Switch to Markdown" })
-    fireEvent.click(switchButton)
-
-    await waitFor(() => {
-      expect(screen.queryByText("Notes Studio works from Markdown selections only.")).not.toBeInTheDocument()
-    })
+    const modal = await screen.findByTestId("notes-studio-create-modal")
+    expect(within(modal).getByTestId("notes-studio-excerpt-input")).toHaveValue(sourceNote.content)
   })
 
   it("requires saving dirty notes before opening Notes Studio", async () => {
@@ -332,6 +331,9 @@ describe("NotesManagerPage stage 43 notes studio entry", { timeout: 60_000 }, ()
     const textarea = (await screen.findByPlaceholderText(
       "Write your note here... (Markdown supported)"
     )) as HTMLTextAreaElement
+    await waitFor(() => {
+      expect(textarea.value).toContain("Selected excerpt for studio.")
+    })
 
     fireEvent.change(textarea, {
       target: { value: `${sourceNote.content}\n\nUnsaved local-only sentence.` }
@@ -343,7 +345,7 @@ describe("NotesManagerPage stage 43 notes studio entry", { timeout: 60_000 }, ()
     textarea.setSelectionRange(selectionStart, selectionEnd)
     fireEvent.select(textarea)
 
-    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    fireEvent.click(screen.getByTestId("notes-study-menu-button"))
     fireEvent.click(await screen.findByText("Notes Studio"))
 
     await waitFor(() => {
@@ -356,23 +358,56 @@ describe("NotesManagerPage stage 43 notes studio entry", { timeout: 60_000 }, ()
     ).toBe(false)
   })
 
-  it("captures studio options, derives a note, and reloads selected studio state", async () => {
+  const openStudioDialog = async () => {
     renderPage()
 
     const textarea = (await screen.findByPlaceholderText(
       "Write your note here... (Markdown supported)"
     )) as HTMLTextAreaElement
+    await waitFor(() => {
+      expect(textarea.value).toContain("Selected excerpt for studio.")
+    })
 
+    await waitFor(() => expect(textarea.value).toContain("Selected excerpt for studio."))
     const selectionStart = textarea.value.indexOf("Selected excerpt for studio.")
     const selectionEnd = selectionStart + "Selected excerpt for studio.".length
     textarea.focus()
     textarea.setSelectionRange(selectionStart, selectionEnd)
     fireEvent.select(textarea)
 
-    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    fireEvent.click(screen.getByTestId("notes-study-menu-button"))
     fireEvent.click(await screen.findByText("Notes Studio"))
 
-    const modal = await screen.findByTestId("notes-studio-create-modal")
+    return screen.findByTestId("notes-studio-create-modal")
+  }
+
+  it("keeps the note creation dialog open with sign-in guidance after a refusal", async () => {
+    deriveError = { status: 401, message: "internal creation failure" }
+    const modal = await openStudioDialog()
+    const create = within(modal).getByRole("button", { name: "Create Notes Studio note" })
+    fireEvent.click(create)
+
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith(
+      "Failed to create Notes Studio note. Sign in again or check your API key in Settings."
+    ))
+    const currentDialog = screen.getByTestId("notes-studio-create-modal")
+    expect(within(currentDialog).getByText("Selected excerpt for studio.")).toBeInTheDocument()
+  })
+
+  it("acknowledges an accepted creation when its note cannot open", async () => {
+    derivedNoteReadError = { status: 503, message: "internal loading failure" }
+    const modal = await openStudioDialog()
+    fireEvent.click(within(modal).getByRole("button", { name: "Create Notes Studio note" }))
+
+    await waitFor(() => expect(mockMessageWarning).toHaveBeenCalledWith(
+      "The Notes Studio note was created. Open it from the notes list or reload Notes."
+    ))
+    expect(mockMessageError).not.toHaveBeenCalledWith(expect.stringContaining("Failed to create Notes Studio note"))
+    expect(mockBgRequest.mock.calls.filter(([request]) => request.path === "/api/v1/notes/studio/derive")).toHaveLength(1)
+  })
+
+  it("captures studio options, derives a note, and reloads selected studio state", async () => {
+    const modal = await openStudioDialog()
     expect(within(modal).getByText("Choose notebook template")).toBeInTheDocument()
 
     fireEvent.click(within(modal).getByLabelText("Cornell"))

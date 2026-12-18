@@ -1,26 +1,26 @@
 /* @vitest-environment jsdom */
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import GlobalError from '../global-error';
 
 describe('GlobalError', () => {
-  it('adds dedicated dark-mode style hooks for the retry button and icon container', () => {
-    const { container } = render(
+  it('renders a working retry control and a dark color scheme for the control and icon', () => {
+    const retry = vi.fn();
+    render(
       <GlobalError
         error={new Error('Boom')}
-        reset={vi.fn()}
+        reset={retry}
       />
     );
 
     const retryButton = screen.getByRole('button', { name: 'Try Again' });
-    expect(retryButton.className).toContain('global-error-retry');
-
-    expect(container.querySelector('.global-error-icon')).not.toBeNull();
-
-    const styleText = document.head.querySelector('style')?.textContent
-      ?? document.body.querySelector('style')?.textContent
-      ?? '';
-    expect(styleText).toContain('.global-error-retry');
-    expect(styleText).toContain('.global-error-icon');
+    fireEvent.click(retryButton);
+    expect(retry).toHaveBeenCalledOnce();
+    const css = Array.from(document.querySelectorAll('style'), style => style.textContent).join('\n');
+    const dark = css.split('@media(prefers-color-scheme:dark)')[1] ?? '';
+    expect(retryButton.classList.contains('ge-btn-primary')).toBe(true);
+    expect(document.querySelector('.ge-icon svg')).not.toBeNull();
+    expect(dark).toContain('.ge-btn-primary');
+    expect(dark).toContain('.ge-icon');
   });
 });

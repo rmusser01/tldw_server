@@ -15,10 +15,11 @@
 import asyncio
 import gc
 import importlib.util
+import inspect
 import re
 import sys
 from datetime import datetime
-from typing import Any, Optional, Union
+from typing import Any, Callable, Optional, Union
 
 #
 # Import External Libs
@@ -27,12 +28,17 @@ import pymupdf4llm
 
 #
 # Import Local
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.config import loaded_config_data
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry import get_backend as _get_ocr_backend
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.runtime_support import (
     effective_page_concurrency as _effective_ocr_page_concurrency,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
+from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import (
+    PDFProcessingCancelled,
+    check_pdf_job,
+)
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Utils.Utils import logging
@@ -53,6 +59,7 @@ _PDF_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     UnicodeDecodeError,
     ValueError,
+    LLMPolicyRefusal,  # a blocked analysis is recorded on the item like any failed analysis, never retried
 )
 
 try:
@@ -93,14 +100,19 @@ def _ocr_min_text_threshold(value: int) -> int:
     return max(value, 1)
 
 
-def _should_replace_ocr_content(
-    content_text_len: int,
-    ocr_mode: Optional[str],
-    ocr_min_page_text_chars: int,
-) -> bool:
-    return (ocr_mode or "fallback").lower() == "always" or content_text_len < _ocr_min_text_threshold(
-        ocr_min_page_text_chars
-    )
+def _pages_needing_ocr(pdf_path: str, min_chars: int) -> tuple[set[int], int]:
+    """Return one-based low-text page numbers, independent of parser markup."""
+    pages = set()
+    with pymupdf.open(pdf_path) as document:
+        for number, page in enumerate(document, 1):
+            check_pdf_job()
+            try:
+                text = (page.get_text("text") or "").strip()
+            except _PDF_NONCRITICAL_EXCEPTIONS:
+                text = ""
+            if len(text) < _ocr_min_text_threshold(min_chars):
+                pages.add(number)
+        return pages, len(document)
 
 
 def _sanitize_ocr_backend_details_for_output(details: dict[str, Any]) -> dict[str, Any]:
@@ -306,7 +318,7 @@ def normalize_pdf_text_for_storage(text: str) -> str:
     return "\n".join(output_lines).strip("\n")
 
 
-def extract_text_and_format_from_pdf(pdf_path):
+def extract_text_and_format_from_pdf(pdf_path, *, page_markdown: dict[int, str] | None = None):
     """
     Extract text from a PDF file and convert it to Markdown, preserving formatting.
     """
@@ -314,10 +326,11 @@ def extract_text_and_format_from_pdf(pdf_path):
         log_counter("pdf_text_extraction_attempt", labels={"file_path": pdf_path})
         start_time = datetime.now()
 
-        markdown_text = ""
+        markdown_parts: list[str] = []
         with pymupdf.open(pdf_path) as doc:
             for page_num, page in enumerate(doc, 1):
-                markdown_text += f"## Page {page_num}\n\n"
+                page_start = len(markdown_parts)
+                markdown_parts.append(f"## Page {page_num}\n\n")
                 blocks = page.get_text("dict")["blocks"]
                 current_paragraph = ""
                 for block in blocks:
@@ -357,13 +370,16 @@ def extract_text_and_format_from_pdf(pdf_path):
                         if current_paragraph:
                             # Remove extra spaces
                             current_paragraph = re.sub(r'\s+', ' ', current_paragraph).strip()
-                            markdown_text += current_paragraph + "\n\n"
+                            markdown_parts.append(current_paragraph + "\n\n")
                             current_paragraph = ""
                     elif block["type"] == 1:  # Image block
-                        markdown_text += "[Image]\n\n"
-                markdown_text += "\n---\n\n"  # Page separator
+                        markdown_parts.append("[Image]\n\n")
+                markdown_parts.append("\n---\n\n")  # Page separator
+                if page_markdown is not None:
+                    page_markdown[page_num] = "".join(markdown_parts[page_start:])
 
         # Clean up hyphenated words
+        markdown_text = "".join(markdown_parts)
         markdown_text = re.sub(r'(\w+)-\s*\n(\w+)', r'\1\2', markdown_text)
 
         end_time = datetime.now()
@@ -378,7 +394,36 @@ def extract_text_and_format_from_pdf(pdf_path):
         raise
 
 
-def docling_parse_pdf(pdf_path: str):
+def _export_docling_pages(document, converter, pdf_path: str, pages: dict[int, str]) -> None:
+    """Preserve Docling Markdown using the page export features of the installed version."""
+    export = document.export_to_markdown
+    parameters = inspect.signature(export).parameters
+    if "page_break_placeholder" in parameters:
+        separator = f"<!-- tldw-page-{uuid.uuid4().hex} -->"
+        fragments = export(page_break_placeholder=separator).split(separator)
+        numbers = sorted(document.pages)
+        if len(fragments) == len(numbers):
+            pages.update(zip(numbers, fragments, strict=True))
+            return
+    if "page_no" in parameters:
+        for number in pages:
+            check_pdf_job()
+            pages[number] = export(page_no=number)
+        return
+
+    # Older Docling exporters accept only a document. Reuse the converter for the retained pages.
+    with pymupdf.open(pdf_path) as source, tempfile.TemporaryDirectory(prefix="docling-pages-") as directory:
+        for number in pages:
+            check_pdf_job()
+            path = Path(directory) / f"page-{number}.pdf"
+            with pymupdf.open() as single:
+                single.insert_pdf(source, from_page=number - 1, to_page=number - 1)
+                single.save(path)
+            pages[number] = converter.convert(str(path)).document.export_to_markdown()
+            path.unlink()
+
+
+def docling_parse_pdf(pdf_path: str, *, page_markdown: dict[int, str] | None = None):
     """
     Extract text using the Docling library (if available).
     """
@@ -412,7 +457,9 @@ def docling_parse_pdf(pdf_path: str):
         except _PDF_NONCRITICAL_EXCEPTIONS:
             converter = DocumentConverter()
         parsed_pdf = converter.convert(pdf_path)
-        markdown_text = parsed_pdf.document.export_to_markdown() # Or other formats if needed
+        markdown_text = parsed_pdf.document.export_to_markdown()
+        if page_markdown is not None:
+            _export_docling_pages(parsed_pdf.document, converter, pdf_path, page_markdown)
 
         end_time = datetime.now()
         processing_time = (end_time - start_time).total_seconds()
@@ -426,7 +473,7 @@ def docling_parse_pdf(pdf_path: str):
         raise
 
 
-def pymupdf4llm_parse_pdf(pdf_path):
+def pymupdf4llm_parse_pdf(pdf_path, *, page_markdown: dict[int, str] | None = None):
     """
     Extract text from a PDF file and convert it to Markdown, preserving formatting.
     """
@@ -434,7 +481,12 @@ def pymupdf4llm_parse_pdf(pdf_path):
         log_counter("pdf_text_extraction_attempt", labels={"file_path": pdf_path})
         start_time = datetime.now()
 
-        markdown_text = pymupdf4llm.to_markdown(pdf_path)
+        if page_markdown is None:
+            markdown_text = pymupdf4llm.to_markdown(pdf_path)
+        else:
+            chunks = pymupdf4llm.to_markdown(pdf_path, page_chunks=True)
+            page_markdown.update((number, chunk["text"]) for number, chunk in enumerate(chunks, 1))
+            markdown_text = "".join(chunk["text"] for chunk in chunks)
 
         end_time = datetime.now()
         processing_time = (end_time - start_time).total_seconds()
@@ -474,6 +526,175 @@ import uuid
 from pathlib import Path
 
 # ... other imports ...
+
+def _normalize_extracted_pdf_text(
+    result: dict[str, Any], content: str | None, filename: str
+) -> str | None:
+    # Normalize the final extracted text (including OCR merge) before chunking.
+    final_content = result.get("content")
+    if isinstance(final_content, str):
+        content = final_content
+    if content and content.strip():
+        try:
+            normalized_content = normalize_pdf_text_for_storage(content)
+            result["content"] = normalized_content
+            content = normalized_content
+            result.setdefault("analysis_details", {})["text_normalization"] = {
+                "applied": True,
+                "mode": "paragraph_safe",
+                "chars_before": len(final_content or ""),
+                "chars_after": len(normalized_content),
+                "line_breaks_before": (final_content or "").count("\n"),
+                "line_breaks_after": normalized_content.count("\n"),
+            }
+        except _PDF_NONCRITICAL_EXCEPTIONS as normalization_error:
+            logging.warning(f"PDF text normalization failed for {filename}: {normalization_error}")
+            result["warnings"] = (result.get("warnings") or []) + [
+                f"Text normalization failed: {normalization_error}"
+            ]
+    return content
+
+
+def _run_pdf_vlm_analysis(
+    *,
+    path_for_processing: str,
+    filename: str,
+    result: dict[str, Any],
+    vlm_backend: Optional[str],
+    vlm_detect_tables_only: bool,
+    vlm_max_pages: Optional[int],
+    check_pdf_job: Callable[..., Any],
+) -> None:
+    """Run optional VLM detection pass on a PDF and populate result['analysis_details']['vlm']."""
+    try:
+        backend = _get_vlm_backend(vlm_backend if vlm_backend not in (None, "auto") else None)
+        if backend is None:
+            result["warnings"].append("VLM requested but no backend available")
+            return
+
+        vlm_summary: dict[str, Any] = {
+            "backend": getattr(backend, "name", "unknown"),
+            "complete": vlm_max_pages is None or (
+                0 < (result.get("metadata") or {}).get("page_count", 0) <= vlm_max_pages
+            ),
+            "pages_scanned": 0,
+            "detections_total": 0,
+            "by_page": [],
+        }
+        extra_chunks: list[dict[str, Any]] = []
+
+        # Prefer document-level processing if backend exposes it (e.g., docling)
+        if hasattr(backend, "process_pdf"):
+            try:
+                res = backend.process_pdf(path_for_processing, max_pages=vlm_max_pages)
+                # res.extra may contain by_page
+                by_page = []
+                if isinstance(getattr(res, "extra", None), dict):
+                    by_page = res.extra.get("by_page") or []
+                    scanned = res.extra.get("pages_scanned")
+                    if scanned is None:
+                        # Older document backends only identify pages with evidence.
+                        scanned = len({group["page"] for group in by_page if group.get("page") is not None})
+                    vlm_summary["pages_scanned"] = scanned
+                    if res.extra.get("complete") is False:
+                        vlm_summary["complete"] = False
+                if res is None:
+                    vlm_summary["complete"] = False
+
+                # Build summary + chunks from by_page if present
+                for entry in by_page:
+                    page_no = entry.get("page")
+                    dets = entry.get("detections") or []
+                    page_dets = []
+                    for d in dets:
+                        label = str(d.get("label"))
+                        score = float(d.get("score", 0.0))
+                        bbox = d.get("bbox") or [0.0, 0.0, 0.0, 0.0]
+                        if vlm_detect_tables_only and label.lower() != "table":
+                            continue
+                        page_dets.append({"label": label, "score": score, "bbox": bbox})
+                        # Extra chunk
+                        location = f" on page {page_no}" if page_no is not None else ""
+                        chunk_text = f"Detected {label} ({score:.2f}){location} at {bbox}"
+                        extra_chunks.append({
+                            "text": chunk_text,
+                            "start_char": None,
+                            "end_char": None,
+                            "chunk_type": "vlm" if label.lower() != "table" else "table",
+                            "metadata": {"page": page_no, "bbox": bbox, "label": label, "score": score},
+                        })
+                        vlm_summary["detections_total"] += 1
+                    vlm_summary["by_page"].append({"page": page_no, "detections": page_dets})
+
+                # If no by_page provided, fall back to top-level detections
+                if not by_page and getattr(res, "detections", None):
+                    page_no = None
+                    page_dets = []
+                    for det in res.detections:
+                        if vlm_detect_tables_only and str(det.label).lower() != "table":
+                            continue
+                        page_dets.append({"label": det.label, "score": det.score, "bbox": det.bbox})
+                        chunk_text = f"Detected {det.label} ({det.score:.2f}) at {det.bbox}"
+                        extra_chunks.append({
+                            "text": chunk_text,
+                            "start_char": None,
+                            "end_char": None,
+                            "chunk_type": "vlm" if str(det.label).lower() != "table" else "table",
+                            "metadata": {"page": page_no, "bbox": det.bbox, "label": det.label, "score": det.score},
+                        })
+                        vlm_summary["detections_total"] += 1
+                    vlm_summary["by_page"].append({"page": page_no, "detections": page_dets})
+            except _PDF_NONCRITICAL_EXCEPTIONS as _pdf_vlm_err:
+                vlm_summary["complete"] = False
+                result["warnings"].append("VLM document scan was incomplete.")
+                logging.warning(f"VLM document-level processing failed: {_pdf_vlm_err}")
+        else:
+            with pymupdf.open(path_for_processing) as doc:
+                total_pages = len(doc)
+                max_pages = min(vlm_max_pages or total_pages, total_pages)
+                for i, page in enumerate(doc, start=1):
+                    if i > max_pages:
+                        break
+                    check_pdf_job()
+                    # Render a medium-resolution bitmap
+                    scale = 2.0  # ~144 DPI for detection
+                    pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+                    img_bytes = pix.tobytes("png")
+                    check_pdf_job()
+                    res = backend.process_image(img_bytes, context={"page": i, "pdf_path": path_for_processing})
+                    if isinstance(getattr(res, "extra", None), dict) and res.extra.get("complete") is False:
+                        vlm_summary["complete"] = False
+
+                    page_dets = []
+                    for det in res.detections:
+                        if vlm_detect_tables_only and str(det.label).lower() != "table":
+                            continue
+                        page_dets.append({
+                            "label": det.label,
+                            "score": det.score,
+                            "bbox": det.bbox,
+                        })
+                        # Add a compact text chunk for retrieval
+                        chunk_text = f"Detected {det.label} ({det.score:.2f}) on page {i} at {det.bbox}"
+                        extra_chunks.append({
+                            "text": chunk_text,
+                            "start_char": None,
+                            "end_char": None,
+                            "chunk_type": "vlm" if str(det.label).lower() != "table" else "table",
+                            "metadata": {"page": i, "bbox": det.bbox, "label": det.label, "score": det.score},
+                        })
+
+                    vlm_summary["by_page"].append({"page": i, "detections": page_dets})
+                    vlm_summary["pages_scanned"] += 1
+                    vlm_summary["detections_total"] += len(page_dets)
+
+        result.setdefault("analysis_details", {})["vlm"] = vlm_summary
+        if extra_chunks:
+            result["extra_chunks"] = extra_chunks
+    except _PDF_NONCRITICAL_EXCEPTIONS as vlm_err:
+        logging.warning(f"VLM processing failed for {filename}: {vlm_err}")
+        result["warnings"].append(f"VLM processing error: {vlm_err}")
+
 
 def process_pdf(
     file_input: Union[str, bytes, Path], # Can be path, bytes, or Path object
@@ -630,49 +851,57 @@ def process_pdf(
         else:
             raise TypeError(f"Unsupported file_input type: {type(file_input)}")
 
+        check_pdf_job(20, "Extracting PDF text")
         # --- Step 1: Extract Text (Now always uses path_for_processing) ---
         if not path_for_processing: # Should not happen, but defensive check
              raise RuntimeError("Internal logic error: path_for_processing not set")
 
         try:
             logging.info(f"Attempting text extraction for {filename} using parser: {parser} on path: {path_for_processing}")
+            mode = (ocr_mode or "fallback").lower()
+            requested_backend = (ocr_backend or "").strip().lower()
+            selected_pages: set[int] | None = None
+            page_markdown: dict[int, str] | None = None
+            if enable_ocr and mode != "always" and requested_backend != "mineru":
+                try:
+                    selected_pages, page_count = _pages_needing_ocr(path_for_processing, ocr_min_page_text_chars)
+                    if 0 < len(selected_pages) < page_count:
+                        page_markdown = {n: "" for n in range(1, page_count + 1) if n not in selected_pages}
+                except _PDF_NONCRITICAL_EXCEPTIONS:
+                    check_pdf_job()
+                    result["warnings"].append("Could not inspect individual PDF pages; using document-level OCR fallback.")
+            parser_options = {"page_markdown": page_markdown} if page_markdown is not None else {}
             if parser == "pymupdf4llm":
                 # Now correctly called with a path
-                content = pymupdf4llm_parse_pdf(path_for_processing)
+                content = pymupdf4llm_parse_pdf(path_for_processing, **parser_options)
             elif parser == "pymupdf":
-                 content = extract_text_and_format_from_pdf(path_for_processing)
+                 content = extract_text_and_format_from_pdf(path_for_processing, **parser_options)
             elif parser == "docling":
-                DOCLING_AVAILABLE = importlib.util.find_spec("docling.document_converter") is not None
-                if not DOCLING_AVAILABLE:
-                    raise ImportError("Docling parser selected, but library is not installed.")
-                # Docling currently pulls torch-backed layout models. Avoid
-                # running docling when torch is missing or clearly stubbed.
-                if not _is_usable_torch_module_for_docling():
-                    logging.info(
-                        "Docling parser requested but torch is unavailable/stubbed; "
-                        "falling back to pymupdf4llm for %s",
-                        filename,
-                    )
+                # Probe the top-level package; probing a dotted name raises when the parent is absent.
+                if importlib.util.find_spec("docling") is None or not _is_usable_torch_module_for_docling():
+                    logging.info("Docling or torch unavailable; falling back to pymupdf4llm for %s", filename)
                     result["parser_used"] = "pymupdf4llm"
-                    content = pymupdf4llm_parse_pdf(path_for_processing)
+                    content = pymupdf4llm_parse_pdf(path_for_processing, **parser_options)
                 else:
                     try:
-                        content = docling_parse_pdf(path_for_processing)
+                        content = docling_parse_pdf(path_for_processing, **parser_options)
                     except _PDF_NONCRITICAL_EXCEPTIONS as docling_exc:
+                        check_pdf_job()
                         logging.warning(
                             "Docling parser failed for %s (%s); falling back to pymupdf4llm",
                             filename,
                             docling_exc,
                         )
                         result["parser_used"] = "pymupdf4llm"
-                        content = pymupdf4llm_parse_pdf(path_for_processing)
+                        content = pymupdf4llm_parse_pdf(path_for_processing, **parser_options)
             else:
                 # This case should ideally be caught by Pydantic validation in the endpoint
                 logging.warning(f"Unsupported PDF parser specified: {parser}. Attempting fallback to pymupdf4llm.")
                 result["warnings"].append(f"Unsupported parser '{parser}', fallback to 'pymupdf4llm'")
                 result["parser_used"] = "pymupdf4llm"
-                content = pymupdf4llm_parse_pdf(path_for_processing) # Fallback also uses path
+                content = pymupdf4llm_parse_pdf(path_for_processing, **parser_options) # Fallback also uses path
 
+            check_pdf_job()
             result["content"] = content
             if content is not None: # Check if extraction actually yielded content
                  logging.info(f"Text extracted successfully for {filename} using {result['parser_used']}.")
@@ -684,14 +913,12 @@ def process_pdf(
             # --- Optional OCR step (always/fallback) ---
             try:
                 content_text_len = len((content or "").strip())
-                should_ocr = False
-                if enable_ocr:
-                    mode = (ocr_mode or "fallback").lower()
-                    if mode == "always" or content_text_len < _ocr_min_text_threshold(ocr_min_page_text_chars):
-                        should_ocr = True
-
-                if should_ocr:
-                    requested_backend = (ocr_backend or "").strip().lower()
+                needs_fallback = (
+                    bool(selected_pages) if selected_pages is not None
+                    else content_text_len < _ocr_min_text_threshold(ocr_min_page_text_chars)
+                )
+                if enable_ocr and (mode == "always" or needs_fallback):
+                    check_pdf_job(28, "Running PDF OCR")
                     if requested_backend == "mineru":
                         mineru_warnings: list[str] = []
                         if (ocr_lang or "eng") != "eng":
@@ -700,6 +927,7 @@ def process_pdf(
                             mineru_warnings.append("MinerU ignores ocr_dpi in v1")
 
                         try:
+                            check_pdf_job()
                             mineru_result = _run_mineru_document_ocr(
                                 pdf_path=Path(path_for_processing),
                                 output_format=ocr_output_format,
@@ -792,16 +1020,22 @@ def process_pdf(
                                 backend_page_concurrency,
                             )
 
+                            check_pdf_job()
                             ocr_text, page_count, ocr_pages, structured_pages = _ocr_pdf_pages(
                                 pdf_path=path_for_processing,
                                 lang=ocr_lang or "eng",
                                 dpi=ocr_dpi,
                                 backend=backend,
                                 per_page_min_text=ocr_min_page_text_chars,
-                                per_page_check=True,
+                                per_page_check=mode != "always",
+                                selected_pages=selected_pages,
+                                page_markdown=page_markdown,
+                                parser=result["parser_used"],
+                                warnings=result["warnings"],
                                 concurrency=effective_page_concurrency,
                                 output_format=ocr_output_format,
                                 prompt_preset=ocr_prompt_preset,
+                                cancellation_checkpoint=check_pdf_job,
                             )
                             result.setdefault("analysis_details", {})
                             details = {
@@ -846,9 +1080,20 @@ def process_pdf(
                                         OCRResult,
                                         normalize_ocr_format,
                                     )
-                                    fmt = normalize_ocr_format(ocr_output_format)
-                                    if fmt == "unknown":
+                                    page_formats = {
+                                        normalize_ocr_format(p.get("format"))
+                                        for p in structured_pages
+                                        if isinstance(p, dict) and p.get("format") is not None
+                                    }
+                                    page_formats.discard("unknown")
+                                    if len(page_formats) == 1:
+                                        fmt = next(iter(page_formats))
+                                    elif "text" in page_formats:
                                         fmt = "text"
+                                    else:
+                                        fmt = normalize_ocr_format(ocr_output_format)
+                                        if fmt == "unknown":
+                                            fmt = "text"
                                     details["structured"] = OCRResult(
                                         text=ocr_text or "",
                                         format=fmt,
@@ -864,17 +1109,13 @@ def process_pdf(
                                     pass
                             result["analysis_details"]["ocr"] = details
 
-                            if ocr_text and ocr_text.strip():
-                                if _should_replace_ocr_content(
-                                    content_text_len,
-                                    ocr_mode,
-                                    ocr_min_page_text_chars,
-                                ):
-                                    result["content"] = ocr_text
-                                    result["parser_used"] = f"{result['parser_used']}+ocr"
-                                else:
-                                    result["content"] = (content or "") + "\n\n" + ocr_text
-                                    result["parser_used"] = f"{result['parser_used']}+ocr-appended"
+                            if ocr_pages and ocr_text and ocr_text.strip():
+                                # The page result already contains untouched pages in their original positions.
+                                result["content"] = ocr_text
+                                result["parser_used"] = f"{result['parser_used']}+ocr"
+                                attempted_pages = len(selected_pages) if selected_pages is not None else page_count
+                                if ocr_pages < attempted_pages:
+                                    result["warnings"].append("OCR produced no text for some selected pages")
                             else:
                                 result["warnings"] = (result.get("warnings") or []) + ["OCR produced no text"]
             except _PDF_NONCRITICAL_EXCEPTIONS as _ocr_err:
@@ -904,6 +1145,7 @@ def process_pdf(
              # Don't raise here
 
 
+        check_pdf_job()
         # --- Step 2: Extract Metadata ---
         # Metadata extraction should work even if text extraction failed.
         try:
@@ -974,146 +1216,28 @@ def process_pdf(
              }
 
 
+        check_pdf_job()
         # --- Step 2.5: VLM (Vision) Analysis / Detections ---
-        try:
-            if enable_vlm:
-                backend = _get_vlm_backend(vlm_backend if vlm_backend not in (None, "auto") else None)
-                if backend is None:
-                    result["warnings"].append("VLM requested but no backend available")
-                else:
-                    vlm_summary: dict[str, Any] = {
-                        "backend": getattr(backend, "name", "unknown"),
-                        "pages_scanned": 0,
-                        "detections_total": 0,
-                        "by_page": [],
-                    }
-                    extra_chunks: list[dict[str, Any]] = []
-
-                    # Prefer document-level processing if backend exposes it (e.g., docling)
-                    if hasattr(backend, "process_pdf"):
-                        try:
-                            res = backend.process_pdf(path_for_processing, max_pages=vlm_max_pages)
-                            # res.extra may contain by_page
-                            by_page = []
-                            if isinstance(getattr(res, "extra", None), dict):
-                                by_page = res.extra.get("by_page") or []
-
-                            # Build summary + chunks from by_page if present
-                            for entry in by_page:
-                                page_no = entry.get("page")
-                                dets = entry.get("detections") or []
-                                vlm_summary["pages_scanned"] += 1
-                                page_dets = []
-                                for d in dets:
-                                    label = str(d.get("label"))
-                                    score = float(d.get("score", 0.0))
-                                    bbox = d.get("bbox") or [0.0, 0.0, 0.0, 0.0]
-                                    if vlm_detect_tables_only and label.lower() != "table":
-                                        continue
-                                    page_dets.append({"label": label, "score": score, "bbox": bbox})
-                                    # Extra chunk
-                                    chunk_text = f"Detected {label} ({score:.2f}) on page {page_no} at {bbox}"
-                                    extra_chunks.append({
-                                        "text": chunk_text,
-                                        "start_char": None,
-                                        "end_char": None,
-                                        "chunk_type": "vlm" if label.lower() != "table" else "table",
-                                        "metadata": {"page": page_no, "bbox": bbox, "label": label, "score": score},
-                                    })
-                                    vlm_summary["detections_total"] += 1
-                                vlm_summary["by_page"].append({"page": page_no, "detections": page_dets})
-
-                            # If no by_page provided, fall back to top-level detections
-                            if not by_page and getattr(res, "detections", None):
-                                page_no = None
-                                page_dets = []
-                                for det in res.detections:
-                                    if vlm_detect_tables_only and str(det.label).lower() != "table":
-                                        continue
-                                    page_dets.append({"label": det.label, "score": det.score, "bbox": det.bbox})
-                                    chunk_text = f"Detected {det.label} ({det.score:.2f}) on page {page_no} at {det.bbox}"
-                                    extra_chunks.append({
-                                        "text": chunk_text,
-                                        "start_char": None,
-                                        "end_char": None,
-                                        "chunk_type": "vlm" if str(det.label).lower() != "table" else "table",
-                                        "metadata": {"page": page_no, "bbox": det.bbox, "label": det.label, "score": det.score},
-                                    })
-                                    vlm_summary["detections_total"] += 1
-                                vlm_summary["by_page"].append({"page": page_no, "detections": page_dets})
-                        except _PDF_NONCRITICAL_EXCEPTIONS as _pdf_vlm_err:
-                            logging.warning(f"VLM document-level processing failed: {_pdf_vlm_err}")
-                    else:
-                        with pymupdf.open(path_for_processing) as doc:
-                            total_pages = len(doc)
-                            max_pages = min(vlm_max_pages or total_pages, total_pages)
-                            for i, page in enumerate(doc, start=1):
-                                if i > max_pages:
-                                    break
-                                # Render a medium-resolution bitmap
-                                scale = 2.0  # ~144 DPI for detection
-                                pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
-                                img_bytes = pix.tobytes("png")
-                                res = backend.process_image(img_bytes, context={"page": i, "pdf_path": path_for_processing})
-
-                                page_dets = []
-                                for det in res.detections:
-                                    if vlm_detect_tables_only and str(det.label).lower() != "table":
-                                        continue
-                                    page_dets.append({
-                                        "label": det.label,
-                                        "score": det.score,
-                                        "bbox": det.bbox,
-                                    })
-                                    # Add a compact text chunk for retrieval
-                                    chunk_text = f"Detected {det.label} ({det.score:.2f}) on page {i} at {det.bbox}"
-                                    extra_chunks.append({
-                                        "text": chunk_text,
-                                        "start_char": None,
-                                        "end_char": None,
-                                        "chunk_type": "vlm" if str(det.label).lower() != "table" else "table",
-                                        "metadata": {"page": i, "bbox": det.bbox, "label": det.label, "score": det.score},
-                                    })
-
-                                vlm_summary["by_page"].append({"page": i, "detections": page_dets})
-                                vlm_summary["pages_scanned"] += 1
-                                vlm_summary["detections_total"] += len(page_dets)
-
-                    result.setdefault("analysis_details", {})["vlm"] = vlm_summary
-                    if extra_chunks:
-                        result["extra_chunks"] = extra_chunks
-        except _PDF_NONCRITICAL_EXCEPTIONS as vlm_err:
-            logging.warning(f"VLM processing failed for {filename}: {vlm_err}")
-            result["warnings"].append(f"VLM processing error: {vlm_err}")
+        if enable_vlm:
+            _run_pdf_vlm_analysis(
+                path_for_processing=path_for_processing,
+                filename=filename,
+                result=result,
+                vlm_backend=vlm_backend,
+                vlm_detect_tables_only=vlm_detect_tables_only,
+                vlm_max_pages=vlm_max_pages,
+                check_pdf_job=check_pdf_job,
+            )
 
 
-        # Normalize the final extracted text (including OCR merge) before chunking.
-        final_content = result.get("content")
-        if isinstance(final_content, str):
-            content = final_content
-        if content and content.strip():
-            try:
-                normalized_content = normalize_pdf_text_for_storage(content)
-                result["content"] = normalized_content
-                content = normalized_content
-                result.setdefault("analysis_details", {})["text_normalization"] = {
-                    "applied": True,
-                    "mode": "paragraph_safe",
-                    "chars_before": len(final_content or ""),
-                    "chars_after": len(normalized_content),
-                    "line_breaks_before": (final_content or "").count("\n"),
-                    "line_breaks_after": normalized_content.count("\n"),
-                }
-            except _PDF_NONCRITICAL_EXCEPTIONS as normalization_error:
-                logging.warning(f"PDF text normalization failed for {filename}: {normalization_error}")
-                result["warnings"] = (result.get("warnings") or []) + [
-                    f"Text normalization failed: {normalization_error}"
-                ]
+        check_pdf_job(35, "Normalizing PDF text")
+        content = _normalize_extracted_pdf_text(result, content, filename)
 
         # --- Step 3: Chunking ---
         processed_chunks = None
         # Only proceed if text extraction was successful
         if content and perform_chunking:
+            check_pdf_job(40, "Chunking PDF text")
             if chunk_options is None:
                 # Provide sensible defaults if none are passed
                 chunk_options = {'method': 'sentences', 'max_size': 500, 'overlap': 100}
@@ -1154,7 +1278,8 @@ def process_pdf(
 
         # --- Step 4: Summarization / Analysis ---
         # Use path_for_processing for logging context if needed
-        logging.debug(f"PROCESS_PDF: Checking condition -> perform_analysis={perform_analysis}, api_name='{api_name}', api_key='{api_key}', chunks_exist={bool(processed_chunks)}") # Keep this log
+        check_pdf_job()
+        logging.debug(f"PROCESS_PDF: Checking condition -> perform_analysis={perform_analysis}, api_name='{api_name}', chunks_exist={bool(processed_chunks)}")
         # Allow analysis to proceed without explicit api_key (resolved from server config)
         if perform_analysis and api_name and processed_chunks:
             logging.info(f"Summarization enabled for {len(processed_chunks)} chunks of {filename} using API: {api_name}.")
@@ -1164,6 +1289,7 @@ def process_pdf(
             chunk_summaries = []  # Store summaries of individual chunks
             summarized_chunks_for_result = [] # Store chunk data including the generated analysis
 
+            chunk_count = len(processed_chunks)
             # Iterate through each chunk generated earlier
             for i, chunk in enumerate(processed_chunks):
                 chunk_text = chunk.get('text', '') # Get the text content of the chunk
@@ -1171,11 +1297,13 @@ def process_pdf(
 
                 # Only summarize if the chunk has actual text content
                 if chunk_text:
+                    check_pdf_job(50 + 25 * i / chunk_count, f"Analyzing chunk {i + 1} of {chunk_count}")
                     try:
                         # Call the external summarization library function
                         analysis_text = analyze(
                             api_name=api_name,
                             input_data=chunk_text,
+                            input_is_literal_text=True,
                             custom_prompt_arg=custom_prompt, # User's custom prompt, if any
                             api_key=api_key,
                             recursive_summarization=False, # Summarize this single chunk first
@@ -1217,6 +1345,7 @@ def process_pdf(
             # --- Combine chunk summaries (optional recursive step) ---
             if chunk_summaries: # Proceed only if at least one chunk was successfully summarized
                 if summarize_recursively and len(chunk_summaries) > 1:
+                    check_pdf_job(77, "Combining PDF analysis")
                     # If recursive summarization is enabled and there are multiple chunk summaries
                     logging.info(f"Performing recursive summarization on {len(chunk_summaries)} chunk summaries for {filename}.")
                     # Join the individual chunk summaries into one large text block
@@ -1227,6 +1356,7 @@ def process_pdf(
                         final_summary = analyze(
                             api_name=api_name,
                             input_data=combined_summaries_text,
+                            input_is_literal_text=True,
                             # Use the original custom prompt, or a default recursive prompt if none provided
                             custom_prompt_arg=custom_prompt or "Provide a concise overall analysis of the preceding text sections.",
                             api_key=api_key,
@@ -1275,6 +1405,7 @@ def process_pdf(
             logging.warning(f"Summarization skipped for {filename} due to an unknown condition.")
 
 
+        check_pdf_job()
         # --- Step 5: Determine Final Status (Based on content and warnings) ---
         # Check if critical step (text extraction) failed. Check warnings for specific errors.
         extraction_failed = not content and any("Text extraction failed" in w for w in result["warnings"])
@@ -1296,6 +1427,9 @@ def process_pdf(
              logging.info(f"Setting status to Success for {filename}.")
 
     # --- Main Exception Handler ---
+    except PDFProcessingCancelled:
+        result["status"] = "Cancelled"
+        result["error"] = "PDF processing cancelled."
     except FileNotFoundError as fnf_err:
         logging.error(f"File not found error for {filename}: {fnf_err}", exc_info=True)
         result["status"] = "Error"
@@ -1559,17 +1693,24 @@ def _ocr_pdf_pages(
     concurrency: int = 1,
     output_format: Optional[str] = None,
     prompt_preset: Optional[str] = None,
+    cancellation_checkpoint: Callable[[], None] | None = None,
+    selected_pages: set[int] | None = None,
+    page_markdown: dict[int, str] | None = None,
+    parser: str | None = None,
+    warnings: list[str] | None = None,
 ) -> tuple[str, int, int, Optional[list[dict[str, Any]]]]:
     """
     Render PDF pages to images and run OCR.
 
     Returns: (markdown_text, total_pages, ocr_pages_count, structured_pages)
     """
-    text_by_index: list[str] = []
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import OCRResult
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.page_ocr import process_ocr_pages
+
     ocr_pages = 0
     with pymupdf.open(pdf_path) as doc:
         page_count = len(doc)
-        text_by_index = [""] * page_count
+        text_by_index: list[str | None] = [None] * page_count
         structured_pages: Optional[list[dict[str, Any]]] = None
         supports_structured = False
         try:
@@ -1585,7 +1726,7 @@ def _ocr_pdf_pages(
 
         # Persist structured OCR outputs whenever a backend provides them,
         # even if the caller did not explicitly request structured output.
-        persist_structured = (
+        use_structured = (
             supports_structured
             or bool(prompt_preset)
             or (
@@ -1593,88 +1734,111 @@ def _ocr_pdf_pages(
                 and str(output_format).strip().lower() not in ("", "text", "auto")
             )
         )
-        use_structured = persist_structured
-        if persist_structured:
+        if use_structured:
             structured_pages = [None] * page_count  # type: ignore[list-item]
-        scale = max(dpi, 72) / 72.0
 
-        # Render pages sequentially (PyMuPDF doc is not thread-safe),
-        # but dispatch OCR requests in a small thread pool to overlap I/O.
-        from concurrent.futures import ThreadPoolExecutor, as_completed
+        def use_native_text(idx: int, page: pymupdf.Page) -> bool:
+            if selected_pages is not None and idx in selected_pages:
+                return False
+            formatted = page_markdown.get(idx) if page_markdown is not None else None
+            # A formatter can omit selectable text when it filters page furniture.
+            if formatted is not None and not formatted.strip():
+                formatted = None
+            if formatted is not None and structured_pages is None:
+                text_by_index[idx - 1] = formatted.rstrip() + "\n\n"
+                return True
+            try:
+                text = (page.get_text("text") or "").strip()
+            except _PDF_NONCRITICAL_EXCEPTIONS:
+                text = ""
+            if selected_pages is None and len(text) < _ocr_min_text_threshold(per_page_min_text):
+                return False
+            text_by_index[idx - 1] = (
+                formatted.rstrip() + "\n\n" if formatted is not None else f"## Page {idx}\n\n{text}\n\n---\n"
+            )
+            if structured_pages is not None:
+                structured_pages[idx - 1] = OCRResult(text=text, format="text", meta={"source": "pdf_text"}).as_dict()
+            return True
 
-        concurrency = max(1, int(concurrency))
-        futures = []
-        idx_map = {}
+        def recognize(image: bytes) -> Any:
+            if use_structured and hasattr(backend, "ocr_image_structured"):
+                try:
+                    return backend.ocr_image_structured(image, lang, output_format, prompt_preset)
+                except TypeError:
+                    if cancellation_checkpoint is not None:
+                        cancellation_checkpoint()
+                    return backend.ocr_image_structured(image, lang)
+            return backend.ocr_image(image, lang)
 
-        with ThreadPoolExecutor(max_workers=concurrency) as pool:
-            for idx, page in enumerate(doc, start=1):
-                do_ocr = True
-                if per_page_check:
-                    try:
-                        pre_text = page.get_text("text") or ""
-                        if len(pre_text.strip()) >= max(per_page_min_text, 1):
-                            text_by_index[idx - 1] = f"## Page {idx}\n\n{pre_text.strip()}\n\n---\n"
-                            if use_structured:
-                                try:
-                                    from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import OCRResult
-                                    structured_pages[idx - 1] = OCRResult(  # type: ignore[index]
-                                        text=pre_text.strip(),
-                                        format="text",
-                                        meta={"source": "pdf_text"},
-                                    ).as_dict()
-                                except _PDF_NONCRITICAL_EXCEPTIONS:
-                                    pass
-                            do_ocr = False
-                    except _PDF_NONCRITICAL_EXCEPTIONS:
-                        do_ocr = True
-
-                if do_ocr:
-                    mat = pymupdf.Matrix(scale, scale)
-                    pix = page.get_pixmap(matrix=mat, alpha=False)
-                    img_bytes = pix.tobytes("png")
-                    if use_structured and hasattr(backend, "ocr_image_structured"):
-                        def _call_structured(b: bytes) -> Any:
-                            try:
-                                return backend.ocr_image_structured(b, lang, output_format, prompt_preset)
-                            except TypeError:
-                                return backend.ocr_image_structured(b, lang)
-
-                        fut = pool.submit(_call_structured, img_bytes)
-                    else:
-                        fut = pool.submit(backend.ocr_image, img_bytes, lang)
-                    futures.append(fut)
-                    idx_map[fut] = idx
-
-            for fut in as_completed(futures):
-                result = fut.result()
-                idx = idx_map.get(fut)
-                page_text = ""
-                if use_structured and result is not None:
-                    try:
-                        from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import OCRResult
-                        if isinstance(result, OCRResult):
-                            page_text = result.text or ""
-                            if structured_pages is not None:
-                                structured_pages[idx - 1] = result.as_dict()  # type: ignore[index]
-                        elif isinstance(result, tuple) and len(result) == 2:
-                            page_text = str(result[0] or "")
-                            if structured_pages is not None and isinstance(result[1], dict):
-                                structured_pages[idx - 1] = result[1]  # type: ignore[index]
-                        elif isinstance(result, dict):
-                            page_text = str(result.get("text") or "")
-                            if structured_pages is not None:
-                                structured_pages[idx - 1] = result  # type: ignore[index]
-                        else:
-                            page_text = str(result or "")
-                    except _PDF_NONCRITICAL_EXCEPTIONS:
-                        page_text = str(result or "")
-                else:
+        def record(idx: int, result: Any) -> None:
+            nonlocal ocr_pages
+            if structured_pages is not None and isinstance(result, OCRResult):
+                page_text = result.text or ""
+                try:
+                    structured_pages[idx - 1] = result.as_dict()
+                except _PDF_NONCRITICAL_EXCEPTIONS:
                     page_text = str(result or "")
-                if page_text.strip():
-                    ocr_pages += 1
-                text_by_index[idx - 1] = f"## Page {idx}\n\n{page_text.strip()}\n\n---\n"
+            elif structured_pages is not None and isinstance(result, tuple) and len(result) == 2:
+                page_text = str(result[0] or "")
+                if isinstance(result[1], dict):
+                    structured_pages[idx - 1] = result[1]
+            elif structured_pages is not None and isinstance(result, dict):
+                page_text = str(result.get("text") or "")
+                structured_pages[idx - 1] = result
+            else:
+                page_text = str(result or "")
+            page_text = page_text.strip()
+            if page_text:
+                ocr_pages += 1
+                text_by_index[idx - 1] = f"## Page {idx}\n\n{page_text}\n\n---\n"
 
-    return ("".join(text_by_index).strip(), page_count, ocr_pages, structured_pages)
+        try:
+            process_ocr_pages(
+                doc, dpi=dpi, concurrency=concurrency, recognize=recognize, record=record,
+                skip_page=use_native_text if per_page_check else None, checkpoint=cancellation_checkpoint,
+            )
+        except _PDF_NONCRITICAL_EXCEPTIONS as exc:
+            if not ocr_pages or warnings is None:
+                raise
+            if cancellation_checkpoint:
+                cancellation_checkpoint()
+            warnings.append(f"OCR stopped after a page error ({type(exc).__name__}). Remaining pages retain parser output.")
+
+        missing = [number for number, text in enumerate(text_by_index, 1) if text is None]
+        formatted = page_markdown or {}
+        if ocr_pages and parser and (needed := {number: "" for number in missing if number not in formatted}):
+            # Forced OCR and all-sparse documents only need original fragments on partial success.
+            formatters = {
+                "pymupdf": extract_text_and_format_from_pdf,
+                "pymupdf4llm": pymupdf4llm_parse_pdf,
+                "docling": docling_parse_pdf,
+            }
+            try:
+                formatters[parser](pdf_path, page_markdown=needed)
+                formatted.update(needed)
+            except _PDF_NONCRITICAL_EXCEPTIONS as exc:
+                if cancellation_checkpoint:
+                    cancellation_checkpoint()
+                if warnings is not None:
+                    warnings.append(f"Could not restore {parser} page formatting ({type(exc).__name__}). Using native text.")
+        for number in missing:
+            if cancellation_checkpoint:
+                cancellation_checkpoint()
+            try:
+                native = (doc[number - 1].get_text("text") or "").strip()
+            except _PDF_NONCRITICAL_EXCEPTIONS:
+                native = ""
+            text_by_index[number - 1] = (
+                formatted[number].rstrip() + "\n\n"
+                if formatted.get(number, "").strip()
+                else f"## Page {number}\n\n{native}\n\n---\n"
+            )
+            if structured_pages is not None:
+                retained = structured_pages[number - 1] or {}
+                retained.update(text=native, meta={**(retained.get("meta") or {}), "source": "pdf_text"})
+                structured_pages[number - 1] = retained
+
+    return ("".join(text for text in text_by_index if text is not None).strip(), page_count, ocr_pages, structured_pages)
 
 
 def _run_mineru_document_ocr(

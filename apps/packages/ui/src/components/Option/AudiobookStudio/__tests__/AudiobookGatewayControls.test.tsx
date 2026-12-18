@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { GenerationPanel } from "../Generation/GenerationPanel"
 import { ChapterVoiceSelector } from "../ChapterEditor/ChapterVoiceSelector"
@@ -100,6 +100,32 @@ describe("audiobook gateway controls", () => {
       isGenerating: false,
       currentGeneratingId: null
     })
+  })
+
+  it("uses a shared warning and disables generation for browser TTS", () => {
+    useAudiobookStudioStore.setState({ defaultVoiceConfig: { provider: "browser" } })
+    render(<GenerationPanel />)
+
+    const warning = screen.getByRole("alert")
+    expect(warning).toHaveAttribute("data-ds-component", "Alert")
+    expect(warning).toHaveTextContent("Browser TTS cannot export audio")
+    expect(warning).toHaveTextContent("cannot be saved to files")
+    expect(screen.getByRole("button", { name: "Generate all" })).toBeDisabled()
+  })
+
+  it("shows a polite shared success notice after the final chapter completes", () => {
+    render(<GenerationPanel />)
+    expect(screen.queryByText("All chapters generated successfully!")).not.toBeInTheDocument()
+
+    act(() => {
+      useAudiobookStudioStore.getState().updateChapter("chapter-1", { status: "completed" })
+    })
+
+    const completion = screen.getByRole("status")
+    expect(completion).toHaveAttribute("data-ds-component", "Alert")
+    expect(completion).toHaveAttribute("aria-live", "polite")
+    expect(completion).toHaveTextContent("All chapters generated successfully!")
+    expect(completion).toHaveTextContent("Go to the Output tab to download your audiobook files.")
   })
 
   it("shows the persisted default backend and per-request fallback policy", () => {

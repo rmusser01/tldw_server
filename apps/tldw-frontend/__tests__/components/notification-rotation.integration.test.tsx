@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { TldwConfig } from "@/services/tldw/TldwApiClient"
 import {
   REFRESH_ROTATION_KEY,
+  REFRESH_SESSION_INVALIDATION_PREFIX,
   invalidateRefreshSessionIfCurrent,
+  refreshSessionInvalidationKey,
   storeRefreshRotationIfCurrent
 } from "@/services/tldw/single-user-credential"
 import { COOKIE_SESSION_CONFIG_KEY } from "@/services/tldw/browser-networking"
@@ -17,7 +19,7 @@ import {
 } from "@web/components/notifications/NotificationLifecycleProvider"
 import api, { buildAuthHeaders } from "@web/lib/api"
 import { markNotificationsRead } from "@web/lib/api/notifications"
-import { clearRuntimeAuth, setRuntimeApiBearer, setRuntimeApiKey } from "@web/lib/authStorage"
+import { clearRuntimeAuth, getEffectiveStoredTldwConfig, setRuntimeApiBearer, setRuntimeApiKey } from "@web/lib/authStorage"
 import { AUTH_CREDENTIALS_CHANGED_EVENT } from "@web/lib/auth-events"
 
 vi.hoisted(() => {
@@ -57,6 +59,7 @@ describe("notification rotation through actual storage and WebUI transport", () 
   let persistent: Storage
   let requests: Array<{ url: string; init?: RequestInit }>
   let unreadStatus: number
+  let cursorStatus: number
   const originalEnv = { ...process.env }
 
   beforeEach(async () => {
@@ -71,6 +74,7 @@ describe("notification rotation through actual storage and WebUI transport", () 
     api.defaults.baseURL = "https://api.example.test/api/v1"
     requests = []
     unreadStatus = 200
+    cursorStatus = 200
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       requests.push({ url: String(url), init })
       if (String(url).includes("/unread-count")) {
@@ -85,7 +89,9 @@ describe("notification rotation through actual storage and WebUI transport", () 
           }
         }), { headers: { "Content-Type": "text/event-stream" } })
       }
-      return json({ items: [], total: 0 })
+      return cursorStatus === 200
+        ? json({ items: [], total: 0 })
+        : json({ detail: "Request denied" }, cursorStatus)
     }))
   })
 
@@ -187,17 +193,27 @@ describe("notification rotation through actual storage and WebUI transport", () 
     expect(bearer(requests.at(-1)?.init)).toBe(`Bearer ${rotated.accessToken}`)
   })
 
-  it.each(["same-tab", "cross-tab"] as const)("keeps permission denial terminal after %s rotation", async (channel) => {
-    unreadStatus = 403
+  it.each([
+    ["same-tab", "cursor"],
+    ["cross-tab", "cursor"],
+    ["same-tab", "count"],
+    ["cross-tab", "count"]
+  ] as const)("keeps permission denial terminal after %s rotation at the %s read", async (channel, deniedRead) => {
+    if (deniedRead === "cursor") cursorStatus = 403
+    else unreadStatus = 403
     mount()
     await expectState("unavailable")
     await act(async () => rotate(channel))
     expect(screen.getByTestId("lifecycle")).toHaveTextContent("unavailable")
-    expect(requests).toHaveLength(1)
+    expect(requests.map(({ url }) => new URL(url).pathname)).toEqual(
+      deniedRead === "cursor"
+        ? ["/api/v1/notifications"]
+        : ["/api/v1/notifications", "/api/v1/notifications/unread-count"]
+    )
   })
 
   it("does not recover auth-required for another target's rotation", async () => {
-    unreadStatus = 401
+    cursorStatus = 401
     mount()
     await expectState("auth-required")
     await act(async () => persistent.set(REFRESH_ROTATION_KEY, {
@@ -206,7 +222,7 @@ describe("notification rotation through actual storage and WebUI transport", () 
       sourceRefreshToken: original.refreshToken, ...rotated
     }))
     expect(screen.getByTestId("lifecycle")).toHaveTextContent("auth-required")
-    expect(requests).toHaveLength(1)
+    expect(requests.map(({ url }) => new URL(url).pathname)).toEqual(["/api/v1/notifications"])
   })
 
   it("withholds an invalidated effective pair even when legacy bearer stores remain", async () => {
@@ -298,6 +314,19 @@ describe("notification rotation through actual storage and WebUI transport", () 
     await invalidateRefreshSessionIfCurrent(persistent, { ...original, ...rotated })
     await expect(markNotificationsRead([1])).rejects.toMatchObject({ status: 401 })
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each(["canonical", "legacy"] as const)("honors a %s marker in the synchronous WebUI credentials", async (format) => {
+    await persistent.set("tldwConfig", { ...original, serverUrl: " https://API.EXAMPLE.TEST:443/ " })
+    expect(getEffectiveStoredTldwConfig()).toHaveProperty("accessToken", original.accessToken)
+
+    const key = format === "canonical" ? refreshSessionInvalidationKey(original)! :
+      // Digest persisted by the previous client for the saved URL spelling.
+      REFRESH_SESSION_INVALIDATION_PREFIX + "472ef0bf0095276ae13ff42a1a92d0b3eb85e351202457bd36aa8390e20900fe"
+    localStorage.setItem(key, "true")
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: "true" }))
+
+    expect(getEffectiveStoredTldwConfig()).not.toHaveProperty("accessToken")
   })
 
   it("preserves the active same-origin cookie session over stale manual configuration", async () => {

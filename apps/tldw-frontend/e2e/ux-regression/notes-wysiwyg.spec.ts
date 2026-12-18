@@ -175,11 +175,6 @@ for (const surface of ['WebUI', 'extension options'] as const) {
     const route = extension ? `chrome-extension://${extension.extensionId}/options.html#/notes` : '/notes'
     try {
       await page.setViewportSize({ width: 1280, height: 900 })
-      if (extension) {
-        await extension.context.serviceWorkers()[0].evaluate(() =>
-          chrome.storage.local.set({ "notes-tutorial-shown": JSON.stringify("1") })
-        )
-      }
       await page.goto(route)
       if (extension) {
         const prompt = page.getByText('New to this page?', { exact: true })
@@ -247,11 +242,6 @@ for (const surface of ['WebUI', 'extension options'] as const) {
     const route = extension ? `chrome-extension://${extension.extensionId}/options.html#/notes` : '/notes'
     try {
       await page.setViewportSize({ width: 1280, height: 900 })
-      if (extension) {
-        await extension.context.serviceWorkers()[0].evaluate(() =>
-          chrome.storage.local.set({ "notes-tutorial-shown": JSON.stringify("1") })
-        )
-      }
       await page.goto(route)
       // Opening a note changes the route and can close the first-visit prompt.
       if (extension) {
@@ -261,6 +251,8 @@ for (const surface of ['WebUI', 'extension options'] as const) {
         await expect(prompt).toBeHidden()
       }
       await page.getByTestId(`notes-open-button-${noteId}`).click()
+      // The Inspector starts closed (R2-WRI-04); the outline lives in it.
+      await page.getByTestId('notes-inspector-toggle').click()
       const toggle = page.getByTestId('notes-toc-panel-toggle')
       await expect(toggle).toHaveAttribute('aria-expanded', 'false')
       await expect(page.getByTestId('notes-toc-panel-badge')).toHaveText('24')

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react"
 import { Button, Input, Tag } from "antd"
+import { useTranslation } from "react-i18next"
 
 export interface TemplateSnippet {
   label: string
@@ -94,6 +95,7 @@ interface TemplateSnippetPaletteProps {
 }
 
 export const TemplateSnippetPalette: React.FC<TemplateSnippetPaletteProps> = ({ format, onInsert }) => {
+  const { t } = useTranslation(["watchlists", "common"])
   const [search, setSearch] = useState("")
 
   const filtered = useMemo(() => {
@@ -116,9 +118,9 @@ export const TemplateSnippetPalette: React.FC<TemplateSnippetPaletteProps> = ({ 
   }, [filtered])
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" data-testid="template-snippet-palette">
       <Input
-        placeholder="Search snippets…"
+        placeholder={t("watchlists:templates.snippets.searchPlaceholder", "Search snippets…")}
         value={search}
         onChange={(e) => setSearch(e.target.value)}
         allowClear
@@ -128,7 +130,8 @@ export const TemplateSnippetPalette: React.FC<TemplateSnippetPaletteProps> = ({ 
         {SNIPPET_CATEGORIES.filter((cat) => grouped[cat]?.length).map((cat) => (
           <div key={cat}>
             <div className="text-xs font-semibold text-text-muted mb-1">
-              {cat} <Tag className="ml-1">{grouped[cat].length}</Tag>
+              {t(`watchlists:templates.snippets.categories.${cat.toLowerCase()}`, cat)}{" "}
+              <Tag className="ml-1">{grouped[cat].length}</Tag>
             </div>
             <div className="space-y-1 ml-1">
               {grouped[cat].map((s) => (
@@ -144,7 +147,7 @@ export const TemplateSnippetPalette: React.FC<TemplateSnippetPaletteProps> = ({ 
                     size="small"
                     onClick={() => onInsert(s.snippet[format])}
                   >
-                    Insert
+                    {t("watchlists:templates.insert", "Insert")}
                   </Button>
                 </div>
               ))}
@@ -152,7 +155,9 @@ export const TemplateSnippetPalette: React.FC<TemplateSnippetPaletteProps> = ({ 
           </div>
         ))}
         {Object.keys(grouped).length === 0 && (
-          <div className="text-xs text-text-muted p-2">No matching snippets found.</div>
+          <div className="text-xs text-text-muted p-2">
+            {t("watchlists:templates.snippets.empty", "No matching snippets found.")}
+          </div>
         )}
       </div>
     </div>

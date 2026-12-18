@@ -68,6 +68,12 @@ class InvalidTokenError(AuthenticationError):
         super().__init__(message)
 
 
+class SessionReplacedError(InvalidTokenError):
+    """The session was ended by the per-user session cap (signed in elsewhere)."""
+    def __init__(self):
+        super().__init__("Session replaced by a newer sign-in")
+
+
 class TokenExpiredError(AuthenticationError):
     """Token has expired"""
     def __init__(self):
@@ -223,6 +229,19 @@ class TransactionError(DatabaseError):
         if detail:
             message = f"{message} - {detail}"
         super().__init__(message)
+
+
+class TransactionCleanupAfterCommitError(TransactionError):
+    """The database confirmed the commit, then connection cleanup failed."""
+
+
+class TokenRevocationError(DatabaseError):
+    """Signing a user out everywhere did not complete: sessions were not marked or tokens not listed (TASK-15682)."""
+
+    def __init__(self, *, revoked: int, failed: int):
+        self.revoked = revoked
+        self.failed = failed
+        super().__init__(f"Signing the user out did not complete ({revoked} tokens listed, {failed} not listed)")
 
 
 #######################################################################################################################

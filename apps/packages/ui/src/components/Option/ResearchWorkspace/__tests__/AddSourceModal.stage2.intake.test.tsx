@@ -337,9 +337,10 @@ describe("AddSourceModal Stage 2 intake and relevance", () => {
     expect(tabLabels).toEqual([
       "Upload",
       "My Media",
+      "Discover Papers",
       "URL",
       "Paste",
-      "Search Server"
+      "Web Search"
     ])
   })
 
@@ -364,9 +365,10 @@ describe("AddSourceModal Stage 2 intake and relevance", () => {
     expect(tabLabels).toEqual([
       "Upload",
       "My Media",
+      "Discover Papers",
       "URL",
       "Paste",
-      "Search Server"
+      "Web Search"
     ])
   })
 
@@ -558,7 +560,7 @@ describe("AddSourceModal Stage 2 intake and relevance", () => {
   it("persists updated tab usage when switching tabs", async () => {
     render(<AddSourceModal />)
 
-    fireEvent.click(screen.getByRole("tab", { name: "Search Server" }))
+    fireEvent.click(screen.getByRole("tab", { name: "Web Search" }))
 
     await waitFor(() => {
       const raw = window.localStorage.getItem(ADD_SOURCE_TAB_USAGE_STORAGE_KEY)
@@ -808,8 +810,8 @@ describe("AddSourceModal Stage 2 intake and relevance", () => {
       await screen.findByText("Key findings about climate mitigation strategies.")
     ).toBeInTheDocument()
 
-    const favicon = screen.getByTestId("search-result-favicon-0")
-    expect(favicon).toHaveAttribute("src", expect.stringContaining("google.com/s2/favicons"))
+    const monogram = screen.getByTestId("search-result-monogram-0")
+    expect(monogram).toHaveTextContent("E")
   })
 
   it("keeps Search Server import results visible with imported and failed row states", async () => {
@@ -879,7 +881,7 @@ describe("AddSourceModal Stage 2 intake and relevance", () => {
 
     expect(
       screen.getByText(
-        "Search Server is unavailable because the model provider is unavailable. Open model settings or retry status."
+        "Web Search is unavailable because the model provider is unavailable. Open model settings or retry status."
       )
     ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Search" })).toBeDisabled()

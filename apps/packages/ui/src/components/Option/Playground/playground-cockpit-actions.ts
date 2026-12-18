@@ -4,11 +4,7 @@ import {
   type AssistantSelectTab,
   type AssistantSelectOpenDetail,
 } from "@/utils/assistant-select-events";
-import {
-  dispatchOpenPromptSelect,
-  OPEN_PROMPT_SELECT_EVENT,
-  type PromptSelectOpenDetail,
-} from "@/utils/prompt-select-events";
+import { dispatchOpenInstructions } from "@/utils/instructions-events";
 
 export {
   OPEN_ASSISTANT_SELECT_EVENT,
@@ -18,9 +14,13 @@ export {
   OPEN_PROMPT_SELECT_EVENT,
   type PromptSelectOpenDetail,
 } from "@/utils/prompt-select-events";
+export {
+  OPEN_MODEL_SELECTOR_EVENT,
+  openModelSelector,
+  type ModelSelectorOpenDetail,
+} from "@/utils/model-selector-events";
 
 export const OPEN_KNOWLEDGE_PANEL_EVENT = "tldw:open-knowledge-panel";
-export const OPEN_MODEL_SELECTOR_EVENT = "tldw:open-model-selector";
 export const OPEN_MODEL_SETTINGS_EVENT = "tldw:open-model-settings";
 export const OPEN_ACTOR_SETTINGS_EVENT = "tldw:open-actor-settings";
 export const OPEN_MCP_TOOLS_EVENT = "tldw:open-mcp-tools";
@@ -34,10 +34,6 @@ export type SearchAndContextTab = "search" | "context";
 export type ModelSettingsOpenDetail = {
   returnFocusSelector?: string;
   settingsScope?: string | null;
-};
-
-export type ModelSelectorOpenDetail = {
-  returnFocusSelector?: string;
 };
 
 export type McpSettingsOpenDetail = {
@@ -67,19 +63,19 @@ export const openSearchAndContext = (
 
 export const openModelSettings = (
   options: { returnFocusSelector?: string; settingsScope?: string | null } = {},
-) => {
-  dispatchCockpitEvent<ModelSettingsOpenDetail>(OPEN_MODEL_SETTINGS_EVENT, {
-    returnFocusSelector: options.returnFocusSelector,
-    settingsScope: options.settingsScope,
-  });
-};
-
-export const openModelSelector = (
-  options: { returnFocusSelector?: string } = {},
-) => {
-  dispatchCockpitEvent<ModelSelectorOpenDetail>(OPEN_MODEL_SELECTOR_EVENT, {
-    returnFocusSelector: options.returnFocusSelector,
-  });
+): boolean => {
+  if (typeof window === "undefined") return false;
+  const event = new CustomEvent<ModelSettingsOpenDetail>(
+    OPEN_MODEL_SETTINGS_EVENT,
+    {
+      cancelable: true,
+      detail: {
+        returnFocusSelector: options.returnFocusSelector,
+        settingsScope: options.settingsScope,
+      },
+    },
+  );
+  return !window.dispatchEvent(event);
 };
 
 export const openActorSettings = () => {
@@ -101,10 +97,10 @@ export const openAssistantSelector = (
   });
 };
 
-export const openPromptSelector = (
+export const openInstructions = (
   options: { returnFocusSelector?: string } = {},
 ) => {
-  dispatchOpenPromptSelect({
+  dispatchOpenInstructions({
     returnFocusSelector: options.returnFocusSelector,
     source: "playground-cockpit",
   });

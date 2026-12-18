@@ -5,6 +5,7 @@ import binascii
 import contextlib
 import json
 import time
+from datetime import datetime
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -13,7 +14,7 @@ from starlette import status
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit, get_request_user, TokenScopeGuard, User
 
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_cursor_pagination_meta
+from tldw_Server_API.app.api.v1.utils.pagination import build_cursor_pagination_meta
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.schemas.audio_schemas import (
     TTSHistoryDetailResponse,
@@ -24,8 +25,9 @@ from tldw_Server_API.app.api.v1.schemas.audio_schemas import (
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
-from tldw_Server_API.app.core.TTS.utils import compute_tts_history_text_hash, parse_bool
+from tldw_Server_API.app.core.TTS.utils import parse_bool
 from tldw_Server_API.app.core.Utils.base64url import decode_opaque_cursor_segment
+import tldw_Server_API.app.core.TTS.utils as _utils
 
 router = APIRouter(
     tags=["Audio"],
@@ -90,6 +92,11 @@ def _decode_cursor(token: str) -> tuple[str, int]:
     return str(created_at), int(row_id)
 
 
+def _history_timestamp(value: str | datetime | None) -> str | None:
+    """Serialize native PostgreSQL timestamps and preserve stored timestamp strings."""
+    return value.isoformat() if isinstance(value, datetime) else value
+
+
 def _parse_json_field(raw: Any) -> Any:
     if raw is None:
         return None
@@ -141,7 +148,7 @@ async def list_tts_history(
     text_hash = None
     if text_exact:
         try:
-            text_hash = compute_tts_history_text_hash(text_exact, cfg.get("hash_key"))
+            text_hash = _utils.compute_tts_history_text_hash(text_exact, cfg.get("hash_key"))
         except _TTS_HISTORY_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("TTS history: failed to compute text_exact hash")
             raise HTTPException(
@@ -213,7 +220,7 @@ async def list_tts_history(
         items.append(
             TTSHistoryListItem(
                 id=int(row.get("id")),
-                created_at=row.get("created_at"),
+                created_at=_history_timestamp(row.get("created_at")),
                 has_text=text_value is not None,
                 text_preview=text_preview,
                 provider=row.get("provider"),
@@ -227,20 +234,20 @@ async def list_tts_history(
                 favorite=bool(row.get("favorite")),
                 job_id=row.get("job_id"),
                 output_id=row.get("output_id"),
-                artifact_deleted_at=row.get("artifact_deleted_at"),
+                artifact_deleted_at=_history_timestamp(row.get("artifact_deleted_at")),
             )
         )
 
     next_cursor = None
-    if has_more and rows:
-        last_row = rows[-1]
+    if has_more and items:
+        last_item = items[-1]
         try:
-            next_cursor = _encode_cursor(last_row.get("created_at"), int(last_row.get("id")))
+            next_cursor = _encode_cursor(last_item.created_at, last_item.id)
         except _TTS_HISTORY_NONCRITICAL_EXCEPTIONS as exc:
             logger.error(
                 "TTS history: failed to build next cursor for id={} created_at={}",
-                last_row.get("id"),
-                last_row.get("created_at"),
+                last_item.id,
+                last_item.created_at,
                 exc_info=True,
             )
             raise HTTPException(
@@ -338,7 +345,7 @@ async def get_tts_history_entry(
     text_value = row.get("text")
     return TTSHistoryDetailResponse(
         id=int(row.get("id")),
-        created_at=row.get("created_at"),
+        created_at=_history_timestamp(row.get("created_at")),
         has_text=text_value is not None,
         text=text_value if isinstance(text_value, str) else None,
         text_length=row.get("text_length"),
@@ -357,7 +364,7 @@ async def get_tts_history_entry(
         job_id=row.get("job_id"),
         output_id=row.get("output_id"),
         artifact_ids=_parse_json_field(row.get("artifact_ids")),
-        artifact_deleted_at=row.get("artifact_deleted_at"),
+        artifact_deleted_at=_history_timestamp(row.get("artifact_deleted_at")),
         error_message=row.get("error_message"),
     )
 

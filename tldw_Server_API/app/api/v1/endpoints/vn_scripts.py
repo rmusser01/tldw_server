@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-import re
-from typing import Any
+from collections.abc import Callable, Mapping
+from typing import Any, ParamSpec, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel
 
-from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
+from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
 from tldw_Server_API.app.api.v1.schemas.vn_script_schemas import (
     VNScriptAuthoringCatalogResponse,
@@ -42,10 +43,10 @@ from tldw_Server_API.app.api.v1.schemas.vn_script_schemas import (
     VNScriptVersionPolicyEvaluateResponse,
     VNScriptVersionResponse,
 )
-from tldw_Server_API.app.core.VN_Scripts.templates import get_template, instantiate_template
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import AuthnzGeneratedFilesRepo
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.vn_generation_profiles import normalize_generation_profile_ids
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import VNPolicyProfileStore
 from tldw_Server_API.app.core.VN_Platform.errors import (
     ERROR_INVALID_REQUEST,
@@ -54,12 +55,26 @@ from tldw_Server_API.app.core.VN_Platform.errors import (
 )
 from tldw_Server_API.app.core.VN_Scripts.authoring_errors import VNScriptAuthoringError
 from tldw_Server_API.app.core.VN_Scripts.service import VNScriptService
+from tldw_Server_API.app.core.VN_Scripts.templates import get_template, instantiate_template
 from tldw_Server_API.app.services.storage_quota_service import get_storage_service
 
 router = APIRouter(prefix="/vn-scripts", tags=["vn-scripts"])
-_GENERATION_PROFILE_KEY_RE = re.compile(r"^[a-z0-9_.-]{1,64}$")
-_MAX_GENERATION_PROFILE_MAP_SIZE = 16
-_MAX_GENERATION_PROFILE_ID_LENGTH = 80
+
+
+_Params = ParamSpec("_Params")
+_Response = TypeVar("_Response", bound=BaseModel)
+
+
+async def _authoring_response(
+    model: type[_Response],
+    operation: Callable[_Params, Any],
+    /,
+    *args: _Params.args,
+    **kwargs: _Params.kwargs,
+) -> _Response:
+    """Run the complete service call and validate potentially large graphs and drafts in one worker."""
+    response: _Response = await run_in_threadpool(lambda: model.model_validate(operation(*args, **kwargs)))
+    return response
 
 
 def _current_user_id(current_user: User) -> int:
@@ -80,9 +95,7 @@ def _service(
 
 
 async def _profile_store(db_pool: DatabasePool = Depends(get_db_pool)) -> VNPolicyProfileStore:
-    store = VNPolicyProfileStore(db_pool)
-    await store.initialize()
-    return store
+    return await VNPolicyProfileStore.for_pool(db_pool)
 
 
 async def _generated_files_repo() -> AuthnzGeneratedFilesRepo:
@@ -104,14 +117,14 @@ async def create_script(
             generation_profiles=request.generation_profiles,
             profile_store=profile_store,
         )
-        row = service.create_script(**request.model_dump(exclude={"generation_profile_ids"}))
+        row = await run_in_threadpool(service.create_script, **request.model_dump(exclude={"generation_profile_ids"}))
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
     return VNScriptResponse.model_validate(row)
 
 
 @router.get("/templates", response_model=VNScriptTemplateListResponse)
-async def list_templates(service: VNScriptService = Depends(_service)) -> VNScriptTemplateListResponse:
+def list_templates(service: VNScriptService = Depends(_service)) -> VNScriptTemplateListResponse:
     """List preview-safe VN script starter templates."""
     return VNScriptTemplateListResponse(
         items=[VNScriptTemplateSummary.model_validate(item) for item in service.list_templates()]
@@ -119,7 +132,7 @@ async def list_templates(service: VNScriptService = Depends(_service)) -> VNScri
 
 
 @router.get("/vn-authoring-catalog", response_model=VNScriptAuthoringCatalogResponse)
-async def get_authoring_catalog(service: VNScriptService = Depends(_service)) -> VNScriptAuthoringCatalogResponse:
+def get_authoring_catalog(service: VNScriptService = Depends(_service)) -> VNScriptAuthoringCatalogResponse:
     """Return preview-safe VN script operation and snippet metadata."""
     return VNScriptAuthoringCatalogResponse.model_validate(service.get_authoring_catalog())
 
@@ -147,7 +160,8 @@ async def create_script_from_template(
             generation_profiles=request.generation_profiles,
             profile_store=profile_store,
         )
-        draft = instantiate_template(
+        draft = await run_in_threadpool(
+            instantiate_template,
             template_id,
             title=title,
             primary_asset_pack_id=request.primary_asset_pack_id,
@@ -158,7 +172,8 @@ async def create_script_from_template(
             files_repo=files_repo,
             owner_user_id=service.owner_user_id,
         )
-        draft_preview = service.create_script_from_template(
+        draft_preview = await run_in_threadpool(
+            service.create_script_from_template,
             template_id,
             title=title,
             description=description,
@@ -179,14 +194,14 @@ async def create_script_from_template(
 
 
 @router.get("/scripts", response_model=VNScriptListResponse)
-async def list_scripts(
+def list_scripts(
     limit: int = 50,
     offset: int = 0,
     service: VNScriptService = Depends(_service),
 ) -> VNScriptListResponse:
     """List owned VN scripts."""
     bounded_limit, bounded_offset = _bounded_pagination(limit, offset)
-    rows, total = service.list_scripts(limit=bounded_limit, offset=bounded_offset)
+    rows, total = service.list_scripts(limit=bounded_limit, offset=bounded_offset, include_drafts=False)
     return VNScriptListResponse(
         items=[VNScriptResponse.model_validate(row) for row in rows],
         **_pagination_payload(limit=bounded_limit, offset=bounded_offset, total=total),
@@ -194,7 +209,7 @@ async def list_scripts(
 
 
 @router.get("/scripts/{script_id}", response_model=VNScriptResponse)
-async def get_script(script_id: int, service: VNScriptService = Depends(_service)) -> VNScriptResponse:
+def get_script(script_id: int, service: VNScriptService = Depends(_service)) -> VNScriptResponse:
     """Read script metadata."""
     try:
         return VNScriptResponse.model_validate(service.get_script(script_id))
@@ -213,13 +228,13 @@ async def patch_script(
     try:
         fields = request.model_dump(exclude_unset=True, exclude={"generation_profile_ids"})
         await _resolve_patch_profiles(fields, profile_store=profile_store)
-        return VNScriptResponse.model_validate(service.update_script(script_id, fields))
+        return await _authoring_response(VNScriptResponse, service.update_script, script_id, fields)
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
 
 
 @router.delete("/scripts/{script_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_script(script_id: int, service: VNScriptService = Depends(_service)) -> Response:
+def delete_script(script_id: int, service: VNScriptService = Depends(_service)) -> Response:
     """Soft-delete a script."""
     try:
         service.delete_script(script_id)
@@ -229,7 +244,7 @@ async def delete_script(script_id: int, service: VNScriptService = Depends(_serv
 
 
 @router.get("/scripts/{script_id}/draft", response_model=VNScriptDraftResponse)
-async def get_draft(script_id: int, service: VNScriptService = Depends(_service)) -> VNScriptDraftResponse:
+def get_draft(script_id: int, service: VNScriptService = Depends(_service)) -> VNScriptDraftResponse:
     """Read mutable draft."""
     try:
         return VNScriptDraftResponse.model_validate(service.get_draft(script_id))
@@ -249,25 +264,24 @@ async def get_draft_graph(
 ) -> VNScriptAuthoringGraphResponse:
     """Compute the authoring graph for the stored draft without persistence."""
     try:
-        script = service.get_script(script_id)
+        script = await run_in_threadpool(service.get_script_with_draft, script_id)
         policy_profile, generation_profile, generation_profiles = await _resolve_script_profiles(
             script,
             profile_store=profile_store,
         )
-        draft = service.get_draft(script_id)["draft"]
         audio_refs = await _resolve_accessible_audio_refs(
-            draft,
+            script["draft"]["draft"],
             files_repo=files_repo,
             owner_user_id=service.owner_user_id,
         )
-        return VNScriptAuthoringGraphResponse.model_validate(
-            service.get_draft_graph(
-                script_id,
-                audio_refs=audio_refs,
-                policy_profile=policy_profile,
-                generation_profile=generation_profile,
-                generation_profiles=generation_profiles,
-            )
+        return await _authoring_response(
+            VNScriptAuthoringGraphResponse,
+            service.build_stored_draft_graph,
+            script,
+            audio_refs=audio_refs,
+            policy_profile=policy_profile,
+            generation_profile=generation_profile,
+            generation_profiles=generation_profiles,
         )
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
@@ -286,7 +300,7 @@ async def preview_draft_graph(
 ) -> VNScriptAuthoringGraphResponse:
     """Compute the authoring graph for a supplied draft without persistence."""
     try:
-        script = service.get_script(script_id)
+        script = await run_in_threadpool(service.get_script, script_id)
         policy_profile, generation_profile, generation_profiles = await _resolve_script_profiles(
             script,
             profile_store=profile_store,
@@ -298,16 +312,16 @@ async def preview_draft_graph(
                 files_repo=files_repo,
                 owner_user_id=service.owner_user_id,
             )
-        return VNScriptAuthoringGraphResponse.model_validate(
-            service.preview_draft_graph(
-                script_id,
-                request.draft,
-                draft_revision=request.draft_revision,
-                audio_refs=audio_refs,
-                policy_profile=policy_profile,
-                generation_profile=generation_profile,
-                generation_profiles=generation_profiles,
-            )
+        return await _authoring_response(
+            VNScriptAuthoringGraphResponse,
+            service.preview_draft_graph,
+            script_id,
+            request.draft,
+            draft_revision=request.draft_revision,
+            audio_refs=audio_refs,
+            policy_profile=policy_profile,
+            generation_profile=generation_profile,
+            generation_profiles=generation_profiles,
         )
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
@@ -326,13 +340,16 @@ async def playtest_draft(
 ) -> VNScriptPlaytestResponse:
     """Dry-run the stored or supplied draft without creating a VN Play session."""
     try:
-        script = service.get_script(script_id)
+        script = await run_in_threadpool(service.get_script, script_id)
         policy_profile, generation_profile, generation_profiles = await _resolve_script_profiles(
             script,
             profile_store=profile_store,
         )
-        draft_row = None if request.draft is not None else service.get_draft(script_id)
-        draft = request.draft if request.draft is not None else draft_row["draft"]
+        draft_row = None
+        draft = request.draft
+        if draft is None:
+            draft_row = await run_in_threadpool(service.get_draft, script_id)
+            draft = draft_row["draft"]
         if not isinstance(draft, Mapping):
             raise ValueError("supplied_draft_invalid_shape")
         audio_refs = await _resolve_accessible_audio_refs(
@@ -341,7 +358,9 @@ async def playtest_draft(
             owner_user_id=service.owner_user_id,
         )
         if request.draft is not None:
-            result = service.preview_draft_playtest(
+            return await _authoring_response(
+                VNScriptPlaytestResponse,
+                service.preview_draft_playtest,
                 script_id,
                 request.draft,
                 draft_revision=request.draft_revision,
@@ -352,18 +371,18 @@ async def playtest_draft(
                 generation_profile=generation_profile,
                 generation_profiles=generation_profiles,
             )
-        else:
-            result = service.playtest_draft(
-                script_id,
-                max_steps=request.max_steps,
-                max_paths=request.max_paths,
-                audio_refs=audio_refs,
-                draft_row=draft_row,
-                policy_profile=policy_profile,
-                generation_profile=generation_profile,
-                generation_profiles=generation_profiles,
-            )
-        return VNScriptPlaytestResponse.model_validate(result)
+        return await _authoring_response(
+            VNScriptPlaytestResponse,
+            service.playtest_draft,
+            script_id,
+            max_steps=request.max_steps,
+            max_paths=request.max_paths,
+            audio_refs=audio_refs,
+            draft_row=draft_row,
+            policy_profile=policy_profile,
+            generation_profile=generation_profile,
+            generation_profiles=generation_profiles,
+        )
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
 
@@ -379,7 +398,7 @@ async def put_draft(
     """Replace whole draft with optimistic revision control."""
     try:
         policy_profile, generation_profile, generation_profiles = await _resolve_script_profiles(
-            service.get_script(script_id),
+            await run_in_threadpool(service.get_script, script_id),
             profile_store=profile_store,
         )
         audio_refs = await _resolve_accessible_audio_refs(
@@ -387,16 +406,16 @@ async def put_draft(
             files_repo=files_repo,
             owner_user_id=service.owner_user_id,
         )
-        return VNScriptDraftResponse.model_validate(
-            service.replace_draft(
-                script_id,
-                if_revision=request.if_revision,
-                draft=request.draft,
-                audio_refs=audio_refs,
-                policy_profile=policy_profile,
-                generation_profile=generation_profile,
-                generation_profiles=generation_profiles,
-            )
+        return await _authoring_response(
+            VNScriptDraftResponse,
+            service.replace_draft,
+            script_id,
+            if_revision=request.if_revision,
+            draft=request.draft,
+            audio_refs=audio_refs,
+            policy_profile=policy_profile,
+            generation_profile=generation_profile,
+            generation_profiles=generation_profiles,
         )
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
@@ -412,28 +431,33 @@ async def validate_draft(
 ) -> VNScriptValidationResponse:
     """Validate a draft without publishing."""
     try:
+        script = await run_in_threadpool(service.get_script, script_id)
         policy_profile, generation_profile, generation_profiles = await _resolve_script_profiles(
-            service.get_script(script_id),
+            script,
             profile_store=profile_store,
         )
-        draft = request.draft if request.draft is not None else service.get_draft(script_id)["draft"]
+        draft = request.draft
+        if draft is None:
+            if script["draft"] is None:
+                raise ValueError("draft_not_found")
+            draft = script["draft"]["draft"]
         audio_refs = await _resolve_accessible_audio_refs(
             draft,
             files_repo=files_repo,
             owner_user_id=service.owner_user_id,
         )
-        return VNScriptValidationResponse.model_validate(
-            service.validate_draft(
-                script_id,
-                draft,
-                audio_refs=audio_refs,
-                policy_profile=policy_profile,
-                generation_profile=generation_profile,
-                generation_profiles=generation_profiles,
-            )
+        return await _authoring_response(
+            VNScriptValidationResponse,
+            service.validate_loaded_draft,
+            script,
+            request.draft,
+            audio_refs=audio_refs,
+            policy_profile=policy_profile,
+            generation_profile=generation_profile,
+            generation_profiles=generation_profiles,
         )
     except ValueError as exc:
-        raise _handle_value_error(exc) from exc
+        raise await run_in_threadpool(_handle_value_error, exc, service=service, script_id=script_id) from exc
 
 
 @router.post("/scripts/{script_id}/draft/snippet-preview", response_model=VNScriptSnippetPreviewResponse)
@@ -446,7 +470,8 @@ async def preview_snippet(
 ) -> VNScriptSnippetPreviewResponse:
     """Preview a snippet patch without mutating stored draft or diagnostics."""
     try:
-        build = service.build_snippet_patch(
+        build = await run_in_threadpool(
+            service.build_snippet_patch,
             script_id,
             request.snippet_id,
             request.anchor.model_dump(exclude_none=True),
@@ -464,22 +489,22 @@ async def preview_snippet(
             files_repo=files_repo,
             owner_user_id=service.owner_user_id,
         )
-        return VNScriptSnippetPreviewResponse.model_validate(
-            service.preview_snippet_patch(
-                script_id,
-                request.snippet_id,
-                build["base_revision"],
-                build["patch"],
-                audio_refs=audio_refs,
-                policy_profile=policy_profile,
-                generation_profile=generation_profile,
-                generation_profiles=generation_profiles,
-            )
+        return await _authoring_response(
+            VNScriptSnippetPreviewResponse,
+            service.preview_snippet_patch,
+            script_id,
+            request.snippet_id,
+            build["base_revision"],
+            build["patch"],
+            audio_refs=audio_refs,
+            policy_profile=policy_profile,
+            generation_profile=generation_profile,
+            generation_profiles=generation_profiles,
         )
     except VNScriptAuthoringError as exc:
         raise _handle_authoring_error(exc) from exc
     except ValueError as exc:
-        raise _handle_value_error(exc, service=service, script_id=script_id) from exc
+        raise await run_in_threadpool(_handle_value_error, exc, service=service, script_id=script_id) from exc
 
 
 @router.post("/scripts/{script_id}/draft/snippet-apply", response_model=VNScriptSnippetApplyResponse)
@@ -492,7 +517,8 @@ async def apply_snippet(
 ) -> VNScriptSnippetApplyResponse:
     """Apply a snippet patch to the stored draft using optimistic revision control."""
     try:
-        build = service.build_snippet_patch(
+        build = await run_in_threadpool(
+            service.build_snippet_patch,
             script_id,
             request.snippet_id,
             request.anchor.model_dump(exclude_none=True),
@@ -509,26 +535,26 @@ async def apply_snippet(
             files_repo=files_repo,
             owner_user_id=service.owner_user_id,
         )
-        return VNScriptSnippetApplyResponse.model_validate(
-            service.apply_snippet_patch_result(
-                script_id,
-                request.snippet_id,
-                request.if_revision,
-                build["patch"],
-                audio_refs=audio_refs,
-                policy_profile=policy_profile,
-                generation_profile=generation_profile,
-                generation_profiles=generation_profiles,
-            )
+        return await _authoring_response(
+            VNScriptSnippetApplyResponse,
+            service.apply_snippet_patch_result,
+            script_id,
+            request.snippet_id,
+            request.if_revision,
+            build["patch"],
+            audio_refs=audio_refs,
+            policy_profile=policy_profile,
+            generation_profile=generation_profile,
+            generation_profiles=generation_profiles,
         )
     except VNScriptAuthoringError as exc:
         raise _handle_authoring_error(exc) from exc
     except ValueError as exc:
-        raise _handle_value_error(exc, service=service, script_id=script_id) from exc
+        raise await run_in_threadpool(_handle_value_error, exc, service=service, script_id=script_id) from exc
 
 
 @router.get("/scripts/{script_id}/draft/diagnostics", response_model=VNScriptDiagnosticsResponse)
-async def get_diagnostics(
+def get_diagnostics(
     script_id: int,
     service: VNScriptService = Depends(_service),
 ) -> VNScriptDiagnosticsResponse:
@@ -555,7 +581,8 @@ async def publish_script(
 ) -> VNScriptPublishResponse:
     """Validate and publish an immutable script version."""
     try:
-        existing = service.get_publish_request_by_key(
+        existing = await run_in_threadpool(
+            service.get_publish_request_by_key,
             script_id=script_id,
             idempotency_key=request.idempotency_key,
         )
@@ -564,18 +591,19 @@ async def publish_script(
         generation_profile = None
         generation_profiles = None
         if existing is None:
-            script = service.get_script(script_id)
+            script = await run_in_threadpool(service.get_script, script_id)
             policy_profile, generation_profile, generation_profiles = await _resolve_script_profiles(
                 script,
                 profile_store=profile_store,
             )
-            draft = service.get_draft(script_id)["draft"]
+            draft = (await run_in_threadpool(service.get_draft, script_id))["draft"]
             audio_refs = await _resolve_accessible_audio_refs(
                 draft,
                 files_repo=files_repo,
                 owner_user_id=service.owner_user_id,
             )
-        row = service.publish_script(
+        row = await run_in_threadpool(
+            service.publish_script,
             script_id,
             draft_revision=request.draft_revision,
             label=request.label,
@@ -595,7 +623,7 @@ async def publish_script(
 
 
 @router.get("/scripts/{script_id}/versions", response_model=VNScriptVersionListResponse)
-async def list_versions(
+def list_versions(
     script_id: int,
     limit: int = 50,
     offset: int = 0,
@@ -614,7 +642,7 @@ async def list_versions(
 
 
 @router.get("/scripts/{script_id}/versions/{version_id}", response_model=VNScriptVersionResponse)
-async def get_version(
+def get_version(
     script_id: int,
     version_id: int,
     service: VNScriptService = Depends(_service),
@@ -630,7 +658,7 @@ async def get_version(
     "/scripts/{script_id}/versions/{version_id}/graph",
     response_model=VNScriptAuthoringGraphResponse,
 )
-async def get_version_graph(
+def get_version_graph(
     script_id: int,
     version_id: int,
     service: VNScriptService = Depends(_service),
@@ -648,7 +676,7 @@ async def get_version_graph(
     "/scripts/{script_id}/versions/{version_id}/playtest",
     response_model=VNScriptPlaytestResponse,
 )
-async def playtest_version(
+def playtest_version(
     script_id: int,
     version_id: int,
     request: VNScriptPlaytestRequest,
@@ -674,7 +702,7 @@ async def playtest_version(
     "/scripts/{script_id}/versions/{version_id}/manifest-snapshot",
     response_model=VNScriptManifestSnapshotResponse,
 )
-async def get_manifest_snapshot(
+def get_manifest_snapshot(
     script_id: int,
     version_id: int,
     service: VNScriptService = Depends(_service),
@@ -690,7 +718,7 @@ async def get_manifest_snapshot(
     "/scripts/{script_id}/versions/{version_id}/policy/evaluate",
     response_model=VNScriptVersionPolicyEvaluateResponse,
 )
-async def evaluate_version_policy(
+def evaluate_version_policy(
     script_id: int,
     version_id: int,
     request: VNScriptVersionPolicyEvaluateRequest,
@@ -735,22 +763,26 @@ async def _resolve_request_profiles(
     generation_profiles: Mapping[str, str] | None = None,
     profile_store: VNPolicyProfileStore,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, dict[str, Any]]]:
+    aliases = normalize_generation_profile_ids(generation_profiles)
     policy_profile = await profile_store.get_policy_profile(policy_profile_id)
-    generation_profile = await profile_store.get_generation_profile(generation_profile_id)
     if policy_profile is None:
         raise ValueError("policy_profile_not_found")
-    if generation_profile is None:
-        raise ValueError("generation_profile_not_found")
-    _validate_generation_profile_map_shape(generation_profiles)
-    resolved_generation_profiles: dict[str, dict[str, Any]] = {"default": generation_profile}
-    for profile_key, profile_id in (generation_profiles or {}).items():
-        if profile_key == "default":
-            raise ValueError("generation_profile_default_reserved")
-        profile = await profile_store.get_generation_profile(str(profile_id))
+    resolved = await _resolve_generation_profiles({"default": generation_profile_id, **aliases}, profile_store)
+    return policy_profile, resolved["default"], resolved
+
+
+async def _resolve_generation_profiles(
+    profile_ids: Mapping[str, str],
+    profile_store: VNPolicyProfileStore,
+) -> dict[str, dict[str, Any]]:
+    """Read each distinct enabled profile once, retaining all of its aliases."""
+    profiles_by_id = {}
+    for profile_id in dict.fromkeys(profile_ids.values()):
+        profile = await profile_store.get_generation_profile(profile_id)
         if profile is None:
             raise ValueError("generation_profile_not_found")
-        resolved_generation_profiles[str(profile_key)] = profile
-    return policy_profile, generation_profile, resolved_generation_profiles
+        profiles_by_id[profile_id] = profile
+    return {key: profiles_by_id[profile_id] for key, profile_id in profile_ids.items()}
 
 
 async def _resolve_patch_profiles(
@@ -760,21 +792,12 @@ async def _resolve_patch_profiles(
 ) -> None:
     policy_profile_id = fields.get("policy_profile_id")
     generation_profile_id = fields.get("generation_profile_id")
-    generation_profiles = fields.get("generation_profiles")
+    profile_ids = normalize_generation_profile_ids(fields.get("generation_profiles"))
     if isinstance(policy_profile_id, str) and await profile_store.get_policy_profile(policy_profile_id) is None:
         raise ValueError("policy_profile_not_found")
-    if (
-        isinstance(generation_profile_id, str)
-        and await profile_store.get_generation_profile(generation_profile_id) is None
-    ):
-        raise ValueError("generation_profile_not_found")
-    if isinstance(generation_profiles, Mapping):
-        _validate_generation_profile_map_shape(generation_profiles)
-        for profile_key, profile_id in generation_profiles.items():
-            if profile_key == "default":
-                raise ValueError("generation_profile_default_reserved")
-            if await profile_store.get_generation_profile(str(profile_id)) is None:
-                raise ValueError("generation_profile_not_found")
+    if isinstance(generation_profile_id, str):
+        profile_ids = {"default": generation_profile_id, **profile_ids}
+    await _resolve_generation_profiles(profile_ids, profile_store)
 
 
 async def _resolve_script_profiles(
@@ -792,20 +815,6 @@ async def _resolve_script_profiles(
         },
         profile_store=profile_store,
     )
-
-
-def _validate_generation_profile_map_shape(generation_profiles: Mapping[str, Any] | None) -> None:
-    if not isinstance(generation_profiles, Mapping):
-        return
-    if len(generation_profiles) > _MAX_GENERATION_PROFILE_MAP_SIZE:
-        raise ValueError("generation_profile_map_too_large")
-    for profile_key, profile_id in generation_profiles.items():
-        if profile_key == "default":
-            raise ValueError("generation_profile_default_reserved")
-        if not isinstance(profile_key, str) or not _GENERATION_PROFILE_KEY_RE.fullmatch(profile_key):
-            raise ValueError("generation_profile_key_invalid")
-        if not isinstance(profile_id, str) or not profile_id or len(profile_id) > _MAX_GENERATION_PROFILE_ID_LENGTH:
-            raise ValueError("generation_profile_id_invalid")
 
 
 async def _resolve_accessible_audio_refs(
@@ -893,9 +902,9 @@ def _handle_value_error(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=vn_error_detail(ERROR_INVALID_REQUEST, reason, details={"reason": reason}),
         )
-    if reason in {"draft_revision_conflict", "idempotency_key_conflict"}:
+    if reason in {"draft_revision_conflict", "draft_validation_context_changed", "idempotency_key_conflict"}:
         details: dict[str, Any] = {"reason": reason}
-        if reason == "draft_revision_conflict":
+        if reason != "idempotency_key_conflict":
             current_revision = _current_draft_revision(service, script_id)
             if current_revision is not None:
                 details["current_revision"] = current_revision

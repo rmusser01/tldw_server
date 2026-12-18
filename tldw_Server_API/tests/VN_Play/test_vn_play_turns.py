@@ -2183,3 +2183,23 @@ async def test_chat_adapter_calls_existing_chat_service(monkeypatch) -> None:
     assert captured["provider"] == "openai"
     assert captured["model"] == "gpt-test"
     assert captured["stream"] is False
+
+
+@pytest.mark.parametrize("parent_id", [1, 3])
+def test_saved_scene_requires_matching_depth_parent(
+    service: VNPlayService,
+    ready_session,
+    monkeypatch: pytest.MonkeyPatch,
+    parent_id: int,
+) -> None:
+    """Restoring a saved ID must not layer another scene's depth on this background."""
+    saved = {"current_background_item_id": 1, "current_depth_item_id": 2}
+    depth = {"item_id": 2, "asset_type": "depth_companion", "parent_item_id": parent_id}
+    assets = {"backgrounds": [{"item_id": 1, "asset_type": "background"}], "depth_companions": [depth]}
+    monkeypatch.setattr(service.repo, "get_scene_state", lambda *args, **kwargs: saved)
+    monkeypatch.setattr(service, "_build_pack_manifest", lambda pack_id: {"assets": assets})
+
+    scene = service.get_enriched_scene_state(ready_session.id)
+
+    assert scene["background"]["item_id"] == 1
+    assert scene.get("depth") == (depth if parent_id == 1 else None)

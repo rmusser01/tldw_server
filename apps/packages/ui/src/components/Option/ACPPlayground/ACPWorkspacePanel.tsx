@@ -198,13 +198,13 @@ export const ACPWorkspacePanel: React.FC = () => {
           if (!disposed) {
             setWsStatus("disconnected")
           }
-          term.write("\\r\\n[SSH connection error]\\r\\n")
+          term.write("\r\n[SSH connection error]\r\n")
         }
         ws.onclose = () => {
           if (!disposed) {
             setWsStatus("disconnected")
           }
-          term.write("\\r\\n[SSH connection closed - click Reconnect to retry]\\r\\n")
+          term.write("\r\n[SSH connection closed - click Reconnect to retry]\r\n")
         }
 
         const disposeInput = term.onData((data) => {
@@ -239,11 +239,18 @@ export const ACPWorkspacePanel: React.FC = () => {
 
         const handleResize = () => scheduleFit()
         window.addEventListener("resize", handleResize)
+        let containerResizeObserver: ResizeObserver | null = null
+        if (typeof ResizeObserver !== "undefined" && container) {
+          containerResizeObserver = new ResizeObserver(() => scheduleFit())
+          containerResizeObserver.observe(container)
+        }
 
         disposeTerminal = () => {
           disposeInput.dispose()
           disposeResize.dispose()
           window.removeEventListener("resize", handleResize)
+          containerResizeObserver?.disconnect()
+          containerResizeObserver = null
           if (resizeTimeoutRef.current) {
             clearTimeout(resizeTimeoutRef.current)
             resizeTimeoutRef.current = null

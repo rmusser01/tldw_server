@@ -7,34 +7,43 @@ import contextlib
 import os
 from collections.abc import AsyncGenerator
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, status
 from fastapi.responses import StreamingResponse
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
+import tldw_Server_API.app.core.Reminders.reminders_service as _reminders_service
+import tldw_Server_API.app.core.Streaming.streams as _streams
+import tldw_Server_API.app.services.reminders_scheduler as _reminders_scheduler
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, rbac_rate_limit
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.schemas.reminders_schemas import (
     NotificationCancelSnoozeResponse,
     NotificationDismissResponse,
+    NotificationKind,
     NotificationPreferencesResponse,
     NotificationPreferencesUpdateRequest,
     NotificationResponse,
     NotificationsListResponse,
     NotificationsMarkReadRequest,
     NotificationsMarkReadResponse,
-    NotificationsUnreadCountResponse,
     NotificationSnoozeRequest,
     NotificationSnoozeResponse,
+    NotificationsUnreadCountResponse,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.core.AuthNZ import interactive_session
 from tldw_Server_API.app.core.AuthNZ.permissions import NOTIFICATIONS_CONTROL, NOTIFICATIONS_READ
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.sign_in_alert import (
+    NEW_SIGN_IN_KIND,
+    caller_may_silence,
+    new_sign_in_protected_http_exception,
+    split_silenceable,
+)
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, UserNotificationRow
 from tldw_Server_API.app.core.Reminders.reminders_service import (
     NotificationSnoozeMatch,
-    RemindersService,
 )
-from tldw_Server_API.app.core.Streaming.streams import SSEStream
-from tldw_Server_API.app.services.reminders_scheduler import get_reminders_scheduler
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 
@@ -55,14 +64,14 @@ _NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS = (
 
 async def _reconcile_snooze_task_best_effort(*, task_id: str, user_id: int) -> None:
     try:
-        await get_reminders_scheduler().reconcile_task(task_id=task_id, user_id=user_id)
+        await _reminders_scheduler.get_reminders_scheduler().reconcile_task(task_id=task_id, user_id=user_id)
     except _NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS:
         logger.warning("notifications snooze reconcile_task failed")
 
 
 async def _unschedule_snooze_task_best_effort(*, task_id: str) -> None:
     try:
-        await get_reminders_scheduler().unschedule_task(task_id=task_id)
+        await _reminders_scheduler.get_reminders_scheduler().unschedule_task(task_id=task_id)
     except _NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS:
         logger.warning("notifications snooze unschedule_task failed")
 
@@ -143,10 +152,20 @@ def _notification_stream_payload(row: UserNotificationRow) -> dict:
         "severity": row.severity,
         "link_type": row.link_type,
         "link_id": row.link_id,
+        "link_url": row.link_url,
         "source_job_id": row.source_job_id,
         "source_domain": row.source_domain,
         "source_job_type": row.source_job_type,
     }
+
+
+async def _require_may_silence(request: Request, principal: AuthPrincipal, db: CollectionsDatabase, notification_id: int) -> None:
+    """403 unless the caller may silence this notification (only new-sign-in alerts are restricted)."""
+    alerts = db.list_user_notifications_of_kind(NEW_SIGN_IN_KIND, [notification_id])
+    if alerts:
+        caller = await interactive_session.resolve_current_session_id(request, principal)
+        if not caller_may_silence(alerts[0], caller):
+            raise new_sign_in_protected_http_exception()
 
 
 @router.get(
@@ -159,6 +178,7 @@ async def list_notifications(
     offset: int = Query(0, ge=0),
     include_archived: bool = Query(False),
     only_snoozed: bool = Query(False),
+    kind: NotificationKind | None = Query(None),
     db: CollectionsDatabase = Depends(get_collections_db_for_user),
     _principal=Depends(RequirePermission(NOTIFICATIONS_READ)),  # noqa: B008
 ) -> NotificationsListResponse:
@@ -167,14 +187,16 @@ async def list_notifications(
     rows: list[UserNotificationRow]
     total: int
     snooze_matches: dict[int, NotificationSnoozeMatch] = {}
-    service = RemindersService(user_id=db.user_id, collections_db=db)
+    service = _reminders_service.RemindersService(user_id=db.user_id, collections_db=db)
     if only_snoozed:
-        rows, snooze_matches, total = service.list_snoozed_notifications(limit=limit, offset=offset)
+        rows, snooze_matches, total = await asyncio.to_thread(
+            service.list_snoozed_notifications, limit=limit, offset=offset
+        )
     else:
-        rows = db.list_user_notifications(include_archived=include_archived, limit=limit, offset=offset)
-        total = db.count_user_notifications(include_archived=include_archived)
+        rows = db.list_user_notifications(include_archived=include_archived, limit=limit, offset=offset, kind=kind)
+        total = db.count_user_notifications(include_archived=include_archived, kind=kind)
         if include_archived and rows:
-            snooze_matches = service.list_notification_snoozes(notifications=rows)
+            snooze_matches = await asyncio.to_thread(service.list_notification_snoozes, notifications=rows)
     pagination = build_offset_pagination_meta(total=total, limit=limit, offset=offset, count=len(rows))
     return NotificationsListResponse(
         items=[
@@ -212,13 +234,24 @@ async def unread_count(
 )
 async def mark_read(
     payload: NotificationsMarkReadRequest,
+    request: Request,
     db: CollectionsDatabase = Depends(get_collections_db_for_user),
-    _principal=Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
+    principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
 ) -> NotificationsMarkReadResponse:
-    """Mark one or more notifications as read."""
+    """Mark one or more notifications as read (a new-sign-in alert only from an older browser session)."""
 
-    updated = db.mark_user_notifications_read(payload.ids)
-    return NotificationsMarkReadResponse(updated=updated)
+    ids = list(payload.ids)
+    refused: list[int] = []
+    alerts = db.list_user_notifications_of_kind(NEW_SIGN_IN_KIND, ids)
+    if alerts:
+        caller = await interactive_session.resolve_current_session_id(request, principal)
+        _allowed, refused = split_silenceable(alerts, caller)
+        if refused:
+            blocked = set(refused)
+            ids = [i for i in ids if i not in blocked]
+        if not ids:
+            raise new_sign_in_protected_http_exception()
+    return NotificationsMarkReadResponse(updated=db.mark_user_notifications_read(ids), refused_ids=refused)
 
 
 @router.post(
@@ -227,12 +260,14 @@ async def mark_read(
     dependencies=[Depends(rbac_rate_limit("notifications.control"))],
 )
 async def dismiss_notification(
+    request: Request,
     notification_id: int = Path(..., ge=1),
     db: CollectionsDatabase = Depends(get_collections_db_for_user),
-    _principal=Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
+    principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
 ) -> NotificationDismissResponse:
     """Dismiss a notification from the active inbox view."""
 
+    await _require_may_silence(request, principal, db, notification_id)
     return NotificationDismissResponse(dismissed=db.dismiss_user_notification(notification_id))
 
 
@@ -243,20 +278,26 @@ async def dismiss_notification(
 )
 async def snooze_notification(
     payload: NotificationSnoozeRequest,
+    request: Request,
     notification_id: int = Path(..., ge=1),
     db: CollectionsDatabase = Depends(get_collections_db_for_user),
-    _principal=Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
+    principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
 ) -> NotificationSnoozeResponse:
     """Create a one-time reminder derived from an existing notification."""
 
-    service = RemindersService(user_id=db.user_id, collections_db=db)
+    await _require_may_silence(request, principal, db, notification_id)
+    service = _reminders_service.RemindersService(user_id=db.user_id, collections_db=db)
     try:
-        task = service.snooze_notification(notification_id=notification_id, minutes=payload.minutes)
+        task, retired_ids = await asyncio.to_thread(
+            service.replace_notification_snooze, notification_id=notification_id, minutes=payload.minutes
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="notification_not_found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    for retired_id in retired_ids:
+        await _unschedule_snooze_task_best_effort(task_id=retired_id)
     await _reconcile_snooze_task_best_effort(task_id=task.id, user_id=int(db.user_id))
     if not task.run_at:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="snooze_task_invalid")
@@ -271,13 +312,13 @@ async def snooze_notification(
 async def cancel_notification_snooze(
     notification_id: int = Path(..., ge=1),
     db: CollectionsDatabase = Depends(get_collections_db_for_user),
-    _principal=Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
+    _principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
 ) -> NotificationCancelSnoozeResponse:
     """Cancel any active snooze reminder derived from an existing notification."""
 
-    service = RemindersService(user_id=db.user_id, collections_db=db)
+    service = _reminders_service.RemindersService(user_id=db.user_id, collections_db=db)
     try:
-        deleted_task_ids = service.cancel_notification_snooze(notification_id=notification_id)
+        deleted_task_ids = await asyncio.to_thread(service.cancel_notification_snooze, notification_id=notification_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="notification_not_found") from exc
 
@@ -319,7 +360,7 @@ async def get_preferences(
 async def patch_preferences(
     payload: NotificationPreferencesUpdateRequest,
     db: CollectionsDatabase = Depends(get_collections_db_for_user),
-    _principal=Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
+    _principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
 ) -> NotificationPreferencesResponse:
     """Update notification preference flags for the current user."""
 
@@ -370,7 +411,7 @@ async def stream_notifications(
     max_duration_s = _stream_float_env("NOTIFICATIONS_STREAM_MAX_DURATION_SEC", 0.0, min_value=0.0)
     if max_duration_s <= 0:
         max_duration_s = None
-    stream = SSEStream(
+    stream = _streams.SSEStream(
         heartbeat_interval_s=heartbeat_interval_s,
         heartbeat_mode="data",
         max_duration_s=max_duration_s,

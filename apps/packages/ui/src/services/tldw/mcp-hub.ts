@@ -182,6 +182,7 @@ export type McpHubWorkspaceSetObject = {
   owner_scope_type: McpHubScopeType
   owner_scope_id?: number | null
   is_active: boolean
+  member_workspace_ids?: string[] | null
   readiness_summary?: McpHubWorkspaceSourceReadinessSummary | null
   created_by?: number | null
   updated_by?: number | null
@@ -1506,11 +1507,13 @@ export const listPathScopeObjects = async (params: {
 export const listWorkspaceSetObjects = async (params: {
   owner_scope_type?: McpHubScopeType
   owner_scope_id?: number | null
+  include_members?: boolean
 } = {}): Promise<McpHubWorkspaceSetObject[]> => {
   return await bgRequestClient<McpHubWorkspaceSetObject[]>({
     path: withQuery("/api/v1/mcp/hub/workspace-set-objects", {
       owner_scope_type: params.owner_scope_type,
-      owner_scope_id: params.owner_scope_id
+      owner_scope_id: params.owner_scope_id,
+      include_members: params.include_members
     }),
     method: "GET"
   })

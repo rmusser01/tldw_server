@@ -1064,6 +1064,218 @@ describe("createPersonaCompanionEngine", () => {
     expect(safe.getSnapshot().facing).toBe("left")
   })
 
+  it("presents a mirror-safe video turn toward its destination before committing facing", () => {
+    const turn = asPersonaVisualCustomStateId("ambient.turn.spin_abc123")
+    const fake = createFakeCompanionRuntime([0, 0])
+    const engine = createPersonaCompanionEngine(fake.runtime)
+    engine.update(idleInput({
+      mode: "roaming",
+      behavior: {
+        schema_version: 1,
+        entries: [walkEntry, { state: turn, trigger: "ambient", category: "idle_variant" }]
+      },
+      availableStates: [walk, turn],
+      mirrorSafeStates: [turn, walk],
+      videoDurations: { [turn]: 2_000, [walk]: 3_000 }
+    }))
+    fake.advanceBy(30_000)
+    expect(engine.getSnapshot()).toMatchObject({
+      requestedState: turn, facing: "right", turnPresentationFacing: "left"
+    })
+    fake.advanceBy(600)
+    expect(engine.getSnapshot().requestedState).toBe(turn)
+    engine.videoActionPresented(engine.getSnapshot().generation, getActionToken(engine), {
+      durationMs: 2_000, elapsedMs: 0
+    })
+    completeCurrentAction(engine)
+    expect(engine.getSnapshot()).toMatchObject({ requestedState: walk, facing: "left" })
+    fake.advanceBy(600)
+    expect(engine.getSnapshot().requestedState).toBe(walk)
+  })
+
+  it("starts a video turn and its following move on their presented clocks", () => {
+    const fake = createFakeCompanionRuntime([0, 0])
+    const engine = createPersonaCompanionEngine(fake.runtime)
+    engine.update(idleInput({
+      mode: "roaming",
+      behavior: {
+        schema_version: 1,
+        entries: [
+          { ...walkEntry, movement: { ...horizontalMovement, motion_start_ratio: 0.25, motion_end_ratio: 0.75 } },
+          { state: turnLeft, trigger: "ambient", category: "idle_variant" }
+        ]
+      },
+      availableStates: [walk, turnLeft],
+      videoDurations: { [turnLeft]: 900, [walk]: 2_000 }
+    }))
+    fake.advanceBy(32_000)
+    expect(engine.getSnapshot()).toMatchObject({ requestedState: turnLeft, facing: "right", transientOffsetX: 0 })
+    const turn = engine.getSnapshot()
+    engine.videoActionPresented(turn.generation, turn.actionToken!, { durationMs: 900, elapsedMs: 80 })
+    fake.advanceBy(800)
+    expect(engine.getSnapshot().requestedState).toBe(turnLeft)
+    completeCurrentAction(engine)
+    const move = engine.getSnapshot()
+    expect(move).toMatchObject({ requestedState: walk, facing: "left", transientOffsetX: 0 })
+    engine.videoActionPresented(turn.generation, move.actionToken!, { durationMs: 2_000, elapsedMs: 0 })
+    engine.videoActionPresented(move.generation, turn.actionToken!, { durationMs: 2_000, elapsedMs: 0 })
+    fake.advanceBy(2_500)
+    expect(engine.getSnapshot().transientOffsetX).toBe(0)
+
+    engine.videoActionPresented(move.generation, move.actionToken!, { durationMs: 2_000, elapsedMs: 100 })
+    fake.advanceBy(390)
+    expect(engine.getSnapshot().transientOffsetX).toBe(0)
+    fake.advanceBy(510)
+    expect(engine.getSnapshot().transientOffsetX).toBeCloseTo(-24, 0)
+    completeCurrentAction(engine)
+    expect(engine.getSnapshot().transientOffsetX).toBe(-48)
+  })
+
+  it("expires startup after eight seconds and preserves facing when a video turn never presents", () => {
+    const fake = createFakeCompanionRuntime([0, 0])
+    const engine = createPersonaCompanionEngine(fake.runtime)
+    engine.update(idleInput({
+      mode: "roaming",
+      behavior: {
+        schema_version: 1,
+        entries: [walkEntry, { state: turnLeft, trigger: "ambient", category: "idle_variant" }]
+      },
+      availableStates: [walk, turnLeft],
+      videoDurations: { [turnLeft]: 900, [walk]: 2_000 }
+    }))
+    fake.advanceBy(30_000)
+    const turn = engine.getSnapshot()
+    completeCurrentAction(engine)
+    fake.advanceBy(7_999)
+    expect(engine.getSnapshot().requestedState).toBe(turnLeft)
+    fake.advanceBy(1)
+    expect(engine.getSnapshot()).toMatchObject({ requestedState: walk, facing: "right", transientOffsetX: 0 })
+    engine.videoActionPresented(turn.generation, turn.actionToken!, { durationMs: 900, elapsedMs: 0 })
+    fake.advanceBy(8_000)
+    expect(engine.getSnapshot()).toMatchObject({ requestedState: "idle", facing: "right", transientOffsetX: 0 })
+  })
+
+  it("lets the exact same turn finish after a late stall retry exceeds its original deadline", () => {
+    const fake = createFakeCompanionRuntime([0, 0])
+    const engine = createPersonaCompanionEngine(fake.runtime)
+    engine.update(idleInput({
+      mode: "roaming",
+      behavior: {
+        schema_version: 1,
+        entries: [walkEntry, { state: turnLeft, trigger: "ambient", category: "idle_variant" }]
+      },
+      availableStates: [walk, turnLeft],
+      videoDurations: { [turnLeft]: 1_000 }
+    }))
+    fake.advanceBy(30_000)
+    const { generation, actionToken } = engine.getSnapshot()
+    engine.videoActionPresented(generation, actionToken!, { durationMs: 1_000, elapsedMs: 0 })
+    fake.advanceBy(950)
+    engine.videoActionRetrying(generation, actionToken!)
+    completeActionToken(engine, actionToken!, true)
+    fake.advanceBy(3_900)
+    expect(engine.getSnapshot()).toMatchObject({ generation, actionToken, requestedState: turnLeft, facing: "right" })
+    engine.videoActionPresented(generation, actionToken!, { durationMs: 1_000, elapsedMs: 0 })
+    fake.advanceBy(950)
+    expect(engine.getSnapshot().actionToken).toBe(actionToken)
+    completeActionToken(engine, actionToken!, true)
+    expect(engine.getSnapshot()).toMatchObject({ requestedState: walk, facing: "left" })
+  })
+
+  it("accepts raster completion for an exact video action that switched to fallback", () => {
+    const fake = createFakeCompanionRuntime()
+    const engine = createPersonaCompanionEngine(fake.runtime)
+    engine.update(idleInput({
+      behavior: { schema_version: 1, entries: [{ state: click, trigger: "click", category: "reaction" }] },
+      availableStates: [click],
+      videoDurations: { [click]: 2_000 }
+    }))
+    expect(engine.react("click")).toBe(true)
+    const { generation, actionToken } = engine.getSnapshot()
+    engine.videoActionUsingFallback(generation - 1, actionToken!)
+    completeActionToken(engine, actionToken!, true)
+    expect(engine.getSnapshot().actionToken).toBe(actionToken)
+
+    engine.videoActionUsingFallback(generation, actionToken!)
+    completeActionToken(engine, actionToken!, true)
+    expect(engine.getSnapshot().phase).toBe("idle")
+    expect(engine.react("click")).toBe(true)
+  })
+
+  it("switches a video action that never presents to its authored raster at the deadline", () => {
+    const fake = createFakeCompanionRuntime()
+    const engine = createPersonaCompanionEngine(fake.runtime)
+    engine.update(idleInput({
+      behavior: { schema_version: 1, entries: [{ state: click, trigger: "click", category: "reaction" }] },
+      availableStates: [click],
+      videoDurations: { [click]: 2_000 },
+      videoRasterStates: [click]
+    }))
+    expect(engine.react("click")).toBe(true)
+    const initial = engine.getSnapshot()
+    fake.advanceBy(8_000)
+    const fallback = engine.getSnapshot()
+    expect(fallback).toMatchObject({ phase: "action", requestedState: click, rasterFallback: true })
+    expect(fallback.actionToken).not.toBe(initial.actionToken)
+
+    engine.videoActionPresented(initial.generation, initial.actionToken!, { durationMs: 2_000, elapsedMs: 0 })
+    completeActionToken(engine, initial.actionToken!, true)
+    expect(engine.getSnapshot().actionToken).toBe(fallback.actionToken)
+    completeActionToken(engine, fallback.actionToken!, true)
+    expect(engine.getSnapshot().phase).toBe("idle")
+  })
+
+  it("ends a late retry at its original retry deadline even after duplicate retry signals", () => {
+    const fake = createFakeCompanionRuntime([0, 0])
+    const engine = createPersonaCompanionEngine(fake.runtime)
+    engine.update(idleInput({
+      mode: "roaming",
+      behavior: {
+        schema_version: 1,
+        entries: [walkEntry, { state: turnLeft, trigger: "ambient", category: "idle_variant" }]
+      },
+      availableStates: [walk, turnLeft],
+      videoDurations: { [turnLeft]: 1_000 }
+    }))
+    fake.advanceBy(30_000)
+    const { generation, actionToken } = engine.getSnapshot()
+    engine.videoActionPresented(generation, actionToken!, { durationMs: 1_000, elapsedMs: 0 })
+    fake.advanceBy(950)
+    engine.videoActionRetrying(generation, actionToken!)
+    fake.advanceBy(4_749)
+    expect(engine.getSnapshot().actionToken).toBe(actionToken)
+    engine.videoActionRetrying(generation, actionToken!)
+    fake.advanceBy(1)
+    expect(engine.getSnapshot()).toMatchObject({ requestedState: walk, facing: "right" })
+  })
+
+  it("freezes video motion during retry and continues from the reached offset after a restart", () => {
+    const fake = createFakeCompanionRuntime([0, 0])
+    const engine = createPersonaCompanionEngine(fake.runtime)
+    engine.update(idleInput({
+      mode: "roaming",
+      behavior: { schema_version: 1, entries: [walkEntry] },
+      availableStates: [walk],
+      videoDurations: { [walk]: 2_000 }
+    }))
+    fake.advanceBy(30_000)
+    const { generation, actionToken } = engine.getSnapshot()
+    engine.videoActionPresented(generation, actionToken!, { durationMs: 2_000, elapsedMs: 0 })
+    fake.advanceBy(1_000)
+    const frozen = engine.getSnapshot().transientOffsetX
+    expect(frozen).toBeLessThan(0)
+    engine.videoActionRetrying(generation, actionToken!)
+    fake.advanceBy(3_900)
+    expect(engine.getSnapshot().transientOffsetX).toBe(frozen)
+    engine.videoActionPresented(generation, actionToken!, { durationMs: 2_000, elapsedMs: 0 })
+    fake.advanceBy(199)
+    expect(engine.getSnapshot().transientOffsetX).toBe(frozen)
+    fake.advanceBy(501)
+    expect(engine.getSnapshot().transientOffsetX).toBeLessThan(frozen)
+    completeActionToken(engine, actionToken!, true)
+    expect(engine.getSnapshot().transientOffsetX).toBe(-48)
+  })
+
   it("commits facing after a failed turn only for a mirror-safe target", () => {
     const movement = {
       mode: "roaming" as const,

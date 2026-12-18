@@ -6,8 +6,6 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, require_api_key_scope
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
-from tldw_Server_API.app.api.v1.endpoints.storage_helpers import _normalize_folder_tag, _to_generated_file
 from tldw_Server_API.app.api.v1.schemas.storage_schemas import (
     BulkDeleteRequest,
     BulkDeleteResponse,
@@ -20,6 +18,10 @@ from tldw_Server_API.app.api.v1.schemas.storage_schemas import (
     SourceFeature,
     StorageDeleteResponse,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.utils.storage_helpers import _normalize_folder_tag, _to_generated_file
+from tldw_Server_API.app.api.v1.utils.storage_mutations import _purge_owned_files, _require_import_files_published
+from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import RETENTION_POLICY_PURGE_PENDING
 from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
 
 router = APIRouter()
@@ -157,11 +159,12 @@ async def bulk_delete_files(
     """Bulk delete multiple files."""
     files_repo = await service.get_generated_files_repo()
     file_records = await _load_owned_file_records(files_repo, request.file_ids, user.id)
+    await _require_import_files_published(file_records, user.id)
 
-    deleted_count = await service.unregister_generated_files(
-        file_records,
-        hard_delete=request.hard_delete,
-    )
+    if request.hard_delete:
+        deleted_count = await _purge_owned_files(service, file_records)
+    else:
+        deleted_count = await service.unregister_generated_files(file_records, hard_delete=False)
 
     return BulkDeleteResponse(
         deleted_count=deleted_count,
@@ -186,7 +189,8 @@ async def bulk_move_files(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid folder name") from None
 
-    await _load_owned_file_records(files_repo, request.file_ids, user.id)
+    file_records = await _load_owned_file_records(files_repo, request.file_ids, user.id)
+    await _require_import_files_published(file_records, user.id)
 
     moved_count = await files_repo.bulk_move_to_folder(request.file_ids, folder_tag)
 
@@ -251,7 +255,11 @@ async def delete_file(
     if file_record.get("user_id") != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
 
-    success = await service.unregister_generated_file(file_id, hard_delete=hard_delete)
+    await _require_import_files_published([file_record], user.id)
+    if hard_delete:
+        success = bool(await _purge_owned_files(service, [file_record]))
+    else:
+        success = await service.unregister_generated_file(file_id, hard_delete=False)
 
     if not success:
         raise HTTPException(status_code=500, detail="Failed to delete file")
@@ -281,6 +289,9 @@ async def update_file(
     if file_record.get("user_id") != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
 
+    await _require_import_files_published([file_record], user.id)
+    if file_record.get("retention_policy") == RETENTION_POLICY_PURGE_PENDING:
+        raise HTTPException(status_code=409, detail="File is pending permanent deletion")
     updated = await files_repo.update_file(
         file_id,
         folder_tag=update.folder_tag,

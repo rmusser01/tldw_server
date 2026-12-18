@@ -88,3 +88,24 @@ def test_admin_bulk_profile_update_apply(auth_headers) -> None:
             patch_quota(client, auth_headers, user_id, None)
 
     assert profile.get("quotas", {}).get("storage_quota_mb") == 2048
+
+
+def test_single_user_bulk_entry_for_the_callers_own_email_is_skipped(auth_headers) -> None:
+    """The single-user principal holds only the admin role and identity.email is editable by the user role, so the
+    bulk route skips the caller's own email as forbidden and changes nothing (TASK-15681)."""
+    with TestClient(app) as client:
+        before = client.get("/api/v1/users/me/profile", headers=auth_headers).json()["user"]
+        resp = client.post(
+            "/api/v1/admin/users/profile/bulk",
+            headers=auth_headers,
+            json={
+                "user_ids": [before["id"]],
+                "updates": [{"key": "identity.email", "value": "single-user-moved@example.com"}],
+            },
+        )
+        after = client.get("/api/v1/users/me/profile", headers=auth_headers).json()["user"]
+    assert resp.status_code == 200, resp.text
+    result = resp.json()["results"][0]
+    assert result["applied"] == []
+    assert result["skipped"] == [{"key": "identity.email", "message": "forbidden"}]
+    assert after["email"] == before["email"]

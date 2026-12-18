@@ -21,6 +21,9 @@ export const FilterPresets: React.FC<Props> = ({
   const handleSave = () => {
     const trimmed = name.trim()
     if (!trimmed) return
+    if (presets.some((p) => p.name.toLowerCase() === trimmed.toLowerCase())) {
+      return
+    }
     onSave(trimmed)
     setName("")
     setSaving(false)
@@ -49,7 +52,7 @@ export const FilterPresets: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => onDelete(p.id)}
-              className="hidden shrink-0 rounded p-0.5 text-text-muted hover:text-danger group-hover:block"
+              className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded p-1 text-text-muted opacity-0 transition-opacity hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
               aria-label={`Delete preset ${p.name}`}
               data-testid={`filter-preset-delete-${p.id}`}
             >
@@ -63,6 +66,7 @@ export const FilterPresets: React.FC<Props> = ({
             <input
               type="text"
               value={name}
+              maxLength={50}
               onChange={(e) => setName(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") handleSave()
@@ -76,8 +80,13 @@ export const FilterPresets: React.FC<Props> = ({
             <button
               type="button"
               onClick={handleSave}
-              disabled={!name.trim()}
-              className="rounded bg-primary px-2 py-0.5 text-xs text-white disabled:opacity-50"
+              disabled={
+                !name.trim() ||
+                presets.some(
+                  (p) => p.name.toLowerCase() === name.trim().toLowerCase()
+                )
+              }
+              className="rounded bg-primary px-2 py-0.5 text-xs text-primary-foreground disabled:opacity-50"
               data-testid="filter-preset-save-confirm"
             >
               Save

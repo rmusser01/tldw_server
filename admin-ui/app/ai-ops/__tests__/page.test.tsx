@@ -153,8 +153,7 @@ describe('AIOpsPage', () => {
     // Total AI Spend = 12.5 + 4.25 = 16.75
     expect(await screen.findByText('$16.75')).toBeInTheDocument();
 
-    // Active Sessions from realtime stats = 5
-    expect(screen.getByText('5')).toBeInTheDocument();
+    expect(screen.getAllByText('3').length).toBeGreaterThan(0);
 
     // Total Tokens = 750000 + 300000 = 1050000 => "1.1M"
     expect(screen.getByText('1.1M')).toBeInTheDocument();
@@ -191,7 +190,7 @@ describe('AIOpsPage', () => {
     expect(screen.getByText('sess-xyz789g...')).toBeInTheDocument();
   });
 
-  it('handles API errors gracefully by showing empty/zero values', async () => {
+  it('reports agent metrics unavailable when the store fails', async () => {
     apiMock.getACPAgentMetrics.mockRejectedValue(new Error('Server error'));
     apiMock.getRealtimeStats.mockRejectedValue(new Error('Server error'));
     apiMock.getACPSessions.mockRejectedValue(new Error('Server error'));
@@ -204,6 +203,8 @@ describe('AIOpsPage', () => {
       expect(screen.queryByText('Loading agent metrics...')).not.toBeInTheDocument();
     });
 
+    expect(screen.getAllByText('Unavailable').length).toBeGreaterThan(0);
+    expect(screen.queryByText('$0.00')).not.toBeInTheDocument();
     // Empty states show up for the tables
     expect(screen.getByText('No agent metrics available')).toBeInTheDocument();
     expect(screen.getByText('No recent sessions')).toBeInTheDocument();
@@ -232,11 +233,17 @@ describe('AIOpsPage', () => {
     expect(screen.getByText('No recent sessions')).toBeInTheDocument();
   });
 
-  it('displays tokens today in the Active Sessions KPI subtitle', async () => {
+  it('shows the lifetime total across UTC dates with only one agent metrics read', async () => {
+    apiMock.getACPAgentMetrics.mockResolvedValue({ items: [
+      { ...sampleAgentMetrics.items[0], total_tokens: 700, last_used_at: '2026-03-01T23:59:59Z' },
+      { ...sampleAgentMetrics.items[1], total_tokens: 30, last_used_at: '2026-03-02T00:00:01Z' },
+    ] });
     render(<AIOpsPage />);
-
-    // 15000 tokens => "15.0K tokens today"
-    expect(await screen.findByText('15.0K tokens today')).toBeInTheDocument();
+    expect(await screen.findByText('730')).toBeInTheDocument();
+    expect(screen.getByText('All-time consumption')).toBeInTheDocument();
+    expect(screen.queryByText(/tokens today/i)).not.toBeInTheDocument();
+    expect(apiMock.getACPAgentMetrics).toHaveBeenCalledTimes(1);
+    expect(apiMock.getRealtimeStats).not.toHaveBeenCalled();
   });
 
   it('displays session status badges', async () => {

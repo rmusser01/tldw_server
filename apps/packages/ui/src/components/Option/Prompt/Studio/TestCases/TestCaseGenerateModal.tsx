@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Modal, Form, InputNumber, Select, notification, Spin } from "antd"
+import { Modal, Form, Input, InputNumber, Select, notification, Spin } from "antd"
 import { Sparkles } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
@@ -10,6 +10,10 @@ import {
   type Prompt
 } from "@/services/prompt-studio"
 import { Button } from "@/components/Common/Button"
+import {
+  StudioModelTargetFields,
+  useStudioModelTarget
+} from "../StudioModelTargetFields"
 import { Alert as DsAlert } from "@/components/ui/primitives"
 
 type TestCaseGenerateModalProps = {
@@ -20,9 +24,10 @@ type TestCaseGenerateModalProps = {
 
 type FormValues = {
   prompt_id?: number
+  base_on_description?: string
   count: number
   provider?: string
-  model?: string
+  model_name?: string
 }
 
 export const TestCaseGenerateModal: React.FC<TestCaseGenerateModalProps> = ({
@@ -33,6 +38,7 @@ export const TestCaseGenerateModal: React.FC<TestCaseGenerateModalProps> = ({
   const { t } = useTranslation(["settings", "common"])
   const [form] = Form.useForm<FormValues>()
   const queryClient = useQueryClient()
+  const modelTarget = useStudioModelTarget(open, form)
 
   // Fetch prompts for selection
   const { data: promptsResponse } = useQuery({
@@ -69,12 +75,26 @@ export const TestCaseGenerateModal: React.FC<TestCaseGenerateModalProps> = ({
   })
 
   const handleSubmit = (values: FormValues) => {
+    const selectedPrompt = prompts.find((p) => p.id === values.prompt_id)
+    const description =
+      values.base_on_description?.trim() ||
+      (selectedPrompt
+        ? [
+            selectedPrompt.name,
+            selectedPrompt.system_prompt,
+            selectedPrompt.user_prompt
+          ]
+            .filter(Boolean)
+            .join("\n")
+            .slice(0, 2000)
+        : undefined)
     const payload: GenerateTestCasesPayload = {
       project_id: projectId,
       prompt_id: values.prompt_id,
-      count: values.count,
-      provider: values.provider,
-      model: values.model
+      num_cases: values.count,
+      base_on_description: description,
+      provider: values.provider || modelTarget.provider,
+      model: values.model_name || modelTarget.model
     }
     generateMutation.mutate(payload)
   }
@@ -148,6 +168,24 @@ export const TestCaseGenerateModal: React.FC<TestCaseGenerateModalProps> = ({
             </Form.Item>
 
             <Form.Item
+              name="base_on_description"
+              label={t("managePrompts.studio.testCases.form.description", {
+                defaultValue: "Scenario / Task Description (optional when prompt selected)"
+              })}
+            >
+              <Input.TextArea
+                rows={2}
+                placeholder={t(
+                  "managePrompts.studio.testCases.form.descriptionPlaceholder",
+                  {
+                    defaultValue:
+                      "Describe the kinds of inputs and edge cases to generate..."
+                  }
+                )}
+              />
+            </Form.Item>
+
+            <Form.Item
               name="count"
               label={t("managePrompts.studio.testCases.form.count", {
                 defaultValue: "Number of Test Cases"
@@ -167,51 +205,7 @@ export const TestCaseGenerateModal: React.FC<TestCaseGenerateModalProps> = ({
               <InputNumber min={1} max={50} style={{ width: "100%" }} />
             </Form.Item>
 
-            <div className="grid grid-cols-2 gap-4">
-              <Form.Item
-                name="provider"
-                label={t("managePrompts.studio.testCases.form.provider", {
-                  defaultValue: "Provider (optional)"
-                })}
-              >
-                <Select
-                  placeholder={t(
-                    "managePrompts.studio.testCases.form.providerPlaceholder",
-                    {
-                      defaultValue: "Use default"
-                    }
-                  )}
-                  allowClear
-                  options={[
-                    { label: "OpenAI", value: "openai" },
-                    { label: "Anthropic", value: "anthropic" },
-                    { label: "Ollama", value: "ollama" }
-                  ]}
-                />
-              </Form.Item>
-
-              <Form.Item
-                name="model"
-                label={t("managePrompts.studio.testCases.form.model", {
-                  defaultValue: "Model (optional)"
-                })}
-              >
-                <Select
-                  placeholder={t(
-                    "managePrompts.studio.testCases.form.modelPlaceholder",
-                    {
-                      defaultValue: "Use default"
-                    }
-                  )}
-                  allowClear
-                  options={[
-                    { label: "GPT-4o", value: "gpt-4o" },
-                    { label: "GPT-4o mini", value: "gpt-4o-mini" },
-                    { label: "Claude 3.5 Sonnet", value: "claude-3-5-sonnet-latest" }
-                  ]}
-                />
-              </Form.Item>
-            </div>
+            <StudioModelTargetFields target={modelTarget} />
 
             <div className="flex justify-end gap-2 mt-6">
               <Button type="secondary" onClick={onClose}>

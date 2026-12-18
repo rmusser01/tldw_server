@@ -1,18 +1,9 @@
-import { useCallback, useRef } from "react"
+import { useCallback, useLayoutEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { resolveTtsProviderContext } from "@/services/tts-provider"
 import { applyVoiceSpeedOverrides, type TtsVoiceConfig } from "@/utils/tts-speed"
 import { useAntdNotification } from "./useAntdNotification"
-import {
-  useAudiobookStudioStore,
-  type AudioChapter
-} from "@/store/audiobook-studio"
-
-type GenerateChapterOptions = {
-  chapter: AudioChapter
-  overrides?: TtsVoiceConfig
-  onProgress?: (chapterId: string, progress: number) => void
-}
+import { useAudiobookStudioStore, type AudioChapter } from "@/store/audiobook-studio"
 
 type GenerateAllOptions = {
   chapters: AudioChapter[]
@@ -22,160 +13,158 @@ type GenerateAllOptions = {
   onChapterError?: (chapterId: string, error: Error) => void
 }
 
-type GeneratedChapterAudio = {
-  blob: Blob
-  requestedBackend?: string
-  actualBackend?: string
-  fallbackUsed?: boolean
+const resolveAudioExtension = (type: string) => {
+  const normalized = type.toLowerCase()
+  if (normalized.includes("wav")) return "wav"
+  if (normalized.includes("opus")) return "opus"
+  if (normalized.includes("aac")) return "aac"
+  if (normalized.includes("flac")) return "flac"
+  if (normalized.includes("pcm") || normalized.includes("l16")) return "pcm"
+  if (normalized.includes("ogg")) return "ogg"
+  return "mp3"
+}
+
+type GenerationRun = {
+  controller: AbortController
+  chapter: AudioChapter | null
+  bulk: boolean
+}
+
+function readDuration(url: string, signal: AbortSignal): Promise<number> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted()
+    const audio = new Audio(url)
+    const clean = () => {
+      audio.removeEventListener("loadedmetadata", loaded)
+      audio.removeEventListener("error", failed)
+      signal.removeEventListener("abort", aborted)
+    }
+    const loaded = () => {
+      clean()
+      resolve(audio.duration)
+    }
+    const failed = () => {
+      clean()
+      resolve(0)
+    }
+    const aborted = () => {
+      clean()
+      audio.removeAttribute("src")
+      audio.load()
+      reject(signal.reason)
+    }
+    signal.addEventListener("abort", aborted, { once: true })
+    audio.addEventListener("loadedmetadata", loaded)
+    audio.addEventListener("error", failed)
+  })
 }
 
 export const useAudiobookGeneration = () => {
   const { t } = useTranslation(["playground", "audiobook"])
   const notification = useAntdNotification()
-  const abortControllerRef = useRef<AbortController | null>(null)
+  const active = useRef<GenerationRun | null>(null)
+  const cancelGeneration = useCallback(() => {
+    const run = active.current
+    if (!run) return
+    active.current = null
+    run.controller.abort()
+    const store = useAudiobookStudioStore.getState()
+    if (run.chapter) {
+      store.updateChapter(run.chapter.id, {
+        status: run.chapter.status === "completed" ? "completed" : "pending",
+        errorMessage: undefined
+      })
+      if (store.currentGeneratingId === run.chapter.id) store.setCurrentGeneratingId(null)
+    }
+    if (run.bulk) {
+      store.setIsGenerating(false)
+      store.setGenerationQueue([])
+    }
+  }, [])
+  useLayoutEffect(() => cancelGeneration, [cancelGeneration])
 
-  const updateChapter = useAudiobookStudioStore((s) => s.updateChapter)
-  const setIsGenerating = useAudiobookStudioStore((s) => s.setIsGenerating)
-  const setCurrentGeneratingId = useAudiobookStudioStore(
-    (s) => s.setCurrentGeneratingId
-  )
-  const setGenerationQueue = useAudiobookStudioStore(
-    (s) => s.setGenerationQueue
-  )
-  const getGenerationQueue = () => useAudiobookStudioStore.getState().generationQueue
-  const resolveAudioExtension = (type: string) => {
-    const normalized = type.toLowerCase()
-    if (normalized.includes("wav")) return "wav"
-    if (normalized.includes("opus")) return "opus"
-    if (normalized.includes("aac")) return "aac"
-    if (normalized.includes("flac")) return "flac"
-    if (normalized.includes("pcm") || normalized.includes("l16")) return "pcm"
-    if (normalized.includes("ogg")) return "ogg"
-    return "mp3"
-  }
-
-  const generateChapterAudio = useCallback(
-    async ({
-      chapter,
-      overrides
-    }: GenerateChapterOptions): Promise<GeneratedChapterAudio | null> => {
+  const generateChapter = useCallback(
+    async (run: GenerationRun, chapter: AudioChapter, overrides?: TtsVoiceConfig) => {
+      const signal = run.controller.signal
+      signal.throwIfAborted()
+      const store = useAudiobookStudioStore.getState()
+      run.chapter = chapter
+      store.setCurrentGeneratingId(chapter.id)
+      store.updateChapter(chapter.id, { status: "generating", errorMessage: undefined })
+      let candidateUrl: string | undefined
       try {
-        const effectiveOverrides = applyVoiceSpeedOverrides({
-          ...chapter.voiceConfig,
-          ...overrides
-        })
-
-        const context = await resolveTtsProviderContext(
-          chapter.content,
-          effectiveOverrides
-        )
-
-        if (!context.supported) {
-          throw new Error(
-            `TTS provider "${context.provider}" is not supported`
-          )
-        }
-
+        const config = applyVoiceSpeedOverrides({ ...chapter.voiceConfig, ...overrides })
+        const context = await resolveTtsProviderContext(chapter.content, config)
+        signal.throwIfAborted()
+        if (!context.supported)
+          throw new Error(`TTS provider "${context.provider}" is not supported`)
         if (context.provider === "browser") {
           notification.warning({
-            message: t(
-              "audiobook:browserTtsWarning",
-              "Browser TTS cannot export audio"
-            ),
+            message: t("audiobook:browserTtsWarning", "Browser TTS cannot export audio"),
             description: t(
               "audiobook:browserTtsWarningDesc",
               "Browser TTS streams audio directly and cannot be saved. Please switch to a different TTS provider for audiobook generation."
             )
           })
-          return null
+          store.updateChapter(chapter.id, { status: "pending" })
+          return false
         }
-
-        if (!context.synthesize) {
-          throw new Error("TTS synthesis function not available")
-        }
-
-        // Thread the abort signal through so cancelGeneration() aborts the
-        // in-flight chapter synthesis, not just the between-chapter poll.
-        const result = await context.synthesize(context.utterance, {
-          signal: abortControllerRef.current?.signal
-        })
+        if (!context.synthesize) throw new Error("TTS synthesis function not available")
+        const result = await context.synthesize(context.utterance, { signal })
+        signal.throwIfAborted()
         const blob = new Blob([result.buffer], { type: result.mimeType })
-        return {
-          blob,
-          requestedBackend: context.cacheSettings?.backend || undefined,
+        candidateUrl = URL.createObjectURL(blob)
+        const duration = await readDuration(candidateUrl, signal)
+        signal.throwIfAborted()
+        const requestedBackend = context.cacheSettings?.backend || undefined
+        store.updateChapter(chapter.id, {
+          status: "completed",
+          audioBlob: blob,
+          audioUrl: candidateUrl,
+          audioDuration: duration,
+          requestedBackend,
           actualBackend: result.actualBackend,
-          fallbackUsed: result.fallbackUsed
-        }
+          fallbackUsed:
+            requestedBackend || result.actualBackend || result.fallbackUsed
+              ? Boolean(result.fallbackUsed)
+              : undefined
+        })
+        candidateUrl = undefined
+        if (chapter.audioUrl) URL.revokeObjectURL(chapter.audioUrl)
+        return true
       } catch (error) {
-        console.error("Failed to generate chapter audio:", error)
+        if (signal.aborted) return false
+        const errorMessage = error instanceof Error ? error.message : "Unknown error"
+        store.updateChapter(chapter.id, { status: "error", errorMessage })
         throw error
+      } finally {
+        if (candidateUrl) URL.revokeObjectURL(candidateUrl)
+        run.chapter = null
+        if (
+          active.current === run &&
+          useAudiobookStudioStore.getState().currentGeneratingId === chapter.id
+        ) {
+          store.setCurrentGeneratingId(null)
+        }
       }
     },
     [notification, t]
   )
 
   const generateSingleChapter = useCallback(
-    async (
-      chapter: AudioChapter,
-      overrides?: TtsVoiceConfig
-    ): Promise<boolean> => {
-      setCurrentGeneratingId(chapter.id)
-      updateChapter(chapter.id, { status: "generating", errorMessage: undefined })
-
+    async (chapter: AudioChapter, overrides?: TtsVoiceConfig) => {
+      cancelGeneration()
+      const run: GenerationRun = { controller: new AbortController(), chapter: null, bulk: false }
+      active.current = run
       try {
-        const generated = await generateChapterAudio({ chapter, overrides })
-
-        if (!generated) {
-          updateChapter(chapter.id, { status: "pending", errorMessage: undefined })
-          return false
-        }
-
-        const { blob, requestedBackend, actualBackend, fallbackUsed } = generated
-        const url = URL.createObjectURL(blob)
-        if (chapter.audioUrl) {
-          try {
-            URL.revokeObjectURL(chapter.audioUrl)
-          } catch {}
-        }
-
-        // Get audio duration
-        const duration = await new Promise<number>((resolve) => {
-          const audio = new Audio(url)
-          audio.addEventListener("loadedmetadata", () => {
-            resolve(audio.duration)
-          })
-          audio.addEventListener("error", () => {
-            resolve(0)
-          })
-        })
-
-        updateChapter(chapter.id, {
-          status: "completed",
-          audioBlob: blob,
-          audioUrl: url,
-          audioDuration: duration,
-          requestedBackend,
-          actualBackend,
-          fallbackUsed:
-            requestedBackend || actualBackend || fallbackUsed
-              ? Boolean(fallbackUsed)
-              : undefined
-        })
-
-        return true
-      } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : "Unknown error"
-        updateChapter(chapter.id, {
-          status: "error",
-          errorMessage
-        })
+        return await generateChapter(run, chapter, overrides)
+      } catch {
         return false
       } finally {
-        setCurrentGeneratingId(null)
+        if (active.current === run) active.current = null
       }
     },
-    [generateChapterAudio, updateChapter, setCurrentGeneratingId]
+    [cancelGeneration, generateChapter]
   )
 
   const generateAllChapters = useCallback(
@@ -185,136 +174,66 @@ export const useAudiobookGeneration = () => {
       onChapterStart,
       onChapterComplete,
       onChapterError
-    }: GenerateAllOptions): Promise<{ success: number; failed: number }> => {
-      const pendingChapters = chapters.filter(
-        (ch) => ch.status === "pending" || ch.status === "error"
+    }: GenerateAllOptions) => {
+      const pending = chapters.filter(
+        (chapter) => chapter.status === "pending" || chapter.status === "error"
       )
-
-      if (pendingChapters.length === 0) {
-        return { success: 0, failed: 0 }
-      }
-
-      abortControllerRef.current = new AbortController()
-      setIsGenerating(true)
-      setGenerationQueue(pendingChapters.map((ch) => ch.id))
-
+      if (!pending.length) return { success: 0, failed: 0 }
+      cancelGeneration()
+      const run: GenerationRun = { controller: new AbortController(), chapter: null, bulk: true }
+      const { signal } = run.controller
+      active.current = run
+      const store = useAudiobookStudioStore.getState()
+      store.setIsGenerating(true)
+      store.setGenerationQueue(pending.map((chapter) => chapter.id))
       let success = 0
       let failed = 0
-
-      for (const chapter of pendingChapters) {
-        if (abortControllerRef.current?.signal.aborted) {
-          break
-        }
-
-        onChapterStart?.(chapter.id)
-        setCurrentGeneratingId(chapter.id)
-        updateChapter(chapter.id, { status: "generating", errorMessage: undefined })
-
-        try {
-          const generated = await generateChapterAudio({ chapter, overrides })
-
-          if (abortControllerRef.current?.signal.aborted) {
-            updateChapter(chapter.id, { status: "pending" })
-            break
+      try {
+        for (const chapter of pending) {
+          if (signal.aborted) break
+          onChapterStart?.(chapter.id)
+          try {
+            if (await generateChapter(run, chapter, overrides)) {
+              success++
+              onChapterComplete?.(chapter.id)
+            }
+          } catch (error) {
+            if (signal.aborted) break
+            failed++
+            onChapterError?.(
+              chapter.id,
+              error instanceof Error ? error : new Error("Unknown error")
+            )
           }
-
-          if (!generated) {
-            updateChapter(chapter.id, { status: "pending", errorMessage: undefined })
-            continue
-          }
-
-          const { blob, requestedBackend, actualBackend, fallbackUsed } = generated
-          const url = URL.createObjectURL(blob)
-          if (chapter.audioUrl) {
-            try {
-              URL.revokeObjectURL(chapter.audioUrl)
-            } catch {}
-          }
-
-          const duration = await new Promise<number>((resolve) => {
-            const audio = new Audio(url)
-            audio.addEventListener("loadedmetadata", () => {
-              resolve(audio.duration)
-            })
-            audio.addEventListener("error", () => {
-              resolve(0)
-            })
-          })
-
-          updateChapter(chapter.id, {
-            status: "completed",
-            audioBlob: blob,
-            audioUrl: url,
-            audioDuration: duration,
-            requestedBackend,
-            actualBackend,
-            fallbackUsed:
-              requestedBackend || actualBackend || fallbackUsed
-                ? Boolean(fallbackUsed)
-                : undefined
-          })
-
-          success++
-          onChapterComplete?.(chapter.id)
-        } catch (error) {
-          const errorMessage =
-            error instanceof Error ? error.message : "Unknown error"
-          updateChapter(chapter.id, {
-            status: "error",
-            errorMessage
-          })
-          failed++
-          onChapterError?.(
-            chapter.id,
-            error instanceof Error ? error : new Error(errorMessage)
+          if (signal.aborted) break
+          store.setGenerationQueue(
+            useAudiobookStudioStore.getState().generationQueue.filter((id) => id !== chapter.id)
           )
         }
-
-        // Remove from queue
-        const currentQueue = getGenerationQueue()
-        setGenerationQueue(currentQueue.filter((id) => id !== chapter.id))
+      } finally {
+        if (active.current === run) {
+          active.current = null
+          store.setIsGenerating(false)
+          store.setGenerationQueue([])
+        }
       }
-
-      setIsGenerating(false)
-      setCurrentGeneratingId(null)
-      setGenerationQueue([])
-      abortControllerRef.current = null
-
       return { success, failed }
     },
-    [
-      generateChapterAudio,
-      updateChapter,
-      setIsGenerating,
-      setCurrentGeneratingId,
-      setGenerationQueue
-    ]
+    [cancelGeneration, generateChapter]
   )
-
-  const cancelGeneration = useCallback(() => {
-    abortControllerRef.current?.abort()
-    setIsGenerating(false)
-    setCurrentGeneratingId(null)
-    setGenerationQueue([])
-  }, [setIsGenerating, setCurrentGeneratingId, setGenerationQueue])
 
   const downloadChapter = useCallback(
     (chapter: AudioChapter, filename?: string) => {
       if (!chapter.audioBlob || !chapter.audioUrl) {
         notification.warning({
           message: t("audiobook:noAudioToDownload", "No audio to download"),
-          description: t(
-            "audiobook:generateFirst",
-            "Generate the chapter audio first."
-          )
+          description: t("audiobook:generateFirst", "Generate the chapter audio first.")
         })
         return
       }
 
       const extension = resolveAudioExtension(chapter.audioBlob.type)
-      const name =
-        filename ||
-        `${chapter.title.replace(/[^a-zA-Z0-9]/g, "_")}.${extension}`
+      const name = filename || `${chapter.title.replace(/[^a-zA-Z0-9]/g, "_")}.${extension}`
 
       const a = document.createElement("a")
       a.href = chapter.audioUrl
@@ -335,10 +254,7 @@ export const useAudiobookGeneration = () => {
       if (completedChapters.length === 0) {
         notification.warning({
           message: t("audiobook:noChaptersToDownload", "No chapters to download"),
-          description: t(
-            "audiobook:generateChaptersFirst",
-            "Generate chapter audio first."
-          )
+          description: t("audiobook:generateChaptersFirst", "Generate chapter audio first.")
         })
         return
       }

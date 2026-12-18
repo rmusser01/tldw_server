@@ -13,6 +13,26 @@ import pytest
 from fastapi import FastAPI
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root_path", ["", "/server"])
+async def test_swagger_serves_local_assets_and_oauth_redirect(root_path: str) -> None:
+    from tldw_Server_API.app.main import app
+
+    transport = httpx.ASGITransport(app=app, root_path=root_path)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        docs = await client.get(f"{root_path}/docs")
+        assert docs.status_code == 200  # nosec B101 -- The Swagger page responds normally.
+        assert f"{root_path}/openapi.json" in docs.text  # nosec B101 -- Swagger uses the prefixed schema URL.
+        assert f"{root_path}/docs/oauth2-redirect" in docs.text  # nosec B101 -- Swagger uses the prefixed redirect.
+        assert f"{root_path}/static/swagger-overrides.css" in docs.text  # nosec B101 -- Preserve the style overrides.
+        for asset in ("swagger-ui-bundle.js", "swagger-ui.css"):
+            path = f"{root_path}/static/swagger/{asset}"
+            assert path in docs.text  # nosec B101 -- Docs load the bundled assets.
+            assert (await client.get(path)).status_code == 200  # nosec B101 -- The asset path resolves.
+        redirect = await client.get(f"{root_path}/docs/oauth2-redirect")
+        assert redirect.status_code == 200  # nosec B101 -- The OAuth2 callback is served.
+
+
 @pytest.fixture
 def lifespan_context(monkeypatch: pytest.MonkeyPatch, fresh_services):
     from tldw_Server_API.app import main

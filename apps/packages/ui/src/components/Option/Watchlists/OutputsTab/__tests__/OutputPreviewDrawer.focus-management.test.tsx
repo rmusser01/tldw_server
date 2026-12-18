@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { render, screen, waitFor } from "@testing-library/react"
+import { screen, waitFor } from "@testing-library/react"
+import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { describe, expect, it, vi } from "vitest"
 import { OutputPreviewDrawer } from "../OutputPreviewDrawer"
 import type { WatchlistOutput } from "@/types/watchlists"
@@ -79,8 +80,18 @@ vi.mock("antd", () => {
       </div>
     ),
     Button,
+    Checkbox: ({ children, checked, onChange }: any) => (
+      <label>
+        <input type="checkbox" checked={Boolean(checked)} onChange={(e) => onChange?.(e)} />
+        {children}
+      </label>
+    ),
     Drawer,
     Empty: ({ description }: any) => <div>{description}</div>,
+    Modal: Object.assign(
+      ({ open, children, title, footer }: any) => (open ? <div>{title}{children}{footer}</div> : null),
+      { confirm: vi.fn(), useModal: () => [{ confirm: vi.fn() }, null] }
+    ),
     Segmented: () => null,
     Spin: () => <div>Loading</div>,
     Table: ({ dataSource = [], columns = [] }: any) => (
@@ -111,7 +122,10 @@ vi.mock("@/services/watchlists", () => ({
   downloadWatchlistOutputBinary: (...args: unknown[]) =>
     serviceMocks.downloadWatchlistOutputBinary(...args),
   getWatchlistOutputEvidence: (...args: unknown[]) =>
-    serviceMocks.getWatchlistOutputEvidence(...args)
+    serviceMocks.getWatchlistOutputEvidence(...args),
+  getWatchlistRunAudio: vi.fn().mockResolvedValue(null),
+  getWatchlistRunBriefing: vi.fn().mockResolvedValue(null),
+  retryWatchlistBriefingStage: vi.fn().mockResolvedValue({})
 }))
 
 vi.mock("../../shared/useWatchlistsViewport", () => ({
@@ -322,10 +336,10 @@ describe("OutputPreviewDrawer focus management", () => {
       />
     )
 
-    await screen.findByText("# Morning brief")
+    await screen.findByRole("heading", { name: "Morning brief" })
     expect(await screen.findByText("Evidence snapshot")).toBeInTheDocument()
     expect(await screen.findByText("Vendor advisory")).toBeInTheDocument()
-    expect(serviceMocks.getWatchlistOutputEvidence).toHaveBeenCalledWith(77)
+    expect(serviceMocks.getWatchlistOutputEvidence).toHaveBeenCalledWith(77, expect.any(AbortSignal))
   })
 
   it("keeps report evidence visible when downloaded output content is empty", async () => {
@@ -380,6 +394,6 @@ describe("OutputPreviewDrawer focus management", () => {
 
     expect(await screen.findByText("No content available")).toBeInTheDocument()
     expect(await screen.findByText("Evidence snapshot")).toBeInTheDocument()
-    expect(serviceMocks.getWatchlistOutputEvidence).toHaveBeenCalledWith(77)
+    expect(serviceMocks.getWatchlistOutputEvidence).toHaveBeenCalledWith(77, expect.any(AbortSignal))
   })
 })

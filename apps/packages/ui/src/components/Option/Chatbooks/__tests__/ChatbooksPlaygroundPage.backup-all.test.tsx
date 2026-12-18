@@ -1,5 +1,5 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { useQuery } from "@tanstack/react-query"
 import { ChatbooksPlaygroundPage } from "../ChatbooksPlaygroundPage"
@@ -39,7 +39,9 @@ const fullAccountScope = {
   ]
 }
 
-const { capabilitiesMock, useQueryMock, tldwClientMock } = vi.hoisted(() => ({
+const { capabilitiesMock, useQueryMock, tldwClientMock, listPage, notifyError } = vi.hoisted(() => ({
+  listPage: vi.fn(),
+  notifyError: vi.fn(),
   capabilitiesMock: {
     hasChatbooks: true
   },
@@ -143,7 +145,7 @@ vi.mock("@/hooks/useServerCapabilities", () => ({
 vi.mock("@/hooks/useAntdNotification", () => ({
   useAntdNotification: () => ({
     success: vi.fn(),
-    error: vi.fn(),
+    error: notifyError,
     info: vi.fn(),
     warning: vi.fn()
   })
@@ -154,7 +156,7 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
 }))
 
 vi.mock("@/services/background-proxy", () => ({
-  bgRequest: vi.fn()
+  bgRequest: listPage
 }))
 
 vi.mock("@/components/Common/PageShell", () => ({
@@ -179,6 +181,23 @@ const selectExportMode = (value: "full_account" | "selective") => {
     .find((element) => (element as HTMLSelectElement).value === "full_account")
   expect(modeSelect).toBeDefined()
   fireEvent.change(modeSelect!, { target: { value } })
+}
+
+function selectAll(...labels: string[]) {
+  render(<ChatbooksPlaygroundPage />)
+  selectExportMode("selective")
+  fireEvent.change(screen.getByPlaceholderText("Name"), { target: { value: "Fixture export" } })
+  fireEvent.change(screen.getByPlaceholderText("Description"), { target: { value: "Synthetic records" } })
+  for (const label of labels) {
+    fireEvent.click(screen.getByLabelText(`${label}: Include all`))
+  }
+  return screen.getByRole("button", { name: "Export selected" })
+}
+
+function pageRows(count: number, start: number, limit: number) {
+  return Array.from({ length: Math.max(0, Math.min(limit, count - start)) }, (_, i) => ({
+    id: start + i + 1
+  }))
 }
 
 describe("ChatbooksPlaygroundPage backup-all flow", () => {
@@ -265,6 +284,132 @@ describe("ChatbooksPlaygroundPage backup-all flow", () => {
       expect(tldwClientMock.exportChatbook).not.toHaveBeenCalled()
     })
   }, 10_000)
+
+  it("collects complete allowlists from every enabled Include all switch", async () => {
+    const totals = {
+      conversation: 10_001, note: 1_001, character: 201, media: 201, prompt: 101,
+      evaluation: 101, world_book: 2, dictionary: 2, generated_document: 201
+    }
+    listPage.mockImplementation(async ({ path }: { path: string }) => {
+      const { pathname, searchParams } = new URL(path, "https://fixture.test")
+      const limit = Number(searchParams.get("limit") || 10)
+      const offset = Number(searchParams.get("offset") || 0)
+      const page = Number(searchParams.get("page") || 1)
+      switch (pathname.replace(/\/$/, "")) {
+        case "/api/v1/evaluations": {
+          const cursor = "id/100+end="
+          const after = searchParams.get("after")
+          if (after && after !== cursor) throw new Error("Unexpected cursor")
+          return after
+            ? { data: [{ id: 100 }, { id: 101 }], has_more: false, next_cursor: null }
+            : { data: pageRows(totals.evaluation, 0, 100), has_more: true, next_cursor: cursor }
+        }
+        case "/api/v1/chat/documents":
+          return { documents: pageRows(totals.generated_document, offset, limit), total: totals.generated_document }
+        case "/api/v1/chats":
+          return { chats: pageRows(totals.conversation, offset, limit), total: totals.conversation }
+        case "/api/v1/notes":
+          return { items: pageRows(totals.note, offset, limit), total: totals.note }
+        case "/api/v1/characters":
+          return pageRows(totals.character, offset, limit)
+        case "/api/v1/media": {
+          const size = Number(searchParams.get("results_per_page") || 10)
+          return { items: pageRows(totals.media, (page - 1) * size, size), pagination: { total_items: totals.media } }
+        }
+        case "/api/v1/prompts": {
+          const size = Number(searchParams.get("per_page") || 10)
+          return { items: pageRows(totals.prompt, (page - 1) * size, size), total_items: totals.prompt }
+        }
+        case "/api/v1/characters/world-books":
+          return { world_books: pageRows(searchParams.get("include_disabled") === "true" ? 2 : 1, 0, 2) }
+        case "/api/v1/chat/dictionaries":
+          return { dictionaries: pageRows(searchParams.get("include_inactive") === "true" ? 2 : 1, 0, 2) }
+        default:
+          throw new Error(`Unexpected listing ${pathname}`)
+      }
+    })
+    const submit = selectAll(
+      "Conversations", "Notes", "Characters", "Media", "Prompts", "Evaluations",
+      "World books", "Dictionaries", "Generated documents"
+    )
+    expect(screen.getByLabelText("Embeddings: Include all")).toBeDisabled()
+    fireEvent.click(submit)
+    await waitFor(() => expect(tldwClientMock.exportChatbook).toHaveBeenCalledOnce())
+    const selected = tldwClientMock.exportChatbook.mock.calls[0][0].content_selections
+    for (const [category, count] of Object.entries(totals)) {
+      expect.soft(selected[category], category).toEqual(
+        Array.from({ length: count }, (_, index) => String(index + 1))
+      )
+    }
+  }, 15_000)
+
+  it.each(["unavailable", "missing cursor", "repeated cursor"])(
+    "blocks an incomplete export and retries from the first page when a later cursor is %s",
+    async (failure) => {
+      let retry = false
+      listPage.mockImplementation(async ({ path }: { path: string }) => {
+        const url = new URL(path, "https://fixture.test")
+        if (url.pathname === "/api/v1/prompts") {
+          return { items: [{ id: retry ? "refreshed-prompt" : "old-prompt" }], total_items: 1 }
+        }
+        const after = url.searchParams.get("after")
+        if (!after) return { data: [{ id: retry ? "updated" : "old" }], has_more: true, next_cursor: "next" }
+        if (retry) return { data: [{ id: "last" }], has_more: false, next_cursor: null }
+        if (failure === "unavailable") throw new Error("Page unavailable")
+        return { data: [{ id: "last" }], has_more: true, next_cursor: failure === "missing cursor" ? null : "next" }
+      })
+      const submit = selectAll("Prompts", "Evaluations")
+      fireEvent.click(submit)
+      await waitFor(() => expect(notifyError).toHaveBeenCalledWith(expect.objectContaining({
+        message: "Export failed",
+        description: expect.stringContaining("Retry")
+      })))
+      expect(tldwClientMock.exportChatbook).not.toHaveBeenCalled()
+      retry = true
+      fireEvent.click(submit)
+      await waitFor(() => expect(tldwClientMock.exportChatbook).toHaveBeenCalledWith(
+        expect.objectContaining({ content_selections: { prompt: ["refreshed-prompt"], evaluation: ["updated", "last"] } })
+      ))
+    }
+  )
+
+  it("submits explicit table selections and manual embedding IDs without fetching all records", async () => {
+    useQueryMock.mockImplementation(({ queryKey }: { queryKey: string[] }) => ({
+      data: queryKey[2] === "note"
+        ? { items: [{ id: "chosen-note", title: "Chosen note" }], total: 1 }
+        : { items: [], total: 0 }
+    }))
+    const submit = selectAll()
+    const row = screen.getByRole("row", { name: /Chosen note/ })
+    fireEvent.click(within(row).getByRole("checkbox"))
+    fireEvent.change(screen.getByPlaceholderText("Embedding IDs (one per line)"), {
+      target: { value: "embed-1\nembed-2" }
+    })
+    fireEvent.click(submit)
+
+    await waitFor(() => expect(tldwClientMock.exportChatbook).toHaveBeenCalledWith(
+      expect.objectContaining({ content_selections: { note: ["chosen-note"], embedding: ["embed-1", "embed-2"] } })
+    ))
+    expect(listPage).not.toHaveBeenCalled()
+  })
+
+  it("offers recovery before export when generated documents exceed the server's maximum offset", async () => {
+    listPage.mockImplementation(async ({ path }: { path: string }) => {
+      const params = new URL(path, "https://fixture.test").searchParams
+      const offset = Number(params.get("offset"))
+      const limit = Number(params.get("limit"))
+      if (offset > 10_000) throw new Error("Maximum document offset exceeded")
+      return { documents: pageRows(10_201, offset, limit), total: 10_201 }
+    })
+    const submit = selectAll("Generated documents")
+    fireEvent.click(submit)
+    await waitFor(() => expect(notifyError).toHaveBeenCalledWith({
+      message: "Export failed",
+      description: expect.stringContaining("Backup all")
+    }))
+    expect(listPage).toHaveBeenLastCalledWith({ path: "/api/v1/chat/documents?limit=200&offset=10200", method: "GET" })
+    expect(tldwClientMock.exportChatbook).not.toHaveBeenCalled()
+  })
 
   it("omits archive import media and embedding flags so default restore handles all archive data", async () => {
     tldwClientMock.previewChatbook.mockResolvedValueOnce({

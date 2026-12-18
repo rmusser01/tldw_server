@@ -1,4 +1,5 @@
 import React, { useState, useRef, useCallback } from "react"
+import { speakBrowserUtterance } from "@/services/browser-speech"
 import { Button, Tooltip } from "antd"
 import { useTranslation } from "react-i18next"
 import { Play, Square, Loader2 } from "lucide-react"
@@ -75,7 +76,7 @@ export const ChapterPreviewPlayer: React.FC<ChapterPreviewPlayerProps> = ({
         }
         utterance.onend = () => setIsPlaying(false)
         utterance.onerror = () => setIsPlaying(false)
-        window.speechSynthesis.speak(utterance)
+        speakBrowserUtterance(window.speechSynthesis, utterance)
         setIsLoading(false)
         setIsPlaying(true)
         return

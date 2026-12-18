@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render as renderWithTestingLibrary, screen, waitFor } from "@testing-library/react"
+import { createMemoryRouter, RouterProvider } from "react-router-dom"
 import { Storage } from "@plasmohq/storage"
 import type { TldwConfig } from "@/services/tldw/TldwApiClient"
 import {
   REFRESH_ROTATION_KEY,
+  REFRESH_SESSION_INVALIDATION_PREFIX,
   invalidateRefreshSessionIfCurrent,
   refreshSessionInvalidationKey,
   storeRefreshRotationIfCurrent
@@ -71,14 +73,6 @@ vi.mock("react-i18next", () => ({
   })
 }))
 
-vi.mock("react-router-dom", async (importOriginal) => ({
-  ...await importOriginal<typeof import("react-router-dom")>(),
-  Link: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
-  useNavigate: () => vi.fn(),
-  useBlocker: () => ({ state: "unblocked", proceed: undefined, reset: undefined }),
-  unstable_usePrompt: vi.fn()
-}))
-
 vi.mock("@/services/tldw/TldwApiClient", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/services/tldw/TldwApiClient")>(),
   tldwClient: {
@@ -112,7 +106,7 @@ vi.mock("@/hooks/useAntdMessage", () => ({
   })
 }))
 vi.mock("@/store/connection", () => ({
-  useConnectionStore: { getState: () => ({ checkOnce: vi.fn() }) }
+  useConnectionStore: Object.assign(() => false, { getState: () => ({ checkOnce: vi.fn() }) })
 }))
 vi.mock("@/services/auth-errors", () => ({
   mapMultiUserLoginErrorMessage: vi.fn(() => "Login failed")
@@ -192,6 +186,11 @@ vi.mock("../TldwConnectionSettings", () => ({
 }))
 
 import { TldwSettings } from "../tldw"
+
+const render = (element: React.ReactNode) => {
+  const router = createMemoryRouter([{ path: "/", element }])
+  return renderWithTestingLibrary(<RouterProvider router={router} />)
+}
 
 describe("TldwSettings cookie logout", () => {
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks() })
@@ -521,6 +520,20 @@ describe("TldwSettings cookie logout", () => {
         else if (channel === "cross-tab") nativeWrite(refreshSessionInvalidationKey(signedIn)!, true)
         else await storage.set(refreshSessionInvalidationKey(signedIn)!, true)
       })
+      await status("Login Required")
+    })
+
+    it.each(["canonical", "legacy"] as const)("watches a %s marker when the saved URL uses an equivalent spelling", async (format) => {
+      const serverUrl = "https://SETTINGS.EXAMPLE.TEST:443"
+      configuredClient({ ...target, serverUrl })
+      await storage.set("tldwConfig", { ...signedIn, serverUrl })
+      render(<TldwSettings />)
+      await status("Logged In")
+
+      const key = format === "canonical" ? refreshSessionInvalidationKey(signedIn)! :
+        // Digest persisted by the previous client for the saved URL spelling.
+        REFRESH_SESSION_INVALIDATION_PREFIX + "a90529387527b3a6522a93fe3586fcecdac88ddcd4161c12d9e124a745ca5906"
+      await act(async () => storage.set(key, true))
       await status("Login Required")
     })
 

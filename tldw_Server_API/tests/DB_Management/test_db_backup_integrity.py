@@ -1,14 +1,19 @@
+import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management import db_migration
 from tldw_Server_API.app.core.DB_Management.DB_Backups import (
     create_backup,
     create_incremental_backup,
     list_backups,
     restore_single_db_backup,
 )
-from tldw_Server_API.app.core.DB_Management.db_migration import DatabaseMigrator
+from tldw_Server_API.app.core.DB_Management.db_migration import DatabaseMigrator, MigrationError
 
 
 @pytest.fixture
@@ -135,6 +140,120 @@ def test_rollback_to_backup_restores_data(backup_env):
     with sqlite3.connect(db_path) as conn:
         rows = conn.execute("SELECT val FROM entries ORDER BY rowid").fetchall()
     assert rows == [("original",)]
+
+
+def test_same_second_concurrent_migration_backups_restore_their_sources(backup_env, monkeypatch):
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 1, 10, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(db_migration, "datetime", FixedTime)
+    first, second = (DatabaseMigrator(str(backup_env / f"{name}.db")) for name in ("alpha", "beta"))
+    for migrator, label in ((first, "original"), (second, "beta")):
+        with sqlite3.connect(migrator.db_path) as conn:
+            conn.execute("CREATE TABLE entries (value TEXT)")
+            conn.execute("INSERT INTO entries VALUES (?)", (label,))
+    earliest = first.create_backup("snapshot")
+    with sqlite3.connect(first.db_path) as conn:
+        conn.execute("UPDATE entries SET value = 'newer'")
+    sources = [first, second, first, second]
+    with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+        paths = list(pool.map(lambda source: source.create_backup("snapshot"), sources))
+    assert len({earliest, *paths}) == 1 + len(sources)
+    for source, snapshot, expected in zip(sources, paths, ("newer", "beta", "newer", "beta"), strict=True):
+        assert json.loads(Path(snapshot + ".json").read_text())["original_path"] == source.db_path
+        with sqlite3.connect(snapshot) as conn:
+            assert conn.execute("SELECT value FROM entries").fetchall() == [(expected,)]
+    with pytest.raises(MigrationError, match="different source"):
+        first.rollback_to_backup(paths[1])
+    with sqlite3.connect(second.db_path) as conn:
+        conn.execute("DELETE FROM entries")
+    for source, snapshot, expected in ((first, earliest, "original"), (second, paths[1], "beta")):
+        source.rollback_to_backup(snapshot)
+        with sqlite3.connect(source.db_path) as conn:
+            assert conn.execute("SELECT value FROM entries").fetchall() == [(expected,)]
+
+
+@pytest.mark.parametrize("metadata", ["matching", "other", "missing", "invalid", "no_source"])
+def test_historical_migration_restore_requires_matching_provenance(backup_env, metadata):
+    live = backup_env / "current.db"
+    migrator = DatabaseMigrator(str(live))
+    snapshot = Path(migrator.backup_dir) / "backup_v0_20260110_000000_legacy.db"
+    snapshot.parent.mkdir()
+    for path, label in ((live, "live"), (snapshot, "historical")):
+        with sqlite3.connect(path) as conn:
+            conn.execute("CREATE TABLE entries (value TEXT)")
+            conn.execute("INSERT INTO entries VALUES (?)", (label,))
+    sidecar = Path(str(snapshot) + ".json")
+    if metadata in {"matching", "other"}:
+        original = live if metadata == "matching" else backup_env / "other.db"
+        sidecar.write_text(json.dumps({"original_path": str(original), "backup_path": str(snapshot)}))
+    elif metadata == "invalid":
+        sidecar.write_text("broken sidecar")
+    elif metadata == "no_source":
+        sidecar.write_text("{}")
+
+    if metadata == "matching":
+        migrator.rollback_to_backup(str(snapshot))
+        value = "historical"
+    else:
+        with pytest.raises(MigrationError):
+            migrator.rollback_to_backup(str(snapshot))
+        assert list(snapshot.parent.glob("*.db")) == [snapshot]
+        value = "live"
+    with sqlite3.connect(live) as conn:
+        assert conn.execute("SELECT value FROM entries").fetchall() == [(value,)]
+
+
+def test_metadata_write_failure_removes_unpublished_migration_backup(backup_env, monkeypatch):
+    migrator = DatabaseMigrator(str(backup_env / "current.db"))
+    migrator.initialize_migration_table()
+
+    def full_volume(*args, **kwargs):
+        raise OSError("backup volume full")
+
+    monkeypatch.setattr(db_migration.json, "dump", full_volume)
+    with pytest.raises(MigrationError, match="backup volume full"):
+        migrator.create_backup()
+    assert list(Path(migrator.backup_dir).iterdir()) == []
+
+
+def test_historical_source_path_is_not_reinterpreted_through_a_new_symlink(backup_env):
+    original = backup_env / "original.db"
+    target = backup_env / "another.db"
+    for path, label in ((original, "old"), (target, "live")):
+        with sqlite3.connect(path) as conn:
+            conn.execute("CREATE TABLE entries (value TEXT)")
+            conn.execute("INSERT INTO entries VALUES (?)", (label,))
+    snapshot = DatabaseMigrator(str(original)).create_backup()
+    original.unlink()
+    original.symlink_to(target)
+    with pytest.raises(MigrationError):
+        DatabaseMigrator(str(target)).rollback_to_backup(snapshot)
+    with sqlite3.connect(target) as conn:
+        assert conn.execute("SELECT value FROM entries").fetchone() == ("live",)
+
+
+def test_migration_backup_version_and_contents_use_the_same_wal_snapshot(backup_env, monkeypatch):
+    db_path = backup_env / "versioned.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript("CREATE TABLE schema_version(version INTEGER); INSERT INTO schema_version VALUES (22);")
+    migrator = DatabaseMigrator(str(db_path))
+    reserve = db_migration.tempfile.mkstemp
+
+    def advance_source(*args, **kwargs):
+        with sqlite3.connect(db_path) as writer:
+            writer.execute("UPDATE schema_version SET version=23")
+        return reserve(*args, **kwargs)
+
+    monkeypatch.setattr(db_migration.tempfile, "mkstemp", advance_source)
+    path = migrator.create_backup()
+    with sqlite3.connect(path) as snapshot:
+        assert snapshot.execute("SELECT version FROM schema_version").fetchone()[0] == json.loads(
+            Path(path + ".json").read_text()
+        )["version"]
 
 
 def test_restore_skips_snapshot_when_target_missing(backup_env):

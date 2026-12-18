@@ -10,14 +10,43 @@ class KnowledgeFlashcardError(ValueError):
     """The selected public turn cannot supply a complete flashcard."""
 
 
+_REASONING_DELIMITER = re.compile(r"<(/?)(think|reason|reasoning|thought)>", re.IGNORECASE)
+
+
+def split_reasoning_text(value: str) -> tuple[str, str]:
+    """Separate answer and thinking text, preserving characters in each channel."""
+    answer: list[str] = []
+    thinking: list[str] = []
+    open_tags: list[str] = []
+    start = 0
+    for delimiter in _REASONING_DELIMITER.finditer(value):
+        name = delimiter[2].lower()
+        if not delimiter[1]:
+            if not open_tags:
+                answer.append(value[start:delimiter.start()])
+                start = delimiter.end()
+            open_tags.append(name)
+        elif open_tags and name == open_tags[-1]:
+            open_tags.pop()
+            if not open_tags:
+                thinking.append(value[start:delimiter.start()])
+                start = delimiter.end()
+        elif not open_tags:
+            # Old unescaped traces can contain an early closing tag.
+            (thinking if thinking else answer).append(value[start:delimiter.start()])
+            start = delimiter.end()
+    (thinking if open_tags else answer).append(value[start:])
+    return "".join(answer), "".join(thinking)
+
+
+def strip_reasoning_blocks(value: str) -> str:
+    """Remove tagged thinking without changing any visible answer characters."""
+    return split_reasoning_text(value)[0]
+
+
 def visible_knowledge_text(value: str) -> str:
     """Exclude closed and unfinished model reasoning blocks from saved content."""
-    return re.sub(
-        r"<(think|reason|reasoning|thought)>.*?(?:</\1>|$)",
-        "",
-        value,
-        flags=re.IGNORECASE | re.DOTALL,
-    ).strip()
+    return strip_reasoning_blocks(value).strip()
 
 
 def _public_turn_text(value: Any) -> str:

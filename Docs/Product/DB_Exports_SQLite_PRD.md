@@ -67,7 +67,7 @@ Provide an admin-only, full-export workflow that bundles per-dataset backups cre
      - `files` (list of objects: `{"filename": "...", "dataset": "...", "size_bytes": N, "hash": "...", "hash_algorithm": "sha256"}`).
      - `schema_versions` (object mapping dataset key to its schema version integer, see Section 5.5).
      - `platform` (object: `{"os": "...", "python_version": "...", "sqlite_version": "..."}`).
-   - Compressed into `.zip` with predictable naming: `tldw-backup-bundle-<user_id>-<timestamp>.zip` (e.g. `tldw-backup-bundle-user1-20260112_101530.zip`). For global-only bundles, `<user_id>` is replaced with `global`.
+   - Compressed into `.zip` with predictable naming: `tldw-backup-bundle-<user_id>-<timestamp>.zip` (e.g. `tldw-backup-bundle-1-20260112_101530-4e1c88d9c5874dac93d74835dd3bc1f1.zip`). For global-only bundles, `<user_id>` is replaced with `global`.
 3. **Integrity & Validation**
    - Use the existing SQLite backup API via `DB_Backups` to create consistent snapshots.
    - Include SHA256 checksums for each file in the manifest. Each entry carries a `hash_algorithm` field (initially `"sha256"`) so future versions can upgrade the algorithm without breaking older manifest parsers.
@@ -125,7 +125,7 @@ Request body:
 Response (`201 Created`):
 ```json
 {
-  "bundle_id": "tldw-backup-bundle-user1-20260112_101530.zip",
+  "bundle_id": "tldw-backup-bundle-1-20260112_101530-4e1c88d9c5874dac93d74835dd3bc1f1.zip",
   "status": "ready",
   "size_bytes": 123456,
   "datasets": ["media", "chacha", "prompts", "evaluations", "audit", "authnz"],
@@ -136,6 +136,10 @@ Response (`201 Created`):
 
 #### List bundles
 `GET /api/v1/admin/backups/bundles` → list bundles + metadata (paginated, filterable by `user_id`).
+
+Use the returned `bundle_id` for subsequent requests. Each completed export has its own ID, including simultaneous exports by the same owner. Existing timestamp-only bundle IDs remain downloadable.
+
+The service assembles each archive in a private directory on the backup volume and publishes the completed ZIP in one rename. Its embedded manifest governs listing, downloads, permissions and retention. An optional JSON sidecar contains the same manifest bytes and can be absent after an interrupted cache write. Each export keeps the dataset snapshot bytes it captured while ordinary per-dataset retention rotates the backup inventory.
 
 #### Get bundle metadata
 `GET /api/v1/admin/backups/bundles/{bundle_id}` → returns manifest metadata for a single bundle without downloading the artifact.

@@ -8,7 +8,8 @@ This script:
 - sends SIGTERM or SIGINT,
 - verifies the process exits within a timeout.
 
-Requires a reachable Redis at REDIS_URL (or --redis-url).
+Requires a reachable Redis at REDIS_URL (or --redis-url). Stages that read the admin override store (embedding,
+content, all) also need the API's AuthNZ settings (AUTH_MODE, DATABASE_URL, key) and its users.db in the environment.
 """
 
 from __future__ import annotations

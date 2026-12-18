@@ -14,6 +14,7 @@ import contextlib
 import json
 from typing import Any
 
+from fastapi import HTTPException
 from loguru import logger
 
 from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
@@ -78,19 +79,20 @@ def _get_semantic_cache_collection(collection_name: str, user_id: str) -> tuple[
     return manager, collection
 
 
-def _build_semantic_cache_query_embedding(query: str, manager: Any) -> list[float]:
-    """Build query embedding for semantic cache lookup."""
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import create_embedding
+async def _build_semantic_cache_query_embedding(query: str, manager: Any) -> list[float]:
+    """Build query embedding for semantic cache lookup, through the embeddings runtime (admin policy applies)."""
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+    from tldw_Server_API.app.core.Embeddings.provider_resolution import embedding_call_target
 
     model_override = getattr(manager, "default_embedding_model_id", None)
     user_cfg = getattr(manager, "user_embedding_config", None)
     if not isinstance(user_cfg, dict):
         raise ValueError("Chroma manager is missing embedding configuration.")
-    return create_embedding(
-        text=query,
-        user_app_config=user_cfg,
-        model_id_override=model_override,
+    provider, model, api_key, api_url = embedding_call_target(user_cfg, model_override)
+    vectors = await provider_runtime.create_embeddings_batch_async(
+        [query], provider, model, api_key=api_key, api_url=api_url
     )
+    return vectors[0]
 
 
 @registry.register(
@@ -149,6 +151,7 @@ Return exactly {max_rewrites} rewritten queries, one per line. No numbering, no 
 
         messages = [{"role": "user", "content": user_prompt}]
         response = await perform_chat_api_call_async(
+            llm_surface="workflows.step",
             messages=messages,
             api_provider=provider,
             model=model,
@@ -381,6 +384,7 @@ Generate {num_hypothetical} hypothetical document(s). If multiple, separate with
 
         messages = [{"role": "user", "content": user_prompt}]
         response = await perform_chat_api_call_async(
+            llm_surface="workflows.step",
             messages=messages,
             api_provider=provider,
             model=model,
@@ -454,7 +458,7 @@ async def run_semantic_cache_check_adapter(config: dict[str, Any], context: dict
         if not collection:
             return {"cache_hit": False, "query": query, "error": "chroma_unavailable"}
 
-        query_embedding = _build_semantic_cache_query_embedding(query, manager)
+        query_embedding = await _build_semantic_cache_query_embedding(query, manager)
 
         # Search for similar queries
         results = collection.query(
@@ -493,6 +497,15 @@ async def run_semantic_cache_check_adapter(config: dict[str, Any], context: dict
 
         return {"cache_hit": False, "query": query}
 
+    except HTTPException as exc:
+        from tldw_Server_API.app.core.Embeddings import provider_runtime
+
+        if provider_runtime.is_embeddings_refusal(exc):
+            code = provider_runtime.embeddings_refusal_code(exc)
+            logger.warning("Semantic cache embedding refused code={}", code)
+            return {"cache_hit": False, "query": query, "error": "embedding_refused", "error_code": code}
+        logger.warning("Semantic cache check error status={}", exc.status_code)
+        return {"cache_hit": False, "query": query, "error": "semantic_cache_error"}
     except _QUERY_ADAPTER_EXCEPTIONS:
         logger.exception("Semantic cache check error")
         return {"cache_hit": False, "query": query, "error": "semantic_cache_error"}

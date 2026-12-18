@@ -23,11 +23,13 @@ def build_ready_notes_sync_stack(
     tmp_path: Path,
     *,
     user_id: str = "user-1",
+    notes_db: CharactersRAGDB | None = None,
+    sync_db: SyncDatabase | None = None,
 ) -> tuple[CharactersRAGDB, SyncV2Store, SyncV2Service]:
-    """Build a ready personal Notes Sync stack backed by real SQLite stores."""
+    """Build a ready personal Notes Sync stack with injectable native stores."""
 
-    notes_db = CharactersRAGDB(db_path=str(tmp_path / "notes.sqlite"), client_id=user_id)
-    sync_store = SyncV2Store(SyncDatabase(sqlite_path=tmp_path / "sync.sqlite"))
+    notes_db = notes_db or CharactersRAGDB(db_path=str(tmp_path / "notes.sqlite"), client_id=user_id)
+    sync_store = SyncV2Store(sync_db or SyncDatabase(sqlite_path=tmp_path / "sync.sqlite"))
     adapters = [
         NotesDomainAdapter()
         if domain == "notes.note"

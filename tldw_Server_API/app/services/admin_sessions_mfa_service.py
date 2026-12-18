@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import HTTPException
@@ -25,7 +23,7 @@ from tldw_Server_API.app.services import admin_scope_service
 from tldw_Server_API.app.services.admin_audit_service import (
     emit_admin_account_audit_event as _emit_admin_account_audit_event,
 )
-from tldw_Server_API.app.services.admin_guardrails_service import verify_privileged_action
+from tldw_Server_API.app.services.admin_guardrails_service import step_up_transaction, verify_privileged_action
 
 _ADMIN_SESSIONS_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
@@ -38,17 +36,6 @@ _ADMIN_SESSIONS_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     ValueError,
 )
-
-
-@asynccontextmanager
-async def _privileged_action_connection(db: Any) -> AsyncIterator[Any]:
-    """Acquire a short transaction for privileged-action verification."""
-    transaction = getattr(db, "transaction", None)
-    if callable(transaction):
-        async with transaction() as connection:
-            yield connection
-        return
-    yield db
 
 
 async def list_user_sessions(
@@ -98,7 +85,7 @@ async def revoke_user_session(
             user_id,
             require_hierarchy=True,
         )
-        async with _privileged_action_connection(db) as connection:
+        async with step_up_transaction(db) as connection:
             reason = await verify_privileged_action(
                 principal,
                 connection,
@@ -151,7 +138,7 @@ async def revoke_all_user_sessions(
             user_id,
             require_hierarchy=True,
         )
-        async with _privileged_action_connection(db) as connection:
+        async with step_up_transaction(db) as connection:
             reason = await verify_privileged_action(
                 principal,
                 connection,
@@ -220,7 +207,7 @@ async def disable_user_mfa(
             user_id,
             require_hierarchy=True,
         )
-        async with _privileged_action_connection(db) as connection:
+        async with step_up_transaction(db) as connection:
             reason = await verify_privileged_action(
                 principal,
                 connection,

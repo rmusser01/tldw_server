@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Coroutine
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from starlette import status
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -33,10 +36,34 @@ from tldw_Server_API.app.core.TTS.gateway_preflight import (
     preflight_gateway_speech,
     reject_gateway_persistence_authority,
 )
-from tldw_Server_API.app.core.TTS.tts_config import get_tts_config_manager
+from tldw_Server_API.app.core.TTS.kokoro_voice_mix import normalize_voice_mix_config
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
+import tldw_Server_API.app.core.TTS.tts_config as _tts_config
+
+
+class _AudioPresetRoute(APIRoute):
+    """Keep submitted credentials out of FastAPI validation responses."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        """Preserve field errors without echoing input or validation context."""
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                # Missing fields can attach the entire request body as input.
+                detail = [
+                    {"type": error["type"], "loc": error["loc"], "msg": error["msg"]}
+                    for error in exc.errors()
+                ]
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=detail) from exc
+
+        return handle
+
 
 router = APIRouter(
+    route_class=_AudioPresetRoute,
     tags=["Audio"],
     responses={
         401: {"description": "Unauthorized"},
@@ -67,7 +94,6 @@ _BROWSER_TTS_WARNING = AudioPresetValidationWarning(
     message="Browser TTS presets depend on the current browser and must be revalidated before use.",
     field="config.provider",
 )
-_MAX_AUDIO_PRESETS_PER_USER = 200
 
 
 def _user_id(request_user: User) -> str:
@@ -78,6 +104,14 @@ def _user_id(request_user: User) -> str:
 def _normalize_audio_preset_config(kind: str, config: dict[str, Any]) -> dict[str, Any]:
     """Normalize persisted preset config without storing browser-local claims as portable."""
     normalized = dict(config or {})
+    if kind == "voice_mix":
+        try:
+            return normalize_voice_mix_config(normalized)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            ) from exc
     if kind == "tts" and normalized.get("backend") is not None:
         try:
             reject_gateway_persistence_authority(normalized)
@@ -91,7 +125,7 @@ def _normalize_audio_preset_config(kind: str, config: dict[str, Any]) -> dict[st
                 supplied_fields=frozenset(normalized).intersection(
                     _TTS_PRESET_GATEWAY_PREFLIGHT_FIELDS
                 ),
-                gateway_specs=get_tts_config_manager().get_gateway_specs(),
+                gateway_specs=_tts_config.get_tts_config_manager().get_gateway_specs(),
                 speed=normalized.get("speed"),
                 lang_code=normalized.get("lang_code"),
                 language=normalized.get("language"),
@@ -123,10 +157,28 @@ def _validation_warnings_for_preset(preset: dict[str, Any]) -> list[AudioPresetV
     config = preset.get("config")
     if not isinstance(config, dict):
         return []
+    if preset.get("kind") == "voice_mix":
+        try:
+            normalize_voice_mix_config(config)
+        except ValueError as exc:
+            return [
+                AudioPresetValidationWarning(
+                    code="voice_mix_invalid", message=str(exc), field="config"
+                )
+            ]
+        return []
     provider = str(config.get("provider") or "").strip().lower()
     if preset.get("kind") == "tts" and provider == "browser":
         return [_BROWSER_TTS_WARNING]
     return []
+
+
+def _reject_default_voice_mix(kind: str, is_default: Any) -> None:
+    if kind == "voice_mix" and is_default:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="voice_mix presets cannot be the default",
+        )
 
 
 def _preset_or_404(preset: dict[str, Any] | None) -> dict[str, Any]:
@@ -191,14 +243,10 @@ def create_audio_preset_endpoint(
     media_db: Any = Depends(get_media_db_for_user),
 ) -> dict[str, Any]:
     data = model_dump_compat(payload)
+    _reject_default_voice_mix(str(data["kind"]), data.get("is_default"))
     data["config"] = _normalize_audio_preset_config(str(data["kind"]), data.get("config") or {})
     user_id = _user_id(request_user)
     try:
-        total_presets = media_db.count_audio_presets(user_id=user_id)
-        if total_presets >= _MAX_AUDIO_PRESETS_PER_USER:
-            raise ConflictError(
-                f"Audio preset limit reached ({_MAX_AUDIO_PRESETS_PER_USER} per user)."
-            )
         return media_db.create_audio_preset(
             user_id=user_id,
             kind=str(data["kind"]),
@@ -230,10 +278,12 @@ def update_audio_preset_endpoint(
 ) -> dict[str, Any]:
     updates = model_dump_compat(payload, exclude_unset=True)
     try:
-        if "config" in updates:
+        if "config" in updates or updates.get("is_default"):
             current = media_db.get_audio_preset(user_id=_user_id(request_user), preset_id=preset_id)
             current = _preset_or_404(current)
-            updates["config"] = _normalize_audio_preset_config(str(current["kind"]), updates.get("config") or {})
+            _reject_default_voice_mix(str(current["kind"]), updates.get("is_default"))
+            if "config" in updates:
+                updates["config"] = _normalize_audio_preset_config(str(current["kind"]), updates.get("config") or {})
         return _preset_or_404(
             media_db.update_audio_preset(
                 user_id=_user_id(request_user),

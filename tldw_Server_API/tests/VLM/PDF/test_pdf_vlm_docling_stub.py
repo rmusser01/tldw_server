@@ -70,3 +70,27 @@ async def test_pdf_process_uses_process_pdf_when_available(monkeypatch):
     # Confirm extra chunks were created
     extra = res.get("extra_chunks")
     assert isinstance(extra, list) and extra
+
+
+@pytest.mark.parametrize("status, expected", [("success", True), ("partial_success", False), ("failure", False)])
+def test_docling_conversion_status_marks_complete_detections(status, expected, tmp_path):
+    from types import SimpleNamespace
+
+    import pymupdf
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.VLM.backends.docling_vlm import DoclingVLMBackend
+
+    backend = DoclingVLMBackend()
+    backend._loaded = True
+    backend._converter = SimpleNamespace(
+        convert=lambda _: SimpleNamespace(
+            document=SimpleNamespace(tables=[], export_to_markdown=lambda: ""),
+            status=status,
+        )
+    )
+    path = tmp_path / "test.pdf"
+    with pymupdf.open() as doc:
+        doc.new_page()
+        doc.save(path)
+    result = backend.process_pdf(str(path))
+    assert result.extra == {"by_page": [], "complete": expected, "pages_scanned": int(expected)}

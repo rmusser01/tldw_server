@@ -64,6 +64,8 @@ type SlideMoveDirection = "earlier" | "later"
 
 type PresentationStudioStore = {
   projectId: string | null
+  projectSession: symbol
+  editRevision: number
   title: string
   description: string
   theme: string
@@ -107,7 +109,11 @@ type PresentationStudioStore = {
     updates: PresentationStudioSlideUpdate
   ) => void
   setAutosaveState: (state: AutosaveState, error?: string | null) => void
-  markPersisted: (etag?: string | null, project?: StructuredPresentationStudioRecord) => void
+  markPersisted: (
+    etag?: string | null,
+    project?: StructuredPresentationStudioRecord,
+    submittedRevision?: number
+  ) => void
   buildPatchPayload: () => {
     title: string
     description: string | null
@@ -510,7 +516,16 @@ const createDuplicatedSlide = (
     order
   )
 
+const markEdited = (state: PresentationStudioStore) => ({
+  isDirty: true,
+  editRevision: state.editRevision + 1,
+  autosaveState: state.autosaveState === "error" ? "idle" : state.autosaveState,
+  autosaveError: null
+} as const)
+
 const createInitialState = () => ({
+  projectSession: Symbol(),
+  editRevision: 0,
   projectId: null,
   title: "Untitled Presentation",
   description: "",
@@ -566,8 +581,11 @@ export const usePresentationStudioStore = createWithEqualityFn<PresentationStudi
         const etag = Object.prototype.hasOwnProperty.call(options ?? {}, "etag")
           ? options?.etag ?? null
           : `W/"v${project.version}"`
+        const sameDraft = options?.preserveDirty && state.projectId === project.id
         return {
           projectId: project.id,
+          projectSession: sameDraft ? state.projectSession : Symbol(),
+          editRevision: sameDraft ? state.editRevision : 0,
           title: project.title || "Untitled Presentation",
           description: project.description || "",
           theme: project.theme || "black",
@@ -613,7 +631,7 @@ export const usePresentationStudioStore = createWithEqualityFn<PresentationStudi
             ? clonePresentationVisualStyleSnapshot(updates.visualStyleSnapshot)
             : state.visualStyleSnapshot,
         studioData: updates.studioData ?? state.studioData,
-        isDirty: true
+        ...markEdited(state)
       })),
 
     selectSlide: (slideId) => set({ selectedSlideId: slideId }),
@@ -624,7 +642,7 @@ export const usePresentationStudioStore = createWithEqualityFn<PresentationStudi
         return {
           slides: [...state.slides, slide],
           selectedSlideId: slide.metadata.studio.slideId,
-          isDirty: true
+          ...markEdited(state)
         }
       }),
 
@@ -649,7 +667,7 @@ export const usePresentationStudioStore = createWithEqualityFn<PresentationStudi
         return {
           slides,
           selectedSlideId: duplicate.metadata.studio.slideId,
-          isDirty: true
+          ...markEdited(state)
         }
       }),
 
@@ -680,7 +698,7 @@ export const usePresentationStudioStore = createWithEqualityFn<PresentationStudi
         return {
           slides,
           selectedSlideId: nextSelectedSlideId,
-          isDirty: true
+          ...markEdited(state)
         }
       }),
 
@@ -708,7 +726,7 @@ export const usePresentationStudioStore = createWithEqualityFn<PresentationStudi
             order: index
           })),
           selectedSlideId: slideId,
-          isDirty: true
+          ...markEdited(state)
         }
       }),
 
@@ -734,7 +752,7 @@ export const usePresentationStudioStore = createWithEqualityFn<PresentationStudi
             order: index
           })),
           selectedSlideId: movedSlide?.metadata.studio.slideId || state.selectedSlideId,
-          isDirty: true
+          ...markEdited(state)
         }
       }),
 
@@ -839,14 +857,19 @@ export const usePresentationStudioStore = createWithEqualityFn<PresentationStudi
         })
         return {
           slides,
-          isDirty: true
+          ...markEdited(state)
         }
       }),
 
     setAutosaveState: (autosaveState, autosaveError = null) =>
       set({ autosaveState, autosaveError }),
 
-    markPersisted: (etag, project) => {
+    markPersisted: (etag, project, submittedRevision) => {
+      if (submittedRevision !== undefined && get().editRevision !== submittedRevision) {
+        // The server accepted this version; later local edits still need their own PATCH.
+        set({ etag: etag ?? get().etag, autosaveState: "idle", autosaveError: null })
+        return
+      }
       if (project) {
         get().loadProject(project, {
           etag: etag ?? `W/"v${project.version}"`

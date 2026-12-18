@@ -345,7 +345,7 @@ export const useAuth = () => {
 
 ```python
 # Python example
-async def setup_mfa(access_token: str):
+async def setup_mfa(access_token: str, password: str):
     """Complete MFA setup process"""
 
     # 1. Initialize MFA setup
@@ -367,7 +367,7 @@ async def setup_mfa(access_token: str):
     # 4. Verify and enable MFA
     headers["X-MFA-Secret"] = secret
     response = await client.post("/auth/mfa/verify",
-        json={"token": user_token},
+        json={"token": user_token, "current_password": password},  # the password is required
         headers=headers
     )
 
@@ -400,7 +400,7 @@ class MFASetup {
         return data;
     }
 
-    async verifyAndEnable(totpToken) {
+    async verifyAndEnable(totpToken, currentPassword) {
         const response = await this.authClient.makeAuthenticatedRequest(
             '/auth/mfa/verify',
             {
@@ -409,7 +409,8 @@ class MFASetup {
                     'X-MFA-Secret': this.secret,
                     'Content-Type': 'application/json'
                 },
-                body: JSON.stringify({ token: totpToken })
+                // The account's current password is required to turn MFA on.
+                body: JSON.stringify({ token: totpToken, current_password: currentPassword })
             }
         );
 
@@ -886,7 +887,7 @@ def test_complete_auth_flow():
     totp = pyotp.TOTP(secret)
     verify_response = await auth_client.post(
         "/auth/mfa/verify",
-        json={"token": totp.now()},
+        json={"token": totp.now(), "current_password": "TestPass123!"},  # the password is required
         headers={**headers, "X-MFA-Secret": secret}
     )
     assert verify_response.status_code == 200

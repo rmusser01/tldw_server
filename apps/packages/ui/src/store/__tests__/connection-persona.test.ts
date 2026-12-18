@@ -10,15 +10,6 @@ vi.mock("@/services/api-send", () => ({
   apiSend: vi.fn()
 }))
 
-vi.mock("@/services/tldw/TldwApiClient", () => ({
-  tldwClient: {
-    getConfig: vi.fn(),
-    initialize: vi.fn(),
-    ragHealth: vi.fn(),
-    updateConfig: vi.fn()
-  }
-}))
-
 import { useConnectionStore } from "../connection"
 
 const setConnectionState = (overrides: Record<string, unknown>) => {

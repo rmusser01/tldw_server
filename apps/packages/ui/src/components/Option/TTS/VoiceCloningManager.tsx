@@ -1,5 +1,6 @@
 import React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { readTtsCatalog, useTtsCatalogScope } from "@/hooks/useTtsCatalogScope"
 import { useTranslation } from "react-i18next"
 import {
   Button,
@@ -88,12 +89,16 @@ export const VoiceCloningManager: React.FC<VoiceCloningManagerProps> = ({
 }) => {
   const { t } = useTranslation(["playground"])
   const queryClient = useQueryClient()
-  const { data: customVoices = [], isLoading: voicesLoading } = useQuery<TldwCustomVoice[]>(
+  const catalogScope = useTtsCatalogScope(true)
+  const { data: customVoices = [], isLoading: fetchingVoices } = useQuery<TldwCustomVoice[]>(
     {
-      queryKey: ["tts-custom-voices"],
-      queryFn: listCustomVoices
+      queryKey: ["tts-custom-voices", ...catalogScope.key],
+      queryFn: () => readTtsCatalog(catalogScope.revision, listCustomVoices),
+      enabled: catalogScope.ready,
+      placeholderData: undefined
     }
   )
+  const voicesLoading = !catalogScope.ready || fetchingVoices
 
   const providerOptions = React.useMemo<ProviderOption[]>(() => {
     const candidates = new Set<string>(Object.keys(VOICE_PROVIDER_REQUIREMENTS))

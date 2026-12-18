@@ -6,9 +6,9 @@ from typing import NoReturn
 
 import pytest
 
+from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, UserNotificationRow
 from tldw_Server_API.app.core.Reminders.reminders_service import RemindersService
-from tldw_Server_API.app.core.config import settings
 
 
 @pytest.fixture()
@@ -129,11 +129,11 @@ def test_list_snoozed_notifications_uses_direct_snooze_links(
     queried_task_ids: set[str] = set()
     original_direct_lookup = reminders_service.collections.list_user_notifications_by_snooze_task_ids
 
-    def _capture_direct_lookup(task_ids: Iterable[str]) -> list[UserNotificationRow]:
+    def _capture_direct_lookup(task_ids: Iterable[str], **kwargs) -> list[UserNotificationRow]:
         """Capture direct lookup IDs while preserving DB behavior."""
         task_id_list = list(task_ids)
         queried_task_ids.update(task_id_list)
-        return original_direct_lookup(task_id_list)
+        return original_direct_lookup(task_id_list, **kwargs)
 
     def _unexpected_legacy_scan(*_args: object, **_kwargs: object) -> NoReturn:
         """Fail if the current-format snooze path falls back to legacy scanning."""

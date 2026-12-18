@@ -48,7 +48,7 @@ For a deeper Mermaid atlas of request lifecycle, router groups, storage ownershi
 - Media: `media/` endpoint package, `media_embeddings.py`
 - Audio: `audio/` endpoint package (OpenAI-compatible STT + WebSocket streaming)
 - Chunking: `chunking.py`, `chunking_templates.py`
-- Embeddings: `embeddings_v5_production_enhanced.py`, `vector_stores_openai.py`
+- Embeddings: `embeddings_v5_production_enhanced.py` (routes; flows in `api/v1/utils/embeddings_requests.py`, execution in `core/Embeddings/{request_execution,request_policy,provider_runtime}.py`), `vector_stores_openai.py`
 - RAG: `rag_unified.py`, `rag_health.py`, `workflows.py`
 - Chat: `chat.py`, characters (`characters_endpoint.py`, `character_*`)
 - Evaluations: `evaluations_unified.py`

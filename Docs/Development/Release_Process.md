@@ -13,8 +13,37 @@ All three commands call `Helper_Scripts/release.py`, which:
 1. fetches `origin/main`
 2. requires the local branch to be `main` and exactly aligned with pre-bump `origin/main`
 3. reads required checks from `Docs/Development/CI_REQUIRED_GATES.md`
-4. verifies those required checks are green on the pre-bump `origin/main` commit
+4. verifies the reviewed PR tree and full release qualification on the exact pre-bump `origin/main` commit
 5. updates release metadata and source docs, creates the release commit, tags it, pushes `main`, then creates the GitHub Release
+
+## Verify a promotion
+
+Before merging, confirm that the PR is up to date with `main`. Check the PR head with
+`gh pr checks <number>` and require success for `All required checks pass (v1)`,
+`Main PR release qualification` and `frontend-license-policy/trusted/main` even during rollout.
+The latter two remain independent protections. Confirm all container matrix images built.
+
+After the main push finishes, run this from the reviewed checkout with an authenticated GitHub CLI.
+
+```bash
+python Helper_Scripts/release.py --verify-main
+```
+
+This fetches main and prints the verified SHA without changing version files, creating tags or
+publishing. Compare it with the PR merge SHA before proceeding. It also works for a release PR
+that already contains the version bump. In that case, do not run a second bump.
+
+- One merged PR must match both parents of the main tip. Its head tree must equal the merge tree.
+- The latest matching pull request run of `required-checks.yml` must contain a successful aggregate
+  for that PR, head and base. The seven compatibility jobs can skip while they remain in the list.
+- The latest `publish-pypi.yml` main push for the merge SHA must have succeeded at
+  `Qualify the publication commit / Full release qualification`. A manual dispatch cannot substitute.
+- A missing job or an incomplete attempt stops the check. Inspect the original run and rerun it
+  in full if necessary. Old merges predating the evidence contract cannot be certified this way.
+
+The fresh bump path also rechecks the checkout before writing metadata. Existing recovery paths
+resume an earlier operation. Verify the original promotion independently before using those paths.
+See [ADR-335](../ADR/335-main-merge-release-evidence.md).
 
 ## Branch Rule
 
@@ -33,12 +62,18 @@ Treat main snapshots republish as a first-class side effect of the release comma
 
 ## Retry And Recovery
 
-The helper is intentionally resumable for narrow failure states.
+First record the intended version, verified SHA and any existing local and remote tags.
+The bump command computes the **next** version from the checkout. Running it from a
+checkout that already contains 0.1.48 selects 0.1.49, even if publishing 0.1.48 failed.
 
-- If the push to `origin/main` fails with non-fast-forward, stop and rerun from a fresh fetch; do not force-push around it.
-- If the release commit exists locally or the tag already exists locally, rerun the same command after confirming the worktree is clean.
-- If the remote tag exists but the GitHub Release does not, rerunning recovers by creating the missing GitHub Release instead of cutting a second release.
-- If the GitHub Release already exists, treat the release as already published and verify artifacts rather than retrying the cut.
+- If the push to `origin/main` fails with non-fast-forward, stop, fetch and reconcile with the new tip. Never force-push.
+- If the version is already committed or tagged, do not run another bump. Verify the
+  exact promotion commit and inspect `git ls-remote origin refs/tags/v0.1.48` and
+  `gh release view v0.1.48` (substitute the intended version).
+- If a remote tag exists without a GitHub Release, verify its peeled commit against
+  the approved SHA and recover the GitHub Release from that existing tag after approval.
+  Stop on any mismatch. Never move a published tag.
+- If the GitHub Release already exists, verify its artifacts and publication workflows.
 
 ## PyPI Boundary
 

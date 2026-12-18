@@ -68,10 +68,12 @@ export const createNotesGraphAuthorityScope = (
 
 export const useNotesGraphAuthorityScope = ({
   config,
-  loading
+  loading,
+  preserveScopeOnCookieResume = false
 }: {
   config: NotesGraphAuthorityConfig | null
   loading: boolean
+  preserveScopeOnCookieResume?: boolean
 }): string | null => {
   // Keep the verified owner during a same-principal token refresh.
   const authorityConfigRef = React.useRef<NotesGraphAuthorityConfig | null>(null)
@@ -101,19 +103,19 @@ export const useNotesGraphAuthorityScope = ({
     }
   }, [config, hasVerifiedAuthority, loading])
 
-  React.useEffect(() => {
+  const verifyAuthority = React.useCallback((reuseRecentVerification: boolean) => {
     const epoch = ++epochRef.current
-    setResolution(null)
     verificationFailedRef.current = false
     if (loading || !boundaryKey || !boundaryOrigin) return
 
     void tldwAuth
-      .getCurrentUser()
+      .getCurrentUser({ reuseRecentVerification })
       .then((user) => {
         if (epoch !== epochRef.current) return
         const principalId = String(user?.id ?? "").trim()
         if (!principalId || user?.is_active !== true) {
           verificationFailedRef.current = true
+          setResolution(null)
           return
         }
         setResolution({
@@ -127,11 +129,16 @@ export const useNotesGraphAuthorityScope = ({
           setResolution(null)
         }
       })
+  }, [boundaryKey, boundaryOrigin, loading])
 
+  React.useEffect(() => {
+    setResolution(null)
+    // Only the initial check may reuse the verification from app bootstrap (XP-16).
+    verifyAuthority(revision === 0)
     return () => {
       epochRef.current += 1
     }
-  }, [boundaryKey, boundaryOrigin, loading, revision])
+  }, [verifyAuthority, revision])
 
   React.useEffect(() => {
     const invalidate = () => {
@@ -142,7 +149,9 @@ export const useNotesGraphAuthorityScope = ({
     }
     const revalidateCookieSession = () => {
       if (!boundary?.isCookieSession) return
-      invalidate()
+      // Notes can keep its rows and editor mounted while the server confirms ownership.
+      if (preserveScopeOnCookieResume) verifyAuthority(false)
+      else invalidate()
     }
     const revalidateVisibleCookieSession = () => {
       if (document.visibilityState === "visible") revalidateCookieSession()
@@ -171,9 +180,8 @@ export const useNotesGraphAuthorityScope = ({
         "visibilitychange",
         revalidateVisibleCookieSession
       )
-      epochRef.current += 1
     }
-  }, [boundary?.isCookieSession, hasVerifiedAuthority])
+  }, [boundary?.isCookieSession, hasVerifiedAuthority, preserveScopeOnCookieResume, verifyAuthority])
 
   if (loading || !boundary || resolution?.boundaryKey !== boundary.key) {
     return null

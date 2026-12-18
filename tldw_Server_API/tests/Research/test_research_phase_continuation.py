@@ -80,6 +80,28 @@ async def _one_phase(tmp_path, monkeypatch, manager, session, *, fail=False, sto
     return calls
 
 
+async def test_old_delivery_cannot_acknowledge_a_claimed_successors_cancellation(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Research.jobs import handle_research_phase_job
+    from tldw_Server_API.app.core.Research.phase_jobs import dispatch_pending_phase
+
+    manager, db, run = _fixture(tmp_path, monkeypatch)
+    old = manager.acquire_next_job(domain="research", queue="default", worker_id="old", lease_seconds=60)
+    await handle_research_phase_job(old, research_db_path=tmp_path / "research.db", outputs_dir=tmp_path / "outputs")
+    dispatch_pending_phase(manager, db, db.get_session(run.id))
+    current = manager.acquire_next_job(domain="research", queue="default", worker_id="current", lease_seconds=60)
+    service = ResearchService(research_db_path=tmp_path / "research.db", outputs_dir=tmp_path / "outputs", job_manager=manager)
+    service.cancel_run(owner_user_id="1", session_id=run.id)
+
+    manager.release_job(old["id"], worker_id="old", lease_id=old["lease_id"], enforce=True)
+    await _one_phase(tmp_path, monkeypatch, manager, run)
+
+    observed = db.get_session(run.id)
+    assert (observed.control_state, observed.active_job_id) == ("cancel_requested", str(current["id"]))
+    assert manager.get_job(current["id"])["lease_id"] == current["lease_id"]
+    events = db.list_run_events_after(owner_user_id="1", session_id=run.id, after_id=0)
+    assert all(event.event_type != "terminal" for event in events)
+
+
 async def test_autonomous_phase_queues_bound_successor_before_parent_completion(tmp_path, monkeypatch):
     manager, db, session = _fixture(tmp_path, monkeypatch)
     completion_receipts = []
@@ -735,10 +757,7 @@ def capacity_one_jobs(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("autonomy", ["autonomous", "checkpointed"])
 async def test_real_sdk_completes_all_phases_at_one_job_capacity(tmp_path, monkeypatch, autonomy, capacity_one_jobs):
-    from tldw_Server_API.app.core.Research import jobs as phase_jobs
     from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
-    from tldw_Server_API.app.core.Research.broker import ResearchBroker
-    from tldw_Server_API.app.core.Research.synthesizer import ResearchSynthesizer
 
     manager = capacity_one_jobs
     db = ResearchSessionsDB(tmp_path / "research.db")
@@ -750,68 +769,30 @@ async def test_real_sdk_completes_all_phases_at_one_job_capacity(tmp_path, monke
     )
     stop = asyncio.Event()
     deliveries, synth_calls, approvals = [], [], []
+    accepted_decisions = []
 
-    class LocalProvider:
-        async def search(self, **kwargs):
-            return [
-                {
-                    "id": "rowan",
-                    "title": "Rowan Observatory",
-                    "content": "Rowan Observatory telescope is Selene.",
-                    "provider": "local_corpus",
-                }
-            ]
-
-    class SynthesisProvider:
-        async def summarize(self, *, plan, source_registry, evidence_notes, **kwargs):
-            synth_calls.append(True)
-            source = source_registry[0]
-            note = next(note for note in evidence_notes if note.source_id == source.source_id)
-            return {
-                "outline_sections": [
-                    {
-                        "title": "Evidence",
-                        "focus_area": source.focus_area,
-                        "source_ids": [source.source_id],
-                        "note_ids": [note.note_id],
-                    }
-                ],
-                "claims": [
-                    {
-                        "text": "Rowan Observatory telescope is Selene.",
-                        "focus_area": source.focus_area,
-                        "source_ids": [source.source_id],
-                        "citations": [{"source_id": source.source_id}],
-                        "confidence": 0.9,
-                    }
-                ],
-                "report_sections": [{"title": "Evidence", "markdown": "Rowan Observatory telescope is Selene."}],
-                "unresolved_questions": [],
-                "summary": {"mode": "llm_backed"},
-            }
-
-    broker = ResearchBroker(local_provider=LocalProvider())
-    synthesizer = ResearchSynthesizer(synthesis_provider=SynthesisProvider())
-    actual = phase_jobs.handle_research_phase_job
-
-    async def controlled_providers(job, **kwargs):
-        deliveries.append((job["payload"]["phase"], job["payload"].get("approved_outline_locked", False)))
-        return await actual(job, broker=broker, synthesizer=synthesizer, **kwargs)
-
-    monkeypatch.setattr(jobs_worker, "handle_research_phase_job", controlled_providers)
+    _install_local_phase_providers(monkeypatch, deliveries, synth_calls)
 
     async def review_and_watch():
         while not stop.is_set():
             current = db.get_session(session.id)
             if current.status == "waiting_human":
                 checkpoint = db.get_checkpoint(current.latest_checkpoint_id)
+                if accepted_decisions:
+                    with pytest.raises(ValueError, match="checkpoint_approval_not_allowed"):
+                        service.approve_checkpoint(**accepted_decisions[-1])
                 patch = None
                 if checkpoint.checkpoint_type == "outline_review":
                     section = dict(checkpoint.proposed_payload["outline"]["sections"][0])
                     patch = {"sections": [{"title": "Reviewed evidence", "focus_area": section["focus_area"]}]}
-                service.approve_checkpoint(
-                    owner_user_id="1", session_id=session.id, checkpoint_id=checkpoint.id, patch_payload=patch
-                )
+                decision = {
+                    "owner_user_id": "1",
+                    "session_id": session.id,
+                    "checkpoint_id": checkpoint.id,
+                    "patch_payload": patch,
+                }
+                service.approve_checkpoint(**decision)
+                accepted_decisions.append(decision)
                 approvals.append(checkpoint.checkpoint_type)
             elif current.status in {"failed", "cancelled"}:
                 raise AssertionError(
@@ -849,6 +830,11 @@ async def test_real_sdk_completes_all_phases_at_one_job_capacity(tmp_path, monke
     )  # nosec B101 -- Each authorized phase runs once, with only the legitimate edited-outline synthesis repeated.
     assert approvals == ([] if autonomy == "autonomous" else ["plan_review", "sources_review", "outline_review"])  # nosec B101 -- Checkpointed progression retains all three human decisions.
     if autonomy == "checkpointed":
+        completed = db.get_session(session.id)
+        for decision in accepted_decisions:
+            with pytest.raises(ValueError, match="checkpoint_approval_not_allowed"):
+                service.approve_checkpoint(**decision)
+        assert db.get_session(session.id) == completed
         assert (
             deliveries[-2] == ("synthesizing", True)
             and bundle["outline"]["sections"][0]["title"] == "Reviewed evidence"
@@ -1162,3 +1148,155 @@ async def test_resume_refuses_legacy_phase_without_verified_dispatch(tmp_path):
     with pytest.raises(ValueError, match="research_phase_recovery_ambiguous"):
         service.resume_run(owner_user_id="1", session_id=session.id)
     assert db.get_session(session.id) == before and manager.list_jobs(domain="research", owner_user_id="1") == []  # nosec B101 -- Legacy recovery must not invent checkpoint or locked-outline authority.
+
+
+def _install_local_phase_providers(monkeypatch, deliveries, synth_calls):
+    """Keep retrieval and generation offline while exercising real worker dispatch."""
+    from tldw_Server_API.app.core.Research import jobs as phase_jobs
+    from tldw_Server_API.app.core.Research.broker import ResearchBroker
+    from tldw_Server_API.app.core.Research.synthesizer import ResearchSynthesizer
+
+    class LocalProvider:
+        async def search(self, **kwargs):
+            return [
+                {
+                    "id": "rowan",
+                    "title": "Rowan Observatory",
+                    "content": "Rowan Observatory telescope is Selene.",
+                    "provider": "local_corpus",
+                }
+            ]
+
+    class SynthesisProvider:
+        async def summarize(self, *, plan, source_registry, evidence_notes, **kwargs):
+            synth_calls.append(True)
+            source = source_registry[0]
+            note = next(note for note in evidence_notes if note.source_id == source.source_id)
+            return {
+                "outline_sections": [
+                    {
+                        "title": "Evidence",
+                        "focus_area": source.focus_area,
+                        "source_ids": [source.source_id],
+                        "note_ids": [note.note_id],
+                    }
+                ],
+                "claims": [
+                    {
+                        "text": "Rowan Observatory telescope is Selene.",
+                        "focus_area": source.focus_area,
+                        "source_ids": [source.source_id],
+                        "citations": [{"source_id": source.source_id}],
+                        "confidence": 0.9,
+                    }
+                ],
+                "report_sections": [{"title": "Evidence", "markdown": "Rowan Observatory telescope is Selene."}],
+                "unresolved_questions": [],
+                "summary": {"mode": "llm_backed"},
+            }
+
+    broker = ResearchBroker(local_provider=LocalProvider())
+    synthesizer = ResearchSynthesizer(synthesis_provider=SynthesisProvider())
+    actual = phase_jobs.handle_research_phase_job
+
+    async def controlled_providers(job, **kwargs):
+        deliveries.append((job["payload"]["phase"], job["payload"].get("approved_outline_locked", False)))
+        return await actual(job, broker=broker, synthesizer=synthesizer, **kwargs)
+
+    monkeypatch.setattr(jobs_worker, "handle_research_phase_job", controlled_providers)
+
+
+@pytest.fixture
+def owner_queue(tmp_path, monkeypatch):
+    """Use a real Jobs queue and default owner-derived paths under a temporary root."""
+    from tldw_Server_API.app.core.config import settings
+
+    for name in ("JOBS_DB_URL", "RESEARCH_SESSIONS_DB_PATH", "RESEARCH_OUTPUTS_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "dispatch.db"))
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "owners"))
+    monkeypatch.setitem(settings, "USER_DB_BASE_DIR", str(tmp_path / "owners"))
+    return JobManager()
+
+
+async def test_api_runs_share_one_worker_across_owner_roots_and_resume_once(owner_queue, monkeypatch):
+    """Pause before planning, race two resumes, and publish two owner-scoped bundles."""
+    from types import SimpleNamespace
+
+    import httpx
+    from fastapi import FastAPI
+
+    from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
+    from tldw_Server_API.app.api.v1.endpoints.research_runs import router
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
+
+    deliveries, synth_calls = [], []
+    _install_local_phase_providers(monkeypatch, deliveries, synth_calls)
+    manager = owner_queue
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    owners = ("17", "23")
+    principal = SimpleNamespace(id=17)
+    app.dependency_overrides[get_request_user] = lambda: principal
+    route = "/api/v1/research/runs"
+    sessions = {}
+    initial = {}
+    stop = asyncio.Event()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for owner in owners:
+            principal.id = int(owner)
+            response = await client.post(
+                route,
+                json={
+                    "query": "Rowan Observatory telescope",
+                    "source_policy": "local_only",
+                    "autonomy_mode": "autonomous",
+                    "provider_overrides": {"synthesis": {"provider": "local", "model": "fixture"}},
+                },
+            )
+            assert response.status_code == 200, response.text
+            sessions[owner] = response.json()["id"]
+            initial[owner] = response.json()["active_job_id"]
+
+        paused = f"{route}/{sessions['23']}"
+        pause = await client.post(f"{paused}/pause")
+        assert pause.json()["control_state"] == "pause_requested"
+        worker = asyncio.create_task(jobs_worker.run_research_jobs_worker(stop))
+        try:
+            async with asyncio.timeout(20):
+                while manager.get_job(int(initial["23"]))["status"] != "completed":
+                    await asyncio.sleep(0.02)
+                db = ResearchSessionsDB.for_user("23")
+                parked = db.get_session(sessions["23"])
+                assert parked.control_state == "paused" and parked.active_job_id is None
+                replies = await asyncio.gather(client.post(f"{paused}/resume"), client.post(f"{paused}/resume"))
+                assert sorted(reply.status_code for reply in replies) == [200, 400]
+                resumed = next(reply.json() for reply in replies if reply.status_code == 200)
+                assert resumed["active_job_id"] and resumed["active_job_id"] != initial["23"]
+                while any(
+                    ResearchSessionsDB.for_user(owner).get_session(sessions[owner]).status != "completed"
+                    for owner in owners
+                ):
+                    await asyncio.sleep(0.02)
+        finally:
+            stop.set()
+            await asyncio.wait_for(worker, 5)
+
+    for owner, other in (owners, owners[::-1]):
+        db = ResearchSessionsDB.for_user(owner)
+        assert db.get_session(sessions[other]) is None
+        output = DatabasePaths.get_user_outputs_dir(owner)
+        store = ResearchArtifactStore(base_dir=output, db=db)
+        bundle = store.read_json(session_id=sessions[owner], artifact_name="bundle.json")
+        assert "Selene" in bundle["report_markdown"] and bundle["source_inventory"]
+        assert not any(sessions[other] in path.parts for path in output.rglob("*"))
+        jobs = manager.list_jobs(domain="research", owner_user_id=owner)
+        assert all(job["status"] == "completed" for job in jobs)
+        phases = [job["payload"]["phase"] for job in jobs]
+        expected = ["drafting_plan", "collecting", "synthesizing", "packaging"]
+        assert sorted(phases) == sorted(expected + (["drafting_plan"] if owner == "23" else []))
+    # The paused job completes before entering the phase handler. Only
+    # the two authorized runs may execute each of the four phases.
+    assert sorted(phase for phase, _ in deliveries) == sorted(expected * 2)
+    assert len(synth_calls) == len(owners)

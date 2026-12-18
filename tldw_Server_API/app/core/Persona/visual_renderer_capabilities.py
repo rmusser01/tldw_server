@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Literal, get_args
 
@@ -12,7 +12,7 @@ from tldw_Server_API.app.core.Persona.visual_asset_constraints import (
     VISUAL_RASTER_EXTENSIONS,
     VISUAL_RASTER_MIME_TYPES,
 )
-
+from tldw_Server_API.app.core.Persona.visual_video import VISUAL_VIDEO_MIME
 
 PersonaVisualRendererSetupStatus = Literal[
     "supported",
@@ -161,9 +161,22 @@ _LIVE2D = PersonaVisualRendererCapability(
     requires_static_fallback=True,
 )
 
+_VIDEO_CLIPS = replace(
+    _SPRITE_FRAMES,
+    renderer_type="video_clips",
+    display_name="Transparent video",
+    supported_asset_roles=(*_SPRITE_FRAMES.supported_asset_roles, "video_clip"),
+    required_role_categories=("video_clip",),
+    role_category_map={**_SPRITE_FRAMES.role_category_map, "video_clip": ("video_clip",)},
+    allowed_mime_types=(*_DEFAULT_ALLOWED_MIME_TYPES, VISUAL_VIDEO_MIME),
+    allowed_extensions=(*_DEFAULT_ALLOWED_EXTENSIONS, ".webm"),
+    requires_static_fallback=True,
+)
+
 _CAPABILITIES: dict[str, PersonaVisualRendererCapability] = {
     _SPRITE_FRAMES.renderer_type: _SPRITE_FRAMES,
     _LIVE2D.renderer_type: _LIVE2D,
+    _VIDEO_CLIPS.renderer_type: _VIDEO_CLIPS,
 }
 
 

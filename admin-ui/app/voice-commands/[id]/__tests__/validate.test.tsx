@@ -137,6 +137,27 @@ async function renderPage() {
 }
 
 describe('Voice Command Validate (dry-run)', () => {
+  it('keeps built-ins viewable and testable without presenting owner-only actions', async () => {
+    apiMock.getVoiceCommand.mockResolvedValue({ ...MOCK_COMMAND, user_id: 0 });
+    await renderPage();
+    expect(await screen.findByText(/built-in.*read.only/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save Changes' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Disable' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText('Sample command text'), 'search for');
+    await user.click(screen.getByRole('button', { name: 'Test Command' }));
+    expect(await screen.findByText(/Matched.*100%/)).toBeInTheDocument();
+    expect(screen.getByTestId('validate-button')).not.toBeDisabled();
+  });
+
+  it('keeps owner editing and mutations available', async () => {
+    await renderPage();
+    expect(await screen.findByRole('button', { name: 'Save Changes' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Disable' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Delete' })).not.toBeDisabled();
+  });
+
   it('renders a Validate button', async () => {
     await renderPage();
     await waitFor(() => {

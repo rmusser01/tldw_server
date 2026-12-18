@@ -2,17 +2,25 @@
 #
 from __future__ import annotations
 
+import socket
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Request, Response
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints.media import document_references as refs_mod
 from tldw_Server_API.app.api.v1.schemas.document_references import ReferenceEntry
+from tldw_Server_API.app.api.v1.utils import cache
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
+from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemorySyncRedis
 from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 
 
@@ -114,7 +122,7 @@ def _patch_reference_repository(monkeypatch: pytest.MonkeyPatch, repo: _Referenc
             repo.calls.append(("from_media_db", (db,), {}))
             return repo
 
-    monkeypatch.setattr(refs_mod, "DocumentWorkspaceRepository", RepositoryFactory, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.repositories.document_workspace_repository.DocumentWorkspaceRepository", RepositoryFactory, raising=False)
 
 
 def _assert_log_sanitized(
@@ -154,6 +162,82 @@ def _assert_sanitized_debug_messages(
         assert marker not in rendered_calls
 
 
+@pytest.fixture(params=["sqlite", "postgres"])
+def reference_store(request, tmp_path, mock_user, monkeypatch):
+    backend = request.getfixturevalue("pg_restricted_backend") if request.param == "postgres" else None
+    response_cache = InMemorySyncRedis(decode_responses=False)
+    monkeypatch.setattr(cache, "get_cache_client", lambda: response_cache)
+    with scoped_context(user_id=mock_user.id, is_admin=False):
+        db = MediaDatabase(db_path=str(tmp_path / "references.db"), client_id=str(mock_user.id), backend=backend)
+        app.dependency_overrides[get_request_user] = lambda: mock_user
+        app.dependency_overrides[get_media_db_for_user] = lambda: db
+        try:
+            yield db
+        finally:
+            db.close_connection()
+            response_cache.close()
+
+
+_TWO_REFERENCES = "Intro\nReferences\n[1] Smith, J. (2020). First paper.\n[2] Doe, A. (2021). Second paper."
+
+
+@pytest.mark.parametrize(
+    ("content", "offset", "search", "parse_cap", "total_detected", "total", "count"),
+    [
+        pytest.param("", 4, None, None, 0, 0, 0, id="empty-document"),
+        pytest.param("An introduction without citations.", 2, None, None, 0, 0, 0, id="no-heading"),
+        pytest.param("Intro\nReferences\n42\nTable 1", 3, None, None, 0, 0, 0, id="only-page-noise"),
+        pytest.param(_TWO_REFERENCES, 0, None, None, 2, 2, 1, id="populated"),
+        pytest.param(_TWO_REFERENCES, 7, None, 1, 2, 1, 0, id="past-capped-last"),
+        pytest.param(_TWO_REFERENCES, 0, "not listed", None, 2, 0, 0, id="filtered-empty"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_cold_and_cached_reference_pages(reference_store, content, offset, search, parse_cap, total_detected, total, count):
+    media_id, _, _ = reference_store.add_media_with_keywords(
+        title="Reference page", media_type="document", content=content, owner_user_id=1
+    )
+    limit = 1 if total_detected else 7
+    params = {"offset": offset, "limit": limit, "enrich": "false" if count else "true"}
+    if parse_cap is not None:
+        params["parse_cap"] = parse_cap
+    if search:
+        params["search"] = search
+    path = f"/api/v1/media/{media_id}/references"
+    with (
+        patch.object(reference_store, "get_media_by_id", wraps=reference_store.get_media_by_id) as read,
+        patch.object(refs_mod, "_enrich_with_semantic_scholar", new_callable=AsyncMock) as scholar,
+        patch.object(refs_mod, "_enrich_with_crossref", new_callable=AsyncMock) as crossref,
+        patch.object(refs_mod, "_enrich_with_arxiv", new_callable=AsyncMock) as arxiv,
+    ):
+        transport = ASGITransport(app=app, raise_app_exceptions=False)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            cold = await client.get(path, params=params)
+            assert cold.status_code == 200, cold.text  # nosec B101
+            cached = await client.get(path, params=params)
+        assert cached.status_code == 200 and cached.json() == cold.json()  # nosec B101
+        read.assert_called_once_with(media_id, include_deleted=False, include_trash=False)
+        for provider in (scholar, crossref, arxiv):
+            provider.assert_not_awaited()
+    data = cold.json()
+    more = offset + count < total
+    assert data["pagination"] == {  # nosec B101
+        "mode": "offset",
+        "limit": limit,
+        "offset": offset,
+        "total": total,
+        "has_more": more,
+        "next_offset": offset + limit if more else None,
+    }
+    assert (data["offset"], data["limit"], data["has_more"], data["next_offset"]) == (  # nosec B101
+        offset, limit, more, data["pagination"]["next_offset"]
+    )
+    assert data["has_references"] == bool(total)  # nosec B101
+    assert data["truncated"] == (parse_cap is not None and parse_cap < total_detected)  # nosec B101
+    assert data["total_detected"] == total_detected and data["total_available"] == total  # nosec B101
+    assert data["returned_count"] == len(data["references"]) == count  # nosec B101
+
+
 @pytest.mark.asyncio
 async def test_references_endpoint_extracts_basic(mock_user, mock_db):
     content = (
@@ -167,7 +251,7 @@ async def test_references_endpoint_extracts_basic(mock_user, mock_db):
     app.dependency_overrides[get_request_user] = lambda: mock_user
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
 
-    with patch.object(refs_mod, "get_cached_response", return_value=None):
+    with patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get("/api/v1/media/1/references?enrich=false")
 
@@ -200,7 +284,7 @@ async def test_references_endpoint_applies_pagination_window(mock_user, mock_db)
     app.dependency_overrides[get_request_user] = lambda: mock_user
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
 
-    with patch.object(refs_mod, "get_cached_response", return_value=None):
+    with patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get("/api/v1/media/1/references?enrich=false&offset=2&limit=2")
 
@@ -225,6 +309,40 @@ async def test_references_endpoint_applies_pagination_window(mock_user, mock_db)
 
 
 @pytest.mark.asyncio
+async def test_large_parsed_reference_page_matches_legacy_cache(mock_user, mock_db, monkeypatch):
+    papers = [f"[{i}] Author, A. 2024. Published study number {i}." for i in range(5000)]
+    content = "Abstract\nReferences\n" + "\n".join(papers)
+    mock_db.get_media_by_id.return_value = {"id": 1, "content": content}
+    repo = _ReferenceCacheRepositoryStub()
+    _patch_reference_repository(monkeypatch, repo)
+    app.dependency_overrides[get_request_user] = lambda: mock_user
+    app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
+    path = "/api/v1/media/1/references?enrich=false&offset=4997&limit=2"
+    with patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            cold = await client.get(path)
+            assert cold.status_code == 200
+            page = cold.json()
+            assert page["total_detected"] == page["total_available"] == 5000
+            assert page["next_offset"] == 4999
+            assert [row["raw_text"] for row in page["references"]] == papers[4997:4999]
+            write, = [kwargs for name, _, kwargs in repo.calls if name == "upsert_parsed_references_cache"]
+            repo.cached_result = write["references"], write["total_detected"]
+            mock_db.get_media_by_id.return_value = {
+                "id": 1,
+                "content": "Abstract\nReferences\n[1] Sentinel, S. 2024. Unparsed sentinel.",
+            }
+            cached = await client.get(path)
+            assert cached.status_code == 200
+            assert cached.json() == page
+            assert [name for name, _, _ in repo.calls if name != "from_media_db"] == [
+                "get_parsed_references_cache",
+                "upsert_parsed_references_cache",
+                "get_parsed_references_cache",
+            ]
+
+
+@pytest.mark.asyncio
 async def test_references_endpoint_applies_search_before_pagination(mock_user, mock_db):
     content = (
         "Intro text\\n"
@@ -241,7 +359,7 @@ async def test_references_endpoint_applies_search_before_pagination(mock_user, m
     app.dependency_overrides[get_request_user] = lambda: mock_user
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
 
-    with patch.object(refs_mod, "get_cached_response", return_value=None):
+    with patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get("/api/v1/media/1/references?enrich=false&offset=0&limit=2&search=Example%206")
 
@@ -281,7 +399,7 @@ async def test_references_endpoint_parse_cap_limits_available_refs(mock_user, mo
     app.dependency_overrides[get_request_user] = lambda: mock_user
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
 
-    with patch.object(refs_mod, "get_cached_response", return_value=None):
+    with patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get("/api/v1/media/1/references?enrich=false&parse_cap=3&limit=50")
 
@@ -315,7 +433,7 @@ async def test_references_endpoint_uses_parsed_reference_db_cache(mock_user, moc
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
 
     with (
-        patch.object(refs_mod, "get_cached_response", return_value=None),
+        patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
         patch.object(
             refs_mod,
             "_split_references_with_meta",
@@ -351,7 +469,7 @@ async def test_references_endpoint_cache_hit(mock_user, mock_db):
     app.dependency_overrides[get_request_user] = lambda: mock_user
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
 
-    with patch.object(refs_mod, "get_cached_response", return_value=("etag", cached_payload)):
+    with patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=("etag", cached_payload)):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get("/api/v1/media/1/references")
 
@@ -384,7 +502,7 @@ async def test_references_endpoint_sanitizes_db_fetch_error_log(
     monkeypatch.setattr(refs_mod, "logger", logger_stub, raising=True)
 
     try:
-        with patch.object(refs_mod, "get_cached_response", return_value=None):
+        with patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 response = await client.get("/api/v1/media/1/references")
 
@@ -422,7 +540,7 @@ async def test_references_endpoint_sanitizes_parsed_cache_load_error(
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
     try:
         with (
-            patch.object(refs_mod, "get_cached_response", return_value=None),
+            patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
             patch.object(
                 refs_mod,
                 "_split_references_with_meta",
@@ -464,7 +582,7 @@ async def test_references_endpoint_sanitizes_parsed_cache_save_error(
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
     try:
         with (
-            patch.object(refs_mod, "get_cached_response", return_value=None),
+            patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
             patch.object(
                 refs_mod,
                 "_split_references_with_meta",
@@ -939,7 +1057,7 @@ async def test_references_endpoint_enriches_only_requested_reference_index(mock_
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
 
     with (
-        patch.object(refs_mod, "get_cached_response", return_value=None),
+        patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
         patch.object(refs_mod, "_is_provider_cooldown", return_value=False),
         patch.object(
             refs_mod,
@@ -976,7 +1094,7 @@ async def test_references_endpoint_reference_index_out_of_range_returns_400(mock
     app.dependency_overrides[get_request_user] = lambda: mock_user
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
 
-    with patch.object(refs_mod, "get_cached_response", return_value=None):
+    with patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get("/api/v1/media/1/references?enrich=true&reference_index=5")
 
@@ -998,7 +1116,7 @@ async def test_references_endpoint_skips_enrichment_when_all_providers_in_cooldo
     arxiv = AsyncMock(side_effect=lambda refs: (refs, True))
 
     with (
-        patch.object(refs_mod, "get_cached_response", return_value=None),
+        patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
         patch.object(refs_mod, "_is_provider_cooldown", return_value=True),
         patch.object(refs_mod, "_enrich_with_semantic_scholar", new=semantic),
         patch.object(refs_mod, "_enrich_with_crossref", new=crossref),
@@ -1025,7 +1143,7 @@ async def test_references_endpoint_sanitizes_enrichment_failure_log(mock_user, m
     monkeypatch.setattr(refs_mod, "logger", logger_stub, raising=True)
 
     with (
-        patch.object(refs_mod, "get_cached_response", return_value=None),
+        patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
         patch.object(refs_mod, "_is_provider_cooldown", return_value=False),
         patch.object(
             refs_mod,
@@ -1138,7 +1256,7 @@ async def test_enrich_with_crossref_sets_cooldown_on_rate_limit():
     assert performed is False
     assert len(enriched) == 3
     assert call_count == 1
-    set_cooldown.assert_called_once_with("crossref")
+    set_cooldown.assert_called_once_with("crossref", "429 Too Many Requests")
 
 
 @pytest.mark.asyncio
@@ -1218,3 +1336,263 @@ async def test_enrich_with_crossref_uses_cached_external_result_without_network_
     assert performed is True
     assert enriched[0].title == "Cached Crossref Title"
     to_thread_mock.assert_not_awaited()
+
+
+class _CitationCache:
+    """Redis-shaped cache with deterministic expiry and targeted outages."""
+
+    def __init__(self):
+        self.now = 1000
+        self.values = {}
+        self.cooldown_writes = []
+        self.fail_read = False
+        self.fail_write = False
+
+    def get(self, key):
+        if self.fail_read and ":cooldown:" in key:
+            raise RedisConnectionError("connection lost")
+        value, expires = self.values.get(key, (None, 0))
+        return value if self.now < expires else None
+
+    def setex(self, key, ttl, value):
+        if self.fail_write and key.startswith("cache:/references/enrich:"):
+            raise RedisTimeoutError("write timed out")
+        if ":cooldown:" in key:
+            self.cooldown_writes.append((key, ttl))
+        self.values[key] = (value, self.now + ttl)
+
+    def sadd(self, *_args):
+        pass
+
+    def expire(self, *_args):
+        pass
+
+
+@pytest.fixture
+def citation_cache(monkeypatch):
+    cache = _CitationCache()
+    monkeypatch.setattr(refs_mod._cache, "get_cache_client", lambda: cache)
+    monkeypatch.setattr(
+        refs_mod,
+        "time",
+        SimpleNamespace(time=lambda: cache.now, strftime=refs_mod.time.strftime, gmtime=refs_mod.time.gmtime),
+    )
+    for delay in ("SEMANTIC_SCHOLAR_DELAY", "CROSSREF_DELAY", "ARXIV_DELAY"):
+        monkeypatch.setattr(refs_mod, delay, 0)
+    return cache
+
+
+@pytest.fixture
+def citation_request(mock_user, mock_db):
+    app.dependency_overrides[get_request_user] = lambda: mock_user
+    app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
+    mock_db.get_media_by_id.side_effect = lambda media_id, **_: {
+        "id": media_id,
+        "content": f"References\n[1] Doe, J. (2020). A study of citations. DOI:10.1234/study{media_id} arXiv:2401.00001",
+    }
+
+    async def request(media_id=1):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(f"/api/v1/media/{media_id}/references?enrich=true")
+        assert response.status_code == 200
+        return response.json()
+
+    return request
+
+
+def _paper_transport(scholar, crossref):
+    """Dispatch the shared checked JSON transport to each provider's fake upstream."""
+
+    def fetch(*, url, **kwargs):
+        if url.startswith("https://api.crossref.org/"):
+            return crossref(url=url, **kwargs)
+        assert url.startswith("https://api.semanticscholar.org/")
+        return scholar(url=url, **kwargs)
+
+    return fetch
+
+
+def _scholar_paper():
+    return {
+        "paperId": "scholar-id",
+        "title": "A study of citations",
+        "year": 2020,
+        "authors": [{"name": "J Doe"}],
+        "venue": "Reference Journal",
+        "citationCount": 31,
+        "url": "https://example.org/article",
+        "openAccessPdf": {"url": "https://example.org/scholar.pdf"},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_after", ["7", "Thu, 01 Jan 1970 00:16:47 GMT"])
+async def test_citation_cache_retries_expired_throttle_and_reuses_success(
+    citation_cache, citation_request, monkeypatch, retry_after
+):
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.Third_Party import Arxiv
+
+    scholar_calls = []
+    crossref_calls = []
+
+    def fetch_scholar(*, url, **_kwargs):
+        scholar_calls.append(url)
+        request = Request("GET", url)
+        if len(scholar_calls) == 1:
+            return Response(429, headers={"Retry-After": retry_after}, request=request)
+        return Response(200, json=_scholar_paper(), request=request)
+
+    def fetch_crossref(*, url, **_kwargs):
+        crossref_calls.append(url)
+        return Response(
+            200,
+            json={"message": {"title": ["A study of citations"], "container-title": ["Crossref Journal"]}},
+            request=Request("GET", url),
+        )
+
+    monkeypatch.setattr(http_client, "_httpx_request_io", _paper_transport(fetch_scholar, fetch_crossref))
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *_, **__: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 443))],
+    )
+    monkeypatch.setattr(Arxiv, "fetch", lambda **_: Response(404))
+    assert (await citation_request())["references"][0]["venue"] == "Crossref Journal"
+    assert [ttl for _, ttl in citation_cache.cooldown_writes] == [7]
+    # Simulate an error saved by the previous deployment before its hour-long TTL expired.
+    old_key = refs_mod._make_external_cache_key("semantic_scholar", "doi:10.1234/study1")
+    citation_cache.setex(old_key, 3600, 'external|{"data":null,"err":"HTTP 429"}')
+    citation_cache.now += 6
+    assert (await citation_request(2))["references"][0]["venue"] == "Crossref Journal"
+    assert len(scholar_calls) == 1
+    assert len(crossref_calls) == 2
+    citation_cache.now += 1
+    assert (await citation_request())["references"][0]["citation_count"] == 31
+    citation_cache.now += 3599
+    assert (await citation_request())["references"][0]["citation_count"] == 31
+    assert len(scholar_calls) == 2
+    citation_cache.now += 1
+    assert (await citation_request())["references"][0]["citation_count"] == 31
+    assert len(scholar_calls) == 3
+    assert len(citation_cache.cooldown_writes) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outage", ["fail_read", "fail_write", "disabled"])
+@pytest.mark.parametrize("provider", ["semantic_scholar", "crossref", "arxiv"])
+async def test_citation_cache_outage_preserves_provider_metadata(
+    citation_cache, citation_request, monkeypatch, provider, outage
+):
+    from tldw_Server_API.app.core.Third_Party import Arxiv, _http_helpers
+
+    if outage == "disabled":
+        monkeypatch.setattr(refs_mod._cache, "get_cache_client", lambda: None)
+    else:
+        setattr(citation_cache, outage, True)
+
+    def scholar(*, url, **_kwargs):
+        if provider == "semantic_scholar":
+            return Response(200, json=_scholar_paper())
+        return Response(200, json={"data": []}) if url.endswith("/search") else Response(404)
+
+    def crossref(**_kwargs):
+        if provider != "crossref":
+            return Response(404)
+        return Response(
+            200,
+            json={
+                "message": {
+                    "title": ["A study of citations"],
+                    "container-title": ["Crossref Journal"],
+                    "link": [{"content-type": "application/pdf", "URL": "https://example.org/crossref.pdf"}],
+                }
+            },
+        )
+
+    def arxiv(**_kwargs):
+        return Response(
+            200,
+            text="""<feed><entry><id>https://arxiv.org/abs/2401.00001</id>
+            <title>A study of citations</title><author><name>J Doe</name></author>
+            <link title="pdf" type="application/pdf" href="https://example.org/arxiv.pdf"/>
+            </entry></feed>""",
+        )
+
+    fetchers = {
+        name: MagicMock(side_effect=func)
+        for name, func in (
+            ("semantic_scholar", scholar),
+            ("crossref", crossref),
+            ("arxiv", arxiv),
+        )
+    }
+    monkeypatch.setattr(_http_helpers, "fetch", _paper_transport(fetchers["semantic_scholar"], fetchers["crossref"]))
+    monkeypatch.setattr(Arxiv, "fetch", fetchers["arxiv"])
+    result = await citation_request()
+    pdf_name = "scholar" if provider == "semantic_scholar" else provider
+    assert result["references"][0]["open_access_pdf"] == f"https://example.org/{pdf_name}.pdf"
+    assert provider in result["enrichment_source"]
+    assert fetchers[provider].call_count == 1
+
+
+@pytest.mark.parametrize("provider", ["semantic_scholar", "crossref", "arxiv"])
+@pytest.mark.parametrize("status", [429, 503, 404])
+def test_external_lookup_cache_distinguishes_provider_errors_and_misses(citation_cache, monkeypatch, provider, status):
+    from tldw_Server_API.app.core.Third_Party import Arxiv, Crossref, Semantic_Scholar, _http_helpers
+
+    module, lookup, identifier = {
+        "semantic_scholar": (_http_helpers, Semantic_Scholar.get_paper_details_semantic_scholar, "DOI:10.1234/foo"),
+        "crossref": (_http_helpers, Crossref.get_crossref_by_doi, "10.1234/foo"),
+        "arxiv": (Arxiv, Arxiv.get_arxiv_by_id, "2401.00001"),
+    }[provider]
+    monkeypatch.setattr(module, "fetch", lambda **_: Response(status, headers={"Retry-After": "9"}, json={}))
+    data, error = lookup(identifier)
+    key = refs_mod._make_external_cache_key(provider, identifier)
+    refs_mod._set_cached_external(key, data, error)
+    assert data is None
+    if status == 404:
+        assert refs_mod._get_cached_external(key) == (None, None)
+    else:
+        assert error
+        assert refs_mod._is_rate_limited(error) == (status == 429)
+        assert refs_mod._get_cached_external(key) is None
+
+
+@pytest.mark.asyncio
+async def test_failed_cooldown_write_still_allows_fallback(citation_cache, citation_request, monkeypatch):
+    from tldw_Server_API.app.core.Third_Party import Arxiv, _http_helpers
+
+    citation_cache.fail_write = True
+    scholar = MagicMock(return_value=Response(429, headers={"Retry-After": "30"}))
+    crossref = MagicMock(
+        return_value=Response(
+            200,
+            json={
+                "message": {
+                    "title": ["A study of citations"],
+                    "container-title": ["Crossref Journal"],
+                }
+            },
+        )
+    )
+    monkeypatch.setattr(_http_helpers, "fetch", _paper_transport(scholar, crossref))
+    monkeypatch.setattr(Arxiv, "fetch", lambda **_: Response(404))
+    result = await citation_request()
+    assert result["references"][0]["venue"] == "Crossref Journal"
+    assert result["enrichment_source"] == "crossref"
+    assert scholar.call_count == crossref.call_count == 1
+
+
+@pytest.mark.parametrize(("header", "ttl"), [(None, 300), ("invalid", 300), ("0", 0)])
+def test_citation_cache_uses_default_or_immediate_retry(citation_cache, monkeypatch, header, ttl):
+    from tldw_Server_API.app.core.Third_Party import Crossref, _http_helpers
+
+    response = Response(429, headers={} if header is None else {"Retry-After": header})
+    monkeypatch.setattr(_http_helpers, "fetch", lambda **_: response)
+    _, err = Crossref.get_crossref_by_doi("10.1234/foo")
+    assert err == "Crossref HTTP Error: 429"
+    refs_mod._set_provider_cooldown("crossref", err)
+    assert refs_mod._is_provider_cooldown("crossref") is bool(ttl)
+    citation_cache.now += ttl
+    assert not refs_mod._is_provider_cooldown("crossref")

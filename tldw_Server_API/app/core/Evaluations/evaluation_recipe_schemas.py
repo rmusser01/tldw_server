@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 
+EMBEDDING_APPLY_AUDIT_KEY = "embedding_recipe_apply_audit"
+
 
 class ReviewState(str, Enum):
     """Human review state for a recipe run."""

@@ -22,8 +22,13 @@ import {
   ChevronRight,
   Search,
   X,
-  Download
+  Download,
+  MessageSquare,
+  ExternalLink,
+  FilePlus2
 } from "lucide-react"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { ExportAnnotationsModal } from "./ExportAnnotationsModal"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import {
@@ -31,9 +36,10 @@ import {
   useUpdateAnnotation,
   useDeleteAnnotation
 } from "@/hooks/document-workspace"
-import type { Annotation, AnnotationColor, AnnotationType, DocumentType } from "../types"
+import type { Annotation, AnnotationColor, DocumentType } from "../types"
 import { useDocumentOperation } from "@/hooks/document-workspace/useDocumentOperation"
-import { COLOR_BADGES } from "../config"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
+import { COLOR_BADGES, HIGHLIGHT_COLORS } from "../config"
 
 const { TextArea } = Input
 
@@ -44,31 +50,41 @@ interface AnnotationCardProps {
   annotation: Annotation
   documentType: DocumentType | null
   pending: boolean
+  focused?: boolean
   onNavigate: () => void
   onEdit: () => void
   onDelete: () => void
+  onAskAI?: () => void
+  onPromoteToNote?: () => void
 }
 
 const AnnotationCard: React.FC<AnnotationCardProps> = ({
   annotation,
   documentType,
   pending,
+  focused = false,
   onNavigate,
   onEdit,
-  onDelete
+  onDelete,
+  onAskAI,
+  onPromoteToNote
 }) => {
   const { t } = useTranslation(["option", "common"])
   const colorInfo = COLOR_BADGES[annotation.color]
+  const cardRef = useRef<HTMLDivElement | null>(null)
 
-  // For PDF: location is page number
-  // For EPUB: location is CFI string with optional chapter title
+  useEffect(() => {
+    if (focused && cardRef.current) {
+      cardRef.current.scrollIntoView?.({ behavior: smoothScrollBehavior(), block: "nearest" })
+    }
+  }, [focused])
+
   const isEpub = documentType === "epub"
   const pageNumber = typeof annotation.location === "number"
     ? annotation.location
     : parseInt(String(annotation.location), 10) || 0
   const isPageNote = annotation.annotationType === "page_note"
 
-  // Format location label
   let locationLabel: string
   if (isEpub) {
     if (annotation.chapterTitle) {
@@ -82,16 +98,26 @@ const AnnotationCard: React.FC<AnnotationCardProps> = ({
     locationLabel = t("option:documentWorkspace.page", "Page") + " " + pageNumber
   }
 
+  const pendingHint = t(
+    "option:documentWorkspace.waitForSave",
+    "Saving… available once sync completes"
+  )
+
   return (
     <div
-      className={`group relative rounded-lg border p-3 transition-colors ${colorInfo.bg} ${colorInfo.border} hover:border-primary/50`}
+      ref={cardRef}
+      data-annotation-card-id={annotation.id}
+      className={`group relative rounded-lg border p-3 transition-colors ${colorInfo.bg} ${colorInfo.border} hover:border-primary/50 ${
+        focused ? "ring-2 ring-primary" : ""
+      }`}
     >
       {/* Header with location, type badge, and actions */}
       <div className="mb-2 flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
+            type="button"
             onClick={onNavigate}
-            className="flex items-center gap-1 text-xs text-text-secondary hover:text-primary"
+            className="flex items-center gap-1 text-xs text-text-muted hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             <span className="font-medium">
               {locationLabel}
@@ -99,31 +125,67 @@ const AnnotationCard: React.FC<AnnotationCardProps> = ({
             <ChevronRight className="h-3 w-3" />
           </button>
           {isPageNote && (
-            <span className="inline-flex items-center gap-1 rounded bg-surface px-1.5 py-0.5 text-[10px] text-text-secondary">
+            <span className="inline-flex items-center gap-1 rounded bg-surface px-1.5 py-0.5 text-[10px] text-text-muted">
               <StickyNote className="h-2.5 w-2.5" />
               {t("option:documentWorkspace.note", "Note")}
             </span>
           )}
+          {pending && (
+            <span
+              role="status"
+              className="inline-flex items-center rounded bg-surface px-1.5 py-0.5 text-[10px] font-medium text-text-muted"
+            >
+              {t("common:saving", "Saving…")}
+            </span>
+          )}
         </div>
-        <div className="flex items-center gap-1 text-text-muted hover:text-text transition-colors">
-          <Tooltip title={t("common:edit", "Edit")}>
+        <div className="flex items-center gap-0.5 text-text-muted transition-colors">
+          {onAskAI && (
+            <Tooltip title={t("option:documentWorkspace.askAI", "Ask AI")}>
+              <button
+                type="button"
+                aria-label={t("option:documentWorkspace.askAI", "Ask AI")}
+                onClick={onAskAI}
+                className="rounded p-1 hover:bg-surface2 hover:text-primary"
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+              </button>
+            </Tooltip>
+          )}
+          {onPromoteToNote && (
+            <Tooltip title={pending ? pendingHint : t("option:documentWorkspace.promoteToNote", "Save to Notes")}>
+              <button
+                type="button"
+                aria-label={t("option:documentWorkspace.promoteToNote", "Save to Notes")}
+                disabled={pending}
+                onClick={onPromoteToNote}
+                className="rounded p-1 hover:bg-surface2 hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
+                data-testid={`annotation-promote-note-${annotation.id}`}
+              >
+                <FilePlus2 className="h-3.5 w-3.5" />
+              </button>
+            </Tooltip>
+          )}
+          <Tooltip title={pending ? pendingHint : t("common:edit", "Edit")}>
             <button
+              type="button"
               aria-label={t("common:edit", "Edit")}
               disabled={pending}
               onClick={onEdit}
-              className="rounded p-1 hover:bg-hover"
+              className="rounded p-1 hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <Edit3 className="h-3.5 w-3.5 text-text-secondary" />
+              <Edit3 className="h-3.5 w-3.5" />
             </button>
           </Tooltip>
-          <Tooltip title={t("common:delete", "Delete")}>
+          <Tooltip title={pending ? pendingHint : t("common:delete", "Delete")}>
             <button
+              type="button"
               aria-label={t("common:delete", "Delete")}
               disabled={pending}
               onClick={onDelete}
-              className="rounded p-1 hover:bg-hover"
+              className="rounded p-1 hover:bg-surface2 hover:text-danger disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <Trash2 className="h-3.5 w-3.5 text-text-secondary hover:text-danger" />
+              <Trash2 className="h-3.5 w-3.5" />
             </button>
           </Tooltip>
         </div>
@@ -131,22 +193,19 @@ const AnnotationCard: React.FC<AnnotationCardProps> = ({
 
       {/* Content: For highlights show quoted text, for page notes show the note directly */}
       {isPageNote ? (
-        // Page note: show note as main content
         <p className="line-clamp-4 text-sm leading-relaxed">
           {annotation.note || t("option:documentWorkspace.emptyNote", "(No note text)")}
         </p>
       ) : (
         <>
-          {/* Highlighted text */}
           <p className="line-clamp-3 text-sm leading-relaxed">
             "{annotation.text}"
           </p>
 
-          {/* Note if present */}
           {annotation.note && (
-            <div className="mt-2 flex items-start gap-1.5 rounded bg-surface/50 p-2">
-              <StickyNote className="mt-0.5 h-3 w-3 shrink-0 text-text-secondary" />
-              <p className="line-clamp-2 text-xs text-text-secondary">
+            <div className="mt-2 flex items-start gap-1.5 rounded bg-surface/60 p-2">
+              <StickyNote className="mt-0.5 h-3 w-3 shrink-0 text-text-muted" />
+              <p className="line-clamp-2 text-xs text-text-muted">
                 {annotation.note}
               </p>
             </div>
@@ -155,7 +214,7 @@ const AnnotationCard: React.FC<AnnotationCardProps> = ({
       )}
 
       {/* Timestamp */}
-      <p className="mt-2 text-[10px] text-text-secondary">
+      <p className="mt-2 text-[10px] text-text-muted">
         {new Date(annotation.createdAt).toLocaleDateString(undefined, {
           month: "short",
           day: "numeric",
@@ -171,7 +230,7 @@ interface EditNoteModalProps {
   annotation: Annotation | null
   open: boolean
   onClose: () => void
-  onSave: (note: string) => void
+  onSave: (note: string, color: AnnotationColor) => void
   saving: boolean
   error: string | null
 }
@@ -186,17 +245,21 @@ const EditNoteModal: React.FC<EditNoteModalProps> = ({
 }) => {
   const { t } = useTranslation(["option", "common"])
   const [note, setNote] = useState(annotation?.note || "")
+  const [color, setColor] = useState<AnnotationColor>(annotation?.color || "yellow")
 
   React.useEffect(() => {
     setNote(annotation?.note || "")
+    setColor(annotation?.color || "yellow")
   }, [annotation])
+
+  const isPageNote = annotation?.annotationType === "page_note"
 
   return (
     <Modal
       title={t("option:documentWorkspace.editNote", "Edit Note")}
       open={open}
       onCancel={onClose}
-      onOk={() => onSave(note)}
+      onOk={() => onSave(note, color)}
       okText={t("common:save", "Save")}
       cancelText={t("common:cancel", "Cancel")}
       confirmLoading={saving}
@@ -208,8 +271,29 @@ const EditNoteModal: React.FC<EditNoteModalProps> = ({
       {error && <p role="alert" className="mb-3 text-sm text-danger">{error}</p>}
       {annotation && (
         <div className="space-y-4">
-          <div className="rounded-lg border border-border bg-surface-hover p-3">
-            <p className="line-clamp-3 text-sm italic">"{annotation.text}"</p>
+          {!isPageNote && annotation.text.trim().length > 0 && (
+            <div className="rounded-lg border border-border bg-surface2 p-3">
+              <p className="line-clamp-3 text-sm italic">"{annotation.text}"</p>
+            </div>
+          )}
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-text-muted">
+              {t("option:documentWorkspace.color", "Color")}:
+            </span>
+            {HIGHLIGHT_COLORS.map((c) => (
+              <button
+                key={c.key}
+                type="button"
+                disabled={saving}
+                onClick={() => setColor(c.key)}
+                aria-label={c.label}
+                aria-pressed={color === c.key}
+                className={`h-6 w-6 rounded-full border-2 transition-transform ${
+                  color === c.key ? "scale-110 border-primary" : "border-border"
+                }`}
+                style={{ backgroundColor: c.color }}
+              />
+            ))}
           </div>
           <div>
             <label className="mb-1.5 block text-sm font-medium">
@@ -250,6 +334,12 @@ export const AnnotationsPanel: React.FC = () => {
   const activeDocumentType = useDocumentWorkspaceStore((s) => s.activeDocumentType)
   const annotations = useDocumentWorkspaceStore((s) => s.annotations)
   const pending = useDocumentWorkspaceStore((s) => s.pendingAnnotations)
+  const focusedAnnotationId = useDocumentWorkspaceStore((s) => s.focusedAnnotationId)
+  const setFocusedAnnotationId = useDocumentWorkspaceStore((s) => s.setFocusedAnnotationId)
+  const annotationsSearchPrefill = useDocumentWorkspaceStore((s) => s.annotationsSearchPrefill)
+  const setAnnotationsSearchPrefill = useDocumentWorkspaceStore((s) => s.setAnnotationsSearchPrefill)
+  const queueSelectionPrompt = useDocumentWorkspaceStore((s) => s.queueSelectionPrompt)
+  const workspaceAuthority = useDocumentWorkspaceStore((s) => s.workspaceAuthority)
   const operation = useDocumentOperation()
   const dialogOwner = useRef(operation)
   const dialogRevision = useRef(0)
@@ -264,6 +354,20 @@ export const AnnotationsPanel: React.FC = () => {
   const [exportModalOpen, setExportModalOpen] = useState(false)
   const [deletingAnnotation, setDeletingAnnotation] = useState<Annotation | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (annotationsSearchPrefill) {
+      setSearchQuery(annotationsSearchPrefill)
+      setAnnotationsSearchPrefill(null)
+    }
+  }, [annotationsSearchPrefill, setAnnotationsSearchPrefill])
+
+  useEffect(() => {
+    if (!focusedAnnotationId) return
+    const timer = window.setTimeout(() => setFocusedAnnotationId(null), 3500)
+    return () => window.clearTimeout(timer)
+  }, [focusedAnnotationId, setFocusedAnnotationId])
+
   useEffect(() => {
     dialogRevision.current += 1
     setEditingAnnotation(null)
@@ -372,6 +476,31 @@ export const AnnotationsPanel: React.FC = () => {
     }
   }, [activeDocumentType, activeDocumentId, setCurrentPage])
 
+  const antdMessage = useAntdMessage()
+  const handlePromoteToNote = useCallback(async (annotation: Annotation) => {
+    const locationText =
+      activeDocumentType === "epub"
+        ? annotation.chapterTitle || String(annotation.location || "")
+        : `Page ${annotation.location}`
+    const title = `Document note (${locationText})`
+    const parts: string[] = []
+    if (annotation.text?.trim()) parts.push(`> ${annotation.text.trim()}`)
+    if (annotation.note?.trim()) parts.push(annotation.note.trim())
+    parts.push(`\n*Source: Document #${annotation.documentId} · ${locationText}*`)
+    try {
+      await tldwClient.createNote(parts.join("\n\n"), {
+        title,
+        keywords: ["document-annotation"]
+      })
+      antdMessage.success(t("option:documentWorkspace.promotedToNote", "Saved to Notes"))
+    } catch (err: any) {
+      antdMessage.error(
+        err?.message ||
+          t("option:documentWorkspace.promoteToNoteError", "Could not save annotation to Notes.")
+      )
+    }
+  }, [activeDocumentType, antdMessage, t])
+
   const handleEdit = useCallback((annotation: Annotation) => {
     if (!operation?.isCurrent() || pending.some(item => item.id === annotation.id)) return
     dialogOwner.current = operation
@@ -380,7 +509,7 @@ export const AnnotationsPanel: React.FC = () => {
     setEditingAnnotation(annotation)
   }, [operation, pending])
 
-  const handleSaveNote = useCallback(async (note: string) => {
+  const handleSaveNote = useCallback(async (note: string, color: AnnotationColor) => {
     const owner = dialogOwner.current
     const revision = dialogRevision.current
     if (!editingAnnotation || !owner?.isCurrent() || editingAnnotation.documentId !== activeDocumentId) return
@@ -389,13 +518,23 @@ export const AnnotationsPanel: React.FC = () => {
       await updateMutation.mutateAsync({
         mediaId: editingAnnotation.documentId,
         annotationId: editingAnnotation.id,
-        updates: { note }
+        updates: { note, color }
       })
       if (owner.isCurrent() && revision === dialogRevision.current) setEditingAnnotation(null)
     } catch {
       if (owner.isCurrent() && revision === dialogRevision.current) setActionError(t("option:documentWorkspace.saveNoteError", "Could not save the note. Your changes are still here."))
     }
   }, [editingAnnotation, activeDocumentId, updateMutation, t])
+
+  const handleAskAI = useCallback((annotation: Annotation) => {
+    if (!activeDocumentId) return
+    const snippet = annotation.text?.trim() || annotation.note?.trim()
+    if (!snippet) return
+    const prompt = annotation.note?.trim() && annotation.text?.trim()
+      ? `Regarding this passage: "${annotation.text.trim()}" (my note: "${annotation.note.trim()}") — explain and expand on it.`
+      : `Explain this passage: "${snippet}"`
+    queueSelectionPrompt(activeDocumentId, workspaceAuthority, prompt)
+  }, [activeDocumentId, queueSelectionPrompt, workspaceAuthority])
 
   const handleDelete = useCallback((annotation: Annotation) => {
     if (!operation?.isCurrent() || pending.some(item => item.id === annotation.id)) return
@@ -433,13 +572,25 @@ export const AnnotationsPanel: React.FC = () => {
     }))
   ]
 
-  // Sort menu
+  // Sort menu (adaptive location label for EPUB vs PDF)
   const sortItems: MenuProps["items"] = [
     { key: "date-desc", label: t("option:documentWorkspace.newestFirst", "Newest first") },
     { key: "date-asc", label: t("option:documentWorkspace.oldestFirst", "Oldest first") },
     { type: "divider" },
-    { key: "page-asc", label: t("option:documentWorkspace.pageAsc", "Page (low to high)") },
-    { key: "page-desc", label: t("option:documentWorkspace.pageDesc", "Page (high to low)") }
+    {
+      key: "page-asc",
+      label:
+        activeDocumentType === "epub"
+          ? t("option:documentWorkspace.locationAsc", "Location (start to end)")
+          : t("option:documentWorkspace.pageAsc", "Page (low to high)")
+    },
+    {
+      key: "page-desc",
+      label:
+        activeDocumentType === "epub"
+          ? t("option:documentWorkspace.locationDesc", "Location (end to start)")
+          : t("option:documentWorkspace.pageDesc", "Page (high to low)")
+    }
   ]
 
   // No document selected
@@ -495,27 +646,30 @@ export const AnnotationsPanel: React.FC = () => {
 
         {/* Search */}
         <div className="relative">
-          <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-text-secondary" />
+          <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
           <Input
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t("option:documentWorkspace.searchAnnotations", "Search annotations...")}
+            aria-label={t("option:documentWorkspace.searchAnnotations", "Search annotations")}
             className="pl-8 pr-8"
             size="small"
           />
           {searchQuery && (
             <button
+              type="button"
               onClick={() => setSearchQuery("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2"
+              aria-label={t("option:documentWorkspace.clearSearch", "Clear search")}
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-text-muted hover:text-text"
             >
-              <X className="h-4 w-4 text-text-secondary hover:text-text-primary" />
+              <X className="h-4 w-4" />
             </button>
           )}
         </div>
 
         {/* Filter and Sort */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
+        <div className="flex items-center justify-between gap-1">
+          <div className="flex items-center gap-1.5">
             <Dropdown
               menu={{
                 items: colorFilterItems,
@@ -557,14 +711,24 @@ export const AnnotationsPanel: React.FC = () => {
             </Dropdown>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-text-secondary">
+          <div className="flex items-center gap-1.5">
+            <span className="text-xs text-text-muted">
               {filteredAnnotations.length} {t("option:documentWorkspace.annotationsCount", "items")}
             </span>
+            <Tooltip title={t("option:documentWorkspace.allHighlights", "View All Highlights")}>
+              <a
+                href="/collections?tab=highlights"
+                aria-label={t("option:documentWorkspace.allHighlights", "View All Highlights")}
+                className="inline-flex h-6 w-6 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-primary"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            </Tooltip>
             <Tooltip title={t("option:documentWorkspace.exportAnnotations", "Export")}>
               <Button
                 size="small"
                 type="text"
+                aria-label={t("option:documentWorkspace.exportAnnotations", "Export annotations")}
                 icon={<Download className="h-3.5 w-3.5" />}
                 onClick={() => setExportModalOpen(true)}
                 disabled={!annotations.some(annotation => annotation.documentId === activeDocumentId)}
@@ -578,11 +742,11 @@ export const AnnotationsPanel: React.FC = () => {
       <div className="flex-1 overflow-y-auto p-3">
         {filteredAnnotations.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
-            <div className="rounded-full bg-surface-hover p-4">
+            <div className="rounded-full bg-surface2 p-4">
               {typeFilter === "page_note" ? (
-                <StickyNote className="h-8 w-8 text-text-secondary" />
+                <StickyNote className="h-8 w-8 text-text-muted" />
               ) : (
-                <Highlighter className="h-8 w-8 text-text-secondary" />
+                <Highlighter className="h-8 w-8 text-text-muted" />
               )}
             </div>
             <div>
@@ -591,7 +755,7 @@ export const AnnotationsPanel: React.FC = () => {
                   ? t("option:documentWorkspace.noMatchingAnnotations", "No matching highlights or notes")
                   : t("option:documentWorkspace.noAnnotations", "No highlights or notes yet")}
               </p>
-              <p className="mt-1 text-xs text-text-secondary">
+              <p className="mt-1 text-xs text-text-muted">
                 {searchQuery || colorFilter !== "all" || typeFilter !== "all"
                   ? t("option:documentWorkspace.tryDifferentFilter", "Try a different filter")
                   : t(
@@ -609,9 +773,14 @@ export const AnnotationsPanel: React.FC = () => {
                 annotation={annotation}
                 documentType={activeDocumentType}
                 pending={pending.some(item => item.id === annotation.id)}
+                focused={focusedAnnotationId === annotation.id}
                 onNavigate={() => handleNavigate(annotation)}
                 onEdit={() => handleEdit(annotation)}
                 onDelete={() => handleDelete(annotation)}
+                onAskAI={() => handleAskAI(annotation)}
+                onPromoteToNote={() => {
+                  void handlePromoteToNote(annotation)
+                }}
               />
             ))}
           </div>
@@ -624,6 +793,7 @@ export const AnnotationsPanel: React.FC = () => {
         onCancel={() => { if (!deleteMutation.isPending) {dialogRevision.current += 1; setDeletingAnnotation(null)} }}
         onOk={confirmDelete}
         okText={t("common:delete", "Delete")}
+        okButtonProps={{ danger: true }}
         cancelText={t("common:cancel", "Cancel")}
         confirmLoading={deleteMutation.isPending}
         cancelButtonProps={{disabled: deleteMutation.isPending}}

@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
 )
 from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
+from tldw_Server_API.app.core.Agent_Client_Protocol.session_creation import create_runner_session
 from tldw_Server_API.app.core.exceptions import AdapterError
 from tldw_Server_API.app.core.Workflows.adapters._common import extract_openai_content, resolve_context_user_id
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
@@ -159,39 +160,7 @@ def _render_prompt(config: dict[str, Any], context: dict[str, Any]) -> list[dict
     return []
 
 
-async def _create_session(
-    runner: Any,
-    *,
-    cwd: str,
-    agent_type: str | None,
-    user_id: int,
-    persona_id: str | None,
-    workspace_id: str | None,
-    workspace_group_id: str | None,
-    scope_snapshot_id: str | None,
-) -> str:
-    """Create an ACP session while preserving compatibility with legacy runners."""
-    params: dict[str, Any] = {
-        "cwd": cwd,
-        "agent_type": agent_type,
-        "user_id": user_id,
-        "persona_id": persona_id,
-        "workspace_id": workspace_id,
-        "workspace_group_id": workspace_group_id,
-        "scope_snapshot_id": scope_snapshot_id,
-    }
-    params = {k: v for k, v in params.items() if v is not None}
-    try:
-        return await runner.create_session(**params)
-    except TypeError:
-        # Non-sandbox ACP runner currently only accepts cwd/agent_type/user_id.
-        narrowed = {
-            "cwd": cwd,
-            "agent_type": agent_type,
-            "user_id": user_id,
-        }
-        narrowed = {k: v for k, v in narrowed.items() if v is not None}
-        return await runner.create_session(**narrowed)
+
 
 
 async def _verify_session_access(
@@ -401,7 +370,7 @@ async def run_acp_stage_adapter(config: dict[str, Any], context: dict[str, Any])
         cwd = _resolve_str_field(config, context, "cwd") or "/workspace"
         agent_type = _resolve_str_field(config, context, "agent_type")
         try:
-            session_id = await _create_session(
+            session_id = await create_runner_session(
                 runner,
                 cwd=cwd,
                 agent_type=agent_type,

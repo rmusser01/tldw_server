@@ -74,6 +74,10 @@ GATEWAY_DEPENDENCIES: Final = (
     *SQLITE_DEPENDENCIES,
     "uvicorn",
 )
+LSP_DEPENDENCIES: Final = (
+    "ruff",
+    "python-lsp-server",
+)
 DEV_DEPENDENCIES: Final = (
     "build",
     "setuptools",
@@ -92,6 +96,7 @@ OPTIONAL_EXTRAS: Final = MappingProxyType(
         "docs-web": DOCS_WEB_DEPENDENCIES,
         "federation": FEDERATION_DEPENDENCIES,
         "gateway": GATEWAY_DEPENDENCIES,
+        "lsp": LSP_DEPENDENCIES,
         "dev": DEV_DEPENDENCIES,
     }
 )

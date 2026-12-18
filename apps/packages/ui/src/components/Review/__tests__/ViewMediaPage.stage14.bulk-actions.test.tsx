@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import ViewMediaPage from '../ViewMediaPage'
+import { mediaSearchPageFixture } from './mediaSearchPageFixture'
 import { MEDIA_REVIEW_SELECTION_SETTING } from '@/services/settings/ui-settings'
 
 const mocks = vi.hoisted(() => ({
@@ -22,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   setRagMediaIds: vi.fn(),
   downloadBlob: vi.fn(),
   owner: 'alice',
+  // Overrides only the home-milestone scope, which resolves after mount in the app.
+  milestoneScope: undefined as string | null | undefined,
   storageFailure: false,
   mobile: false,
   transferStudyPack: vi.fn()
@@ -29,7 +32,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/services/tldw/quick-ingest-authority', () => ({ useQuickIngestAuthority: () => mocks.owner, quickIngestAuthority: { capture: () => ({ authorityKey: mocks.owner, requestScope: { config: { serverUrl: 'http://localhost:8000', authMode: 'multi-user' }, userId: mocks.owner }, isCurrent: () => true }) } }))
 vi.mock('@/hooks/useMediaQuery', () => ({ useMobile: () => mocks.mobile }))
-vi.mock('@/hooks/useHomeMilestoneScope', () => ({ useHomeMilestoneScope: () => mocks.owner }))
+vi.mock('@/hooks/useHomeMilestoneScope', () => ({
+  useHomeMilestoneScope: () => (mocks.milestoneScope === undefined ? mocks.owner : mocks.milestoneScope)
+}))
 vi.mock('@/hooks/useFlashcardsGenerateTransfer', () => ({
   useStudyPackTransfer: () => mocks.transferStudyPack,
   useFlashcardsGenerateTransfer: () => vi.fn()
@@ -52,7 +57,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@tanstack/react-query', () => ({
   useQueryClient: () => mocks.queryClient,
   useQuery: () => ({
-    data: mocks.queryData,
+    data: mediaSearchPageFixture(mocks.queryData),
     refetch: mocks.refetch,
     isLoading: false,
     isFetching: false
@@ -262,16 +267,21 @@ vi.mock('@/components/Media/ResultsList', () => ({
 }))
 
 vi.mock('@/components/Media/ContentViewer', () => ({
-  ContentViewer: ({ selectedMedia }: any) => (
+  ContentViewer: ({ selectedMedia, onCreateStudyPack }: any) => (
     <div data-testid="mock-content-viewer">
       {selectedMedia?.id != null ? String(selectedMedia.id) : 'none'}
+      {onCreateStudyPack ? (
+        <button type="button" onClick={onCreateStudyPack}>
+          Create study pack
+        </button>
+      ) : null}
     </div>
   )
 }))
 
-const renderMediaPage = () => {
+const renderMediaPage = (initialEntry = '/media') => {
   return render(
-    <MemoryRouter initialEntries={['/media']}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
         <Route path="/media" element={<ViewMediaPage />} />
       </Routes>
@@ -305,6 +315,7 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
 
   beforeEach(() => {
     mocks.owner = 'alice'
+    mocks.milestoneScope = undefined
     mocks.mobile = false
     mocks.storageFailure = false
     mocks.transferStudyPack.mockReset()
@@ -327,7 +338,7 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
       }
     ]
     mocks.refetch.mockReset()
-    mocks.refetch.mockResolvedValue({ data: mocks.queryData })
+    mocks.refetch.mockResolvedValue({ data: mediaSearchPageFixture(mocks.queryData) })
     mocks.getSetting.mockReset()
     mocks.getSetting.mockResolvedValue(undefined)
     mocks.setSetting.mockReset()
@@ -489,7 +500,7 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
     await enableBulkMode()
     await selectBulkItems(1, 2)
     mocks.queryData = []
-    mocks.refetch.mockResolvedValue({ data: [] })
+    mocks.refetch.mockResolvedValue({ data: mediaSearchPageFixture([]) })
     view.rerender(
       <MemoryRouter initialEntries={['/media']}>
         <Routes>
@@ -510,10 +521,10 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
     fireEvent.change(screen.getByTestId('search-bar'), { target: { value: 'saved query' } })
     screen.getByTestId('result-2').focus()
     fireEvent.click(screen.getByTestId('result-2'))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Back to results' })).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Results' })).toHaveFocus())
     expect(screen.getByTestId('inspector-results-view')).not.toBeVisible()
     expect(screen.getByTestId('inspector-content-view')).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: 'Back to results' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Results' }))
     await waitFor(() => expect(screen.getByTestId('result-2')).toHaveFocus())
     expect(screen.getByTestId('inspector-results-view')).toBeVisible()
     expect(screen.getByTestId('search-bar')).toHaveValue('saved query')
@@ -523,11 +534,57 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
     expect(toolbar).toHaveTextContent('2 selected')
     expect(screen.getByTestId('inspector-filter-controls').contains(toolbar)).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Content' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Back to results' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Results' }))
     expect(toolbar).toHaveTextContent('2 selected')
     expect(screen.getByText('Review a batch')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByText('Review a batch')).not.toBeInTheDocument()
+  })
+
+  it('opens a mobile permalink on the Content tab once the account scope resolves', async () => {
+    mocks.mobile = true
+    mocks.milestoneScope = null
+    const tree = () => (
+      <MemoryRouter initialEntries={['/media?id=2']}>
+        <Routes>
+          <Route path="/media" element={<ViewMediaPage />} />
+        </Routes>
+      </MemoryRouter>
+    )
+    const view = render(tree())
+    await screen.findByTestId('inspector-content-view')
+    mocks.milestoneScope = 'alice'
+    view.rerender(tree())
+    await waitFor(() => expect(screen.getByTestId('inspector-content-view')).toBeVisible())
+    expect(screen.getByTestId('inspector-results-view')).not.toBeVisible()
+    expect(screen.getByRole('button', { name: 'Content' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('returns a phone to Results when another account replaces the current one', async () => {
+    mocks.mobile = true
+    mocks.milestoneScope = 'alice'
+    const tree = () => (
+      <MemoryRouter initialEntries={['/media?id=2']}>
+        <Routes>
+          <Route path="/media" element={<ViewMediaPage />} />
+        </Routes>
+      </MemoryRouter>
+    )
+    const view = render(tree())
+    await waitFor(() => expect(screen.getByTestId('inspector-content-view')).toBeVisible())
+    mocks.milestoneScope = 'bob'
+    view.rerender(tree())
+    await waitFor(() => expect(screen.getByTestId('inspector-results-view')).toBeVisible())
+  })
+
+  it('announces the result count and skips from search straight to the results (2026-12-11 review F12)', async () => {
+    renderMediaPage()
+
+    const count = await screen.findByText(/^Showing \d+ of \d+ items$/)
+    expect(count.closest('[aria-live="polite"]')).not.toBeNull()
+
+    fireEvent.click(screen.getByRole('link', { name: 'Skip to results' }))
+    expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Results' }))
   })
 
   it('offers Open Trash after a confirmed partial move and retains the failed selection', async () => {
@@ -658,28 +715,28 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
   it('B08 creates an empty collection, edits its metadata and deletes only the collection', async () => {
     mocks.queryData = []
     renderMediaPage()
-    fireEvent.click(screen.getByRole('button', { name: 'Manage collections', exact: true }))
-    expect(screen.getByRole('combobox', { name: 'Managed collection', exact: true })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Manage collections' }))
+    expect(screen.getByRole('combobox', { name: 'Managed collection' })).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Collection name'), { target: { value: 'Rowan research' } })
     fireEvent.change(screen.getByLabelText('Collection description'), { target: { value: 'Observatory sources' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Create collection', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create collection' }))
     await screen.findByText('0 saved references')
     expect(screen.getByLabelText('Collection name')).toHaveValue('Rowan research')
     fireEvent.change(screen.getByLabelText('Collection name'), { target: { value: 'Revised Rowan' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save collection', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save collection' }))
     await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('option', { name: 'Revised Rowan (0)' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'Delete collection', exact: true }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete collection only', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete collection' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete collection only' }))
     await waitFor(() => expect(within(screen.getByRole('dialog')).queryByRole('option', { name: 'Revised Rowan (0)' })).not.toBeInTheDocument())
     expect(mocks.bgRequest.mock.calls.filter(([request]) => request.method === 'DELETE')).toEqual([])
   })
 
   it('B08 keeps a failed collection save out of the displayed membership count', async () => {
     renderMediaPage()
-    fireEvent.click(screen.getByRole('button', { name: 'Manage collections', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Manage collections' }))
     fireEvent.change(screen.getByLabelText('Collection name'), { target: { value: 'Cannot persist' } })
     mocks.storageFailure = true
-    fireEvent.click(screen.getByRole('button', { name: 'Create collection', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create collection' }))
     await waitFor(() => expect(mocks.messageError).toHaveBeenCalled())
     expect(within(screen.getByRole('dialog')).queryByRole('option', { name: 'Cannot persist (0)' })).not.toBeInTheDocument()
     expect(screen.getByLabelText('Collection name')).toHaveValue('Cannot persist')
@@ -693,9 +750,9 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
     fireEvent.click(screen.getByTestId('media-bulk-add-collection'))
     await waitFor(() => expect(screen.getByRole('option', { name: 'Retained sources (2)' })).toBeInTheDocument())
     fireEvent.click(screen.getByTestId('media-bulk-add-collection'))
-    fireEvent.click(screen.getByRole('button', { name: 'Manage collections', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Manage collections' }))
     await screen.findByText('2 saved references')
-    fireEvent.click(screen.getByRole('button', { name: 'Remove media:1 from collection', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove media:1 from collection' }))
     await screen.findByText('1 saved reference')
     expect(within(screen.getByRole('dialog')).getByRole('option', { name: 'Retained sources (1)' })).toBeInTheDocument()
     expect(mocks.bgRequest.mock.calls.filter(([request]) => request.method === 'DELETE')).toEqual([])
@@ -703,8 +760,7 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
 
   it('counts only visible collection members in the footer and restores the full count when cleared', async () => {
     renderMediaPage()
-    // This existing query fixture leaves the server total at zero; only the visible count changes.
-    expect(screen.getByText('2 of 0 results')).toBeInTheDocument()
+    expect(screen.getByText('2 of 2 results')).toBeInTheDocument()
     await enableBulkMode()
     await selectBulkItems(1)
     fireEvent.change(screen.getByTestId('media-bulk-collection-name'), {
@@ -713,13 +769,13 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
     fireEvent.click(screen.getByTestId('media-bulk-add-collection'))
     await waitFor(() => {
       expect(screen.queryByTestId('result-2')).not.toBeInTheDocument()
-      expect(screen.getByText('1 of 0 results')).toBeInTheDocument()
+      expect(screen.getByText('1 of 2 results')).toBeInTheDocument()
     })
     fireEvent.change(screen.getByTestId('media-collection-filter'), {
       target: { value: '' }
     })
     expect(screen.getByTestId('result-2')).toBeInTheDocument()
-    expect(screen.getByText('2 of 0 results')).toBeInTheDocument()
+    expect(screen.getByText('2 of 2 results')).toBeInTheDocument()
   })
 
   it('creates a collection from bulk selection and opens it in multi-review', async () => {
@@ -748,6 +804,19 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
         ['1']
       )
     })
+  })
+
+  it('keeps the Inspector bulk selection after opening it in Compare and returning', async () => {
+    mocks.setSetting.mockResolvedValue(undefined)
+    renderMediaPage()
+    await enableBulkMode()
+    await selectBulkItems(1, 2)
+
+    fireEvent.click(screen.getByTestId('media-bulk-open-multi'))
+    await screen.findByTestId('media-compare-view')
+    fireEvent.click(screen.getByTestId('media-view-mode-inspector'))
+
+    await waitFor(() => expect(screen.getByTestId('media-bulk-toolbar')).toHaveTextContent('2 selected'))
   })
 
   it('merges selection into an existing collection and filters by combined members', async () => {

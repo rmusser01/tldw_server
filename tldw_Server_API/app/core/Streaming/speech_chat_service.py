@@ -5,7 +5,7 @@ Non-streaming Speech-to-Speech chat orchestration (STT → LLM → TTS).
 
 This module wires together:
   - STT: Audio_Transcription_Lib.transcribe_audio
-  - LLM: adapter registry (async) with legacy fallback
+  - LLM: the gateway (moderation hooks, model validation), with the voice.speech_chat surface
   - TTS: TTSServiceV2.generate_speech
   - Session storage: ChaChaNotes conversations/messages
 
@@ -19,6 +19,7 @@ import base64
 import copy
 import io
 import json
+import math
 import os
 import threading
 import time
@@ -36,8 +37,6 @@ from tldw_Server_API.app.core.Audio.tts_service import (
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
-    SYNC_ADAPTER_CALL_POOL,
-    await_bounded_sync_call,
     await_owned_worker,
 )
 from tldw_Server_API.app.core.Chat.chat_helpers import (
@@ -53,19 +52,19 @@ from tldw_Server_API.app.core.Chat.streaming_utils import (
     await_bounded_owned_operation,
 )
 from tldw_Server_API.app.core.config_llm_providers import get_default_provider
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib import (
     is_transcription_error_message,
     transcribe_audio,
 )
-from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
-    normalize_provider,
     provider_auth_is_resolved,
-    resolve_provider_model,
     split_system_message,
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
+from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
 from tldw_Server_API.app.core.MCP_unified.modules.registry import get_module_registry
 from tldw_Server_API.app.core.MCP_unified.protocol import RequestContext
 from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
@@ -106,6 +105,10 @@ from tldw_Server_API.app.core.TTS.tts_request_resolution import (
 from tldw_Server_API.app.core.TTS.tts_service_v2 import TTSServiceV2
 
 _ALLOWED_AUDIO_FORMATS = {"wav", "mp3", "ogg", "opus", "aac", "flac", "webm", "m4a"}
+# Bound decoded work independently of compression ratio and claimed sample rate.
+_MAX_AUDIO_CHANNELS = 8
+_MAX_AUDIO_SAMPLES = 120 * 48_000 * 2  # two minutes of 48 kHz stereo
+_AUDIO_BLOCK_FRAMES = 8192
 SPEECH_CHAT_LLM_TIMEOUT_SECONDS = 300.0
 _STT_EXTRA_PARAM_KEYS = {"whisper_model"}
 _LLM_EXTRA_PARAM_RESERVED_KEYS = {
@@ -127,6 +130,7 @@ _LLM_EXTRA_PARAM_RESERVED_KEYS = {
     "functions",
     "http_client_factory",
     "http_fetcher",
+    "llm_surface",
     "max_tokens",
     "maxp",
     "messages",
@@ -192,30 +196,89 @@ def _decode_base64_audio(data: str) -> bytes:
 
 def _estimate_base64_decoded_size(data: str) -> int:
     """Estimate decoded byte length without allocating the decoded payload."""
-    encoded = str(data or "").strip()
-    padding = min(2, len(encoded) - len(encoded.rstrip("=")))
-    return max(0, (len(encoded) * 3) // 4 - padding)
+    padding = 2 if data.endswith("==") else int(data.endswith("="))
+    return max(0, (len(data) * 3) // 4 - padding)
 
 
-def _validate_encoded_audio_size(input_audio: str) -> None:
-    """Reject base64 payloads that would decode above the speech-chat byte limit."""
-    max_bytes = _audio_chat_max_bytes()
-    if _estimate_base64_decoded_size(input_audio) > max_bytes:
+def _validate_audio_size(size: int, max_bytes: int) -> None:
+    """Keep the same 413 response before and after decoding."""
+    if size > max_bytes:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail="input_audio exceeds size limit for speech chat",
         )
 
 
-def _load_audio_to_mono_np(audio_bytes: bytes) -> tuple[np.ndarray, int]:
-    """
-    Load audio bytes into a mono float32 numpy array and return (audio, sample_rate).
-
-    Uses soundfile to support common formats (wav, mp3, ogg, etc.). Raises HTTP 400 on failure.
-    """
+def _audio_chat_max_duration() -> float:
+    """Read a finite duration limit, falling back on malformed configuration."""
     try:
-        with io.BytesIO(audio_bytes) as buf:
-            audio, sample_rate = sf.read(buf, dtype="float32", always_2d=False)
+        duration = float(os.getenv("AUDIO_CHAT_MAX_DURATION_SEC", "120"))
+        if math.isfinite(duration):
+            return max(0.0, duration)
+    except ValueError:
+        pass
+    logger.debug("AUDIO_CHAT_MAX_DURATION_SEC parse failed; using default 120s")
+    return 120.0
+
+
+def _read_mono_blocks(stream: sf.SoundFile) -> tuple[np.ndarray, int]:
+    """Check metadata, then enforce both budgets against actual decoder output."""
+    rate, channels, declared = stream.samplerate, stream.channels, stream.frames
+    if rate <= 0 or not 1 <= channels <= _MAX_AUDIO_CHANNELS:
+        raise ValueError("Invalid audio metadata")
+
+    max_duration = _audio_chat_max_duration()
+    # Round up first, then compare in seconds as the API does. Multiplication
+    # alone can round an exact boundary down (e.g. 0.0625625 s at 16 kHz).
+    limit = math.ceil(min(max_duration * rate, _MAX_AUDIO_SAMPLES // channels))
+    if limit / rate > max_duration:
+        limit -= 1
+
+    def check_frames(count: int) -> None:
+        if count > limit:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "input_audio duration exceeds allowed limit for speech chat"
+                    if count / rate > max_duration
+                    else "input_audio exceeds sample limit for speech chat"
+                ),
+            )
+
+    check_frames(declared)
+    # Supplying out bypasses SoundFile's allocation based on the reported
+    # remaining frames. Probe one extra frame to distinguish exact fit from excess.
+    buffer = np.empty((min(_AUDIO_BLOCK_FRAMES, limit + 1), channels), dtype=np.float32)
+    blocks = []
+    total = 0
+    while True:
+        block = stream.read(frames=min(len(buffer), limit + 1 - total), out=buffer)
+        if not len(block):
+            break
+        total += len(block)
+        check_frames(total)
+        blocks.append(block[:, 0].copy() if channels == 1 else block.mean(axis=1))
+
+    if not total:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty audio input")
+    if total < declared:
+        raise ValueError("Truncated audio")
+    return np.concatenate(blocks), rate
+
+
+def _load_audio_to_mono_np(audio_bytes: bytes) -> tuple[np.ndarray, int]:
+    """Decode bounded float32 mono audio, sanitizing decoder errors."""
+    try:
+        # libsndfile silently clamps a truncated WAV's frame count to the
+        # available payload. Streaming writers can use an unknown RIFF size.
+        if audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE":
+            riff_size = int.from_bytes(audio_bytes[4:8], "little")
+            if riff_size != 0xFFFFFFFF and riff_size + 8 > len(audio_bytes):
+                raise ValueError("Truncated WAV")
+        with sf.SoundFile(io.BytesIO(audio_bytes)) as stream:
+            return _read_mono_blocks(stream)
+    except HTTPException:
+        raise
     except Exception as e:  # noqa: BLE001
         logger.warning("Failed to read audio bytes for speech chat")
         raise HTTPException(
@@ -223,26 +286,9 @@ def _load_audio_to_mono_np(audio_bytes: bytes) -> tuple[np.ndarray, int]:
             detail="Unsupported or corrupt audio format in input_audio",
         ) from e
 
-    if audio.size == 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Empty audio input",
-        )
 
-    # Ensure mono
-    if audio.ndim > 1:
-        audio = np.mean(audio, axis=1)
-
-    return audio, int(sample_rate or 16000)
-
-
-def _validate_audio_constraints(
-    *,
-    audio_bytes: bytes,
-    duration_sec: float,
-    input_format: str,
-) -> None:
-    """Validate input audio size/duration/format for speech chat."""
+def _decode_input_audio(input_audio: str, input_format: str) -> tuple[np.ndarray, int]:
+    """Validate the declared format and byte budget before materializing audio."""
     if not input_format or not isinstance(input_format, str):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -256,27 +302,11 @@ def _validate_audio_constraints(
         )
 
     max_bytes = _audio_chat_max_bytes()
-    if audio_bytes and len(audio_bytes) > max_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail="input_audio exceeds size limit for speech chat",
-        )
-    # Duration limit (seconds): allow env override but fall back safely on parse errors.
-    _raw_max_duration = os.getenv("AUDIO_CHAT_MAX_DURATION_SEC")
-    if _raw_max_duration is not None:
-        try:
-            max_duration = float(_raw_max_duration)
-        except (ValueError, TypeError):
-            logger.debug("AUDIO_CHAT_MAX_DURATION_SEC parse failed; using default 120s")
-            max_duration = 120.0
-    else:
-        max_duration = 120.0
-
-    if duration_sec > max_duration:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="input_audio duration exceeds allowed limit for speech chat",
-        )
+    _validate_audio_size(len(input_audio), 4 * ((max_bytes + 2) // 3))
+    _validate_audio_size(_estimate_base64_decoded_size(input_audio), max_bytes)
+    audio_bytes = _decode_base64_audio(input_audio)
+    _validate_audio_size(len(audio_bytes), max_bytes)
+    return _load_audio_to_mono_np(audio_bytes)
 
 
 def _actions_enabled() -> bool:
@@ -310,28 +340,6 @@ def _provider_llm_extra_params(extra_params: dict[str, Any] | None) -> dict[str,
             continue
         safe_params[key] = value
     return safe_params
-
-
-async def _run_bounded_speech_sync_call(
-    call: Callable[[], Any],
-    *,
-    on_abandoned: Callable[[], Any],
-    cleanup_claimed: threading.Event,
-    on_abandoned_success: Callable[[], Any] | None = None,
-) -> Any:
-    """Run one sync speech adapter call with bounded late-work ownership."""
-    return await await_bounded_owned_operation(
-        await_bounded_sync_call(
-            call,
-            pool=SYNC_ADAPTER_CALL_POOL,
-            exhaustion_message="Provider adapter capacity is exhausted",
-        ),
-        timeout_seconds=SPEECH_CHAT_LLM_TIMEOUT_SECONDS,
-        timeout_message="speech-chat-provider-call timed out",
-        on_abandoned=on_abandoned,
-        cleanup_claimed=cleanup_claimed,
-        on_abandoned_success=on_abandoned_success,
-    )
 
 
 def _stt_extra_params(stt_extra_params: dict[str, Any] | None) -> dict[str, Any]:
@@ -510,6 +518,36 @@ def _map_tts_exception(exc: Exception) -> HTTPException:
     )
 
 
+def _persist_speech_turn(
+    chat_db: CharactersRAGDB,
+    conversation_id: str,
+    client_id: str,
+    transcript: str,
+    assistant_text: str,
+    action_result: dict[str, Any] | None,
+) -> None:
+    """Write the complete turn on one worker thread in the request's ChaCha scope."""
+    messages = [("user", transcript), ("assistant", assistant_text)]
+    if action_result is not None:
+        try:
+            messages.append(("tool", json.dumps(action_result)))
+        except TypeError:
+            logger.warning("Failed to serialize action_result for chat history")
+            return
+
+    with chacha_operation(), chat_db.transaction() as conn:
+        for sender, content in messages:
+            chat_db.add_message(
+                {
+                    "conversation_id": conversation_id,
+                    "sender": sender,
+                    "content": content,
+                    "client_id": client_id,
+                },
+                conn=conn,
+            )
+
+
 async def run_speech_chat_turn(
     *,
     request_data: SpeechChatRequest,
@@ -525,30 +563,14 @@ async def run_speech_chat_turn(
       1. Decode and normalize input audio to mono.
       2. Run STT to obtain a user transcript.
       3. Resolve character + conversation and load recent history.
-      4. Call LLM via adapter registry (async) with legacy fallback.
+      4. Call the LLM through the gateway (surface voice.speech_chat).
       5. Persist user/assistant messages into ChaChaNotes.
       6. Run TTS to synthesize assistant reply and base64-encode it.
     """
     # --- Decode audio ---
     req_start = time.time()
-    _validate_audio_constraints(
-        audio_bytes=b"",
-        duration_sec=0.0,
-        input_format=request_data.input_audio_format,
-    )
-    _validate_encoded_audio_size(request_data.input_audio)
-    raw_audio_bytes = _decode_base64_audio(request_data.input_audio)
-    _validate_audio_constraints(
-        audio_bytes=raw_audio_bytes,
-        duration_sec=0.0,
-        input_format=request_data.input_audio_format,
-    )
-    audio_np, sample_rate = _load_audio_to_mono_np(raw_audio_bytes)
-    duration_sec = float(len(audio_np) / float(sample_rate or 16000))
-    _validate_audio_constraints(
-        audio_bytes=raw_audio_bytes,
-        duration_sec=duration_sec,
-        input_format=request_data.input_audio_format,
+    audio_np, sample_rate = await await_owned_worker(
+        asyncio.to_thread(_decode_input_audio, request_data.input_audio, request_data.input_audio_format)
     )
 
     # --- STT ---
@@ -693,7 +715,6 @@ async def run_speech_chat_turn(
                 model=llm_model,
             )
         )
-        adapter = get_registry().get_adapter(normalize_provider(llm_provider))
         system_message = (character_card or {}).get("system_prompt")
         request_messages = messages_payload
         if system_message is None:
@@ -743,106 +764,43 @@ async def run_speech_chat_turn(
             return _classify_provider_response(await candidate)
 
         async def _dispatch_validate_and_mark() -> tuple[Any, str]:
-            if adapter is not None:
-                resolved_model = llm_model or resolve_provider_model(llm_provider, app_config)
-                if not resolved_model:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="llm_config.model is required for speech chat v1",
-                    )
-                request_payload = {
-                    "messages": request_messages,
-                    "system_message": system_message,
-                    "model": resolved_model,
-                    "api_key": api_key,
-                    "temperature": request_data.llm_config.temperature,
-                    "max_tokens": request_data.llm_config.max_tokens,
-                    "response_format": {"type": "text"},
-                    "user": str(getattr(current_user, "id", client_id)),
-                    "app_config": app_config,
-                    "credentials_resolved": True,
-                    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: provider_credentials,
-                }
-                request_payload.update(llm_extra_params)
-                try:
-                    if getattr(adapter, "async_chat_is_native", False) is True:
-                        try:
-                            response = await await_bounded_owned_operation(
-                                _await_and_classify_provider_response(
-                                    adapter.achat(
-                                        request_payload,
-                                        timeout=SPEECH_CHAT_LLM_TIMEOUT_SECONDS,
-                                    )
-                                ),
-                                timeout_seconds=SPEECH_CHAT_LLM_TIMEOUT_SECONDS,
-                                timeout_message="speech-chat-provider-call timed out",
-                                on_abandoned=_cleanup_abandoned_dispatch,
-                                cleanup_claimed=runtime_cleanup_claimed,
-                                on_abandoned_success=_mark_late_provider_success,
-                            )
-                        except NotImplementedError:
-                            response = await _run_bounded_speech_sync_call(
-                                lambda: _classify_provider_response(
-                                    adapter.chat(
-                                        request_payload,
-                                        timeout=SPEECH_CHAT_LLM_TIMEOUT_SECONDS,
-                                    )
-                                ),
-                                on_abandoned=_cleanup_abandoned_dispatch,
-                                cleanup_claimed=runtime_cleanup_claimed,
-                                on_abandoned_success=_mark_late_provider_success,
-                            )
-                    else:
-                        response = await _run_bounded_speech_sync_call(
-                            lambda: _classify_provider_response(
-                                adapter.chat(
-                                    request_payload,
-                                    timeout=SPEECH_CHAT_LLM_TIMEOUT_SECONDS,
-                                )
-                            ),
-                            on_abandoned=_cleanup_abandoned_dispatch,
-                            cleanup_claimed=runtime_cleanup_claimed,
-                            on_abandoned_success=_mark_late_provider_success,
+            try:
+                response = await await_bounded_owned_operation(
+                    _await_and_classify_provider_response(
+                        chat_api_call_async(
+                            api_endpoint=llm_provider,
+                            messages_payload=request_messages,
+                            api_key=api_key,
+                            temp=request_data.llm_config.temperature,
+                            maxp=None,
+                            model=llm_model,
+                            topk=None,
+                            topp=None,
+                            max_tokens=request_data.llm_config.max_tokens,
+                            response_format={"type": "text"},
+                            streaming=False,
+                            user=str(getattr(current_user, "id", client_id)),
+                            llm_surface="voice.speech_chat",
+                            system_message=system_message,
+                            app_config=app_config,
+                            credentials_resolved=True,
+                            **{
+                                PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: provider_credentials,
+                            },
+                            timeout=SPEECH_CHAT_LLM_TIMEOUT_SECONDS,
+                            **llm_extra_params,
                         )
-                except HTTPException:
-                    raise RuntimeError("Speech chat provider request failed") from None
-            else:
-                try:
-                    response = await await_bounded_owned_operation(
-                        _await_and_classify_provider_response(
-                            chat_api_call_async(
-                                api_endpoint=llm_provider,
-                                messages_payload=request_messages,
-                                api_key=api_key,
-                                temp=request_data.llm_config.temperature,
-                                maxp=None,
-                                model=llm_model,
-                                topk=None,
-                                topp=None,
-                                max_tokens=request_data.llm_config.max_tokens,
-                                response_format={"type": "text"},
-                                streaming=False,
-                                user_identifier=str(
-                                    getattr(current_user, "id", client_id)
-                                ),
-                                system_message=system_message,
-                                app_config=app_config,
-                                credentials_resolved=True,
-                                **{
-                                    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: provider_credentials,
-                                },
-                                timeout=SPEECH_CHAT_LLM_TIMEOUT_SECONDS,
-                                **llm_extra_params,
-                            )
-                        ),
-                        timeout_seconds=SPEECH_CHAT_LLM_TIMEOUT_SECONDS,
-                        timeout_message="speech-chat-provider-call timed out",
-                        on_abandoned=_cleanup_abandoned_dispatch,
-                        cleanup_claimed=runtime_cleanup_claimed,
-                        on_abandoned_success=_mark_late_provider_success,
-                    )
-                except HTTPException:
-                    raise RuntimeError("Speech chat provider request failed") from None
+                    ),
+                    timeout_seconds=SPEECH_CHAT_LLM_TIMEOUT_SECONDS,
+                    timeout_message="speech-chat-provider-call timed out",
+                    on_abandoned=_cleanup_abandoned_dispatch,
+                    cleanup_claimed=runtime_cleanup_claimed,
+                    on_abandoned_success=_mark_late_provider_success,
+                )
+            except LLMPolicyRefusal:
+                raise
+            except HTTPException:
+                raise RuntimeError("Speech chat provider request failed") from None
             response_text = (extract_response_content(response) or "").strip()
             if not response_text:
                 raise HTTPException(
@@ -857,11 +815,7 @@ async def run_speech_chat_turn(
         raise
     except ByokResolutionError as exc:
         code = getattr(exc, "policy_code", exc.code)
-        if code in {
-            "provider_disabled",
-            "model_not_allowed",
-            "credential_scope_revoked",
-        }:
+        if code in ADMIN_POLICY_CODES | {"credential_scope_revoked"}:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail={
@@ -911,36 +865,17 @@ async def run_speech_chat_turn(
 
     # --- Persist messages into ChaChaNotes ---
     try:
-        chat_db.add_message(
-            {
-                "conversation_id": conversation_id,
-                "sender": "user",
-                "content": transcript,
-                "client_id": client_id,
-            }
+        await await_owned_worker(
+            asyncio.to_thread(
+                _persist_speech_turn,
+                chat_db,
+                conversation_id,
+                client_id,
+                transcript,
+                assistant_text,
+                action_result,
+            )
         )
-        chat_db.add_message(
-            {
-                "conversation_id": conversation_id,
-                "sender": "assistant",
-                "content": assistant_text,
-                "client_id": client_id,
-            }
-        )
-        if action_result is not None:
-            try:
-                tool_content = json.dumps(action_result)
-            except TypeError:
-                logger.warning("Failed to serialize action_result for chat history")
-            else:
-                chat_db.add_message(
-                    {
-                        "conversation_id": conversation_id,
-                        "sender": "tool",
-                        "content": tool_content,
-                        "client_id": client_id,
-                    }
-                )
     except Exception:  # noqa: BLE001
         logger.error("Failed to persist speech chat messages")
         # Do not fail the user-facing request solely due to DB persistence issues
@@ -1002,11 +937,7 @@ async def run_speech_chat_turn(
         code = getattr(exc, "policy_code", exc.code)
         status_code = (
             status.HTTP_403_FORBIDDEN
-            if code in {
-                "provider_disabled",
-                "model_not_allowed",
-                "credential_scope_revoked",
-            }
+            if code in ADMIN_POLICY_CODES | {"credential_scope_revoked"}
             else status.HTTP_503_SERVICE_UNAVAILABLE
         )
         raise HTTPException(

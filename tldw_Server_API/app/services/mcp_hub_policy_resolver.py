@@ -1,19 +1,33 @@
 from __future__ import annotations
 
+import json
+import sqlite3
 from copy import deepcopy
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
+from datetime import datetime
 from typing import Any
 
+import asyncpg
 from loguru import logger
 
 from tldw_Server_API.app.core.Agent_Client_Protocol.merge_utils import (
     UNION_LIST_KEYS as _UNION_LIST_KEYS,
+)
+from tldw_Server_API.app.core.Agent_Client_Protocol.merge_utils import (
     _as_dict,
     _as_str_list,
     _unique,
     merge_config,
 )
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
+from tldw_Server_API.app.core.AuthNZ.profile_user_write_guard import ProfileUserWriteRejected
+from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import (
+    McpHubRepo,
+    WorkspaceHubPolicyReadError,
+    WorkspaceToolProfileSnapshot,
+)
 from tldw_Server_API.app.services.mcp_hub_capability_resolution_service import (
     CapabilityResolutionResult,
     McpHubCapabilityResolutionService,
@@ -255,12 +269,15 @@ class McpHubPolicyResolver:
         document_field: str,
         cache: dict[tuple[str, str, str, int | None], bool],
     ) -> bool:
-        return await self._document_uses_active_governance_pack(
+        active = await self._document_uses_active_governance_pack(
             document=_as_dict(row.get(document_field)),
             owner_scope_type=row.get("owner_scope_type"),
             owner_scope_id=row.get("owner_scope_id"),
             cache=cache,
         )
+        if active and row.get("_workspace_preview_invalid_policy_fields"):
+            raise WorkspaceHubPolicyReadError()
+        return active
 
     async def resolve_for_context(
         self,
@@ -656,6 +673,105 @@ class McpHubPolicyResolver:
             "sources": [],
             "provenance": [],
         }
+
+
+@dataclass(frozen=True, slots=True)
+class _WorkspaceLinkedApproval:
+    policy_id: int
+    mode: str
+    created_at: datetime | str | None
+    updated_at: datetime | str | None
+    rules_json: str
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceHubPreviewPolicy:
+    """Live Hub ceiling and separate, hypothetical Workspace restriction."""
+
+    effective_policy: dict[str, Any]
+    candidate: WorkspaceToolProfileSnapshot | None
+    requires_confirmation: bool = False
+    _linked_approval: _WorkspaceLinkedApproval | None = dataclass_field(default=None, repr=False)
+
+
+def _workspace_scope_claims(metadata: dict[str, Any], scope: str) -> list[int] | None:
+    ids = metadata.get(f"{scope}_ids", ())
+    if not isinstance(ids, (list, tuple, set)):
+        return None
+    active = metadata.get(f"{scope}_id")
+    claims = [*ids] if active is None else [active, *ids]
+    if any(type(claim) is not int or not 1 <= claim <= 2**31 - 1 for claim in claims):
+        return None
+    return list(dict.fromkeys(claims))
+
+
+async def read_workspace_hub_preview_policy(
+    repo: McpHubRepo,
+    *,
+    owner_user_id: int,
+    metadata: dict[str, Any],
+    candidate_profile_id: int | None = None,
+) -> WorkspaceHubPreviewPolicy | None:
+    """Read from verified owner/saved scope without evaluating approvals or persisting policy."""
+    if type(owner_user_id) is not int or not 1 <= owner_user_id <= 2**31 - 1:
+        return None
+    metadata_map = {**metadata, "mcp_policy_context_enabled": True}
+    org_ids = _workspace_scope_claims(metadata_map, "org")
+    team_ids = _workspace_scope_claims(metadata_map, "team")
+    if org_ids is None or team_ids is None:
+        return None
+    # Use detached, verified claims without changing capability mapping precedence.
+    metadata_map.update(org_ids=org_ids, team_ids=team_ids)
+    try:
+        async with repo.workspace_hub_read_snapshot() as reader:
+            if reader is None or not await reader.workspace_preview_claims_are_active(
+                owner_user_id=owner_user_id, org_ids=org_ids, team_ids=team_ids,
+            ):
+                return None
+            effective_policy = await McpHubPolicyResolver(reader).resolve_for_context(
+                user_id=owner_user_id,
+                metadata=metadata_map,
+            )
+            approval_id = effective_policy.get("approval_policy_id")
+            approval_mode = effective_policy.get("approval_mode")
+            linked_approval = None
+            if approval_id is not None:
+                row = await reader.get_approval_policy(approval_id)
+                if row is None:
+                    return None
+                if row["is_active"]:
+                    linked_mode = str(row.get("mode") or "").strip()
+                    approval_mode = linked_mode or approval_mode
+                    linked_approval = _WorkspaceLinkedApproval(
+                        policy_id=approval_id,
+                        mode=linked_mode,
+                        created_at=row["created_at"],
+                        updated_at=row["updated_at"],
+                        rules_json=json.dumps(row["rules"], sort_keys=True, separators=(",", ":")),
+                    )
+            candidate = None
+            if candidate_profile_id is not None:
+                candidate = await reader.get_workspace_tool_profile_snapshot(
+                    candidate_profile_id, owner_user_id=owner_user_id
+                )
+                if candidate is None:
+                    return None
+            return WorkspaceHubPreviewPolicy(
+                effective_policy=effective_policy,
+                candidate=candidate,
+                requires_confirmation=approval_mode == "ask_every_time",
+                _linked_approval=linked_approval,
+            )
+    except (
+        asyncpg.PostgresError,
+        asyncpg.InterfaceError,
+        OSError,
+        ProfileUserWriteRejected,
+        sqlite3.Error,
+        TransactionError,
+        WorkspaceHubPolicyReadError,
+    ):
+        return None
 
 
 async def get_mcp_hub_policy_resolver() -> McpHubPolicyResolver:

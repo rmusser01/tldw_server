@@ -396,7 +396,8 @@ vi.mock("~/store/webui", () => ({
 }))
 
 vi.mock("@/hooks/useConnectionState", () => ({
-  useConnectionState: () => playgroundFormConnectionState
+  useConnectionState: (select?: (state: typeof playgroundFormConnectionState) => unknown) =>
+    select ? select(playgroundFormConnectionState) : playgroundFormConnectionState
 }))
 
 vi.mock("@/types/connection", () => ({
@@ -494,7 +495,8 @@ vi.mock("~/hooks/keyboard", () => ({
   useFocusShortcuts: vi.fn()
 }))
 
-vi.mock("@/hooks/useKeyboardShortcuts", () => ({
+vi.mock("@/hooks/useKeyboardShortcuts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useKeyboardShortcuts")>()),
   isMac: false
 }))
 
@@ -611,6 +613,7 @@ vi.mock("@/components/Common/Settings/ActorPopout", () => ({
 }))
 
 vi.mock("@/services/tldw-server", () => ({
+  systemPromptForNonRagOption: vi.fn(async () => ""),
   defaultEmbeddingModelForRag: vi.fn(async () => "embedding"),
   fetchChatModels: vi.fn(async () => []),
   fetchImageModels: vi.fn(async () => [])

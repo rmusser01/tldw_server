@@ -1,7 +1,8 @@
 import React from 'react'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { findTextRanges } from '../hooks/useTranscriptDisplay'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ContentViewer,
   findInContentOffsets,
@@ -57,7 +58,10 @@ vi.mock('../DiffViewModal', () => ({
 }))
 
 vi.mock('@/components/Common/MarkdownPreview', () => ({
-  MarkdownPreview: ({ content }: { content: string }) => <div>{content}</div>
+  // Like the real preview, a [text](url) link shows only its text.
+  MarkdownPreview: ({ content }: { content: string }) => (
+    <div>{content.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')}</div>
+  )
 }))
 
 const baseSelectedMedia = {
@@ -69,6 +73,20 @@ const baseSelectedMedia = {
 }
 
 describe('ContentViewer stage 10 find helpers', () => {
+  it('keeps literal matches in the original UTF-16 positions', () => {
+    expect(findInContentOffsets('İa.A🧭A', 'a')).toEqual([1, 3, 6])
+    expect(findInContentOffsets('İa.A🧭A', '.')).toEqual([2])
+    expect(findInContentOffsets('Aa[]aaa', '[]')).toEqual([2])
+    expect(findInContentOffsets('İİ', 'İ')).toEqual([0, 1])
+  })
+
+  it('creates DOM ranges without lowercasing the source text', () => {
+    const root = document.createElement('div')
+    root.textContent = 'İa.A'
+    const ranges = findTextRanges(root, 'a')
+    expect(ranges.map(range => range.toString())).toEqual(['a', 'A'])
+  })
+
   it('finds all case-insensitive match offsets', () => {
     expect(findInContentOffsets('Alpha beta alpha ALPHA', 'alpha')).toEqual([0, 11, 17])
     expect(findInContentOffsets('Alpha beta alpha ALPHA', '  ALPHA  ')).toEqual([
@@ -86,6 +104,129 @@ describe('ContentViewer stage 10 find helpers', () => {
     expect(getNextFindMatchIndex(0, 3, -1)).toBe(2)
     expect(getNextFindMatchIndex(2, 3, -1)).toBe(1)
     expect(getNextFindMatchIndex(1, 0, 1)).toBe(-1)
+  })
+})
+
+describe('ContentViewer find in rendered content (2026-12-11 review F7)', () => {
+  class FakeHighlight {
+    ranges: Range[]
+    constructor(...ranges: Range[]) {
+      this.ranges = ranges
+    }
+  }
+  let highlights: Map<string, FakeHighlight>
+
+  beforeEach(() => {
+    highlights = new Map()
+    vi.stubGlobal('Highlight', FakeHighlight)
+    vi.stubGlobal('CSS', Object.assign(Object.create(globalThis.CSS ?? null), { highlights }))
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  const openFindAndType = async (query: string) => {
+    const user = userEvent.setup()
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })
+    )
+    await user.type(await screen.findByTestId('content-find-input'), query)
+    return user
+  }
+
+  it('highlights every rendered match and moves the active highlight with Next', async () => {
+    render(
+      <ContentViewer
+        selectedMedia={baseSelectedMedia}
+        content={'Alpha beta alpha'}
+        mediaDetail={{ type: 'document' }}
+        contentDisplayMode="markdown"
+      />
+    )
+    const user = await openFindAndType('alpha')
+
+    await waitFor(() => expect(highlights.get('media-find')?.ranges).toHaveLength(2))
+    expect(highlights.get('media-find')!.ranges.map(String)).toEqual(['Alpha', 'alpha'])
+    expect(String(highlights.get('media-find-active')!.ranges[0])).toBe('Alpha')
+
+    await user.click(screen.getByTestId('content-find-next'))
+    await waitFor(() =>
+      expect(highlights.get('media-find-active')!.ranges[0].startOffset).toBe(11)
+    )
+  })
+
+  it('counts the rendered matches, not matches hidden in markup', async () => {
+    render(
+      <ContentViewer
+        selectedMedia={baseSelectedMedia}
+        content={'[alpha](https://example.com/alpha) beta'}
+        mediaDetail={{ type: 'document' }}
+        contentDisplayMode="markdown"
+      />
+    )
+    await openFindAndType('alpha')
+
+    await waitFor(() => expect(highlights.get('media-find')?.ranges).toHaveLength(1))
+    expect(screen.getByTestId('content-find-count')).toHaveTextContent('1/1')
+  })
+
+  it('highlights the new nodes when the rendered content is replaced (lazy preview loading)', async () => {
+    render(
+      <ContentViewer
+        selectedMedia={baseSelectedMedia}
+        content={'Alpha beta alpha'}
+        mediaDetail={{ type: 'document' }}
+        contentDisplayMode="markdown"
+      />
+    )
+    await openFindAndType('alpha')
+    await waitFor(() => expect(highlights.get('media-find')?.ranges).toHaveLength(2))
+
+    const root = highlights.get('media-find')!.ranges[0].startContainer.parentElement!.parentElement!
+    act(() => {
+      root.innerHTML = '<p>Alpha beta alpha</p>'
+    })
+
+    await waitFor(() =>
+      expect(highlights.get('media-find')?.ranges.map(String)).toEqual(['Alpha', 'alpha'])
+    )
+  })
+
+  it('highlights the content again after the Content section is collapsed and expanded', async () => {
+    render(
+      <ContentViewer
+        selectedMedia={baseSelectedMedia}
+        content={'Alpha beta alpha'}
+        mediaDetail={{ type: 'document' }}
+        contentDisplayMode="markdown"
+      />
+    )
+    const user = await openFindAndType('alpha')
+    await waitFor(() => expect(highlights.get('media-find')?.ranges).toHaveLength(2))
+
+    const contentToggle = screen
+      .getAllByRole('button', { name: 'Content' })
+      .find((button) => button.hasAttribute('aria-expanded'))!
+    await user.click(contentToggle)
+    await user.click(contentToggle)
+
+    await waitFor(() =>
+      expect(highlights.get('media-find')?.ranges.map(String)).toEqual(['Alpha', 'alpha'])
+    )
+  })
+
+  it('announces the match count politely', async () => {
+    render(
+      <ContentViewer
+        selectedMedia={baseSelectedMedia}
+        content={'alpha beta alpha'}
+        mediaDetail={{ type: 'document' }}
+        contentDisplayMode="markdown"
+      />
+    )
+    await openFindAndType('alpha')
+
+    expect(screen.getByTestId('content-find-count')).toHaveAttribute('aria-live', 'polite')
   })
 })
 
@@ -211,5 +352,17 @@ describe('ContentViewer stage 10 scoped find bar', () => {
 
     fireEvent.keyDown(findInput, { key: 'Escape' })
     expect(screen.queryByTestId('content-find-bar')).not.toBeInTheDocument()
+  })
+})
+
+describe('ContentViewer item counter', () => {
+  it('shows the position when the item is in the result list', () => {
+    render(<ContentViewer selectedMedia={baseSelectedMedia} content="alpha" totalResults={20} currentIndex={4} />)
+    expect(screen.getByText('5/20')).toBeInTheDocument()
+  })
+
+  it('does not claim a position for an item outside the current page', () => {
+    render(<ContentViewer selectedMedia={baseSelectedMedia} content="alpha" totalResults={20} currentIndex={-1} />)
+    expect(screen.queryByText(/^\d+\/20$/)).not.toBeInTheDocument()
   })
 })

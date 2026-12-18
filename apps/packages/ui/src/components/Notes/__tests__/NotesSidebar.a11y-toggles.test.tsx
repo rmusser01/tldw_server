@@ -1,7 +1,9 @@
 import React from "react"
-import { render, screen } from "@testing-library/react"
+import { render, screen, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
-import NotesSidebar, { type NotesSidebarProps } from "../NotesSidebar"
+import NotesSidebar from "../NotesSidebar"
+import { buildNotesSidebarProps } from "./notes-sidebar-test-props"
+import { openNotesViewSelect } from "./notes-view-select-test-utils"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -30,105 +32,18 @@ vi.mock("@/components/Notes/NotesListPanel", () => ({
   default: () => <div data-testid="notes-list-panel" />
 }))
 
-const noopAsync = vi.fn(async () => {})
-const noop = vi.fn()
-
-const baseProps = {
-  isMobileViewport: false,
-  mobileSidebarOpen: false,
-  sidebarCollapsed: false,
-  sidebarHeight: 720,
-  listMode: "active",
-  listViewMode: "list",
-  page: 1,
-  pageSize: 20,
+const baseProps = buildNotesSidebarProps({
   total: 1,
-  sortOption: "modified_desc",
-  selectedId: null,
-  visibleNotes: [],
-  filteredCount: 0,
-  timelineSections: [],
-  recentNotes: [],
-  pinnedNoteIds: [],
-  pinnedNoteIdSet: new Set<string>(),
   queryInput: "server failure",
   hasActiveFilters: true,
   activeFilterSummary: {
     countText: "Showing 0 of 1 notes",
-    detailsText: 'Query: "server failure"',
+    detailsText: 'Query: "server failure"'
   },
-  keywordTokens: [],
-  keywordOptions: [],
-  availableKeywords: [],
-  notebookOptions: [],
-  selectedNotebookId: null,
-  selectedNotebook: null,
-  moodboards: [],
-  selectedMoodboardId: null,
-  selectedMoodboard: null,
-  isMoodboardsFetching: false,
-  moodboardTotalPages: 1,
-  moodboardCanGoPrev: false,
-  moodboardCanGoNext: false,
-  moodboardRangeStart: 0,
-  moodboardRangeEnd: 0,
-  bulkSelectedIds: [],
-  searchTipsContent: null,
   query: "server failure",
-  isFetching: false,
   hasListError: true,
-  listErrorMessage: "Backend unavailable",
-  isStaleResults: false,
-  isOnline: true,
-  demoEnabled: false,
-  capsLoading: false,
-  capabilities: { hasNotes: true } as any,
-  queuedOfflineDraftCount: 0,
-  showLargeListPaginationHint: false,
-  conversationLabelById: {},
-  importSubmitting: false,
-  exportProgress: null,
-  setMobileSidebarOpen: noop,
-  setListViewMode: noop,
-  setPage: noop,
-  setPageSize: noop,
-  setSortOption: noop,
-  setQueryInput: noop,
-  setSelectedMoodboardId: noop,
-  setSelectedNotebookId: noop,
-  setSearchTipsQuery: noop,
-  handleNewNote: noopAsync,
-  switchListMode: noop,
-  handleSelectNote: noopAsync,
-  handleClearFilters: noop,
-  retryList: noop,
-  handleKeywordFilterSearch: noop,
-  handleKeywordFilterChange: noop,
-  handleToggleBulkSelection: noop,
-  clearSearchQueryTimeout: noop,
-  setQuery: noop,
-  openKeywordPicker: noop,
-  createNotebookFromCurrentKeywords: noop,
-  removeSelectedNotebook: noopAsync,
-  createMoodboard: noopAsync,
-  renameMoodboard: noopAsync,
-  deleteMoodboard: noopAsync,
-  clearBulkSelection: noop,
-  exportSelectedBulk: noop,
-  addTagsToSelectedBulk: noopAsync,
-  deleteSelectedBulk: noopAsync,
-  toggleNotePinned: noopAsync,
-  restoreNote: noopAsync,
-  exportAll: noopAsync,
-  exportAllCSV: noopAsync,
-  exportAllJSON: noopAsync,
-  openImportPicker: noop,
-  onSyncFolder: noop,
-  resetEditor: noop,
-  renderKeywordLabelWithFrequency: (keyword: string) => keyword,
-  onOpenSettings: noop,
-  onOpenHealth: noop,
-} satisfies NotesSidebarProps
+  listErrorMessage: "Backend unavailable"
+})
 
 // AX-15 (#3124): the selected list mode and view must be exposed to assistive
 // technology, not only shown by button fill colour.
@@ -136,29 +51,31 @@ const baseProps = {
 // AX-08 (#3124): and a focus ring in the focus colour.
 
 describe("NotesSidebar toggle and help-button accessibility", () => {
-  it("exposes the selected list mode with aria-pressed", () => {
+  // NL-12: Notes and Trash are a radio group, so the choice is aria-checked.
+  it("exposes the selected list mode as the checked radio", () => {
     const { rerender } = render(<NotesSidebar {...baseProps} />)
 
-    expect(screen.getByTestId("notes-mode-active")).toHaveAttribute("aria-pressed", "true")
-    expect(screen.getByTestId("notes-mode-trash")).toHaveAttribute("aria-pressed", "false")
+    expect(screen.getByTestId("notes-mode-active")).toBeChecked()
+    expect(screen.getByTestId("notes-mode-trash")).not.toBeChecked()
 
     rerender(<NotesSidebar {...baseProps} listMode="trash" />)
 
-    expect(screen.getByTestId("notes-mode-active")).toHaveAttribute("aria-pressed", "false")
-    expect(screen.getByTestId("notes-mode-trash")).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByTestId("notes-mode-active")).not.toBeChecked()
+    expect(screen.getByTestId("notes-mode-trash")).toBeChecked()
   })
 
-  it("exposes the selected view with aria-pressed", () => {
+  // NL-12: the view is a select, so the choice is the selected option.
+  it("exposes the selected view as the selected option", async () => {
     render(<NotesSidebar {...baseProps} listViewMode="timeline" />)
+    await openNotesViewSelect()
 
-    const pressed = ["list", "timeline", "inbox", "moodboard", "graph"].map((mode) => [
+    const selected = ["list", "timeline", "moodboard", "graph"].map((mode) => [
       mode,
-      screen.getByTestId(`notes-view-mode-${mode}`).getAttribute("aria-pressed")
+      screen.getByTestId(`notes-view-mode-${mode}`).getAttribute("aria-selected")
     ])
-    expect(pressed).toEqual([
+    expect(selected).toEqual([
       ["list", "false"],
       ["timeline", "true"],
-      ["inbox", "false"],
       ["moodboard", "false"],
       ["graph", "false"]
     ])
@@ -176,8 +93,37 @@ describe("NotesSidebar toggle and help-button accessibility", () => {
   it("gives section help icons a 24px target and a focus ring", () => {
     render(<NotesSidebar {...baseProps} />)
 
-    const help = screen.getByRole("button", { name: "Organize help" })
+    const help = screen.getByRole("button", { name: "Saved filters help" })
     expect(help).toHaveClass("min-h-6", "min-w-6")
     expect(help).toHaveClass("focus-visible:ring-focus")
+  })
+
+  // AX-14 (#3123): screen-reader users move through the sidebar by heading.
+  it("names its collapsible sections with headings that hold their toggles", () => {
+    render(<NotesSidebar {...baseProps} />)
+
+    const views = screen.getByRole("heading", { level: 2, name: "Views" })
+    expect(within(views).getByRole("button", { name: "Views" })).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    )
+    // Saved filters sit inside Views, named for what they hold (R2-ORG-02).
+    expect(screen.getByRole("heading", { level: 3, name: "Saved filters" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { level: 2, name: "Filters" })).toBeInTheDocument()
+  })
+
+  it("puts the timeline's date groups under a Results heading", () => {
+    render(
+      <NotesSidebar
+        {...baseProps}
+        hasListError={false}
+        listViewMode="timeline"
+        timelineSections={[{ key: "today", label: "Today", notes: [] }]}
+      />
+    )
+
+    const timeline = screen.getByTestId("notes-timeline-view")
+    expect(within(timeline).getByRole("heading", { level: 2, name: "Results" })).toBeInTheDocument()
+    expect(within(timeline).getByRole("heading", { level: 3, name: "Today" })).toBeInTheDocument()
   })
 })

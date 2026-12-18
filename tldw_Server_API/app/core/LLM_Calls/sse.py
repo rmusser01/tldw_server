@@ -44,6 +44,13 @@ def sse_data(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload)}\n\n"
 
 
+def sse_text(text: str) -> str:
+    """Encode a single text event, including leading spaces and trailing empty lines."""
+    # SSE normalizes CR and CRLF to LF on the wire.
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return "".join(f"data: {line}\n" for line in lines) + "\n"
+
+
 def sse_event(name: str, payload: dict[str, Any]) -> str:
     """Return a named SSE event frame (``event:`` line plus one data line)."""
     return f"event: {name}\ndata: {json.dumps(payload)}\n\n"
@@ -124,11 +131,11 @@ def normalize_provider_line(
                 # Preserve control line without dispatching a blank line
                 return ensure_sse_control_line(f"{name}: {value}")
             with contextlib.suppress(Exception):
-                logger.debug(f"Dropping provider control line: {stripped}")
+                logger.debug("Dropping provider control line ({} characters)", len(stripped))
             return None
     if stripped.startswith(":"):
         with contextlib.suppress(Exception):
-            logger.debug(f"Dropping provider comment line: {stripped}")
+            logger.debug("Dropping provider comment line ({} characters)", len(stripped))
         return None
 
     if stripped.startswith("data:"):

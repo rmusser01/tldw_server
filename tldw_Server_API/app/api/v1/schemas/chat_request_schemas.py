@@ -42,6 +42,7 @@ from tldw_Server_API.app.core.Chat.chat_request_schemas import (  # noqa: F401 -
     ResponseFormatJsonSchemaSpec,
     ResponseFormat,
     TLDWContinuationSpec,
+    TLDWTurnSpec,
     ResearchChatContextOutlineSection,
     ResearchChatContextClaim,
     ResearchChatContextVerificationSummary,
@@ -102,12 +103,25 @@ class ChatCompletionResponse(BaseModel):
         default=None,
         description="Conversation identifier persisted by tldw_server when chat history is enabled.",
     )
+    tldw_user_message_id: Optional[str] = Field(
+        default=None,
+        description="Durable user-turn receipt; does not acknowledge assistant persistence.",
+    )
     meta: Optional[dict[str, Any]] = Field(
         default=None,
         description="tldw_server metadata such as persona diagnostics.",
     )
 
     model_config = ConfigDict(extra="allow")
+
+
+class SavedMediaAnalysisResponse(ChatCompletionResponse):
+    """Return the analyzed source digest alongside a non-streaming completion."""
+
+    tldw_media_source_sha256: str = Field(
+        pattern=r"^[0-9a-f]{64}$",
+        description="Digest of the analyzed text, required when saving the analysis as a media version.",
+    )
 
 #
 # --- RAG Context Schemas for Citation Persistence ---

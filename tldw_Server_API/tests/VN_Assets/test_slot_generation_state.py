@@ -21,9 +21,11 @@ from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksR
 from tldw_Server_API.app.core.exceptions import VNAssetGenerationError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.VN_Assets import prompts
 from tldw_Server_API.app.core.VN_Assets.concurrency import BackendGenerationLease
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     create_generate_variant_job,
+    legacy_delivery_fingerprint,
     vn_asset_generation_jobs_queue,
     vn_asset_jobs_queue,
 )
@@ -760,7 +762,16 @@ async def test_finished_legacy_jobs_handoff_excludes_only_its_own_lease(
 
     assert status_at_handoff == expected
     stored = service.repo.get_batch(legacy)
-    assert (stored["completed_count"], stored["failed_count"]) == ((1, 0) if outcome == "deleted-success" else (0, 1))
+    if other_work == "replacement":
+        assert (stored["completed_count"], stored["failed_count"]) == (0, 0)
+        replacement = jobs.get_job(child["id"], owner_user_id="1")
+        worker.image_registry = FakeImageRegistry(FakeImageAdapter())
+        await worker.handle_generate_variant(replacement["payload"], job=replacement)
+        stored = service.repo.get_batch(legacy)
+        assert (stored["completed_count"], stored["failed_count"]) == (1, 0)
+        assert service.repo.get_slot(slot_id)["status"] == "reviewing"
+    else:
+        assert (stored["completed_count"], stored["failed_count"]) == ((1, 0) if outcome == "deleted-success" else (0, 1))
 
 
 @pytest.mark.asyncio
@@ -822,23 +833,34 @@ async def test_published_legacy_handoff_settles_only_original_delivery(
             other_pending = asyncio.create_task(other_worker.handle_generate_variant(other["payload"], job=dict(other)))
             assert await asyncio.to_thread(other_adapter.started.wait, 5)
         adapter.release.set()
-        result = await original_pending
+        if other_work == "replacement":
+            with pytest.raises(VNAssetGenerationError, match="vn_asset_job_lease_lost"):
+                await original_pending
+            assert service.repo.get_batch(legacy)["completed_count"] == 0
+            assert service.repo.list_items(pack.id) == []
+        else:
+            result = await original_pending
         expected = "reviewing" if other_work == "none" else "generating"
         handoff_status = service.repo.get_slot(slot_id)["status"]
         # No WorkerSDK acknowledgement: the current canonical delivery is still live.
         current = jobs.get_job(original["id"], owner_user_id="1")
         assert current["status"] == "processing"
         assert jobs.has_live_processing_lease(current["id"], owner_user_id="1")
-        assert service.repo.get_batch(legacy)["completed_count"] == 1
-        assert len(service.repo.list_items(pack.id)) == 1
         cancellation_service = VNAssetPackService(service.repo.db, owner_user_id=1, jobs_manager=jobs)
         assert cancellation_service.repo is not service.repo
         cancellation_service.repo.cancel_batch(v1)
         cancellation_status = cancellation_service.repo.get_slot(slot_id)["status"]
         assert (handoff_status, cancellation_status) == (expected, expected)
+        if other_work == "replacement":
+            other_adapter.release.set()
+            result = await other_pending
+            assert service.repo.get_slot(slot_id)["status"] == "reviewing"
+        assert service.repo.get_batch(legacy)["completed_count"] == 1
+        assert len(service.repo.list_items(pack.id)) == 1
         item = service.repo.get_item(result["item_id"])
         context = json.loads(item["source_context_snapshot_json"])
         fingerprint = context.get("legacy_delivery_fingerprint")
+        assert fingerprint == legacy_delivery_fingerprint(current)
         assert isinstance(fingerprint, str) and len(fingerprint) == 64
         assert all(char in "0123456789abcdef" for char in fingerprint)
         assert original["lease_id"] not in json.dumps(item)
@@ -847,9 +869,9 @@ async def test_published_legacy_handoff_settles_only_original_delivery(
     finally:
         adapter.release.set()
         other_adapter.release.set()
-        await original_pending
-        if other_pending is not None:
-            await other_pending
+        # Join both workers on every assertion path, including the superseded one.
+        tasks = [original_pending] if other_pending is None else [original_pending, other_pending]
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @pytest.mark.parametrize("provenance", [None, "", "0" * 64, 7])
@@ -1986,6 +2008,75 @@ def v1_retry_jobs(tmp_path: Path) -> JobManager:
 
 
 @pytest.mark.asyncio
+async def test_v1_sdk_settles_cancelled_active_and_queued_variants(
+    service: VNAssetPackService,
+    pack_with_slots: SimpleNamespace,
+    v1_retry_jobs: JobManager,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each cancelled delivery reaches Jobs without rerendering or changing a completed sibling."""
+    monkeypatch.setattr(prompts, "_get_prompt_token_encoder", lambda: None)
+    jobs = v1_retry_jobs
+    pack = pack_with_slots
+    real_service = VNAssetPackService(service.repo.db, owner_user_id=1, jobs_manager=jobs)
+    batch_id = _batch(real_service, pack, variants=3)
+    saver = RecordingVNSaver()
+    config = WorkerConfig(
+        domain="vn_assets", queue=vn_asset_generation_jobs_queue(),
+        worker_id="v1-cancellation", lease_seconds=120, retry_backoff_seconds=0,
+    )
+    worker = VNAssetGenerationWorker(
+        repo=real_service.repo, jobs_manager=jobs, worker_config=config,
+        image_registry=FakeImageRegistry(FakeImageAdapter()), backend_gate=FakeGenerationGate(),
+        save_vn_asset_image=saver, generated_files_repo=EmptyGeneratedFiles(),
+    )
+
+    async def run_one(queue: str) -> None:
+        """Let the normal worker SDK own disposition and stop after one delivery."""
+        sdk = WorkerSDK(jobs, replace(config, queue=queue))
+
+        async def handle(job: dict[str, Any]) -> dict[str, Any]:
+            try:
+                return await worker.handle_job_async(job)
+            finally:
+                sdk.stop()
+
+        await asyncio.wait_for(sdk.run(handler=handle, owner_user_id="1"), timeout=10)
+
+    await run_one(vn_asset_jobs_queue())
+    await run_one(vn_asset_generation_jobs_queue())
+    queue = vn_asset_generation_jobs_queue()
+    completed = jobs.list_jobs(domain="vn_assets", queue=queue, owner_user_id="1", status="completed")[0]
+    unrelated = create_generate_variant_job(
+        jobs, pack_id=pack.id, batch_id=batch_id, slot_id=pack.slots[0].id,
+        variant_index=0, user_id=2,
+    )
+    unrelated_before = jobs.get_job(unrelated["id"], owner_user_id="2")
+
+    adapter = BlockingFirstImageAdapter()
+    worker.image_registry = FakeImageRegistry(adapter)
+    active = asyncio.create_task(run_one(queue))
+    try:
+        assert await asyncio.to_thread(adapter.started.wait, 5)
+        assert len(jobs.list_jobs(domain="vn_assets", queue=queue, owner_user_id="1", status="queued")) == 1
+        cancelled = real_service.cancel_generation(pack.id)
+        assert real_service.cancel_generation(pack.id) == cancelled
+    finally:
+        adapter.release.set()
+        await active
+
+    await run_one(queue)
+    delivered = jobs.list_jobs(domain="vn_assets", queue=queue, owner_user_id="1")
+    assert sorted((row["status"], row["retry_count"]) for row in delivered) == [
+        ("cancelled", 0), ("cancelled", 0), ("completed", 0),
+    ]
+    assert jobs.get_job(completed["id"], owner_user_id="1") == completed
+    assert jobs.get_job(unrelated["id"], owner_user_id="2") == unrelated_before
+    assert (cancelled.completed_count, cancelled.failed_count, cancelled.cancelled_count) == (1, 0, 2)
+    assert len(adapter.requests) == len(saver.calls) == len(real_service.list_items(pack.id)) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "failure",
     ["ordinary-transient", "typed-exhausted", "nonretryable", "quarantined", "retries-disabled"],
@@ -1998,6 +2089,8 @@ async def test_v1_outcome_follows_real_sdk_retry_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Real SDK disposition leaves retryable work active and final failures retryable by the user."""
+    # Use the offline estimator so recipe construction never downloads a tokenizer.
+    monkeypatch.setattr(prompts, "_get_prompt_token_encoder", lambda: None)
     pack = pack_with_slots
     slot_id = pack.slots[0].id
     jobs = v1_retry_jobs

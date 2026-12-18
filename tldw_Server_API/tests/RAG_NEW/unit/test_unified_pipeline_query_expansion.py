@@ -69,3 +69,22 @@ async def test_unified_pipeline_query_expansion_retrieves_variations():
         assert "base-1" in doc_ids
         assert "exp-1" in doc_ids
         assert mock_instance.retrieve.call_count == 2
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_retrieval_tries_original_then_generalized_years():
+    query = "records (1999), 2024; item 202400"
+    generalized = "records ([time]), [time]; item 202400"
+    module = "tldw_Server_API.app.core.RAG.rag_service.unified_pipeline"
+    with patch(f"{module}.MultiDatabaseRetriever") as factory, patch(
+        f"{module}.multi_strategy_expansion", new=AsyncMock(return_value=[])
+    ):
+        retrieve = AsyncMock(return_value=[])
+        factory.return_value.retrieve = retrieve
+        result = await unified_rag_pipeline(
+            query=query, sources=["media_db"], search_mode="fts", expand_query=True,
+            max_query_variations=1, enable_cache=False, enable_reranking=False, enable_generation=False,
+        )
+    assert result.expanded_queries == [generalized]
+    assert [call.kwargs["query"] for call in retrieve.await_args_list] == [query, generalized]

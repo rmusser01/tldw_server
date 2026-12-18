@@ -55,10 +55,8 @@ async def create_role(db, name: str, description: str | None = None, is_system: 
         if await curx.fetchone():
             raise DuplicateRoleError(name)
         cur = await db.execute("INSERT INTO roles (name, description, is_system) VALUES (?, ?, ?)", (name, description, 1 if is_system else 0))
-        commit = getattr(db, "commit", None)
-        if callable(commit):
-            await commit()
         rid = cur.lastrowid
+        # The caller's transaction owns commit and rollback.
         cur2 = await db.execute("SELECT id, name, description, COALESCE(is_system,0) FROM roles WHERE id = ?", (rid,))
         r = await cur2.fetchone()
         return {"id": r[0], "name": r[1], "description": r[2], "is_system": bool(r[3])}
@@ -74,9 +72,6 @@ async def delete_role(db, role_id: int) -> bool:
             await db.execute("DELETE FROM roles WHERE id = $1 AND COALESCE(is_system, FALSE) = FALSE", role_id)
         else:
             await db.execute("DELETE FROM roles WHERE id = ? AND COALESCE(is_system, 0) = 0", (role_id,))
-            commit = getattr(db, "commit", None)
-            if callable(commit):
-                await commit()
         return True
     except Exception as e:
         logger.error("Failed to delete role")
@@ -134,9 +129,6 @@ async def delete_tool_permission(db, full_name: str) -> bool:
             await db.execute("DELETE FROM permissions WHERE name = $1", full_name)
         else:
             await db.execute("DELETE FROM permissions WHERE name = ?", (full_name,))
-            commit = getattr(db, "commit", None)
-            if callable(commit):
-                await commit()
         return True
     except Exception as e:
         logger.error("Failed to delete tool permission")
@@ -159,9 +151,6 @@ async def ensure_permission(db, name: str, description: str, category: str = 'to
     r = await cur.fetchone()
     if not r:
         await db.execute("INSERT INTO permissions (name, description, category) VALUES (?, ?, ?)", (name, description, category))
-        commit = getattr(db, "commit", None)
-        if callable(commit):
-            await commit()
         cur = await db.execute("SELECT id, name, description, category FROM permissions WHERE name = ?", (name,))
         r = await cur.fetchone()
     return {"id": r[0], "name": r[1], "description": r[2], "category": r[3]}
@@ -175,16 +164,11 @@ async def grant_tool_permission_to_role(db, role_id: int, permission_name: str, 
             await db.execute("INSERT INTO role_permissions (role_id, permission_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", role_id, perm['id'])
             return perm
         await db.execute("INSERT OR IGNORE INTO role_permissions (role_id, permission_id) VALUES (?, ?)", (role_id, perm['id']))
-        commit = getattr(db, "commit", None)
-        if callable(commit):
-            await commit()
-        # Verify mapping
+        # Verify mapping within the active transaction.
         cur2 = await db.execute("SELECT 1 FROM role_permissions WHERE role_id = ? AND permission_id = ?", (role_id, perm['id']))
         exists = await cur2.fetchone()
         if not exists:
             await db.execute("INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?)", (role_id, perm['id']))
-            if callable(commit):
-                await commit()
         return perm
     except Exception as e:
         logger.error("Failed to grant tool permission to role")
@@ -205,9 +189,6 @@ async def revoke_tool_permission_from_role(db, role_id: int, permission_name: st
         if not r:
             return False
         await db.execute("DELETE FROM role_permissions WHERE role_id = ? AND permission_id = ?", (role_id, r[0]))
-        commit = getattr(db, "commit", None)
-        if callable(commit):
-            await commit()
         return True
     except Exception as e:
         logger.error("Failed to revoke tool permission from role")

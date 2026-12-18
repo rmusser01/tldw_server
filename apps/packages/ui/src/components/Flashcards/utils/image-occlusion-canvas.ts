@@ -37,10 +37,13 @@ export interface ImageOcclusionCanvasDeps {
   canvasToBlob?: (canvas: CanvasLike, mimeType: string, quality: number) => Promise<Blob>
 }
 
+export type ImageOcclusionMaskMode = "hide_one_guess_one" | "hide_all_guess_one"
+
 export interface GenerateImageOcclusionAssetsOptions {
   maxEdgePx?: number
   mimeType?: string
   quality?: number
+  maskMode?: ImageOcclusionMaskMode
   deps?: ImageOcclusionCanvasDeps
 }
 
@@ -190,9 +193,11 @@ const renderSourceBlob = async (
 
 const renderRegionVariantBlob = async (
   image: CanvasImageSource,
-  region: Pick<ImageOcclusionRenderableRegion, "x" | "y" | "width" | "height">,
+  region: ImageOcclusionRenderableRegion,
+  allRegions: ImageOcclusionRenderableRegion[],
   dimensions: { width: number; height: number },
   variant: "prompt" | "answer",
+  maskMode: ImageOcclusionMaskMode,
   mimeType: string,
   quality: number,
   deps: Required<ImageOcclusionCanvasDeps>
@@ -203,12 +208,23 @@ const renderRegionVariantBlob = async (
 
   drawBaseImage(context, image, dimensions)
   context.save()
+  if (maskMode === "hide_all_guess_one") {
+    for (const other of allRegions) {
+      if (other.id === region.id) continue
+      const otherRect = toPixelRect(other, dimensions)
+      context.fillStyle = "rgba(51, 65, 85, 0.96)"
+      context.strokeStyle = "rgba(226, 232, 240, 0.85)"
+      context.lineWidth = 2
+      context.fillRect(otherRect.x, otherRect.y, otherRect.width, otherRect.height)
+      context.strokeRect(otherRect.x, otherRect.y, otherRect.width, otherRect.height)
+    }
+  }
   if (variant === "prompt") {
-    context.fillStyle = "rgba(15, 23, 42, 0.78)"
-    context.strokeStyle = "rgba(255, 255, 255, 0.92)"
+    context.fillStyle = "rgba(15, 23, 42, 0.98)"
+    context.strokeStyle = "rgba(255, 255, 255, 0.96)"
     context.lineWidth = 3
   } else {
-    context.fillStyle = "rgba(250, 204, 21, 0.22)"
+    context.fillStyle = "rgba(250, 204, 21, 0.24)"
     context.strokeStyle = "rgba(250, 204, 21, 0.95)"
     context.lineWidth = 4
   }
@@ -227,6 +243,7 @@ export async function generateImageOcclusionAssets(
   const maxEdgePx = options.maxEdgePx ?? DEFAULT_MAX_EDGE_PX
   const mimeType = options.mimeType ?? DEFAULT_MIME_TYPE
   const quality = options.quality ?? DEFAULT_QUALITY
+  const maskMode: ImageOcclusionMaskMode = options.maskMode ?? "hide_one_guess_one"
   const deps: Required<ImageOcclusionCanvasDeps> = {
     loadImage: options.deps?.loadImage ?? defaultLoadImage,
     createCanvas: options.deps?.createCanvas ?? defaultCreateCanvas,
@@ -251,8 +268,10 @@ export async function generateImageOcclusionAssets(
         promptBlob: await renderRegionVariantBlob(
           loaded.image,
           region,
+          regions,
           dimensions,
           "prompt",
+          maskMode,
           mimeType,
           quality,
           deps
@@ -260,8 +279,10 @@ export async function generateImageOcclusionAssets(
         answerBlob: await renderRegionVariantBlob(
           loaded.image,
           region,
+          regions,
           dimensions,
           "answer",
+          maskMode,
           mimeType,
           quality,
           deps

@@ -1,4 +1,5 @@
 import type { WatchlistRun } from "@/types/watchlists"
+import { normalizeWatchlistRunStatus } from "../shared/runStatus"
 
 export const RUNS_CLIENT_FILTER_PAGE_SIZE = 200
 export const RUNS_CLIENT_FILTER_MAX_ITEMS = 5000
@@ -30,8 +31,23 @@ export interface FetchFilteredJobRunsResult {
   truncated: boolean
 }
 
-const normalizeStatus = (value: unknown): string =>
-  String(value || "").trim().toLowerCase()
+export const parseRunStatusFilterSet = (statusFilter: string): Set<string> =>
+  new Set(
+    String(statusFilter || "")
+      .split(",")
+      .map((token) => normalizeWatchlistRunStatus(token))
+      .filter(Boolean)
+  )
+
+export const matchesRunStatusFilter = (
+  runStatus: unknown,
+  statusFilter: string | null | undefined
+): boolean => {
+  if (!statusFilter) return true
+  const allowed = parseRunStatusFilterSet(statusFilter)
+  if (allowed.size === 0) return true
+  return allowed.has(normalizeWatchlistRunStatus(runStatus))
+}
 
 export const fetchFilteredJobRuns = async ({
   jobId,
@@ -41,7 +57,7 @@ export const fetchFilteredJobRuns = async ({
   fetchPage
 }: FetchFilteredJobRunsParams): Promise<FetchFilteredJobRunsResult> => {
   const filteredItems: WatchlistRun[] = []
-  const normalizedStatus = normalizeStatus(statusFilter)
+  const allowedStatuses = parseRunStatusFilterSet(statusFilter)
   const desiredCount = Math.max(1, currentPage) * Math.max(1, pageSize)
 
   let page = 1
@@ -62,7 +78,7 @@ export const fetchFilteredJobRuns = async ({
     const noMoreSource = !hasMoreFlag && (reachedBatchEnd || reachedKnownEnd)
 
     for (const run of batch) {
-      if (normalizeStatus(run.status) === normalizedStatus) {
+      if (allowedStatuses.has(normalizeWatchlistRunStatus(run.status))) {
         filteredItems.push(run)
       }
       if (filteredItems.length >= RUNS_CLIENT_FILTER_MAX_ITEMS) {

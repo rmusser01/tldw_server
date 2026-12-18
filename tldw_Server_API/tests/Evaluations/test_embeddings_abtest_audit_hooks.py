@@ -1,3 +1,5 @@
+from unittest.mock import AsyncMock
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -6,9 +8,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_unified import router as evals_router
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings, reset_settings
-import tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_embeddings_abtest as abtest_endpoints
-import tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_unified as evals_endpoints
-import tldw_Server_API.app.core.Evaluations.embeddings_abtest_service as abtest_service
+from tldw_Server_API.app.core.Evaluations import audit_adapter
 
 
 @pytest.mark.integration
@@ -22,18 +22,18 @@ def test_abtest_audit_hooks_emitted(monkeypatch, tmp_path):
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_db"))
     reset_settings()
 
-    calls = {"create": 0, "run": 0, "delete": 0, "export": 0}
+    audit = AsyncMock()
 
-    def _bump(key):
-        def _inner(*args, **kwargs):
-            calls[key] += 1
-        return _inner
+    async def resolve_audit_service(user_id: str) -> AsyncMock:
+        return audit
 
-    monkeypatch.setattr(abtest_endpoints, "log_evaluation_created", _bump("create"))
-    monkeypatch.setattr(abtest_endpoints, "log_run_started", _bump("run"))
-    monkeypatch.setattr(evals_endpoints, "log_evaluation_deleted", _bump("delete"))
-    monkeypatch.setattr(evals_endpoints, "log_evaluation_exported", _bump("export"))
-    monkeypatch.setattr(abtest_service, "cleanup_abtest_resources", lambda *args, **kwargs: {"abtests_deleted": 0})
+    monkeypatch.setattr(audit_adapter, "get_or_create_audit_service_for_user_id_optional", resolve_audit_service)
+
+    def assert_written(action: str) -> None:
+        audit.log_event.assert_awaited_once()
+        assert audit.log_event.await_args.kwargs["action"] == action
+        audit.flush.assert_awaited_once_with(raise_on_failure=True)
+        audit.reset_mock()
 
     app = FastAPI()
     app.include_router(evals_router, prefix="/api/v1")
@@ -63,7 +63,7 @@ def test_abtest_audit_hooks_emitted(monkeypatch, tmp_path):
         )
         assert created.status_code == 200, created.text
         test_id = created.json()["test_id"]
-        assert calls["create"] == 1
+        assert_written("evaluation_create")
 
         run_resp = client.post(
             f"/api/v1/evaluations/embeddings/abtest/{test_id}/run",
@@ -71,20 +71,20 @@ def test_abtest_audit_hooks_emitted(monkeypatch, tmp_path):
             headers=headers,
         )
         assert run_resp.status_code == 200, run_resp.text
-        assert calls["run"] == 1
+        assert_written("run_create")
 
         export_resp = client.get(
             f"/api/v1/evaluations/embeddings/abtest/{test_id}/export?format=json",
             headers=headers,
         )
         assert export_resp.status_code == 200, export_resp.text
-        assert calls["export"] == 1
+        assert_written("evaluation_export")
 
         delete_resp = client.delete(
             f"/api/v1/evaluations/embeddings/abtest/{test_id}",
             headers=headers,
         )
         assert delete_resp.status_code == 200, delete_resp.text
-        assert calls["delete"] == 1
+        assert_written("evaluation_delete")
 
     reset_settings()

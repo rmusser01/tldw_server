@@ -26,6 +26,9 @@ export type BundleImportResult = {
 };
 type BundleRequestScope = { configSnapshot: TldwConfig; abortSignal: AbortSignal };
 
+export const userBillingActionPath = (userId: number | "{user_id}", action: "override" | "credits") =>
+  `/api/v1/admin/billing/subscriptions/${userId}/${action}` as const;
+
 export const adminMethods = {
   // ── Admin Users & Roles ──
 
@@ -66,6 +69,20 @@ export const adminMethods = {
     return await bgRequest<{ message: string }>({
       path: `/api/v1/admin/users/${userId}`,
       method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+      ...options,
+    });
+  },
+
+  async securityUnlockAdminUser(
+    userId: number,
+    payload: { reason: string; admin_password?: string },
+    options?: { configSnapshot?: TldwConfig; abortSignal?: AbortSignal },
+  ): Promise<{ unlocked: boolean }> {
+    return await bgRequest<{ unlocked: boolean }>({
+      path: `/api/v1/admin/users/${userId}/security-unlock`,
+      method: "POST",
       headers: { "Content-Type": "application/json" },
       body: payload,
       ...options,
@@ -503,11 +520,13 @@ export const adminMethods = {
   },
 
   async listOrgs(params?: {
+    q?: string;
     search?: string;
     limit?: number;
     offset?: number;
   }, options?: { configSnapshot?: TldwConfig; abortSignal?: AbortSignal }): Promise<any> {
-    const query = buildQuery(params as Record<string, any>);
+    const { search, q = search, ...pagination } = params ?? {};
+    const query = buildQuery({ ...pagination, q });
     return await bgRequest<any>({
       path: `/api/v1/admin/orgs${query}`,
       method: "GET",
@@ -944,7 +963,7 @@ export const adminMethods = {
     payload: { plan_id: string; reason?: string },
   ): Promise<any> {
     return await bgRequest<any>({
-      path: `/api/v1/admin/billing/subscriptions/${userId}/override`,
+      path: userBillingActionPath(userId, "override"),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: payload,
@@ -956,7 +975,7 @@ export const adminMethods = {
     payload: { amount: number; reason?: string },
   ): Promise<any> {
     return await bgRequest<any>({
-      path: `/api/v1/admin/billing/subscriptions/${userId}/credits`,
+      path: userBillingActionPath(userId, "credits"),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: payload,

@@ -8,6 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
+from tldw_Server_API.app.core.AuthNZ.blocked_owners import PAUSE_EXEMPT_JOB_DOMAINS
+from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.migrations import ensure_jobs_tables
 from tldw_Server_API.app.core.Jobs.operations.contracts import (
     AcquireJobCommand,
@@ -75,6 +78,7 @@ def _command(
     priority_direction: str = "ASC",
     tie_break: str | None = None,
     single_update: bool = False,
+    excluded_owner_ids: tuple[str, ...] = (),
 ) -> AcquireJobCommand:
     return AcquireJobCommand(
         domain=domain,
@@ -88,6 +92,7 @@ def _command(
         priority_direction=priority_direction,
         tie_break=tie_break,
         single_update=single_update,
+        excluded_owner_ids=excluded_owner_ids,
     )
 
 
@@ -289,3 +294,73 @@ def test_chatbooks_implicit_ordering_scopes_future_jobs_to_owner(conn, scheduled
         conn, command=_command(domain="chatbooks", owner_user_id="owner"), now=NOW, counters_enabled=False
     )
     assert result.row["id"] == ready[expected_index]
+
+
+def _assert_blocked_owner_skipped(conn, single_update) -> None:
+    blocked = _insert_job(conn, uuid="blocked", owner_user_id="7", created_at="2026-01-01 00:00:00")
+    nobody = _insert_job(conn, uuid="nobody", owner_user_id=None, created_at="2026-01-01 00:00:01")
+    system = _insert_job(conn, uuid="system", owner_user_id="system", created_at="2026-01-01 00:00:02")
+    results = [
+        acquire_job(
+            conn,
+            command=_command(lease_id=f"l{i}", excluded_owner_ids=("7",), single_update=single_update),
+            counters_enabled=False,
+            now=NOW,
+        )
+        for i in range(3)
+    ]
+    assert [r.row["id"] for r in results[:2]] == [nobody, system]
+    assert results[2].no_transition_reason is NoTransitionReason.NO_ELIGIBLE_JOB
+    assert tuple(conn.execute("SELECT status, retry_count FROM jobs WHERE id = ?", (blocked,)).fetchone()) == ("queued", 0)
+
+
+def test_acquire_skips_a_blocked_owner_and_keeps_ownerless_jobs(conn) -> None:
+    _assert_blocked_owner_skipped(conn, single_update=False)
+
+
+def test_acquire_skip_holds_in_single_update_mode(conn) -> None:
+    _assert_blocked_owner_skipped(conn, single_update=True)
+
+
+@pytest.fixture()
+def manager(tmp_path) -> JobManager:
+    return JobManager(tmp_path / "jobs.db")  # the first positional argument is the SQLite path
+
+
+def _work(manager, owner, domain="acquire"):
+    return manager.create_job(domain=domain, queue="default", job_type="work", payload={}, owner_user_id=owner)
+
+
+def _claim(manager, domain="acquire"):
+    return manager.acquire_next_job(domain=domain, queue="default", lease_seconds=30, worker_id="w")
+
+
+def test_blocked_owners_older_job_does_not_hold_back_a_newer_one(manager, monkeypatch) -> None:
+    _work(manager, "7")
+    new = _work(manager, "8")
+    monkeypatch.setattr(blocked_owners, "blocked_owner_keys", lambda: ("7",))
+    assert _claim(manager)["id"] == new["id"]
+    assert _claim(manager) is None
+
+
+def test_job_of_an_unblocked_owner_is_claimed_with_its_retry_count_kept(manager, monkeypatch) -> None:
+    job = _work(manager, 7)  # an int, as reminders pass it
+    monkeypatch.setattr(blocked_owners, "blocked_owner_keys", lambda: ("7",))
+    assert _claim(manager) is None
+    monkeypatch.setattr(blocked_owners, "blocked_owner_keys", lambda: ())
+    claimed = _claim(manager)
+    assert (claimed["id"], claimed["retry_count"]) == (job["id"], 0)
+
+
+@pytest.mark.parametrize("domain", sorted(PAUSE_EXEMPT_JOB_DOMAINS))
+def test_administrator_domains_of_a_blocked_owner_still_run(manager, monkeypatch, domain) -> None:
+    job = _work(manager, "7", domain)
+    monkeypatch.setattr(blocked_owners, "blocked_owner_keys", lambda: ("7",))
+    assert _claim(manager, domain)["id"] == job["id"]
+
+
+def test_claim_claims_nothing_while_the_first_read_is_pending(manager, monkeypatch) -> None:
+    job = _work(manager, "8")
+    monkeypatch.setattr(blocked_owners, "blocked_owner_keys", lambda: None)
+    assert _claim(manager) is None
+    assert manager.get_job(job["id"])["status"] == "queued"

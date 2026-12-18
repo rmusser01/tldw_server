@@ -14,7 +14,9 @@ vi.mock("../PathScopesTab", () => ({
   PathScopesTab: () => <div>path scopes tab</div>
 }))
 vi.mock("../WorkspaceSetsTab", () => ({
-  WorkspaceSetsTab: () => <div>workspace sets tab</div>
+  WorkspaceSetsTab: ({focusSource, focusWorkspaceId}: {focusSource?: string; focusWorkspaceId?: string}) => (
+    <div>workspace sets tab <span>{focusSource} {focusWorkspaceId}</span></div>
+  )
 }))
 vi.mock("../SharedWorkspacesTab", () => ({
   SharedWorkspacesTab: () => <div>shared workspaces tab</div>
@@ -104,6 +106,11 @@ const renderMcpHubPage = (initialEntry = "/mcp-hub") =>
   )
 
 describe("McpHubPage", () => {
+  it("forwards the focused workspace from the Research Workspace handoff", () => {
+    renderMcpHubPage("/mcp-hub?workflow=workspaces&view=workspace-sets&workspace_id=last-workspace&source=research-workspace")
+    expect(screen.getByText("research-workspace last-workspace")).toBeTruthy()
+  })
+
   it("exposes one route-level semantic heading", () => {
     renderMcpHubPage()
 

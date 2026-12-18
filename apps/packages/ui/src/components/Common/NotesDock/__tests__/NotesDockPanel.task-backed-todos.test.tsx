@@ -135,11 +135,11 @@ const setupTaskBackedDockMock = (options: {
   let taskVersion = 5
   let activityDismissed = false
 
-  mockBgRequest.mockImplementation(async (request: { path?: string; method?: string; body?: any }) => {
+  mockBgRequest.mockImplementation(async (request: { path?: string; method?: string; body?: any; headers?: Record<string, string> }) => {
     const path = String(request.path || "")
     const method = String(request.method || "GET").toUpperCase()
 
-    if (path.startsWith("/api/v1/notes/?page=1")) {
+    if (path.startsWith("/api/v1/notes/?limit=")) {
       return { items: [{ id: 101, title: "Dock task note", content: noteContent, keywords: ["planning"], version: noteVersion }], pagination: { total_items: 1, total_pages: 1 } }
     }
 
@@ -217,8 +217,11 @@ const setupTaskBackedDockMock = (options: {
       return { tasks: [] }
     }
 
-    if (path.startsWith("/api/v1/notes/101?expected_version=") && method === "PUT") {
-      if (options.conflictOnSave) {
+    if (path === "/api/v1/notes/101" && method === "PUT" && request.headers?.["expected-version"] != null) {
+      // The server moved to v3 with someone else's line; only a save based on v3 lands.
+      if (options.conflictOnSave && request.headers?.["expected-version"] !== "3") {
+        noteVersion = 3
+        noteContent = "- [ ] Draft PRD\nedited elsewhere"
         const error = new Error("version mismatch") as Error & { status?: number }
         error.status = 409
         throw error
@@ -243,7 +246,7 @@ const openTaskBackedDockNote = async (overrides: Partial<NotesDockNote> = {}) =>
   useNotesDockStore.setState({ isOpen: true, notes: [], activeNoteId: null,
     position: { x: 24, y: 80 }, size: { width: 640, height: 520 } })
   render(<ConfigProvider theme={{ token: { motion: false } }}><NotesDockPanel /></ConfigProvider>)
-  await user.click(await screen.findByRole("button", { name: /^Dock task note -/ }))
+  await user.click(await screen.findByRole("button", { name: /^Dock task note Draft PRD\b/ }))
   await waitFor(() => expect(screen.getByRole("checkbox", { name: /Draft PRD/ })).toBeEnabled())
   await waitFor(() => expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({ path: expect.stringContaining("/api/v1/notes/tasks/activity") })))
   const row = useNotesDockStore.getState().notes.find((note) => note.id === 101)
@@ -339,13 +342,73 @@ describe("NotesDockPanel task-backed todos", () => {
     fireEvent.click(await screen.findByRole("checkbox", { name: /Draft PRD/ }))
     fireEvent.click(screen.getByRole("button", { name: "Update" }))
 
-    await waitFor(() => {
-      expect(stableMessageApi.error).toHaveBeenCalled()
-    })
+    expect(await screen.findByRole("alert", { name: "Note save status" })).toHaveTextContent("This note was changed in another tab or device")
     expect(mockBgRequest).not.toHaveBeenCalledWith(
       expect.objectContaining({ path: "/api/v1/notes/tasks/status" })
     )
     expect(dockContentEditor()).toHaveValue("- [x] Draft PRD\nlocal note")
+  })
+
+  const openDockConflictComparison = async () => {
+    setupTaskBackedDockMock({ conflictOnSave: true })
+    await openTaskBackedDockNote({
+      content: "- [ ] Draft PRD\nlocal note",
+      snapshot: { title: "Dock task note", content: "- [ ] Draft PRD", keywords: ["planning"], version: 2 },
+      isDirty: true
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Update" }))
+    const alert = await screen.findByRole("alert", { name: "Note save status" })
+    expect(stableMessageApi.error).not.toHaveBeenCalled()
+    fireEvent.click(within(alert).getByRole("button", { name: "Compare versions" }))
+    const dialog = await screen.findByRole("dialog", { name: "Compare conflicting versions" })
+    expect(await within(dialog).findAllByText("edited elsewhere")).not.toHaveLength(0)
+    return dialog
+  }
+
+  it("shows a dock save conflict in place and keeps your version over the server's (R2-XS-02)", async () => {
+    const dialog = await openDockConflictComparison()
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep my version" }))
+
+    await waitFor(() => expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/v1/notes/101",
+      method: "PUT",
+      headers: expect.objectContaining({ "expected-version": "3" }),
+      body: expect.objectContaining({ content: "- [ ] Draft PRD\nlocal note" })
+    })))
+    await waitFor(() => expect(screen.queryByRole("alert", { name: "Note save status" })).not.toBeInTheDocument())
+  })
+
+  it("does not overwrite a dock edit newer than the compared version", async () => {
+    const dialog = await openDockConflictComparison()
+    // The comparison showed v3. Another device saves v4 before the click.
+    const previous = mockBgRequest.getMockImplementation()!
+    let server = { id: 101, title: "Dock task note", content: "Unseen edit", version: 4 }
+    mockBgRequest.mockImplementation(async (request: BgRequestInit) => {
+      if (request.path !== "/api/v1/notes/101") return previous(request)
+      if (request.method === "PUT") {
+        if (request.headers?.["expected-version"] !== String(server.version)) {
+          throw Object.assign(new Error("version mismatch"), { status: 409 })
+        }
+        server = { ...server, content: String((request.body as { content: string }).content), version: 5 }
+      }
+      return server
+    })
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep my version" }))
+    await waitFor(() => expect(mockBgRequest.mock.calls.filter(([req]) => req.method === "PUT")).toHaveLength(2))
+    expect(server.content).toBe("Unseen edit")
+    expect(dockContentEditor()).toHaveValue("- [ ] Draft PRD\nlocal note")
+    expect(screen.getByRole("alert", { name: "Note save status" })).toBeInTheDocument()
+  })
+
+  it("takes the server's version from the dock conflict comparison (R2-XS-02)", async () => {
+    const dialog = await openDockConflictComparison()
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Use their version" }))
+
+    await waitFor(() => expect(dockContentEditor()).toHaveValue("- [ ] Draft PRD\nedited elsewhere"))
+    expect(screen.queryByRole("alert", { name: "Note save status" })).not.toBeInTheDocument()
   })
 
   it("shows agent task activity without overwriting a dirty dock note and can dismiss it", async () => {
@@ -451,7 +514,7 @@ const mountOwnedDock = () => render(
   <ConfigProvider theme={{ token: { motion: false } }}><NotesDockHost /></ConfigProvider>
 )
 const openOwnedDockNote = async (user: ReturnType<typeof userEvent.setup>, title = "Alpha", id = 101) => {
-  await user.click(await screen.findByRole("button", { name: new RegExp(`^${title} note -`) }))
+  await user.click(await screen.findByRole("button", { name: new RegExp(`^${title} note ${title}\\b`) }))
   await waitFor(() => expect(dockRow(id)?.isDirty, JSON.stringify({
     rows: useNotesDockStore.getState().notes.map((note) => ({ id: note.id, localId: note.localId })),
     activeNoteId: useNotesDockStore.getState().activeNoteId,
@@ -517,8 +580,8 @@ describe("Notes checkbox original ownership", () => {
     try {
       await act(async () => { mountOwnedDock() })
       await settleDock()
-      expect(screen.getByRole("button", { name: /^Alpha note -/ })).toBeEnabled()
-      expect(screen.getByRole("button", { name: /^Beta note -/ })).toBeEnabled()
+      expect(screen.getByRole("button", { name: /^Alpha note Alpha\b/ })).toBeEnabled()
+      expect(screen.getByRole("button", { name: /^Beta note Beta\b/ })).toBeEnabled()
       await act(async () => { await vi.advanceTimersByTimeAsync(250) })
       await settleDock()
       const initialLists = dockRequests().filter((request) => {
@@ -563,7 +626,7 @@ describe("Notes checkbox original ownership", () => {
     const user = userEvent.setup()
     mountOwnedDock()
     await user.click(await screen.findByRole("button", { name: "New note" }))
-    await user.type(screen.getByPlaceholderText("Note title..."), "New task note")
+    await user.type(screen.getByPlaceholderText("Title"), "New task note")
     await user.type(dockContentEditor(), "- [[ ] New task")
     await user.click(screen.getByRole("button", { name: "Save" }))
     await waitFor(() => expect(dockRow(103)?.isDirty).toBe(false))
@@ -609,7 +672,7 @@ describe("Notes checkbox original ownership", () => {
     await openOwnedDockNote(user)
     const retained = dockRow()
     await user.click(screen.getByRole("button", { name: "Close" }))
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Notes Dock" })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Quick note" })).not.toBeInTheDocument())
     if (foreign) changeDockAuthority("account", false)
     mockBgRequest.mockClear()
     act(() => useNotesDockStore.getState().setOpen(true))
@@ -630,7 +693,7 @@ describe("Notes checkbox original ownership", () => {
     mountOwnedDock()
     const gate = dockDeferred(undefined)
     dockScript = async (request, response) => { if (String(request.path) === "/api/v1/notes/101") await gate.promise; return response }
-    await user.click(await screen.findByRole("button", { name: /^Alpha note -/ }))
+    await user.click(await screen.findByRole("button", { name: /^Alpha note Alpha\b/ }))
     await waitFor(() => expect(dockRequests().some((request) => String(request.path) === "/api/v1/notes/101")).toBe(true))
     changeDockAuthority("server")
     await act(async () => gate.resolve(undefined))
@@ -642,12 +705,12 @@ describe("Notes checkbox original ownership", () => {
   it("captures Open intent before delayed principal lookup and account away-return", async () => {
     const user = userEvent.setup()
     mountOwnedDock()
-    await screen.findByRole("button", { name: /^Alpha note -/ })
+    await screen.findByRole("button", { name: /^Alpha note Alpha\b/ })
     const gate = dockDeferred({ id: 1, is_active: true })
     dockAuthority.currentUser.mockClear()
     dockAuthority.currentUser.mockImplementation(() => gate.promise)
     mockBgRequest.mockClear()
-    await user.click(screen.getByRole("button", { name: /^Alpha note -/ }))
+    await user.click(screen.getByRole("button", { name: /^Alpha note Alpha\b/ }))
     expect(dockAuthority.currentUser).toHaveBeenCalled()
     expect(dockRequests().filter((request) => String(request.path) === "/api/v1/notes/101")).toHaveLength(0)
     changeDockAuthority("account")
@@ -810,7 +873,7 @@ describe("Notes checkbox original ownership", () => {
   it("scopes archive list and search transport to the verified owner", async () => {
     const user = userEvent.setup()
     mountOwnedDock()
-    await screen.findByRole("button", { name: /^Alpha note -/ })
+    await screen.findByRole("button", { name: /^Alpha note Alpha\b/ })
     const listing = dockRequests().find((request) => String(request.path).startsWith("/api/v1/notes/?"))
     expect(listing).toBeDefined()
     if (listing) expectScopedDock(listing)
@@ -823,17 +886,17 @@ describe("Notes checkbox original ownership", () => {
 
   it("clears revoked archive results", async () => {
     mountOwnedDock()
-    await screen.findByRole("button", { name: /^Alpha note -/ })
+    await screen.findByRole("button", { name: /^Alpha note Alpha\b/ })
     changeDockAuthority("account", false)
     await act(async () => { await Promise.resolve() })
-    expect(screen.queryByRole("button", { name: /^Alpha note -/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /^Alpha note\b/ })).not.toBeInTheDocument()
     expect(dockRow()).toBeUndefined()
   })
 
   it.each(["account", "server"] as const)("rejects a live archive Open after %s changes during principal lookup", async (change) => {
     const user = userEvent.setup()
     mountOwnedDock()
-    const button = await screen.findByRole("button", { name: /^Alpha note -/ })
+    const button = await screen.findByRole("button", { name: /^Alpha note Alpha\b/ })
     const gate = dockDeferred({ id: 1, is_active: true })
     dockAuthority.currentUser.mockImplementation(() => gate.promise)
     mockBgRequest.mockClear()
@@ -870,7 +933,7 @@ describe("Notes checkbox original ownership", () => {
         await waitFor(() => expect(notice()).toHaveTextContent("Alpha note"))
       } else if (change === "account" || change === "server") {
         changeDockAuthority(change)
-        const refresh = within(screen.getByText("Archive").parentElement!).getAllByRole("button")[0]
+        const refresh = screen.getByRole("button", { name: "Refresh notes" })
         await waitFor(() => expect(refresh).toBeEnabled())
         await user.click(refresh)
         await openOwnedDockNote(user)

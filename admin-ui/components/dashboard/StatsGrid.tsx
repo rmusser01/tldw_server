@@ -107,18 +107,14 @@ const formatPercentage = (value: number | null): string => {
 const formatLatencyValue = (value: number | null): string =>
   formatLatency(value, { fallback: 'N/A', precision: 0 });
 
-const formatJobsSummary = (
-  activeJobs: number | null,
-  queuedJobs: number | null,
-  failedJobs: number | null
-): string => {
-  if (activeJobs === null || queuedJobs === null || failedJobs === null) return 'N/A';
-  return `${activeJobs} / ${queuedJobs} / ${failedJobs}`;
-};
-
 const formatLiveValue = (value: number | null): string => (
-  value === null ? 'unavailable' : `${value}`
+  value === null ? 'unavailable' : String(value)
 );
+
+const formatJobsSummary = (kpis: DashboardOperationalKpis): string =>
+  `Ready ${formatLiveValue(kpis.queuedJobs)}, scheduled ${formatLiveValue(kpis.scheduledJobs)}, ` +
+  `processing ${formatLiveValue(kpis.activeJobs)}, quarantined ${formatLiveValue(kpis.quarantinedJobs)}, ` +
+  `failed ${formatLiveValue(kpis.failedJobs)}`;
 
 const formatCompactNumber = (value: number): string => {
   if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(1)}B`;
@@ -148,7 +144,7 @@ const buildStatsLiveSummary = (
     `${storagePercentage.toFixed(0)} percent storage used, ` +
     `${cacheLabel}` +
     `error rate ${formatLiveValue(operationalKpis.errorRatePct)} percent, ` +
-    `queue depth ${formatLiveValue(operationalKpis.queueDepth)}.`;
+    `queue depth ${formatLiveValue(operationalKpis.queueDepth)} (ready and scheduled). ${formatJobsSummary(operationalKpis)}.`;
   if (realtimeStats) {
     return (
       base +
@@ -365,13 +361,10 @@ export const StatsGrid = ({
           </CardHeader>
           <CardContent className="space-y-1">
             <div className="text-2xl font-bold">
-              {formatJobsSummary(
-                operationalKpis.activeJobs,
-                operationalKpis.queuedJobs,
-                operationalKpis.failedJobs
-              )}
+              Queue depth {formatLiveValue(operationalKpis.queueDepth)}
             </div>
-            <p className="text-xs text-muted-foreground">active / queued / failed</p>
+            <p className="text-xs text-muted-foreground">Ready and scheduled jobs</p>
+            <p className="text-xs text-muted-foreground">{formatJobsSummary(operationalKpis)}</p>
             <TrendBadge
               trend={operationalKpis.queueDepthTrend}
               label="last refresh"

@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from loguru import logger
 
@@ -32,6 +33,12 @@ from Helper_Scripts.Deployment.production_preflight import (
     run_preflight_from_environment,
     validate_rendered_compose,
 )
+from tldw_Server_API.app.core.DB_Management.conversation_preference_restore_guard import (
+    POSTGRES_PREFERENCE_PROBE_ARGS,
+    PREFERENCE_RESTORE_BLOCKED,
+    SQLITE_PREFERENCE_PROBE,
+    postgres_archive_mentions_preferences,
+)
 
 _IMPORT_SMOKE = "import tldw_Server_API.app.main"
 _ARCHIVE_SCRIPT = """\
@@ -41,8 +48,12 @@ with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
     for name in sorted(os.listdir(root)):
         archive.add(os.path.join(root, name), arcname=name, recursive=True)
 """
-_RESTORE_APP_SCRIPT = """\
-import hashlib, os, shutil, sys, tarfile, tempfile
+_RESTORE_APP_SCRIPT = (
+    f"SQLITE_PREFERENCE_PROBE = {SQLITE_PREFERENCE_PROBE!r}\n"
+    f"PREFERENCE_RESTORE_BLOCKED = {PREFERENCE_RESTORE_BLOCKED!r}\n"
+) + """\
+import hashlib, os, shutil, sqlite3, sys, tarfile, tempfile
+from contextlib import closing
 from pathlib import Path, PurePosixPath
 
 source = Path(sys.argv[1])
@@ -79,6 +90,32 @@ def path_exists(path: Path) -> bool:
     '''Return whether a path or symlink occupies the destination.'''
 
     return path.exists() or path.is_symlink()
+
+def refuse_unmanaged_preferences(root: Path) -> None:
+    '''Inspect SQLite databases independently of their archive filename.'''
+
+    def walk_failed(error: OSError) -> None:
+        raise error
+
+    for directory, subdirs, names in os.walk(root, onerror=walk_failed):
+        if Path(directory) == data:
+            subdirs[:] = [name for name in subdirs if name != stage.name]
+        for name in names:
+            path = Path(directory) / name
+            canonical_chat_file = name.casefold() == "chachanotes.db"
+            if path.is_symlink() or not path.is_file():
+                if canonical_chat_file:
+                    raise RuntimeError("app-data SQLite restore target could not be verified")
+                continue
+            with path.open("rb") as stream:
+                header = stream.read(16)
+            if header != b"SQLite format 3\\x00":
+                if canonical_chat_file:
+                    raise RuntimeError("app-data SQLite restore target could not be verified")
+                continue
+            with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=0.5)) as connection:
+                if connection.execute(SQLITE_PREFERENCE_PROBE).fetchone() != (0,):
+                    raise RuntimeError(PREFERENCE_RESTORE_BLOCKED)
 
 def rollback_replacement() -> bool:
     '''Restore entries moved aside by an interrupted replacement.'''
@@ -150,6 +187,8 @@ try:
     for target, member in sorted(directory_metadata, key=lambda item: len(item[0].parts), reverse=True):
         apply_metadata(target, member)
 
+    refuse_unmanaged_preferences(new)
+    refuse_unmanaged_preferences(data)
     replacement_started = True
     for entry in sorted(data.iterdir(), key=lambda path: path.name):
         if entry == stage:
@@ -399,6 +438,22 @@ def _compose_prefix(config: DeploymentConfig) -> tuple[str, ...]:
         str(config.env_file),
         "-f",
         str(config.compose_file),
+    )
+
+
+def _compose_postgres_tool(
+    config: DeploymentConfig, tool: str, *args: str, connect: bool = True
+) -> tuple[str, ...]:
+    command = (
+        *_compose_prefix(config), "exec", "-T", "postgres", "env", "-u", "PGHOSTADDR", "-u", "PGSERVICE",
+        "-u", "PGSERVICEFILE", "-u", "PGOPTIONS", tool, *args,
+    )
+    if not connect:
+        return command
+    # Back up and restore the server in this service, never an ambient libpq address.
+    return (
+        *command, "--host", "/var/run/postgresql", "--port", "5432", "--username", config.values["POSTGRES_USER"],
+        "--dbname", f"postgresql:///{quote(config.values['POSTGRES_DB'], safe='')}",
     )
 
 
@@ -693,19 +748,7 @@ def deploy(
     redis_path = snapshot / "redis.rdb"
     app_path = snapshot / "app-data.tar"
 
-    pg_dump_argv = (
-        *compose,
-        "exec",
-        "-T",
-        "postgres",
-        "pg_dump",
-        "--format=custom",
-        "--no-owner",
-        "--username",
-        config.values["POSTGRES_USER"],
-        "--dbname",
-        config.values["POSTGRES_DB"],
-    )
+    pg_dump_argv = _compose_postgres_tool(config, "pg_dump", "--format=custom", "--no-owner", "--no-password")
     active_stream_runner = stream_runner
     if active_stream_runner is None and runner is default_command_runner:
         active_stream_runner = default_streaming_command_runner
@@ -936,25 +979,31 @@ def rollback(
         (*compose, "up", "-d", "--wait", "postgres"),
         env=env,
     )
+    postgres_archive = _read_verified_bytes(*artifacts["postgresql"])
+    listing = _run_gate(
+        runner, "PostgreSQL restore archive inspection", _compose_postgres_tool(config, "pg_restore", "--list", connect=False),
+        env=env, input_bytes=postgres_archive,
+    )
+    protected_archive = postgres_archive_mentions_preferences(listing.stdout.decode("utf-8", errors="replace"))
+    if protected_archive is None:
+        raise DeploymentError("PostgreSQL restore archive could not be verified")
+    if protected_archive:
+        raise DeploymentError(PREFERENCE_RESTORE_BLOCKED)
+    catalog = _run_gate(
+        runner, "PostgreSQL restore target inspection",
+        _compose_postgres_tool(config, "psql", *POSTGRES_PREFERENCE_PROBE_ARGS),
+        env=env,
+    ).stdout.strip()
+    if catalog not in {b"t", b"f"}:
+        raise DeploymentError("PostgreSQL restore target could not be verified")
+    if catalog == b"t":
+        raise DeploymentError(PREFERENCE_RESTORE_BLOCKED)
     _run_gate(
         runner,
         "PostgreSQL restore",
-        (
-            *compose,
-            "exec",
-            "-T",
-            "postgres",
-            "pg_restore",
-            "--clean",
-            "--if-exists",
-            "--no-owner",
-            "--username",
-            config.values["POSTGRES_USER"],
-            "--dbname",
-            config.values["POSTGRES_DB"],
-        ),
+        _compose_postgres_tool(config, "pg_restore", "--clean", "--if-exists", "--no-owner", "--no-password"),
         env=env,
-        input_bytes=_read_verified_bytes(*artifacts["postgresql"]),
+        input_bytes=postgres_archive,
     )
     _run_gate(
         runner,

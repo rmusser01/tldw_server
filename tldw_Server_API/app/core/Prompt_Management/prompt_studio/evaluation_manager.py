@@ -15,7 +15,6 @@ from ....core.Chat.streaming_utils import sanitized_provider_stream_exception
 from ....core.exceptions import LLMQuotaExceededError
 from ....core.LLM_Calls.adapter_utils import (
     ensure_app_config,
-    get_adapter_or_raise,
     normalize_provider,
     resolve_provider_api_key_from_config,
     resolve_provider_model,
@@ -27,6 +26,7 @@ from ....core.Provider_Credentials.provider_credential_runtime import (
     is_runtime_issued_provider_call_credentials,
 )
 from ....core.testing import is_test_mode
+from .gateway_call import call_prompt_studio_llm
 from .test_runner import TestRunner
 
 
@@ -106,7 +106,7 @@ class EvaluationManager:
         }
         if provider_credentials is not None:
             request[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = provider_credentials
-        response = get_adapter_or_raise(provider_name).chat(request, timeout=timeout)
+        response = call_prompt_studio_llm(provider_name, request, timeout=timeout)
         return TestRunner._extract_response_text(response)
 
     async def run_evaluation_with_existing_record(
@@ -232,8 +232,11 @@ class EvaluationManager:
                     provider_credentials=provider_credentials,
                     on_provider_success=on_provider_success,
                 )
-                score = float((run_result.get("scores") or {}).get("aggregate_score", 0.0))
-                passed = score >= 0.5
+                scores = run_result.get("scores") or {}
+                reviewed_unscored = bool(scores.get("grading_mode")) and scores.get("aggregate_score") is None
+                score = None if reviewed_unscored else float(scores.get("aggregate_score", 0.0))
+                sample_error = bool((run_result.get("scores") or {}).get("sample_error"))
+                passed = None if score is None else score >= 0.5 and not sample_error
                 run_id = run_result.get("id")
                 if isinstance(run_id, int):
                     test_run_ids.append(run_id)
@@ -246,13 +249,14 @@ class EvaluationManager:
                         "actual": run_result.get("actual") or {},
                         "score": score,
                         "passed": passed,
+                        **({"sample_error": True} if sample_error else {}),
                     }
                 )
                 _log.debug(
                     "PS evaluation.exec.test_done test_case_id={} duration_ms={} score={} passed={}",
                     test_id,
                     int((time.perf_counter() - t_case0) * 1000),
-                    round(score, 4),
+                    round(score, 4) if score is not None else None,
                     passed,
                 )
             except LLMQuotaExceededError as refusal:
@@ -283,22 +287,26 @@ class EvaluationManager:
                             "error": str(safe_error),
                             "error_code": safe_error.code,
                         },
-                        "score": 0.0,
-                        "passed": False,
+                        "score": None if test_case.get("grading_mode") else 0.0,
+                        "passed": None if test_case.get("grading_mode") else False,
                     }
                 )
 
         passed_count = sum(1 for r in results if bool(r.get("passed")))
         total = len(results)
-        avg_score = (sum(float(r.get("score", 0.0)) for r in results) / total) if total else 0.0
+        # A refused case is a sample error: out of the average, like any failed model call.
+        graded_total = sum(r.get("score") is not None for r in results)
+        scored = [r for r in results if not r.get("sample_error") and r.get("score") is not None]
+        avg_score = sum(r["score"] for r in scored) / len(scored) if scored else (None if total and not graded_total else 0.0)
         duration_ms = int((time.perf_counter() - t0) * 1000)
 
         aggregate_metrics = {
             "average_score": avg_score,
             "total_tests": total,
             "passed": passed_count,
-            "failed": total - passed_count,
-            "pass_rate": (passed_count / total) if total else 0.0,
+            "failed": graded_total - passed_count,
+            **({"unscored": total - graded_total} if graded_total < total else {}),
+            "pass_rate": (passed_count / graded_total) if graded_total else (None if total else 0.0),
         }
 
         self.db.update_evaluation(
@@ -315,7 +323,7 @@ class EvaluationManager:
             "PS evaluation.exec.done total_tests={} passed={} avg_score={} duration_ms={}",
             total,
             passed_count,
-            round(avg_score, 3),
+            round(avg_score, 3) if avg_score is not None else None,
             duration_ms,
         )
 
@@ -347,6 +355,7 @@ class EvaluationManager:
         on_provider_success: Callable[[], Awaitable[None]] | None = None,
         name: str | None = None,
         description: str | None = None,
+        model_configs: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Create and run an evaluation asynchronously."""
         prompt = self.db.get_prompt(prompt_id)
@@ -356,7 +365,7 @@ class EvaluationManager:
         evaluation_record = self.db.create_evaluation(
             prompt_id=prompt_id,
             project_id=prompt.get("project_id"),
-            model_configs={
+            model_configs=model_configs if model_configs is not None else {
                 "provider": provider,
                 "model": model,
                 "temperature": temperature,
@@ -527,22 +536,20 @@ class EvaluationManager:
         if not evaluations:
             return {"error": "No evaluations found"}
 
-        # Compare metrics
+        # A manual-only evaluation has no measured score and cannot win a comparison.
+        graded = [e for e in evaluations if (e.get("aggregate_metrics") or {}).get("average_score") is not None]
         comparison = {
             "evaluations": evaluations,
             "metrics_comparison": {
                 "average_scores": [
-                    e.get("aggregate_metrics", {}).get("average_score", 0)
+                    (e.get("aggregate_metrics") or {}).get("average_score")
                     for e in evaluations
                 ],
                 "pass_rates": [
-                    e.get("aggregate_metrics", {}).get("pass_rate", 0)
+                    (e.get("aggregate_metrics") or {}).get("pass_rate")
                     for e in evaluations
                 ],
-                "best_performer": max(
-                    evaluations,
-                    key=lambda e: e.get("aggregate_metrics", {}).get("average_score", 0)
-                )["id"] if evaluations else None
+                "best_performer": max(graded, key=lambda e: e["aggregate_metrics"]["average_score"])["id"] if graded else None
             }
         }
 

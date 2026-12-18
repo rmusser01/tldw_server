@@ -44,7 +44,7 @@ BASE = "/api/v1/notes"
 def api(request, client, sync_service, monkeypatch):
     sync_service.adapters = default_sync_v2_registry()
     if not request.param:
-        monkeypatch.setattr(endpoint, "get_active_server_origin_sync_service_for_user", lambda _: None)
+        monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user", lambda _: None)
     return client, request.param
 
 
@@ -593,7 +593,7 @@ def test_bulk_lost_ack_is_immutable_and_rejects_changed_input(api, monkeypatch):
 
 
 def test_inactive_receipt_rejects_retry_with_provenance_removed(client, monkeypatch):
-    monkeypatch.setattr(endpoint, "get_active_server_origin_sync_service_for_user", lambda _: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user", lambda _: None)
     body = {"title": "First", "content": "Body", "knowledge_provenance": PAYLOAD, "expected_provenance_version": 0}
     headers = {"Idempotency-Key": "remove-provenance"}
     saved = client.post(BASE + "/", json=body, headers=headers)
@@ -609,7 +609,7 @@ def test_inactive_rest_receipt_rolls_back_organization_then_replays_after_reopen
 ):
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 
-    monkeypatch.setattr(endpoint, "get_active_server_origin_sync_service_for_user", lambda _: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user", lambda _: None)
     store = chacha_db.note_provenance_store
     original = store.complete_receipt
 
@@ -684,7 +684,7 @@ def test_acknowledgment_replay_cannot_bypass_read_policy(client, sync_service, m
 
 @pytest.mark.parametrize("strategy", ["create_copy", "overwrite"])
 def test_inactive_import_lost_ack_replays_before_duplicate_or_child_checks(client, monkeypatch, strategy):
-    monkeypatch.setattr(endpoint, "get_active_server_origin_sync_service_for_user", lambda _: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user", lambda _: None)
     row = {
         "title": "Imported",
         "content": "Body",
@@ -736,7 +736,7 @@ def test_lost_retained_restore_ack_uses_original_parent_child_pair(api):
 def test_inactive_owner_receipts_and_created_ids_are_independent(client, chacha_db, monkeypatch, sourced):
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
-    monkeypatch.setattr(endpoint, "get_active_server_origin_sync_service_for_user", lambda _: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user", lambda _: None)
     body = {"title": "Owner", "content": "Body", "knowledge_provenance": PAYLOAD, "expected_provenance_version": 0}
     if not sourced:
         body.pop("knowledge_provenance")
@@ -985,7 +985,7 @@ def test_reads_fence_committed_child_ahead_of_rolled_back_applied_head(client, s
 def test_inactive_keyed_create_replays_original_ack_after_edit(client, chacha_db, monkeypatch, sourced, organized):
     from uuid import uuid4
 
-    monkeypatch.setattr(endpoint, "get_active_server_origin_sync_service_for_user", lambda _: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user", lambda _: None)
     body: dict[str, Any] = {"id": str(uuid4()), "title": "Original", "content": "Original body"}
     if sourced:
         body.update(knowledge_provenance=PAYLOAD, expected_provenance_version=0)
@@ -1015,7 +1015,7 @@ def test_inactive_keyed_create_replays_original_ack_after_edit(client, chacha_db
 def test_inactive_unkeyed_plain_create_keeps_duplicate_id_conflict(client, monkeypatch):
     from uuid import uuid4
 
-    monkeypatch.setattr(endpoint, "get_active_server_origin_sync_service_for_user", lambda _: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user", lambda _: None)
     body = {"id": str(uuid4()), "title": "Plain", "content": "Body"}
     assert client.post(BASE + "/", json=body).status_code == 201
     assert client.post(BASE + "/", json=body).status_code == 409
@@ -1024,7 +1024,7 @@ def test_inactive_unkeyed_plain_create_keeps_duplicate_id_conflict(client, monke
 @pytest.mark.parametrize("method", ["put", "patch"])
 @pytest.mark.parametrize("organized", [False, True])
 def test_inactive_keyed_plain_update_replays_exact_ack(client, chacha_db, monkeypatch, method, organized):
-    monkeypatch.setattr(endpoint, "get_active_server_origin_sync_service_for_user", lambda _: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user", lambda _: None)
     saved = client.post(BASE + "/", json={"title": "Plain", "content": "Before"}).json()
     path = BASE + "/" + saved["id"]
     body: dict[str, Any] = {"content": "Accepted"}
@@ -1049,7 +1049,7 @@ def test_inactive_keyed_plain_update_replays_exact_ack(client, chacha_db, monkey
 def test_inactive_keyed_plain_batch_replays_exact_ack(client, chacha_db, monkeypatch, route):
     from uuid import uuid4
 
-    monkeypatch.setattr(endpoint, "get_active_server_origin_sync_service_for_user", lambda _: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user", lambda _: None)
     row = {"id": str(uuid4()), "title": "Plain batch", "content": "Original", "keywords": ["Atomic"]}
     body = (
         {"notes": [row]}
@@ -1122,3 +1122,30 @@ def test_local_provenance_save_refuses_non_object_ack_without_committing(chacha_
             load_result=invalid_ack,
         )
     assert chacha_db.get_note_by_id("invalid-ack") is None
+
+
+def test_research_placement_evidence_and_body_commit_together(client, sync_service, chacha_db, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.chacha import research_quick_notes as placement
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+
+    sync_service.adapters = default_sync_v2_registry()
+    chacha_db.workspace_store.upsert_workspace("desk", "Desk")
+    body = {"title": "Original", "content": "Retained", "knowledge_provenance": PAYLOAD,
+            "expected_provenance_version": 0, "research_workspace_id": "desk", "research_workspace_tags": ["first"]}
+    first = client.post(BASE + "/", headers={"Idempotency-Key": "create-workspace-pair"}, json=body)
+    assert first.is_success, first.text
+    note = first.json()
+    assert note["knowledge_provenance"] == PAYLOAD and note["research_workspace_link"]["tags"] == ["first"]
+
+    def conflict(*args, **kwargs):
+        raise ConflictError("Newer shared tags")
+
+    monkeypatch.setattr(placement.tags_store, "propagate", conflict)
+    path = BASE + "/" + note["id"]
+    second = client.put(path, headers={"expected-version": "1", "Idempotency-Key": "edit-workspace-pair"},
+                        json={"content": "Discard", "research_workspace_id": "desk", "research_workspace_tags": ["later"],
+                              "expected_workspace_link_version": 1, "expected_provenance_version": 1,
+                              "knowledge_provenance": {"origin": "reviewed_sources"}})
+    assert second.status_code == 409, second.text
+    current = client.get(path).raise_for_status().json()
+    assert current["content"] == "Retained" and current["version"] == 1 and current["knowledge_provenance"] == PAYLOAD

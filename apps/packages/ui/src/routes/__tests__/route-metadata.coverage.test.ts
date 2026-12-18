@@ -47,6 +47,7 @@ const AUDITED_ROOT_ROUTES = [
   "/media-trash",
   "/items",
   "/collections",
+  "/personal-collections",
   "/reading",
   "/notes",
   "/shared",
@@ -89,9 +90,9 @@ const AUDITED_ROOT_ROUTES = [
 ] as const
 
 describe("route metadata coverage", () => {
-  it("tracks the audited 76-route bootstrap set explicitly", () => {
+  it("tracks the audited root routes explicitly", () => {
     expect(AUDITED_ROOT_ROUTE_PATHS).toEqual(AUDITED_ROOT_ROUTES)
-    expect(AUDITED_ROOT_ROUTE_PATHS).toHaveLength(76)
+    expect(AUDITED_ROOT_ROUTE_PATHS).toHaveLength(77)
   })
 
   it("defines metadata for every audited root route", () => {

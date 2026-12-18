@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RouteRedirect } from '@web/components/navigation/RouteRedirect';
 import PrivilegesRedirectPage from '@web/pages/privileges';
+import MediaItemRedirectPage from '@web/pages/media/[id]/view';
 
 const mockReplace = vi.fn();
 const mockPrefetch = vi.fn().mockResolvedValue(undefined);
@@ -11,6 +12,8 @@ const mockTrackRouteAliasRedirect = vi.fn().mockResolvedValue(undefined);
 const mockRouter = {
   asPath: '/search?q=rag#examples',
   pathname: '/search',
+  isReady: true,
+  query: {} as { id?: string | string[] },
   prefetch: mockPrefetch,
   replace: mockReplace,
 };
@@ -38,8 +41,37 @@ describe('RouteRedirect telemetry', () => {
     mockPrefetch.mockResolvedValue(undefined);
     mockTrackRouteAliasRedirect.mockReset();
     mockTrackRouteAliasRedirect.mockResolvedValue(undefined);
+    mockRouter.isReady = true;
+    mockRouter.query = {};
     mockRouter.asPath = '/search?q=rag#examples';
     mockRouter.pathname = '/search';
+  });
+
+  it('waits for the resolved legacy media ID before replacing the URL', async () => {
+    mockRouter.asPath = '/media/00123/view?unused=true#old';
+    mockRouter.pathname = '/media/[id]/view';
+    mockRouter.isReady = false;
+    const { rerender } = render(<MediaItemRedirectPage />);
+    expect(mockReplace).not.toHaveBeenCalled();
+    mockRouter.query = { id: '00123' };
+    mockRouter.isReady = true;
+    rerender(<MediaItemRedirectPage />);
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/media?id=123'));
+    expect(screen.getByTestId('route-redirect-open-updated-page')).toHaveAttribute('href', '/media?id=123');
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { id: undefined },
+    { id: '' },
+    { id: 'not-an-id' },
+    { id: '0' },
+    { id: ['12', '13'] },
+  ])('recovers to the library for an invalid legacy media ID ($id)', async ({ id }) => {
+    mockRouter.query = { id };
+    render(<MediaItemRedirectPage />);
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/media'));
+    expect(mockReplace).toHaveBeenCalledTimes(1);
   });
 
   it('tracks alias redirect payload before navigation', async () => {

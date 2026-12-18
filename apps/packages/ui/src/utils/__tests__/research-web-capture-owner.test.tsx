@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react"
-import { beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { webcrypto } from "node:crypto"
 import { useResearchWebCapture } from "../use-research-web-capture"
 import {
@@ -30,7 +30,7 @@ const config = () => ({
     mocks.mode === "multi-user"
       ? `fixture.${btoa(JSON.stringify({ sub: mocks.principal }))}.signature`
       : undefined,
-  orgId: "org-test"
+  orgId: 42
 })
 vi.mock("@/utils/safe-storage", async (original) => ({
   ...(await original<typeof import("@/utils/safe-storage")>()),
@@ -92,6 +92,9 @@ const deferred = <T,>() => {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.stubGlobal("navigator", Object.create(window.navigator, {
+    locks: { value: { request: vi.fn((_key: string, work: () => Promise<unknown>) => work()) } }
+  }))
   Object.defineProperty(globalThis, "crypto", {
     value: webcrypto,
     configurable: true
@@ -120,6 +123,7 @@ beforeEach(() => {
     selectedSourceFolderIds: []
   })
 })
+afterEach(() => vi.unstubAllGlobals())
 it.each(["single-user", "multi-user"] as const)(
   "real %s snapshot is compatible with the unchanged public owner and explicit extraction",
   async (mode) => {

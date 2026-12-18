@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from fastapi.routing import APIRoute
 
+import tldw_Server_API.app.core.config as _config
 from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
 from tldw_Server_API.tests.helpers.app_main_state import reload_app_main
@@ -54,7 +55,7 @@ def _override_user(admin=False, uid="u1"):
 async def test_backpressure_ignores_default_local_redis_when_redis_disabled(monkeypatch):
     """Disabled Redis config must not let a stray localhost Redis block embeddings."""
 
-    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as ep
+    import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
     import redis.asyncio as aioredis
 
@@ -66,14 +67,14 @@ async def test_backpressure_ignores_default_local_redis_when_redis_disabled(monk
     monkeypatch.delenv("REDIS_URL", raising=False)
     monkeypatch.delenv("EMBEDDINGS_REDIS_URL", raising=False)
     monkeypatch.setenv("EMB_BACKPRESSURE_MAX_AGE_SECONDS", "0.1")
-    monkeypatch.setitem(ep.settings, "REDIS_ENABLED", False)
-    monkeypatch.setitem(ep.settings, "REDIS_URL", "redis://localhost:6379/0")
+    monkeypatch.setitem(_config.settings, "REDIS_ENABLED", False)
+    monkeypatch.setitem(_config.settings, "REDIS_URL", "redis://localhost:6379/0")
     monkeypatch.setattr(aioredis, "from_url", fake_from_url)
 
     user = User(id="u1", username="u1", email="u1@example.test", is_active=True, is_admin=False)
     request = SimpleNamespace(state=SimpleNamespace())
 
-    assert await ep._check_backpressure_and_quotas(request, user) is None
+    assert await emb_requests._check_backpressure_and_quotas(request, user) is None
 
 
 @pytest.mark.asyncio
@@ -81,7 +82,7 @@ async def test_backpressure_ignores_default_local_redis_when_redis_disabled(monk
 async def test_backpressure_respects_settings_redis_disabled_when_env_url_exists(monkeypatch):
     """Explicit settings REDIS_ENABLED=False wins over ambient Redis URL env vars."""
 
-    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as ep
+    import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
     import redis.asyncio as aioredis
 
@@ -93,13 +94,13 @@ async def test_backpressure_respects_settings_redis_disabled_when_env_url_exists
     monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
     monkeypatch.delenv("EMBEDDINGS_REDIS_URL", raising=False)
     monkeypatch.setenv("EMB_BACKPRESSURE_MAX_AGE_SECONDS", "0.1")
-    monkeypatch.setitem(ep.settings, "REDIS_ENABLED", False)
+    monkeypatch.setitem(_config.settings, "REDIS_ENABLED", False)
     monkeypatch.setattr(aioredis, "from_url", fake_from_url)
 
     user = User(id="u1", username="u1", email="u1@example.test", is_active=True, is_admin=False)
     request = SimpleNamespace(state=SimpleNamespace())
 
-    assert await ep._check_backpressure_and_quotas(request, user) is None
+    assert await emb_requests._check_backpressure_and_quotas(request, user) is None
 
 
 @pytest.mark.unit
@@ -127,7 +128,7 @@ def test_backpressure_by_age_returns_429(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_tenant_quota_429(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as ep
+    import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
     fake = FakeRedisBP(depth=0, age_first_ms=0)
@@ -154,8 +155,8 @@ async def test_tenant_quota_429(monkeypatch):
     request = SimpleNamespace(state=SimpleNamespace())
 
     try:
-        assert await ep._check_backpressure_and_quotas(request, user) is None
-        second = await ep._check_backpressure_and_quotas(request, user)
+        assert await emb_requests._check_backpressure_and_quotas(request, user) is None
+        second = await emb_requests._check_backpressure_and_quotas(request, user)
     finally:
         reset_settings()  # later tests rebuild settings from the restored env
 
@@ -169,17 +170,17 @@ async def test_tenant_quota_fails_closed_when_redis_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Embeddings tenant quota returns 503 when Redis quota state is unavailable."""
-    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as ep
+    import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
     async def _redis_unavailable() -> None:
         """Simulate quota Redis being unavailable."""
         raise RuntimeError("redis unavailable")
 
-    monkeypatch.setattr(ep, "_is_embeddings_backpressure_redis_enabled", lambda: False)
-    monkeypatch.setattr(ep, "_tenant_rps_runtime", lambda: 1)
-    monkeypatch.setattr(ep, "_should_enforce_tenant_rps", lambda _request: True)
-    monkeypatch.setattr(ep, "_get_redis_client", _redis_unavailable)
+    monkeypatch.setattr(emb_requests, "_is_embeddings_backpressure_redis_enabled", lambda: False)
+    monkeypatch.setattr(emb_requests, "_tenant_rps_runtime", lambda: 1)
+    monkeypatch.setattr(emb_requests, "_should_enforce_tenant_rps", lambda _request: True)
+    monkeypatch.setattr(emb_requests, "_get_redis_client", _redis_unavailable)
 
     user = User(
         id="tenant1",
@@ -190,7 +191,7 @@ async def test_tenant_quota_fails_closed_when_redis_unavailable(
     )
     request = SimpleNamespace(state=SimpleNamespace())
 
-    result = await ep._check_backpressure_and_quotas(request, user)
+    result = await emb_requests._check_backpressure_and_quotas(request, user)
 
     assert result is not None
     assert result.status_code == 503

@@ -56,7 +56,8 @@ def apply_media_change(
         }
 
     create_result = get_media_repository(media_db).add_media_with_keywords(
-        url=f"ingestion://{relative_path or 'document'}",
+        url=(f"ingestion-source://{change['source_id']}/{relative_path}" if change.get("source_id") is not None
+             else f"ingestion://{relative_path or 'document'}"),
         title=_title_from_relative_path(relative_path),
         media_type="document",
         content=text,
@@ -65,6 +66,7 @@ def apply_media_change(
         analysis_content=analysis_content,
         safe_metadata=safe_metadata,
         overwrite=False,
+        **({"deduplicate_content": False} if change.get("source_id") is not None else {}),
     )
     media_id = create_result[0] if isinstance(create_result, tuple) else create_result
     return {"action": "created", "media_id": int(media_id)}

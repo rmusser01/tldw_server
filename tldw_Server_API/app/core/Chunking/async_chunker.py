@@ -9,6 +9,7 @@ import copy
 from collections import OrderedDict
 from collections.abc import AsyncGenerator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -21,6 +22,7 @@ from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
 from .base import ChunkerConfig, ChunkResult
 from .chunker import Chunker
 from .exceptions import InvalidInputError
+from .streaming import SourceChunkStream
 from .templates import TemplateManager
 from .utils.metrics import get_metrics
 
@@ -227,14 +229,10 @@ class AsyncChunker:
             Text chunks as they are generated
 
         Notes:
-            Streaming overlap and boundary behavior is method-aware (e.g.,
-            `words` vs `sentences`) and may withhold the final chunk per
-            buffer. See “Streaming Overlap Semantics” in
-            tldw_Server_API/app/core/Chunking/README.md for reassembly and
-            deduplication guidance.
+            Fixed characters, ordinary words and paragraphs stream complete windows.
+            Context-sensitive methods use the complete input within max_text_size.
+            See the Chunking README for limits and final-window behavior.
         """
-        buffer = ""
-        overlap_buffer = ""
         max_size_raw = max_size if max_size is not None else self.config.default_max_size
         try:
             max_size_value = int(max_size_raw)
@@ -256,110 +254,41 @@ class AsyncChunker:
         base_method = method if method is not None else self.config.default_method.value
         normalized_method = Chunker._normalize_method_argument(base_method)
         method_name = normalized_method or str(base_method)
-        method_lower = method_name.lower()
-        language = options.get('language') or self.config.language
-        language_lower = str(language or "").lower()
-        space_delimited_methods = {
-            'words', 'sentences', 'paragraphs', 'semantic', 'tokens',
-            'propositions', 'structure_aware', 'code', 'fixed_size',
-        }
-        languages_no_space = {'zh', 'zh-cn', 'zh-tw', 'ja', 'th'}
-        ws_chars = (' ', '\t', '\n', '\r', '\v', '\f')
-
-        def _needs_space_separator(prefix: str, suffix: str) -> bool:
-            if not prefix or not suffix:
-                return False
-            if suffix[0].isspace() or prefix.endswith(ws_chars):
-                return False
-            if language_lower in languages_no_space:
-                return False
-            return method_lower == 'words' or method_lower in space_delimited_methods
-
-        def _should_withhold_last_chunk() -> bool:
-            """Whether to carry the final chunk forward instead of emitting it immediately."""
-            if overlap_size <= 0:
-                return False
-            return method_lower != 'words'
-
-        withhold_last = _should_withhold_last_chunk()
-
-        def _coerce_overlap_value(value: Any) -> str:
-            """Ensure overlap carry-over stays textual even for structured chunks."""
-            if isinstance(value, str):
-                return value
-            if isinstance(value, dict):
-                text_val = value.get('text') or value.get('content')
-                if isinstance(text_val, str):
-                    return text_val
-            try:
-                return str(value) if value is not None else ""
-            except Exception:
-                return ""
-
-        async for text_piece in text_stream:
-            buffer += text_piece
-
-            # Process buffer only when it's large enough
-            if len(buffer) < buffer_size:
-                continue
-
-            # Chunk the buffer using precise boundary concatenation
-            overlap_text = _coerce_overlap_value(overlap_buffer)
-            sep = ' ' if _needs_space_separator(overlap_text, buffer) else ''
-            combined = overlap_text + sep + buffer
-            chunks = await self.chunk_text(
-                combined,
-                method, max_size_value, overlap,
-                llm_call_func=llm_call_func,
-                llm_config=llm_config,
-                **options
-            )
-
-            # Streaming overlap handling:
-            # - words + overlap>0: emit all and carry overlap tail
-            # - otherwise: emit all but last, carry the last chunk forward
-            if withhold_last:
-                for chunk in chunks[:-1]:
-                    yield chunk
-                withheld = chunks[-1] if chunks else None
-                overlap_buffer = _coerce_overlap_value(withheld) if withheld else ""
-            else:
-                for chunk in chunks:
-                    yield chunk
-                if chunks:
-                    try:
-                        chunker = self._get_chunker(llm_call_func=llm_call_func, llm_config=llm_config)
-                        overlap_buffer = chunker._compute_overlap_buffer_text(  # noqa: SLF001
-                            combined,
-                            method_name,
-                            overlap_size,
-                            language,
-                            options,
-                        )
-                    except Exception:
-                        overlap_buffer = _coerce_overlap_value(chunks[-1])
+        if buffer_size <= 0:
+            raise InvalidInputError("buffer_size must be positive")
+        chunker = self._get_chunker(llm_call_func=llm_call_func, llm_config=llm_config)
+        language = options.get("language") or self.config.language
+        stream = SourceChunkStream(
+            method_name, max_size_value, overlap, language, options,
+            self.config.max_text_size, chunker._sanitize_input,
+        )
+        read_size = min(buffer_size, chunker._estimate_stream_flush_threshold(method_name, max_size_value))
+        reader = text_stream.__aiter__()
+        try:
+            async for piece in reader:
+                if not isinstance(piece, str):
+                    raise InvalidInputError("Expected a text stream of strings")
+                for pos in range(0, len(piece), read_size):
+                    for chunk in stream.feed(piece[pos:pos + read_size]):
+                        yield chunk
+                    if pos + read_size < len(piece):
+                        await asyncio.sleep(0)
+                # An async producer can yield immediately without suspending.
+                await asyncio.sleep(0)
+            for tail in stream.finish():
+                if stream.needs_context:
+                    chunks = await self.chunk_text(
+                        tail, method, max_size_value, overlap,
+                        llm_call_func=llm_call_func, llm_config=llm_config, **options,
+                    )
+                    for chunk in chunks:
+                        yield chunk
                 else:
-                    overlap_buffer = ''
-
-            buffer = ""
-
-        # Process remaining buffer; flush overlap-only tail when we withheld the last chunk.
-        should_flush = bool(buffer)
-        if not should_flush and overlap_buffer and withhold_last:
-            should_flush = True
-        if should_flush:
-            overlap_text = _coerce_overlap_value(overlap_buffer)
-            sep = ' ' if _needs_space_separator(overlap_text, buffer) else ''
-            combined = overlap_text + sep + buffer
-            chunks = await self.chunk_text(
-                combined,
-                method, max_size_value, overlap,
-                llm_call_func=llm_call_func,
-                llm_config=llm_config,
-                **options
-            )
-            for chunk in chunks:
-                yield chunk
+                    yield tail
+        finally:
+            close = getattr(reader, "aclose", None)
+            if close is not None:
+                await close()
 
     async def chunk_with_metadata(self,
                                  text: str,
@@ -727,7 +656,7 @@ async def stream_chunks_from_file(file_path: Union[str, Path],
                                  chunk_size: int = 1024 * 1024,  # 1MB
                                  **options) -> AsyncGenerator[str, None]:
     """
-    Stream chunks from a large file without loading it entirely into memory.
+    Read a file asynchronously using the selected strategy's streaming semantics.
 
     Args:
         file_path: Path to file
@@ -740,8 +669,11 @@ async def stream_chunks_from_file(file_path: Union[str, Path],
     Yields:
         Text chunks
     """
+    if chunk_size <= 0:
+        raise InvalidInputError("chunk_size must be positive")
+
     async def file_reader():
-        async with aiofiles.open(file_path, encoding='utf-8') as f:
+        async with aiofiles.open(file_path, encoding='utf-8', newline="") as f:
             while True:
                 chunk = await f.read(chunk_size)
                 if not chunk:
@@ -749,7 +681,6 @@ async def stream_chunks_from_file(file_path: Union[str, Path],
                 yield chunk
 
     async with AsyncChunker() as chunker:
-        async for chunk in chunker.chunk_stream(
-            file_reader(), method, max_size, overlap, **options
-        ):
-            yield chunk
+        async with aclosing(chunker.chunk_stream(file_reader(), method, max_size, overlap, **options)) as chunks:
+            async for chunk in chunks:
+                yield chunk

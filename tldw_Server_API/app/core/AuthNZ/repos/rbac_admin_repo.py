@@ -123,28 +123,94 @@ async def list_role_tool_permissions(conn: Any, *, is_postgres: bool, role_id: i
     )
 
 
+# Leave headroom below SQLite's legacy 999-bind limit for multi-row inserts.
+_TOOL_BATCH_SIZE = 300
+
+
+async def _apply_tool_grants(
+    conn: Any, *, is_postgres: bool, role_id: int, rows: list[dict[str, Any]], revoke: bool
+) -> list[dict[str, Any]]:
+    """Retain grant order and report only the edges actually removed on revoke."""
+    result: list[dict[str, Any]] = []
+    for start in range(0, len(rows), _TOOL_BATCH_SIZE):
+        batch = rows[start:start + _TOOL_BATCH_SIZE]
+        ids = [int(row["id"]) for row in batch]
+        if revoke:
+            placeholders = ", ".join("?" for _ in ids)
+            removed = await fetch_all(
+                conn, is_postgres,
+                "DELETE FROM role_permissions WHERE role_id = ? "  # nosec B608
+                f"AND permission_id IN ({placeholders}) RETURNING permission_id",
+                (role_id, *ids), ("permission_id",),
+            )
+            deleted = {int(row["permission_id"]) for row in removed}
+            result.extend(row for row in batch if int(row["id"]) in deleted)
+        else:
+            values = ", ".join("(?, ?)" for _ in ids)
+            await execute(
+                conn, is_postgres,
+                "INSERT INTO role_permissions (role_id, permission_id) "  # nosec B608
+                f"VALUES {values} ON CONFLICT (role_id, permission_id) DO NOTHING",
+                [value for pid in ids for value in (role_id, pid)],
+            )
+            result.extend(batch)
+    return result
+
+
+async def _tool_rows(conn: Any, is_postgres: bool, names: list[str]) -> list[dict[str, Any]]:
+    """Read a single bounded batch of catalog records in request order."""
+    placeholders = ", ".join("?" for _ in names)
+    rows = await fetch_all(
+        conn, is_postgres,
+        f"SELECT id, name, description, category FROM permissions WHERE name IN ({placeholders})",  # nosec B608
+        names, _PERMISSION_COLUMNS,
+    )
+    by_name = {row["name"]: row for row in rows}
+    return [by_name[name] for name in names if name in by_name]
+
+
 async def grant_tool_permissions(
     conn: Any, *, is_postgres: bool, role_id: int, permissions: list[tuple[str, str]]
 ) -> list[dict[str, Any]]:
-    """Grant each (name, description), creating missing catalog entries; returns what was granted."""
-    granted: list[dict[str, Any]] = []
+    """Create missing tools and grant each name once in the request transaction."""
+    descriptions: dict[str, str] = {}
     for name, description in permissions:
-        row = await ensure_permission(conn, is_postgres=is_postgres, name=name, description=description, category="tools")
-        if not row:
-            continue
-        await grant_permission(conn, is_postgres=is_postgres, role_id=role_id, permission_id=int(row["id"]))
-        granted.append(row)
+        descriptions.setdefault(name, description)
+    names = list(descriptions)
+    granted: list[dict[str, Any]] = []
+    for start in range(0, len(names), _TOOL_BATCH_SIZE):
+        batch = names[start:start + _TOOL_BATCH_SIZE]
+        values = ", ".join("(?, ?, 'tools')" for _ in batch)
+        await execute(
+            conn, is_postgres,
+            "INSERT INTO permissions (name, description, category) "  # nosec B608
+            f"VALUES {values} ON CONFLICT (name) DO NOTHING",
+            [value for name in batch for value in (name, descriptions[name])],
+        )
+        rows = await _tool_rows(conn, is_postgres, batch)
+        if len(rows) != len(batch):
+            raise RuntimeError("Tool catalog changed during grant")
+        granted.extend(await _apply_tool_grants(conn, is_postgres=is_postgres, role_id=role_id, rows=rows, revoke=False))
     return granted
 
 
 async def revoke_tool_permissions(conn: Any, *, is_postgres: bool, role_id: int, names: list[str]) -> list[str]:
+    """Revoke assigned tools only, preserving the first occurrence of each name."""
+    unique = list(dict.fromkeys(names))
     revoked: list[str] = []
-    for name in names:
-        permission_id = await permission_id_by_name(conn, is_postgres=is_postgres, name=name)
-        if permission_id is not None:
-            await revoke_permission(conn, is_postgres=is_postgres, role_id=role_id, permission_id=permission_id)
-            revoked.append(name)
+    for start in range(0, len(unique), _TOOL_BATCH_SIZE):
+        rows = await _tool_rows(conn, is_postgres, unique[start:start + _TOOL_BATCH_SIZE])
+        removed = await _apply_tool_grants(conn, is_postgres=is_postgres, role_id=role_id, rows=rows, revoke=True)
+        revoked.extend(row["name"] for row in removed)
     return revoked
+
+
+async def change_tool_permissions_by_prefix(
+    conn: Any, *, is_postgres: bool, role_id: int, prefix: str, revoke: bool
+) -> list[dict[str, Any]]:
+    """Apply a prefix to the existing catalog without creating new permissions."""
+    rows = await permissions_with_prefix(conn, is_postgres=is_postgres, prefix=prefix)
+    return await _apply_tool_grants(conn, is_postgres=is_postgres, role_id=role_id, rows=rows, revoke=revoke)
 
 
 async def permissions_with_prefix(conn: Any, *, is_postgres: bool, prefix: str) -> list[dict[str, Any]]:
@@ -165,6 +231,36 @@ async def get_role(conn: Any, *, is_postgres: bool, role_id: int) -> dict[str, A
         else "SELECT id, name FROM roles WHERE id = ?"
     )
     return await fetch_one(conn, is_postgres, sql, (int(role_id),), ("id", "name"))
+
+
+async def role_detail(conn: Any, *, is_postgres: bool, role_id: int) -> dict[str, Any] | None:
+    """Read the role metadata shown in the admin catalog."""
+    return await fetch_one(
+        conn, is_postgres, "SELECT id, name, description, is_system FROM roles WHERE id = ?", (role_id,),
+        ("id", "name", "description", "is_system"),
+    )
+
+
+async def update_custom_role_description(conn: Any, *, is_postgres: bool, role_id: int, description: str | None) -> None:
+    """Guard the mutation in SQL as well as in the admin endpoint."""
+    await execute(
+        conn, is_postgres, "UPDATE roles SET description = ? WHERE id = ? AND NOT COALESCE(is_system, FALSE)",
+        (description, role_id),
+    )
+
+
+async def assigned_role_users(conn: Any, *, is_postgres: bool, role_id: int, limit: int, offset: int) -> tuple[int, list[dict[str, Any]]]:
+    """Page current RBAC assignments, independent of the account's legacy role label."""
+    query = (
+        " FROM user_roles ur JOIN users u ON u.id = ur.user_id WHERE ur.role_id = ?"
+        " AND (ur.expires_at IS NULL OR ur.expires_at > CURRENT_TIMESTAMP)"
+    )
+    total = await fetch_value(conn, is_postgres, "SELECT COUNT(*)" + query, (role_id,))  # nosec B608
+    rows = await fetch_all(
+        conn, is_postgres, "SELECT u.id, u.username, u.email" + query + " ORDER BY u.username, u.id LIMIT ? OFFSET ?",  # nosec B608
+        (role_id, limit, offset), ("id", "username", "email"),
+    )
+    return int(total or 0), rows
 
 
 async def roles_page(
@@ -209,6 +305,8 @@ async def role_permission_grants(
     role_ids: list[int] | None = None,
 ) -> list[tuple[int, int]]:
     """(role_id, permission_id) grants over the filtered permissions, optionally for some roles."""
+    if role_ids == []:
+        return []
     where, args = _permission_filter(is_postgres, category, search)
     sql = (
         "SELECT rp.role_id, rp.permission_id FROM role_permissions rp"  # nosec B608
@@ -226,6 +324,17 @@ async def role_permission_grants(
 
 
 # --- users ----------------------------------------------------------------------------------
+
+
+async def get_subject_role_names(conn: Any, *, is_postgres: bool, user_id: int) -> list[str] | None:
+    """Return current role names, preserving the distinction between no grants and no user."""
+    rows = await fetch_all(
+        conn, is_postgres,
+        "SELECT r.name FROM users u LEFT JOIN user_roles ur ON ur.user_id = u.id "
+        "LEFT JOIN roles r ON r.id = ur.role_id WHERE u.id = ? ORDER BY r.name",
+        (user_id,), ("name",),
+    )
+    return [row["name"] for row in rows if row["name"]] if rows else None
 
 
 async def add_user_role(conn: Any, *, is_postgres: bool, user_id: int, role_id: int) -> None:

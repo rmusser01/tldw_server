@@ -10,7 +10,10 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
   }
 }))
 
+import { isServicePromptRequestPath } from "../tldw/service-prompt-scope-error"
 import {
+  listPersonaVisualPacks,
+  getPersonaVisualPack,
   copyPersonaVisualStarterPack,
   forkPersonaVisualPackRevision,
   getPersonaVisualRendererCapabilities,
@@ -18,10 +21,30 @@ import {
   listPersonaVisualStarterPacks,
   reviewPersonaVisualPack
 } from "../persona-visuals"
+import { reviewPersonaVideoPack } from "../persona-video-conversions"
 
 describe("persona visuals service", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it("pins pack list and detail to the verified owner and limits scoped access to visual reads", async () => {
+    const scope = { userId: 42, config: { serverUrl: "https://one.test", authMode: "multi-user" as const } }
+    mocks.fetchWithAuth.mockResolvedValue({ ok: true, json: async () => ({}) })
+    await listPersonaVisualPacks("owl", scope)
+    await getPersonaVisualPack("owl", "pack", undefined, scope)
+    const path = "/api/v1/persona/profiles/owl/visual-packs"
+    for (const url of [path, path + "/pack", path + "/pack/assets/a/content"]) {
+      expect(isServicePromptRequestPath(url, "GET")).toBe(true)
+      expect(isServicePromptRequestPath(url, "POST")).toBe(false)
+      expect(isServicePromptRequestPath(url, "DELETE")).toBe(false)
+      if (!url.endsWith("/content")) expect(mocks.fetchWithAuth).toHaveBeenCalledWith(
+        url, expect.objectContaining({ requestScope: scope, method: "GET" })
+      )
+    }
+    for (const suffix of ["/pack/activate", "/pack/assets", "/pack/assets/a/content/extra", "/a%2Fb"]) {
+      expect(isServicePromptRequestPath(path + suffix, "GET")).toBe(false)
+    }
   })
 
   it("loads renderer capabilities through the persona visual-renderers endpoint", async () => {
@@ -344,5 +367,34 @@ describe("persona visuals service", () => {
         body: expect.stringContaining('"expected_version":3')
       })
     )
+  })
+
+  it("retries the previous video review and reads the replacement Job", async () => {
+    const response = (payload: unknown) => ({ ok: true, status: 200, json: async () => payload })
+    const receipt = { pack_id: "pack-1", review_id: "review-1", fingerprint: "a".repeat(64), version: 4 }
+    mocks.fetchWithAuth
+      .mockResolvedValueOnce(response({ job_id: 21, operation: "review", status: "failed" }))
+      .mockResolvedValueOnce(response({ job_id: 22, operation: "review", status: "queued" }))
+      .mockResolvedValueOnce(response({ job_id: 22, operation: "review", status: "completed", result: receipt }))
+
+    const signal = new AbortController().signal
+    await expect(reviewPersonaVideoPack("persona-1", "pack-1", 4, signal)).resolves.toEqual(receipt)
+    expect(mocks.fetchWithAuth.mock.calls.map(([path, init]) => [path, init.method])).toEqual([
+      ["/api/v1/persona/profiles/persona-1/visual-packs/pack-1/video-review-jobs", "POST"],
+      ["/api/v1/persona/profiles/persona-1/visual-conversions/jobs/21/retry", "POST"],
+      ["/api/v1/persona/profiles/persona-1/visual-conversions/jobs/22", "GET"]
+    ])
+  })
+
+  it("rejects a completed video review for a different pack revision", async () => {
+    mocks.fetchWithAuth.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ job_id: 21, operation: "review", status: "completed",
+        result: { pack_id: "pack-1", review_id: "review-1", fingerprint: "a".repeat(64), version: 3 } })
+    })
+
+    await expect(reviewPersonaVideoPack("persona-1", "pack-1", 4, new AbortController().signal))
+      .rejects.toThrow("Video review failed")
   })
 })

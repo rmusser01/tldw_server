@@ -11,12 +11,38 @@ class SyncStoreError(SyncV2Error):
     """Raised when the Sync v2 store cannot complete an operation."""
 
 
+class SyncStoreConfigurationError(SyncStoreError):
+    """Raised when the deployment's Sync v2 storage configuration is refused.
+
+    Unlike a store that is down for now, it refuses every owner until an
+    operator changes the configuration, so retrying never helps.
+    """
+
+    error_code = "sync_store_configuration_refused"
+
+
 class PersonalContextStorageEncryptionUnavailableError(SyncStoreError):
     """Raised when a Personal Context envelope cannot be protected at rest."""
 
 
+class SyncNotePurgedError(SyncStoreError):
+    """A terminal Notes reservation overrides every older write or replay."""
+
+    def __init__(self) -> None:
+        super().__init__("note_purged")
+
+
 class SyncIdempotencyConflictError(SyncStoreError):
     """Raised when an idempotent retry reuses an ID with different content."""
+
+
+class SyncNoteAlreadyExistsError(SyncStoreError):
+    """An insert-only Notes capture found an existing identity."""
+
+    error_code = "notes_note_already_exists"
+
+    def __init__(self) -> None:
+        super().__init__(self.error_code)
 
 
 class SyncHeadConflictError(SyncStoreError):
@@ -87,10 +113,13 @@ __all__ = [
     "SyncDatasetNotFoundError",
     "SyncHeadConflictError",
     "SyncIdempotencyConflictError",
+    "SyncNotePurgedError",
     "SyncInvalidDomainError",
     "SyncMaterializationBusyError",
     "SyncMaterializationContractError",
     "SyncMaterializationPredecessorError",
+    "SyncNoteAlreadyExistsError",
+    "SyncStoreConfigurationError",
     "SyncStoreError",
     "SyncV2Error",
 ]

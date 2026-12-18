@@ -121,7 +121,8 @@ async def test_openai_stream_to_anthropic_emits_events():
 
     assert any("event: message_start" in chunk for chunk in chunks)
     assert any("event: content_block_delta" in chunk for chunk in chunks)
-    assert any("event: message_stop" in chunk for chunk in chunks)
+    assert sum("event: message_delta" in chunk for chunk in chunks) == 1
+    assert sum("event: message_stop" in chunk for chunk in chunks) == 1
 
 
 @pytest.mark.asyncio
@@ -783,3 +784,29 @@ def test_finalize_stream_close_logs_only_error_type():
     assert "SSE finalize_stream failed to close response; error_type=RuntimeError" in rendered
     assert sentinel not in rendered
     assert "Traceback" not in rendered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_text", [False, True])
+async def test_openai_error_ends_anthropic_stream_and_closes_source(after_text):
+    closed = False
+
+    async def stream():
+        nonlocal closed
+        try:
+            if after_text:
+                yield _openai_stream_frame({"choices": [{"delta": {"content": "partial"}}]})
+            yield _openai_stream_frame({"error": {"type": "server_error", "message": "private detail"}})
+            pytest.fail("consumed upstream after error")
+        finally:
+            closed = True
+
+    chunks = await _collect_anthropic_stream(stream())
+    events = [json.loads(chunk.split("data: ", 1)[1]) for chunk in chunks]
+    assert [e["delta"]["text"] for e in events if e["type"] == "content_block_delta"] == (
+        ["partial"] if after_text else []
+    )
+    assert [e["error"]["type"] for e in events if e["type"] == "error"] == ["api_error"]
+    assert events[-1]["type"] == "error"
+    assert all(e["type"] not in {"message_stop", "message_delta"} for e in events)
+    assert closed

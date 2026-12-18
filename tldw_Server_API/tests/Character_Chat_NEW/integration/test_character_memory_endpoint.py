@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import uuid
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -306,3 +308,203 @@ def test_extract_character_memories_allows_normalized_character_id_match(
 
     assert response.status_code == 200
     assert response.json() == {"extracted": 0, "skipped_duplicates": 0, "memories": []}
+
+
+@pytest.fixture
+def extraction_chat(test_client, auth_headers, character_db):
+    character_id = _create_character(test_client, auth_headers)
+    chat_id = _create_conversation(character_db, character_id=character_id, client_id="1", title="Extraction")
+    return chat_id, f"/api/v1/characters/{character_id}/memories"
+
+
+def _seed_recent_messages(db, chat_id, count):
+    for index in range(1, count + 2):
+        message_id = db.add_message({
+            "conversation_id": chat_id, "content": f"Message {index:02}", "sender": "user",
+            "timestamp": f"2024-01-01T00:00:{index:02}.000000Z",
+        })
+    # The deleted tail would consume a slot if filtering happened after LIMIT.
+    assert db.soft_delete_message(message_id, expected_version=1)
+
+
+def _envelope(contents):
+    return {"choices": [{"message": {"content": json.dumps({"memories": contents})}}]}
+
+
+def test_manual_extract_uses_latest_live_turns_and_returns_persisted_rows(
+    test_client, auth_headers, character_db, extraction_chat, monkeypatch,
+):
+    chat_id, url = extraction_chat
+    _seed_recent_messages(character_db, chat_id, 5)
+    calls = []
+    facts = [
+        {"category": "fact", "content": "I design railway stations.", "salience": 0.9},
+        {"category": "fact", "content": "I design railway stations."},
+        {"category": "fact", "content": "I design railway stations!"},
+        {"category": "preference", "content": "Green tea is my favorite.", "salience": 0.65},
+    ]
+
+    def complete(**kwargs):
+        calls.append(kwargs)
+        return _envelope(facts)
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_orchestrator.chat_api_call", complete)
+    request = {"chat_id": chat_id, "message_limit": 2}
+    response = test_client.post(f"{url}/extract", headers=auth_headers, json=request)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert (payload["extracted"], payload["skipped_duplicates"]) == (2, 2)
+    assert calls[0]["response_format"] == {"type": "json_object"}
+    assert calls[0]["messages_payload"][0]["content"].splitlines()[-2:] == [
+        "User: Message 04", "User: Message 05",
+    ]
+    assert [row["content"] for row in payload["memories"]] == [facts[0]["content"], facts[3]["content"]]
+    assert [row["salience"] for row in payload["memories"]] == [0.9, 0.65]
+    saved = {row["id"]: row for row in test_client.get(url, headers=auth_headers).json()["memories"]}
+    for row in payload["memories"]:
+        assert datetime.fromisoformat(row["created_at"]).tzinfo is not None
+        assert datetime.fromisoformat(row["last_modified"]).tzinfo is not None
+        assert row["source_conversation_id"] == chat_id
+        assert saved[row["id"]] == row
+
+    repeated = test_client.post(f"{url}/extract", headers=auth_headers, json=request)
+    assert repeated.json() == {"extracted": 0, "skipped_duplicates": 4, "memories": []}
+
+
+@pytest.mark.parametrize("outcome,status_code", [
+    ("failure", 502), ("invalid", 502), ("mixed", 502), ("null", 502), ("empty", 200),
+])
+def test_manual_provider_and_empty_outcomes(
+    test_client, auth_headers, character_db, extraction_chat, monkeypatch, outcome, status_code,
+):
+    chat_id, url = extraction_chat
+    _seed_recent_messages(character_db, chat_id, 1)
+
+    def complete(**_kwargs):
+        if outcome == "failure":
+            raise RuntimeError("private-provider-details")
+        if outcome == "invalid":
+            return {"choices": [{"message": {"content": "no JSON here"}}]}
+        if outcome == "mixed":
+            return _envelope([{"content": "Good fact"}, {}])
+        if outcome == "null":
+            return _envelope([{"content": None}])
+        return _envelope([])
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_orchestrator.chat_api_call", complete)
+    response = test_client.post(f"{url}/extract", headers=auth_headers, json={"chat_id": chat_id})
+    assert response.status_code == status_code, response.text
+    if status_code == 200:
+        assert response.json() == {"extracted": 0, "skipped_duplicates": 0, "memories": []}
+    else:
+        assert "private-provider-details" not in response.text
+        assert "provider" in response.text.lower()
+        assert test_client.get(url, headers=auth_headers).json()["total"] == 0
+
+
+def test_manual_failed_batch_rolls_back_and_can_be_retried(
+    test_client, auth_headers, character_db, extraction_chat, monkeypatch,
+):
+    chat_id, url = extraction_chat
+    _seed_recent_messages(character_db, chat_id, 2)
+    facts = [{"content": "Builds ships"}, {"content": "Enjoys curry"}]
+    # Bare JSON arrays from legacy adapters remain valid.
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_orchestrator.chat_api_call", lambda **kw: json.dumps(facts))
+    with monkeypatch.context() as failed:
+        failed.setattr(character_db, "_generate_uuid", lambda: "same-id")
+        response = test_client.post(f"{url}/extract", headers=auth_headers, json={"chat_id": chat_id})
+    assert response.status_code == 500, response.text
+    assert "persist" in response.text.lower()
+    assert test_client.get(url, headers=auth_headers).json()["total"] == 0
+    retried = test_client.post(f"{url}/extract", headers=auth_headers, json={"chat_id": chat_id})
+    assert retried.status_code == 200
+    assert [row["content"] for row in retried.json()["memories"]] == [fact["content"] for fact in facts]
+
+
+@pytest.mark.parametrize("provider_outcome", ["success", "error", "invalid"])
+def test_opt_in_chat_extracts_latest_fifty_and_preserves_reply_on_failure(
+    test_client, auth_headers, character_db, extraction_chat, monkeypatch, provider_outcome,
+):
+    chat_id, url = extraction_chat
+    _seed_recent_messages(character_db, chat_id, 50)
+    character_db.upsert_conversation_settings(chat_id, {
+        "characterMemoryExtraction": {"enabled": True, "intervalMessages": 1},
+    })
+    captured = []
+    def extract(**kwargs):
+        captured.extend(kwargs["messages_payload"][0]["content"].splitlines()[2:])
+        if provider_outcome == "error":
+            raise RuntimeError("private-provider-details")
+        if provider_outcome == "invalid":
+            return _envelope([{"content": None}])
+        return _envelope([{"content": "Enjoys rainy days"}])
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_orchestrator.chat_api_call", extract)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+        lambda **kwargs: {"choices": [{"message": {"content": "Final answer"}}]},
+    )
+    response = test_client.post(
+        f"/api/v1/chats/{chat_id}/complete-v2", headers=auth_headers,
+        json={"provider": "llama", "model": "fixture", "include_character_context": False, "save_to_db": True},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["assistant_content"] == "Final answer"
+    assert [line.split(": ", 1)[1] for line in captured] == [
+        *(f"Message {index:02}" for index in range(2, 51)), "Final answer",
+    ]
+    memories = test_client.get(url, headers=auth_headers).json()["memories"]
+    assert [row["content"] for row in memories] == (["Enjoys rainy days"] if provider_outcome == "success" else [])
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def memory_store(request, character_db):
+    if request.param == "sqlite":
+        yield character_db
+        return
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+    backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    db = CharactersRAGDB(db_path=":memory:", client_id="memory-extraction", backend=backend)
+    try:
+        yield db
+    finally:
+        db.close_connection()
+        backend.get_pool().close_all()
+
+
+def test_failed_memory_batch_keeps_caller_transaction_usable(memory_store, monkeypatch):
+    import sqlite3
+
+    from tldw_Server_API.app.core.Character_Chat.modules.character_memory_extraction import persist_extracted_memories
+    from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+
+    db = memory_store
+    persona_id = db.create_persona_profile({"user_id": "1", "name": "Extraction fixture"})
+    chat_id = db.add_conversation({"title": "Extraction history", "client_id": "1"})
+    with db.transaction():
+        sentinel = db.add_persona_memory_entry({
+            "persona_id": persona_id, "user_id": "1", "memory_type": "manual", "content": "Existing fact",
+        })
+        with monkeypatch.context() as failed:
+            failed.setattr(db, "_generate_uuid", lambda: "duplicate-id")
+            with pytest.raises((sqlite3.IntegrityError, DatabaseError)):
+                persist_extracted_memories(db, [
+                    {"category": "fact", "content": content, "salience": 0.7} for content in ("A", "B")
+                ], user_id="1", persona_id=persona_id, chat_id=chat_id)
+
+        successful = persist_extracted_memories(db, [
+            {"category": "fact", "content": "C", "salience": 0.8},
+        ], user_id="1", persona_id=persona_id, chat_id=chat_id)
+    rows = db.list_persona_memory_entries(user_id="1", persona_id=persona_id)
+    assert {row["id"] for row in rows} == {sentinel, successful[0]["id"]}
+    assert successful[0] in rows
+
+
+def test_recent_memory_messages_require_the_snapshot_owner(extraction_chat, character_db):
+    chat_id, _ = extraction_chat
+    _seed_recent_messages(character_db, chat_id, 3)
+    rows = character_db.get_recent_memory_messages(chat_id, 2, conversation_client_id="1")
+    assert [row["content"] for row in rows] == ["Message 02", "Message 03"]
+    assert character_db.get_recent_memory_messages(chat_id, 2, conversation_client_id="different-owner") == []

@@ -40,8 +40,8 @@ import yt_dlp
 
 #
 # Local Imports
-from tldw_Server_API.app.core.config import loaded_config_data
-from tldw_Server_API.app.core.exceptions import TranscriptionCancelled
+from tldw_Server_API.app.core.config import MAX_STANDARD_MEDIA_UPLOAD_MIB, loaded_config_data
+from tldw_Server_API.app.core.exceptions import TranscriptionCancelled, LLMPolicyRefusal
 from tldw_Server_API.app.core.http_client import RetryPolicy
 from tldw_Server_API.app.core.http_client import download as http_download
 
@@ -87,7 +87,7 @@ from tldw_Server_API.app.core.Chunking import improved_chunking_process
 
 # Get configuration values or use defaults
 media_config = loaded_config_data.get('media_processing', {}) if loaded_config_data else {}
-MAX_FILE_SIZE = media_config.get('max_audio_file_size_mb', 500) * 1024 * 1024
+MAX_FILE_SIZE = media_config.get('max_audio_file_size_mb', MAX_STANDARD_MEDIA_UPLOAD_MIB) * 1024 * 1024
 """int: Maximum allowed file size for downloads and local files in bytes."""
 UUID_LENGTH = media_config.get('uuid_generation_length', 8)
 """int: Length of UUID strings to generate for unique identifiers."""
@@ -123,6 +123,7 @@ class AudioConversionError(AudioProcessingError):
 
 
 _AUDIO_FILES_NONCRITICAL_EXCEPTIONS = (
+    LLMPolicyRefusal,  # a blocked analysis is recorded on the item like any failed analysis, never retried
     OSError,
     ValueError,
     TypeError,
@@ -166,7 +167,12 @@ def _resolve_audio_download_path(save_dir: Path, filename: str) -> Path:
 #
 
 
-def _enforce_download_quota(user_id: int | None, file_path: Path) -> None:
+def _enforce_download_quota(
+    user_id: int | None,
+    file_path: Path,
+    *,
+    event_loop: Optional[asyncio.AbstractEventLoop] = None,
+) -> None:
     """Raise ValueError when a downloaded URL payload would exceed storage quota."""
     if user_id is None:
         return
@@ -191,7 +197,10 @@ def _enforce_download_quota(user_id: int | None, file_path: Path) -> None:
             f"Available: {info['available_mb']}MB"
         )
 
-    asyncio.run(_check_quota())
+    if event_loop is not None and event_loop.is_running():
+        asyncio.run_coroutine_threadsafe(_check_quota(), event_loop).result()
+    else:
+        asyncio.run(_check_quota())
 
 def check_transcription_model_status(model_name: str) -> dict[str, Any]:
     """
@@ -757,6 +766,7 @@ def process_audio_files(
     cancel_check: Optional[Callable[[], bool]] = None,
     *,
     prompts_resolved: bool = False,
+    event_loop: Optional[asyncio.AbstractEventLoop] = None,
 ) -> dict[str, Any]:
     """
     Processes a list of audio inputs (URLs or local file paths).
@@ -1105,7 +1115,7 @@ def process_audio_files(
                 if is_url:
                     downloaded_audio_path = Path(current_audio_path)
                     _validate_downloaded_url_audio_file(downloaded_audio_path)
-                    _enforce_download_quota(user_id, downloaded_audio_path)
+                    _enforce_download_quota(user_id, downloaded_audio_path, event_loop=event_loop)
 
                 # 2. Convert to WAV using the library function (skip if already WAV)
                 if Path(current_audio_path).suffix.lower() == '.wav':

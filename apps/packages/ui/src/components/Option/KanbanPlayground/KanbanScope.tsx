@@ -27,7 +27,8 @@ export const KanbanScopeProvider = ({
   }))
   const key = React.useCallback((...parts: unknown[]) => ["kanban", owner, ...parts], [owner])
 
-  React.useEffect(() => {
+  // Restore ownership before descendant query subscriptions reconnect in StrictMode.
+  React.useLayoutEffect(() => {
     active.current = true
     if (controller.current.signal.aborted) controller.current = new AbortController()
     return () => {

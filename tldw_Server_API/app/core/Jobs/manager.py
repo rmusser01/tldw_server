@@ -8,7 +8,7 @@ import re
 import sqlite3
 import time
 import uuid as _uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -18,6 +18,10 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from loguru import logger
 
+from tldw_Server_API.app.core import recovery_fence
+from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import (
+    EmbeddingsDLQRecovery,
+)
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import (
     retry_failed_job_admission as _retry_failed_job_admission,
 )
@@ -41,6 +45,7 @@ from tldw_Server_API.app.core.Security.crypto import (
     decrypt_json_blob_with_key,
     encrypt_json_blob,
     encrypt_json_blob_with_key,
+    rotation_changes_key,
 )
 from tldw_Server_API.app.core.testing import (
     is_test_mode as _is_test_mode,
@@ -50,6 +55,7 @@ from tldw_Server_API.app.core.testing import (
 )
 from tldw_Server_API.app.core.Utils.jobs_errors import JobPayloadDecryptionError
 
+from .audio_stages import AudioStageSuccessor
 from .audit_bridge import submit_job_audit_event
 from .event_stream import emit_job_event, observe_job_event
 from .fair_share import FairShareScheduler
@@ -102,9 +108,11 @@ from .operations.contracts import (
     IdempotentOperationAdmission,
     IdempotentOperationCommand,
     IdempotentOperationDisposition,
+    IdempotentOperationPayloadRejectedError,
     IdempotentOperationUnavailableError,
     JobIdentityLookupResult,
     LeaseHorizonResult,
+    LifecycleResult,
     OperationOutcome,
     PreparedDispositionKind,
     PreparedDispositionResult,
@@ -159,7 +167,6 @@ from .operations.sqlite import renew_leases_batch as _sqlite_renew_leases_batch
 from .operations.sqlite import replay_idempotent_operation as _sqlite_replay_idempotent_operation
 from .pg_migrations import (
     POSTGRES_ARCHIVE_CURSOR_TIME_SQL,
-    ensure_job_counters_pg,
     ensure_jobs_tables_pg,
     slides_archive_indexes_ready_pg,
     slides_archive_projection_ready_pg,
@@ -196,6 +203,18 @@ _EXPIRED_RECOVERY_BATCH_MAX = 1000
 _PRUNE_BATCH_SIZE = 1000
 OWNER_SCOPE_ACTIVE_LIMIT_EXCEEDED = "jobs_owner_scope_active_limit_exceeded"
 OWNER_SCOPE_ADMISSION_LIMIT_EXCEEDED = "jobs_owner_scope_admission_limit_exceeded"
+
+
+class JobCancellationTooLate(Exception):
+    """An irreversible job phase has already been admitted."""
+
+
+class MediaUploadConflict(Exception):
+    """The single-file upload was cancelled or already published."""
+
+
+class MediaUploadCancelled(MediaUploadConflict):
+    """A Stop for this upload was recorded before this submission could publish."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,7 +381,7 @@ def _log_optional_sla_persistence_failure(job_id: int, error_type: str) -> None:
     """Report a recovered optional SLA write failure after the core commit."""
 
     logger.warning(
-        "Optional completion SLA persistence failed for job {}: {}",
+        "Optional SLA persistence failed for job {}: {}",
         job_id,
         error_type,
     )
@@ -503,7 +522,7 @@ def _ttl_resource_filter(
 
 def _job_archive_projections() -> tuple[str, str]:
     """Keep archived resource metadata while clearing obsolete terminal leases."""
-    columns = ("id", *SLIDES_ARCHIVE_EXACT_FIELDS, *RESOURCE_METADATA_FIELDS)
+    columns = ("id", *SLIDES_ARCHIVE_EXACT_FIELDS, *RESOURCE_METADATA_FIELDS, "error_class", "error_stack")
     projection = ", ".join(columns)
     selection = ", ".join(
         (
@@ -605,6 +624,7 @@ class JobManager:
 
         Currently supports SQLite. A future path will add Postgres support via db_url.
         """
+        recovery_fence.start_worker()
         # Determine backend from explicit arg or env URL
         if backend is None:
             env_url = os.getenv("JOBS_DB_URL", "")
@@ -635,8 +655,6 @@ class JobManager:
             skip_schema = JobManager._is_truthy(os.getenv("JOBS_PG_SKIP_SCHEMA_INIT"))
             if not skip_schema:
                 ensure_jobs_tables_pg(self.db_url)
-                with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                    ensure_job_counters_pg(self.db_url)
             self.db_path = Path(":memory:")  # unused
         else:
             # Prefer explicit db_path, then env override for tests (JOBS_DB_PATH), otherwise default
@@ -764,13 +782,14 @@ class JobManager:
             pass
 
     # Connection helper
-    def _connect(self):
+    def _connect(self, *, check_same_thread: bool = True):
+        recovery_fence.require_connection()
         if self.backend == "postgres":
             import psycopg
 
             conn = psycopg.connect(self.db_url)
             return conn
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, check_same_thread=check_same_thread)
         # Apply pragmatic SQLite settings for concurrent read/write under tests and dev
         with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
             configure_sqlite_connection(conn)
@@ -808,6 +827,18 @@ class JobManager:
                 conn.rollback()
             logger.warning(f"Jobs schema backfill for batch_group failed: {exc}")
             return False
+
+    @staticmethod
+    def _pg_transaction(conn: Any) -> Any:
+        """Open a PostgreSQL transaction without closing ``conn``.
+
+        In psycopg3, ``with conn:`` closes unpooled connections on exit, whereas
+        ``with conn.transaction():`` commits/rolls back and leaves ``conn`` open
+        and ``IDLE``. Minimal test doubles that omit ``transaction()`` fall back
+        to ``conn`` itself as a context manager.
+        """
+        tx = getattr(conn, "transaction", None)
+        return tx() if callable(tx) else conn
 
     def _pg_cursor(self, conn):
         from psycopg.rows import dict_row  # type: ignore
@@ -1020,6 +1051,7 @@ class JobManager:
         finally:
             conn.close()
 
+    @recovery_fence.claim
     def acquire_slides_reconciliation_lease(
         self,
         *,
@@ -2488,11 +2520,13 @@ class JobManager:
         """The queue's control flags (paused, drain)."""
         return self._get_queue_flags(domain, queue)
 
-    def _get_queue_flags(self, domain: str, queue: str) -> dict[str, bool]:
-        conn = self._connect()
+    def _get_queue_flags(self, domain: str, queue: str, *, conn: Any | None = None) -> dict[str, bool]:
+        owns_conn = conn is None
+        if owns_conn:
+            conn = self._connect()
         try:
             if self.backend == "postgres":
-                with conn, self._pg_cursor(conn) as cur:
+                with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
                     cur.execute(
                         "SELECT paused, drain FROM job_queue_controls WHERE domain=%s AND queue=%s", (domain, queue)
                     )
@@ -2508,7 +2542,8 @@ class JobManager:
                     return {"paused": False, "drain": False}
                 return {"paused": bool(int(row[0] or 0)), "drain": bool(int(row[1] or 0))}
         finally:
-            conn.close()
+            if owns_conn:
+                conn.close()
 
     def set_queue_control(self, domain: str, queue: str, action: str) -> dict[str, bool]:
         action = str(action or "").lower()
@@ -2755,6 +2790,24 @@ class JobManager:
         finally:
             conn.close()
 
+    def _observe_initial_queue_wait(self, job: dict[str, Any]) -> None:
+        """Publish the wait from admission to the first committed claim."""
+        created_at = _as_utc_datetime(job.get("created_at"))
+        acquired_at = _as_utc_datetime(job.get("acquired_at"))
+        if created_at is None or acquired_at is None:
+            return
+        with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
+            observe_queue_latency(job, acquired_at, created_at)
+        with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
+            domain, queue, job_type = job["domain"], job["queue"], job["job_type"]
+            policy = self._get_sla_policy(domain, queue, job_type)
+            if not policy or not policy.get("enabled"):
+                return
+            threshold = policy.get("max_queue_latency_seconds")
+            wait = max(0.0, (acquired_at - created_at).total_seconds())
+            if threshold is not None and wait > float(threshold):
+                self._record_sla_breach(job, "queue_latency", wait, float(threshold))
+
     def _duration_sla_breach(
         self,
         job: dict[str, Any],
@@ -2796,18 +2849,38 @@ class JobManager:
         outbox_enabled: bool,
         side_effects: list[tuple[Any, tuple[Any, ...], dict[str, Any]]],
     ) -> None:
-        """Stage optional SLA rows in the completion transaction.
-
-        A savepoint keeps attachment or SLA-outbox failures best-effort without
-        allowing them to abort the durable core completion.
-        """
-
+        """Isolate optional SLA writes from the caller's completion transaction."""
         breach = self._duration_sla_breach(job)
         if breach is None:
             return
         duration, threshold = breach
+        executor.execute("SAVEPOINT job_completion_sla")
+        try:
+            self._persist_sla_breach(
+                executor, job={**job, "id": job_id}, kind="duration", value=duration,
+                threshold=threshold, outbox_enabled=outbox_enabled, side_effects=side_effects,
+            )
+        except _JOB_NONCRITICAL_EXCEPTIONS as exc:
+            executor.execute("ROLLBACK TO SAVEPOINT job_completion_sla")
+            executor.execute("RELEASE SAVEPOINT job_completion_sla")
+            side_effects.append((_log_optional_sla_persistence_failure, (job_id, type(exc).__name__), {}))
+            return
+        executor.execute("RELEASE SAVEPOINT job_completion_sla")
+
+    def _persist_sla_breach(
+        self,
+        executor: Any,
+        *,
+        job: dict[str, Any],
+        kind: str,
+        value: float,
+        threshold: float,
+        outbox_enabled: bool,
+        side_effects: list[tuple[Any, tuple[Any, ...], dict[str, Any]]],
+    ) -> None:
+        """Write the tag and enabled outbox row together; publish observers after commit."""
         event_job = {
-            "id": int(job_id),
+            "id": int(job["id"]),
             "domain": job.get("domain"),
             "queue": job.get("queue"),
             "job_type": job.get("job_type"),
@@ -2816,47 +2889,30 @@ class JobManager:
             "trace_id": job.get("trace_id"),
         }
         attrs = {
-            "kind": "duration",
-            "value": float(duration),
+            "kind": kind,
+            "value": float(value),
             "threshold": float(threshold),
         }
-        message = (
-            f"SLA breach: duration={duration:.3f}s > {threshold:.3f}s"
+        message = f"SLA breach: {kind}={value:.3f}s > {threshold:.3f}s"
+        bind = "%s" if self.backend == "postgres" else "?"
+        result = executor.execute(
+            "INSERT INTO job_attachments(job_id,job_uuid,kind,content_text) "
+            f"SELECT id, uuid, {bind}, {bind} FROM jobs "  # nosec B608 - backend placeholders only
+            f"WHERE id = {bind} AND domain = {bind} AND uuid = {bind}",
+            ("tag", message, int(job["id"]), job["domain"], job["uuid"]),
         )
-        executor.execute("SAVEPOINT job_completion_sla")
-        try:
-            if self.backend == "postgres":
-                executor.execute(
-                    "INSERT INTO job_attachments(job_id,kind,content_text) "
-                    "VALUES(%s,%s,%s)",
-                    (int(job_id), "tag", message),
-                )
-            else:
-                executor.execute(
-                    "INSERT INTO job_attachments(job_id,kind,content_text) "
-                    "VALUES(?,?,?)",
-                    (int(job_id), "tag", message),
-                )
-            if outbox_enabled:
-                _insert_lifecycle_event(
-                    executor,
-                    backend=self.backend,
-                    event_type="job.sla_breached",
-                    job=event_job,
-                    attrs=attrs,
-                )
-        except _JOB_NONCRITICAL_EXCEPTIONS as exc:
-            executor.execute("ROLLBACK TO SAVEPOINT job_completion_sla")
-            executor.execute("RELEASE SAVEPOINT job_completion_sla")
-            side_effects.append(
-                (
-                    _log_optional_sla_persistence_failure,
-                    (int(job_id), type(exc).__name__),
-                    {},
-                )
-            )
+        # A post-commit queue observation can race archival or ID reuse.
+        cursor = executor if self.backend == "postgres" else result
+        if cursor.rowcount != 1:
             return
-        executor.execute("RELEASE SAVEPOINT job_completion_sla")
+        if outbox_enabled:
+            _insert_lifecycle_event(
+                executor,
+                backend=self.backend,
+                event_type="job.sla_breached",
+                job=event_job,
+                attrs=attrs,
+            )
         _queue_lifecycle_event_observer(
             side_effects,
             event_type="job.sla_breached",
@@ -2872,68 +2928,26 @@ class JobManager:
                         "queue": job.get("queue"),
                         "job_type": job.get("job_type"),
                     },
-                    "duration",
+                    kind,
                 ),
                 {},
             )
         )
 
     def _record_sla_breach(
-        self,
-        job_id: int,
-        domain: str,
-        queue: str,
-        job_type: str,
-        kind: str,
-        value: float,
-        threshold: float,
-        *,
-        conn: Any | None = None,
+        self, job: dict[str, Any], kind: str, value: float, threshold: float,
     ) -> None:
-        try:
-            own_conn = conn is None
-            if own_conn:
-                conn = self._connect()
-            try:
-                msg = f"SLA breach: {kind}={value:.3f}s > {threshold:.3f}s"
-                if self.backend == "postgres":
-                    if own_conn:
-                        with conn, self._pg_cursor(conn) as cur:
-                            cur.execute(
-                                "INSERT INTO job_attachments(job_id,kind,content_text) VALUES(%s,%s,%s)",
-                                (int(job_id), "tag", msg),
-                            )
-                    else:
-                        with self._pg_cursor(conn) as cur:
-                            cur.execute(
-                                "INSERT INTO job_attachments(job_id,kind,content_text) VALUES(%s,%s,%s)",
-                                (int(job_id), "tag", msg),
-                            )
-                else:
-                    if own_conn:
-                        with conn:
-                            conn.execute(
-                                "INSERT INTO job_attachments(job_id,kind,content_text) VALUES(?,?,?)",
-                                (int(job_id), "tag", msg),
-                            )
-                    else:
-                        conn.execute(
-                            "INSERT INTO job_attachments(job_id,kind,content_text) VALUES(?,?,?)",
-                            (int(job_id), "tag", msg),
-                        )
-                with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                    emit_job_event(
-                        "job.sla_breached",
-                        job={"id": int(job_id), "domain": domain, "queue": queue, "job_type": job_type},
-                        attrs={"kind": kind, "value": float(value), "threshold": float(threshold)},
-                    )
-                with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                    increment_sla_breach({"domain": domain, "queue": queue, "job_type": job_type}, kind)
-            finally:
-                if own_conn and conn is not None:
-                    conn.close()
-        except _JOB_NONCRITICAL_EXCEPTIONS:
-            pass
+        """Record a post-claim breach in this manager's Jobs store."""
+        side_effects: list[tuple[Any, tuple[Any, ...], dict[str, Any]]] = []
+        with contextlib.closing(self._connect()) as conn, conn:
+            cursor = self._pg_cursor(conn) if self.backend == "postgres" else conn.cursor()
+            with contextlib.closing(cursor):
+                self._persist_sla_breach(
+                    cursor, job=job, kind=kind, value=value, threshold=threshold,
+                    outbox_enabled=self._is_truthy(os.getenv("JOBS_EVENTS_OUTBOX", "")),
+                    side_effects=side_effects,
+                )
+        _run_post_commit_side_effects(side_effects)
 
     # --- Encryption helpers ---
     def _should_encrypt(self, domain: str | None) -> bool:
@@ -3457,6 +3471,7 @@ class JobManager:
         finally:
             conn.close()
 
+    @recovery_fence.admission()
     def admit_idempotent_operation(
         self,
         command: IdempotentOperationCommand,
@@ -3506,12 +3521,15 @@ class JobManager:
                 type(exc).__name__,
             )
         else:
-            if found and JobManager._is_truthy(os.getenv("JOBS_SECRET_REJECT", "")):
-                suffix = "..." if len(where) > 3 else ""
-                raise ValueError(  # noqa: TRY003
-                    f"Payload appears to contain secrets at: {where[:3]}{suffix}"
-                )
             if found:
+                reject_secrets = JobManager._is_truthy(os.getenv("JOBS_SECRET_REJECT", ""))
+                if command.require_exact_payload and (reject_secrets or cleaned != payload):
+                    raise IdempotentOperationPayloadRejectedError("Jobs secret policy rejected the exact payload")
+                if reject_secrets:
+                    suffix = "..." if len(where) > 3 else ""
+                    raise ValueError(  # noqa: TRY003
+                        f"Payload appears to contain secrets at: {where[:3]}{suffix}"
+                    )
                 payload = cleaned
 
         payload = self._maybe_encrypt_json(payload, job.domain)
@@ -3519,12 +3537,16 @@ class JobManager:
         payload_bytes = len(payload_json.encode("utf-8"))
         max_bytes = int(os.getenv("JOBS_MAX_JSON_BYTES", "1048576") or "1048576")
         if payload_bytes > max_bytes:
+            if command.require_exact_payload:
+                raise IdempotentOperationPayloadRejectedError("Exact payload exceeds the Jobs size limit")
             if JobManager._is_truthy(os.getenv("JOBS_JSON_TRUNCATE", "")):
                 payload = {"_truncated": True, "len_bytes": payload_bytes}
             else:
                 raise ValueError(  # noqa: TRY003
                     f"Payload too large: {payload_bytes} bytes > limit {max_bytes}"
                 )
+        if command.require_exact_payload and self._maybe_decrypt_json(payload) != job.payload:
+            raise IdempotentOperationPayloadRejectedError("Jobs could not preserve the exact payload")
 
         if job.owner_user_id and _fair_share_enabled():
             scheduler = _get_fair_share()
@@ -3686,7 +3708,7 @@ class JobManager:
         fair_share_exempt: bool = False,
         canonical_delivery_id: str | None = None,
         resource_request: ResourceAdmissionRequest | None = None,
-    ) -> CreateJobCommand | AdmissionResult:
+    ) -> tuple[CreateJobCommand, BadRequestError | None] | AdmissionResult:
         """Apply the shared creation-only preparation, after resource lookup."""
         domain, queue, job_type = command.domain, command.queue, command.job_type
         payload, owner_user_id = command.payload, command.owner_user_id
@@ -3716,6 +3738,7 @@ class JobManager:
                     return AdmissionResult.existing(row=existing)
             raise error  # noqa: TRY003
 
+        replay_only_error = None
         # Fair-share scheduling: enforce per-user concurrency limits and adjust priority
         if owner_user_id and _fair_share_enabled():
             try:
@@ -3724,10 +3747,14 @@ class JobManager:
                 if not fair_share_exempt and not scheduler.can_submit(owner_user_id, active_count):
                     if resource_request is not None:
                         return AdmissionResult.rejected(AdmissionRejectionReason.FAIR_SHARE_LIMIT)
-                    raise BadRequestError(
+                    error = BadRequestError(
                         f"User {owner_user_id} has reached the maximum concurrent job limit "
                         f"({scheduler.max_per_user})"
                     )
+                    if not idempotency_key or slides_generation:
+                        raise error
+                    # The adapter may only return the locked, exact owner's already-admitted row.
+                    replay_only_error = error
                 fair_priority = scheduler.calculate_priority(owner_user_id, active_count)
                 fair_priority_mapped = self._map_fair_share_score_to_priority(fair_priority)
                 priority = min(priority, fair_priority_mapped)
@@ -3849,8 +3876,9 @@ class JobManager:
                     return AdmissionResult.existing(row=existing)
             raise error  # noqa: TRY003
 
-        return replace(command, payload=payload, priority=priority)
+        return replace(command, payload=payload, priority=priority), replay_only_error
 
+    @recovery_fence.admission()
     def admit_resource_job(self, command: CreateJobCommand, *, request: ResourceAdmissionRequest) -> ResourceAdmission:
         """Atomically replay, reuse, conflict or admit a registered resource Job.
 
@@ -3865,6 +3893,7 @@ class JobManager:
                 if prepared.outcome is OperationOutcome.ADMISSION_REJECTED:
                     return prepared
                 raise RuntimeError("unexpected resource preparation replay")
+            prepared, _ = prepared
             if not prepared.trace_id:
                 prepared = replace(prepared, trace_id=str(_uuid.uuid4()))
             return prepared
@@ -3900,6 +3929,82 @@ class JobManager:
             self._assert_invariants(result.row)
         return ResourceAdmission("created", result.row, None)
 
+    def _media_upload_lock_key(self, owner_user_id: str, batch_group: str) -> int:
+        return self._pg_advisory_key("media-upload", owner_user_id, batch_group)
+
+    def _media_upload_job_uuids(self, executor: Any, params: tuple[str | None, str | None]) -> list[str]:
+        """Find published candidates across an atomic move to the archive."""
+        placeholder = "%s" if self.backend == "postgres" else "?"
+        scope = (
+            "domain='media_ingest' AND job_type='media_ingest_item' "
+            f"AND owner_user_id={placeholder} AND batch_group={placeholder}"
+        )
+        rows = executor.execute(
+            f"SELECT uuid FROM jobs WHERE {scope} UNION ALL SELECT uuid FROM jobs_archive WHERE {scope} LIMIT 2",  # nosec B608
+            params + params,
+        ).fetchall()
+        return [str(row["uuid"]) for row in rows]
+
+    def record_media_upload_cancellation(self, *, owner_user_id: str, batch_group: str) -> list[str]:
+        """Stop future publication for 30 minutes and return already-published candidates."""
+        conn = self._connect()
+        params = (owner_user_id, batch_group)
+        try:
+            if self.backend == "postgres":
+                from psycopg import IsolationLevel
+
+                conn.isolation_level = IsolationLevel.READ_COMMITTED
+                with conn, self._pg_cursor(conn) as cur:
+                    cur.execute("SELECT pg_advisory_xact_lock(%s)", (self._media_upload_lock_key(*params),))
+                    cur.execute(
+                        "DELETE FROM media_ingest_upload_cancellations WHERE owner_user_id = %s AND expires_at <= clock_timestamp()",
+                        (owner_user_id,),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO media_ingest_upload_cancellations (owner_user_id, batch_group, expires_at)
+                        VALUES (%s, %s, clock_timestamp() + interval '30 minutes')
+                        ON CONFLICT (owner_user_id, batch_group) DO UPDATE SET expires_at = excluded.expires_at
+                        """,
+                        params,
+                    )
+                    return self._media_upload_job_uuids(cur, params)
+            else:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    conn.execute(
+                        "DELETE FROM media_ingest_upload_cancellations WHERE owner_user_id = ? AND expires_at <= datetime('now')",
+                        (owner_user_id,),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO media_ingest_upload_cancellations (owner_user_id, batch_group, expires_at)
+                        VALUES (?, ?, datetime('now', '+30 minutes'))
+                        ON CONFLICT (owner_user_id, batch_group) DO UPDATE SET expires_at = excluded.expires_at
+                        """,
+                        params,
+                    )
+                    return self._media_upload_job_uuids(conn, params)
+        finally:
+            conn.close()
+
+    def _check_media_upload_admission(self, executor: Any, command: CreateJobCommand) -> None:
+        """Check an upload under the same lock as cancellation intent writes."""
+        postgres = self.backend == "postgres"
+        placeholder = "%s" if postgres else "?"
+        now = "clock_timestamp()" if postgres else "datetime('now')"
+        params = (command.owner_user_id, command.batch_group)
+        result = executor.execute(
+            f"SELECT 1 FROM media_ingest_upload_cancellations WHERE owner_user_id = {placeholder}"
+            f" AND batch_group = {placeholder} AND expires_at > {now}",  # nosec B608
+            params,
+        )
+        if result.fetchone() is not None:
+            raise MediaUploadCancelled("Upload was cancelled")
+        if self._media_upload_job_uuids(executor, params):
+            raise MediaUploadConflict("Upload was already submitted")
+
+    @recovery_fence.admission()
     def admit_job(
         self,
         *,
@@ -3921,6 +4026,7 @@ class JobManager:
         quarantine_threshold: int | None = None,
         fair_share_exempt: bool = False,
         quota_exempt: bool = False,
+        job_uuid: _uuid.UUID | None = None,
     ) -> AdmissionResult:
         """Run the complete admission pipeline and return its typed outcome.
 
@@ -3936,6 +4042,7 @@ class JobManager:
             max_retries: Maximum automatic retries on failure.
             available_at: Optional schedule time before the job becomes acquirable.
             idempotency_key: If provided, duplicate creates return the same row.
+            job_uuid: Server-generated identity for a producer that stages input before admission.
             owner_scope_admission: Optional transactional owner/job-scope limits.
             expired_lease_policy: Behavior when a processing lease expires.
             quarantine_threshold: Optional consecutive-failure quarantine limit.
@@ -3949,6 +4056,16 @@ class JobManager:
         its legacy dict/exception contract.
         """
         reject_resource_required(domain, job_type)
+        cancellable_upload = job_uuid is not None and isinstance(payload, dict) and bool(payload.get("upload_batch_id"))
+        if cancellable_upload and (
+            domain != "media_ingest"
+            or job_type != "media_ingest_item"
+            or payload.get("source_kind") != "file"
+            or not owner_user_id
+            or not batch_group
+            or owner_scope_admission is not None
+        ):
+            raise ValueError("Cancellable uploads require one owned media intake batch")
         try:
             expired_lease_policy = ExpiredLeasePolicy(expired_lease_policy)
         except (TypeError, ValueError):
@@ -4022,6 +4139,7 @@ class JobManager:
         )
         if isinstance(prepared, AdmissionResult):
             return prepared
+        prepared, replay_only_error = prepared
         payload, priority = prepared.payload, prepared.priority
         conn = self._connect()
         try:
@@ -4036,7 +4154,7 @@ class JobManager:
                 pass
             # Use consistent clock
             _now_dt = self._clock.now_utc()
-            uuid_val = str(_uuid.uuid4())
+            uuid_val = str(job_uuid or _uuid.uuid4())
             if not trace_id:
                 try:
                     trace_id = str(_uuid.uuid4())
@@ -4056,6 +4174,10 @@ class JobManager:
                 0 if quota_exempt else self._quota_get("JOBS_QUOTA_SUBMITS_PER_MIN", domain, owner_user_id)
             )
             if self.backend == "postgres":
+                if cancellable_upload:
+                    from psycopg import IsolationLevel
+
+                    conn.isolation_level = IsolationLevel.READ_COMMITTED
                 command = self._build_create_job_command(
                     domain=domain,
                     queue=queue,
@@ -4075,7 +4197,13 @@ class JobManager:
                 )
                 advisory_xact_lock_key = None
                 pre_admission_lookup = None
-                if owner_scope_admission is not None:
+                if cancellable_upload:
+                    advisory_xact_lock_key = self._media_upload_lock_key(str(owner_user_id), str(batch_group))
+
+                    def pre_admission_lookup(cur: Any) -> None:
+                        self._check_media_upload_admission(cur, command)
+
+                elif owner_scope_admission is not None:
                     advisory_xact_lock_key = self._pg_advisory_key(
                         "owner-scope-admission",
                         str(owner_user_id),
@@ -4116,6 +4244,7 @@ class JobManager:
                     submits_per_minute_quota=submits_per_minute_quota,
                     counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                     advisory_xact_lock_key=advisory_xact_lock_key,
+                    replay_only_error=replay_only_error,
                     pre_admission_lookup=pre_admission_lookup,
                 )
                 if result.outcome not in {
@@ -4135,26 +4264,6 @@ class JobManager:
                         expired_lease_policy=expired_lease_policy,
                         quarantine_threshold=quarantine_threshold,
                     )
-                try:
-                    pol = self._get_sla_policy(d.get("domain"), d.get("queue"), d.get("job_type"))
-                    if pol and (pol.get("enabled") in (True, 1)):
-                        ca = _parse_dt(d.get("acquired_at"))
-                        cr = _parse_dt(d.get("created_at")) if d.get("created_at") else None
-                        if ca and cr and (pol.get("max_queue_latency_seconds") is not None):
-                            qlat = max(0.0, (ca - cr).total_seconds())
-                            if qlat > float(pol.get("max_queue_latency_seconds")):
-                                self._record_sla_breach(
-                                    int(d.get("id")),
-                                    str(d.get("domain")),
-                                    str(d.get("queue")),
-                                    str(d.get("job_type")),
-                                    "queue_latency",
-                                    qlat,
-                                    float(pol.get("max_queue_latency_seconds")),
-                                    conn=conn,
-                                )
-                except _JOB_NONCRITICAL_EXCEPTIONS:
-                    pass
                 with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
                     self._assert_invariants(d)
                 self._emit_create_side_effects(result, backend="postgres", idempotency_key=idempotency_key)
@@ -4178,7 +4287,11 @@ class JobManager:
                     quarantine_threshold=quarantine_threshold,
                 )
                 pre_admission_lookup = None
-                if owner_scope_admission is not None:
+                if cancellable_upload:
+                    def pre_admission_lookup(active_conn: Any) -> None:
+                        self._check_media_upload_admission(active_conn, command)
+
+                elif owner_scope_admission is not None:
                     def pre_admission_lookup(active_conn: Any) -> dict[str, Any] | None:
                         return self._owner_scope_admission_lookup(
                             active_conn,
@@ -4206,8 +4319,9 @@ class JobManager:
                             max_queued_quota=max_queued_quota,
                             submits_per_minute_quota=submits_per_minute_quota,
                             counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
+                            replay_only_error=replay_only_error,
                             begin_immediate=(
-                                slides_generation or owner_scope_admission is not None
+                                slides_generation or owner_scope_admission is not None or cancellable_upload
                             ),
                             pre_admission_lookup=pre_admission_lookup,
                         )
@@ -4263,6 +4377,7 @@ class JobManager:
         quarantine_threshold: int | None = None,
         fair_share_exempt: bool = False,
         quota_exempt: bool = False,
+        job_uuid: _uuid.UUID | None = None,
     ) -> dict[str, Any]:
         """Create a job using the typed admission pipeline and legacy mapping."""
 
@@ -4285,9 +4400,11 @@ class JobManager:
             quarantine_threshold=quarantine_threshold,
             fair_share_exempt=fair_share_exempt,
             quota_exempt=quota_exempt,
+            job_uuid=job_uuid,
         )
         return self._map_admission_result(result)
 
+    @recovery_fence.admission()
     def retry_failed_job_admission(
         self,
         *,
@@ -4298,14 +4415,17 @@ class JobManager:
         queue: str,
         job_type: str,
         expected_payload: dict[str, Any],
-        idempotency_key: str,
+        idempotency_key: str | None,
+        embeddings_dlq_failure: EmbeddingsDLQRecovery | None = None,
     ) -> dict[str, Any]:
         """Admit an explicit retry of an exactly matched failed Job, even exhausted.
 
-        Call only from unfinished VN receipt recovery, not worker redelivery
-        or an admin retry override. Preserve identity and immutable controls;
-        renew only the bounded attempt budget. Queued/processing concurrent
-        calls replay without consuming quota or emitting another event.
+        Call from an unfinished VN receipt, an exact failed producer dispatch or
+        an Embeddings worker redeeming a verified admin DLQ receipt. Ordinary
+        worker redelivery has no authority to reopen terminal stage failures.
+        Readmission preserves identity and immutable controls and renews the
+        bounded attempt budget. Concurrent queued/processing calls replay
+        without consuming quota or emitting another event.
         Rejections, cancellations and bookkeeping errors make no transition.
 
         Raises:
@@ -4314,14 +4434,20 @@ class JobManager:
         """
         if isinstance(job_id, bool) or not isinstance(job_id, int) or job_id <= 0:
             raise BadRequestError("Jobs retry requires a positive job ID")
-        for value in (owner_user_id, expected_uuid, domain, queue, job_type, idempotency_key):
+        if embeddings_dlq_failure is not None:
+            if ((domain, job_type) != ("embeddings", "embeddings_pipeline")
+                or not embeddings_dlq_failure.error or not embeddings_dlq_failure.next_token):
+                raise BadRequestError("Invalid embeddings DLQ admission")
+        elif not isinstance(idempotency_key, str) or not idempotency_key.strip():
+            raise BadRequestError("Jobs retry identity must be nonempty")
+        for value in (owner_user_id, expected_uuid, domain, queue, job_type):
             if not isinstance(value, str) or not value.strip():
                 raise BadRequestError("Jobs retry identity must be nonempty")
         if not isinstance(expected_payload, dict):
             raise BadRequestError("Jobs retry payload must be an object")
-        if domain != "vn_assets" or job_type != "vn_asset_enqueue_batch":
-            raise BadRequestError("Jobs explicit retry requires a VN receipt parent")
-        if (
+        if (domain, job_type) not in {("vn_assets", "vn_asset_enqueue_batch"), ("embeddings", "embeddings_pipeline")}:
+            raise BadRequestError("Jobs explicit retry requires a VN receipt parent or embeddings pipeline root")
+        if domain == "vn_assets" and (
             set(expected_payload) != {"pack_id", "batch_id", "user_id"}
             or any(type(value) is not int or value <= 0 for value in expected_payload.values())
             or str(expected_payload["user_id"]) != owner_user_id
@@ -4355,6 +4481,7 @@ class JobManager:
                 submits_per_minute_quota=self._quota_get("JOBS_QUOTA_SUBMITS_PER_MIN", domain, owner_user_id),
                 counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                 decode_payload=self._maybe_decrypt_json, check_policy=check_policy,
+                embeddings_dlq_failure=embeddings_dlq_failure,
             )
             return self._map_admission_result(result)
         finally:
@@ -4461,6 +4588,14 @@ class JobManager:
     ) -> PreparedDispositionResult:
         """Apply one exact prepared transition and observe it once post-commit."""
 
+        if command.disposition.kind in (PreparedDispositionKind.RETRY, PreparedDispositionKind.DEFER):
+            with recovery_fence.admission():
+                return self._apply_prepared_disposition(command)
+        return self._apply_prepared_disposition(command)
+
+    def _apply_prepared_disposition(
+        self, command: ApplyPreparedDispositionCommand,
+    ) -> PreparedDispositionResult:
         delivery_id = _require_canonical_admin_webhook_identity(
             domain=command.domain,
             queue=command.queue,
@@ -4721,11 +4856,14 @@ class JobManager:
         queue: str | None = None,
         owner_user_id: str | None = None,
         job_type: str | None = None,
+        conn: Any | None = None,
     ) -> int:
         """Cancel one bounded batch of jobs blocked by terminal dependencies."""
 
         batch_size = JobManager._expired_recovery_batch_size()
-        conn = self._connect()
+        owns_conn = conn is None
+        if owns_conn:
+            conn = self._connect()
         try:
             if self.backend == "postgres":
                 where = [
@@ -4746,7 +4884,7 @@ class JobManager:
                 if job_type is not None:
                     where.append("child.job_type = %s")
                     params.append(job_type)
-                with self._pg_cursor(conn) as cur:
+                with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
                     cur.execute(
                         (
                             "SELECT child.id, child.uuid, child.domain, child.job_type, "
@@ -4809,7 +4947,8 @@ class JobManager:
                     ).fetchall()
                 ]
         finally:
-            conn.close()
+            if owns_conn:
+                conn.close()
 
         reconciled = 0
         for candidate in candidates:
@@ -5006,16 +5145,46 @@ class JobManager:
         finally:
             conn.close()
 
+    def get_keyed_job_activity(
+        self, *, domain: str, job_type: str, owner_user_id: str, idempotency_key: str,
+    ) -> tuple[bool, datetime | str | None]:
+        """Return nonterminal presence and latest creation across queues and archive storage.
+
+        Legacy producers can reuse a key in several queues after reconfiguration.
+        This summary neither selects a replay target nor decodes its payload.
+        """
+        query = """
+            SELECT MAX(created_at) AS latest,
+                   MAX(CASE WHEN status IN ('completed', 'failed', 'cancelled', 'quarantined')
+                            THEN 0 ELSE 1 END) AS active
+            FROM (
+                SELECT status, created_at FROM jobs
+                WHERE domain=? AND job_type=? AND owner_user_id=? AND idempotency_key=?
+                UNION ALL
+                SELECT status, created_at FROM jobs_archive
+                WHERE domain=? AND job_type=? AND owner_user_id=? AND idempotency_key=?
+            ) AS history
+        """
+        params = (domain, job_type, owner_user_id, idempotency_key) * 2
+        with contextlib.closing(self._connect()) as conn:
+            if self.backend == "postgres":
+                with self._pg_cursor(conn) as cur:
+                    cur.execute(query.replace("?", "%s"), params)
+                    row = cur.fetchone()
+            else:
+                row = conn.execute(query, params).fetchone()
+        return bool(row["active"]), row["latest"]
+
     def get_job_or_archived_by_idempotency_key(
         self,
         *,
         idempotency_key: str,
         domain: str,
-        queue: str,
+        queue: str | None,
         job_type: str,
-        owner_user_id: str,
+        owner_user_id: str | None,
     ) -> dict[str, Any] | None:
-        """Fetch one exact active/archive Job by its stable scoped idempotency key."""
+        """Fetch an exact owner or ownerless receipt, across queues when queue is None."""
 
         conn = self._connect()
         try:
@@ -5340,10 +5509,13 @@ class JobManager:
                             job_type=str(row["job_type"]),
                         )
                         self._validate_resource_payload_replacement(dict(row), serialized)
+                        from .study_anchors import stored_anchor_key
+
+                        key = stored_anchor_key(row["domain"], row["job_type"], serialized)
                         cur.execute(
-                            "UPDATE jobs SET payload = %s::jsonb, "
+                            "UPDATE jobs SET payload = %s::jsonb, study_anchor_key = %s, "
                             f"updated_at = NOW() WHERE {where_sql}",  # nosec B608
-                            (serialized, *guards),
+                            (serialized, key, *guards),
                         )
                         return cur.rowcount == 1
 
@@ -5386,10 +5558,13 @@ class JobManager:
                     job_type=str(row["job_type"]),
                 )
                 self._validate_resource_payload_replacement(dict(row), serialized)
+                from .study_anchors import stored_anchor_key
+
+                key = stored_anchor_key(row["domain"], row["job_type"], serialized)
                 cursor = conn.execute(
-                    "UPDATE jobs SET payload = ?, updated_at = DATETIME('now') "
+                    "UPDATE jobs SET payload = ?, study_anchor_key = ?, updated_at = DATETIME('now') "
                     f"WHERE {where_sql}",  # nosec B608
-                    (serialized, *guards),
+                    (serialized, key, *guards),
                 )
                 return cursor.rowcount == 1
         finally:
@@ -5864,6 +6039,46 @@ class JobManager:
         finally:
             conn.close()
 
+    def has_unkeyed_job_payload(
+        self, *, domain: str, job_type: str, owner_user_id: str, payload: dict[str, Any],
+    ) -> bool:
+        """Find an exact pre-idempotency submission in the owner's live or archived jobs.
+
+        Archive payloads can be compressed, and either store can encrypt payloads.
+        Read only the matching producer's unkeyed rows in bounded pages.
+        """
+        pg = self.backend == "postgres"
+        marker = "%s" if pg else "?"
+        expected = json.dumps(payload, sort_keys=True)
+        conn = self._connect()
+        try:
+            with self._pg_cursor(conn) if pg else contextlib.closing(conn.cursor()) as cursor:
+                for table, locator, compressed in (
+                    ("jobs", "id", "NULL"), ("jobs_archive", "archive_id", "payload_compressed"),
+                ):
+                    last_id = 0
+                    query = f"""SELECT {locator} AS locator, payload, {compressed} AS payload_compressed
+                        FROM {table} WHERE domain = {marker} AND job_type = {marker}
+                          AND owner_user_id = {marker} AND idempotency_key IS NULL AND batch_group IS NULL
+                          AND {locator} > {marker}
+                        ORDER BY {locator} LIMIT 100"""  # nosec B608 - fixed native Jobs tables, columns and placeholders
+                    while True:
+                        cursor.execute(query, (domain, job_type, owner_user_id, last_id))
+                        rows = cursor.fetchall()
+                        for row in rows:
+                            stored = self._parse_json_value(row["payload"])
+                            if stored is None:
+                                stored = self._decode_archive_blob(row["payload_compressed"])
+                            stored = self._maybe_decrypt_json(stored, fail_on_error=True, field_name="payload")
+                            if isinstance(stored, dict) and json.dumps(stored, sort_keys=True) == expected:
+                                return True
+                        if len(rows) < 100:
+                            break
+                        last_id = rows[-1]["locator"]
+            return False
+        finally:
+            conn.close()
+
     def find_job_by_batch_group(
         self,
         *,
@@ -5946,10 +6161,13 @@ class JobManager:
         owner_user_id: str | None = None,
         job_type: str | None = None,
         batch_group: str | None = None,
-        created_after: datetime | None = None,
-        created_before: datetime | None = None,
+        missing_batch_group: bool = False,
+        created_after: datetime | str | None = None,
+        created_before: datetime | str | None = None,
+        after_id: int | None = None,
         before_id: int | None = None,
         limit: int = 100,
+        offset: int = 0,
         sort_by: str = "created_at",
         sort_order: str = "desc",
     ) -> list[dict[str, Any]]:
@@ -5961,11 +6179,20 @@ class JobManager:
             status: Filter by status (queued|processing|completed|failed|cancelled).
             owner_user_id: Filter by owner id.
             batch_group: Optional indexed batch grouping key.
+            missing_batch_group: Keep only rows with no batch group (jobs created
+                before the column was populated).
             limit: Max rows to return (default 100).
-            before_id: Optional cursor id for stable pagination with created_before.
+            offset: Rows to skip after filtering and ordering, before decoding.
+            after_id: Exclusive (created_after, id) cursor when listing oldest first.
+            before_id: Exclusive (created_before, id) cursor when listing newest first.
+            Dates without a cursor id are inclusive.
         """
         sort_col = sort_by if sort_by in {"created_at", "priority", "status"} else "created_at"
         sort_ord = "DESC" if str(sort_order).lower() == "desc" else "ASC"
+        if after_id is not None and (
+            created_after is None or sort_col != "created_at" or sort_ord != "ASC"
+        ):
+            raise BadRequestError("after_id requires created_after with created_at ASC ordering")  # noqa: TRY003
         if before_id is not None and (
             created_before is None or sort_col != "created_at" or sort_ord != "DESC"
         ):
@@ -5993,11 +6220,16 @@ class JobManager:
                 if batch_group:
                     query += " AND batch_group = %s"
                     params.append(batch_group)
-                if created_after:
+                if missing_batch_group:
+                    query += " AND (batch_group IS NULL OR batch_group = '')"
+                if after_id is not None:
+                    query += " AND (created_at, id) > (%s, %s)"
+                    params.extend([created_after, int(after_id)])
+                elif created_after:
                     query += " AND created_at >= %s"
                     params.append(created_after)
                 if created_before:
-                    if before_id is not None and sort_col == "created_at" and sort_ord == "DESC":
+                    if before_id is not None:
                         query += " AND (created_at < %s OR (created_at = %s AND id < %s))"
                         params.extend([created_before, created_before, int(before_id)])
                     else:
@@ -6009,6 +6241,9 @@ class JobManager:
                 else:
                     query += f" ORDER BY {sort_col} {sort_ord} LIMIT %s"
                 params.append(limit)
+                if offset:
+                    query += " OFFSET %s"
+                    params.append(max(0, int(offset)))
                 with self._pg_cursor(conn) as cur:
                     cur.execute(query, params)
                     rows = cur.fetchall()
@@ -6041,18 +6276,27 @@ class JobManager:
                 if batch_group:
                     query += " AND batch_group = ?"
                     params.append(batch_group)
+                if missing_batch_group:
+                    query += " AND (batch_group IS NULL OR batch_group = '')"
 
-                def _sqlite_dt(dt_val: datetime) -> str:
+                def _sqlite_dt(dt_val: datetime | str, *, cursor: bool = False) -> str:
+                    # A keyset cursor is the persisted SQLite sort key. Keep
+                    # its exact text, including any historical fractional seconds.
+                    if isinstance(dt_val, str):
+                        return dt_val
                     if dt_val.tzinfo is not None:
                         dt_val = dt_val.astimezone(_tz.utc).replace(tzinfo=None)
-                    return dt_val.strftime("%Y-%m-%d %H:%M:%S")
+                    return dt_val.isoformat(sep=" ", timespec="auto" if cursor else "seconds")
 
-                if created_after:
+                if after_id is not None and created_after is not None:
+                    query += " AND (created_at, id) > (?, ?)"
+                    params.extend([_sqlite_dt(created_after, cursor=True), int(after_id)])
+                elif created_after:
                     query += " AND created_at >= ?"
                     params.append(_sqlite_dt(created_after))
                 if created_before:
-                    if before_id is not None and sort_col == "created_at" and sort_ord == "DESC":
-                        created_before_str = _sqlite_dt(created_before)
+                    if before_id is not None:
+                        created_before_str = _sqlite_dt(created_before, cursor=True)
                         query += " AND (created_at < ? OR (created_at = ? AND id < ?))"
                         params.extend([created_before_str, created_before_str, int(before_id)])
                     else:
@@ -6063,11 +6307,14 @@ class JobManager:
                 else:
                     query += f" ORDER BY {sort_col} {sort_ord} LIMIT ?"
                 params.append(limit)
+                if offset:
+                    query += " OFFSET ?"
+                    params.append(max(0, int(offset)))
                 try:
                     rows = conn.execute(query, params).fetchall()
                 except sqlite3.OperationalError as exc:
                     if (
-                        batch_group
+                        (batch_group or missing_batch_group)
                         and self._sqlite_missing_column_error(exc, "batch_group")
                         and self._sqlite_ensure_batch_group(conn)
                     ):
@@ -6090,6 +6337,48 @@ class JobManager:
                 return out
         finally:
             conn.close()
+
+    def study_anchor_status_jobs(
+        self, *, owner: str | None, queue: str, anchor_type: str, anchor_id: int,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Fetch the newest pending and failed refresh summaries in the caller's scope."""
+        from .study_anchors import SCOPE, anchor_key, legacy_page
+
+        pg = self.backend == "postgres"
+        marker = "%s" if pg else "?"
+        with contextlib.closing(self._connect()) as conn:
+            def cursor():
+                return self._pg_cursor(conn) if pg else contextlib.closing(conn.cursor())
+
+            with cursor() as cur:
+                through_id = legacy_page(cur, pg=pg, queue=queue, owner=owner)
+            after_id = 0
+            while after_id < through_id:
+                if not pg:
+                    conn.execute("BEGIN IMMEDIATE")
+                with cursor() as cur:
+                    after_id = legacy_page(cur, pg=pg, queue=queue, owner=owner,
+                                           after_id=after_id, through_id=through_id)
+                conn.commit()
+
+            owner_clause = f" AND owner_user_id = {marker}" if owner is not None else ""
+            params = (queue, owner) if owner is not None else (queue,)
+            query = (
+                "SELECT id, payload, created_at, updated_at, completed_at, cancelled_at, acquired_at, started_at "  # nosec B608
+                f"FROM jobs WHERE {SCOPE} AND queue = {marker}{owner_clause} AND study_anchor_key = {marker} "
+                f"AND status = {marker} ORDER BY created_at DESC, id DESC LIMIT 1"
+            )  # nosec B608 - fixed predicates and native placeholders
+            with cursor() as cur:
+                def newest(status: str) -> dict[str, Any] | None:
+                    cur.execute(query, (*params, anchor_key(anchor_type, anchor_id), status))
+                    row = cur.fetchone()
+                    if row is None:
+                        return None
+                    job = dict(row)
+                    job["payload"] = self._maybe_decrypt_json(self._parse_json_value(job["payload"]))
+                    return job
+
+                return newest("processing") or newest("queued"), newest("failed")
 
     def count_jobs(
         self,
@@ -6473,14 +6762,99 @@ class JobManager:
             attrs = {"error_code": _LEASE_EXPIRED_ERROR_CODE}
         return event_type, attrs, requeue
 
+    @staticmethod
+    def _transition_expired_legacy_job_sqlite(
+        conn: sqlite3.Connection, row: dict[str, Any],
+    ) -> tuple[bool, str, dict[str, Any], bool]:
+        """Apply one guarded legacy transition within the SQLite recovery transaction."""
+        retry_count = int(row["effective_retry_count"])
+        max_retries = int(row["effective_max_retries"])
+        no_attempt = (
+            row["effective_expired_lease_policy"] == ExpiredLeasePolicy.REQUEUE_NO_ATTEMPT.value
+        )
+        requeue = no_attempt or retry_count < max_retries
+        if no_attempt:
+            changed = conn.execute(
+                (
+                    "UPDATE jobs SET status='queued', available_at=NULL, "
+                    "no_attempt_recovery_fingerprint="
+                    "prepared_disposition_fingerprint, "
+                    "leased_until=NULL, worker_id=NULL, lease_id=NULL, "
+                    "completion_token=NULL, acquired_at=NULL, started_at=NULL "
+                    "WHERE id=? AND status='processing' "
+                    "AND (leased_until IS NULL OR leased_until <= "
+                    "STRFTIME('%Y-%m-%d %H:%M:%f','now')) "
+                    "AND expired_lease_policy='requeue_no_attempt'"
+                ),
+                (int(row["id"]),),
+            )
+            event_type = "job.deferred"
+            attrs = {
+                "error_code": _LEASE_EXPIRED_ERROR_CODE,
+                "origin": "recovery",
+            }
+        elif requeue:
+            changed = conn.execute(
+                (
+                    "UPDATE jobs SET status='queued', "
+                    "retry_count=COALESCE(retry_count, 0) + 1, "
+                    "max_retries=COALESCE(max_retries, ?), available_at=NULL, "
+                    "leased_until=NULL, worker_id=NULL, lease_id=NULL, completion_token=NULL "
+                    "WHERE id=? AND status='processing' "
+                    "AND (leased_until IS NULL OR leased_until <= "
+                    "STRFTIME('%Y-%m-%d %H:%M:%f','now')) "
+                    "AND COALESCE(retry_count, 0) < COALESCE(max_retries, ?)"
+                ),
+                (_DEFAULT_MAX_RETRIES, int(row["id"]), _DEFAULT_MAX_RETRIES),
+            )
+            event_type = "job.retry_scheduled"
+            attrs = {
+                "backoff_seconds": 0,
+                "error_code": _LEASE_EXPIRED_ERROR_CODE,
+                "retry_count": retry_count + 1,
+            }
+        else:
+            changed = conn.execute(
+                (
+                    "UPDATE jobs SET status='failed', "
+                    "retry_count=COALESCE(retry_count, 0), "
+                    "max_retries=COALESCE(max_retries, ?), "
+                    "last_error=?, error_message=?, error_code=?, completed_at=DATETIME('now'), "
+                    "leased_until=NULL, worker_id=NULL, lease_id=NULL "
+                    "WHERE id=? AND status='processing' "
+                    "AND (leased_until IS NULL OR leased_until <= "
+                    "STRFTIME('%Y-%m-%d %H:%M:%f','now')) "
+                    "AND COALESCE(retry_count, 0) >= COALESCE(max_retries, ?)"
+                ),
+                (
+                    _DEFAULT_MAX_RETRIES,
+                    _LEASE_EXPIRED_ERROR_CODE,
+                    _LEASE_EXPIRED_ERROR_MESSAGE,
+                    _LEASE_EXPIRED_ERROR_CODE,
+                    int(row["id"]),
+                    _DEFAULT_MAX_RETRIES,
+                ),
+            )
+            event_type = "job.failed"
+            attrs = {"error_code": _LEASE_EXPIRED_ERROR_CODE}
+        return changed.rowcount == 1, event_type, attrs, requeue
+
+    def recover_expired_lease(self, job_id: int, lease_id: str) -> bool:
+        """Return whether this exact lease was recovered under the job's retry policy."""
+        return bool(lease_id and self._recover_expired_processing_jobs(job_id=job_id, lease_id=lease_id))
+
+    @recovery_fence.admission()
     def _recover_expired_processing_jobs(
         self,
         *,
+        job_id: int | None = None,
+        lease_id: str | None = None,
         domain: str | None = None,
         queue: str | None = None,
         owner_user_id: str | None = None,
         job_type: str | None = None,
         job_types: tuple[str, ...] | None = None,
+        conn: Any | None = None,
     ) -> int:
         """Recover expired processing leases with their lifecycle side effects.
 
@@ -6491,21 +6865,21 @@ class JobManager:
         """
 
         job_types = normalize_acquire_job_types(job_type, job_types)
+        scope = (
+            ("id", job_id), ("lease_id", lease_id), ("domain", domain), ("queue", queue),
+            ("owner_user_id", owner_user_id), ("job_type", job_type),
+        )
         counters_enabled = JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", ""))
         outbox_enabled = JobManager._is_truthy(os.getenv("JOBS_EVENTS_OUTBOX", ""))
         batch_size = JobManager._expired_recovery_batch_size()
         recovered: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
-        conn = self._connect()
+        owns_conn = conn is None
+        conn = self._connect() if owns_conn else conn
         try:
             if self.backend == "postgres":
                 where = ["status = 'processing'", "(leased_until IS NULL OR leased_until <= NOW())"]
                 params: list[Any] = []
-                for column, value in (
-                    ("domain", domain),
-                    ("queue", queue),
-                    ("owner_user_id", owner_user_id),
-                    ("job_type", job_type),
-                ):
+                for column, value in scope:
                     if value is not None:
                         where.append(f"{column} = %s")
                         params.append(value)
@@ -6518,102 +6892,100 @@ class JobManager:
                     workflow_enrollment_projection,
                 )
 
-                enrollment = workflow_enrollment_projection(conn, backend=self.backend)
-                if enrollment == "workflow_capability_version":
-                    where[1] = (
-                        "(leased_until IS NULL OR leased_until <= CASE WHEN workflow_capability_version=1 THEN clock_timestamp() ELSE NOW() END)"
-                    )
-                with (
-                    conn,
-                    self._resource_pg_cursor(
+                with self._pg_transaction(conn):
+                    enrollment = workflow_enrollment_projection(conn, backend=self.backend)
+                    if enrollment == "workflow_capability_version":
+                        where[1] = (
+                            "(leased_until IS NULL OR leased_until <= CASE WHEN workflow_capability_version=1 THEN clock_timestamp() ELSE NOW() END)"
+                        )
+                    with self._resource_pg_cursor(
                         conn, where=" AND ".join(where), params=tuple(params), expired_recovery_limit=batch_size
-                    ) as (cur, mutation),
-                ):
-                    where, params = [mutation.where], list(mutation.params)
-                    counter_deltas: dict[tuple[str, str, str], tuple[int, int]] = {}
-                    cur.execute(
-                        (
-                            "SELECT id, uuid, domain, queue, job_type, owner_user_id, request_id, trace_id, "
-                            f"{enrollment}, "  # nosec B608
-                            "COALESCE(retry_count, 0) AS effective_retry_count, "
-                            "COALESCE(max_retries, %s) AS effective_max_retries, "
-                            "COALESCE(expired_lease_policy, 'consume_retry') AS effective_expired_lease_policy "
-                            f"FROM jobs WHERE {' AND '.join(where)} "  # nosec B608
-                            "ORDER BY leased_until ASC NULLS FIRST, id ASC "
-                            "LIMIT %s FOR UPDATE SKIP LOCKED"
-                        ),
-                        (_DEFAULT_MAX_RETRIES, *params, batch_size),
-                    )
-                    rows = cur.fetchall() or []
-                    for raw_row in rows:
-                        row = dict(raw_row)
-                        if row.get("workflow_capability_version") is not None:
-                            from .operations.workflow_bindings import workflow_backend_hooks
-
-                            result = recover_workflow_expiry_in_transaction(
-                                conn,
-                                backend=self.backend,
-                                locked_root=row,
-                                decode_payload=self._maybe_decrypt_json,
-                                hooks=workflow_backend_hooks(self.backend),
-                            )
-                            if result.receipt is not None:
-                                attrs = {"origin": "recovery"}
-                                if result.receipt.resulting_status == "failed":
-                                    attrs["error_code"] = "no_progress_exhausted"
-                                recovered.append((effect_event_type(result.receipt), row, attrs))
-                            continue
-                        event_type, attrs, requeue = self._transition_expired_legacy_job_postgres(cur, row)
-                        if cur.rowcount != 1:
-                            continue
-
-                        job = {
-                            "id": int(row["id"]),
-                            "uuid": row.get("uuid"),
-                            "domain": row.get("domain"),
-                            "queue": row.get("queue"),
-                            "job_type": row.get("job_type"),
-                            "owner_user_id": row.get("owner_user_id"),
-                            "request_id": row.get("request_id"),
-                            "trace_id": row.get("trace_id"),
-                        }
-                        if counters_enabled:
-                            counter_key = (job["domain"], job["queue"], job["job_type"])
-                            ready_delta, processing_delta = counter_deltas.get(counter_key, (0, 0))
-                            counter_deltas[counter_key] = (
-                                ready_delta + int(requeue),
-                                processing_delta + 1,
-                            )
-                        if outbox_enabled:
-                            cur.execute(
-                                (
-                                    "INSERT INTO job_events(job_id,domain,queue,job_type,event_type,attrs_json,owner_user_id,request_id,trace_id,created_at) "
-                                    "VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,NOW())"
-                                ),
-                                (
-                                    job["id"],
-                                    job["domain"],
-                                    job["queue"],
-                                    job["job_type"],
-                                    event_type,
-                                    json.dumps(attrs),
-                                    job["owner_user_id"],
-                                    job["request_id"],
-                                    job["trace_id"],
-                                ),
-                            )
-                        recovered.append((event_type, job, attrs))
-                    for counter_key in sorted(counter_deltas):
-                        ready_delta, processing_delta = counter_deltas[counter_key]
+                    ) as (cur, mutation):
+                        where, params = [mutation.where], list(mutation.params)
+                        counter_deltas: dict[tuple[str, str, str], tuple[int, int]] = {}
                         cur.execute(
                             (
-                                "INSERT INTO job_counters(domain,queue,job_type,ready_count,scheduled_count,processing_count,quarantined_count) "
-                                "VALUES(%s,%s,%s,%s,0,0,0) ON CONFLICT (domain,queue,job_type) DO UPDATE SET "
-                                "ready_count=job_counters.ready_count + EXCLUDED.ready_count, "
-                                "processing_count=GREATEST(job_counters.processing_count - %s, 0), updated_at=NOW()"
+                                "SELECT id, uuid, domain, queue, job_type, owner_user_id, request_id, trace_id, "
+                                f"{enrollment}, "  # nosec B608
+                                "COALESCE(retry_count, 0) AS effective_retry_count, "
+                                "COALESCE(max_retries, %s) AS effective_max_retries, "
+                                "COALESCE(expired_lease_policy, 'consume_retry') AS effective_expired_lease_policy "
+                                f"FROM jobs WHERE {' AND '.join(where)} "  # nosec B608
+                                "ORDER BY leased_until ASC NULLS FIRST, id ASC "
+                                "LIMIT %s FOR UPDATE SKIP LOCKED"
                             ),
-                            (*counter_key, ready_delta, processing_delta),
+                            (_DEFAULT_MAX_RETRIES, *params, batch_size),
                         )
+                        rows = cur.fetchall() or []
+                        for raw_row in rows:
+                            row = dict(raw_row)
+                            if row.get("workflow_capability_version") is not None:
+                                from .operations.workflow_bindings import workflow_backend_hooks
+
+                                result = recover_workflow_expiry_in_transaction(
+                                    conn,
+                                    backend=self.backend,
+                                    locked_root=row,
+                                    decode_payload=self._maybe_decrypt_json,
+                                    hooks=workflow_backend_hooks(self.backend),
+                                )
+                                if result.receipt is not None:
+                                    attrs = {"origin": "recovery"}
+                                    if result.receipt.resulting_status == "failed":
+                                        attrs["error_code"] = "no_progress_exhausted"
+                                    recovered.append((effect_event_type(result.receipt), row, attrs))
+                                continue
+                            event_type, attrs, requeue = self._transition_expired_legacy_job_postgres(cur, row)
+                            if cur.rowcount != 1:
+                                continue
+
+                            job = {
+                                "id": int(row["id"]),
+                                "uuid": row.get("uuid"),
+                                "domain": row.get("domain"),
+                                "queue": row.get("queue"),
+                                "job_type": row.get("job_type"),
+                                "owner_user_id": row.get("owner_user_id"),
+                                "request_id": row.get("request_id"),
+                                "trace_id": row.get("trace_id"),
+                            }
+                            if counters_enabled:
+                                counter_key = (job["domain"], job["queue"], job["job_type"])
+                                ready_delta, processing_delta = counter_deltas.get(counter_key, (0, 0))
+                                counter_deltas[counter_key] = (
+                                    ready_delta + int(requeue),
+                                    processing_delta + 1,
+                                )
+                            if outbox_enabled:
+                                cur.execute(
+                                    (
+                                        "INSERT INTO job_events(job_id,domain,queue,job_type,event_type,attrs_json,owner_user_id,request_id,trace_id,created_at) "
+                                        "VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,NOW())"
+                                    ),
+                                    (
+                                        job["id"],
+                                        job["domain"],
+                                        job["queue"],
+                                        job["job_type"],
+                                        event_type,
+                                        json.dumps(attrs),
+                                        job["owner_user_id"],
+                                        job["request_id"],
+                                        job["trace_id"],
+                                    ),
+                                )
+                            recovered.append((event_type, job, attrs))
+                        for counter_key in sorted(counter_deltas):
+                            ready_delta, processing_delta = counter_deltas[counter_key]
+                            cur.execute(
+                                (
+                                    "INSERT INTO job_counters(domain,queue,job_type,ready_count,scheduled_count,processing_count,quarantined_count) "
+                                    "VALUES(%s,%s,%s,%s,0,0,0) ON CONFLICT (domain,queue,job_type) DO UPDATE SET "
+                                    "ready_count=job_counters.ready_count + EXCLUDED.ready_count, "
+                                    "processing_count=GREATEST(job_counters.processing_count - %s, 0), updated_at=NOW()"
+                                ),
+                                (*counter_key, ready_delta, processing_delta),
+                            )
             else:
                 where = [
                     "status = 'processing'",
@@ -6621,12 +6993,7 @@ class JobManager:
                     "STRFTIME('%Y-%m-%d %H:%M:%f','now'))",
                 ]
                 params = []
-                for column, value in (
-                    ("domain", domain),
-                    ("queue", queue),
-                    ("owner_user_id", owner_user_id),
-                    ("job_type", job_type),
-                ):
+                for column, value in scope:
                     if value is not None:
                         where.append(f"{column} = ?")
                         params.append(value)
@@ -6688,77 +7055,8 @@ class JobManager:
                                     attrs["error_code"] = "no_progress_exhausted"
                                 recovered.append((effect_event_type(result.receipt), row, attrs))
                             continue
-                        retry_count = int(row["effective_retry_count"])
-                        max_retries = int(row["effective_max_retries"])
-                        no_attempt = (
-                            row["effective_expired_lease_policy"] == ExpiredLeasePolicy.REQUEUE_NO_ATTEMPT.value
-                        )
-                        requeue = no_attempt or retry_count < max_retries
-                        if no_attempt:
-                            changed = conn.execute(
-                                (
-                                    "UPDATE jobs SET status='queued', available_at=NULL, "
-                                    "no_attempt_recovery_fingerprint="
-                                    "prepared_disposition_fingerprint, "
-                                    "leased_until=NULL, worker_id=NULL, lease_id=NULL, "
-                                    "completion_token=NULL, acquired_at=NULL, started_at=NULL "
-                                    "WHERE id=? AND status='processing' "
-                                    "AND (leased_until IS NULL OR leased_until <= "
-                                    "STRFTIME('%Y-%m-%d %H:%M:%f','now')) "
-                                    "AND expired_lease_policy='requeue_no_attempt'"
-                                ),
-                                (int(row["id"]),),
-                            )
-                            event_type = "job.deferred"
-                            attrs = {
-                                "error_code": _LEASE_EXPIRED_ERROR_CODE,
-                                "origin": "recovery",
-                            }
-                        elif requeue:
-                            changed = conn.execute(
-                                (
-                                    "UPDATE jobs SET status='queued', "
-                                    "retry_count=COALESCE(retry_count, 0) + 1, "
-                                    "max_retries=COALESCE(max_retries, ?), available_at=NULL, "
-                                    "leased_until=NULL, worker_id=NULL, lease_id=NULL, completion_token=NULL "
-                                    "WHERE id=? AND status='processing' "
-                                    "AND (leased_until IS NULL OR leased_until <= "
-                                    "STRFTIME('%Y-%m-%d %H:%M:%f','now')) "
-                                    "AND COALESCE(retry_count, 0) < COALESCE(max_retries, ?)"
-                                ),
-                                (_DEFAULT_MAX_RETRIES, int(row["id"]), _DEFAULT_MAX_RETRIES),
-                            )
-                            event_type = "job.retry_scheduled"
-                            attrs = {
-                                "backoff_seconds": 0,
-                                "error_code": _LEASE_EXPIRED_ERROR_CODE,
-                                "retry_count": retry_count + 1,
-                            }
-                        else:
-                            changed = conn.execute(
-                                (
-                                    "UPDATE jobs SET status='failed', "
-                                    "retry_count=COALESCE(retry_count, 0), "
-                                    "max_retries=COALESCE(max_retries, ?), "
-                                    "last_error=?, error_message=?, error_code=?, completed_at=DATETIME('now'), "
-                                    "leased_until=NULL, worker_id=NULL, lease_id=NULL "
-                                    "WHERE id=? AND status='processing' "
-                                    "AND (leased_until IS NULL OR leased_until <= "
-                                    "STRFTIME('%Y-%m-%d %H:%M:%f','now')) "
-                                    "AND COALESCE(retry_count, 0) >= COALESCE(max_retries, ?)"
-                                ),
-                                (
-                                    _DEFAULT_MAX_RETRIES,
-                                    _LEASE_EXPIRED_ERROR_CODE,
-                                    _LEASE_EXPIRED_ERROR_MESSAGE,
-                                    _LEASE_EXPIRED_ERROR_CODE,
-                                    int(row["id"]),
-                                    _DEFAULT_MAX_RETRIES,
-                                ),
-                            )
-                            event_type = "job.failed"
-                            attrs = {"error_code": _LEASE_EXPIRED_ERROR_CODE}
-                        if changed.rowcount != 1:
+                        changed, event_type, attrs, requeue = self._transition_expired_legacy_job_sqlite(conn, row)
+                        if not changed:
                             continue
 
                         job = {
@@ -6813,7 +7111,8 @@ class JobManager:
                             )
                         recovered.append((event_type, job, attrs))
         finally:
-            _close_connection_nonfatal(conn, operation="expired-job recovery")
+            if owns_conn:
+                _close_connection_nonfatal(conn, operation="expired-job recovery")
 
         for event_type, job, attrs in recovered:
             with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
@@ -6834,6 +7133,7 @@ class JobManager:
                 )
         return len(recovered)
 
+    @recovery_fence.claim
     def acquire_next_job(
         self,
         *,
@@ -6844,6 +7144,7 @@ class JobManager:
         owner_user_id: str | None = None,
         job_type: str | None = None,
         job_types: tuple[str, ...] | None = None,
+        cooperative: bool = False,
     ) -> dict[str, Any] | None:
         """Atomically acquire the next eligible job and start a lease.
 
@@ -6857,6 +7158,10 @@ class JobManager:
         When provided, `job_type` restricts acquisition to matching jobs in the
         selected domain and queue. Alternatively, `job_types` selects one job
         from an allowed tuple using the same atomic queue ordering.
+
+        Cooperative workers receive a local monotonic lease deadline sampled
+        using database time, and a distinct error for a confirmed PostgreSQL
+        claim rollback. Errors outside the claim are not classified.
         """
         job_types = normalize_acquire_job_types(job_type, job_types)
         type_filter = {"job_types": job_types} if job_types is not None else {}
@@ -6871,29 +7176,31 @@ class JobManager:
             with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
                 logger.debug("Jobs acquire gate enabled; declining new acquisition")
             return None
-        # Queue-specific pause/drain gate
-        flags = self._get_queue_flags(domain, queue)
-        if _test_mode:
-            with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                logger.info(f"[JM TEST] queue flags paused={flags.get('paused')} drain={flags.get('drain')}")
-        if flags.get("paused"):
-            return None
-        reconciliation_scope = {"domain": domain, "queue": queue}
-        if owner_user_id is not None:
-            reconciliation_scope["owner_user_id"] = owner_user_id
-        self._reconcile_terminal_dependents(**reconciliation_scope)
-        # Domain/user inflight limit
-        max_inflight = 0
+        # One shared connection for the whole tick (was 5+ connections on an
+        # empty poll: flags, reconcile, quota, recover, reconcile again, acquire).
+        tick_conn = self._connect()
         try:
-            max_inflight = self._quota_get("JOBS_QUOTA_MAX_INFLIGHT", domain, owner_user_id)
+            # Queue-specific pause/drain gate
+            flags = self._get_queue_flags(domain, queue, conn=tick_conn)
             if _test_mode:
                 with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                    logger.info(f"[JM TEST] inflight quota={max_inflight} owner={owner_user_id}")
-            if max_inflight and owner_user_id:
-                conn_q = self._connect()
-                try:
+                    logger.info(f"[JM TEST] queue flags paused={flags.get('paused')} drain={flags.get('drain')}")
+            if flags.get("paused"):
+                return None
+            reconciliation_scope = {"domain": domain, "queue": queue}
+            if owner_user_id is not None:
+                reconciliation_scope["owner_user_id"] = owner_user_id
+            self._reconcile_terminal_dependents(**reconciliation_scope, conn=tick_conn)
+            # Domain/user inflight limit
+            max_inflight = 0
+            try:
+                max_inflight = self._quota_get("JOBS_QUOTA_MAX_INFLIGHT", domain, owner_user_id)
+                if _test_mode:
+                    with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
+                        logger.info(f"[JM TEST] inflight quota={max_inflight} owner={owner_user_id}")
+                if max_inflight and owner_user_id:
                     if self.backend == "postgres":
-                        with self._pg_cursor(conn_q) as curq:
+                        with self._pg_transaction(tick_conn), self._pg_cursor(tick_conn) as curq:
                             curq.execute(
                                 "SELECT COUNT(*) AS c FROM jobs WHERE domain=%s AND owner_user_id=%s AND status='processing' AND leased_until IS NOT NULL AND leased_until > NOW()",
                                 (domain, owner_user_id),
@@ -6902,17 +7209,28 @@ class JobManager:
                             if int(_row.get("c") if isinstance(_row, dict) else 0) >= max_inflight:
                                 return None
                     else:
-                        rowc = conn_q.execute(
+                        rowc = tick_conn.execute(
                             "SELECT COUNT(*) FROM jobs WHERE domain=? AND owner_user_id=? AND status='processing' AND leased_until IS NOT NULL AND leased_until > DATETIME('now')",
                             (domain, owner_user_id),
                         ).fetchone()
                         if int(rowc[0] or 0) >= max_inflight:
                             return None
-                finally:
-                    with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                        conn_q.close()
-        except _JOB_NONCRITICAL_EXCEPTIONS:
-            pass
+            except _JOB_NONCRITICAL_EXCEPTIONS:
+                pass
+            recovered_count = self._recover_expired_processing_jobs(
+                domain=domain,
+                queue=queue,
+                owner_user_id=owner_user_id,
+                job_type=job_type,
+                conn=tick_conn,
+                **type_filter,
+            )
+            # Re-run dependency reconciliation only when recovery actually
+            # requeued/failed something (the first pass already ran above).
+            if recovered_count:
+                self._reconcile_terminal_dependents(**reconciliation_scope, conn=tick_conn)
+        finally:
+            _close_connection_nonfatal(tick_conn, operation="acquire tick")
         max_lease = int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")
         # Adaptive default when seconds <= 0 and enabled
         try:
@@ -6925,16 +7243,15 @@ class JobManager:
             except _JOB_NONCRITICAL_EXCEPTIONS:
                 req = 30
         lease_seconds = max(1, min(max_lease, int(req)))
-        self._recover_expired_processing_jobs(
-            domain=domain,
-            queue=queue,
-            owner_user_id=owner_user_id,
-            job_type=job_type,
-            **type_filter,
-        )
-        self._reconcile_terminal_dependents(**reconciliation_scope)
+        from tldw_Server_API.app.core.AuthNZ import blocked_owners
+
+        excluded = () if domain in blocked_owners.PAUSE_EXEMPT_JOB_DOMAINS else blocked_owners.blocked_owner_keys()
+        if excluded is None:
+            logger.debug("Jobs claim waits for the first blocked-owner read")
+            return None
         conn = self._connect()
         acquired: dict[str, Any] | None = None
+        cooperative_option = {"cooperative": True} if cooperative else {}
         try:
             if self.backend == "postgres":
                 result = _postgres_acquire_job(
@@ -6949,6 +7266,7 @@ class JobManager:
                         owner_user_id=owner_user_id,
                         job_type=job_type,
                         job_types=job_types,
+                        excluded_owner_ids=excluded,
                         max_inflight_quota=max_inflight,
                         priority_direction=self._priority_dir_for(domain, backend="pg"),
                         tie_break=self._tie_break_for(domain, backend="pg"),
@@ -6959,6 +7277,7 @@ class JobManager:
                     counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                     now=self._clock.now_utc(),
                     decode_payload=self._maybe_decrypt_json,
+                    **cooperative_option,
                 )
                 if result.outcome is not OperationOutcome.APPLIED or result.row is None:
                     return None
@@ -6975,6 +7294,7 @@ class JobManager:
                         owner_user_id=owner_user_id,
                         job_type=job_type,
                         job_types=job_types,
+                        excluded_owner_ids=excluded,
                         max_inflight_quota=max_inflight,
                         priority_direction=self._priority_dir_for(domain, backend="sqlite"),
                         tie_break=self._tie_break_for(domain, backend="sqlite"),
@@ -6985,6 +7305,7 @@ class JobManager:
                     counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                     now=self._clock.now_utc(),
                     decode_payload=self._maybe_decrypt_json,
+                    **cooperative_option,
                 )
                 if result.outcome is not OperationOutcome.APPLIED or result.row is None:
                     return None
@@ -7001,35 +7322,9 @@ class JobManager:
             # Everything below is observational and must run only after commit.
             with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
                 self._assert_invariants(acquired)
-            try:
-                policy = self._get_sla_policy(
-                    str(acquired.get("domain")),
-                    str(acquired.get("queue")),
-                    str(acquired.get("job_type")),
-                )
-                created_at = _parse_dt(acquired.get("created_at"))
-                acquired_at = _parse_dt(acquired.get("acquired_at"))
-                threshold = policy.get("max_queue_latency_seconds") if policy else None
-                if policy and policy.get("enabled") in (True, 1) and created_at and acquired_at and threshold is not None:
-                    queue_latency = max(0.0, (acquired_at - created_at).total_seconds())
-                    if queue_latency > float(threshold):
-                        self._record_sla_breach(
-                            int(acquired["id"]),
-                            str(acquired.get("domain")),
-                            str(acquired.get("queue")),
-                            str(acquired.get("job_type")),
-                            "queue_latency",
-                            queue_latency,
-                            float(threshold),
-                        )
-            except _JOB_NONCRITICAL_EXCEPTIONS:
-                pass
-            with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                observe_queue_latency(
-                    acquired,
-                    _parse_dt(acquired.get("acquired_at")),
-                    _parse_dt(acquired.get("created_at")),
-                )
+            with contextlib.suppress(OverflowError, *_JOB_NONCRITICAL_EXCEPTIONS):
+                if acquired["claim_count"] == 1:
+                    self._observe_initial_queue_wait(acquired)
             if isinstance(acquired.get("payload"), str):
                 with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
                     acquired["payload"] = json.loads(acquired["payload"]) if acquired["payload"] else {}
@@ -7087,59 +7382,178 @@ class JobManager:
         current `worker_id`/`lease_id` must match to succeed. If values are not
         provided while enforcement is enabled, the operation will be rejected.
         """
+        result = self._renew_job_lease(
+            job_id, seconds=seconds, worker_id=worker_id, lease_id=lease_id,
+            progress_percent=progress_percent, progress_message=progress_message, enforce=enforce,
+        )
+        return result.outcome is OperationOutcome.APPLIED
+
+    def renew_owned_job_lease(
+        self, job_id: int, *, seconds: int, worker_id: str, lease_id: str
+    ) -> float | None:
+        """Renew this unexpired lease and return its database-timed monotonic deadline."""
+        if not worker_id or not lease_id:
+            return None
+        result = self._renew_job_lease(
+            job_id, seconds=seconds, worker_id=worker_id, lease_id=lease_id,
+            enforce=True, require_unexpired=True,
+        )
+        if result.outcome is OperationOutcome.APPLIED and result.row is not None:
+            return float(result.row["lease_deadline_monotonic"])
+        return None
+
+    def _renew_job_lease(
+        self,
+        job_id: int,
+        *,
+        seconds: int,
+        worker_id: str | None,
+        lease_id: str | None,
+        enforce: bool | None,
+        progress_percent: float | None = None,
+        progress_message: str | None = None,
+        require_unexpired: bool = False,
+    ) -> LifecycleResult:
         max_lease = int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")
         seconds = max(1, min(max_lease, int(seconds)))
         if enforce is None:
             enforce = self._should_enforce_ack()
+        command = RenewLeaseCommand(
+            job_id=int(job_id),
+            seconds=seconds,
+            enforce=bool(enforce),
+            worker_id=worker_id,
+            lease_id=lease_id,
+            progress_percent=progress_percent,
+            progress_message=progress_message,
+        )
         conn = self._connect()
+        renewal_option = {"require_unexpired": True} if require_unexpired else {}
         try:
             if self.backend == "postgres":
                 result = _postgres_renew_lease(
-                    conn,
-                    self._pg_cursor,
-                    command=RenewLeaseCommand(
-                        job_id=int(job_id),
-                        seconds=int(seconds),
-                        enforce=bool(enforce),
-                        worker_id=worker_id,
-                        lease_id=lease_id,
-                        progress_percent=progress_percent,
-                        progress_message=progress_message,
-                    ),
-                    now=self._clock.now_utc(),
+                    conn, self._pg_cursor, command=command, now=self._clock.now_utc(),
+                    **renewal_option,
                 )
-                if result.outcome is not OperationOutcome.APPLIED:
-                    return False
-                with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                    emit_job_event(
-                        "job.lease_renewed",
-                        job={"id": int(job_id)},
-                        attrs={"seconds": int(seconds)},
-                    )
-                return True
             else:
                 result = _sqlite_renew_lease(
-                    conn,
-                    command=RenewLeaseCommand(
-                        job_id=int(job_id),
-                        seconds=int(seconds),
-                        enforce=bool(enforce),
-                        worker_id=worker_id,
-                        lease_id=lease_id,
-                        progress_percent=progress_percent,
-                        progress_message=progress_message,
-                    ),
-                    now=self._clock.now_utc(),
+                    conn, command=command, now=self._clock.now_utc(), **renewal_option,
                 )
-                if result.outcome is not OperationOutcome.APPLIED:
-                    return False
+            if result.outcome is OperationOutcome.APPLIED:
                 with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
                     emit_job_event(
                         "job.lease_renewed",
-                        job={"id": int(job_id)},
-                        attrs={"seconds": int(seconds)},
+                        job={"id": command.job_id},
+                        attrs={"seconds": seconds},
                     )
-                return True
+            return result
+        finally:
+            conn.close()
+
+    def _live_lease_condition(self, placeholder: str, *, cancel_requested: bool = False) -> str:
+        deadline = (
+            "leased_until > clock_timestamp()"
+            if self.backend == "postgres"
+            else "JULIANDAY(leased_until) > JULIANDAY('now')"
+        )
+        cancel_guard = "IS NOT NULL" if cancel_requested else "IS NULL"
+        return (
+            f"status = 'processing' AND cancel_requested_at {cancel_guard} "
+            f"AND lease_id = {placeholder} AND {deadline}"
+        )
+
+    def _locked_worker_lease_is_live(self, cursor: Any, job_id: int, lease_id: str | None) -> bool:
+        """Check on database time after the caller has locked the Jobs row."""
+        placeholder = "%s" if self.backend == "postgres" else "?"
+        cursor.execute(
+            f"SELECT 1 FROM jobs WHERE id = {placeholder} AND {self._live_lease_condition(placeholder)}",  # nosec B608
+            (job_id, lease_id),
+        )
+        return cursor.fetchone() is not None
+
+    def renew_live_lease(self, job_id: int, lease_id: str, *, seconds: int) -> bool:
+        """Extend only an unexpired, uncancelled delivery, atomically on database time."""
+        if not lease_id:
+            return False
+        seconds = max(1, min(int(seconds), int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")))
+        postgres = self.backend == "postgres"
+        p = "%s" if postgres else "?"
+        deadline = ("GREATEST(leased_until, clock_timestamp() + %s * INTERVAL '1 second')" if postgres
+                    else "MAX(leased_until, STRFTIME('%Y-%m-%d %H:%M:%f', 'now', '+' || ? || ' seconds'))")
+        query = f"UPDATE jobs SET leased_until = {deadline} WHERE id = {p} AND {self._live_lease_condition(p)}"  # nosec B608
+        conn = self._connect()
+        try:
+            if postgres:
+                with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
+                    cur.execute(query, (seconds, int(job_id), lease_id))
+                    return cur.rowcount == 1
+            with conn:
+                return conn.execute(query, (seconds, int(job_id), lease_id)).rowcount == 1
+        finally:
+            conn.close()
+
+    @contextlib.contextmanager
+    def lock_live_lease(self, job_id: int, lease_id: str, *, cancel_requested: bool = False, cancelled_uuid: str | None = None) -> Iterator[bool]:
+        """Order a bounded external commit against cancellation, release, and redelivery.
+
+        No Jobs mutation may run on another connection from inside this scope.
+        The database clock decides admission after acquiring the writer lock.
+        The context may be entered in a helper thread and closed after an async catalog commit.
+        """
+        placeholder = "%s" if self.backend == "postgres" else "?"
+        condition = self._live_lease_condition(placeholder, cancel_requested=cancel_requested)
+        params = (int(job_id), lease_id)
+        if cancelled_uuid is not None:
+            if not cancel_requested:
+                raise ValueError("Terminal cancellation requires a cancellation guard")
+            # Explicit Jobs cancellation clears the lease. The exact terminal UUID remains authoritative.
+            condition = f"({condition} OR (status = 'cancelled' AND uuid = {placeholder}))"
+            params += (cancelled_uuid,)
+        with self._locked_job_condition(job_id, condition, params) as matches:
+            yield matches
+
+    @contextlib.contextmanager
+    def lock_terminal_job(self, job_id: int, job_uuid: str, status: str) -> Iterator[bool]:
+        """Order cleanup of a linked business record against operator replay, deletion and archival."""
+        if status not in {"failed", "quarantined", "cancelled"}:
+            raise ValueError("A terminal job status is required")
+        p = "%s" if self.backend == "postgres" else "?"
+        with self._locked_job_condition(job_id, f"uuid = {p} AND status = {p}", (int(job_id), job_uuid, status)) as matches:
+            yield matches
+
+    @contextlib.contextmanager
+    def _locked_job_condition(self, job_id: int, condition: str, params: tuple) -> Iterator[bool]:
+        placeholder = "%s" if self.backend == "postgres" else "?"
+        query = f"SELECT 1 FROM jobs WHERE id = {placeholder} AND {condition}"  # nosec B608
+        conn = self._connect(check_same_thread=False)
+        try:
+            if self.backend == "postgres":
+                with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
+                    cur.execute("SELECT id FROM jobs WHERE id = %s FOR UPDATE", (int(job_id),))
+                    cur.execute(query, params)
+                    yield cur.fetchone() is not None
+            else:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(query, params).fetchone()
+                yield row is not None
+        finally:
+            conn.close()
+
+    def owns_live_lease(self, job_id: int, lease_id: str) -> bool:
+        """Read whether this exact lease can still admit work."""
+        if not lease_id:
+            return False
+        postgres = self.backend == "postgres"
+        placeholder = "%s" if postgres else "?"
+        where = self._live_lease_condition(placeholder)
+        statement = f"SELECT 1 FROM jobs WHERE id = {placeholder} AND {where}"  # nosec B608
+        conn = self._connect()
+        try:
+            if postgres:
+                with self._pg_cursor(conn) as cur:
+                    cur.execute(statement, (int(job_id), lease_id))
+                    return cur.fetchone() is not None
+            return conn.execute(statement, (int(job_id), lease_id)).fetchone() is not None
         finally:
             conn.close()
 
@@ -7149,48 +7563,66 @@ class JobManager:
         *,
         progress_percent: float | None = None,
         progress_message: str | None = None,
+        lease_id: str | None = None,
+        preserve_progress_at: float | None = None,
+        active_only: bool = False,
+        delivery_token: str | None = None,
     ) -> bool:
-        """Update progress fields on a job without touching lease state."""
-        if progress_percent is None and progress_message is None:
+        """Update progress without renewing the lease or rolling back an admitted phase."""
+        if lease_id == "" or (progress_percent is None and progress_message is None):
             return False
         if progress_percent is not None:
             progress_percent = max(0.0, min(100.0, float(progress_percent)))
+        if progress_message is not None:
+            progress_message = str(progress_message)
+
+        postgres = self.backend == "postgres"
+        placeholder = "%s" if postgres else "?"
+        updated_at = "NOW()" if postgres else "DATETIME('now')"
+        preserve = (
+            preserve_progress_at is not None
+            and (progress_percent is None or progress_percent < preserve_progress_at)
+        )
+        sets = []
+        params: list[Any] = []
+        for field, value in (("progress_percent", progress_percent), ("progress_message", progress_message)):
+            if value is None:
+                continue
+            if preserve:
+                sets.append(
+                    f"{field} = CASE WHEN progress_percent >= {placeholder} THEN {field} ELSE {placeholder} END"
+                )
+                params.append(preserve_progress_at)
+            else:
+                sets.append(f"{field} = {placeholder}")
+            params.append(value)
+        params.append(int(job_id))
+        where = f"id = {placeholder}"
+        if lease_id is not None:
+            where += f" AND {self._live_lease_condition(placeholder)}"
+            params.append(lease_id)
+        if active_only:
+            where += " AND status IN ('queued', 'processing')"
+            where += f" AND (completion_token IS NULL OR completion_token = {placeholder})"
+            params.append(delivery_token)
+            if progress_percent is not None:
+                where += f" AND (progress_percent IS NULL OR progress_percent <= {placeholder})"
+                params.append(progress_percent)
+        statement = f"UPDATE jobs SET {', '.join(sets)}, updated_at = {updated_at} WHERE {where}"  # nosec B608
+
         conn = self._connect()
         try:
-            if self.backend == "postgres":
+            if postgres:
                 with conn, self._pg_cursor(conn) as cur:
-                    sets: list[str] = []
-                    params: list[Any] = []
-                    if progress_percent is not None:
-                        sets.append("progress_percent = %s")
-                        params.append(float(progress_percent))
-                    if progress_message is not None:
-                        sets.append("progress_message = %s")
-                        params.append(str(progress_message))
-                    if not sets:
-                        return False
-                    params.append(int(job_id))
-                    cur.execute(
-                        f"UPDATE jobs SET {', '.join(sets)}, updated_at = NOW() WHERE id = %s",  # nosec B608
-                        tuple(params),
-                    )
+                    if lease_id is not None:
+                        # Evaluate expiration only after competing row writers release their lock.
+                        cur.execute("SELECT id FROM jobs WHERE id = %s AND lease_id = %s FOR UPDATE", (job_id, lease_id))
+                    cur.execute(statement, tuple(params))
                     return cur.rowcount > 0
-            else:
-                with conn:
-                    sets2: list[str] = []
-                    params2: list[Any] = []
-                    if progress_percent is not None:
-                        sets2.append("progress_percent = ?")
-                        params2.append(float(progress_percent))
-                    if progress_message is not None:
-                        sets2.append("progress_message = ?")
-                        params2.append(str(progress_message))
-                    if not sets2:
-                        return False
-                    params2.append(int(job_id))
-                    sql = f"UPDATE jobs SET {', '.join(sets2)}, updated_at = DATETIME('now') WHERE id = ?"  # nosec B608
-                    cur2 = conn.execute(sql, tuple(params2))
-                    return (cur2.rowcount or 0) > 0
+            with conn:
+                if lease_id is not None:
+                    conn.execute("BEGIN IMMEDIATE")
+                return conn.execute(statement, tuple(params)).rowcount > 0
         finally:
             conn.close()
 
@@ -7200,6 +7632,8 @@ class JobManager:
         *,
         result: dict[str, Any],
         merge: bool = True,
+        active_only: bool = False,
+        delivery_token: str | None = None,
     ) -> bool:
         """Update the result payload on a job without changing status."""
         if result is None:
@@ -7235,15 +7669,17 @@ class JobManager:
             if self.backend == "postgres":
                 with conn, self._pg_cursor(conn) as cur:
                     cur.execute(
-                        "UPDATE jobs SET result = %s::jsonb, updated_at = NOW() WHERE id = %s",
-                        (json.dumps(res_obj) if res_obj is not None else None, int(job_id)),
+                        "UPDATE jobs SET result = %s::jsonb, updated_at = NOW() WHERE id = %s "
+                        "AND (NOT %s OR (status IN ('queued', 'processing') AND (completion_token IS NULL OR completion_token = %s)))",
+                        (json.dumps(res_obj) if res_obj is not None else None, int(job_id), active_only, delivery_token),
                     )
                     return cur.rowcount > 0
             else:
                 with conn:
                     cur = conn.execute(
-                        "UPDATE jobs SET result = ?, updated_at = DATETIME('now') WHERE id = ?",
-                        (json.dumps(res_obj) if res_obj is not None else None, int(job_id)),
+                        "UPDATE jobs SET result = ?, updated_at = DATETIME('now') WHERE id = ? "
+                        "AND (NOT ? OR (status IN ('queued', 'processing') AND (completion_token IS NULL OR completion_token = ?)))",
+                        (json.dumps(res_obj) if res_obj is not None else None, int(job_id), active_only, delivery_token),
                     )
                     return (cur.rowcount or 0) > 0
         finally:
@@ -7864,6 +8300,42 @@ class JobManager:
         finally:
             conn.close()
 
+    @recovery_fence.admission()
+    def complete_audio_stage(
+        self,
+        job: dict[str, Any],
+        *,
+        worker_id: str,
+        next_type: str,
+        queue: str,
+        payload: dict[str, Any],
+        result: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Complete a live source and admit its successor, or replay the accepted lease's child."""
+        source_uuid = job.get("uuid")
+        owner = job.get("owner_user_id")
+        lease = job.get("lease_id")
+        if not (source_uuid and owner and lease and worker_id):
+            return None
+        successor = AudioStageSuccessor(queue=queue, job_type=next_type, payload=payload, owner=str(owner))
+        applied = self._complete_job(
+            int(job["id"]),
+            result=result,
+            worker_id=worker_id,
+            lease_id=str(lease),
+            completion_token=str(lease),
+            expected_uuid=str(source_uuid),
+            enforce=True,
+            successor=successor,
+        )
+        if not applied:
+            return None
+        if successor.admission is not None:
+            self._emit_create_side_effects(
+                successor.admission, backend=self.backend, idempotency_key=f"audio-stage:{source_uuid}"
+            )
+        return successor.row
+
     def complete_job(
         self,
         job_id: int,
@@ -7874,12 +8346,37 @@ class JobManager:
         completion_token: str | None = None,
         expected_uuid: str | None = None,
         enforce: bool | None = None,
+        require_live_lease: bool = False,
     ) -> bool:
         """Mark a job as completed and clear the lease.
 
         See `renew_job_lease` for enforcement semantics.
         When supplied, `expected_uuid` must match the locked row's identity.
         """
+        return self._complete_job(
+            job_id,
+            result=result,
+            worker_id=worker_id,
+            lease_id=lease_id,
+            completion_token=completion_token,
+            expected_uuid=expected_uuid,
+            enforce=enforce,
+            require_live_lease=require_live_lease,
+        )
+
+    def _complete_job(
+        self,
+        job_id: int,
+        *,
+        result: dict[str, Any] | None = None,
+        worker_id: str | None = None,
+        lease_id: str | None = None,
+        completion_token: str | None = None,
+        expected_uuid: str | None = None,
+        enforce: bool | None = None,
+        successor: AudioStageSuccessor | None = None,
+        require_live_lease: bool = False,
+    ) -> bool:
         # Strong exactly-once finalize (optional): require a completion_token when enabled
         if (
             JobManager._is_truthy(os.getenv("JOBS_REQUIRE_COMPLETION_TOKEN", ""))
@@ -7889,7 +8386,9 @@ class JobManager:
         if enforce is None:
             enforce = self._should_enforce_ack()
         outbox_enabled = JobManager._is_truthy(os.getenv("JOBS_EVENTS_OUTBOX", ""))
-        res_obj = _bounded_completion_result(result)
+        res_obj = _bounded_completion_result(result) if successor is None else None
+        # For continuations the SQL CAS also checks the database clock, even when
+        # a stale worker still possesses the unreclaimed source lease token.
         res_ok = False
         post_commit_side_effects: list[
             tuple[Any, tuple[Any, ...], dict[str, Any]]
@@ -7914,7 +8413,7 @@ class JobManager:
                         cur.execute(
                             "SELECT id, uuid, status, completion_token, worker_id, lease_id, "
                             "domain, queue, job_type, available_at, started_at, acquired_at, "
-                            "trace_id, request_id, owner_user_id FROM jobs WHERE id = %s "
+                            "trace_id, request_id, owner_user_id, batch_group, created_at FROM jobs WHERE id = %s "
                             f"AND ({mutation.where}) FOR UPDATE",  # nosec B608 - closed resource identity predicate; values bound.
                             (int(job_id), *mutation.params),
                         )
@@ -7933,18 +8432,25 @@ class JobManager:
                         ct = base.get("completion_token")
                         if st in {"completed", "failed", "cancelled", "quarantined"}:
                             # A token only replays the operation that produced its state.
-                            return bool(
+                            replay = bool(
                                 st == "completed"
                                 and completion_token
                                 and ct
                                 and str(ct) == str(completion_token)
                             )
+                            if replay and successor is not None:
+                                successor.resolve(self, conn, cur, dict(base), replay=True)
+                            return replay
+                        if successor is not None:
+                            res_obj = _bounded_completion_result(result)
                         # Apply encryption if configured (domain available from base)
                         try:
                             if base:
                                 res_obj = self._maybe_encrypt_json(res_obj, str(base.get("domain")))
                         except _JOB_NONCRITICAL_EXCEPTIONS:
                             pass
+                        if require_live_lease and not self._locked_worker_lease_is_live(cur, job_id, lease_id):
+                            return False
                         completed_from_processing = False
                         completed_from_queued = False
                         ok = False
@@ -7953,7 +8459,8 @@ class JobManager:
                             cur.execute(
                                 (
                                     "UPDATE jobs SET status = 'completed', result = %s::jsonb, completed_at = NOW(), completion_token = %s, "
-                                    "leased_until = NULL, worker_id = NULL, lease_id = NULL WHERE id = %s AND uuid IS NOT DISTINCT FROM %s AND status = 'processing' AND worker_id = %s AND lease_id = %s AND (completion_token IS NULL OR completion_token = %s)"
+                                    "leased_until = NULL, worker_id = NULL, lease_id = NULL WHERE id = %s AND uuid IS NOT DISTINCT FROM %s AND status = 'processing' AND worker_id = %s AND lease_id = %s AND (completion_token IS NULL OR completion_token = %s) "
+                                    "AND (NOT %s OR (cancel_requested_at IS NULL AND leased_until > clock_timestamp()))"
                                 ),
                                 (
                                     result_json,
@@ -7963,6 +8470,7 @@ class JobManager:
                                     worker_id,
                                     lease_id,
                                     completion_token,
+                                    successor is not None,
                                 ),
                             )
                             ok = cur.rowcount > 0
@@ -8002,6 +8510,8 @@ class JobManager:
                                 )
                                 completed_from_queued = cur.rowcount > 0
                                 ok = completed_from_queued
+                        if ok and successor is not None:
+                            successor.resolve(self, conn, cur, dict(base), replay=False)
                         if not ok and completion_token:
                             cur.execute(
                                 "SELECT completion_token, status FROM jobs "
@@ -8197,7 +8707,7 @@ class JobManager:
                     row = conn.execute(
                         "SELECT id, uuid, status, completion_token, worker_id, lease_id, "
                         "domain, queue, job_type, available_at, started_at, acquired_at, "
-                        "trace_id, request_id, owner_user_id FROM jobs WHERE id = ?",
+                        "trace_id, request_id, owner_user_id, batch_group, created_at FROM jobs WHERE id = ?",
                         (job_id,),
                     ).fetchone()
                     if row is None:
@@ -8214,17 +8724,24 @@ class JobManager:
                     st = str(base.get("status"))
                     ct = base.get("completion_token")
                     if st in {"completed", "failed", "cancelled", "quarantined"}:
-                        return bool(
+                        replay = bool(
                             st == "completed"
                             and completion_token
                             and ct
                             and str(ct) == str(completion_token)
                         )
+                        if replay and successor is not None:
+                            successor.resolve(self, conn, conn, dict(base), replay=True)
+                        return replay
+                    if successor is not None:
+                        res_obj = _bounded_completion_result(result)
                     # Apply encryption if configured
                     try:
                         res_obj = self._maybe_encrypt_json(res_obj, str(base.get("domain")))
                     except _JOB_NONCRITICAL_EXCEPTIONS:
                         pass
+                    if require_live_lease and not self._locked_worker_lease_is_live(conn.cursor(), job_id, lease_id):
+                        return False
                     completed_from_processing = False
                     completed_from_queued = False
                     ok = False
@@ -8233,7 +8750,8 @@ class JobManager:
                         conn.execute(
                             (
                                 "UPDATE jobs SET status = 'completed', result = ?, completed_at = DATETIME('now'), completion_token = ?, "
-                                "leased_until = NULL, worker_id = NULL, lease_id = NULL WHERE id = ? AND uuid IS ? AND status = 'processing' AND worker_id = ? AND lease_id = ? AND (completion_token IS NULL OR completion_token = ?)"
+                                "leased_until = NULL, worker_id = NULL, lease_id = NULL WHERE id = ? AND uuid IS ? AND status = 'processing' AND worker_id = ? AND lease_id = ? AND (completion_token IS NULL OR completion_token = ?) "
+                                "AND (NOT ? OR (cancel_requested_at IS NULL AND julianday(leased_until) > julianday('now')))"
                             ),
                             (
                                 result_json,
@@ -8243,6 +8761,7 @@ class JobManager:
                                 worker_id,
                                 lease_id,
                                 completion_token,
+                                successor is not None,
                             ),
                         )
                         cur = conn.execute("SELECT changes()")
@@ -8291,6 +8810,8 @@ class JobManager:
                             cur2 = conn.execute("SELECT changes()")
                             completed_from_queued = (cur2.fetchone()[0] or 0) > 0
                             ok = completed_from_queued
+                    if ok and successor is not None:
+                        successor.resolve(self, conn, conn, dict(base), replay=False)
                     if not ok and completion_token:
                         chk = conn.execute(
                             "SELECT completion_token, status FROM jobs "
@@ -8460,6 +8981,7 @@ class JobManager:
                             job=ev,
                         )
                     if ok:
+                        mutation.finish()
                         conn.commit()
                         _run_post_commit_side_effects(post_commit_side_effects)
                         post_commit_side_effects.clear()
@@ -8785,6 +9307,7 @@ class JobManager:
         completion_token: str | None = None,
         quarantine: bool = True,
         expected_uuid: str | None = None,
+        require_live_lease: bool = False,
     ) -> bool:
         """Mark a job as failed; optionally reschedule with backoff if retryable.
 
@@ -8942,6 +9465,7 @@ class JobManager:
             completion_token=completion_token,
             quarantine=quarantine,
             expected_uuid=expected_uuid,
+            require_live_lease=require_live_lease,
             streak_code=str(error_code or error),
             outbox_enabled=JobManager._is_truthy(os.getenv("JOBS_EVENTS_OUTBOX", "")),
             hooks=FailureHooks(
@@ -8965,6 +9489,8 @@ class JobManager:
         expected_job_type: str | None = None,
         cascade_dependents: bool = True,
         queued_only: bool = False,
+        on_queued_cancel: Callable[[], None] | None = None,
+        cancel_before_progress: float | None = None,
     ) -> bool:
         """Request cancellation or cancel queued jobs immediately.
 
@@ -8974,6 +9500,8 @@ class JobManager:
         so reconciliation remains bounded.
 
         queued_only also compares queued status under the cancellation row lock.
+        on_queued_cancel runs after a committed queued-to-cancelled transition.
+        cancel_before_progress rejects an irreversible phase under that same lock.
         Emits gauge updates on successful cancellation for the job's domain/queue/job_type.
         """
         conn = self._connect()
@@ -9001,6 +9529,13 @@ class JobManager:
             if queued_only:
                 clauses.append("status = 'queued'")
             return " AND ".join(clauses), values
+
+        def _check_cancellable_progress(row: dict[str, Any]) -> None:
+            if (
+                cancel_before_progress is not None
+                and float(row.get("progress_percent") or 0) >= cancel_before_progress
+            ):
+                raise JobCancellationTooLate()
 
         def _event_job(row: dict[str, Any]) -> dict[str, Any]:
             return {
@@ -9058,7 +9593,7 @@ class JobManager:
                         # identity_sql contains only fixed column predicates; all values stay parameterized.
                         cur.execute(
                             "SELECT id, domain, queue, job_type, uuid, owner_user_id, request_id, "  # nosec B608
-                            "trace_id, status, available_at FROM jobs WHERE "
+                            "trace_id, status, progress_percent, available_at FROM jobs WHERE "
                             + identity_sql
                             + " FOR UPDATE",
                             tuple(identity_params),
@@ -9066,6 +9601,7 @@ class JobManager:
                         selected = cur.fetchone()
                         if selected and str(selected.get("status")) in {"queued", "processing"}:
                             row = dict(selected)
+                            _check_cancellable_progress(row)
                             previous_status = str(row["status"])
                             cur.execute(
                                 "UPDATE jobs SET status = 'cancelled', cancelled_at = NOW(), "  # nosec B608
@@ -9116,12 +9652,13 @@ class JobManager:
                             logger.info(f"[JM TEST MUT] cancel_job enter job_id={job_id} backend=sqlite")
                     selected = conn.execute(
                         "SELECT id, domain, queue, job_type, uuid, owner_user_id, request_id, "
-                        "trace_id, status, available_at FROM jobs WHERE "
+                        "trace_id, status, progress_percent, available_at FROM jobs WHERE "
                         + identity_sql,  # nosec B608
                         tuple(identity_params),
                     ).fetchone()
                     if selected and str(selected["status"]) in {"queued", "processing"}:
                         row = dict(selected)
+                        _check_cancellable_progress(row)
                         previous_status = str(row["status"])
                         cursor = conn.execute(
                             "UPDATE jobs SET status = 'cancelled', "  # nosec B608
@@ -9186,8 +9723,11 @@ class JobManager:
                         post_commit_cancel_uuid,
                         reason=reason or "dependency_cancelled",
                     )
+        if cancelled_row and cancelled_row["status"] == "queued" and on_queued_cancel is not None:
+            on_queued_cancel()
         return bool(result)
 
+    @recovery_fence.admission()
     def release_job(
         self,
         job_id: int,
@@ -9196,12 +9736,19 @@ class JobManager:
         lease_id: str | None = None,
         reason: str | None = None,
         enforce: bool | None = None,
+        delay_seconds: int = 0,
     ) -> bool:
-        """Release a processing job back to queued without retry penalties."""
+        """Release without consuming a retry; a delay requires the current live lease."""
+        if delay_seconds:
+            enforce = True
         if enforce is None:
             enforce = self._should_enforce_ack()
         if enforce and (not worker_id or not lease_id):
             return False
+        command = ReleaseJobCommand(
+            job_id=int(job_id), enforce=bool(enforce), worker_id=worker_id,
+            lease_id=lease_id, reason=reason, delay_seconds=delay_seconds,
+        )
         released_job: dict[str, Any] | None = None
         conn = self._connect()
         try:
@@ -9209,13 +9756,7 @@ class JobManager:
                 result = _postgres_release_job(
                     conn,
                     self._pg_cursor,
-                    command=ReleaseJobCommand(
-                        job_id=int(job_id),
-                        enforce=bool(enforce),
-                        worker_id=worker_id,
-                        lease_id=lease_id,
-                        reason=reason,
-                    ),
+                    command=command,
                     clock=self._clock.now_utc,
                     counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                 )
@@ -9229,13 +9770,7 @@ class JobManager:
             else:
                 result = _sqlite_release_job(
                     conn,
-                    command=ReleaseJobCommand(
-                        job_id=int(job_id),
-                        enforce=bool(enforce),
-                        worker_id=worker_id,
-                        lease_id=lease_id,
-                        reason=reason,
-                    ),
+                    command=command,
                     clock=self._clock.now_utc,
                     counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                 )
@@ -9509,6 +10044,25 @@ class JobManager:
             exact_uuids.add(job_uuid)
         return exact_uuids
 
+    def _retain_archive_failure_diagnostics(self, executor: Any, exact_uuids: set[str]) -> None:
+        """Fill missing diagnostics on verified archive copies before removing their live rows."""
+        ids = sorted(exact_uuids)
+        if self.backend == "postgres":
+            predicate = "live.uuid = ANY(%s)"
+            params = (ids,)
+        else:
+            predicate = "live.uuid IN (" + ",".join("?" for _ in ids) + ")"
+            params = tuple(ids)
+        executor.execute(
+            "UPDATE jobs_archive AS archived SET "  # nosec B608 -- fixed predicate and bound UUIDs
+            "error_class = COALESCE(archived.error_class, live.error_class), "
+            "error_stack = COALESCE(archived.error_stack, live.error_stack) "
+            "FROM jobs AS live WHERE archived.uuid = live.uuid AND "
+            "((archived.error_class IS NULL AND live.error_class IS NOT NULL) OR "
+            "(archived.error_stack IS NULL AND live.error_stack IS NOT NULL)) AND " + predicate,
+            params,
+        )
+
     def _prune_postgres_batch(
         self,
         cur: Any,
@@ -9571,16 +10125,7 @@ class JobManager:
         if archive_candidate_ids:
             archive_candidate_where_clause = " WHERE id = ANY(%s)"
             archive_candidate_params: tuple[Any, ...] = (archive_candidate_ids,)
-            archive_projection = ", ".join(("id", *SLIDES_ARCHIVE_EXACT_FIELDS, *RESOURCE_METADATA_FIELDS))
-            archive_select_projection = ", ".join(
-                (
-                    "CASE WHEN status IN ('completed','failed','cancelled','quarantined') "
-                    f"THEN NULL ELSE {column} END AS {column}"
-                    if column in {"leased_until", "lease_id", "worker_id"}
-                    else column
-                )
-                for column in ("id", *SLIDES_ARCHIVE_EXACT_FIELDS, *RESOURCE_METADATA_FIELDS)
-            )
+            archive_projection, archive_select_projection = _job_archive_projections()
             exact_collisions = self._idempotent_slides_archive_collisions(
                 None,
                 where_clause=archive_candidate_where_clause,
@@ -9601,6 +10146,7 @@ class JobManager:
             archive_where_clause = archive_candidate_where_clause
             archive_params: tuple[Any, ...] = archive_candidate_params
             if exact_collisions:
+                self._retain_archive_failure_diagnostics(cur, exact_collisions)
                 archive_where_clause += " AND (uuid IS NULL OR NOT (uuid = ANY(%s)))"
                 archive_params = (*archive_candidate_params, sorted(exact_collisions))
             prompt_archive_params = (
@@ -10148,6 +10694,7 @@ class JobManager:
                                 )
                             )
                         if exact_collisions:
+                            self._retain_archive_failure_diagnostics(conn, exact_collisions)
                             collision_placeholders = ",".join(
                                 ["?"] * len(exact_collisions)
                             )
@@ -10842,6 +11389,7 @@ class JobManager:
         return out
 
     # --- Admin reschedule / retry-now helpers ---
+    @recovery_fence.admission()
     def reschedule_jobs(
         self,
         *,
@@ -10947,17 +11495,22 @@ class JobManager:
                             cur.execute(
                                 (
                                     "WITH candidates AS ("  # nosec B608
-                                    f"SELECT id,status,(available_at IS NULL) AS was_ready FROM jobs WHERE {wh} FOR UPDATE"
+                                    "SELECT id,available_at IS NOT NULL AS was_scheduled,"
+                                    "COALESCE(available_at,NOW()) + (%s || ' seconds')::interval AS shifted_at "
+                                    f"FROM jobs WHERE {wh} FOR UPDATE"
                                     "), updated AS ("
-                                    "UPDATE jobs AS target SET available_at=COALESCE(target.available_at, NOW()) + "
-                                    "(%s || ' seconds')::interval FROM candidates "
+                                    "UPDATE jobs AS target SET available_at=CASE "
+                                    "WHEN target.status='queued' AND candidates.shifted_at <= NOW() THEN NULL "
+                                    "ELSE candidates.shifted_at END FROM candidates "
                                     "WHERE target.id=candidates.id "
-                                    "RETURNING target.domain,target.queue,target.job_type,target.status,candidates.was_ready"
+                                    "RETURNING target.domain,target.queue,target.job_type,target.status,"
+                                    "candidates.was_scheduled,target.available_at IS NOT NULL AS is_scheduled"
                                     ") SELECT domain,queue,job_type,COUNT(*) AS total_count,"
-                                    "COUNT(*) FILTER (WHERE status='queued' AND was_ready) AS moved_count "
+                                    "COUNT(*) FILTER (WHERE status='queued' AND was_scheduled AND NOT is_scheduled) AS to_ready,"
+                                    "COUNT(*) FILTER (WHERE status='queued' AND NOT was_scheduled AND is_scheduled) AS to_scheduled "
                                     "FROM updated GROUP BY domain,queue,job_type"
                                 ),
-                                (*params, int(delta_seconds)),
+                                (int(delta_seconds), *params),
                             )
                             grouped_rows = [dict(row) for row in (cur.fetchall() or [])]
                             count = sum(int(row.get("total_count") or 0) for row in grouped_rows)
@@ -10970,19 +11523,21 @@ class JobManager:
                                         str(row.get("job_type")),
                                     ),
                                 ):
-                                    moved = int(grouped_row.get("moved_count") or 0)
-                                    if moved == 0:
+                                    to_ready = int(grouped_row["to_ready"])
+                                    to_scheduled = int(grouped_row["to_scheduled"])
+                                    if not (to_ready or to_scheduled):
                                         continue
+                                    scheduled_delta = to_scheduled - to_ready
                                     cur.execute(
                                         (
                                             "UPDATE job_counters SET "
                                             "ready_count=GREATEST(ready_count - %s, 0), "
-                                            "scheduled_count=scheduled_count + %s, updated_at=NOW() "
+                                            "scheduled_count=GREATEST(scheduled_count + %s, 0), updated_at=NOW() "
                                             "WHERE domain=%s AND queue=%s AND job_type=%s"
                                         ),
                                         (
-                                            moved,
-                                            moved,
+                                            scheduled_delta,
+                                            scheduled_delta,
                                             grouped_row.get("domain"),
                                             grouped_row.get("queue"),
                                             grouped_row.get("job_type"),
@@ -11078,36 +11633,44 @@ class JobManager:
                             )
                         )
                         wh, params = mutation.where, list(mutation.params)
+                        # Both statements must classify the shift against the same database instant.
+                        now = conn.execute("SELECT DATETIME('now')").fetchone()[0]
+                        shift_params = (now, f"{int(delta_seconds):+d} seconds", *params)
+                        shifted_at = "DATETIME(COALESCE(available_at, ?1), ?2)"
                         counter_groups = []
                         if JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")):
                             counter_groups = list(
                                 conn.execute(
                                     (
-                                        f"SELECT domain,queue,job_type,COUNT(*) AS moved_count FROM jobs WHERE {wh} "  # nosec B608
-                                        "AND status='queued' AND available_at IS NULL "
+                                        "WITH changes AS ("  # nosec B608
+                                        "SELECT domain,queue,job_type,"
+                                        f"COALESCE({shifted_at} > ?1, 0) - (available_at IS NOT NULL) AS delta "
+                                        f"FROM jobs WHERE {wh} AND status='queued') "
+                                        "SELECT domain,queue,job_type,SUM(delta) FROM changes WHERE delta <> 0 "
                                         "GROUP BY domain,queue,job_type"
                                     ),
-                                    tuple(params),
+                                    shift_params,
                                 ).fetchall()
                                 or []
                             )
                         changed = conn.execute(
-                            f"UPDATE jobs SET available_at=DATETIME(COALESCE(available_at, DATETIME('now')), ?) WHERE {wh}",  # nosec B608
-                            (f"{int(delta_seconds):+d} seconds", *params),
+                            f"UPDATE jobs SET available_at=CASE WHEN status='queued' AND {shifted_at} <= ?1 "  # nosec B608
+                            f"THEN NULL ELSE {shifted_at} END WHERE {wh}",
+                            shift_params,
                         )
                         count = int(changed.rowcount)
                         for counter_group in counter_groups:
-                            moved = int(counter_group[3] or 0)
+                            scheduled_delta = int(counter_group[3])
                             counter_cursor = conn.execute(
                                 (
                                     "UPDATE job_counters SET "
                                     "ready_count=MAX(ready_count - ?, 0), "
-                                    "scheduled_count=scheduled_count + ?, updated_at=DATETIME('now') "
+                                    "scheduled_count=MAX(scheduled_count + ?, 0), updated_at=DATETIME('now') "
                                     "WHERE domain=? AND queue=? AND job_type=?"
                                 ),
                                 (
-                                    moved,
-                                    moved,
+                                    scheduled_delta,
+                                    scheduled_delta,
                                     counter_group[0],
                                     counter_group[1],
                                     counter_group[2],
@@ -11125,6 +11688,7 @@ class JobManager:
         finally:
             conn.close()
 
+    @recovery_fence.admission()
     def retry_now_jobs(
         self,
         *,
@@ -11521,33 +12085,37 @@ class JobManager:
                 conn.close()
 
     def add_job_attachment(
-        self, job_id: int, *, kind: str, content_text: str | None = None, url: str | None = None
+        self, job_id: int, *, kind: str, content_text: str | None = None,
+        url: str | None = None, job_uuid: str | None = None,
     ) -> int:
+        """Bind a new attachment to an active job, or a specific archived identity."""
         kind = str(kind or "").strip().lower()
         if kind not in {"log", "artifact", "tag"}:
             raise ValueError("kind must be one of: log, artifact, tag")  # noqa: TRY003
         if not content_text and not url:
             raise ValueError("content_text or url is required")  # noqa: TRY003
-        conn = self._connect()
-        try:
+        bind = "%s" if self.backend == "postgres" else "?"
+        parents = f"SELECT id, uuid FROM jobs WHERE id = {bind} AND uuid IS NOT NULL"  # nosec B608
+        args: list[Any] = [kind, content_text, url, int(job_id)]
+        if job_uuid is not None:
+            parents += (
+                f" AND uuid = {bind} UNION ALL "
+                f"SELECT id, uuid FROM jobs_archive WHERE id = {bind} AND uuid = {bind}"  # nosec B608
+            )
+            args.extend([job_uuid, int(job_id), job_uuid])
+        query = (
+            "INSERT INTO job_attachments(job_id,job_uuid,kind,content_text,url) "
+            f"SELECT id, uuid, {bind}, {bind}, {bind} FROM ({parents}) AS parent LIMIT 1 RETURNING id"  # nosec B608
+        )
+        with contextlib.closing(self._connect()) as conn:
             if self.backend == "postgres":
-                with conn, self._pg_cursor(conn) as cur:
-                    cur.execute(
-                        "INSERT INTO job_attachments(job_id,kind,content_text,url) VALUES(%s,%s,%s,%s) RETURNING id",
-                        (int(job_id), kind, content_text, url),
-                    )
+                with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
+                    cur.execute(query, tuple(args))
                     row = cur.fetchone()
-                    return int(row["id"]) if row else 0
             else:
                 with conn:
-                    conn.execute(
-                        "INSERT INTO job_attachments(job_id,kind,content_text,url) VALUES(?,?,?,?)",
-                        (int(job_id), kind, content_text, url),
-                    )
-                    rid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
-                    return int(rid)
-        finally:
-            conn.close()
+                    row = conn.execute(query, tuple(args)).fetchone()
+        return int(row["id"]) if row else 0
 
     def count_processing_for_owner(self, *, domain: str, owner_user_id: str) -> int:
         """Count processing jobs with active leases for a specific owner."""
@@ -11573,31 +12141,30 @@ class JobManager:
         finally:
             conn.close()
 
-    def list_job_attachments(self, job_id: int, *, limit: int = 100) -> list[dict[str, Any]]:
+    def list_job_attachments(
+        self, job_id: int, *, limit: int = 100, job_uuid: str | None = None, attachment_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Read attachments, scoped to the job UUID for authorized operator requests."""
         limit = max(1, min(1000, int(limit)))
-        conn = self._connect()
-        try:
+        bind = "%s" if self.backend == "postgres" else "?"
+        query = f"SELECT id, kind, content_text, url, created_at FROM job_attachments WHERE job_id = {bind}"  # nosec B608
+        args: list[Any] = [int(job_id)]
+        if job_uuid is not None:
+            query += f" AND job_uuid = {bind}"
+            args.append(job_uuid)
+        if attachment_id is not None:
+            query += f" AND id = {bind}"
+            args.append(attachment_id)
+        query += f" ORDER BY id ASC LIMIT {bind}"
+        args.append(limit)
+        with contextlib.closing(self._connect()) as conn:
             if self.backend == "postgres":
                 with self._pg_cursor(conn) as cur:
-                    cur.execute(
-                        "SELECT id, kind, content_text, url, created_at FROM job_attachments WHERE job_id = %s ORDER BY id ASC LIMIT %s",
-                        (int(job_id), limit),
-                    )
-                    rows = cur.fetchall() or []
-                    return [dict(r) for r in rows]
+                    cur.execute(query, tuple(args))
+                    rows = cur.fetchall()
             else:
-                rows = (
-                    conn.execute(
-                        "SELECT id, kind, content_text, url, created_at FROM job_attachments WHERE job_id = ? ORDER BY id ASC LIMIT ?",
-                        (int(job_id), limit),
-                    ).fetchall()
-                    or []
-                )
-                return [
-                    {"id": int(r[0]), "kind": r[1], "content_text": r[2], "url": r[3], "created_at": r[4]} for r in rows
-                ]
-        finally:
-            conn.close()
+                rows = conn.execute(query, tuple(args)).fetchall()
+        return [dict(row) for row in rows or []]
 
     def rotate_encryption_keys(
         self,
@@ -11611,16 +12178,40 @@ class JobManager:
         limit: int = 1000,
         dry_run: bool = False,
     ) -> int:
-        """Re-encrypt live envelopes without changing admitted resource contracts.
+        """Return the affected row count for a single bounded maintenance operation."""
+        affected, _ = self.rotate_encryption_keys_page(
+            domain=domain, queue=queue, job_type=job_type, old_key_b64=old_key_b64,
+            new_key_b64=new_key_b64, fields=fields, limit=limit, dry_run=dry_run,
+        )
+        return affected
 
-        The explicit old/new keys support rotation independently of configured
-        read keys. Archive rewrites use replace_archived_job_payload instead.
+    def rotate_encryption_keys_page(
+        self,
+        *,
+        domain: str | None = None,
+        queue: str | None = None,
+        job_type: str | None = None,
+        old_key_b64: str,
+        new_key_b64: str,
+        fields: list[str],
+        limit: int = 1000,
+        dry_run: bool = False,
+        after_id: int | None = None,
+    ) -> tuple[int, int | None]:
+        """Rotate one ID-ordered page of live Jobs and return its count and continuation.
+
+        The explicit keys are independent of the configured read keys. A full
+        page returns its last scanned ID, even when every field was ineligible.
         """
-        fields = [field for field in (fields or []) if field in {"payload", "result"}]
+        if not 1 <= limit <= 100_000:
+            raise ValueError("limit must be between 1 and 100000")
+        if after_id is not None and not -(2**63) <= after_id < 2**63:
+            raise ValueError("after_id must be a signed 64-bit integer")
+        fields = list(dict.fromkeys(field for field in (fields or []) if field in {"payload", "result"}))
         if not fields:
             raise ValueError("fields must include at least one of: payload, result")
-        if not old_key_b64 or not new_key_b64:
-            raise ValueError("old_key_b64 and new_key_b64 are required")
+        if not rotation_changes_key(old_key_b64, new_key_b64):
+            return 0, None
         postgres = self.backend == "postgres"
         p = "%s" if postgres else "?"
         where = ["1=1"]
@@ -11629,9 +12220,12 @@ class JobManager:
             if value:
                 where.append(f"{column}={p}")
                 params.append(value)
+        if after_id is not None:
+            where.append(f"id>{p}")
+            params.append(after_id)
         where_sql = " AND ".join(where)
 
-        def rotate_rows(executor: Any, rows: list[dict[str, Any]], *, count_only: bool = False) -> int:
+        def rotate_rows(executor: Any, rows: list[dict[str, Any]]) -> int:
             """Rotate already-locked rows, validating resource plaintext before writes."""
             affected = 0
             for row in rows:
@@ -11643,15 +12237,12 @@ class JobManager:
                     envelope = value if value.get("_enc") == "aesgcm:v1" else value.get("_encrypted")
                     if not isinstance(envelope, dict):
                         continue
-                    if count_only:
-                        affected += 1
-                        break
                     plaintext = decrypt_json_blob_with_key(envelope, old_key_b64)
                     if plaintext is None:
                         continue
                     replacement = encrypt_json_blob_with_key(plaintext, new_key_b64)
                     if not replacement:
-                        continue
+                        raise ValueError("Could not encrypt a Jobs field with the supplied new key")
                     if field == "payload":
                         decoded = {**row, "payload": plaintext}
                         self._validate_resource_payload_replacement(
@@ -11661,38 +12252,33 @@ class JobManager:
                     updates[field] = json.dumps({"_encrypted": replacement})
                 if not updates:
                     continue
+                affected += 1
+                if dry_run:
+                    continue
                 assignments = ",".join(f"{field}={p}" + ("::jsonb" if postgres else "") for field in updates)
                 executor.execute(
                     f"UPDATE jobs SET {assignments} WHERE id={p}",  # nosec B608 - closed field names/backend syntax; values bound.
                     (*updates.values(), row["id"]),
                 )
-                affected += 1
             return affected
 
         conn = self._connect()
         try:
-            if postgres:
-                with conn, self._pg_cursor(conn) as cur:
-                    if dry_run:
-                        cur.execute(
-                            f"SELECT * FROM jobs WHERE {where_sql} ORDER BY id LIMIT {p}",  # nosec B608 - internal predicate/placeholders; values bound.
-                            (*params, int(limit)),
-                        )
-                        return rotate_rows(cur, [dict(row) for row in cur.fetchall()], count_only=True)
-                    with self._resource_mutation(
-                        cur, postgres=True, where=where_sql, params=tuple(params), limit=int(limit), read_only=True
-                    ) as mutation:
-                        return rotate_rows(cur, list(mutation.rows.values()))
-            if dry_run:
-                rows = conn.execute(
-                    f"SELECT * FROM jobs WHERE {where_sql} ORDER BY id LIMIT {p}",  # nosec B608 - internal predicate/placeholders; values bound.
-                    (*params, int(limit)),
-                ).fetchall()
-                return rotate_rows(conn, [dict(row) for row in rows], count_only=True)
-            with self._resource_sqlite_transaction(
-                conn, where=where_sql, params=tuple(params), limit=int(limit), read_only=True
-            ) as mutation:
-                return rotate_rows(conn, list(mutation.rows.values()))
+            with conn, (self._pg_cursor(conn) if postgres else contextlib.nullcontext(conn)) as executor:
+                if dry_run:
+                    rows = executor.execute(
+                        f"SELECT * FROM jobs WHERE {where_sql} ORDER BY id LIMIT {p}",  # nosec B608 - closed predicates and bound values
+                        (*params, limit),
+                    ).fetchall()
+                    next_after_id = rows[-1]["id"] if len(rows) == limit else None
+                    return rotate_rows(executor, [dict(row) for row in rows]), next_after_id
+
+                if not postgres:
+                    conn.execute("BEGIN IMMEDIATE")
+                with self._resource_mutation(
+                    executor, postgres=postgres, where=where_sql, params=tuple(params), limit=limit, read_only=True
+                ) as mutation:
+                    return rotate_rows(executor, list(mutation.rows.values())), mutation.next_after_id
         finally:
             conn.close()
 

@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.AuthNZ.api_key_crypto import (
     parse_api_key,
     verify_kdf_hash,
 )
+from tldw_Server_API.app.core.AuthNZ.api_key_workers import run_api_key_kdf
 from tldw_Server_API.app.core.AuthNZ.crypto_utils import (
     derive_hmac_key,
     derive_hmac_key_candidates,
@@ -41,7 +42,7 @@ from tldw_Server_API.app.core.AuthNZ.api_key_audit import (
     emit_mandatory_api_key_management_audit,
 )
 from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
-from tldw_Server_API.app.core.exceptions import APIKeyRotationRejected
+from tldw_Server_API.app.core.exceptions import APIKeyRotationRejected, APIKeySuspendedError
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditEventCategory,
     AuditEventType,
@@ -54,6 +55,75 @@ if TYPE_CHECKING:
 
 _DEFAULT_API_KEY_USAGE_TOUCH_INTERVAL_SECONDS = 1.0
 _MAX_API_KEY_USAGE_TOUCH_CACHE_SIZE = 4096
+
+# Successful-verification cache for new-format (KDF-hashed) API keys.
+#
+# Each PBKDF2 verify costs tens of milliseconds of pure CPU, and the
+# benchmark bench_api_key_verify measured it running synchronously on the
+# event loop for every authenticated API-key request. This cache lets the
+# second and subsequent validations of the same key within the TTL skip the
+# KDF entirely (TASK-13513).
+#
+# SECURITY RULES (binding):
+# - Only insert after verify_kdf_hash(...) returned True for this exact
+#   (key_identifier, stored_hash, presented-secret) triple. Never cache a
+#   failed compare.
+# - The cache key includes a SHA-256 digest of the presented api_key so a
+#   hit can only ever authorize the exact secret that previously passed the
+#   KDF compare. Without it, any secret sharing the key id would ride a
+#   cached success within the TTL window.
+# - The hit path still re-reads the active repo row; if the row's
+#   stored_hash differs from the cache key, it is treated as a miss (and
+#   revocation/rotation/expiry flip the row out of "active" so the fetch
+#   returns no row at all).
+_API_KEY_VERIFY_CACHE_TTL_SECONDS = 30.0
+_API_KEY_VERIFY_CACHE_MAX_ENTRIES = 256
+
+# (key_identifier, stored_hash, presented_key_digest) -> cached_at (monotonic seconds)
+# Insertion-ordered dict avoids a separate eviction deque and retains no
+# caller-mutable key_info payloads.
+_api_key_verify_cache: dict[tuple[str, str, str], float] = {}
+_api_key_verify_cache_guard = threading.Lock()
+
+
+def _api_key_verify_cache_get(
+    cache_key: tuple[str, str, str],
+) -> bool:
+    """Return True for a fresh cache hit, else False.
+
+    Expired entries are dropped on read.
+    """
+    now_mono = time.monotonic()
+    with _api_key_verify_cache_guard:
+        cached_at = _api_key_verify_cache.get(cache_key)
+        if cached_at is None:
+            return False
+        if (now_mono - cached_at) > _API_KEY_VERIFY_CACHE_TTL_SECONDS:
+            _api_key_verify_cache.pop(cache_key, None)
+            return False
+        return True
+
+
+def _api_key_verify_cache_put(
+    cache_key: tuple[str, str, str],
+) -> None:
+    """Insert or refresh a successful-verification entry, evicting oldest past the cap."""
+    now_mono = time.monotonic()
+    with _api_key_verify_cache_guard:
+        # Remove before re-inserting so refreshed keys move to the newest slot
+        # and are not prematurely evicted ahead of older entries.
+        _api_key_verify_cache.pop(cache_key, None)
+        _api_key_verify_cache[cache_key] = now_mono
+        while len(_api_key_verify_cache) > _API_KEY_VERIFY_CACHE_MAX_ENTRIES:
+            oldest_key = next(iter(_api_key_verify_cache))
+            _api_key_verify_cache.pop(oldest_key, None)
+
+
+def invalidate_api_key_verify_cache() -> None:
+    """Drop every cached successful verification (called on key write paths)."""
+    with _api_key_verify_cache_guard:
+        _api_key_verify_cache.clear()
+
 
 
 def _read_usage_touch_interval_seconds() -> float:
@@ -514,6 +584,9 @@ class APIKeyManager:
         repo: "AuthnzApiKeysRepo",
     ) -> Optional[tuple[dict[str, Any], Optional[str]]]:
         """Verify new-format key with embedded key_id."""
+        # The row is always re-read (cheap indexed SELECT) so scope, status,
+        # expiry and the stored hash are always fresh; only the expensive
+        # PBKDF2 compare may be skipped via the verification cache.
         result = await repo.fetch_active_by_key_id(key_identifier)
         if not result:
             return None
@@ -524,8 +597,19 @@ class APIKeyManager:
             return None
 
         if is_kdf_hash(stored_hash):
-            if not verify_kdf_hash(api_key, stored_hash):
-                return None
+            # Binding the presented-secret digest into the cache key means a
+            # hit can only authorize the exact secret that previously passed
+            # the KDF compare for this exact stored hash.
+            cache_key = (
+                key_identifier,
+                stored_hash,
+                hashlib.sha256(api_key.encode("utf-8")).hexdigest(),
+            )
+            if not _api_key_verify_cache_get(cache_key):
+                # Pure CPU work: run off the event loop.
+                if not await run_api_key_kdf(verify_kdf_hash, api_key, stored_hash):
+                    return None
+                _api_key_verify_cache_put(cache_key)
             return key_info, None
 
         hash_candidates = self.hash_candidates(api_key)
@@ -591,7 +675,7 @@ class APIKeyManager:
         stored_scope = json.dumps(scope) if isinstance(scope, (list, tuple)) else scope
 
         # Generate the key
-        full_key, key_hash, key_identifier = self.generate_api_key()
+        full_key, key_hash, key_identifier = await run_api_key_kdf(self.generate_api_key)
         key_prefix = full_key[:10] + "..."  # Store prefix for identification
 
         # Calculate expiration
@@ -692,7 +776,7 @@ class APIKeyManager:
         if not self._initialized:
             await self.initialize()
 
-        full_key, key_hash, key_identifier = self.generate_api_key()
+        full_key, key_hash, key_identifier = await run_api_key_kdf(self.generate_api_key)
         key_prefix = full_key[:10] + "..."
         expires_at = None
         if expires_in_days is not None:
@@ -823,6 +907,12 @@ class APIKeyManager:
             key_info, primary_hash = verification
             stored_hash = key_info.get("key_hash")
 
+            # A locked, deactivated or suspended owner's key is refused before any usage is recorded.
+            owner_locked_at = key_info.pop("owner_security_locked_at", None)
+            owner_active = key_info.pop("owner_is_active", True)
+            if owner_locked_at is not None or owner_active in (False, 0) or key_info.get("suspended_at") is not None:
+                return None
+
             # Check expiration
             expires_at_raw = key_info.get("expires_at")
             if expires_at_raw:
@@ -915,6 +1005,8 @@ class APIKeyManager:
                     try:
                         await repo.update_key_hash(key_info["id"], primary_hash)
                         key_info["key_hash"] = primary_hash
+                        # The stored hash changed: drop any cached verifications.
+                        invalidate_api_key_verify_cache()
                     except Exception as normalize_exc:
                         if self.settings.PII_REDACT_LOGS:
                             logger.warning("Failed to normalize API key hash (details redacted)")
@@ -947,6 +1039,22 @@ class APIKeyManager:
             )
             return None
 
+    @staticmethod
+    async def _rotation_source(
+        repo: "AuthnzApiKeysRepo",
+        key_id: int,
+        user_id: int,
+        *,
+        conn: Any = None,
+    ) -> dict[str, Any]:
+        """Check ownership and state before derivation and again at commit time."""
+        source = await repo.fetch_key_for_user(key_id=key_id, user_id=user_id, conn=conn)
+        if not source or str(source.get("status") or "").lower() != APIKeyStatus.ACTIVE.value:
+            raise APIKeyRotationRejected()
+        if source.get("suspended_at") is not None:
+            raise APIKeySuspendedError()
+        return source
+
     async def rotate_api_key(
         self,
         key_id: int,
@@ -977,14 +1085,13 @@ class APIKeyManager:
 
         repo = self._get_repo()
         try:
+            # A queued derivation must not hold a PostgreSQL connection or SQLite write lock.
+            await self._rotation_source(repo, key_id, user_id)
+            full_key, key_hash, key_identifier = await run_api_key_kdf(self.generate_api_key)
+            key_prefix = full_key[:10] + "..."
+
             async with self.db_pool.transaction() as conn:
-                old_key = await repo.fetch_key_for_user(key_id=key_id, user_id=user_id, conn=conn)
-
-                if not old_key:
-                    raise APIKeyRotationRejected()
-                if str(old_key.get("status") or "").lower() != APIKeyStatus.ACTIVE.value:
-                    raise APIKeyRotationRejected()
-
+                old_key = await self._rotation_source(repo, key_id, user_id, conn=conn)
                 raw_allowed_ips = old_key.get("allowed_ips")
                 allowed_ips: Optional[list[str]] = None
                 if raw_allowed_ips:
@@ -993,12 +1100,15 @@ class APIKeyManager:
                         raise TypeError("API key allowlist must be stored as JSON array")
                     allowed_ips = decoded_allowed_ips  # type: ignore[assignment]
 
-                full_key, key_hash, key_identifier = self.generate_api_key()
-                key_prefix = full_key[:10] + "..."
-
                 expires_at = None
                 if expires_in_days is not None:
                     expires_at = datetime.now(timezone.utc) + timedelta(days=expires_in_days)
+
+                if old_key.get("is_virtual") and old_key.get("expires_at") is not None:
+                    deadline = self._parse_expires_at(old_key["expires_at"])
+                    if deadline is None or deadline <= datetime.now(timezone.utc):
+                        raise APIKeyRotationRejected()
+                    expires_at = min(expires_at, deadline) if expires_at else deadline
 
                 new_name = f"{old_key['name']} (rotated)" if old_key['name'] else "Rotated key"
                 new_metadata = self._coerce_json_field(old_key.get('metadata'))
@@ -1040,6 +1150,9 @@ class APIKeyManager:
                     actor_roles=actor_roles,
                 )
 
+            # Rotation rewrote key rows: drop any cached verifications.
+            invalidate_api_key_verify_cache()
+
             # Keep legacy API-key audit mirror as best-effort compatibility.
             await self._log_action(key_id, "rotated", user_id)
             await self._log_action(new_key_id, "created_from_rotation", user_id)
@@ -1061,7 +1174,7 @@ class APIKeyManager:
                 "rotated_from": key_id,
             }
 
-        except (ValueError, InvalidTokenError):
+        except (APIKeyRotationRejected, InvalidTokenError):
             # Preserve auth/not-found semantics; callers map to appropriate 4xx.
             raise
         except MandatoryAuditWriteError:
@@ -1125,6 +1238,8 @@ class APIKeyManager:
                     )
 
             if success:
+                # Revocation changed key state: drop any cached verifications.
+                invalidate_api_key_verify_cache()
                 # Keep legacy API-key audit mirror as best-effort compatibility.
                 await self._log_action(key_id, "revoked", user_id, {"reason": reason_text})
                 logger.info(f"Revoked API key {key_id}")
@@ -1188,6 +1303,9 @@ class APIKeyManager:
                 expired_status=APIKeyStatus.EXPIRED.value,
                 active_status=APIKeyStatus.ACTIVE.value,
             )
+            if updated:
+                # Key state changed: drop any cached verifications.
+                invalidate_api_key_verify_cache()
             logger.debug(f"Cleaned up expired API keys (updated={updated})")
         except Exception:  # noqa: BLE001 - best-effort cleanup must not break requests
             logger.opt(exception=True).error("Failed to cleanup expired keys")
@@ -1243,6 +1361,8 @@ class APIKeyManager:
         try:
             repo = self._get_repo()
             await repo.mark_key_expired(key_id=key_id, expired_status=APIKeyStatus.EXPIRED.value)
+            # Key state changed: drop any cached verifications.
+            invalidate_api_key_verify_cache()
         except Exception:  # noqa: BLE001 - expiration updates must not break requests
             logger.opt(exception=True).warning(
                 "Failed to mark API key as expired (key_id={})",
@@ -1334,6 +1454,7 @@ async def reset_api_key_manager() -> None:
     global _api_key_manager
     async with _get_api_key_manager_lock():
         _api_key_manager = None
+        invalidate_api_key_verify_cache()
 
 #
 # End of api_key_manager.py

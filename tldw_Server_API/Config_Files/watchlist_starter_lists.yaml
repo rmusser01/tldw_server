@@ -1,0 +1,663 @@
+schema_version: 1
+extends_default: false
+packs:
+  - id: world-news
+    name: World & General News
+    description: Major international public broadcasters and wire-style world news feeds with paywall-free RSS coverage.
+    domain: news
+    default_objective: Track major world news developments and breaking international reporting across regions.
+    tags:
+      - news
+      - world
+      - international
+    recommended_schedule: daily
+    icon: globe
+    feeds:
+      - name: BBC World News
+        url: https://feeds.bbci.co.uk/news/world/rss.xml
+        source_type: rss
+        description: International breaking news and global analysis from BBC News.
+        region: Global
+        language: en
+        tags:
+          - world
+          - uk
+          - broadcast
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: NPR News
+        url: https://feeds.npr.org/1001/rss.xml
+        source_type: rss
+        description: Top national and international news stories from NPR.
+        region: US / Global
+        language: en
+        tags:
+          - world
+          - us
+          - public-media
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: The Guardian World
+        url: https://www.theguardian.com/world/rss
+        source_type: rss
+        description: Global news, features, and investigations from The Guardian.
+        region: Global
+        language: en
+        tags:
+          - world
+          - uk
+          - journalism
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: Deutsche Welle
+        url: https://rss.dw.com/xml/rss-en-all
+        source_type: rss
+        description: European and international news reporting from Deutsche Welle.
+        region: Europe / Global
+        language: en
+        tags:
+          - world
+          - europe
+          - germany
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: France 24
+        url: https://www.france24.com/en/rss
+        source_type: rss
+        description: International news and current affairs coverage from France 24.
+        region: Europe / Global
+        language: en
+        tags:
+          - world
+          - europe
+          - france
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: Al Jazeera
+        url: https://www.aljazeera.com/xml/rss/all.xml
+        source_type: rss
+        description: International news coverage with a focus on the Middle East and Global South.
+        region: Middle East / Global
+        language: en
+        tags:
+          - world
+          - middle-east
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: PBS NewsHour World
+        url: https://www.pbs.org/newshour/feeds/rss/world
+        source_type: rss
+        description: In-depth international news reporting from PBS NewsHour.
+        region: US / Global
+        language: en
+        tags:
+          - world
+          - us
+          - public-media
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+
+  - id: tech-ai
+    name: Tech & AI
+    description: Technology journalism, AI research preprints, developer ecosystem blogs, and community frontpages.
+    domain: news
+    default_objective: Follow major technology shifts, AI model releases, and software industry developments.
+    tags:
+      - technology
+      - ai
+      - software
+    recommended_schedule: daily
+    icon: cpu
+    feeds:
+      - name: Ars Technica
+        url: https://feeds.arstechnica.com/arstechnica/index
+        source_type: rss
+        description: In-depth reporting on computing, science, security, and tech policy.
+        region: Global
+        language: en
+        tags:
+          - tech
+          - computing
+          - science
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: Hacker News Frontpage
+        url: https://hnrss.org/frontpage
+        source_type: rss
+        description: Popular technology, startup, and engineering links from Hacker News.
+        region: Global
+        language: en
+        tags:
+          - tech
+          - startups
+          - engineering
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: The Verge
+        url: https://www.theverge.com/rss/index.xml
+        source_type: rss
+        description: Consumer technology, platforms, AI products, and digital culture coverage.
+        region: Global
+        language: en
+        tags:
+          - tech
+          - consumer
+          - ai
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: Simon Willison's Weblog
+        url: https://simonwillison.net/atom/everything/
+        source_type: rss
+        description: Practical LLM engineering notes, open-source tooling, and web architecture commentary.
+        region: Global
+        language: en
+        tags:
+          - ai
+          - llm
+          - python
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: Hugging Face Blog
+        url: https://huggingface.co/blog/feed.xml
+        source_type: rss
+        description: Open-weight AI model releases, benchmarks, and ML engineering tutorials.
+        region: Global
+        language: en
+        tags:
+          - ai
+          - open-models
+          - ml
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: arXiv cs.AI
+        url: https://rss.arxiv.org/rss/cs.AI
+        source_type: rss
+        description: Daily Artificial Intelligence preprints published on arXiv.
+        region: Global
+        language: en
+        tags:
+          - arxiv
+          - ai
+          - research
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: MIT Technology Review
+        url: https://www.technologyreview.com/feed/
+        source_type: rss
+        description: Reporting and analysis on emerging technology and AI impacts.
+        region: Global
+        language: en
+        tags:
+          - tech
+          - ai
+          - analysis
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+
+  - id: science-research
+    name: Science & Research
+    description: Peer-reviewed science highlights, physics and math journalism, space exploration, and computational linguistics preprints.
+    domain: general
+    default_objective: Track scientific discoveries, peer-reviewed research highlights, and major space and physics updates.
+    tags:
+      - science
+      - research
+      - academic
+    recommended_schedule: daily
+    icon: flask-conical
+    feeds:
+      - name: Live Science
+        url: https://www.livescience.com/feeds/all
+        source_type: rss
+        description: Science news covering space, health, archaeology, earth science, and physics.
+        region: Global
+        language: en
+        tags:
+          - science
+          - discoveries
+          - earth
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: Quanta Magazine
+        url: https://www.quantamagazine.org/feed/
+        source_type: rss
+        description: Deep explanatory journalism covering mathematics, physics, biology, and computer science.
+        region: Global
+        language: en
+        tags:
+          - science
+          - math
+          - physics
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: ScienceDaily
+        url: https://www.sciencedaily.com/rss/all.xml
+        source_type: rss
+        description: Breaking science news summaries from universities and research laboratories.
+        region: Global
+        language: en
+        tags:
+          - science
+          - discoveries
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: NASA Breaking News
+        url: https://www.nasa.gov/rss/dyn/breaking_news.rss
+        source_type: rss
+        description: Official mission updates, discoveries, and announcements from NASA.
+        region: US / Space
+        language: en
+        tags:
+          - space
+          - nasa
+          - astronomy
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: Phys.org
+        url: https://phys.org/rss-feed/
+        source_type: rss
+        description: Daily science, physics, earth science, and engineering research news.
+        region: Global
+        language: en
+        tags:
+          - physics
+          - science
+          - engineering
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: arXiv cs.CL
+        url: https://rss.arxiv.org/rss/cs.CL
+        source_type: rss
+        description: Daily Computation and Language (NLP) preprints published on arXiv.
+        region: Global
+        language: en
+        tags:
+          - arxiv
+          - nlp
+          - research
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+
+  - id: cybersecurity-osint
+    name: Cybersecurity & CTI / OSINT
+    description: Official vulnerability advisories, threat intelligence reporting, security engineering commentary, and open-source investigations.
+    domain: cti_osint
+    default_objective: Monitor active cybersecurity advisories, vulnerability disclosures, threat research, and OSINT investigations.
+    tags:
+      - cybersecurity
+      - cti
+      - osint
+    recommended_schedule: daily
+    icon: shield
+    feeds:
+      - name: Google Project Zero
+        url: https://googleprojectzero.blogspot.com/feeds/posts/default
+        source_type: rss
+        description: Deep technical vulnerability research and zero-day analysis from Google Project Zero.
+        region: Global
+        language: en
+        tags:
+          - vulnerabilities
+          - zero-day
+          - research
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: Krebs on Security
+        url: https://krebsonsecurity.com/feed/
+        source_type: rss
+        description: Investigative cybersecurity reporting on cybercrime, breaches, and threat actors.
+        region: Global
+        language: en
+        tags:
+          - cybercrime
+          - investigations
+          - security
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: BleepingComputer
+        url: https://www.bleepingcomputer.com/feed/
+        source_type: rss
+        description: Timely coverage of ransomware, zero-day vulnerabilities, and security updates.
+        region: Global
+        language: en
+        tags:
+          - vulnerabilities
+          - malware
+          - ransomware
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: Schneier on Security
+        url: https://www.schneier.com/feed/atom/
+        source_type: rss
+        description: Security, cryptography, and technology policy analysis by Bruce Schneier.
+        region: Global
+        language: en
+        tags:
+          - cryptography
+          - policy
+          - security
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: SANS ISC Diary
+        url: https://isc.sans.edu/rssfeed.xml
+        source_type: rss
+        description: Daily handler observations on active internet threats, malware campaigns, and packet analysis.
+        region: Global
+        language: en
+        tags:
+          - threat-intel
+          - soc
+          - handlers
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: Bellingcat
+        url: https://www.bellingcat.com/feed/
+        source_type: rss
+        description: Open-source intelligence investigations, verification methods, and conflict analysis.
+        region: Global
+        language: en
+        tags:
+          - osint
+          - verification
+          - investigations
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+
+  - id: business-economics
+    name: Business & Economics
+    description: Macroeconomic policy updates, central bank releases, and paywall-free business and markets coverage.
+    domain: news
+    default_objective: Track macroeconomic indicators, central bank announcements, and major business news.
+    tags:
+      - business
+      - economics
+      - markets
+    recommended_schedule: weekdays
+    icon: briefcase
+    feeds:
+      - name: BBC Business
+        url: https://feeds.bbci.co.uk/news/business/rss.xml
+        source_type: rss
+        description: Global business, trade, and market developments from BBC News.
+        region: Global
+        language: en
+        tags:
+          - business
+          - markets
+          - trade
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: NPR Economy
+        url: https://feeds.npr.org/1017/rss.xml
+        source_type: rss
+        description: Economic reporting, labor trends, and consumer finance coverage from NPR.
+        region: US / Global
+        language: en
+        tags:
+          - economy
+          - labor
+          - policy
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: Federal Reserve Press Releases
+        url: https://www.federalreserve.gov/feeds/press_all.xml
+        source_type: rss
+        description: Official monetary policy statements, banking supervision notices, and Federal Reserve releases.
+        region: US / Global
+        language: en
+        tags:
+          - central-bank
+          - monetary-policy
+          - macro
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: The Guardian Business
+        url: https://www.theguardian.com/uk/business/rss
+        source_type: rss
+        description: International business, markets, energy, and economic reporting from The Guardian.
+        region: UK / Global
+        language: en
+        tags:
+          - economy
+          - business
+          - finance
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: Calculated Risk
+        url: https://www.calculatedriskblog.com/feeds/posts/default
+        source_type: rss
+        description: Data-driven tracking of US housing, employment, and macroeconomic indicators.
+        region: US
+        language: en
+        tags:
+          - housing
+          - macro
+          - indicators
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: FRED Blog
+        url: https://fredblog.stlouisfed.org/feed/
+        source_type: rss
+        description: Data-backed macroeconomic insights and charts from the Federal Reserve Bank of St. Louis.
+        region: US / Global
+        language: en
+        tags:
+          - central-bank
+          - data
+          - macro
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+
+  - id: policy-geopolitics
+    name: Policy & Geopolitics
+    description: International institutions, foreign affairs think tanks, national security law, and global governance analysis.
+    domain: news
+    default_objective: Follow international diplomacy, regulatory shifts, national security law, and geopolitical analysis.
+    tags:
+      - policy
+      - geopolitics
+      - governance
+    recommended_schedule: weekdays
+    icon: landmark
+    feeds:
+      - name: UN News
+        url: https://news.un.org/feed/subscribe/en/news/all/rss.xml
+        source_type: rss
+        description: Official reporting on United Nations diplomacy, humanitarian crises, and global treaties.
+        region: Global
+        language: en
+        tags:
+          - un
+          - diplomacy
+          - humanitarian
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: War on the Rocks
+        url: https://warontherocks.com/feed/
+        source_type: rss
+        description: Foreign policy, national security, defense strategy, and geopolitical analysis.
+        region: Global
+        language: en
+        tags:
+          - national-security
+          - defense
+          - geopolitics
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: The Diplomat
+        url: https://thediplomat.com/feed/
+        source_type: rss
+        description: Current affairs, diplomacy, and strategic analysis across the Indo-Pacific region.
+        region: Asia-Pacific / Global
+        language: en
+        tags:
+          - diplomacy
+          - asia-pacific
+          - geopolitics
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: POLITICO Europe
+        url: https://www.politico.eu/feed/
+        source_type: rss
+        description: European Union policy, regulation, and international politics reporting.
+        region: Europe
+        language: en
+        tags:
+          - eu
+          - policy
+          - politics
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: European Parliament News
+        url: https://www.europarl.europa.eu/rss/doc/top-stories/en.xml
+        source_type: rss
+        description: Legislative updates and policy announcements from the European Parliament.
+        region: Europe
+        language: en
+        tags:
+          - eu
+          - legislation
+          - regulation
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: NPR Politics
+        url: https://feeds.npr.org/1014/rss.xml
+        source_type: rss
+        description: Public policy, governance, and national political reporting from NPR.
+        region: US
+        language: en
+        tags:
+          - politics
+          - policy
+          - governance
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+
+  - id: open-source-engineering
+    name: Open Source & Engineering
+    description: Systems programming, Linux kernel news, developer engineering blogs, and open-source infrastructure communities.
+    domain: general
+    default_objective: Follow open-source infrastructure, systems engineering deep dives, and language ecosystem releases.
+    tags:
+      - open-source
+      - engineering
+      - systems
+    recommended_schedule: daily
+    icon: code-2
+    feeds:
+      - name: LWN.net
+        url: https://lwn.net/headlines/rss
+        source_type: rss
+        description: Authoritative Linux kernel, systems, and free-software community coverage.
+        region: Global
+        language: en
+        tags:
+          - linux
+          - kernel
+          - open-source
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: Lobste.rs
+        url: https://lobste.rs/rss
+        source_type: rss
+        description: Curated computing and software engineering discussions focused on systems and programming.
+        region: Global
+        language: en
+        tags:
+          - programming
+          - systems
+          - community
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: GitHub Blog
+        url: https://github.blog/feed/
+        source_type: rss
+        description: Engineering updates, open-source ecosystem stories, and developer tooling announcements.
+        region: Global
+        language: en
+        tags:
+          - git
+          - developer-tools
+          - open-source
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: Cloudflare Blog
+        url: https://blog.cloudflare.com/rss/
+        source_type: rss
+        description: Deep dives on networking, distributed systems, internet security, and edge engineering.
+        region: Global
+        language: en
+        tags:
+          - networking
+          - distributed-systems
+          - security
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: InfoQ
+        url: https://feed.infoq.com/
+        source_type: rss
+        description: Software architecture, distributed systems, DevOps, and engineering leadership articles.
+        region: Global
+        language: en
+        tags:
+          - architecture
+          - devops
+          - software
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"
+      - name: Rust Blog
+        url: https://blog.rust-lang.org/feed.xml
+        source_type: rss
+        description: Official Rust language releases, compiler updates, and ecosystem announcements.
+        region: Global
+        language: en
+        tags:
+          - rust
+          - compilers
+          - languages
+        paywall_free: true
+        content_mode: summary
+        last_verified_at: "2026-12-07"

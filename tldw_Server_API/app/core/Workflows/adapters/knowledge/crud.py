@@ -2,7 +2,7 @@
 
 This module includes adapters for knowledge CRUD operations:
 - notes: Manage notes (create, get, list, update, delete, search)
-- prompts: Manage prompts (get, list, create, update, search)
+- prompts: Manage prompts (read/get, list, create, update, delete, search)
 - collections: Manage collections
 - chunking: Chunk text using various strategies
 - claims_extract: Extract claims from text
@@ -11,6 +11,7 @@ This module includes adapters for knowledge CRUD operations:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import sqlite3
 from collections.abc import Iterator
@@ -19,10 +20,10 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.testing import is_test_mode
+from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.Workflows.adapters._common import resolve_context_user_id
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.knowledge._config import (
@@ -274,153 +275,126 @@ async def run_notes_adapter(config: dict[str, Any], context: dict[str, Any]) -> 
     config_model=PromptsConfig,
 )
 async def run_prompts_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """Manage prompts within a workflow step.
-
-    Config:
-      - action: Literal["get", "list", "create", "update", "search"]
-      - prompt_id: Optional[int]
-      - name: Optional[str] (templated)
-      - content: Optional[str] (templated)
-      - query: Optional[str] (templated, for search)
-    Output:
-      - {"prompt": {...}, "prompts": [...], "success": bool}
-    """
-    # Cancellation check
+    """Manage the prompt library belonging to the persisted workflow owner."""
     if callable(context.get("is_cancelled")) and context["is_cancelled"]():
         return {"__status__": "cancelled"}
 
     action = str(config.get("action") or "").strip().lower()
     if not action:
         return {"error": "missing_action"}
+    if action == "read":
+        action = "get"
 
-    def _render(value: Any) -> Any:
-        if isinstance(value, str):
-            return apply_template_to_string(value, context) or value
-        return value
-
-    # Test mode simulation
     if is_test_mode():
         if action == "create":
-            return {"prompt": {"id": 1, "name": _render(config.get("name"))}, "success": True, "simulated": True}
+            name = apply_template_to_string(config.get("name"), context)
+            return {"prompt": {"id": 1, "name": name}, "success": True, "simulated": True}
         if action == "get":
             return {"prompt": {"id": config.get("prompt_id"), "name": "Test Prompt", "prompt": "Test content"}, "simulated": True}
         if action == "list":
-            return {"prompts": [], "total": 0, "simulated": True}
+            return {"prompts": [], "total": 0, "page": int(config.get("page") or 1), "total_pages": 0, "simulated": True}
         if action == "update":
             return {"prompt": {"id": config.get("prompt_id")}, "success": True, "simulated": True}
+        if action == "delete":
+            return {"success": True, "simulated": True}
         if action == "search":
             return {"prompts": [], "total": 0, "simulated": True}
         return {"error": f"unknown_action:{action}", "simulated": True}
 
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
+
     try:
-        from tldw_Server_API.app.core.Prompt_Management import Prompts_Interop as prompts_interop
+        owner = resolve_user_id_value(context.get("user_id"), allow_none=True, allow_test_user_ids=False)
+    except ValueError:
+        owner = None
+    if owner is None or not owner.strip().isdecimal() or int(owner) < 1:
+        return {"error": "missing_user_id"}
+    return await asyncio.to_thread(_run_prompt_action, int(owner), action, config, context)
 
-        # Ensure interop is initialized
-        if not prompts_interop.is_initialized():
-            try:
-                prompts_db_path = DatabasePaths.get_prompts_db_path()
-            except _KNOWLEDGE_CRUD_NONCRITICAL_EXCEPTIONS:
-                prompts_db_path = Path("Databases") / "prompts.db"
-            prompts_interop.initialize_interop(db_path=str(prompts_db_path), client_id="workflow_engine")
 
-        if action == "get":
-            prompt_id = config.get("prompt_id")
-            prompt_name = config.get("name")
-            prompt_uuid = config.get("uuid")
-            if prompt_id is not None:
-                prompt = prompts_interop.get_prompt_by_id(int(prompt_id))
-            elif prompt_uuid:
-                prompt = prompts_interop.get_prompt_by_uuid(str(prompt_uuid))
-            elif prompt_name:
-                prompt = prompts_interop.get_prompt_by_name(_render(prompt_name))
-            else:
-                return {"error": "missing_prompt_identifier"}
-            if prompt is None:
-                return {"error": "prompt_not_found"}
-            return {"prompt": prompt}
+def _run_prompt_action(user_id: int, action: str, config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+    """Open, use and close the owner's API database on the same worker thread."""
+    from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError, DatabaseError, PromptsDatabase
 
-        if action == "list":
-            page = int(config.get("page") or 1)
-            per_page = int(config.get("limit") or config.get("per_page") or 50)
-            prompts_list, total_prompts, total_pages, current_page = prompts_interop.list_prompts(
-                page=page, per_page=per_page
-            )
-            return {"prompts": prompts_list, "total": total_prompts, "total_pages": total_pages, "page": current_page}
+    def render(value: Any) -> Any:
+        if isinstance(value, str) and any(token in value for token in ("{{", "{%", "{#")):
+            return apply_template_to_string(value, context)
+        return value
 
-        if action == "create":
-            name = _render(config.get("name") or "")
-            if not name:
-                return {"error": "missing_name"}
-            author = _render(config.get("author") or "")
-            details = _render(config.get("details") or "")
-            system_prompt = _render(config.get("system_prompt") or config.get("system") or "")
-            user_prompt = _render(config.get("user_prompt") or config.get("prompt") or "")
-            keywords = config.get("keywords") or config.get("tags") or []
-            if isinstance(keywords, str):
-                keywords = [k.strip() for k in keywords.split(",") if k.strip()]
-            prompt_id, prompt_uuid, msg = prompts_interop.add_prompt(
-                name=name,
-                author=author or None,
-                details=details or None,
-                system_prompt=system_prompt or None,
-                user_prompt=user_prompt or None,
-                keywords=keywords if keywords else None,
-                overwrite=bool(config.get("overwrite", False)),
-            )
-            return {"prompt": {"id": prompt_id, "uuid": prompt_uuid, "name": name}, "message": msg, "success": prompt_id is not None}
+    try:
+        path = DatabasePaths.get_prompts_db_path(user_id)
+        with contextlib.closing(PromptsDatabase(str(path), client_id="workflow_engine")) as db:
+            if action == "list":
+                page = int(config.get("page") or 1)
+                limit = int(config.get("limit") or config.get("per_page") or 50)
+                rows, pages, current, total = db.list_prompts(page=page, per_page=limit)
+                return {"prompts": rows, "total": total, "total_pages": pages, "page": current}
 
-        if action == "update":
-            prompt_id = config.get("prompt_id")
-            prompt_name = config.get("name")
-            if prompt_id is None and not prompt_name:
-                return {"error": "missing_prompt_identifier"}
-            # Fetch existing to update
-            if prompt_id is not None:
-                existing = prompts_interop.get_prompt_by_id(int(prompt_id))
-            else:
-                existing = prompts_interop.get_prompt_by_name(_render(prompt_name))
-            if existing is None:
-                return {"error": "prompt_not_found"}
-            name = _render(config.get("new_name") or existing.get("name") or "")
-            author = _render(config.get("author")) if config.get("author") is not None else existing.get("author")
-            details = _render(config.get("details")) if config.get("details") is not None else existing.get("details")
-            system_prompt = _render(config.get("system_prompt")) if config.get("system_prompt") is not None else existing.get("system_prompt")
-            user_prompt = _render(config.get("user_prompt") or config.get("prompt")) if (config.get("user_prompt") or config.get("prompt")) is not None else existing.get("user_prompt")
-            keywords = config.get("keywords") or config.get("tags")
+            if action == "search":
+                query = render(config.get("query"))
+                if not query:
+                    return {"error": "missing_query"}
+                rows, total = db.search_prompts(
+                    search_query=query, search_fields=config.get("search_fields"),
+                    page=int(config.get("page") or 1), results_per_page=int(config.get("limit") or 50),
+                )
+                return {"prompts": rows, "total": total}
+
+            if action not in {"get", "create", "update", "delete"}:
+                return {"error": f"unknown_action:{action}"}
+
+            if action != "create":
+                if config.get("prompt_id") is not None:
+                    existing = db.get_prompt_by_id(int(config["prompt_id"]))
+                elif config.get("uuid"):
+                    existing = db.get_prompt_by_uuid(str(config["uuid"]))
+                elif config.get("name"):
+                    existing = db.get_prompt_by_name(render(config["name"]))
+                else:
+                    return {"error": "missing_prompt_identifier"}
+                if existing is None:
+                    return {"error": "prompt_not_found"}
+                if action == "get":
+                    return {"prompt": existing}
+                if action == "delete":
+                    return {"success": db.soft_delete_prompt(existing["id"])}
+
+            fields = {}
+            for field, aliases in (
+                ("author", ("author",)),
+                ("details", ("details", "description")),
+                ("system_prompt", ("system_prompt", "system")),
+                ("user_prompt", ("user_prompt", "prompt", "content")),
+            ):
+                for alias in aliases:
+                    if config.get(alias) is not None:
+                        fields[field] = render(config[alias])
+                        break
+            keywords = config.get("keywords")
             if keywords is None:
-                keywords = existing.get("keywords") or []
-            elif isinstance(keywords, str):
-                keywords = [k.strip() for k in keywords.split(",") if k.strip()]
-            pid, puuid, msg = prompts_interop.add_prompt(
-                name=name,
-                author=author,
-                details=details,
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
-                keywords=keywords if keywords else None,
-                overwrite=True,
-            )
-            return {"prompt": {"id": pid, "uuid": puuid, "name": name}, "message": msg, "success": pid is not None}
+                keywords = config.get("tags")
+            if keywords is not None:
+                fields["keywords"] = [k.strip() for k in keywords.split(",") if k.strip()] if isinstance(keywords, str) else keywords
 
-        if action == "search":
-            query = _render(config.get("query") or "")
-            if not query:
-                return {"error": "missing_query"}
-            page = int(config.get("page") or 1)
-            per_page = int(config.get("limit") or 50)
-            search_fields = config.get("search_fields")
-            results, total = prompts_interop.search_prompts(
-                search_query=query,
-                search_fields=search_fields,
-                page=page,
-                results_per_page=per_page,
-            )
-            return {"prompts": results, "total": total}
+            if action == "create":
+                name = render(config.get("name"))
+                if not name:
+                    return {"error": "missing_name"}
+                fields.setdefault("author", None)
+                fields.setdefault("details", None)
+                pid, uid, message = db.add_prompt(name=name, overwrite=bool(config.get("overwrite")), **fields)
+            else:
+                name = existing["name"]
+                if config.get("new_name") is not None:
+                    name = fields["name"] = render(config["new_name"])
+                pid = existing["id"]
+                uid, message = db.update_prompt_by_id(pid, fields)
+            return {"prompt": {"id": pid, "uuid": uid, "name": name}, "message": message, "success": uid is not None}
 
-        return {"error": f"unknown_action:{action}"}
-
-    except _KNOWLEDGE_CRUD_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Prompts adapter error")
+    except ConflictError:
+        return {"error": "prompt_conflict"}
+    except (DatabaseError, *_KNOWLEDGE_CRUD_NONCRITICAL_EXCEPTIONS) as exc:
+        logger.error("Prompts adapter failed: {}", type(exc).__name__)
         return {"error": "prompts_error"}
 
 

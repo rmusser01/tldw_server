@@ -8,10 +8,9 @@ import { ResearchWorkspace } from "../index"
 
 
 // Match the router context provided by both deployed shells.
-const render: typeof renderUI = (ui, options) =>
+const render = (ui: Parameters<typeof renderUI>[0]) =>
   renderUI(ui, {
-    wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter>,
-    ...options
+    wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter>
   })
 
 const testDirname = dirname(fileURLToPath(import.meta.url))
@@ -98,7 +97,7 @@ vi.mock("@/store/workspace", () => ({
     setItem: vi.fn().mockResolvedValue(undefined),
     removeItem: vi.fn().mockResolvedValue(undefined)
   }),
-  useWorkspaceStore: (
+  useWorkspaceStore: Object.assign((
     selector: (state: {
       storeHydrated?: boolean
       workspaceId: string | null
@@ -165,7 +164,7 @@ vi.mock("@/store/workspace", () => ({
       focusChatMessageById: testState.focusChatMessageById,
       focusWorkspaceNote: testState.focusWorkspaceNote,
       setSourceStatusByMediaId: testState.setSourceStatusByMediaId
-    })
+    }), { subscribe: vi.fn(() => () => {}) })
 }))
 
 vi.mock("@/utils/use-research-workspace-prefill", () => ({
@@ -282,7 +281,7 @@ describe("ResearchWorkspace desktop layout guardrails", () => {
 
     expect(container.querySelectorAll("aside")).toHaveLength(2)
 
-    const main = container.querySelector("main")
+    const main = container.querySelector("#workspace-main-content")
     expect(main).not.toBeNull()
     expect(
       main?.querySelector("[data-testid='workspace-chat-pane']")

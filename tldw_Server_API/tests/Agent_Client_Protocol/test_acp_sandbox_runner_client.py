@@ -48,6 +48,39 @@ def _bind_permission_source(manager, session_id):
 
 
 @pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "error_code", "expected_details"),
+    [
+        ("steer", -32601, {}),
+        ("redirect", -32602, {"error": "request rejected"}),
+    ],
+)
+async def test_sandbox_control_queues_rpc_failures(
+    mode: str, error_code: int, expected_details: dict[str, str],
+) -> None:
+    async def reply_with_error(data: bytes) -> None:
+        request = json.loads(data)
+        assert request["method"] == f"session/{mode}"
+        response = {
+            "jsonrpc": "2.0",
+            "id": request["id"],
+            "error": {"code": error_code, "message": "request rejected"},
+        }
+        await client.feed_bytes((json.dumps(response) + "\n").encode())
+
+    manager = ACPSandboxRunnerManager(config=ACPSandboxConfig())
+    client = ACPStreamClient(send_bytes=reply_with_error)
+    manager._sessions["s"] = SandboxSessionHandle(
+        "s", 55, "sandbox", "run", client, asyncio.current_task(),
+    )
+
+    result = await manager.forward_session_control("s", mode=mode, content="check the tests")
+
+    assert result == {"forwarded": False, "delivery": "queued_for_next_turn", **expected_details}
+
+
+@pytest.mark.unit
 def test_acp_sandbox_config_default_network_policy_is_deny_all() -> None:
     cfg = ACPSandboxConfig()
     if cfg.network_policy != "deny_all":
@@ -711,7 +744,7 @@ async def test_sandbox_create_session_merges_config_and_session_env(monkeypatch)
         def delete_acp_session_control(self, _session_id: str) -> bool:
             return True
 
-    monkeypatch.setattr(src.sandbox_ep, "_service", _FakeSandboxService(), raising=True)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sandbox.default_service.sandbox_service", _FakeSandboxService())
     monkeypatch.setattr(src, "get_hub", lambda: _FakeHub())
     monkeypatch.setattr(src, "ACPStreamClient", _FakeStreamClient)
     monkeypatch.setattr(manager, "_get_sandbox_store", lambda: _Store())
@@ -843,7 +876,7 @@ async def test_create_session_persists_stream_backed_control_for_vz_linux(monkey
             return True
 
     fake_service = _FakeSandboxService()
-    monkeypatch.setattr(src.sandbox_ep, "_service", fake_service, raising=True)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sandbox.default_service.sandbox_service", fake_service)
     monkeypatch.setattr(src, "get_hub", lambda: _FakeHub())
     monkeypatch.setattr(src, "ACPStreamClient", _FakeStreamClient)
     monkeypatch.setattr(manager, "_get_sandbox_store", lambda: _Store())
@@ -976,7 +1009,7 @@ async def test_create_session_propagates_non_root_read_only_and_internal_ssh_por
             return True
 
     fake_service = _FakeSandboxService()
-    monkeypatch.setattr(src.sandbox_ep, "_service", fake_service, raising=True)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sandbox.default_service.sandbox_service", fake_service)
     monkeypatch.setattr(src, "get_hub", lambda: _FakeHub())
     monkeypatch.setattr(src, "ACPStreamClient", _FakeStreamClient)
     monkeypatch.setattr(manager, "_get_sandbox_store", lambda: _Store())
@@ -1372,7 +1405,7 @@ async def test_create_session_rolls_back_when_control_record_persist_fails(monke
             raise RuntimeError("store_write_failed")
 
     fake_service = _FakeSandboxService()
-    monkeypatch.setattr(src.sandbox_ep, "_service", fake_service, raising=True)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sandbox.default_service.sandbox_service", fake_service)
     monkeypatch.setattr(src, "get_hub", lambda: _FakeHub())
     monkeypatch.setattr(src, "ACPStreamClient", _FakeStreamClient)
     monkeypatch.setattr(manager, "_get_sandbox_store", lambda: _BrokenStore())
@@ -1583,8 +1616,6 @@ async def test_close_session_falls_back_to_persisted_control(monkeypatch) -> Non
 
     monkeypatch.setattr(manager, "_release_ssh_port", _fake_release)
 
-    import tldw_Server_API.app.core.Agent_Client_Protocol.sandbox_runner_client as src
-
     class _FakeSandboxService:
         def __init__(self) -> None:
             self.cancelled: list[str] = []
@@ -1597,7 +1628,7 @@ async def test_close_session_falls_back_to_persisted_control(monkeypatch) -> Non
             self.destroyed.append(session_id)
 
     fake_service = _FakeSandboxService()
-    monkeypatch.setattr(src.sandbox_ep, "_service", fake_service, raising=True)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sandbox.default_service.sandbox_service", fake_service)
 
     await manager.close_session("acp-session-3")
     assert fake_service.cancelled == ["run-3"]

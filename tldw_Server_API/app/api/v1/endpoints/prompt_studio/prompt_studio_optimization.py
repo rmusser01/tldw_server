@@ -20,6 +20,8 @@ Security
 
 import contextlib
 import json
+import os
+import sqlite3
 from datetime import datetime
 from typing import Any, Optional
 
@@ -29,20 +31,10 @@ from loguru import logger
 from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     PromptStudioDatabase,
     SecurityConfig,
-    check_rate_limit,
     get_prompt_studio_db,
     get_prompt_studio_user,
     get_security_config,
     require_project_access,
-    require_project_write_access,
-)
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import (
-    build_page_pagination_meta,
-    resolve_page_pagination_metadata,
-)
-from tldw_Server_API.app.api.v1.endpoints.prompt_studio.resource_binding import (
-    authoritative_prompt_project,
-    require_test_cases_in_project,
 )
 
 # Local imports
@@ -52,6 +44,10 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_base import (
     StandardResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_optimization import (
+    AblationCreateRequest,
+    AblationPreviewRequest,
+    AblationPreviewResponse,
+    BootstrapPreviewResponse,
     OptimizationCreate,
     OptimizationResponse,
 )
@@ -60,6 +56,20 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_optimization_requests impo
     OptimizationSimpleCreateRequest,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import (
+    build_page_pagination_meta,
+    resolve_page_pagination_metadata,
+)
+from tldw_Server_API.app.api.v1.utils.prompt_studio_resource_binding import (
+    authoritative_prompt_project,
+    require_test_cases_in_project,
+)
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.bootstrap import (
+    AdmissionConflict,
+    summary_metrics,
+)
+from tldw_Server_API.app.core.DB_Management.Prompts_DB import InputError
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError
 from tldw_Server_API.app.core.Logging.log_context import (
     ensure_request_id,
@@ -71,11 +81,20 @@ from tldw_Server_API.app.core.Prompt_Management.optimization_model_config import
     normalize_durable_optimization_config,
     normalize_optimization_strategy,
 )
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation import freeze_ablation
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_admission import (
+    ApprovalError,
+    launch_identity,
+    validate_approval,
+)
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.bootstrap_holdout import (
+    IncompleteTrainingProvenance,
+    fingerprint,
+    freeze_bootstrap,
+)
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.job_types import JobType
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.jobs_adapter import PromptStudioJobsAdapter
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.monitoring import prompt_studio_metrics
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.program_evaluator import ProgramEvaluator
 from tldw_Server_API.app.core.testing import is_truthy
-from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 
 _OPTIMIZATION_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -88,6 +107,8 @@ _OPTIMIZATION_NONCRITICAL_EXCEPTIONS = (
     TimeoutError,
     json.JSONDecodeError,
     DatabaseError,
+    sqlite3.Error,
+    *_PG_ERRORS,
 )
 
 ########################################################################################################################
@@ -558,11 +579,315 @@ async def _rl_optimizations(
     user_context: dict = Depends(get_prompt_studio_user),
     security_config: SecurityConfig = Depends(get_security_config),
 ) -> bool:
-    return await check_rate_limit(
+    return await _prompt_studio_deps.check_rate_limit(
         "optimize",
         user_context=user_context,
         security_config=security_config,
     )
+
+
+def _full_config(data: OptimizationCreate) -> dict[str, Any]:
+    config = data.optimization_config.model_dump(mode="json", by_alias=True)
+    if data.bootstrap_config:
+        config["bootstrap_config"] = data.bootstrap_config.model_dump(mode="json")
+    return normalize_durable_optimization_config(config, reject_sensitive=True)
+
+
+def _with_training_history(db: PromptStudioDatabase, prompt: dict) -> dict:
+    """Resolve prior training only after authorization and receipt lookup."""
+    try:
+        return {**prompt, "inherited_examples": db.inherited_training(prompt)}
+    except InputError as exc:
+        raise HTTPException(422, {"code": "incomplete_training_provenance"}) from exc
+
+
+async def _bootstrap_submission(
+    *, db: PromptStudioDatabase, user_context: dict, project_id: int, prompt_id: int, case_ids: list[int],
+    config: dict, name: str | None = None, description: str | None = None, preview_digest: str | None = None,
+    key: str | None = None, preview_only: bool = False, request: Request | None = None,
+) -> dict:
+    """Authorize the live selection then preview, admit, or recover a committed launch."""
+    if not case_ids:
+        raise HTTPException(400, "Optimization requires at least one test case")
+    actor = str(user_context["user_id"])
+    case_ids = sorted(case_ids)
+    digest = fingerprint([project_id, prompt_id, case_ids, config, name, description, preview_digest])
+    repo = db.bootstrap
+    with repo.selection(project_id, prompt_id, case_ids):
+        prompt, _ = authoritative_prompt_project(db, prompt_id, compatibility_project_id=project_id)
+        await _prompt_studio_deps.require_project_write_access(project_id, user_context=user_context, db=db)
+        project = db.get_project(project_id)
+        if not project:
+            raise HTTPException(404, "Project unavailable")
+        owner = _require_project_owner_user_id(db, project_id, prompt=prompt)
+        _require_optimization_test_cases(db, case_ids, project_id)
+        signature = None
+        if prompt.get("signature_id"):
+            signature = db.get_signature(prompt["signature_id"])
+            if not signature or signature.get("project_id") != project_id:
+                raise HTTPException(404, "Prompt signature unavailable")
+        try:
+            existing = repo.receipt(project_id, actor, key, digest)
+        except AdmissionConflict as exc:
+            raise HTTPException(409, {"code": str(exc)}) from exc
+        if existing:
+            record, job_id = existing
+        else:
+            try:
+                snapshot = freeze_bootstrap(
+                    prompt=_with_training_history(db, prompt),
+                    signature=signature,
+                    cases=db.get_test_cases_by_ids(case_ids),
+                    actor=actor,
+                    config=config,
+                    program_enabled=ProgramEvaluator.is_enabled_for_project(db, project_id),
+                )
+            except IncompleteTrainingProvenance as exc:
+                raise HTTPException(422, {"code": "incomplete_training_provenance"}) from exc
+            preview = snapshot["preview"]
+            if preview_only:
+                return preview
+            if preview_digest is not None and preview_digest != preview["digest"]:
+                raise HTTPException(409, {"code": "preview_changed"})
+            record = repo.admit(snapshot=snapshot, actor=actor, key=key, digest=digest, case_ids=case_ids,
+                                create_fields={"project_id": project_id, "initial_prompt_id": prompt_id, "name": name,
+                                               "optimizer_type": "bootstrap", "optimization_config": config,
+                                               "max_iterations": config.get("max_iterations", 10),
+                                               "bootstrap_samples": (config.get("bootstrap_config") or {}).get("num_samples")})
+            job_id = None
+    return _dispatch_bootstrap(repo, record, job_id, actor, owner, request)
+
+
+def _dispatch_bootstrap(
+    repo, record: dict, job_id: str | None, actor: str, owner: str, request: Request | None
+) -> dict:
+    """Retry ambiguous dispatch with only the accepted settings and stable optimization UUID."""
+    project_id = record["project_id"]
+    prompt_id = record["initial_prompt_id"]
+    case_ids = record["test_case_ids"]
+    config = record["optimization_config"]
+    if record.get("status") in {"completed", "cancelled", "failed"}:
+        return {"optimization": record, "job_id": job_id}
+    if (
+        not job_id
+        and (record.get("final_metrics") or {}).get("held_out", {}).get("decision_reason") != "insufficient_groups"
+    ):
+        req_id = ensure_request_id(request) if request is not None else None
+        trace = ensure_traceparent(request) if request is not None else ""
+        payload = {
+            "optimization_id": record["id"],
+            "optimization_uuid": record["uuid"],
+            "optimizer_type": "bootstrap",
+            "project_id": project_id,
+            "initial_prompt_id": prompt_id,
+            "created_by": actor,
+            "test_case_ids": case_ids,
+            "optimization_config": config,
+        }
+        if req_id:
+            payload["request_id"] = req_id
+        try:
+            job = _jobs_adapter.PromptStudioJobsAdapter().create_job(
+                user_id=owner,
+                job_type=JobType.OPTIMIZATION.value,
+                entity_id=record["id"],
+                payload=payload,
+                project_id=project_id,
+                priority=5,
+                max_retries=3,
+                request_id=req_id,
+                trace_id=trace,
+                idempotency_key="studio-bootstrap:" + record["uuid"],
+            )
+            identity = job.get("uuid") or job.get("id")
+            if not identity:
+                raise RuntimeError("No dispatch receipt")
+            job_id = str(identity)
+            repo.acknowledge(record["id"], job_id)
+        except _OPTIMIZATION_NONCRITICAL_EXCEPTIONS:
+            raise HTTPException(503, {"code": "dispatch_pending", "optimization_id": record["id"]}) from None
+    return {"optimization": record, "job_id": job_id}
+
+
+def _admit_ablation(
+    db: PromptStudioDatabase,
+    data: AblationPreviewRequest,
+    actor: str,
+    key: str | None,
+    digest: str,
+) -> tuple[dict, str | None]:
+    """Read both controls under the project lock and bind one reviewed experiment."""
+    project_id = data.project_id
+    ids = sorted(data.test_case_ids)
+    sources = []
+    signatures = {}
+    for prompt_id in (data.initial_prompt_id, data.rewrite_prompt_id):
+        source, _ = authoritative_prompt_project(db, prompt_id, compatibility_project_id=project_id)
+        sources.append(source)
+        sid = source.get("signature_id")
+        if sid is not None and sid not in signatures:
+            signature = db.get_signature(sid)
+            if not signature or signature.get("project_id") != project_id:
+                raise HTTPException(404, "Prompt signature unavailable")
+            signatures[sid] = signature
+    repo = db.bootstrap
+    if not repo.owns_cases(project_id, ids):
+        raise HTTPException(404, "One or more test cases were not found in the prompt project")
+    existing = repo.receipt(project_id, actor, key, digest)
+    if existing:
+        return existing
+    if not is_truthy(os.getenv("TLDW_PS_ABLATION_ENABLED", "false")):
+        raise HTTPException(503, {"code": "ablation_disabled"})
+    config = {
+        "optimizer_type": "bootstrap",
+        "max_examples": data.max_examples,
+        "target_metric": data.target_metric,
+        "model_config": data.effective_model,
+    }
+    try:
+        config = normalize_durable_optimization_config(config, reject_sensitive=True)
+    except ValueError as exc:
+        raise HTTPException(413, {"code": "experiment_too_large", "hint": "Shorten the model settings."}) from exc
+    try:
+        snapshot = freeze_ablation(
+            original=_with_training_history(db, sources[0]),
+            rewrite=_with_training_history(db, sources[1]),
+            signatures=signatures,
+            cases=repo.bounded_cases(ids),
+            actor=actor,
+            config=config,
+            program_enabled=ProgramEvaluator.is_enabled_for_project(db, project_id),
+        )
+    except IncompleteTrainingProvenance as exc:
+        raise HTTPException(422, {"code": "incomplete_training_provenance"}) from exc
+    except ValueError as exc:
+        if str(exc) == "experiment_too_large":
+            raise HTTPException(
+                413, {"code": "experiment_too_large", "hint": "Select fewer or shorter cases."}
+            ) from exc
+        if key:
+            raise HTTPException(409, {"code": "preview_changed"}) from exc
+        raise HTTPException(
+            422, {"code": "incompatible_sources", "hint": "Choose compatible example-free versions in one family."}
+        ) from exc
+    preview = snapshot["preview"]
+    if not isinstance(data, AblationCreateRequest):
+        return preview, None
+    validate_approval(
+        preview, preview_digest=data.preview_digest, approved_examples_digest=data.approved_examples_digest
+    )
+    record = repo.admit(
+        snapshot=snapshot,
+        actor=actor,
+        key=key,
+        digest=digest,
+        case_ids=ids,
+        create_fields={
+            "project_id": project_id,
+            "initial_prompt_id": data.initial_prompt_id,
+            "name": "Compare rewrite and examples",
+            "optimizer_type": "bootstrap",
+            "optimization_config": config,
+            "max_iterations": 1,
+        },
+    )
+    return record, None
+
+
+async def _ablation_submission(
+    db: PromptStudioDatabase,
+    data: AblationPreviewRequest,
+    user_context: dict,
+    *,
+    key: str | None = None,
+    request: Request | None = None,
+) -> StandardResponse:
+    """Reauthorize even when replaying a receipt with fresh submissions disabled."""
+    actor = str(user_context["user_id"])
+    digest = launch_identity(data.model_dump(by_alias=True))
+    repo = db.bootstrap
+    try:
+        with repo.selection(
+            data.project_id,
+            data.initial_prompt_id,
+            sorted(data.test_case_ids),
+            rewrite_prompt_id=data.rewrite_prompt_id,
+        ):
+            if not db.get_project(data.project_id):
+                raise HTTPException(404, "Project not found")
+            await _prompt_studio_deps.require_project_write_access(data.project_id, user_context=user_context, db=db)
+            owner = _require_project_owner_user_id(db, data.project_id)
+            record, job_id = _admit_ablation(db, data, actor, key, digest)
+    except (AdmissionConflict, ApprovalError) as exc:
+        code = str(exc)
+        status_code = {"experiment_too_large": 413, "preview_not_ready": 422}.get(code, 409)
+        detail = {"code": code}
+        if status_code == 413:
+            detail["hint"] = "Select fewer or shorter cases."
+        raise HTTPException(status_code, detail) from exc
+    if not key:
+        return StandardResponse(success=True, data=record)
+    # A cancellation or another dispatch can commit while a replay leaves selection.
+    # Keep Jobs I/O outside the Studio transaction to preserve worker lock order.
+    current = repo.receipt(data.project_id, actor, key, digest)
+    if not current or current[0]["uuid"] != record["uuid"] or not isinstance(data, AblationCreateRequest):
+        raise HTTPException(409, {"code": "receipt_unavailable"})
+    record, job_id = current
+    result = _dispatch_bootstrap(repo, record, job_id, actor, owner, request)
+    # Receipt lookup matched the stored launch identity, including both approvals.
+    # Return only the binding needed to retire the client's pending request.
+    result["optimization"] = {
+        **record,
+        "approval": {
+            "rewrite_prompt_id": data.rewrite_prompt_id,
+            "preview_digest": data.preview_digest,
+            "approved_examples_digest": data.approved_examples_digest,
+        },
+        "final_metrics": summary_metrics(record.get("final_metrics") or {}),
+    }
+    return StandardResponse(success=True, data=result)
+
+
+@router.post("/ablation/preview", response_model=AblationPreviewResponse)
+async def preview_ablation(
+    optimization_data: AblationPreviewRequest,
+    _: bool = Depends(_rl_optimizations),
+    db: PromptStudioDatabase = Depends(get_prompt_studio_db),
+    user_context: dict = Depends(get_prompt_studio_user),
+) -> StandardResponse:
+    """Preview both saved versions and proposed examples without inference or writes."""
+    return await _ablation_submission(db, optimization_data, user_context)
+
+
+@router.post("/ablation/create", response_model=StandardResponse)
+async def create_ablation(
+    optimization_data: AblationCreateRequest,
+    request: Request,
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128, pattern=r"^\S+$"),
+    _: bool = Depends(_rl_optimizations),
+    db: PromptStudioDatabase = Depends(get_prompt_studio_db),
+    user_context: dict = Depends(get_prompt_studio_user),
+) -> StandardResponse:
+    """Admit or recover exactly one approved experiment for this actor and project."""
+    return await _ablation_submission(db, optimization_data, user_context, key=idempotency_key, request=request)
+
+
+@router.post("/bootstrap/preview", response_model=BootstrapPreviewResponse)
+async def preview_bootstrap(
+    optimization_data: OptimizationCreate,
+    _: bool = Depends(_rl_optimizations),
+    db: PromptStudioDatabase = Depends(get_prompt_studio_db),
+    user_context: dict = Depends(get_prompt_studio_user),
+) -> StandardResponse:
+    """Show the split and exclusions without enqueuing a job or running a model."""
+    config = _full_config(optimization_data)
+    if config["optimizer_type"] != "bootstrap":
+        raise HTTPException(400, "Preview requires bootstrap")
+    _validate_strategy_config("bootstrap", config)
+    preview = await _bootstrap_submission(db=db, user_context=user_context, project_id=optimization_data.project_id,
+                                          prompt_id=optimization_data.initial_prompt_id, config=config,
+                                          case_ids=optimization_data.test_case_ids or [], preview_only=True)
+    return StandardResponse(success=True, data=preview)
 
 
 # Compatibility: base POST returns job info directly
@@ -580,7 +905,7 @@ async def create_optimization_simple(
     req_id = ensure_request_id(request) if request is not None else None
     tp = ensure_traceparent(request) if request is not None else ""
     prompt_row, project_id = authoritative_prompt_project(db, prompt_id)
-    await require_project_write_access(
+    await _prompt_studio_deps.require_project_write_access(
         project_id,
         user_context=user_context,
         db=db,
@@ -603,6 +928,13 @@ async def create_optimization_simple(
         reject_sensitive=True,
     )
     _validate_strategy_config(optimizer_type, combined_config)
+    if optimizer_type == "bootstrap":
+        data = await _bootstrap_submission(db=db, user_context=user_context, project_id=project_id, prompt_id=prompt_id,
+                                           case_ids=test_case_ids, config=combined_config, name=payload.name,
+                                           description=payload.description, request=request)
+        opt = data["optimization"]
+        return {"id": data["job_id"], "optimization_id": opt["id"], "status": opt["status"],
+                "held_out": opt["final_metrics"]["held_out"]}
     max_iters = combined_config.get("max_iterations", 10)
     optimization_record = db.create_optimization(
         project_id=project_id,
@@ -618,7 +950,7 @@ async def create_optimization_simple(
         optimization_record["id"],
         {"test_case_ids": test_case_ids},
     )
-    adapter = PromptStudioJobsAdapter()
+    adapter = _jobs_adapter.PromptStudioJobsAdapter()
     job_payload: dict[str, Any] = {
         "optimization_id": optimization_record["id"],
         "optimization_uuid": optimization_record["uuid"],
@@ -761,6 +1093,21 @@ async def create_optimization(
         Created optimization details
     """
     try:
+        opt_cfg = optimization_data.optimization_config
+        optimizer_type = opt_cfg.optimizer_type
+        max_iters = opt_cfg.max_iterations
+
+        combined_config = _full_config(optimization_data)
+        if optimizer_type == "bootstrap":
+            _validate_strategy_config(optimizer_type, combined_config)
+            data = await _bootstrap_submission(
+                db=db, user_context=user_context, project_id=optimization_data.project_id, prompt_id=optimization_data.initial_prompt_id,
+                case_ids=optimization_data.test_case_ids or [], config=combined_config, name=optimization_data.name, description=optimization_data.description,
+                preview_digest=optimization_data.preview_digest, key=idempotency_key if isinstance(idempotency_key, str) else None,
+                request=request,
+            )
+            return StandardResponse(success=True, data=data)
+
         prompt_row = db.get_prompt_with_project(
             optimization_data.initial_prompt_id,
             include_deleted=False,
@@ -772,7 +1119,7 @@ async def create_optimization(
             )
 
         project_id = prompt_row["project_id"]
-        await require_project_write_access(project_id, user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_write_access(project_id, user_context=user_context, db=db)
         project_owner_user_id = _require_project_owner_user_id(
             db,
             project_id,
@@ -782,32 +1129,6 @@ async def create_optimization(
             db,
             optimization_data.test_case_ids,
             project_id,
-        )
-
-        opt_cfg = optimization_data.optimization_config
-        optimizer_type = opt_cfg.optimizer_type
-        max_iters = opt_cfg.max_iterations
-
-        if hasattr(opt_cfg, "model_dump_json"):
-            try:
-                combined_config: dict[str, Any] = json.loads(opt_cfg.model_dump_json())
-            except _OPTIMIZATION_NONCRITICAL_EXCEPTIONS:
-                combined_config = model_dump_compat(opt_cfg)
-        else:
-            combined_config = model_dump_compat(opt_cfg)
-        if optimization_data.bootstrap_config is not None:
-            bootstrap_cfg = optimization_data.bootstrap_config
-            if hasattr(bootstrap_cfg, "model_dump_json"):
-                try:
-                    combined_config["bootstrap_config"] = json.loads(bootstrap_cfg.model_dump_json())
-                except _OPTIMIZATION_NONCRITICAL_EXCEPTIONS:
-                    combined_config["bootstrap_config"] = model_dump_compat(bootstrap_cfg)
-            else:
-                combined_config["bootstrap_config"] = model_dump_compat(bootstrap_cfg)
-
-        combined_config = normalize_durable_optimization_config(
-            combined_config,
-            reject_sensitive=True,
         )
 
         bootstrap_samples = (
@@ -823,7 +1144,7 @@ async def create_optimization(
                 existing_id = db.lookup_idempotency("optimization", idempotency_key, user_id_str)
                 if existing_id:
                     with contextlib.suppress(_OPTIMIZATION_NONCRITICAL_EXCEPTIONS):
-                        prompt_studio_metrics.metrics_manager.increment(
+                        _monitoring.prompt_studio_metrics.metrics_manager.increment(
                             "prompt_studio.idempotency.hit_total", labels={"entity_type": "optimization"}
                         )
                     existing_opt = db.get_optimization(existing_id)
@@ -869,7 +1190,7 @@ async def create_optimization(
             try:
                 db.record_idempotency("optimization", idempotency_key, int(optimization_record["id"]), user_id_str)
                 with contextlib.suppress(_OPTIMIZATION_NONCRITICAL_EXCEPTIONS):
-                    prompt_studio_metrics.metrics_manager.increment(
+                    _monitoring.prompt_studio_metrics.metrics_manager.increment(
                         "prompt_studio.idempotency.miss_total", labels={"entity_type": "optimization"}
                     )
             except _OPTIMIZATION_NONCRITICAL_EXCEPTIONS:
@@ -891,7 +1212,7 @@ async def create_optimization(
         if req_id:
             job_payload["request_id"] = req_id
 
-        adapter = PromptStudioJobsAdapter()
+        adapter = _jobs_adapter.PromptStudioJobsAdapter()
         job = adapter.create_job(
             user_id=project_owner_user_id,
             job_type=JobType.OPTIMIZATION.value,
@@ -1049,11 +1370,24 @@ async def get_optimization(
                 detail=f"Optimization {optimization_id} not found",
             )
 
-        await require_project_access(
+        await _prompt_studio_deps.require_project_access(
             optimization.get("project_id"),
             user_context=user_context,
             db=db,
         )
+
+        metrics = optimization.get("final_metrics") or {}
+        report = metrics.get("held_out")
+        if isinstance(report, dict) and report.get("protocol") == "studio_ablation_v1":
+            from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_worker import detail
+
+            state = db.get_bootstrap_state(optimization_id)
+            if state is None:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Experiment evidence is unavailable")
+            optimization = {**optimization, "final_metrics": {**metrics, "held_out": detail(db, state, report)}}
+        if optimization.get("optimizer_type") == "bootstrap" and not (optimization.get("final_metrics") or {}).get("held_out"):
+            optimization = {**optimization, "final_metrics": {**(optimization.get("final_metrics") or {}),
+                                                              "held_out": {"protocol": "legacy_unverified"}}}
 
         return StandardResponse(
             success=True,
@@ -1103,7 +1437,7 @@ async def cancel_optimization(
             )
 
         project_id = optimization.get("project_id")
-        await require_project_write_access(project_id, user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_write_access(project_id, user_context=user_context, db=db)
         project = db.get_project(project_id)
         if not project:
             raise HTTPException(
@@ -1132,14 +1466,13 @@ async def cancel_optimization(
                 detail=f"Cannot cancel optimization with status: {status_value}",
             )
 
-        adapter = PromptStudioJobsAdapter()
+        adapter = _jobs_adapter.PromptStudioJobsAdapter()
         latest_job = adapter.get_latest_job_for_entity(
             db=db,
             user_id=project_owner_user_id,
             job_type=JobType.OPTIMIZATION.value,
             entity_id=optimization_id,
         )
-        core_cancellation_authoritative = False
         if latest_job:
             job_cancelled = adapter.cancel_job(
                 latest_job["id"],
@@ -1163,32 +1496,16 @@ async def cancel_optimization(
                             f"(status: {current_job_status})"
                         ),
                     )
-            core_cancellation_authoritative = True
 
-        if core_cancellation_authoritative:
-            cancelled = db.update_optimization(
-                optimization_id,
-                {
-                    "status": "cancelled",
-                    "error_message": reason or "Cancelled by user",
-                },
-                expected_statuses=(
-                    "pending",
-                    "queued",
-                    "running",
-                    "completed",
-                    "failed",
-                    "cancelled",
-                ),
-                set_completed_at=True,
-            )
-        else:
-            cancelled = db.set_optimization_status(
-                optimization_id,
-                "cancelled",
-                error_message=reason or "Cancelled by user",
-                mark_completed=True,
-            )
+        # The worker can resolve a late result from its own attempt. A request
+        # cannot attribute a terminal Prompt row to the Jobs attempt it cancelled.
+        cancelled = db.update_optimization(
+            optimization_id,
+            {"status": "cancelled", "error_message": reason or "Cancelled by user"},
+            expected_statuses=("pending", "queued", "running"),
+            expected_uuid=optimization.get("uuid"),
+            set_completed_at=True,
+        )
         cancelled_status = str(cancelled.get("status") or "unknown").lower()
         if cancelled_status != "cancelled":
             raise HTTPException(
@@ -1318,7 +1635,7 @@ async def get_optimization_job_status(
     db: PromptStudioDatabase = Depends(get_prompt_studio_db),
     user_context: dict = Depends(get_prompt_studio_user),
 ) -> dict[str, Any]:
-    adapter = PromptStudioJobsAdapter()
+    adapter = _jobs_adapter.PromptStudioJobsAdapter()
     job = adapter.get_job(
         job_id,
         db=db,
@@ -1374,22 +1691,29 @@ async def get_optimization_history(
         if not optimization or optimization.get("deleted"):
             raise HTTPException(status_code=404, detail="Optimization not found")
 
-        await require_project_access(
+        await _prompt_studio_deps.require_project_access(
             optimization.get("project_id"),
             user_context=user_context,
             db=db,
         )
 
-        adapter = PromptStudioJobsAdapter()
+        # For ordinary callers the access check verified this owner. Admins
+        # can inspect another project whose Jobs belong to that project's owner.
+        owner_id = (
+            _require_project_owner_user_id(db, optimization["project_id"])
+            if user_context.get("is_admin")
+            else user_context.get("user_id")
+        )
+        adapter = _jobs_adapter.PromptStudioJobsAdapter()
         job = adapter.get_latest_job_for_entity(
             db=db,
-            user_id=user_context.get("user_id"),
+            user_id=owner_id,
             job_type=JobType.OPTIMIZATION.value,
             entity_id=optimization_id,
         )
         timeline_records = adapter.list_jobs_for_entity(
             db=db,
-            user_id=user_context.get("user_id"),
+            user_id=owner_id,
             job_type=JobType.OPTIMIZATION.value,
             entity_id=optimization_id,
             limit=50,
@@ -1407,6 +1731,10 @@ async def get_optimization_history(
             for entry in timeline_records
         ]
 
+        metrics = optimization.get("final_metrics") or {}
+        report = metrics.get("held_out") if isinstance(metrics, dict) else None
+        if isinstance(report, dict) and report.get("protocol") == "studio_ablation_v1":
+            optimization = {**optimization, "final_metrics": summary_metrics(metrics)}
         return StandardResponse(
             success=True,
             data={
@@ -1433,6 +1761,13 @@ async def get_optimization_history(
 # Iteration Events (persisted)
 
 from pydantic import BaseModel, Field
+
+import tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps as _prompt_studio_deps
+import tldw_Server_API.app.core.Prompt_Management.prompt_studio.jobs_adapter as _jobs_adapter
+import tldw_Server_API.app.core.Prompt_Management.prompt_studio.monitoring as _monitoring
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.jobs_adapter import (
+    PromptStudioJobsAdapter as PromptStudioJobsAdapter,
+)
 
 
 class OptimizationIterationCreate(BaseModel):
@@ -1482,7 +1817,7 @@ async def add_optimization_iteration(
         if not optimization or optimization.get("deleted"):
             raise HTTPException(status_code=404, detail="Optimization not found")
 
-        await require_project_write_access(
+        await _prompt_studio_deps.require_project_write_access(
             optimization.get("project_id"),
             user_context=user_context,
             db=db,
@@ -1553,7 +1888,7 @@ async def list_optimization_iterations(
         if not optimization or optimization.get("deleted"):
             raise HTTPException(status_code=404, detail="Optimization not found")
 
-        await require_project_access(
+        await _prompt_studio_deps.require_project_access(
             optimization.get("project_id"),
             user_context=user_context,
             db=db,
@@ -1641,7 +1976,7 @@ async def compare_strategies(
             )
 
         project_id = prompt_row["project_id"]
-        await require_project_write_access(project_id, user_context=user_context, db=db)
+        await _prompt_studio_deps.require_project_write_access(project_id, user_context=user_context, db=db)
         project_owner_user_id = _require_project_owner_user_id(
             db,
             project_id,
@@ -1663,8 +1998,8 @@ async def compare_strategies(
         req_id = ensure_request_id(http_request) if http_request is not None else None
         tp = ensure_traceparent(http_request) if http_request is not None else ""
         optimization_ids: list[int] = []
-        job_ids: list[str] = []
-        adapter = PromptStudioJobsAdapter()
+        job_ids: list[str | None] = []
+        adapter = _jobs_adapter.PromptStudioJobsAdapter()
 
         for strategy in strategies:
             combined_config = normalize_durable_optimization_config({
@@ -1672,6 +2007,14 @@ async def compare_strategies(
                 "max_iterations": 10,
                 "model_config": request.model_configuration,
             }, reject_sensitive=True)
+
+            if strategy == "bootstrap":
+                data = await _bootstrap_submission(db=db, user_context=user_context, project_id=project_id, prompt_id=request.prompt_id,
+                                                   config=combined_config, name=f"Compare: {strategy}", case_ids=test_case_ids,
+                                                   request=http_request)
+                optimization_ids.append(data["optimization"]["id"])
+                job_ids.append(data["job_id"])
+                continue
 
             optimization_record = db.create_optimization(
                 project_id=project_id,

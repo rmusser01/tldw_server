@@ -19,20 +19,21 @@ import { Pagination } from '@/components/ui/pagination';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Form, FormInput, FormSelect, FormTextarea } from '@/components/ui/form';
 import { ExportMenu } from '@/components/ui/export-menu';
-import { exportData, type ExportFormat } from '@/lib/export';
+import { exportVoiceCommands, type ExportFormat } from '@/lib/export';
 import { Eye, Mic, MicOff, Search, Plus, Trash2, BarChart2 } from 'lucide-react';
 import { AccessibleIconButton } from '@/components/ui/accessible-icon-button';
 import { api } from '@/lib/api-client';
 import { parseVoiceCommandInputs, testVoiceCommandPhraseMatch, type VoiceCommandMatchResult } from '@/lib/voice-commands';
-import { exportVoiceCommands } from '@/lib/export';
 import type { VoiceCommand, VoiceActionType, VoiceAnalyticsSummary } from '@/types';
 import { Skeleton, TableSkeleton } from '@/components/ui/skeleton';
-import { useUrlState, useUrlPagination } from '@/lib/use-url-state';
+import { useUrlMultiState } from '@/lib/use-url-state';
 import { usePrivilegedActionDialog } from '@/components/ui/privileged-action-dialog';
 import { useToast } from '@/components/ui/toast';
 import Link from 'next/link';
 import { logger } from '@/lib/logger';
 import { UsageTrendsChart, TopCommandsChart, ActiveSessionsPanel } from './components';
+
+const FILTER_DEFAULTS = { q: '', type: '', page: 1, pageSize: 20 };
 
 const ACTION_TYPE_OPTIONS: { value: VoiceActionType; label: string }[] = [
   { value: 'mcp_tool', label: 'MCP Tool' },
@@ -183,16 +184,13 @@ function VoiceCommandsPageContent() {
     },
   });
 
-  // URL state for search
-  const [searchQuery, setSearchQuery] = useUrlState<string>('q', { defaultValue: '' });
+  const [filters, setFilters] = useUrlMultiState(FILTER_DEFAULTS);
+  const { q: searchQuery, type: actionTypeFilter } = filters;
+  const currentPage = Number.isSafeInteger(filters.page) && filters.page > 0 ? filters.page : 1;
+  const pageSize = Number.isSafeInteger(filters.pageSize) && filters.pageSize > 0 ? filters.pageSize : FILTER_DEFAULTS.pageSize;
   const [testPhrase, setTestPhrase] = useState('');
   const [testResult, setTestResult] = useState<{ commandName: string; result: VoiceCommandMatchResult } | null>(null);
   const [hasSearchedPhrase, setHasSearchedPhrase] = useState(false);
-  const [actionTypeFilter, setActionTypeFilter] = useUrlState<string>('type', { defaultValue: '' });
-
-  // URL state for pagination
-  const { page: currentPage, pageSize, setPage: setCurrentPage, setPageSize, resetPagination } = useUrlPagination();
-
   useEffect(() => {
     if (!showCreateDialog) {
       createForm.reset();
@@ -204,9 +202,7 @@ function VoiceCommandsPageContent() {
     try {
       setLoading(true);
       setError('');
-      const params: Record<string, string> = { limit: '200', include_disabled: 'true' };
-      if (actionTypeFilter) params.action_type = actionTypeFilter;
-      const data = await api.getVoiceCommands(params);
+      const data = await api.getVoiceCommands({ include_disabled: 'true' });
       const items = Array.isArray(data) ? data : (data?.commands || data?.items || []);
       setCommands(items);
     } catch (err: unknown) {
@@ -216,7 +212,7 @@ function VoiceCommandsPageContent() {
     } finally {
       setLoading(false);
     }
-  }, [actionTypeFilter]);
+  }, []);
 
   const loadAnalytics = useCallback(async () => {
     try {
@@ -249,15 +245,15 @@ function VoiceCommandsPageContent() {
     return bestMatch;
   }, [phraseTestInput, commands]);
 
-  const filteredCommands = commands.filter((cmd) => {
-    if (!searchQuery) return true;
-    const query = (searchQuery || '').toLowerCase();
-    return (
-      cmd.name?.toLowerCase().includes(query) ||
-      cmd.description?.toLowerCase().includes(query) ||
-      cmd.phrases?.some((p) => p.toLowerCase().includes(query))
+  const filteredCommands = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return commands.filter((cmd) =>
+      (!actionTypeFilter || cmd.action_type === actionTypeFilter) &&
+      (!query || cmd.name.toLowerCase().includes(query) ||
+        cmd.description?.toLowerCase().includes(query) ||
+        cmd.phrases.some((phrase) => phrase.toLowerCase().includes(query)))
     );
-  });
+  }, [commands, searchQuery, actionTypeFilter]);
 
   // Pagination calculations
   const totalItems = filteredCommands.length;
@@ -266,17 +262,15 @@ function VoiceCommandsPageContent() {
   const paginatedCommands = filteredCommands.slice(startIndex, startIndex + pageSize);
 
   const handlePageChange = (page: number) => {
-    setCurrentPage(page);
+    setFilters({ page });
   };
 
   const handlePageSizeChange = (size: number) => {
-    setPageSize(size);
-    resetPagination();
+    setFilters({ pageSize: size, page: 1 });
   };
 
   const handleSearchChange = (value: string) => {
-    setSearchQuery(value || undefined);
-    resetPagination();
+    setFilters({ q: value, page: 1 });
   };
 
   const runLocalPhraseTest = useCallback(() => {
@@ -302,8 +296,7 @@ function VoiceCommandsPageContent() {
   }, [commands, testPhrase]);
 
   const handleActionTypeChange = (value: string) => {
-    setActionTypeFilter(value || undefined);
-    resetPagination();
+    setFilters({ type: value, page: 1 });
   };
 
   const handleCreateSubmit = createForm.handleSubmit(async (data) => {
@@ -620,6 +613,7 @@ function VoiceCommandsPageContent() {
                   />
                 </div>
                 <Select
+                  aria-label="Action type"
                   value={actionTypeFilter || ''}
                   onChange={(e) => handleActionTypeChange(e.target.value)}
                   className="w-full sm:w-48"
@@ -703,10 +697,7 @@ function VoiceCommandsPageContent() {
                     searchQuery || actionTypeFilter
                       ? {
                           label: 'Clear filters',
-                          onClick: () => {
-                            handleSearchChange('');
-                            handleActionTypeChange('');
-                          },
+                          onClick: () => setFilters({ q: '', type: '', page: 1 }),
                         }
                       : {
                           label: 'Create command',
@@ -783,23 +774,29 @@ function VoiceCommandsPageContent() {
                                   size="sm"
                                 />
                               </Link>
-                              <AccessibleIconButton
-                                icon={cmd.enabled ? MicOff : Mic}
-                                label={cmd.enabled ? 'Disable command' : 'Enable command'}
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => handleToggleEnabled(cmd)}
-                              />
-                              <AccessibleIconButton
-                                icon={Trash2}
-                                label={isDeleting ? 'Deleting command' : 'Delete command'}
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => handleDeleteCommand(cmd)}
-                                disabled={isDeleting}
-                                loading={isDeleting}
-                                className="text-destructive hover:text-destructive"
-                              />
+                              {cmd.user_id === 0 ? (
+                                <Badge variant="outline">Built-in · read-only</Badge>
+                              ) : (
+                                <>
+                                  <AccessibleIconButton
+                                    icon={cmd.enabled ? MicOff : Mic}
+                                    label={cmd.enabled ? 'Disable command' : 'Enable command'}
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => handleToggleEnabled(cmd)}
+                                  />
+                                  <AccessibleIconButton
+                                    icon={Trash2}
+                                    label={isDeleting ? 'Deleting command' : 'Delete command'}
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => handleDeleteCommand(cmd)}
+                                    disabled={isDeleting}
+                                    loading={isDeleting}
+                                    className="text-destructive hover:text-destructive"
+                                  />
+                                </>
+                              )}
                             </div>
                           </TableCell>
                         </TableRow>

@@ -188,12 +188,12 @@ class EvaluationsConfigManager:
                     logger.error("Empty or invalid configuration file")
                     return False
 
-                self._config = yaml_config
                 self._config_hash = new_hash
                 self._last_loaded = datetime.now(timezone.utc)
 
-                # Apply environment-specific overrides
-                self._apply_environment_overrides()
+                profile = yaml_config.get("environments", {}).get(self.environment, {})
+                if profile:
+                    logger.info(f"Applying {self.environment} environment overrides")
 
                 config_txt_overrides = section_to_nested_dict(
                     get_config_section("Evaluations")
@@ -201,7 +201,8 @@ class EvaluationsConfigManager:
                 env_overrides = self._load_env_overrides()
                 merged, sources = merge_config_layers(
                     [
-                        ("yaml", dict(self._config)),
+                        ("yaml", yaml_config),
+                        ("yaml", profile),
                         ("config", config_txt_overrides),
                         ("env", env_overrides),
                     ]
@@ -222,15 +223,6 @@ class EvaluationsConfigManager:
             logger.error(f"Failed to load configuration: {e}")
             return False
 
-    def _apply_environment_overrides(self):
-        """Apply environment-specific configuration overrides."""
-        environments = self._config.get("environments", {})
-        env_config = environments.get(self.environment, {})
-
-        if env_config:
-            logger.info(f"Applying {self.environment} environment overrides")
-            self._deep_merge(self._config, env_config)
-
     def _load_env_overrides(self) -> dict[str, Any]:
         """Load env-provided config overrides (YAML/JSON payload)."""
         raw = os.getenv("EVALUATIONS_CONFIG_OVERRIDES")
@@ -245,14 +237,6 @@ class EvaluationsConfigManager:
             logger.warning("EVALUATIONS_CONFIG_OVERRIDES must be a mapping")
             return {}
         return data
-
-    def _deep_merge(self, base: dict[str, Any], override: dict[str, Any]):
-        """Recursively merge override config into base config."""
-        for key, value in override.items():
-            if key in base and isinstance(base[key], dict) and isinstance(value, dict):
-                self._deep_merge(base[key], value)
-            else:
-                base[key] = value
 
     def _parse_rate_limit_configs(self):
         """Parse rate limiting tier configurations."""

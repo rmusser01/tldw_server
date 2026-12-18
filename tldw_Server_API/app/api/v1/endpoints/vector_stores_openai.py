@@ -9,8 +9,10 @@ import pathlib
 import re
 import time
 import uuid
-from typing import Any
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
+import anyio
 import tiktoken
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from fastapi import status as http_status
@@ -18,52 +20,34 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, get_request_user, rbac_rate_limit, RequirePermission, RequireRole, resolve_user_id_for_request, User
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    get_auth_principal,
+    get_request_user,
+    rbac_rate_limit,
+    RequirePermission,
+    RequireRole,
+    User,
+)
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Chunking.base import ChunkerConfig, ChunkingMethod
-from tldw_Server_API.app.core.Chunking.chunker import Chunker
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.media_db.api import (
-    get_media_by_id,
-    search_media,
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_import_selection import (
+    MediaImportSelection,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import (
+    MediaDbSession,
+)
+from tldw_Server_API.app.core.Embeddings.chroma_results import vector_page_items
 from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import (
     count_batches,
 )
 from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import (
-    create_batch as db_create_batch,
-)
-from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import (
-    get_batch as db_get_batch,
-)
-from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import (
     init_db as init_batches_db,
-)
-from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import (
-    list_batches as db_list_batches,
-)
-from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import (
-    update_batch as db_update_batch,
-)
-from tldw_Server_API.app.core.Embeddings.vector_store_meta_db import (
-    delete_store as meta_delete_store,
-)
-from tldw_Server_API.app.core.Embeddings.vector_store_meta_db import (
-    find_store_by_name as meta_find_store_by_name,
-)
-from tldw_Server_API.app.core.Embeddings.vector_store_meta_db import (
-    init_meta_db,
-)
-from tldw_Server_API.app.core.Embeddings.vector_store_meta_db import (
-    list_stores as meta_list_stores,
-)
-from tldw_Server_API.app.core.Embeddings.vector_store_meta_db import (
-    register_store as meta_register_store,
 )
 from tldw_Server_API.app.core.Embeddings.vector_store_meta_db import (
     rename_store as meta_rename_store,
@@ -81,6 +65,16 @@ from tldw_Server_API.app.core.RAG.rag_service.vector_stores.factory import (
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.Chunking.chunker as _chunker
+import tldw_Server_API.app.core.Embeddings.vector_store_batches_db as _vector_store_batches_db
+import tldw_Server_API.app.core.Embeddings.vector_store_meta_db as _vector_store_meta_db
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from chromadb.api.models.Collection import Collection
+
 
 RBAC_VECTOR_ADMIN = rbac_rate_limit("vector.admin")
 _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
@@ -123,32 +117,29 @@ def _principal_has_admin_claims(principal: AuthPrincipal) -> bool:
     return bool(permissions & _ADMIN_CLAIM_PERMISSIONS)
 
 # Embeddings batch generator hook. Tests may monkeypatch this attribute directly or
-# replace the provider resolver via _get_embeddings_fn(). We intentionally avoid
-# importing the heavy embeddings stack at module import time.
-create_embeddings_batch = None  # type: ignore[assignment]
+# replace the resolver via _get_embeddings_fn(). We intentionally avoid importing the
+# heavy embeddings stack at module import time.
+create_embeddings_batch_async = None  # type: ignore[assignment]
+
 
 def _get_embeddings_fn():
-    """Return the embeddings batch function, preferring a patched module attribute.
-
-    - If tests monkeypatched `create_embeddings_batch`, use that.
-    - Else, lazily import the production function and cache it in the module global.
-    """
-    fn = globals().get("create_embeddings_batch")
+    """Return the shared async batch function, preferring a patched module attribute."""
+    fn = globals().get("create_embeddings_batch_async")
     if callable(fn):
         return fn
-    try:
-        from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-            create_embeddings_batch as _impl,
-        )
-        globals()["create_embeddings_batch"] = _impl
-        return _impl
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
-        _captured_exc = exc
-        def _err(*_args, **_kwargs):
-            raise RuntimeError(
-                "Embeddings service not available; patch _get_embeddings_fn() or create_embeddings_batch"
-            ) from _captured_exc
-        return _err
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async as _impl
+
+    return _impl
+
+
+async def _embed_texts(texts: list[str], provider: str, model_id: str, user: Any) -> list[list[float]]:
+    """Embed through the runtime entry, so admin denials, the cache and the breaker apply (TASK-13950.222)."""
+    from tldw_Server_API.app.core.Embeddings.request_policy import _resolve_model_and_provider
+
+    model, resolved_provider = _resolve_model_and_provider(model_id, provider)
+    uid = str(getattr(user, "id", settings.get("SINGLE_USER_FIXED_ID", "1")))
+    return await _get_embeddings_fn()(texts, resolved_provider, model, metadata={"user_id": uid})
+
 
 router = APIRouter(
     tags=["vector-stores"],
@@ -357,15 +348,15 @@ async def create_vector_store(
     await adapter.initialize()
 
     # Enforce unique names per-user using meta DB, but ignore stale entries (no backing collection)
-    uid = resolve_user_id_for_request(
+    uid = _auth_deps.resolve_user_id_for_request(
         current_user,
         error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
     )
     name_lower = (payload.name or "").strip().lower()
     if payload.name and payload.name.strip():
         try:
-            init_meta_db(uid)
-            existing = meta_find_store_by_name(uid, payload.name)
+            _vector_store_meta_db.init_meta_db(uid)
+            existing = _vector_store_meta_db.find_store_by_name(uid, payload.name)
             if existing:
                 raise HTTPException(status_code=409, detail=f"A vector store named '{payload.name}' already exists for this user")
         except HTTPException:
@@ -420,7 +411,7 @@ async def create_vector_store(
 
     # Register in meta DB
     try:
-        meta_register_store(uid, store_id, name)
+        _vector_store_meta_db.register_store(uid, store_id, name)
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
         logger.warning("Failed to register vector store in meta DB")
 
@@ -449,22 +440,33 @@ async def list_vector_stores(
 ):
     """List vector stores for the current user."""
     # Prefer meta DB for performance and trusted names
-    uid = resolve_user_id_for_request(
+    uid = _auth_deps.resolve_user_id_for_request(
         current_user,
         error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
     )
     stores = []
     used_ids = set()
-    try:
-        init_meta_db(uid)
-        meta_rows = meta_list_stores(uid)
-        adapter = None
-        for row in meta_rows:
-            if adapter is None:
-                adapter = await _get_adapter_for_user(current_user, 1536)
-                await adapter.initialize()
+    stats_semaphore = asyncio.Semaphore(8)
+
+    async def _stats_for(target_adapter, collection_id: str) -> dict | None:
+        async with stats_semaphore:
             try:
-                stats = await adapter.get_collection_stats(row['id'])
+                return await target_adapter.get_collection_stats(collection_id)
+            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
+                return None
+
+    try:
+        _vector_store_meta_db.init_meta_db(uid)
+        meta_rows = _vector_store_meta_db.list_stores(uid)
+        if meta_rows:
+            adapter = await _get_adapter_for_user(current_user, 1536)
+            await adapter.initialize()
+            stats_results = await asyncio.gather(
+                *[_stats_for(adapter, row['id']) for row in meta_rows]
+            )
+            for row, stats in zip(meta_rows, stats_results):
+                if stats is None:
+                    continue
                 md = stats.get('metadata', {}) or {}
                 md['name'] = row['name']
                 stores.append({
@@ -476,19 +478,23 @@ async def list_vector_stores(
                     'dimensions': stats.get('dimension', 1536)
                 })
                 used_ids.add(row['id'])
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                continue
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
         logger.warning("Meta DB list failed; falling back to Chroma-only")
     # Include any collections not in meta DB
     try:
         adapter2 = await _get_adapter_for_user(current_user, 1536)
         await adapter2.initialize()
-        for col_name in await adapter2.list_collections():
-            if col_name in used_ids:
-                continue
-            try:
-                stats = await adapter2.get_collection_stats(col_name)
+        fallback_names = [
+            col_name for col_name in await adapter2.list_collections()
+            if col_name not in used_ids
+        ]
+        if fallback_names:
+            stats_results = await asyncio.gather(
+                *[_stats_for(adapter2, col_name) for col_name in fallback_names]
+            )
+            for col_name, stats in zip(fallback_names, stats_results):
+                if stats is None:
+                    continue
                 md = stats.get('metadata', {}) or {}
                 stores.append({
                     'id': md.get('openai_id', col_name),
@@ -498,8 +504,6 @@ async def list_vector_stores(
                     'metadata': md,
                     'dimensions': stats.get('dimension', 1536)
                 })
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                continue
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
         pass
     return {'data': stores}
@@ -532,8 +536,8 @@ async def list_vector_store_users(current_user: User = Depends(get_request_user)
             if has_vec_dir:
                 # Count stores via meta DB
                 try:
-                    init_meta_db(uid)
-                    store_count = len(meta_list_stores(uid))
+                    _vector_store_meta_db.init_meta_db(uid)
+                    store_count = _vector_store_meta_db.count_stores(uid)
                 except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
                     store_count = 0
                 # Count batches
@@ -577,12 +581,12 @@ async def update_vector_store(
     # Enforce unique name per-user using meta DB first
     if payload.name and payload.name.strip():
         try:
-            uid = resolve_user_id_for_request(
+            uid = _auth_deps.resolve_user_id_for_request(
                 current_user,
                 error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
-            init_meta_db(uid)
-            existing = meta_find_store_by_name(uid, payload.name)
+            _vector_store_meta_db.init_meta_db(uid)
+            existing = _vector_store_meta_db.find_store_by_name(uid, payload.name)
             if existing and existing.get('id') != store_id:
                 raise HTTPException(status_code=409, detail=f"A vector store named '{payload.name}' already exists for this user")
         except HTTPException:
@@ -621,17 +625,16 @@ async def update_vector_store(
     # Update meta DB on rename: if not present, register; else rename
     try:
         if payload.name and payload.name.strip():
-            uid_str = resolve_user_id_for_request(
+            uid_str = _auth_deps.resolve_user_id_for_request(
                 current_user,
                 error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
-            init_meta_db(uid_str)
-            rows = meta_list_stores(uid_str)
-            if any(r.get('id') == store_id for r in rows):
+            _vector_store_meta_db.init_meta_db(uid_str)
+            if _vector_store_meta_db.get_store_by_id(uid_str, store_id) is not None:
                 meta_rename_store(uid_str, store_id, payload.name)
             else:
                 # Not present: register with the new name
-                meta_register_store(uid_str, store_id, payload.name)
+                _vector_store_meta_db.register_store(uid_str, store_id, payload.name)
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
         logger.warning("Failed to persist vector store meta name update")
 
@@ -653,8 +656,8 @@ async def delete_vector_store(
     await adapter.initialize()
     await adapter.delete_collection(store_id)
     try:
-        meta_delete_store(
-            resolve_user_id_for_request(
+        _vector_store_meta_db.delete_store(
+            _auth_deps.resolve_user_id_for_request(
                 current_user,
                 error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
             ),
@@ -819,17 +822,15 @@ async def upsert_vectors(
         # Choose provider from allowlist for this request to avoid policy failures on short content
         if provs and len(provs) > 0:
             provider = provs[0]
-        # Build app config with provider override for embedding backend
-        app_config = {"embedding_config": {**embedding_settings, "embedding_provider": provider}}
         mods = _allowed_models()
         if mods is not None and not _model_allowed(model_id, mods):
             raise HTTPException(status_code=403, detail=f"Model '{model_id}' is not allowed for embeddings")
         if provs is not None and provider.lower() not in provs:
             raise HTTPException(status_code=403, detail=f"Provider '{provider}' is not allowed for embeddings")
         try:
-            loop = asyncio.get_running_loop()
-            embed_fn = _get_embeddings_fn()
-            embedded = await loop.run_in_executor(None, embed_fn, texts_to_embed, app_config, model_id)
+            embedded = await _embed_texts(texts_to_embed, provider, model_id, current_user)
+        except HTTPException:
+            raise
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Embedding generation failed for vectors upsert: {e}")
             raise HTTPException(500, detail="Failed to generate embeddings for provided content") from e
@@ -860,7 +861,7 @@ async def duplicate_vector_store(
     payload: DuplicateStoreRequest = Body(...),
     current_user: User = Depends(get_request_user)
 ):
-    uid = resolve_user_id_for_request(
+    uid = _auth_deps.resolve_user_id_for_request(
         current_user,
         error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
     )
@@ -868,8 +869,8 @@ async def duplicate_vector_store(
         raise HTTPException(400, detail="new_name is required")
     # Uniqueness via meta DB
     try:
-        init_meta_db(uid)
-        if meta_find_store_by_name(uid, payload.new_name):
+        _vector_store_meta_db.init_meta_db(uid)
+        if _vector_store_meta_db.find_store_by_name(uid, payload.new_name):
             raise HTTPException(409, detail=f"A vector store named '{payload.new_name}' already exists for this user")
     except HTTPException:
         raise
@@ -890,7 +891,21 @@ async def duplicate_vector_store(
     dest_vs = await create_vector_store(create_payload, current_user)
     dest_id = dest_vs.id
 
-    # Copy in batches
+    try:
+        upserted, total = await _copy_vector_pages(adapter, store_id, dest_id, current_user, dim)
+    except (Exception, asyncio.CancelledError):
+        try:
+            await delete_vector_store(dest_id, current_user)
+        except Exception:  # noqa: BLE001 - preserve the original copy failure if cleanup also fails
+            logger.error("Failed to remove incomplete vector store {}", dest_id)
+        raise
+    return {"source_id": store_id, "destination_id": dest_id, "upserted": upserted, "estimated_total": total}
+
+
+async def _copy_vector_pages(
+    adapter: VectorStoreAdapter, store_id: str, dest_id: str, current_user: User, dim: int,
+) -> tuple[int, int]:
+    """Read each source page once and copy its aligned rows to the new store."""
     offset = 0
     step = 1000
     upserted = 0
@@ -898,51 +913,29 @@ async def duplicate_vector_store(
     # Prefer adapter helper that returns vectors (works for PG + Chroma)
     dup_fn = getattr(adapter, 'list_vectors_with_embeddings_paginated', None)
     while True:
-        ids_list: list[str] = []
-        emb_list: list[list[float]] = []
-        doc_list: list[str] = []
-        meta_list_existing: list[dict[str, Any]] = []
-        if callable(dup_fn):
-            try:
-                res = await dup_fn(store_id, step, offset, None)  # type: ignore[misc]
-                total = int(res.get('total', total))
-                items = res.get('items', [])
-                if not items:
-                    break
-                for it in items:
-                    ids_list.append(str(it.get('id')))
-                    vec = it.get('vector') or []
-                    # Validate vector length and type
-                    if not isinstance(vec, list):
-                        vec = []
-                    emb_list.append(vec)
-                    doc_list.append(it.get('content') or '')
-                    meta_list_existing.append(it.get('metadata') or {})
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                # Fallback to Chroma collection path on error
-                dup_fn = None
-                continue
-        if not callable(dup_fn):
-            # Fallback: Chroma path
-            source_collection = adapter.manager.get_or_create_collection(store_id)  # type: ignore[attr-defined]
-            try:
-                total = int(source_collection.count())
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                total = total or 0
-            data = source_collection.get(limit=step, offset=offset, include=["embeddings", "documents", "metadatas"])  # type: ignore[attr-defined]
-            if not data or not data.get('ids'):
+        try:
+            if callable(dup_fn):
+                page = await dup_fn(store_id, step, offset, None)
+                total = int(page.get("total", total))
+                items = page["items"]
+            else:
+                collection = adapter.manager.get_or_create_collection(store_id)  # type: ignore[attr-defined]
+                with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
+                    total = int(collection.count())
+                result = collection.get(limit=step, offset=offset, include=["embeddings", "documents", "metadatas"])
+                items = vector_page_items(result)
+            if not items:
                 break
-            ids_list = list(data.get('ids') or [])
-            emb_list = list(data.get('embeddings') or [])
-            try:
-                if hasattr(emb_list, 'tolist'):
-                    emb_list = emb_list.tolist()
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                pass
-            doc_list = list(data.get('documents') or [])
-            meta_list_existing = list(data.get('metadatas') or [])
-            if len(emb_list) == 0:
-                break
+            ids_list = [item["id"] for item in items]
+            emb_list = [item["vector"] for item in items]
+            if any(not isinstance(vector, list) or not vector for vector in emb_list):
+                raise ValueError("Missing source embedding")
+            doc_list = [item.get("content") or "" for item in items]
+            meta_list_existing = [item.get("metadata") or {} for item in items]
+        except HTTPException:
+            raise
+        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+            raise HTTPException(500, detail="Could not read source vector page") from exc
         # Adjust adapter dimension if needed for this batch
         emb_dim = len(emb_list[0]) if emb_list and emb_list[0] else dim
         if emb_dim != adapter.config.embedding_dim:
@@ -951,12 +944,11 @@ async def duplicate_vector_store(
         await adapter.upsert_vectors(dest_id, ids=ids_list, vectors=emb_list, documents=doc_list, metadatas=meta_list_existing)
         upserted += len(emb_list)
         offset += len(ids_list)
-        # Only use the page-size termination when using fallback (Chroma) path.
-        # For adapter-provided pagination, rely on the empty-items break above.
-        if (not callable(dup_fn)) and len(ids_list) < step:
+        # Some adapters return shorter intermediate pages, even when more rows remain.
+        if offset == total or (not callable(dup_fn) and len(ids_list) < step):
             break
 
-    return { 'source_id': store_id, 'destination_id': dest_id, 'upserted': upserted, 'estimated_total': total }
+    return upserted, total
 
 
 class HNSWEfSearchRequest(BaseModel):
@@ -1141,7 +1133,7 @@ async def list_vectors(
     filter: str | None = Query(
         None,
         description="Optional JSON metadata filter",
-        examples={
+        openapi_examples={
             "simple": {"summary": "Simple equality", "value": "{\"genre\":\"a\"}"},
             "and_numeric": {"summary": "AND with numeric", "value": "{\"$and\":[{\"genre\":\"a\"},{\"score\":{\"$gte\":0.8}}]}"}
         }
@@ -1149,12 +1141,12 @@ async def list_vectors(
     order_by: str | None = Query(
         "id",
         description="Order field: 'id' or 'metadata.<key>'",
-        examples={"metadata": {"summary": "Order by metadata.score desc", "value": "metadata.score"}}
+        openapi_examples={"metadata": {"summary": "Order by metadata.score desc", "value": "metadata.score"}}
     ),
     order_dir: str = Query(
         "asc",
         pattern="^(?i)(asc|desc)$",
-        examples={"desc": {"summary": "Descending", "value": "desc"}}
+        openapi_examples={"desc": {"summary": "Descending", "value": "desc"}}
     ),
     current_user: User = Depends(get_request_user)
 ):
@@ -1273,14 +1265,13 @@ async def delete_vector(
     current_user: User = Depends(get_request_user)
 ):
     # Validate store via meta DB
-    uid = resolve_user_id_for_request(
+    uid = _auth_deps.resolve_user_id_for_request(
         current_user,
         error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
     )
     try:
-        init_meta_db(uid)
-        rows = meta_list_stores(uid)
-        if not any(r.get('id') == store_id for r in rows):
+        _vector_store_meta_db.init_meta_db(uid)
+        if _vector_store_meta_db.get_store_by_id(uid, store_id) is None:
             raise HTTPException(status_code=404, detail="Vector store not found")
     except HTTPException:
         raise
@@ -1330,7 +1321,6 @@ async def query_vectors(
     elif payload.query:
         # Embed the text query
         embedding_settings = settings.get("EMBEDDING_CONFIG", {})
-        app_config = {"embedding_config": embedding_settings}
         model_id = embedding_settings.get("default_model_id") or embedding_settings.get("embedding_model") or "text-embedding-3-small"
         provider = embedding_settings.get("embedding_provider", "openai")
         # In test contexts, normalize provider baseline to 'openai' for predictable policy behavior
@@ -1367,9 +1357,10 @@ async def query_vectors(
         if provs is not None and provider.lower() not in provs:
             raise HTTPException(status_code=403, detail=f"Provider '{provider}' is not allowed for embeddings")
         try:
-            loop = asyncio.get_running_loop()
-            embedded = await loop.run_in_executor(None, create_embeddings_batch, [payload.query], app_config, model_id)
+            embedded = await _embed_texts([payload.query], provider, model_id, current_user)
             qvec = embedded[0]
+        except HTTPException:
+            raise
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Embedding generation failed for query: {e}")
             raise HTTPException(500, detail="Failed to generate embedding for query") from e
@@ -1444,7 +1435,7 @@ async def upsert_vectors_batch(
     # Stamp the owner: _BATCH_STATUS is a process-global dict keyed by batch id
     # alone, and the status endpoint reads it before falling back to the
     # owner-scoped database record.
-    _batch_owner = resolve_user_id_for_request(
+    _batch_owner = _auth_deps.resolve_user_id_for_request(
         current_user,
         allow_none=True,
         error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1459,8 +1450,8 @@ async def upsert_vectors_batch(
     # Persist creation
     try:
         uid = _batch_owner
-        init_batches_db(uid)
-        db_create_batch(
+        _vector_store_batches_db.init_db(uid)
+        _vector_store_batches_db.create_batch(
             batch_id=batch_id,
             store_id=store_id,
             user_id=uid,
@@ -1474,13 +1465,13 @@ async def upsert_vectors_batch(
         upserted = res.get("upserted", 0)
         _BATCH_STATUS[batch_id].update({"status": "completed", "upserted": upserted})
         try:
-            db_update_batch(batch_id, user_id=uid, status='completed', upserted=upserted)
+            _vector_store_batches_db.update_batch(batch_id, user_id=uid, status='completed', upserted=upserted)
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as _e:
             logger.warning(f"Failed to persist batch completion: {_e}")
     except HTTPException as e:
         _BATCH_STATUS[batch_id].update({"status": "failed", "error": e.detail})
         try:
-            db_update_batch(batch_id, user_id=uid, status='failed', error=str(e.detail))
+            _vector_store_batches_db.update_batch(batch_id, user_id=uid, status='failed', error=str(e.detail))
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as _e:
             logger.warning(f"Failed to persist batch failure: {_e}")
         raise
@@ -1489,7 +1480,7 @@ async def upsert_vectors_batch(
         safe_error = "Vector batch upsert failed"
         _BATCH_STATUS[batch_id].update({"status": "failed", "error": safe_error})
         try:
-            db_update_batch(batch_id, user_id=uid, status='failed', error=safe_error)
+            _vector_store_batches_db.update_batch(batch_id, user_id=uid, status='failed', error=safe_error)
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as _e:
             logger.warning(f"Failed to persist batch failure: {_e}")
         raise
@@ -1502,7 +1493,7 @@ async def get_batch_status(
     batch_id: str = Path(...),
     current_user: User = Depends(get_request_user)
 ):
-    caller = resolve_user_id_for_request(
+    caller = _auth_deps.resolve_user_id_for_request(
         current_user,
         error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
     )
@@ -1513,7 +1504,7 @@ async def get_batch_status(
         # database lookup immediately below it.
         return cached
     # Fallback to persisted status
-    rec = db_get_batch(batch_id, user_id=caller)
+    rec = _vector_store_batches_db.get_batch(batch_id, user_id=caller)
     if not rec:
         raise HTTPException(404, detail="Batch not found")
     return {
@@ -1540,7 +1531,7 @@ async def list_vector_batches(
     current_user: User = Depends(get_request_user),
     principal: AuthPrincipal = Depends(get_auth_principal),
 ):
-    requested_user_id = resolve_user_id_for_request(
+    requested_user_id = _auth_deps.resolve_user_id_for_request(
         current_user,
         error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
     )
@@ -1551,7 +1542,7 @@ async def list_vector_batches(
                 detail="Admin privileges required",
             )
         requested_user_id = str(user_id)
-    fetched = db_list_batches(user_id=requested_user_id, status=status, limit=limit + 1, offset=offset)
+    fetched = _vector_store_batches_db.list_batches(user_id=requested_user_id, status=status, limit=limit + 1, offset=offset)
     rows = fetched[:limit]
     has_more = len(fetched) > limit
     pagination = build_offset_pagination_meta(
@@ -1588,86 +1579,189 @@ class CreateFromMediaRequest(BaseModel):
     use_existing_embeddings: bool | None = False
 
 
+_EXISTING_EMBEDDINGS_PAGE_SIZE = 128
+
+
+async def _copy_media_embedding_page(
+    source: Collection, media_id: str | int, offset: int, adapter: VectorStoreAdapter, store_id: str,
+) -> int:
+    """Copy one Chroma page, releasing its matrix before the next source read."""
+    page = source.get(
+        where={"media_id": media_id}, limit=_EXISTING_EMBEDDINGS_PAGE_SIZE, offset=offset,
+        include=["embeddings", "documents", "metadatas"],
+    )
+    ids = page["ids"]
+    embeddings, documents, metadatas = page["embeddings"], page["documents"], page["metadatas"]
+    count = len(ids)
+    if any((len(column) if column is not None else 0) != count for column in (embeddings, documents, metadatas)):
+        raise ValueError("Incomplete existing media embedding page")
+    if count:
+        vectors = embeddings.tolist() if hasattr(embeddings, "tolist") else embeddings
+        # This import owns the adapter; validate against the stored vectors even
+        # when the request supplied a model default for a different dimension.
+        adapter.config.embedding_dim = len(vectors[0])
+        await adapter.upsert_vectors(store_id, ids=ids, vectors=vectors, documents=documents, metadatas=metadatas)
+    return count
+
+
+@contextlib.contextmanager
+def _media_embedding_source(adapter: VectorStoreAdapter, uid: str) -> Iterator[Collection | None]:
+    """Keep Chroma's owner storage session across this stable sequence of offset pages."""
+    from chromadb.errors import NotFoundError
+
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+    from tldw_Server_API.app.core.Embeddings.media_embeddings import _user_embedding_config
+
+    with contextlib.ExitStack() as stack:
+        manager = getattr(adapter, "manager", None)
+        if manager is None:
+            # The media worker writes to Chroma even for a pgvector destination.
+            manager = ChromaDBManager(user_id=uid, user_embedding_config=_user_embedding_config())
+            stack.callback(manager.close)
+        stack.enter_context(manager.storage_access())
+        try:
+            source = manager.get_existing_collection_strict(f"user_{uid}_media_embeddings")
+        except NotFoundError:
+            source = None
+        yield source
+
+
+async def _import_existing_media_embeddings(
+    current_user: User, uid: str, store_id: str, batch_id: str, media_ids: Iterator[int], dimension: int, item_count: int,
+) -> dict[str, Any]:
+    """Import worker vectors, reporting only pages the destination acknowledged."""
+    copied = 0
+    try:
+        _vector_store_batches_db.create_batch(
+            batch_id, store_id=store_id, user_id=uid, meta={"source": "create_from_media", "items": item_count},
+        )
+        async with contextlib.AsyncExitStack() as resources:
+            adapter = await _get_adapter_for_user(current_user, dimension)
+            resources.push_async_callback(adapter.close)
+            await adapter.initialize()
+            source = resources.enter_context(_media_embedding_source(adapter, uid))
+            if source is not None:
+                for media_id in media_ids:
+                    # Chroma indexes string and numeric metadata separately. Each row has one type.
+                    for stored_id in (str(media_id), media_id):
+                        offset = 0
+                        while True:
+                            anyio.from_thread.check_cancelled()
+                            count = await _copy_media_embedding_page(source, stored_id, offset, adapter, store_id)
+                            if count:
+                                copied += count
+                                _vector_store_batches_db.update_batch(batch_id, user_id=uid, upserted=copied)
+                            if count < _EXISTING_EMBEDDINGS_PAGE_SIZE:
+                                break
+                            offset += count
+        _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="completed", upserted=copied)
+    except (Exception, asyncio.CancelledError) as exc:
+        error = "Existing media embedding import failed"
+        try:
+            _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="failed", upserted=copied, error=error)
+        except Exception:  # noqa: BLE001 - preserve the import error if its separate ledger is unavailable
+            logger.warning("Could not record failure for vector import batch {}", batch_id)
+        if isinstance(exc, asyncio.CancelledError):
+            logger.warning(
+                "Existing media embedding import cancelled for batch {} (store {}, upserted={})",
+                batch_id,
+                store_id,
+                copied,
+            )
+            raise
+        logger.exception(
+            "Existing media embedding import failed for batch {} (store {}, upserted={})",
+            batch_id,
+            store_id,
+            copied,
+        )
+        raise HTTPException(500, detail={
+            "status": "failed", "error": error, "store_id": store_id, "batch_id": batch_id, "upserted": copied,
+        }) from exc
+    return {"store_id": store_id, "batch_id": batch_id, "upserted": copied}
+
+
 @router.post("/vector_stores/create_from_media")
 async def create_store_from_media(
     payload: CreateFromMediaRequest = Body(...),
     current_user: User = Depends(get_request_user),
     db: Any = Depends(get_media_db_for_user)
 ):
+    """Import explicit media IDs in request order, or all active keyword matches.
+
+    Generated vectors use `media_{media_id}_chunk_{index}`. Existing-vector imports
+    preserve the stored vector IDs and accept explicit media IDs whose source row is gone.
+    """
     # Validate chunk method early to return 400/422 on invalid value before DB lookups
     valid_methods = {m.value for m in ChunkingMethod}
     if payload.chunk_method and payload.chunk_method not in valid_methods:
         raise HTTPException(status_code=400, detail=f"Invalid chunk_method: {payload.chunk_method}")
 
-    # Resolve items
-    items: list[dict[str, Any]] = []
-    if payload.media_ids:
-        for mid in payload.media_ids:
-            rec = get_media_by_id(db, mid)
-            if rec:
-                items.append(rec)
-    elif payload.keywords:
-        try:
-            # Support union (any) vs intersection (all) semantics for multiple keywords
-            match_mode = (payload.keyword_match or "any").strip().lower()
-            if match_mode not in ("any", "all"):
-                raise HTTPException(status_code=400, detail="keyword_match must be 'any' or 'all'")
-
-            if match_mode == "all":
-                # Use comprehensive search to find items that have ALL specified keywords
-                results_list, _total = search_media(
-                    db,
-                    search_query=None,
-                    must_have_keywords=[k for k in (payload.keywords or []) if k and str(k).strip()],
-                    results_per_page=10000,
-                    page=1,
-                    include_trash=False,
-                    include_deleted=False,
-                )
-                # search_media_db returns a list of media dictionaries
-                items = list(results_list or [])
-            else:
-                # Default: union of items associated with any of the keywords.
-                # Use search_media_db per-keyword to avoid backend-specific issues.
-                merged: dict[int, dict[str, Any]] = {}
-                for kw in (payload.keywords or []):
-                    kw_clean = (kw or "").strip()
-                    if not kw_clean:
-                        continue
-                    res_list, _ = search_media(
-                        db,
-                        search_query=None,
-                        must_have_keywords=[kw_clean],
-                        results_per_page=10000,
-                        page=1,
-                        include_trash=False,
-                        include_deleted=False,
-                    )
-                    for it in (res_list or []):
-                        try:
-                            mid = int(it.get('id'))
-                            merged[mid] = it
-                        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                            # Fallback: if id missing/non-int, just append
-                            items.append(it)
-                items.extend(list(merged.values()))
-        except HTTPException:
-            raise
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
-            raise HTTPException(400, detail=f"Keyword fetch failed: {e}") from e
-    else:
+    if not payload.media_ids and not payload.keywords:
         raise HTTPException(400, detail="Provide media_ids or keywords")
+    match = (payload.keyword_match or "any").strip().lower()
+    if not payload.media_ids and match not in {"any", "all"}:
+        raise HTTPException(400, detail="keyword_match must be 'any' or 'all'")
+    try:
+        def prepare() -> tuple[MediaImportSelection, int]:
+            selection = MediaImportSelection(
+                db, media_ids=payload.media_ids, keywords=payload.keywords, keyword_match=match,
+                existing_vectors=bool(payload.use_existing_embeddings),
+            )
+            return selection, selection.count()
 
-    if not items:
-        # If caller wants to use existing embeddings, allow id-only items
-        if payload.use_existing_embeddings and payload.media_ids:
-            items = [{'id': mid} for mid in payload.media_ids]
-        else:
-            # If chunk method is invalid, prefer 400/422 over 404 to match tests (redundant safety)
-            if payload.chunk_method and payload.chunk_method not in valid_methods:
-                raise HTTPException(status_code=400, detail=f"Invalid chunk_method: {payload.chunk_method}")
-            raise HTTPException(404, detail="No media found for the provided selection")
+        selection, item_count = await anyio.to_thread.run_sync(_media_db_worker, db, prepare)
+    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+        if payload.media_ids:
+            raise
+        raise HTTPException(400, detail=f"Keyword fetch failed: {exc}") from exc
+    if not item_count:
+        raise HTTPException(404, detail="No media found for the provided selection")
+    return await _write_media_selection(payload, current_user, db, selection, item_count)
 
+
+def _media_db_worker(db: Any, call: Callable[..., Any], *args: Any) -> Any:
+    """Isolate connections inside the worker handling this bounded read."""
+    scope = db.worker_connection_scope() if isinstance(db, MediaDbSession) else contextlib.nullcontext()
+    with scope:
+        return call(*args)
+
+
+def _media_chunk_batches(
+    selection: MediaImportSelection, payload: CreateFromMediaRequest,
+) -> Iterator[list[tuple[str, str, dict[str, Any]]]]:
+    """Yield at most one provider slice, numbered using each media item's original chunks."""
+    method = (payload.chunk_method or "words").lower()
+    chunker = _chunker.Chunker(config=ChunkerConfig(
+        default_method=ChunkingMethod(method), default_max_size=payload.chunk_size,
+        default_overlap=payload.chunk_overlap, language=payload.language or "en",
+    ))
+    pending: list[tuple[str, str, dict[str, Any]]] = []
+    for page in selection.pages():
+        for item in page:
+            content = item.get("content") or item.get("analysis")
+            if not content:
+                continue
+            chunks = chunker.chunk_text_generator(
+                content, method=method, max_size=payload.chunk_size, overlap=payload.chunk_overlap,
+            )
+            for index, text in enumerate(chunks):
+                if not text.strip():
+                    continue
+                mid = item["id"]
+                pending.append((f"media_{mid}_chunk_{index}", text, {
+                    "media_id": mid, "title": item.get("title"), "source": "media_db", "chunk_index": index,
+                }))
+                if len(pending) == 64:
+                    yield pending
+                    pending = []
+    if pending:
+        yield pending
+
+
+async def _write_media_selection(
+    payload: CreateFromMediaRequest, current_user: User, db: Any, selection: MediaImportSelection, item_count: int,
+) -> dict[str, Any]:
     # Determine dimension: use configured model if not given
     embedding_settings = settings.get("EMBEDDING_CONFIG", {})
     model_id = payload.embedding_model or embedding_settings.get("default_model_id") or embedding_settings.get("embedding_model") or "text-embedding-3-small"
@@ -1675,178 +1769,116 @@ async def create_store_from_media(
     # Create or use existing store
     created_store_id = payload.update_existing_store_id
     if not created_store_id:
-        vs = await create_vector_store(VectorStoreCreate(name=payload.store_name, metadata={"created_from": "media", "requested_model": model_id}, embedding_model=model_id, dimensions=payload.dimensions or 1536), current_user=current_user)
+        request = VectorStoreCreate(name=payload.store_name, metadata={"created_from": "media", "requested_model": model_id},
+                                    embedding_model=model_id, dimensions=payload.dimensions or 1536)
+        vs = await create_vector_store(request, current_user=current_user)
         created_store_id = vs.id
 
     # Create a batch record (for both paths) and initialize adapter
-    uid = resolve_user_id_for_request(
+    uid = _auth_deps.resolve_user_id_for_request(
         current_user,
         error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
     )
     batch_id = f"vsb_{uuid.uuid4().hex[:20]}"
+    if payload.use_existing_embeddings:
+        selected_ids = (row["id"] for page in selection.pages() for row in page)
+        # Chroma's storage lock and its private event loop stay on this worker.
+        return await anyio.to_thread.run_sync(
+            _media_db_worker, db, anyio.run, _import_existing_media_embeddings,
+            current_user, uid, created_store_id, batch_id, selected_ids, payload.dimensions or 1536, item_count,
+        )
+    def record(**fields: Any) -> None:
+        _vector_store_batches_db.update_batch(batch_id, user_id=uid, **fields)
+
     try:
-        init_batches_db(uid)
-        db_create_batch(batch_id, store_id=created_store_id, user_id=uid, status='processing', upserted=0, meta={"source": "create_from_media", "items": len(items)})
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-        pass
+        await anyio.to_thread.run_sync(partial(_vector_store_batches_db.create_batch, batch_id,
+                                       store_id=created_store_id, user_id=uid,
+                                       meta={"source": "create_from_media", "items": item_count}))
+    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning("Could not initialize media import batch {} ({})", batch_id, type(exc).__name__)
 
-    # Initialize adapter for downstream operations
-    adapter = await _get_adapter_for_user(current_user, (payload.dimensions or 1536))
-    await adapter.initialize()
-
-    # If using existing embeddings, copy directly and return (skip chunking)
-    if getattr(payload, 'use_existing_embeddings', False):
-        source_collection_name = f"user_{uid}_media_embeddings"
-        try:
-            source_col = adapter.manager.get_or_create_collection(source_collection_name)
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
-            raise HTTPException(404, detail=f"Source embeddings collection not found: {e}") from e
-
-        upserted_total = 0
-        for it in items:
-            mid = it.get('id')
-            if mid is None:
-                continue
-            try:
-                data = source_col.get(where={"media_id": mid}, include=["embeddings", "documents", "metadatas"], limit=100000)
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Failed to read existing embeddings for media {mid}: {e}")
-                continue
-            if not data or not data.get('ids'):
-                continue
-            emb_list = data.get('embeddings', [])
-            try:
-                if hasattr(emb_list, 'tolist'):
-                    emb_list = emb_list.tolist()
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                pass
-            doc_list = data.get('documents') or []
-            meta_list_existing = data.get('metadatas') or []
-            ids_list = data.get('ids') or []
-            if len(emb_list) == 0:
-                continue
-            emb_dim = len(emb_list[0]) if emb_list and len(emb_list[0]) else adapter.config.embedding_dim
-            if emb_dim != adapter.config.embedding_dim:
-                adapter = await _get_adapter_for_user(current_user, emb_dim)
-                await adapter.initialize()
-            await adapter.upsert_vectors(created_store_id, ids=ids_list, vectors=emb_list, documents=doc_list, metadatas=meta_list_existing)
-            upserted_total += len(emb_list)
-
-        # Persist batch status
-        with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
-            db_update_batch(batch_id, user_id=uid, status='completed', upserted=upserted_total)
-        return {"store_id": created_store_id, "batch_id": batch_id, "upserted": upserted_total}
-
-    # Chunk and embed texts in batches (use full Chunker)
-    texts: list[str] = []
-    meta_list: list[dict[str, Any]] = []
-    ids: list[str] = []
-
-    # Configure chunker
-    # Determine method
-    method_value = (payload.chunk_method or 'words').lower()
-    try:
-        method_enum = ChunkingMethod(method_value)
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-        raise HTTPException(status_code=400, detail=f"Unsupported chunk_method '{payload.chunk_method}'") from None
-
-    ck_cfg = ChunkerConfig(
-        default_method=method_enum,
-        default_max_size=payload.chunk_size,
-        default_overlap=payload.chunk_overlap,
-        language=(payload.language or 'en')
-    )
-    ck = Chunker(config=ck_cfg)
-
-    def add_chunks_for_item(item: dict[str, Any]):
-        content = item.get('content') or item.get('analysis') or ''
-        if not content:
-            return
-        chunks = ck.chunk_text(content, method=method_enum.value, max_size=payload.chunk_size, overlap=payload.chunk_overlap)
-        for idx, txt in enumerate(chunks):
-            if not txt.strip():
-                continue
-            texts.append(txt)
-            meta_list.append({
-                'media_id': item.get('id'),
-                'title': item.get('title'),
-                'source': 'media_db',
-                'chunk_index': idx
-            })
-            ids.append(f"media_{item.get('id')}_chunk_{idx}")
-
-    # De-duplicate by media id to avoid duplicate chunking/upserts across union modes
-    seen_ids: set[Any] = set()
-    for it in items:
-        mid = it.get('id') if isinstance(it, dict) else None
-        if mid is not None:
-            if mid in seen_ids:
-                continue
-            seen_ids.add(mid)
-        add_chunks_for_item(it)
-
-    if not texts:
-        raise HTTPException(400, detail="No textual content found to embed")
-
-    # (use_existing_embeddings handled above with early return)
-
-    # Option B: Embed in slices to avoid large calls
-    app_config = {"embedding_config": embedding_settings}
-
+    adapter = None
     upserted_total = 0
-    step = 64
-    for start in range(0, len(texts), step):
-        subtexts = texts[start:start+step]
-        # Allowlist + token checks per slice
-        provider = embedding_settings.get("embedding_provider", "openai")
-        provs = _allowed_providers()
-        if provs is not None and provider.lower() not in provs:
-            raise HTTPException(status_code=403, detail=f"Provider '{provider}' is not allowed for embeddings")
-        mods = _allowed_models()
-        if mods is not None and not _model_allowed(model_id, mods):
-            raise HTTPException(status_code=403, detail=f"Model '{model_id}' is not allowed for embeddings")
-        max_tokens = _get_model_max_tokens(provider, model_id)
-        too_long: list[tuple[int, int]] = []
-        for i, tx in enumerate(subtexts):
-            tok = _count_tokens(tx, model_id)
-            if tok > max_tokens:
-                too_long.append((start + i, tok))
-        if too_long:
-            raise HTTPException(status_code=400, detail={
-                "error": "input_too_long",
-                "message": f"One or more inputs exceed max tokens {max_tokens} for model {model_id}",
-                "details": [{"index": i, "tokens": tok} for (i, tok) in too_long]
-            })
-        try:
-            loop = asyncio.get_running_loop()
-            embed_fn = _get_embeddings_fn()
-            vecs = await loop.run_in_executor(None, embed_fn, subtexts, app_config, model_id)
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
-            db_update_batch(
-                batch_id,
-                user_id=uid,
-                status='failed',
-                error="Failed to generate embeddings for media content",
-            )
-            raise HTTPException(
-                500,
-                detail="Failed to generate embeddings for media content",
-            ) from e
-        # Prepare corresponding slice metadata
-        slice_ids = ids[start:start+step]
-        slice_docs = subtexts
-        slice_meta = meta_list[start:start+step]
-        # Ensure adapter dimension matches
-        if not adapter._initialized or adapter.config.embedding_dim != len(vecs[0]):
-            adapter = await _get_adapter_for_user(current_user, len(vecs[0]))
-            await adapter.initialize()
-        await adapter.upsert_vectors(created_store_id, ids=slice_ids, vectors=vecs, documents=slice_docs, metadatas=slice_meta)
-        upserted_total += len(vecs)
-        with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
-            db_update_batch(batch_id, user_id=uid, upserted=upserted_total)
+    batches = _media_chunk_batches(selection, payload)
+    provider = embedding_settings.get("embedding_provider", "openai")
+    try:
+        adapter = await _get_adapter_for_user(current_user, payload.dimensions or 1536)
+        await adapter.initialize()
+        while True:
+            # Never hold a worker token while the provider or destination awaits I/O.
+            batch = await anyio.to_thread.run_sync(_media_db_worker, db, next, batches, None)
+            if batch is None:
+                break
+            slice_ids = [entry[0] for entry in batch]
+            subtexts = [entry[1] for entry in batch]
+            metadata = [entry[2] for entry in batch]
+            await anyio.to_thread.run_sync(_check_media_slice, subtexts, provider, model_id, upserted_total)
+            try:
+                vectors = await _embed_texts(subtexts, provider, model_id, current_user)
+            except HTTPException:
+                raise
+            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+                raise HTTPException(500, detail="Failed to generate embeddings for media content") from exc
+            if not adapter._initialized or adapter.config.embedding_dim != len(vectors[0]):
+                await _close_media_import_adapter(adapter)
+                adapter = None
+                adapter = await _get_adapter_for_user(current_user, len(vectors[0]))
+                await adapter.initialize()
+            await adapter.upsert_vectors(created_store_id, ids=slice_ids, vectors=vectors,
+                                         documents=subtexts, metadatas=metadata)
+            upserted_total += len(vectors)
+            await anyio.to_thread.run_sync(partial(record, upserted=upserted_total))
+            del batch, slice_ids, subtexts, metadata, vectors
 
-    db_update_batch(batch_id, user_id=uid, status='completed', upserted=upserted_total)
+        if upserted_total == 0:
+            raise HTTPException(400, detail="No textual content found to embed")
+        await anyio.to_thread.run_sync(partial(record, status="completed", upserted=upserted_total))
+    except (Exception, asyncio.CancelledError) as exc:
+        error = str(exc.detail)[:200] if isinstance(exc, HTTPException) else "Media embedding import failed"
+        with anyio.CancelScope(shield=True):
+            try:
+                await anyio.to_thread.run_sync(partial(record, status="failed", upserted=upserted_total, error=error))
+            except Exception as ledger_exc:  # noqa: BLE001 - preserve the original import failure
+                logger.warning("Could not record failed media import batch {} ({})", batch_id, type(ledger_exc).__name__)
+        raise
+    finally:
+        with anyio.CancelScope(shield=True):
+            try:
+                await anyio.to_thread.run_sync(_media_db_worker, db, batches.close)
+            finally:
+                await _close_media_import_adapter(adapter)
     return {"store_id": created_store_id, "batch_id": batch_id, "upserted": upserted_total}
+
+
+async def _close_media_import_adapter(adapter: VectorStoreAdapter | None) -> None:
+    close = getattr(adapter, "close", None)
+    if close is not None:
+        try:
+            await close()
+        except Exception as exc:  # noqa: BLE001 - adapter cleanup must not mask a completed write or refusal
+            logger.warning("Could not close media import adapter ({})", type(exc).__name__)
+
+
+def _check_media_slice(texts: list[str], provider: str, model_id: str, start: int) -> None:
+    """Check policy and tokenizer limits on the worker before sending this slice."""
+    providers = _allowed_providers()
+    if providers is not None and provider.lower() not in providers:
+        raise HTTPException(403, detail=f"Provider '{provider}' is not allowed for embeddings")
+    models = _allowed_models()
+    if models is not None and not _model_allowed(model_id, models):
+        raise HTTPException(403, detail=f"Model '{model_id}' is not allowed for embeddings")
+    max_tokens = _get_model_max_tokens(provider, model_id)
+    too_long = []
+    for index, text in enumerate(texts, start):
+        count = _count_tokens(text, model_id)
+        if count > max_tokens:
+            too_long.append({"index": index, "tokens": count})
+    if too_long:
+        raise HTTPException(400, detail={
+            "error": "input_too_long",
+            "message": f"One or more inputs exceed max tokens {max_tokens} for model {model_id}",
+            "details": too_long,
+        })
 
 
 @router.get("/vector_stores/{store_id}", response_model=VectorStoreObject)
@@ -1868,16 +1900,14 @@ async def get_vector_store(
     md = stats.get("metadata", {}) or {}
     # Prefer meta DB name if available (do not gate existence on meta DB)
     try:
-        uid = resolve_user_id_for_request(
+        uid = _auth_deps.resolve_user_id_for_request(
             current_user,
             error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
-        init_meta_db(uid)
-        rows = meta_list_stores(uid)
-        for r in rows:
-            if r.get('id') == store_id:
-                md['name'] = r.get('name', md.get('name', store_id))
-                break
+        _vector_store_meta_db.init_meta_db(uid)
+        row = _vector_store_meta_db.get_store_by_id(uid, store_id)
+        if row is not None:
+            md['name'] = row.get('name', md.get('name', store_id))
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
         pass
     return {

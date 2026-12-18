@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio import (
     optimization_engine as optimization_engine_module,
 )
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connections
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.job_processor import (
     JobProcessor,
 )
@@ -340,12 +341,7 @@ async def test_concurrent_direct_engine_completion_emits_once_for_cas_winner(
         async def broadcast_event(self, **kwargs: Any) -> None:
             completion_events.append(int(kwargs["data"]["optimization_id"]))
 
-    monkeypatch.setattr(
-        optimization_engine_module.mcts_optimizer_module,
-        "ws_connection_manager",
-        object(),
-        raising=True,
-    )
+    monkeypatch.setattr(ws_connections, "current", lambda: object())
     monkeypatch.setattr(
         optimization_engine_module.mcts_optimizer_module,
         "EventBroadcaster",
@@ -520,6 +516,7 @@ async def test_current_jobs_lease_uses_prompt_cas_winner_result_and_event(
         "model": "gpt-test",
         "parameters": {},
     }
+    publishers = []
     first_processor = JobProcessor(db)
     second_processor = JobProcessor(db)
     first_task = asyncio.create_task(
@@ -528,6 +525,7 @@ async def test_current_jobs_lease_uses_prompt_cas_winner_result_and_event(
             optimization_id,
             runtime_model_config=runtime_config,
             on_provider_success=lambda: asyncio.sleep(0),
+            on_completion_applied=lambda: publishers.append("first"),
         )
     )
     try:
@@ -555,6 +553,7 @@ async def test_current_jobs_lease_uses_prompt_cas_winner_result_and_event(
                 optimization_id,
                 runtime_model_config=runtime_config,
                 on_provider_success=lambda: asyncio.sleep(0),
+                on_completion_applied=lambda: publishers.append("second"),
             )
         )
         await asyncio.wait_for(entered[1].wait(), timeout=2)
@@ -569,6 +568,7 @@ async def test_current_jobs_lease_uses_prompt_cas_winner_result_and_event(
         if not first_task.done():
             first_task.cancel()
 
+    assert publishers == ["first"]  # nosec B101
     persisted = db.get_optimization(optimization_id) or {}
     expected = {
         "optimization_id": optimization_id,
@@ -650,12 +650,7 @@ async def test_current_jobs_lease_uses_prompt_cas_winner_result_and_event(
         async def broadcast_event(self, **kwargs: Any) -> None:
             completion_events.append(dict(kwargs["data"]))
 
-    monkeypatch.setattr(
-        optimization_engine_module.mcts_optimizer_module,
-        "ws_connection_manager",
-        object(),
-        raising=True,
-    )
+    monkeypatch.setattr(ws_connections, "current", lambda: object())
     monkeypatch.setattr(
         optimization_engine_module.mcts_optimizer_module,
         "EventBroadcaster",

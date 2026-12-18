@@ -118,7 +118,32 @@ class NoteBase(BaseModel):
     message_id: str | None = Field(None, description="Optional message ID backlink")
 
 
-class NoteCreate(NoteBase, NoteProvenanceWrite):
+class ResearchWorkspaceNoteWrite(BaseModel):
+    research_workspace_tags: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=50)
+    research_workspace_message_ids: list[Annotated[str, Field(min_length=1, max_length=1024)]] | None = Field(
+        default=None,
+        max_length=20,
+        description="Append saved message references to this Research workspace's Note link.",
+    )
+    expected_workspace_link_version: int | None = Field(default=None, ge=1)
+    research_workspace_id: str | None = Field(
+        default=None, min_length=1, max_length=128,
+        description="Explicitly attach this canonical Note to the authenticated Research workspace.",
+    )
+
+    @model_validator(mode="after")
+    def validate_workspace_messages(self):
+        ids = self.research_workspace_message_ids
+        if ids is not None and (
+            not self.research_workspace_id
+            or len(ids) != len(set(ids))
+            or any(value != value.strip() or "\0" in value for value in ids)
+        ):
+            raise ValueError("Research message IDs must be unique and belong to an explicit workspace")
+        return self
+
+
+class NoteCreate(NoteBase, NoteProvenanceWrite, ResearchWorkspaceNoteWrite):
     # Override to allow optional title when auto_title is used
     title: str | None = Field(
         None,
@@ -185,7 +210,7 @@ class NoteCreate(NoteBase, NoteProvenanceWrite):
         return result
 
 
-class NoteUpdate(NoteProvenanceWrite):
+class NoteUpdate(NoteProvenanceWrite, ResearchWorkspaceNoteWrite):
     title: str | None = Field(None, min_length=1, max_length=255, description="New title for the note")
     content: str | None = Field(None, min_length=1, max_length=5000000, description="New content for the note (max 5MB)")
     conversation_id: str | None = Field(None, description="Optional conversation ID backlink")
@@ -279,7 +304,15 @@ class NoteFoldersListResponse(BaseModel):
     count: int = Field(default=0, ge=0, description="Number of returned folders")
 
 
+class ResearchWorkspaceLinkHead(BaseModel):
+    workspace_id: str
+    version: int
+    tags: list[str]
+    message_ids: list[str] = Field(default_factory=list)
+
+
 class NoteResponse(NoteBase):
+    research_workspace_link: ResearchWorkspaceLinkHead | None = Field(default=None, exclude_if=lambda value: value is None)
     content: str = Field(..., description="Note body; portable export may add or remove provenance markers")
     knowledge_provenance_state: Literal["unsupported", "absent", "active", "deleted"] = "unsupported"
     knowledge_provenance_version: ProvenanceVersion | None = None
@@ -293,6 +326,14 @@ class NoteResponse(NoteBase):
     version: int = Field(..., description="Version number for optimistic locking")
     client_id: str = Field(..., description="Client ID that last modified the note")
     deleted: bool = Field(..., description="Whether the note is soft-deleted")
+    pinned_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When the note was pinned, or null when it is not pinned. Pinning changes neither "
+            "`version` nor `last_modified`. A pin stays through Trash, where the note shows it but "
+            "cannot be pinned or unpinned (404), and comes back with the note on restore."
+        ),
+    )
     studio: NoteStudioDocumentSummaryResponse | None = Field(
         default=None,
         description="Optional lightweight Studio summary attached to single-note fetches.",
@@ -574,13 +615,60 @@ NoteListSortBy = Literal["last_modified", "created_at", "title"]
 NoteListSortOrder = Literal["asc", "desc"]
 
 
+# Note ids are UUIDs by default. Requests that name existing notes cap each id at this length.
+_NOTE_ID_MAX_LENGTH = 200
+
+# --- Pin Schemas (NL-10) ---
+MAX_NOTE_PIN_IMPORT = 500
+
+
+class NotePinResponse(BaseModel):
+    id: str = Field(..., description="UUID of the note")
+    pinned_at: datetime | None = Field(..., description="When the note was pinned, or null after an unpin")
+    version: int = Field(..., description="The note's version, which a pin or unpin leaves unchanged")
+
+
+class NotePinsImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    note_ids: list[Annotated[str, Field(min_length=1, max_length=_NOTE_ID_MAX_LENGTH)]] = Field(
+        ...,
+        max_length=MAX_NOTE_PIN_IMPORT,
+        description=(
+            "Note ids from a device's local pins, newest first. The first id gets the newest pinned_at."
+        ),
+    )
+
+
+class NotePinsImportResponse(BaseModel):
+    pinned: list[str] = Field(..., description="Ids pinned by this import, in request order")
+    already_pinned: list[str] = Field(..., description="Ids that were pinned already and keep their pinned_at")
+    skipped: list[str] = Field(..., description="Ids of missing or trashed notes, which stay unpinned")
+
+
+class NoteListItem(NoteResponse):
+    """A note in a list or search page, whose body the request may have cut (W7-9c)."""
+
+    # Required with no default, so the schema lists it as always present; every list,
+    # search and Trash page sets it in the endpoint's _notes_list_payload.
+    content_truncated: bool = Field(
+        description=(
+            "True when `content_preview_chars` cut this note's `content`, so it holds only the start "
+            "of the body. Always present, and false whenever the body is whole, including when the "
+            "request did not pass `content_preview_chars`. A client that reuses a listed note, for "
+            "example to seed an editor or a cache, must fetch the note before it edits or saves it: "
+            "saving a cut body would replace the note with its start."
+        ),
+    )
+
+
 class NotesListResponse(BaseModel):
-    notes: list[NoteResponse] | None = Field(
+    notes: list[NoteListItem] | None = Field(
         default=None,
         description="Deprecated copy of `items`; null when the request passes legacy_aliases=false",
     )
-    items: list[NoteResponse]
-    results: list[NoteResponse] | None = Field(
+    items: list[NoteListItem]
+    results: list[NoteListItem] | None = Field(
         default=None,
         description="Deprecated copy of `items`; null when the request passes legacy_aliases=false",
     )
@@ -595,6 +683,61 @@ class NotesListResponse(BaseModel):
     @model_validator(mode="after")
     def _default_pagination_aliases(self):
         return _default_offset_pagination_aliases(self)
+
+
+class NotesTrashListResponse(NotesListResponse):
+    """A page of the Trash, with how long notes stay there (decision 28 of #3101)."""
+
+    trash_retention_days: int | None = Field(
+        default=None,
+        description=(
+            "Days a note stays in Trash before the server deletes it permanently, counted from when "
+            "it went to Trash: the configured NOTES_TRASH_RETENTION_DAYS. Null exactly when "
+            "NOTES_TRASH_PURGE_ENABLED is false or NOTES_TRASH_RETENTION_DAYS is 0 or less. It reports "
+            "the policy, not whether this process runs the retention worker, and does not count the "
+            "grace period after upgrade: notes already in Trash when the worker first ran get the full "
+            "window from that first run."
+        ),
+    )
+
+
+# A text search orders by relevance unless another sort is asked for (NL-07).
+NoteSearchSortBy = Literal["relevance", "last_modified", "created_at", "title"]
+
+
+class NoteSearchSnippetSegment(BaseModel):
+    text: str = Field(..., description="A run of plain excerpt text; render it as text, never as markup")
+    match: bool = Field(..., description="True when this run is a matched search term")
+
+
+class NoteSearchResult(NoteListItem):
+    snippet: list[NoteSearchSnippetSegment] | None = Field(
+        default=None,
+        description=(
+            "A short excerpt of the note body around the search match, split into runs; `match` marks "
+            "the matched terms. Null when only the title matched, for tag-only and title-only searches."
+        ),
+    )
+
+
+class ResearchQuickNoteResult(NoteResponse):
+    workspace_note_id: int | None = None
+    membership_version: int | None = None
+    workspace_tags: list[str] = Field(default_factory=list)
+    workspace_message_ids: list[str] = Field(default_factory=list)
+    workspace_link_version: int | None = None
+
+
+class NotesSearchResponse(NotesListResponse):
+    notes: list[NoteSearchResult] | None = Field(
+        default=None,
+        description="Deprecated copy of `items`; null when the request passes legacy_aliases=false",
+    )
+    items: list[NoteSearchResult]
+    results: list[NoteSearchResult] | None = Field(
+        default=None,
+        description="Deprecated copy of `items`; null when the request passes legacy_aliases=false",
+    )
 
 
 class NotesExportResponse(BaseModel):
@@ -738,8 +881,6 @@ class WikilinkResolveResponse(BaseModel):
 
 
 # --- Updating [[Old title]] links after a rename -----------------------------
-
-_NOTE_ID_MAX_LENGTH = 200
 
 
 class WikilinkReferrersRequest(BaseModel):

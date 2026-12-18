@@ -118,7 +118,7 @@ class _FailingAnnotationsDb:
         self._conn = sqlite3.connect(":memory:", check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
 
-    def get_media_by_id(
+    def get_media_status_by_id(
         self,
         media_id: int,
         include_deleted: bool = False,
@@ -157,6 +157,10 @@ class _FailingAnnotationsDb:
 
 
 class _MediaOnlyAnnotationsDb:
+    @contextmanager
+    def transaction(self):
+        yield
+
     def get_media_by_id(
         self,
         media_id: int,
@@ -170,6 +174,8 @@ class _MediaOnlyAnnotationsDb:
             "deleted": int(include_deleted),
             "is_trash": int(include_trash),
         }
+
+    get_media_status_by_id = get_media_by_id
 
     def close(self) -> None:
         return None
@@ -234,8 +240,7 @@ def _patch_repository(monkeypatch: pytest.MonkeyPatch, repo: _RepositoryStub) ->
             return repo
 
     monkeypatch.setattr(
-        annotations_endpoint,
-        "DocumentWorkspaceRepository",
+        "tldw_Server_API.app.core.DB_Management.media_db.repositories.document_workspace_repository.DocumentWorkspaceRepository",
         RepositoryFactory,
         raising=False,
     )

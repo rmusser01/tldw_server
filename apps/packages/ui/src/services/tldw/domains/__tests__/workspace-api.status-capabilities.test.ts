@@ -88,6 +88,7 @@ describe("workspace API status and capabilities methods", () => {
   })
 
   it("fetches workspace context from the canonical page envelope endpoint", async () => {
+    const { signal } = new AbortController()
     vi.mocked(bgRequest).mockResolvedValueOnce({
       workspace_id: "ws-1",
       workspace_kind: "research_workspace",
@@ -102,10 +103,11 @@ describe("workspace API status and capabilities methods", () => {
       partial_errors: []
     })
 
-    await workspaceApiMethods.getWorkspaceContext("ws-1")
+    await workspaceApiMethods.getWorkspaceContext("ws-1", { signal })
 
     expect(bgRequest).toHaveBeenCalledWith({
       path: "/api/v1/workspaces/ws-1/context",
+      abortSignal: signal,
       method: "GET"
     })
   })
@@ -207,6 +209,22 @@ describe("workspace API status and capabilities methods", () => {
     expect(bgRequest).toHaveBeenCalledWith({
       path: "/api/v1/workspaces/workspace%20with%20space/sources/source%20with%20space/preview",
       method: "GET"
+    })
+  })
+
+  it("pins source preview dispatch to the captured owner and cancellation signal", async () => {
+    const signal = new AbortController().signal
+    const requestScope = {
+      config: { serverUrl: "https://owner.test", authMode: "multi-user" as const },
+      userId: 7
+    }
+    await workspaceApiMethods.getWorkspaceSourcePreview("ws-1", "src-1", undefined,
+      { signal, requestScope })
+    expect(bgRequest).toHaveBeenCalledWith({
+      path: "/api/v1/workspaces/ws-1/sources/src-1/preview", method: "GET",
+      abortSignal: signal,
+      servicePromptConfig: { ...requestScope.config, expectedUserId: 7 },
+      headers: { "X-TLDW-Expected-User-ID": "7" }
     })
   })
 

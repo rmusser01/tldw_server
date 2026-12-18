@@ -131,34 +131,25 @@ def test_seed_watchlists_templates_does_not_override_user_template(seeded_db, mo
     assert json.loads(refreshed.metadata_json or "{}").get("seeded_from") is None
 
 
-def test_seed_watchlists_templates_rechecks_stale_existing_snapshot(seeded_db, monkeypatch):
+def test_seed_watchlists_templates_preserves_concurrent_owner_insert(seeded_db, monkeypatch):
+    """The owner creates the catalog name between the seed lookup and its INSERT."""
     monkeypatch.setenv("WATCHLISTS_SEED_OUTPUT_TEMPLATES", "false")
+    writer = CollectionsDatabase.for_user(user_id=906)
+    read = CollectionsDatabase.get_output_template_by_name
+    inserted = []
 
-    cdb = CollectionsDatabase.for_user(user_id=906)
-    cdb.create_output_template(
-        name="seeded",
-        type_="briefing_markdown",
-        format_="md",
-        body="User body",
-        description="User description",
-        is_default=False,
-    )
+    def race(store, name):
+        try:
+            return read(store, name)
+        except KeyError:
+            if name == "seeded" and not inserted:
+                inserted.append(writer.create_output_template(
+                    name=name, type_="summary", format_="md", body="User body",
+                    description="User description", is_default=True,
+                ))
+            raise
 
+    monkeypatch.setattr(CollectionsDatabase, "get_output_template_by_name", race)
     monkeypatch.setenv("WATCHLISTS_SEED_OUTPUT_TEMPLATES", "true")
-    monkeypatch.setattr(CollectionsDatabase, "_list_output_template_names", lambda self: set())
-
-    original_create = CollectionsDatabase.create_output_template
-
-    def fail_on_duplicate_insert(self, *args, **kwargs):
-        name = kwargs.get("name") if kwargs else (args[0] if args else None)
-        if name == "seeded":
-            raise AssertionError("seeding attempted duplicate insert")
-        return original_create(self, *args, **kwargs)
-
-    monkeypatch.setattr(CollectionsDatabase, "create_output_template", fail_on_duplicate_insert)
-
-    cdb_refresh = CollectionsDatabase.for_user(user_id=906)
-    refreshed = cdb_refresh.get_output_template_by_name("seeded")
-    assert refreshed.body == "User body"
-    assert refreshed.description == "User description"
-    assert json.loads(refreshed.metadata_json or "{}").get("seeded_from") is None
+    reopened = CollectionsDatabase.for_user(user_id=906)
+    assert reopened.get_output_template_by_name("seeded") == inserted[0]  # nosec B101

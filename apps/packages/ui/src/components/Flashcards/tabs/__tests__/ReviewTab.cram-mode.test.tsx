@@ -112,6 +112,9 @@ vi.mock("@/hooks/useSpeechRecognition", () => ({
 }))
 
 vi.mock("../../hooks", () => ({
+  useUndoLastReviewMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useFlashcardStateMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+
   useDecksQuery: vi.fn(),
   useCramQueueQuery: vi.fn(),
   useReviewQuery: vi.fn(),
@@ -429,7 +432,7 @@ describe("ReviewTab cram mode", () => {
     await act(async () => { response.resolve(queueResponse([template])) })
     await screen.findByText("Cram front")
     expect(screen.queryByText("Unable to load cram cards")).not.toBeInTheDocument()
-    expect(screen.getByTestId("flashcards-review-deck-select")).toHaveTextContent("Biology")
+    expect(screen.getByTestId("flashcards-focus-header")).toHaveTextContent("Biology")
     expect(screen.getByTestId("flashcards-review-cram-tag")).toHaveValue("biology")
     expect(screen.getByTestId("flashcards-review-cram-update-schedule")).toHaveAttribute("aria-checked", "true")
     expect(reviewMutateAsync).not.toHaveBeenCalled()
@@ -542,7 +545,9 @@ describe("ReviewTab cram mode", () => {
     await rate("Alpha")
     refresh(reordered ? [cards[1], cards[2], cards[0]] : cards)
     fireEvent.click(screen.getByTestId("flashcards-review-undo-rating"))
-    expect(screen.getByTestId("flashcards-review-rate-2")).toHaveTextContent("14 days")
+    await waitFor(() => {
+      expect(screen.getByTestId("flashcards-review-rate-2")).toHaveTextContent("14 days")
+    })
     expect(screen.getByTestId("flashcards-review-rate-3")).toHaveTextContent("25 days")
     expect(screen.getByTestId("flashcards-review-rate-4")).toHaveTextContent("1 mo")
     await rate("Alpha", 2)

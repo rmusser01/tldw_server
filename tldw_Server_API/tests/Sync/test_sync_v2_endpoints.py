@@ -3208,7 +3208,8 @@ def test_blob_completion_preserves_staged_chunks_when_db_commit_fails(
         chunk_hash=_sha256(payload),
     )
 
-    def fail_complete_blob_upload(_blob):
+    def fail_complete_blob_upload(_blob, *, upload_id, quota_limit_bytes):
+        assert upload_id == session.upload_id
         raise SyncStoreError("database commit failed")
 
     monkeypatch.setattr(service.store, "complete_blob_upload", fail_complete_blob_upload)
