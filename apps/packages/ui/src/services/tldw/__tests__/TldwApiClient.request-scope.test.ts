@@ -388,13 +388,11 @@ describe("TldwApiClient captured request scope", () => {
     expect(outbound.body).not.toHaveProperty("requestScope")
   })
 
-  it.each([
-    { name: "runtime mixin", Client: TldwApiClient },
-    { name: "base client", Client: TldwApiClientBase }
-  ])("binds conversation lookup in $name to the captured account and cancellation", async ({ Client }) => {
+  // Conversation lookup has one implementation, the chat mixin; its base copy was removed.
+  it("binds conversation lookup in the runtime mixin to the captured account and cancellation", async () => {
     mocks.bgRequest.mockResolvedValueOnce({ id: "chat-1", scopeType: "workspace", workspaceId: "workspace-1" })
     const controller = new AbortController()
-    const client = new Client()
+    const client = new TldwApiClient()
     await expect(client.getChat("chat-1", {
       scope: { type: "workspace", workspaceId: "workspace-1" },
       requestScope,
@@ -699,9 +697,9 @@ it.each([
   }
 )
 
-it.each([['composed', TldwApiClient], ['base', TldwApiClientBase]] as const)(
-  '%s streaming accepts frozen selected-history payload without mutating its request',
-  async (_name, Client) => {
+// Streaming completion has one implementation, the chat mixin; its base copy was removed.
+it('composed streaming accepts frozen selected-history payload without mutating its request',
+  async () => {
     mocks.bgStream.mockImplementation(async function* () {
       yield '{"choices":[{"delta":{"content":"saved reply"}}]}'
     })
@@ -711,7 +709,7 @@ it.each([['composed', TldwApiClient], ['base', TldwApiClientBase]] as const)(
       messages: [{ role: 'user' as const, content: 'selected input' }]
     })
     const chunks = []
-    for await (const chunk of new Client().streamChatCompletion(body, { requestScope })) chunks.push(chunk)
+    for await (const chunk of new TldwApiClient().streamChatCompletion(body, { requestScope })) chunks.push(chunk)
     expect(chunks).toEqual([{ choices: [{ delta: { content: 'saved reply' } }] }])
     expect(body.stream).toBe(false)
     expect(mocks.bgStream.mock.calls.at(-1)?.[0].body).toEqual({ ...body, stream: true })
