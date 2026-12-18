@@ -1,0 +1,65 @@
+# Implementation Plan: Last batch of shadowed base methods, the two behind the adapter tests (TASK-13526)
+
+Branch: `codex/13526-client-overlap-c5` (stacked on `codex/13526-client-overlap-c4b`, PR #5881)
+ADR check: **ADR required: no.** Continues the ownership program recorded in
+`services/tldw/client-ownership.ts`; sets no new rule.
+
+## Read of the current code (2026-12-18, on top of PR #5881)
+
+- `TRANSITIONAL_DOMAIN_OVERLAPS` lists three names: `getCharacter` (characters), and
+  `createChatCompletion` and `listChatMessages` (chat-rag). They are two different things.
+- `createChatCompletion` stays, and this batch does not touch it. The composition root applies the
+  mixins and then pins the composed class's `createChatCompletion` back to the base copy
+  (`TldwApiClient.ts`, `Object.assign(TldwApiClient.prototype, { createChatCompletion:
+  TldwApiClientBase.prototype.createChatCompletion })`). So for this one name the base copy is
+  what runs: 14 call sites in `packages/ui/src`, in nine files, go through
+  `tldwClient.createChatCompletion`.
+  Which of the two implementations is canonical is a behavior decision, already made on purpose.
+- `getCharacter` and `listChatMessages` are the same kind of dead twin as the 52 names removed by
+  PR #5849, #5875 and #5881. Nothing outside `TldwApiClient.ts` and its tests names
+  `TldwApiClientBase`, so no production code holds a base instance or the base prototype.
+- Signatures compared through the TypeScript AST (each parameter and the return type, mixin's
+  leading `this` dropped): both pairs are the same. Deleting the base copies changes nothing a
+  caller can see.
+- Bodies, line by line after trimming:
+  - `getCharacter`: the same statements as the mixin's, which has one comment more.
+  - `listChatMessages`: the base copy is an older twin. It lacks what the mixin has: the check
+    that throws when the server returns incomplete saved chat attachments, the reading of saved
+    chat files and complete message images, and the image verification when `include_images` is
+    set. It also calls `this.buildQuery` where the mixin calls the imported `buildQuery`.
+  - The mixin's copies are the ones that have always run on the composed class.
+- Why October could not remove `getCharacter` ("bisect-isolated as not safely shadowed"): three
+  suites run each case through three adapters, `public`, `base` and `domain`, and the `base`
+  adapter calls `TldwApiClientBase.prototype.getCharacter` and `.listChatMessages` directly.
+  - `src/entries/__tests__/background.quick-ingest-authority.test.ts` (two places)
+  - `src/services/__tests__/server-chat-profile.private-scope.test.ts` (one `describe.each`)
+  - `src/services/tldw/__tests__/TldwApiClient.domain-cache-ownership.test.ts` (top-level
+    `describe.each` over the adapters)
+- No base member calls `this.getCharacter` or `this.listChatMessages`.
+
+## Stage 1 — Delete the two, drop the `base` adapter
+**Goal**: Remove `getCharacter` and `listChatMessages` from `TldwApiClientBase`. The three suites
+keep their `public` and `domain` adapters and lose the `base` one. `TRANSITIONAL_DOMAIN_OVERLAPS`
+then holds one name, `createChatCompletion`.
+**Success Criteria**: red first: with the two deleted and the tests unchanged, the `base` variants
+of the three suites fail. Then: the ownership guard passes; the shared UI typecheck error list is
+identical to before (69 lines); the services tree gives the same results as on the commit below,
+less the `base` variants; both WebUI typechecks pass.
+**Tests**: the three suites, the guard, the typecheck diff, `bunx vitest run src/services`, the
+WebUI typechecks.
+**Status**: Not Started.
+
+## Stage 2 — Make the inventory's comment true
+**Goal**: The two doc comments above `TRANSITIONAL_DOMAIN_OVERLAPS` both date from the October
+sweep and disagree with each other; one says every recorded copy was deleted, the other that
+`getCharacter` is the one survivor. Replace them with one comment that states what is left and
+why, and fix the October attribution of `getCharacter`: it was never unsafe to shadow, its base
+copy was held by the three suites' `base` adapter.
+**Success Criteria**: the comment matches the inventory; the guard still passes.
+**Status**: Not Started.
+
+## Out of scope
+- Lifting the `createChatCompletion` pin, or deleting the mixin's copy instead. That changes
+  which implementation runs, or what the `domain` adapter tests exercise.
+- Removing `TRANSITIONAL_DOMAIN_OVERLAPS` and its guard. The guard still catches a new name
+  landing on both the base class and a mixin.
