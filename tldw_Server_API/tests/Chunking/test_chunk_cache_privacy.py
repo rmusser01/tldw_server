@@ -115,3 +115,41 @@ def test_opaque_handles_and_uncacheable_contexts_do_not_share_keys() -> None:
     recursive = {}
     recursive["self"] = recursive
     assert chunker._get_llm_signature(llm_config=recursive) != chunker._get_llm_signature(llm_config=recursive)
+
+
+@pytest.mark.parametrize("kind", ["provider_only", "masked_mapping"])
+def test_unidentified_credentials_cannot_reuse_prior_chunks(kind: str) -> None:
+    """A provider name or the display mask of a secret cannot identify a credential."""
+    from pydantic import SecretStr
+
+    class ProviderOnly:
+        provider = "local"
+
+        def __init__(self, token: str) -> None:
+            self.token = token
+
+    chunker = Chunker(config=ChunkerConfig(enable_cache=True, cache_size=4))
+    for token in ("synthetic-first", "synthetic-second"):
+        handle = ProviderOnly(token) if kind == "provider_only" else {"api_key": SecretStr(token)}
+        with llm_override_scope(chunker, llm_config={"provider_credentials": handle}):
+            assert chunker.chunk_text("first second", method="words", max_size=2, overlap=0) == ["first second"]
+    stats = chunker.get_cache_stats()
+    assert (stats["hits"], stats["misses"]) == (0, 2)
+
+
+def test_equivalent_scoped_endpoints_reuse_only_their_own_identity() -> None:
+    """Rebuilding an endpoint preserves reuse, while a different origin forces a miss."""
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.LLM_Calls.provider_config_resolution import TrustedProviderEndpoint
+    from tldw_Server_API.app.core.Security.egress import ConfiguredEndpointScope
+
+    chunker = Chunker()
+
+    def signature(host: str) -> str:
+        endpoint = TrustedProviderEndpoint(f"https://{host}", ConfiguredEndpointScope("https", host, 443))
+        handle = SimpleNamespace(provider="local", api_key=None, trusted_endpoint=endpoint)
+        return chunker._get_llm_signature(llm_config={"provider_credentials": handle})
+
+    assert signature("first.example") == signature("first.example")
+    assert signature("first.example") != signature("second.example")

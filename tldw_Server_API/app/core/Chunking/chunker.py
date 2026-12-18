@@ -842,9 +842,10 @@ class Chunker:
 
     def _cache_digest(self, value: Any) -> str:
         """Hash a structured context without keeping its serialized fields in the cache."""
+        # Unknown objects can share a redacted string representation.
         try:
             encoded = json.dumps(
-                value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+                value, sort_keys=True, separators=(",", ":"), ensure_ascii=False
             ).encode("utf-8", "surrogatepass")
         except _CHUNKER_NONCRITICAL_EXCEPTIONS:
             # A cyclic or otherwise unrepresentable context is never safe to reuse.
@@ -884,10 +885,18 @@ class Chunker:
             value = getattr(handle, attr, missing)
             if value is not missing:
                 credential_fields[attr] = value
-        if credential_fields:
+        if "provider" in credential_fields and "api_key" in credential_fields:
+            endpoint = credential_fields.get("trusted_endpoint")
+            if endpoint is not None and not isinstance(endpoint, str):
+                # Only a server-issued endpoint has a known, stable transport identity.
+                from tldw_Server_API.app.core.LLM_Calls.provider_config_resolution import TrustedProviderEndpoint
+
+                if not isinstance(endpoint, TrustedProviderEndpoint):
+                    return secrets.token_hex(32)
+                scope = endpoint.scope
+                credential_fields["trusted_endpoint"] = (endpoint.base_url, scope.scheme, scope.host, scope.port)
             return self._cache_digest((type(handle).__qualname__, credential_fields))
-        # Unknown opaque handles have no inspectable identity; fail closed rather
-        # than relying on id(handle), which CPython reuses after GC.
+        # A provider name alone cannot distinguish accounts.
         return secrets.token_hex(32)
 
     def _get_llm_signature(self, *, llm_call_func: Any = _LLM_UNSET, llm_config: Any = _LLM_UNSET) -> str:
