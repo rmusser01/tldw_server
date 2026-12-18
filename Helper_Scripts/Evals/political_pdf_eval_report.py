@@ -16,7 +16,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import extract_citation_ids
+from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import CITATION_RUN, extract_citation_ids
 from tldw_Server_API.app.core.Research_Workspace.section_overview_coverage import overview_coverage
 
 _IDENTITY = ("stage", "case_id", "model_key", "context", "mode")
@@ -181,6 +181,13 @@ def _qa_metrics(body: Any, request: Any) -> tuple[dict, Any, Any]:
         "cited_span_ids": sorted(set(cited)), "unknown_span_ids": sorted(set(cited) - ids),
         "finish_reason": finish, "completion_not_truncated": finish == "stop",
         "semantic_review": "pending"}
+    if structured and finish == "stop":
+        summary = parsed["summary"]
+        metrics["summary_fingerprint"] = _fingerprint(summary)
+        metrics["inline_citations"] = [
+            identifier for run in CITATION_RUN.finditer(summary)
+            for identifier in extract_citation_ids(run.group())
+        ]
     raw_usage = body.get("usage")
     usage = {key: raw_usage[key] for key in ("prompt_tokens", "completion_tokens", "total_tokens")
         if key in raw_usage} if isinstance(raw_usage, dict) else {}

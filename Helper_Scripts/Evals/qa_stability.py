@@ -10,7 +10,9 @@ from pathlib import Path
 from Helper_Scripts.Evals.political_pdf_eval_report import _attempt, _fingerprint, _load, _path, _read_json
 
 Observation = tuple[str, str, bool | None]
-Observations = dict[str, Observation | tuple[str, str, bool | None, str | None]]
+Summary = tuple[str, tuple[str, ...]]
+Observations = dict[str, Observation | tuple[str, str, bool | None, str | None]
+                    | tuple[str, str, bool | None, str | None, Summary | None]]
 
 
 def compare(first: Observations, repeat: Observations) -> dict:
@@ -19,19 +21,31 @@ def compare(first: Observations, repeat: Observations) -> dict:
         raise ValueError("Require a nonempty subset of the first run")
     changed, incomplete, flips = [], [], []
     changed_drafts, same_draft_flips = [], []
+    changed_summaries, changed_citations = [], []
+    summaries = 0
     pairs = 0
     for key, observation in sorted(repeat.items()):
-        stamp, identity, current, *draft = observation
-        previous_stamp, original, before, *previous = first[key]
+        prior = first[key]
+        stamp, identity, current = observation[:3]
+        previous_stamp, original, before = prior[:3]
         if previous_stamp == stamp:
             raise ValueError("Use independent first attempts, not a copied or resumed ledger")
         if original != identity:
             changed.append(key)
+        elif len(observation) == 5 and len(prior) == 5 and observation[4] and prior[4]:
+            # A verifier outage cannot erase a completed generation pair.
+            summaries += 1
+            if observation[4][0] != prior[4][0]:
+                changed_summaries.append(key)
+            if observation[4][1] != prior[4][1]:
+                changed_citations.append(key)
         if before is None or current is None:
             incomplete.append(key)
         elif original == identity:
             pairs += 1
-            comparable = bool(draft and previous and draft[0] and previous[0])
+            draft = observation[3] if len(observation) > 3 else None
+            previous = prior[3] if len(prior) > 3 else None
+            comparable = bool(draft and previous)
             if comparable and draft != previous:
                 changed_drafts.append(key)
             if current != before:
@@ -40,6 +54,8 @@ def compare(first: Observations, repeat: Observations) -> dict:
                     same_draft_flips.append(key)
     return {
         "planned": len(repeat), "same_input_decisions": pairs, "different_input": changed,
+        "same_input_summaries": summaries, "changed_summaries": changed_summaries,
+        "changed_inline_citations": changed_citations,
         "incomplete": incomplete, "approval_changes": flips,
         "changed_drafts": changed_drafts, "same_draft_approval_changes": same_draft_flips,
         "agreement": (pairs - len(flips)) / pairs if pairs else None,
@@ -77,6 +93,9 @@ def observations(root: Path) -> Observations:
                 identity = _fingerprint([manifest["source_sha256"], request["body"],
                                          answer.get("returned_model"), config["verification"]])
                 check = attempts.get("qa-verification:" + key)
+                summary = None
+                if qa.get("http_status") == 200 and answer["metrics"].get("summary_fingerprint"):
+                    summary = (answer["metrics"]["summary_fingerprint"], tuple(answer["metrics"]["inline_citations"]))
                 decision = None
                 draft = None
                 if (check and check["stage"] == "qa_verification" and check.get("http_status") == 200
@@ -88,7 +107,7 @@ def observations(root: Path) -> Observations:
                         # Compare what Claims actually received, including cited evidence rows.
                         submitted = _read_json(_path(root, check["request_path"]))["body"]
                         draft = draft_identity(submitted)
-                results[key] = (datetime.fromisoformat(qa["utc_time"]).isoformat(), identity, decision, draft)
+                results[key] = (datetime.fromisoformat(qa["utc_time"]).isoformat(), identity, decision, draft, summary)
     return results
 
 
