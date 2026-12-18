@@ -817,3 +817,70 @@ def test_chat_database_and_watchlists_env_section_helpers() -> None:
     assert get_watchlists_forum_default_top_n(env={"WATCHLIST_FORUM_DEFAULT_TOP_N": "abc"}) == 20
     assert get_watchlists_forum_default_top_n(env={"WATCHLIST_FORUM_DEFAULT_TOP_N": "50"}) == 50
     assert get_watchlists_forum_default_top_n(env={"WATCHLIST_FORUM_DEFAULT_TOP_N": "999"}) == 200
+
+
+_SINGLE_KEY_ENV_ACCESSORS = [
+    ("jobs", "jobs_lease_max_seconds_env", "JOBS_LEASE_MAX_SECONDS"),
+    ("persona", "persona_visual_portability_worker_enabled_env", "PERSONA_VISUAL_PORTABILITY_WORKER_ENABLED"),
+    ("audio", "voice_assistant_max_audio_bytes_env", "VOICE_ASSISTANT_MAX_AUDIO_BYTES"),
+    ("workflows", "workflows_artifact_gc_enabled_env", "WORKFLOWS_ARTIFACT_GC_ENABLED"),
+    ("workflows", "workflows_artifact_retention_days_env", "WORKFLOWS_ARTIFACT_RETENTION_DAYS"),
+    ("evaluations", "evaluations_persona_dialogue_max_work_env", "EVALUATIONS_PERSONA_DIALOGUE_MAX_WORK"),
+    ("reminders", "reminders_scheduler_tz_env", "REMINDERS_SCHEDULER_TZ"),
+]
+
+
+@pytest.mark.parametrize(("module", "name", "key"), _SINGLE_KEY_ENV_ACCESSORS)
+def test_single_key_env_accessor_reads_one_key_live(module: str, name: str, key: str) -> None:
+    import importlib
+
+    accessor = getattr(importlib.import_module(f"tldw_Server_API.app.core.config_sections.{module}"), name)
+
+    assert accessor(env={}) is None
+    assert accessor(env={key: ""}) == ""
+    assert accessor(env={key: "7"}) == "7"
+    assert accessor(env={"OTHER_KEY": "7"}) is None
+
+
+@pytest.mark.parametrize(("module", "name", "key"), _SINGLE_KEY_ENV_ACCESSORS)
+def test_single_key_env_accessor_defaults_to_the_live_process_environment(
+    module: str, name: str, key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib
+
+    accessor = getattr(importlib.import_module(f"tldw_Server_API.app.core.config_sections.{module}"), name)
+
+    monkeypatch.delenv(key, raising=False)
+    assert accessor() is None
+    monkeypatch.setenv(key, "")
+    assert accessor() == ""
+    monkeypatch.setenv(key, "7")
+    assert accessor() == "7"
+
+
+def test_firecracker_fake_exec_env_reads_the_raw_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.Sandbox.runners.firecracker_runner import firecracker_fake_exec_env
+
+    monkeypatch.delenv("TLDW_SANDBOX_FIRECRACKER_FAKE_EXEC", raising=False)
+    assert firecracker_fake_exec_env() is None
+    monkeypatch.setenv("TLDW_SANDBOX_FIRECRACKER_FAKE_EXEC", "")
+    assert firecracker_fake_exec_env() == ""
+    monkeypatch.setenv("TLDW_SANDBOX_FIRECRACKER_FAKE_EXEC", "7")
+    assert firecracker_fake_exec_env() == "7"
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(None, 256), ("", None), ("7", 7)])
+def test_stream_default_queue_maxsize_reads_the_live_environment(
+    raw: str | None, expected: int | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tldw_Server_API.app.core.Streaming.streams import default_queue_maxsize
+
+    if raw is None:
+        monkeypatch.delenv("STREAM_QUEUE_MAXSIZE", raising=False)
+    else:
+        monkeypatch.setenv("STREAM_QUEUE_MAXSIZE", raw)
+    if expected is None:
+        with pytest.raises(ValueError):
+            default_queue_maxsize()  # garbage (including blank) still raises, as int(os.getenv(...)) did
+    else:
+        assert default_queue_maxsize() == expected

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any
@@ -72,18 +71,15 @@ def test_batch_renew_routes_normalized_ordered_items_to_backend(
     dispatched: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     lease_max_reads = 0
     enforcement_resolutions = 0
-    real_getenv = os.getenv
 
     def backend_operation(*args: Any, **kwargs: Any) -> BatchRenewLeasesResult:
         dispatched.append((args, kwargs))
         return BatchRenewLeasesResult(requested_count=3, applied_count=2)
 
-    def getenv(name: str, default: str | None = None) -> str | None:
+    def lease_max_seconds_env() -> str:
         nonlocal lease_max_reads
-        if name == "JOBS_LEASE_MAX_SECONDS":
-            lease_max_reads += 1
-            return "60"
-        return real_getenv(name, default)
+        lease_max_reads += 1
+        return "60"
 
     def should_enforce_ack() -> bool:
         nonlocal enforcement_resolutions
@@ -91,7 +87,7 @@ def test_batch_renew_routes_normalized_ordered_items_to_backend(
         return True
 
     monkeypatch.setattr(manager_module, backend_name, backend_operation, raising=False)
-    monkeypatch.setattr(manager_module.os, "getenv", getenv)
+    monkeypatch.setattr(manager_module, "jobs_lease_max_seconds_env", lease_max_seconds_env)
     monkeypatch.setattr(manager, "_should_enforce_ack", should_enforce_ack)
 
     applied_count = manager.batch_renew_leases(

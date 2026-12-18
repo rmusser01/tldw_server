@@ -21,8 +21,12 @@ from uuid import uuid4
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config_sections.workflows import (
+    workflows_artifact_gc_enabled_env,
+    workflows_artifact_retention_days_env,
+)
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Utils.backoff import capped_exponential_delay
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
@@ -3903,8 +3907,10 @@ class WorkflowsDatabase:
         return ((now or datetime.now(timezone.utc)) - timedelta(days=retention_days)).isoformat()
 
     def _artifact_read_cutoff(self) -> str | None:
-        if env_flag_enabled("WORKFLOWS_ARTIFACT_GC_ENABLED"):
-            return self.artifact_retention_cutoff(int(os.getenv("WORKFLOWS_ARTIFACT_RETENTION_DAYS", "30")))
+        gc_enabled = workflows_artifact_gc_enabled_env()
+        if gc_enabled is not None and is_truthy(gc_enabled):
+            retention_days = workflows_artifact_retention_days_env()
+            return self.artifact_retention_cutoff(int("30" if retention_days is None else retention_days))
         return None
 
     def list_artifacts_for_run(self, run_id: str) -> list[dict[str, Any]]:

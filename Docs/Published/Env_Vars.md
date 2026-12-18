@@ -223,6 +223,7 @@ Notes:
 - `TLDW_WORKERS_SIDECAR_MODE`: When true, skip in-process Jobs workers so you can run them as sidecars (`true|false`, default `false`).
 - `EVALUATIONS_ABTEST_JOBS_WORKER_ENABLED`: Enable the in-process Embeddings A/B Jobs worker (`true|false`, default `false`). Alias: `EVALS_ABTEST_JOBS_WORKER_ENABLED`.
 - `EVALUATIONS_JOBS_QUEUE`: Queue name for evaluations jobs (default `default`). Alias: `EVALS_JOBS_QUEUE`.
+- `EVALUATIONS_PERSONA_DIALOGUE_MAX_WORK`: Work-unit budget for a persona dialogue-tree robustness run (default `4096`, minimum `1`). A non-integer value falls back to `4096`.
 - `FILES_JOBS_WORKER_ENABLED`: Enable the in-process file artifacts jobs worker (`true|false`, default follows route policy for `files`). When false, run `python -m tldw_Server_API.app.core.File_Artifacts.jobs_worker`.
 - `PROMPT_STUDIO_JOBS_WORKER_ENABLED`: Enable the in-process Prompt Studio jobs worker (`true|false`, default follows route policy for `prompt-studio`).
 - `PRIVILEGE_SNAPSHOT_WORKER_ENABLED`: Enable the in-process privilege snapshot jobs worker (`true|false`, default follows route policy for `privileges`).
@@ -717,7 +718,11 @@ Quick start (local dev):
 - `POINTS_PROMPT`: Optional prompt override.
 
 ## Notes
+- `NOTES_ATTACHMENT_MAX_BYTES`: Largest note attachment in bytes (default `26214400`, 25 MiB). An unset, blank, non-integer or non-positive value uses the default; active Sync blob limits can cap it lower.
 - Many subsystems also support file-based configuration under `Config_Files/` and module-specific YAML files (e.g., TTS provider config). Environment variables always take precedence when present.
+
+## Voice Assistant
+- `VOICE_ASSISTANT_MAX_AUDIO_BYTES`: Per-utterance limit for buffered mono float32 PCM on the voice WebSocket (default `1920000`, 30 seconds at 16 kHz). A non-integer or non-positive value uses the default.
 
 ## STT vNext Controls
 

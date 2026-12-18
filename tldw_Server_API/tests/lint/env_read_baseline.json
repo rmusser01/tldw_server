@@ -1325,7 +1325,7 @@
     "reason": null
   },
   "core/Jobs/manager.py": {
-    "reads": 124,
+    "reads": 120,
     "import_time": 0,
     "reason": null
   },
@@ -1995,9 +1995,9 @@
     "reason": null
   },
   "core/Sandbox/service.py": {
-    "reads": 25,
+    "reads": 27,
     "import_time": 0,
-    "reason": null
+    "reason": "Docker's own client variables, hashed into a host fingerprint; not tldw settings (ruling 7, TASK-13950.231: the service drives the docker CLI and holds no client base_url)"
   },
   "core/Sandbox/snapshots.py": {
     "reads": 1,

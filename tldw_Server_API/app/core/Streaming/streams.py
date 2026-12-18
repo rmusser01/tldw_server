@@ -120,6 +120,11 @@ def _is_already_accepted_websocket_error(exc: RuntimeError) -> bool:
     )
 
 
+def default_queue_maxsize() -> int:
+    """The queue bound from the live ``STREAM_QUEUE_MAXSIZE`` (default 256); a non-integer value raises."""
+    return int(os.getenv("STREAM_QUEUE_MAXSIZE", "256"))
+
+
 class SSEStream:
     """
     SSE stream helper with queue, heartbeats, and optional idle/max enforcement.
@@ -154,7 +159,7 @@ class SSEStream:
             heartbeat_mode if heartbeat_mode is not None else os.getenv("STREAM_HEARTBEAT_MODE", "comment")
         )
         self.queue_maxsize = (
-            queue_maxsize if queue_maxsize is not None else int(os.getenv("STREAM_QUEUE_MAXSIZE", "256"))
+            queue_maxsize if queue_maxsize is not None else default_queue_maxsize()
         )
         self.close_on_error = close_on_error
         self.idle_timeout_s = (

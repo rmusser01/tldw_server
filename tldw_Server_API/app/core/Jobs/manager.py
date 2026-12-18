@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from loguru import logger
 
 from tldw_Server_API.app.core import recovery_fence
+from tldw_Server_API.app.core.config_sections.jobs import jobs_lease_max_seconds_env
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import (
     EmbeddingsDLQRecovery,
 )
@@ -4529,7 +4530,7 @@ class JobManager:
         )
         max_seconds = max(
             1,
-            int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600"),
+            int(jobs_lease_max_seconds_env() or "3600"),
         )
         capped_command = replace(
             command,
@@ -7231,7 +7232,7 @@ class JobManager:
                 self._reconcile_terminal_dependents(**reconciliation_scope, conn=tick_conn)
         finally:
             _close_connection_nonfatal(tick_conn, operation="acquire tick")
-        max_lease = int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")
+        max_lease = int(jobs_lease_max_seconds_env() or "3600")
         # Adaptive default when seconds <= 0 and enabled
         try:
             req = int(lease_seconds)
@@ -7414,7 +7415,7 @@ class JobManager:
         progress_message: str | None = None,
         require_unexpired: bool = False,
     ) -> LifecycleResult:
-        max_lease = int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")
+        max_lease = int(jobs_lease_max_seconds_env() or "3600")
         seconds = max(1, min(max_lease, int(seconds)))
         if enforce is None:
             enforce = self._should_enforce_ack()
@@ -7475,7 +7476,7 @@ class JobManager:
         """Extend only an unexpired, uncancelled delivery, atomically on database time."""
         if not lease_id:
             return False
-        seconds = max(1, min(int(seconds), int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")))
+        seconds = max(1, min(int(seconds), int(jobs_lease_max_seconds_env() or "3600")))
         postgres = self.backend == "postgres"
         p = "%s" if postgres else "?"
         deadline = ("GREATEST(leased_until, clock_timestamp() + %s * INTERVAL '1 second')" if postgres
@@ -9003,7 +9004,7 @@ class JobManager:
         headroom = float(os.getenv("JOBS_ADAPTIVE_LEASE_HEADROOM", "1.3") or "1.3")
         window_h = int(os.getenv("JOBS_ADAPTIVE_LEASE_WINDOW_HOURS", "6") or "6")
         min_s = int(os.getenv("JOBS_ADAPTIVE_LEASE_MIN_SECONDS", "15") or "15")
-        max_s = int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")
+        max_s = int(jobs_lease_max_seconds_env() or "3600")
         value: float | None = None
         conn = self._connect()
         try:
@@ -9059,7 +9060,7 @@ class JobManager:
                         seconds=max(
                             1,
                             min(
-                                int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600"),
+                                int(jobs_lease_max_seconds_env() or "3600"),
                                 int(item.get("seconds") or 0),
                             ),
                         ),

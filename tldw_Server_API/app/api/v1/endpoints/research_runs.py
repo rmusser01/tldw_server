@@ -33,7 +33,7 @@ from tldw_Server_API.app.core.Research.streaming import (
     persisted_event_to_stream_event,
     synthetic_terminal_payload,
 )
-from tldw_Server_API.app.core.Streaming.streams import SSEStream
+from tldw_Server_API.app.core.Streaming.streams import SSEStream, default_queue_maxsize
 from tldw_Server_API.app.core.testing import is_test_mode
 
 router = APIRouter(prefix="/research", tags=["research-runs"])
@@ -184,7 +184,7 @@ async def stream_research_run_events(
     stream = SSEStream(
         heartbeat_interval_s=poll_interval,
         heartbeat_mode="data",
-        queue_maxsize=max(1, int(os.getenv("STREAM_QUEUE_MAXSIZE", "256"))),
+        queue_maxsize=max(1, default_queue_maxsize()),
         max_duration_s=max_duration_s,
         labels={"component": "research", "endpoint": "research_run_events_sse"},
     )

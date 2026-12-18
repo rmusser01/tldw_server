@@ -10,7 +10,6 @@ import asyncio
 import base64
 import contextlib
 import json
-import os
 import time
 import uuid
 from functools import partial
@@ -74,6 +73,7 @@ from tldw_Server_API.app.api.v1.schemas.voice_assistant_schemas import (
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.config_sections.audio import voice_assistant_max_audio_bytes_env
 from tldw_Server_API.app.core.Audio.Realtime.constants import REALTIME_MAX_BUFFERED_AUDIO_SECONDS
 from tldw_Server_API.app.core.exceptions import AudioProtocolError
 from tldw_Server_API.app.core.TTS.tts_exceptions import TTSError
@@ -1265,8 +1265,9 @@ async def websocket_voice_assistant(websocket: WebSocket):
 def _voice_audio_byte_limit() -> int:
     """Return the per-utterance limit for mono float32 PCM."""
     default = REALTIME_MAX_BUFFERED_AUDIO_SECONDS * 16000 * 4
+    raw = voice_assistant_max_audio_bytes_env()
     try:
-        limit = int(os.getenv("VOICE_ASSISTANT_MAX_AUDIO_BYTES", str(default)))
+        limit = int(str(default) if raw is None else raw)
     except ValueError:
         return default
     return limit if limit > 0 else default

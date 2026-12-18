@@ -43,6 +43,11 @@ _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS = (
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+def firecracker_fake_exec_env() -> str | None:
+    """The live ``TLDW_SANDBOX_FIRECRACKER_FAKE_EXEC`` text, blank kept, ``None`` when unset."""
+    return os.getenv("TLDW_SANDBOX_FIRECRACKER_FAKE_EXEC")
+
+
 def _truthy(v: str | None) -> bool:
     return is_truthy(v)
 
@@ -338,7 +343,7 @@ class FirecrackerRunner:
         return True
 
     def start_run(self, run_id: str, spec: RunSpec, session_workspace: str | None = None) -> RunStatus:
-        if _truthy(os.getenv("TLDW_SANDBOX_FIRECRACKER_FAKE_EXEC")) or not _real_enabled():
+        if _truthy(firecracker_fake_exec_env()) or not _real_enabled():
             return self._run_fake(run_id, spec)
         # Real mode preflight
         errs = _preflight_errors()
