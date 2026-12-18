@@ -36,7 +36,7 @@ def _file(root: Path, name: str) -> Path:
 
 def anchor_hits(anchors: list[str], passages: list[str]) -> list[bool]:
     """Check literal phrases within individual excerpts, ignoring case and PDF whitespace."""
-    texts = [" ".join(text.casefold().split()) for text in passages]
+    texts = [" ".join(re.sub(r"<br\s*/?>", " ", text.casefold()).split()) for text in passages]
     return [any(" ".join(phrase.casefold().split()) in text for text in texts) for phrase in anchors]
 
 

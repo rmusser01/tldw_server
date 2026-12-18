@@ -491,3 +491,56 @@ async def test_scoped_vector_recovers_a_matching_paragraph_and_its_lead(scope):
     assert result[0].content == expected
     assert content[result[0].start_char:result[0].end_char] == expected
     assert result[0].metadata["page_spans"][0]["end_char"] == result[0].end_char
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", ["none", "section", "page", "stale", "not_scoped", "other", "wrong_columns"])
+async def test_owned_pdf_table_recovers_rows_within_verified_boundaries(limit):
+    header = "|Route|Fare|\n|---|---|\n"
+    hit = "|North|8|"
+    missing = "|South|6<br>weekdays|" if limit != "wrong_columns" else "|South|6|night|"
+    table = header + hit + "\n" + missing
+    content = "Schedule\n\n" + table + "\n\n|Other|15|" + " " * 300
+    db = OwnedParentReader(content, type="text" if limit == "other" else "pdf")
+    start = content.index(hit)
+    end = start + len(hit)
+    if limit == "page":
+        db.metadata["page_map"][0]["end_char"] = end
+        db.metadata["page_map"][1]["start_char"] = end
+    if limit == "stale":
+        db.metadata["page_map_content_hash"] = "stale"
+    doc = seed(content, start, end, chunk_type="table", section_start=start if limit == "section" else 0,
+               section_end=end if limit == "section" else len(content))
+    result, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                             finish_pdf_sentences=limit != "not_scoped")
+    expected = {"none": table, "page": header + hit, "wrong_columns": header + hit}.get(limit, hit)
+    row = result[0]
+    assert row.content == content[row.start_char:row.end_char] == expected
+    if expected != hit:
+        assert (row.metadata["matched_start_char"], row.metadata["matched_end_char"]) == (start, end)
+        assert row.metadata["page_spans"][0]["end_char"] == row.end_char
+
+
+@pytest.mark.asyncio
+async def test_table_row_budget_never_adds_a_fragment_or_leaks_a_second_table():
+    hit = "|tin|2|"
+    giant = "|ore|" + "n" * 2100 + "|"
+    content = giant + "\n" + hit + "\n|zinc|4|\n|New|Cost|\n|---|---|\n|lead|6|\n" + " " * 2500
+    doc = seed(content, content.index(hit), content.index(hit) + len(hit), chunk_type="table")
+    result, _ = await expand([doc], OwnedParentReader(content), enable_parent_expansion=False,
+                             verify_locations=True, finish_pdf_sentences=True)
+    assert result[0].content == hit + "\n|zinc|4|"
+
+
+@given(budget=st.integers(min_value=0, max_value=3500), size=st.integers(min_value=1, max_value=950))
+def test_table_neighbors_preserve_seed_and_respect_shared_character_budget(budget, size):
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _table_neighbors
+
+    line = "|a|" + "x" * size + "|"
+    text = "\n".join([line] * 19)
+    start = (len(line) + 1) * 9
+    end = start + len(line)
+    low, high = _table_neighbors(text, start, end, 0, len(text), [{"start_char": 0, "end_char": len(text)}], budget)
+    assert 0 <= low <= start < end <= high <= len(text)
+    assert start - low + high - end <= budget
+    assert all(item == line for item in text[low:high].splitlines())

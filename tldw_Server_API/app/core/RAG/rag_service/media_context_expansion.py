@@ -90,6 +90,63 @@ def _sentence_end(content: str, end: int, limit: int, page_map: list[dict[str, A
     return end + match.end()
 
 
+def _table_neighbors(content: str, start: int, end: int, lower: int, upper: int,
+                     pages: list[dict[str, Any]], budget: int) -> tuple[int, int]:
+    """Restore adjacent whole pipe rows around a verified table hit, within one page."""
+    page = next((p for p in pages if p["start_char"] <= start < end <= p["end_char"]), None)
+    if not page or budget <= 0:
+        return start, end
+    lower = max(lower, page["start_char"], start - min(800, budget))
+    upper = min(upper, page["end_char"], end + min(800, budget))
+    seed = content[start:end].strip().splitlines()
+    if not seed or not seed[0].strip().startswith("|"):
+        return start, end
+    columns = seed[0].count("|")
+
+    def row(line: str) -> bool:
+        return columns >= 3 and line.startswith("|") and line.endswith("|") and line.count("|") == columns
+
+    def separator(line: str) -> bool:
+        return row(line) and all(re.fullmatch(r"\s*:?-{3,}:?\s*", cell) for cell in line[1:-1].split("|"))
+
+    if not all(row(line.strip()) for line in seed):
+        return start, end
+    left, right = start, end
+    # A second header followed by a separator starts a new table, even without a blank line.
+    if not any(separator(line.strip()) for line in seed):
+        for _ in range(5):
+            if left <= lower or content[left - 1] != "\n":
+                break
+            pos = content.rfind("\n", lower, left - 1)
+            pos = pos + 1 if pos >= 0 else lower
+            line = content[pos:left - 1].strip()
+            if (pos and content[pos - 1] != "\n") or not row(line):
+                break
+            left = pos
+            if separator(line) and left > lower:
+                # Include the column names when they fit, and stop at the header.
+                pos = content.rfind("\n", lower, left - 1)
+                pos = pos + 1 if pos >= 0 else lower
+                if (not pos or content[pos - 1] == "\n") and row(content[pos:left - 1].strip()):
+                    left = pos
+                break
+    upper = min(upper, end + budget - (start - left))
+    for _ in range(5):
+        if right >= upper or content[right] != "\n":
+            break
+        pos = content.find("\n", right + 1, upper + 1)
+        if pos < 0:
+            if upper != len(content):
+                break
+            pos = upper
+        line = content[right + 1:pos].strip()
+        following = content[pos + 1:min(upper, pos + 801)].split("\n", 1)[0].strip()
+        if not row(line) or separator(following) or (separator(line) and right != end):
+            break
+        right = pos
+    return left, right
+
+
 def _context_terms(query: str) -> set[str]:
     """Identify substantive terms for expanding a clipped PDF vector hit."""
     return set(re.findall(r"\b\w{4,}\b", query.casefold())).difference({
@@ -176,7 +233,7 @@ async def expand_media_context(
     results. Hidden parents are removed; outdated excerpts remain unexpanded.
     Cancellation stops the worker before its next database read.
     Verification alone preserves the seed. Single-source search may additionally
-    finish a clipped vector sentence without opting into broader parent context.
+    complete a clipped sentence or recover whole nearby table rows.
     """
     stats = {
         "context_expanded_count": 0,
@@ -317,6 +374,14 @@ async def expand_media_context(
                 if cancelled.is_set():
                     break
                 if (finish_pdf_sentences and verify_locations and not enable_parent_expansion
+                        and not include_sibling_chunks and owner_metadata["type"] == "pdf"
+                        and metadata.get("chunk_type") == "table"):
+                    expanded_start, expanded_end = _table_neighbors(
+                        content, start, end, section_start if section_start is not None else 0,
+                        section_end if section_end is not None else len(content), page_map, neighbor_budget,
+                    )
+                    neighbor_budget -= start - expanded_start + expanded_end - end
+                elif (finish_pdf_sentences and verify_locations and not enable_parent_expansion
                         and not include_sibling_chunks and owner_metadata["type"] == "pdf"
                         and metadata.get("retrieval_method") == "vector"):
                     limit = section_end if section_end is not None and section_end >= end else len(content)

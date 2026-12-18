@@ -145,3 +145,9 @@ def test_anchor_audit_distinguishes_retrieval_from_selection_and_never_bridges_e
                       {"key": "m", "model": "x", "provider": "p"}, case)
     assert row["anchor_hits"] == {"retrieved": [True, True, False], "writer": [True, False, False]}
     assert not row["answer"] and row["supported"] is None
+
+
+def test_anchor_accounts_for_pdf_table_line_breaks_without_joining_cells():
+    from Helper_Scripts.Evals.pdf_corpus import anchor_hits
+
+    assert anchor_hits(["two days", "days later"], ["|two<br />days|later|"]) == [True, False]
