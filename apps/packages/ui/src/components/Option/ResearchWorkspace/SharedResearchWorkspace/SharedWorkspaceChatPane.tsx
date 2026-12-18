@@ -94,9 +94,13 @@ export const SharedWorkspaceChatPane: React.FC<
   )
   const messagesEndRef = React.useRef<HTMLDivElement>(null)
   const messagesScrollRef = React.useRef<HTMLDivElement>(null)
+  const showOlderRef = React.useRef<HTMLButtonElement>(null)
+  const composerRef = React.useRef<HTMLTextAreaElement>(null)
+  const [loadingHistory, setLoadingHistory] = React.useState(false)
   const historyAnchorRef = React.useRef<{
-    messageId: string
+    first: HTMLElement | null
     top: number
+    moveFocus: boolean
   } | null>(null)
   const [renderWindowLimit, setRenderWindowLimit] = React.useState(
     SHARED_WORKSPACE_CHAT_RENDER_WINDOW
@@ -351,26 +355,38 @@ export const SharedWorkspaceChatPane: React.FC<
   React.useLayoutEffect(() => {
     const anchor = historyAnchorRef.current
     const scroll = messagesScrollRef.current
-    if (!anchor || !scroll) return
-    const anchoredMessage = scroll.querySelector<HTMLElement>(
-      `[data-message-id="${CSS.escape(anchor.messageId)}"]`
-    )
-    if (!anchoredMessage) return
-    scroll.scrollTop += anchoredMessage.getBoundingClientRect().top - anchor.top
+    if (loadingHistory || !anchor || !scroll) return
     historyAnchorRef.current = null
-  }, [state.messages])
+    if (state.errors.history) return
 
-  const loadOlderHistory = async () => {
-    const scroll = messagesScrollRef.current
-    const anchor = scroll?.querySelector<HTMLElement>("[data-message-id]")
-    const messageId = anchor?.dataset.messageId
-    if (anchor && messageId) {
-      historyAnchorRef.current = {
-        messageId,
-        top: anchor.getBoundingClientRect().top
-      }
+    const { first, moveFocus } = anchor
+    if (first && scroll.contains(first)) {
+      scroll.scrollTop += first.getBoundingClientRect().top - anchor.top
     }
-    await controller.loadOlderHistory()
+    if (moveFocus) {
+      // Read backward from the previous boundary, or reveal a capped page first.
+      const older = first?.previousElementSibling
+      const target = older instanceof HTMLElement
+        ? older
+        : showOlderRef.current ?? scroll.querySelector<HTMLElement>("[data-message-id]") ?? composerRef.current
+      target?.focus()
+    }
+  }, [loadingHistory, state.errors.history, state.messages])
+
+  const loadOlderHistory = async (button: HTMLButtonElement) => {
+    if (loadingHistory || historyAnchorRef.current) return
+    const first = messagesScrollRef.current?.querySelector<HTMLElement>("[data-message-id]") ?? null
+    historyAnchorRef.current = {
+      first,
+      top: first?.getBoundingClientRect().top ?? 0,
+      moveFocus: button === button.ownerDocument.activeElement
+    }
+    setLoadingHistory(true)
+    try {
+      await controller.loadOlderHistory()
+    } finally {
+      setLoadingHistory(false)
+    }
   }
 
   const submit = async () => {
@@ -441,32 +457,31 @@ export const SharedWorkspaceChatPane: React.FC<
         className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5"
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
-          {state.errors.history ? (
+          {state.errors.history || state.nextBefore ? (
             <div className="mx-auto flex max-w-xl flex-wrap items-center justify-center gap-2 text-caption text-danger">
-              <span role={announce ? undefined : "alert"}>{historyError}</span>
+              {state.errors.history && (
+                <span role={announce ? undefined : "alert"}>{historyError}</span>
+              )}
               <button
                 type="button"
-                onClick={() => void loadOlderHistory()}
-                className="min-h-10 rounded-lg [@media(hover:none)]:min-h-11 px-3 font-medium text-primary outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus"
+                aria-busy={loadingHistory || undefined}
+                aria-disabled={loadingHistory || undefined}
+                onBlur={() => {
+                  // A reader who moved away during the request owns the new scroll position.
+                  historyAnchorRef.current = null
+                }}
+                onClick={(event) => void loadOlderHistory(event.currentTarget)}
+                className="min-h-10 rounded-lg [@media(hover:none)]:min-h-11 px-3 font-medium text-primary outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus aria-disabled:cursor-wait"
               >
-                {t("sharedWorkspace.retryOlder", "Retry older messages")}
+                {state.errors.history
+                  ? t("sharedWorkspace.retryOlder", "Retry older messages")
+                  : t("sharedWorkspace.loadOlder", "Load older messages")}
               </button>
             </div>
-          ) : state.nextBefore ? (
-            <button
-              type="button"
-              onClick={() => void loadOlderHistory()}
-              className="mx-auto min-h-10 rounded-lg [@media(hover:none)]:min-h-11 px-3 text-caption font-medium text-primary outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus"
-              aria-label={t(
-                "sharedWorkspace.loadOlder",
-                "Load older messages"
-              )}
-            >
-              {t("sharedWorkspace.loadOlder", "Load older messages")}
-            </button>
           ) : null}
           {hiddenOlderMessageCount > 0 ? (
             <button
+              ref={showOlderRef}
               type="button"
               onClick={() =>
                 setRenderWindowLimit(
@@ -592,6 +607,7 @@ export const SharedWorkspaceChatPane: React.FC<
                 )}
               </span>
               <textarea
+                ref={composerRef}
                 aria-label={t(
                   "sharedWorkspace.composerLabel",
                   "Ask about shared sources"
