@@ -2,6 +2,7 @@ import React from "react"
 import { Link, useNavigate } from "react-router-dom"
 import { Loader2, Send } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
 import { ChatTranscriptLog, ChatTranscriptTurn } from "@/components/Common/ChatTranscriptLog"
 import { ChatModelSelectorDropdown } from "@/components/Option/Playground/ChatModelSelectorDropdown"
 import { useOptionalAnnounce } from "@/hooks/useAnnounce"
@@ -108,6 +109,7 @@ export const SharedWorkspaceChatPane: React.FC<
     state.messages.length,
     renderWindowLimit
   )
+  const transcriptId = useTranscriptSkipTarget(visibleMessageCount > 0)
   const visibleMessages = React.useMemo(
     () => state.messages.slice(state.messages.length - visibleMessageCount),
     [state.messages, visibleMessageCount]
@@ -383,7 +385,7 @@ export const SharedWorkspaceChatPane: React.FC<
     <section
       data-testid="shared-workspace-chat-pane"
       aria-labelledby="shared-workspace-chat-heading"
-      className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-bg [overflow-wrap:anywhere]"
+      className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-bg [overflow-wrap:anywhere]"
     >
       <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1">
         <div className="min-w-0">
@@ -468,6 +470,7 @@ export const SharedWorkspaceChatPane: React.FC<
             </button>
           ) : null}
           <ChatTranscriptLog
+            id={transcriptId}
             label={t("sharedWorkspace.messagesLabel", "Shared workspace messages")}
             messages={visibleMessages}
             isStreaming={false}
@@ -478,6 +481,7 @@ export const SharedWorkspaceChatPane: React.FC<
             {visibleMessages.map((message, index) => (
               <ChatTranscriptTurn
                 as="article"
+                speakerHeading="h3"
                 position={hiddenOlderMessageCount + index + 1}
                 total={state.messages.length}
                 message={{
@@ -494,7 +498,7 @@ export const SharedWorkspaceChatPane: React.FC<
                     : "min-w-0 max-w-[min(100%,72ch)] border-b border-border px-1 py-3"
                 }
               >
-                <SharedWorkspaceSafeMarkdown content={message.content} />
+                <SharedWorkspaceSafeMarkdown inChat content={message.content} />
                 {message.citations.length ? (
                   <div className="mt-3 grid min-w-0 gap-2">
                     {message.citations.map((citation, index) => (

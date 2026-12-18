@@ -5,6 +5,7 @@ import { formatChatMessageAuthorName, usableReplyModel } from "@/utils/chat-mode
 import { smoothScrollBehavior } from "@/utils/reduced-motion"
 
 type Props = {
+  id?: string
   messages: readonly unknown[]
   label: string
   isStreaming: boolean
@@ -35,7 +36,7 @@ const navigateTurns = (event: React.KeyboardEvent<HTMLDivElement>) => {
   if (target instanceof HTMLElement) target.focus()
 }
 
-export const ChatTranscriptLog = ({ label, messages, isStreaming, stored = false, live = "polite", preserveScroll = false, className, children }: Props) => {
+export const ChatTranscriptLog = ({ id, label, messages, isStreaming, stored = false, live = "polite", preserveScroll = false, className, children }: Props) => {
   const transcript = useRef<HTMLDivElement>(null)
   const populated = messages.length > 0
 
@@ -47,6 +48,7 @@ export const ChatTranscriptLog = ({ label, messages, isStreaming, stored = false
 
   return (
     <div
+      id={id}
       ref={transcript}
       className={`${className} focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus`}
       role={stored ? "region" : "log"}
@@ -64,6 +66,7 @@ export const ChatTranscriptLog = ({ label, messages, isStreaming, stored = false
 
 type TurnProps = {
   as?: "div" | "article"
+  speakerHeading?: "h2" | "h3"
   message: { timestamp: number } & (
     | { role: "user" | "assistant"; model?: string | null }
     | { speaker: string }
@@ -75,7 +78,7 @@ type TurnProps = {
   "data-testid"?: string
 }
 
-export function ChatTranscriptTurn({ as: Turn = "div", message, position, total, className, children, ...props }: TurnProps) {
+export function ChatTranscriptTurn({ as: Turn = "div", speakerHeading: Heading = "h2", message, position, total, className, children, ...props }: TurnProps) {
   const { t } = useTranslation(["option", "common", "playground"])
   let speaker: string
   if ("speaker" in message) {
@@ -105,7 +108,7 @@ export function ChatTranscriptTurn({ as: Turn = "div", message, position, total,
       role={Turn === "article" ? undefined : "article"}
       tabIndex={-1}
       aria-label={`${heading}, ${turnPosition}`}>
-      <h2 className="sr-only">{heading}</h2>
+      <Heading className="sr-only">{heading}</Heading>
       {children}
     </Turn>
   )

@@ -50,6 +50,15 @@ describe("SharedWorkspaceSafeMarkdown", () => {
     expect(screen.getByRole("button")).toHaveTextContent("Source and https://example.test/quote")
   })
 
+  it("keeps preview headings and omits headings from citation button text", () => {
+    const content = "# Summary"
+    const { rerender } = render(<SharedWorkspaceSafeMarkdown content={content} />)
+    expect(screen.getByRole("heading", { level: 3, name: "Summary" })).toBeVisible()
+    rerender(<SharedWorkspaceSafeMarkdown compact content={content} />)
+    expect(screen.queryByRole("heading")).toBeNull()
+    expect(screen.getByText("Summary")).toBeVisible()
+  })
+
   it("renders fenced code as inert preformatted text without executable controls or external images", () => {
     render(
       <SharedWorkspaceSafeMarkdown

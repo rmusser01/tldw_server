@@ -1,6 +1,7 @@
 import React from "react"
 import { Link } from "react-router-dom"
 import { useTranslation } from "react-i18next"
+import { ChatTranscriptNavigation } from "@/components/Common/ChatTranscriptNavigation"
 import { useMobile } from "@/hooks/useMediaQuery"
 import { SharedWorkspaceChatPane } from "./SharedWorkspaceChatPane"
 import { SharedWorkspaceHeader } from "./SharedWorkspaceHeader"
@@ -202,18 +203,20 @@ const LoadedSharedWorkspace: React.FC<{ shareId: number }> = ({ shareId }) => {
             role="tabpanel"
             aria-labelledby="shared-workspace-chat-tab"
             hidden={activePane !== "chat"}
-            className="min-h-0 min-w-0 flex-1 overflow-hidden"
+            className="relative min-h-0 min-w-0 flex-1 overflow-hidden"
           >
-            {chatPane}
+            <ChatTranscriptNavigation>{chatPane}</ChatTranscriptNavigation>
           </section>
         </div>
       ) : (
         <div
           data-testid="shared-workspace-desktop-grid"
-          className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(18rem,0.72fr)_minmax(0,1.28fr)] overflow-hidden"
+          className="relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(18rem,0.72fr)_minmax(0,1.28fr)] overflow-hidden"
         >
-          {sourcesPane}
-          {chatPane}
+          <ChatTranscriptNavigation>
+            {sourcesPane}
+            {chatPane}
+          </ChatTranscriptNavigation>
         </div>
       )}
 

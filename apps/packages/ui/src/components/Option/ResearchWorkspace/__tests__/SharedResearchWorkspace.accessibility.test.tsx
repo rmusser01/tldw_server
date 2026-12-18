@@ -101,6 +101,44 @@ describe("SharedResearchWorkspace accessibility", () => {
     expect(screen.getByRole("log", { name: "Shared workspace messages" })).toBeInTheDocument()
   })
 
+  it("skips to the active mobile log and nests message headings under the speaker", async () => {
+    const user = userEvent.setup()
+    const bootstrap = buildBootstrap()
+    bootstrap.conversation.messages[0].content = "# Summary\n\n## Evidence\n\n### Detail"
+    api.bootstrap.mockResolvedValue(bootstrap)
+    renderWorkspace()
+    const tab = await screen.findByRole("tab", { name: "Chat" })
+    expect(screen.queryByRole("link", { name: "Skip to messages" })).toBeNull()
+    await user.click(tab)
+    await user.tab()
+    expect(screen.getByRole("link", { name: "Skip to messages" })).toHaveFocus()
+    await user.keyboard("{Enter}")
+    expect(screen.getByRole("log")).toHaveFocus()
+    expect(screen.getByRole("heading", { level: 2, name: "Chat" })).toBeVisible()
+    expect(screen.getByRole("heading", { level: 3, name: /Assistant/ })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { level: 4, name: "Summary" })).toBeVisible()
+    expect(screen.getByRole("heading", { level: 5, name: "Evidence" })).toBeVisible()
+    expect(screen.getByRole("heading", { level: 6, name: "Detail" })).toBeVisible()
+  })
+
+  it("registers the desktop skip link only once a message arrives", async () => {
+    window.innerWidth = 1440
+    const bootstrap = buildBootstrap()
+    bootstrap.conversation.messages = []
+    bootstrap.conversation.next_before = null
+    api.bootstrap.mockResolvedValue(bootstrap)
+    renderWorkspace()
+    const composer = await screen.findByLabelText("Ask about shared sources")
+    expect(screen.queryByRole("link", { name: "Skip to messages" })).toBeNull()
+    fireEvent.change(composer, { target: { value: "Explain" } })
+    fireEvent.click(screen.getByRole("button", { name: "Ask shared workspace" }))
+    const skip = await screen.findByRole("link", { name: "Skip to messages" })
+    expect(skip.compareDocumentPosition(screen.getByTestId("shared-workspace-sources-pane")) &
+      Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(skip)
+    expect(screen.getByRole("log")).toHaveFocus()
+  })
+
   it("keeps pagination outside keyboard-navigable, named transcript turns", async () => {
     const user = userEvent.setup()
     renderWorkspace()
