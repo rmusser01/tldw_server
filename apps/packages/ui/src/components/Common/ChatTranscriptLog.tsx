@@ -10,6 +10,8 @@ type Props = {
   isStreaming: boolean
   /** Stored history opens at the beginning and must not announce the entire transcript. */
   stored?: boolean
+  /** A refreshed snapshot must not move someone reading earlier messages. */
+  preserveScroll?: boolean
   className: string
   children: React.ReactNode
 }
@@ -31,15 +33,15 @@ const navigateTurns = (event: React.KeyboardEvent<HTMLDivElement>) => {
   if (target instanceof HTMLElement) target.focus()
 }
 
-export const ChatTranscriptLog = ({ label, messages, isStreaming, stored = false, className, children }: Props) => {
+export const ChatTranscriptLog = ({ label, messages, isStreaming, stored = false, preserveScroll = false, className, children }: Props) => {
   const transcript = useRef<HTMLDivElement>(null)
   const populated = messages.length > 0
 
   useEffect(() => {
     const log = transcript.current
-    if (stored || !log || !messages.length || log.contains(log.ownerDocument.activeElement)) return
+    if (stored || preserveScroll || !log || !messages.length || log.contains(log.ownerDocument.activeElement)) return
     log.scrollTo?.({ top: log.scrollHeight, behavior: smoothScrollBehavior() })
-  }, [messages, isStreaming, stored])
+  }, [messages, isStreaming, stored, preserveScroll])
 
   return (
     <div

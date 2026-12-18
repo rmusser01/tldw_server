@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
   waitFor
 } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
@@ -12,7 +13,10 @@ import { BuddyInteraction } from "../BuddyInteraction"
 import type { BuddyConversationSummary } from "@/services/buddies"
 const mocks = vi.hoisted(() => ({
   locale: "en-US",
-  t: (_key: string, options: { defaultValue: string }) => options.defaultValue,
+  t: (_key: string, options: { defaultValue: string } | string, values: Record<string, string> = {}) =>
+    typeof options === "string"
+      ? options.replace(/{{(\w+)}}/g, (_, key) => values[key])
+      : options.defaultValue,
   getBuddyAttachment: vi.fn(),
   listBuddyTurns: vi.fn(),
   listBuddyActivity: vi.fn(),
@@ -93,6 +97,101 @@ beforeEach(() => {
   })
 })
 afterEach(cleanup)
+it("navigates only visible messages and names the model that answered", async () => {
+  mocks.readBuddyConversation.mockResolvedValue({
+    conversation: first,
+    replySettings: { provider: "openai", model: "next-model" },
+    messages: [
+      { id: "setup", role: "system", content: "Hidden instructions" },
+      { id: "u", role: "user", content: "Question", created_at: "bad date" },
+      { id: "a", role: "assistant", content: "Answer", created_at: "2026-09-08T17:00:00Z",
+        metadata_extra: { model_id: "openai:earlier-model" } }
+    ]
+  })
+  const { rerender } = render(<BuddyInteraction {...props} />)
+  await screen.findByText("Answer")
+  const log = screen.getByRole("log", { name: "Chat history: Research one" })
+  expect(log).toHaveAttribute("tabindex", "0")
+  expect(log).toHaveAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown")
+  expect(log).toHaveAttribute("aria-relevant", "additions")
+  expect(log).not.toHaveTextContent(/Hidden instructions|Invalid Date|next-model|openai:/)
+  expect(within(log).getAllByRole("heading", { level: 2 })).toHaveLength(2)
+  const [question, answer] = within(log).getAllByRole("article")
+  expect(question).toHaveAccessibleName("You, Chat item 1 of 2")
+  expect(answer).toHaveAccessibleName(/Reply from Assistant.*earlier-model.*2 of 2/)
+  log.focus()
+  fireEvent.keyDown(log, { altKey: true, key: "ArrowDown" })
+  expect(question).toHaveFocus()
+  fireEvent.keyDown(question, { altKey: true, key: "ArrowDown" })
+  expect(answer).toHaveFocus()
+  rerender(<BuddyInteraction {...props} conversations={[first, second]} />)
+  await waitFor(() => expect(mocks.readBuddyConversation).toHaveBeenCalledTimes(2))
+  expect(answer).toHaveFocus()
+  fireEvent.keyDown(answer, { altKey: true, key: "ArrowUp" })
+  expect(question).toHaveFocus()
+})
+
+it("keeps the reading position during a background refresh even when the editor has focus", async () => {
+  const { rerender } = render(<BuddyInteraction {...props} />)
+  const log = await screen.findByRole("log")
+  const scroll = vi.fn()
+  log.scrollTo = scroll
+  const draft = screen.getByLabelText("Reply to Research one")
+  draft.focus()
+  mocks.readBuddyConversation.mockResolvedValue({
+    conversation: first,
+    messages: [{ id: "result", role: "assistant", content: "Updated reply", created_at: "2026-09-08" }]
+  })
+  rerender(<BuddyInteraction {...props} conversations={[first, second]} />)
+  await screen.findByText("Updated reply")
+  expect(screen.getByRole("log")).toBe(log)
+  expect(scroll).not.toHaveBeenCalled()
+  expect(draft).toHaveFocus()
+})
+
+it("keeps a system-only chat out of keyboard navigation", async () => {
+  mocks.readBuddyConversation.mockResolvedValue({
+    conversation: first, messages: [{ id: "system", role: "system", content: "Hidden instructions" }]
+  })
+  render(<BuddyInteraction {...props} />)
+  await waitFor(() => expect(mocks.readBuddyConversation).toHaveBeenCalled())
+  const log = await screen.findByRole("log")
+  expect(log).toHaveTextContent("No messages loaded yet.")
+  expect(log).not.toHaveAttribute("tabindex")
+  expect(log).not.toHaveAttribute("aria-keyshortcuts")
+})
+
+it("keeps failed reply diagnostics out of the panel", async () => {
+  mocks.listBuddyTurns.mockResolvedValue({ turns: [{
+    id: "failed", status: "failed", conversation_id: "one", conversation_title: first.title,
+    error_code: "provider_internal_secret"
+  }] })
+  render(<BuddyInteraction {...props} />)
+  const status = await screen.findByText(/The reply did not complete/)
+  expect(status).not.toHaveTextContent(/provider|secret/)
+})
+
+it("explains stop and mark-read failures without reading raw service errors", async () => {
+  mocks.listBuddyTurns.mockResolvedValue({ turns: [{
+    id: "run", status: "running", conversation_id: "one", conversation_title: first.title
+  }] })
+  mocks.listBuddyActivity.mockResolvedValue({ items: [{
+    conversation_id: "one", title: first.title, result: { id: "r1" }, acknowledged: false
+  }] })
+  mocks.stopBuddyTurn.mockRejectedValueOnce({ status: 403, message: "private detail" })
+  mocks.acknowledgeBuddyResult.mockRejectedValueOnce(new Error("request_config_scope_changed"))
+  render(<BuddyInteraction {...props} />)
+  fireEvent.click(await screen.findByRole("button", { name: "Stop" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Could not confirm that the reply stopped. Your account does not have permission for this action."
+  )
+  fireEvent.click(screen.getByRole("button", { name: "Mark read" }))
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(
+    "Could not mark the reply as read. The active server or account changed."
+  ))
+  expect(screen.getByRole("alert")).not.toHaveTextContent(/private detail|request_config_scope_changed/)
+})
+
 it("keeps hidden Buddy activity and turn polling failures local", async () => {
   render(<BuddyInteraction {...props} visible={false} />)
   const quiet = { suppressBackendUnavailableEvent: true }
@@ -197,7 +296,7 @@ it("presents a saved chat failure without its encoded envelope or diagnostic det
   render(<BuddyInteraction {...props} />)
   await screen.findByText("The reply timed out. Try again in a moment.")
   const history = screen.getByRole("log", {
-    name: "Conversation history: Research one"
+    name: "Chat history: Research one"
   })
   expect(history).not.toHaveTextContent("__tldw_error__:")
   expect(history).not.toHaveTextContent("Internal upstream timeout diagnostic")
@@ -232,7 +331,8 @@ it("preserves an ambiguous send's request identity on retry", async () => {
     target: { value: "Explain this" }
   })
   fireEvent.click(screen.getByRole("button", { name: "Send" }))
-  await screen.findByText("Acceptance response lost")
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not confirm your reply. Your draft is still here.")
+  expect(screen.queryByText("Acceptance response lost")).toBeNull()
   expect(screen.getByLabelText("Reply to Research one")).toHaveValue("Explain this")
   fireEvent.click(await screen.findByRole("button", { name: "Send" }))
   await waitFor(() => expect(mocks.acceptBuddyTurn).toHaveBeenCalledTimes(2))
@@ -244,14 +344,15 @@ it("preserves an ambiguous send's request identity on retry", async () => {
 it("hides stale content on access failure and clears the fetch error after recovery", async () => {
   const { rerender } = render(<BuddyInteraction {...props} />)
   await screen.findByText("Only belongs to one")
-  mocks.getBuddyAttachment.mockRejectedValue(new Error("Access unavailable"))
+  mocks.getBuddyAttachment.mockRejectedValue(new Error("request_config_scope_changed"))
   rerender(<BuddyInteraction {...props} conversations={[first, second]} />)
-  await screen.findByText("Access unavailable")
+  expect(await screen.findByRole("alert")).toHaveTextContent("The active server or account changed.")
+  expect(screen.queryByText("request_config_scope_changed")).toBeNull()
   expect(screen.queryByText("Only belongs to one")).not.toBeInTheDocument()
   mocks.getBuddyAttachment.mockResolvedValue({ version: 1, attachment })
   rerender(<BuddyInteraction {...props} conversations={[first, second]} />)
   await screen.findByText("Only belongs to one")
-  expect(screen.queryByText("Access unavailable")).not.toBeInTheDocument()
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument()
 })
 
 it("reads a newly arrived assistant failure with its conversation title and friendly text only", async () => {
