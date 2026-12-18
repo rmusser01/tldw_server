@@ -63,7 +63,8 @@ def test_cast_generation_and_manifest(cast_service):
         )
     manifest = service.build_manifest(pack.id).model_dump()
     assert manifest["schema_version"] == "vn_asset_manifest.v2"
-    assert {x["member_key"] for x in manifest["missing_required"]} == {"lead", "guest"}
+    assert {x["member_key"] for x in manifest["missing_required"] if "member_key" in x} == {"lead", "guest"}
+    assert any("member_key" not in row for row in manifest["missing_required"])
     directive = {"asset_type": "sprite", "labels": {"emotion": "happy"}}
     assert not resolve_visual_directive(manifest, directive, seed="test").applied
     for key, position in (("lead", "left"), ("guest", "right")):
@@ -135,3 +136,28 @@ def test_cast_invalid_binding(cast_service):
     for cast in ({"lead": lead, "guest": lead}, {"lead": guest, "guest": lead}):
         with pytest.raises(ValueError, match="invalid_pack_cast"):
             service.create_pack(VNAssetPackCreate(title="Bad", primary_character_id=lead, cast=cast))
+
+
+def test_cast_custom_slots_are_unique_and_required_slots_protected(cast_service):
+    """Custom and generated sprites share a single identity space."""
+    from tldw_Server_API.app.core.VN_Assets.vn_asset_schemas import VNAssetSlotCreate
+
+    service, (lead, guest) = cast_service
+    pack = service.create_pack(
+        VNAssetPackCreate(title="Cast", primary_character_id=lead, cast={"lead": lead, "guest": guest})
+    )
+    request = VNAssetSlotCreate(
+        asset_type="sprite", slot_key="custom", labels={"member_key": "guest", "emotion": "happy", "pose": "standing"}
+    )
+    with pytest.raises(ValueError, match="invalid_cast_neutral_slot"):
+        service.create_slot(pack.id, request.model_copy(update={"labels": {**request.labels, "emotion": "neutral"}}))
+    slot = service.create_slot(pack.id, request)
+    with pytest.raises(ValueError, match="duplicate_cast_sprite"):
+        service.create_slot(pack.id, request.model_copy(update={"slot_key": "other"}))
+    with pytest.raises(ValueError, match="duplicate_cast_sprite"):
+        service.apply_matrix(pack.id, "starter", {})
+    assert len(service.list_slots(pack.id)) == 1
+    with pytest.raises(ValueError, match="required_cast_slot"):
+        service.delete_slot(pack.id, slot.id)
+    with pytest.raises(ValueError, match="required_cast_slot"):
+        service.update_slot(slot.id, VNAssetSlotUpdate(required_for_runtime=False))

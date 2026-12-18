@@ -745,7 +745,7 @@ export default function VNPlayWorkspace({
                       <p className="text-xs uppercase tracking-normal text-text-muted">Selected session</p>
                       <p className="font-medium">Selected session: {selectedSession.title}</p>
                     </div>
-                    <SceneStage events={events} sceneState={sceneState} showDialogue={false} />
+                    <SceneStage key={selectedSession.id} events={events} sceneState={sceneState} showDialogue={false} />
                     <DialoguePanel
                       events={events}
                       mode={selectedSession.mode}

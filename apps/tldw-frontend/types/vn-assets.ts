@@ -180,7 +180,7 @@ export interface VNAssetReadiness {
 
 export interface VNAssetManifest {
   member_keys?: string[];
-  missing_required?: Array<{ member_key: string; slot_key: string; reason: string }>;
+  missing_required?: Array<{ member_key?: string; slot_key: string; reason: string }>;
   schema_version: string;
   pack_id: number;
   title: string;

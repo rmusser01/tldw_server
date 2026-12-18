@@ -142,11 +142,16 @@ def build_manifest(
         )
         present = {slot.slot_key for slot in slot_by_id.values()}
         covered = {(sprite["member_key"], sprite["slot_key"]) for sprite in assets["sprites"]}
+        emitted = {item["slot_id"] for collection in assets.values() for item in collection}
         cast_fields = {
             "member_keys": ["lead", "guest"],
             "missing_required": [
                 {"member_key": key, "slot_key": slot, "reason": "no_approved_item" if slot in present else "missing_slot"}
                 for key, slot in sorted(required - covered)
+            ] + [
+                {"slot_key": slot.slot_key, "reason": "no_approved_item"}
+                for slot in slot_by_id.values()
+                if slot.asset_type != ASSET_TYPE_SPRITE and slot.required_for_runtime and slot.id not in emitted
             ],
         }
     return {

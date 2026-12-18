@@ -269,8 +269,8 @@ it('uses only paired uploaded or estimated maps for motion and drops stale depth
 it('keeps cast positions and the last loaded pose through a superseded or broken request', () => {
   const lead = { member_key: 'lead', stage_position: 'left', content_url: '/lead.png' };
   const guest = { member_key: 'guest', stage_position: 'right', content_url: '/guest.png' };
-  const scene = (url: string) => <SceneStage events={[]} sceneState={{
-    scene_version: 1, active_sprites: [guest, { ...lead, content_url: url }],
+  const scene = (url: string, session_id = 1) => <SceneStage events={[]} sceneState={{
+    scene_version: 1, session_id, active_sprites: [guest, { ...lead, content_url: url }],
   }} />;
   const { container, rerender } = render(scene('/lead.png'));
   const left = container.querySelector('[data-stage-position="left"]');
@@ -288,4 +288,7 @@ it('keeps cast positions and the last loaded pose through a superseded or broken
   fireEvent.load(left!.querySelector('img[src="/happy.png"]')!);
   expect(left!.querySelector('img[src="/happy.png"]')).toHaveAttribute('data-scene-asset-loaded');
   expect(container.querySelector('[data-stage-position="right"] img')).toBe(right);
+  rerender(scene('/other.png', 2));
+  fireEvent.error(container.querySelector('img[src="/other.png"]')!);
+  expect(container.querySelector('img[src="/happy.png"]')).toBeNull();
 });

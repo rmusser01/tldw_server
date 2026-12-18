@@ -1631,6 +1631,19 @@ class VNAssetPacksRepository:
         status: str = "planned",
         last_error: str | None = None,
     ) -> int:
+        if asset_type == "sprite" and labels and "member_key" in labels:
+            # Check inside the same transaction for custom slots and starter matrices.
+            dimensions = ("member_key", "emotion", "pose", "action")
+            rows = conn.execute(
+                """SELECT s.labels_json FROM vn_asset_slots s
+                   JOIN vn_asset_packs p ON p.id = s.pack_id
+                   WHERE s.pack_id = ? AND s.asset_type = 'sprite' AND p.cast_json IS NOT NULL""",
+                (pack_id,),
+            )
+            for row in rows:
+                existing = json.loads(row[0])
+                if all(existing.get(key) == labels.get(key) for key in dimensions):
+                    raise ValueError("duplicate_cast_sprite")
         cursor = conn.execute(
             """
             INSERT INTO vn_asset_slots (

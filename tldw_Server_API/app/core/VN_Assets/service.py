@@ -345,11 +345,13 @@ class VNAssetPackService:
         pack = self._require_pack(pack_id)
         if read_cast(pack):
             member, _ = slot_actor(pack, {"asset_type": request.asset_type, "labels_json": json.dumps(request.labels)})
-            if request.slot_key in {"sprite.lead.neutral", "sprite.guest.neutral"} and (
-                request.slot_key != f"sprite.{member}.neutral" or not request.required_for_runtime
-                or request.labels.get("emotion") != "neutral" or request.labels.get("pose") != "standing"
-            ):
-                raise ValueError("invalid_cast_neutral_slot")
+            neutral = (
+                member is not None and request.labels.get("emotion") == "neutral"
+                and request.labels.get("pose") == "standing" and request.labels.get("action") is None
+            )
+            if neutral or request.slot_key in {"sprite.lead.neutral", "sprite.guest.neutral"}:
+                if not neutral or request.slot_key != f"sprite.{member}.neutral" or not request.required_for_runtime:
+                    raise ValueError("invalid_cast_neutral_slot")
         if request.depends_on_slot_id is not None:
             self._require_slot_in_pack(pack_id, request.depends_on_slot_id)
         self._enforce_item_limit(self._planned_output_count(pack_id) + request.variant_count)
@@ -393,7 +395,7 @@ class VNAssetPackService:
         fields = request.model_dump(exclude_unset=True)
         pack_id = int(slot["pack_id"])
         if {"labels", "asset_type", "slot_key", "required_for_runtime"} & fields.keys() and read_cast(self._require_pack(pack_id)):
-            if slot["slot_key"] in {"sprite.lead.neutral", "sprite.guest.neutral"} and not fields.get("required_for_runtime", True):
+            if slot["required_for_runtime"] and not fields.get("required_for_runtime", True):
                 raise ValueError("required_cast_slot")
             if fields.get("asset_type", slot["asset_type"]) != slot["asset_type"]:
                 raise ValueError("immutable_cast_slot")
@@ -427,7 +429,7 @@ class VNAssetPackService:
 
     def delete_slot(self, pack_id: int, slot_id: int) -> None:
         slot = self._require_slot_in_pack(pack_id, slot_id)
-        if slot["slot_key"] in {"sprite.lead.neutral", "sprite.guest.neutral"} and read_cast(self._require_pack(pack_id)):
+        if slot["required_for_runtime"] and read_cast(self._require_pack(pack_id)):
             raise ValueError("required_cast_slot")
         if any(
             int(row["depends_on_slot_id"] or 0) == slot_id

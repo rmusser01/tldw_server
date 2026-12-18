@@ -945,8 +945,7 @@ class VNPlayService:
                 for sprite in _list_of_dicts(enriched.get("active_sprite_items"))
                 if _is_embedded_scene_asset(sprite)
             ]
-            if active_sprites:
-                enriched["active_sprites"] = active_sprites
+            enriched["active_sprites"] = active_sprites
             return enriched
 
         items_by_id = _manifest_items_by_id(manifest)
@@ -974,6 +973,11 @@ class VNPlayService:
             item_id = sprite.get("item_id")
             if isinstance(item_id, int) and item_id in items_by_id:
                 active_sprites.append(items_by_id[item_id])
+            else:
+                enriched["warnings"] = [
+                    *(enriched.get("warnings") or []),
+                    {"code": "scene_asset_enrichment_failed", "reason": "sprite_unavailable"},
+                ]
         enriched["active_sprites"] = active_sprites
         return enriched
 

@@ -176,7 +176,7 @@ export default function SceneStage({ events, sceneState, showDialogue = true }: 
             if (typeof member === 'string' && (position === 'left' || position === 'right')) {
               return (
                 <CastSprite
-                  key={member}
+                  key={JSON.stringify([sceneState.session_id, member])}
                   position={position}
                   alt={`Character sprite ${member}: ${assetLabel(sprite) ?? member}`}
                   url={url}

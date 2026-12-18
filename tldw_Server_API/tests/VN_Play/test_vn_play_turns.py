@@ -1903,6 +1903,7 @@ async def test_scene_enrichment_omits_sprites_missing_from_approved_manifest(
     assert state is not None
     assert state["active_sprite_items"][0]["item_id"] == sprite_item_id
     assert state["active_sprites"] == []
+    assert state["warnings"][-1]["reason"] == "sprite_unavailable"
 
 
 def test_scene_enrichment_warning_uses_safe_error_type(
@@ -1923,6 +1924,9 @@ def test_scene_enrichment_warning_uses_safe_error_type(
         seed="seed-1",
     )
 
+    snapshot = {"active_sprite_items": [{"item_id": 99999, "content_url": "/withdrawn.png"}]}
+    monkeypatch.setattr(service.repo, "get_scene_state", lambda *args, **kwargs: snapshot)
+
     def fail_manifest(self: VNAssetPackService, requested_pack_id: int) -> object:
         raise RuntimeError("/private/path/secret.db")
 
@@ -1931,6 +1935,7 @@ def test_scene_enrichment_warning_uses_safe_error_type(
     state = service.get_enriched_scene_state(session.id)
 
     assert state is not None
+    assert state["active_sprites"] == []
     assert state["warnings"][0]["reason"] == "manifest_unavailable"
     assert state["warnings"][0]["error_type"] == "RuntimeError"
     assert "error" not in state["warnings"][0]
