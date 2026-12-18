@@ -459,6 +459,24 @@ describe("sidepanel chat handoff import", () => {
     expect(displayed.importedContext).toBe(importedPageContext)
   })
 
+  it("clips literal page selections at a complete character", () => {
+    const prefix = "<div> **literal** ".padEnd(119, "x")
+    const context: SidepanelChatHandoffPageContext = {
+      snippets: [{ kind: "selection", text: prefix + "👩🏽‍💻more" }]
+    }
+    render(<SidepanelImportedContextBanner context={context} onRemove={vi.fn()} />)
+    expect(screen.getByRole("region")).toHaveTextContent(prefix + "👩🏽‍💻…")
+    expect(context.snippets[0].text).toBe(prefix + "👩🏽‍💻more")
+  })
+
+  it("marks a short selection already truncated during capture", () => {
+    const context: SidepanelChatHandoffPageContext = {
+      snippets: [{ kind: "selection", text: "Partial selection", truncated: true }]
+    }
+    render(<SidepanelImportedContextBanner context={context} onRemove={vi.fn()} />)
+    expect(screen.getByRole("region")).toHaveTextContent("Partial selection…")
+  })
+
   it("removes imported context from the banner and keeps the copied draft", async () => {
     const user = userEvent.setup()
     let displayed!: ReturnType<typeof useSidepanelChatHandoffImport>

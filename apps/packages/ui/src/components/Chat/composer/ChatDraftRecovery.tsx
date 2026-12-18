@@ -1,6 +1,7 @@
 import type { ChatCreationRecovery } from "@/services/pending-chat-promotion"
 import { Button } from "@/components/Common/Button"
 import { useStoreMessageOption } from "@/store/option"
+import { clipPlainText, toPlainPreview } from "@/utils/plain-text-preview"
 import type { ChatDraftAddress } from "@/utils/chat-draft-address"
 import { Modal } from "antd"
 import React from "react"
@@ -346,8 +347,8 @@ export function ChatDraftRecovery({
                   </span>
                   {draft.creationAttempt && <span className="block text-sm text-text-muted">{["acknowledged", "bound", "settled"].includes(draft.creationAttempt.state) ? text("creationBound", "Chat already created") : draft.creationAttempt.state === "prepared" ? text("creationPrepared", "Chat creation not started") : text("creationUnconfirmed", "Server save unconfirmed")}. {text("creationDraftHelp", "Open this draft to review its creation before sending. Starting another chat may create a duplicate.")}</span>}
                   <span className="block break-words text-sm">
-                    {draft.content.slice(0, 160)}
-                    {draft.content.length > 160 ? "…" : ""}
+                    {toPlainPreview(draft.content, { maxLength: 160, multiline: true }) ||
+                      clipPlainText(draft.content.trim(), 160)}
                   </span>
                   <time
                     className="block text-xs text-text-muted"

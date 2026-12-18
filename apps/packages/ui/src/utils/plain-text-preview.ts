@@ -180,8 +180,8 @@ const bodyStart = (lines: readonly string[]): number => {
   return 0
 }
 
-/** Count displayed characters after markup and whitespace have been removed. */
-const clip = (text: string, maxLength: number, wasCut: boolean): string => {
+/** Clip literal text by displayed character. Indicate earlier truncation even if the text fits. */
+export const clipPlainText = (text: string, maxLength: number, wasCut = false): string => {
   if (text.length > maxLength) {
     let count = 0
     let end = 0
@@ -249,10 +249,10 @@ export const toPlainPreview = (markdown: string, options: PlainPreviewOptions = 
       : markdownLineToPlainText(prefix, options.preserveSearchText, inTable)
     if (!text) continue
     if (skip && (literal !== undefined ? comparable(text) : text.toLowerCase()) === skip) continue
-    if (!options.multiline) return clip(text, maxLength, (literal ?? line).length > prefix.length)
+    if (!options.multiline) return clipPlainText(text, maxLength, (literal ?? line).length > prefix.length)
     parts.push(text)
   }
-  return parts.length ? clip(parts.join(' '), maxLength, input.length > sourceText.length) : ''
+  return parts.length ? clipPlainText(parts.join(' '), maxLength, input.length > sourceText.length) : ''
 }
 
 /** Only assistant turns use the stored error format. User examples stay literal. */

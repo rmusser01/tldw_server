@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next"
 import { matchesLocalPromptSearch } from "@/components/Common/prompt-select-library"
 import type { Prompt } from "@/db/dexie/types"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
+import { toPlainPreview } from "@/utils/plain-text-preview"
 import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { hasUnresolvedTemplateTokens } from "@/utils/template-guards"
 import {
@@ -196,16 +197,16 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
     inUse: summary?.kind === "template" && draft?.templateId === entry.id,
     onUse: () => changeDraft({ text: entry.content, templateId: entry.id, libraryId: null })
   }))
-  const libraryRows: Row[] = libraryPrompts
+  const libraryRows = React.useMemo<Row[]>(() => libraryPrompts
     .filter((prompt) => matchesLocalPromptSearch(prompt, search))
     .map((prompt) => ({
       key: prompt.id,
       title: prompt.title,
-      description: promptSystemText(prompt).split("\n")[0] ?? "",
+      description: toPlainPreview(promptSystemText(prompt)),
       inUse: summary?.kind === "library" && draft?.libraryId === prompt.id,
       onUse: () =>
         changeDraft({ text: promptSystemText(prompt), templateId: null, libraryId: prompt.id })
-    }))
+    })), [libraryPrompts, search, summary?.kind, draft?.libraryId, changeDraft])
 
   const [saving, setSaving] = React.useState(false)
   // A server prompt's copy is made during Save: Cancel then would not cancel it.

@@ -63,6 +63,16 @@ describe("InstructionsSheet", () => {
     expect(source()).not.toHaveTextContent("(edited)")
   })
 
+  it("previews the first meaningful line but inserts the full prompt source", () => {
+    const content = "\n# **Read** [[Guide|the guide]]\nKeep this detail."
+    renderSheet({ libraryPrompts: [{ ...brief, system_prompt: content }] })
+    fireEvent.click(screen.getByRole("tab", { name: /My library/ }))
+    const row = within(rowOf("Research brief"))
+    expect(row.getByText("Read the guide")).toBeInTheDocument()
+    fireEvent.click(row.getByRole("button", { name: "Use" }))
+    expect(box().value).toBe(content)
+  })
+
   it("uses a library prompt and saves it as a selection", async () => {
     const props = renderSheet()
     fireEvent.click(screen.getByRole("tab", { name: /My library/ }))
