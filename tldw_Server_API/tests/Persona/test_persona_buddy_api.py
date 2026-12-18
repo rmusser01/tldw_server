@@ -176,9 +176,8 @@ def test_api_create_rolls_back_visible_profile_when_buddy_upkeep_fails(persona_d
     assert not any(profile["name"] == "Create Best Effort Persona" for profile in active_profiles)
 
     deleted_profiles = persona_db.list_persona_profiles(user_id="1", include_deleted=True, limit=20, offset=0)
-    rolled_back = next(profile for profile in deleted_profiles if profile["name"] == "Create Best Effort Persona")
-    assert rolled_back["deleted"] is True
-    assert persona_db.get_persona_buddy(persona_id=rolled_back["id"], user_id="1") is None
+    assert deleted_profiles == []
+
 
 def test_api_update_keeps_buddy_row_aligned_after_stable_input_change(persona_db: CharactersRAGDB):
     with _client_for_user(1, persona_db) as client:
@@ -264,11 +263,12 @@ def test_api_update_reverts_profile_when_buddy_upkeep_fails(persona_db: Characte
     refreshed = persona_db.get_persona_profile(persona_id, user_id="1")
     buddy_after = persona_db.get_persona_buddy(persona_id=persona_id, user_id="1")
     assert refreshed is not None
-    assert refreshed["name"] == "Update Best Effort Persona"
+    assert refreshed == profile
     assert buddy_after is not None
     assert buddy_after["source_fingerprint"] == buddy_before["source_fingerprint"]
 
-def test_api_create_surfaces_rollback_failures_after_buddy_validation_error(
+
+def test_api_create_does_not_require_compensating_delete(
     persona_db: CharactersRAGDB,
     monkeypatch,
 ):
@@ -287,14 +287,14 @@ def test_api_create_surfaces_rollback_failures_after_buddy_validation_error(
             "/api/v1/persona/profiles",
             json={"name": "Create Rollback Failure Persona", "mode": "session_scoped"},
         )
-        assert created.status_code == 500, created.text
-        detail = created.json()["detail"].lower()
-        assert "rollback" in detail or "roll back" in detail
+        assert created.status_code == 400, created.text
+        assert created.json()["detail"] == "Persona buddy validation failed"
+        assert persona_db.list_persona_profiles(user_id="1", include_deleted=True) == []
 
     fastapi_app.dependency_overrides.clear()
 
 
-def test_api_update_surfaces_rollback_failures_after_buddy_validation_error(
+def test_api_update_does_not_require_compensating_update(
     persona_db: CharactersRAGDB,
     monkeypatch,
 ):
@@ -328,9 +328,9 @@ def test_api_update_surfaces_rollback_failures_after_buddy_validation_error(
             params={"expected_version": int(created_payload["version"])},
             json={"name": "Update Rollback Failure Persona Renamed"},
         )
-        assert updated.status_code == 500, updated.text
-        detail = updated.json()["detail"].lower()
-        assert "rollback" in detail or "roll back" in detail
+        assert updated.status_code == 400, updated.text
+        assert updated.json()["detail"] == "Persona buddy validation failed"
+        assert update_calls["count"] == 1
 
     fastapi_app.dependency_overrides.clear()
 
