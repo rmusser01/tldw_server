@@ -285,7 +285,7 @@
     "message": "Open citation {{index}} from {{title}}"
   },
   "sharedWorkspace_scopeCount": {
-    "message": "{{count}} sources in scope"
+    "message": "Chat sources ({{count}})"
   },
   "sharedWorkspace_modelConfigured": {
     "message": "Configured"

@@ -912,7 +912,7 @@
       "cachedPreviewAction": "Preview cached server chat: {{title}} · {{id}}",
       "cachedOrigin": "Cached server copy · Read-only",
       "cachedWorkspace": "Workspace {{id}}",
-      "cachedUnknownScope": "Chat scope unknown",
+      "cachedUnknownScope": "Workspace unknown",
       "chatReference": "Chat {{id}}",
       "cachedPreviewHelp": "These are messages stored on this device. The copy may be incomplete or contain local edits. Your open chat stays unchanged; reconnect and open Server history to continue.",
       "cachedVerifyError": "Could not verify the account for cached Server copies. Profile-owned chats are still available.",
@@ -933,7 +933,7 @@
       "offline": "Server history is offline. Owned cached copies remain available in On this device.",
       "refreshError": "Could not refresh Server history. Try again; cached copies remain in On this device.",
       "noServerMatches": "No matching chats on this Server page.",
-      "foreignScope": "Some Server results were excluded because they belong to a different chat scope.",
+      "foreignScope": "This list only shows chats outside workspaces. Some results are hidden.",
       "page": "Page {{page}}"
     },
     "folderConversationFallback": "Chat {{id}}",

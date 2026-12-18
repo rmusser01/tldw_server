@@ -6450,7 +6450,7 @@
     "message": "Rings"
   },
   "notesSearch_graphScope": {
-    "message": "Graph scope"
+    "message": "Notes to show in the graph"
   },
   "notesSearch_graphScopeFocused": {
     "message": "Focused"

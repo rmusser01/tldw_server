@@ -55,7 +55,7 @@ const terminology = [
     "Use “Temporary chat” for the history mode."],
   [/^(?:(?:change|choose|pick|select) (?:(?:a|the|your) )?)?(?:budd(?:y|ies)|personas?)$/i,
     "Use “character” for who replies."],
-  [/\b(?:sidechannels?|cockpits?|checkpoints?|tracked sessions?|context stacks?|(?:context|runtime) rails?|provider routes?|apply overlay|OpenUI|MCP|RAG)\b|^(?:ingest (?:the )?current page|fragments|substring|regex|composition|interpretation|overlay|path|route|scope|turn(?: idle| needs review)?)(?:$|:)/i,
+  [/\b(?:scopes?|sidechannels?|cockpits?|checkpoints?|tracked sessions?|context stacks?|(?:context|runtime) rails?|provider routes?|apply overlay|OpenUI|MCP|RAG)\b|^(?:ingest (?:the )?current page|fragments|substring|regex|composition|interpretation|overlay|path|route|turn(?: idle| needs review)?)(?:$|:)/i,
     "Use plain language for the label. Explain the technical term in help or a tooltip."]
 ]
 // Restrict ambiguous terms to the UI where they refer to chat history.

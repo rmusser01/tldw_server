@@ -850,7 +850,7 @@ export function LocalChatList({
                         : row.server_scope_type !== "global"
                           ? " · " +
                             t("common:chatSidebar.local.cachedUnknownScope", {
-                              defaultValue: "Chat scope unknown",
+                              defaultValue: "Workspace unknown",
                             })
                           : ""}
                     </span>

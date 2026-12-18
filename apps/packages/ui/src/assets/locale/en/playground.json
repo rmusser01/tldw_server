@@ -187,7 +187,7 @@
     "excerpt": "Excerpt",
     "chunk": "Chunk {{index}}",
     "openCitation": "Open citation {{index}} from {{title}}",
-    "scopeCount": "{{count}} sources in scope",
+    "scopeCount": "Chat sources ({{count}})",
     "modelConfigured": "Configured",
     "messagesLabel": "Shared workspace messages",
     "loadOlder": "Load older messages",

@@ -2763,7 +2763,7 @@
     "message": "No matching chats on this Server page."
   },
   "chatSidebar_discovery_foreignScope": {
-    "message": "Some Server results were excluded because they belong to a different chat scope."
+    "message": "This list only shows chats outside workspaces. Some results are hidden."
   },
   "chatSidebar_discovery_page": {
     "message": "Page {{page}}"
@@ -2778,7 +2778,7 @@
     "message": "Workspace {{id}}"
   },
   "chatSidebar_local_cachedUnknownScope": {
-    "message": "Chat scope unknown"
+    "message": "Workspace unknown"
   },
   "chatSidebar_local_chatReference": {
     "message": "Chat {{id}}"

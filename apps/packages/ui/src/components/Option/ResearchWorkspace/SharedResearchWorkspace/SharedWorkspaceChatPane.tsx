@@ -419,7 +419,7 @@ export const SharedWorkspaceChatPane: React.FC<
             {t("sharedWorkspace.chat", "Chat")}
           </h2>
           <p className="truncate text-caption text-text-muted">
-            {t("sharedWorkspace.scopeCount", "{{count}} sources in scope", {
+            {t("sharedWorkspace.scopeCount", "Chat sources ({{count}})", {
               count: sourceCount
             })}
           </p>

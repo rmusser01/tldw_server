@@ -1799,7 +1799,7 @@
       "grid": "Grid",
       "concentric": "Rings"
     },
-    "graphScope": "Graph scope",
+    "graphScope": "Notes to show in the graph",
     "graphScopeFocused": "Focused",
     "graphScopeAll": "All notes",
     "graphPickOutsideView": "The note you picked isn't in this view.",

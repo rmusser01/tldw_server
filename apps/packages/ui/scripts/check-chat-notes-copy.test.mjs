@@ -37,6 +37,19 @@ function setup(t, catalogs = {}) {
   return { writeCatalog, lint, git, commit }
 }
 
+test("checks scope jargon within labels while leaving help and interpolations alone", (t) => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("common", { chatSidebar: { cached: "Chat scope unknown", help: "Chat scope" } })
+  writeCatalog("option", { notesSearch: { graph: "Graph scope", selection: "Show {{scope}}" } })
+  writeCatalog("playground", { sharedWorkspace: { count: "{{count}} sources in scope" } })
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /chatSidebar\.cached .*Use plain language/)
+  assert.match(result.stderr, /notesSearch\.graph .*Use plain language/)
+  assert.match(result.stderr, /sharedWorkspace\.count .*Use plain language/)
+  assert.doesNotMatch(result.stderr, /chatSidebar\.help|notesSearch\.selection/)
+})
+
 test("reports changed and newly added English copy at the source key", (t) => {
   const { writeCatalog, lint } = setup(t, {
     common: { chatSidebar: { recent: "Recent chats" } },

@@ -435,7 +435,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
             className="inline-flex"
             role="group"
             aria-label={t("option:notesSearch.graphScope", {
-              defaultValue: "Graph scope"
+              defaultValue: "Notes to show in the graph"
             })}>
             <button
               type="button"

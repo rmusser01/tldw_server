@@ -841,6 +841,7 @@ describe("owned visible Server results for combined discovery", () => {
     render(
       <ServerChatList searchQuery="needle" onVisibleChatsChange={visible} />
     )
+    expect(screen.getByText("This list only shows chats outside workspaces. Some results are hidden.")).toBeInTheDocument()
     expect(
       screen.queryByRole("button", { name: "Select Recovered chat" })
     ).toBeNull()

@@ -1783,7 +1783,7 @@ export function ServerChatList({
           <p role="alert">
             {t("common:chatSidebar.discovery.foreignScope", {
               defaultValue:
-                "Some Server results were excluded because they belong to a different chat scope."
+                "This list only shows chats outside workspaces. Some results are hidden."
             })}
           </p>
         )}
@@ -1817,7 +1817,7 @@ export function ServerChatList({
         <p role="alert" className="p-3 text-sm">
           {t("common:chatSidebar.discovery.foreignScope", {
             defaultValue:
-              "Some Server results were excluded because they belong to a different chat scope."
+              "This list only shows chats outside workspaces. Some results are hidden."
           })}
         </p>
       )}
