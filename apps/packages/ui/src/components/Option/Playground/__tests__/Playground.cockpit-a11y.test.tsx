@@ -626,7 +626,7 @@ describe("Playground cockpit accessibility", () => {
     );
 
     const composition = screen.getByRole("region", {
-      name: "Next message composition",
+      name: "Request preview",
     });
     expect(
       within(composition).getByText("No assistant attached to next message"),

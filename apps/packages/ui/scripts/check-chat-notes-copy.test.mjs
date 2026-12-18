@@ -37,6 +37,19 @@ function setup(t, catalogs = {}) {
   return { writeCatalog, lint, git, commit }
 }
 
+test("uses request preview language for the panel and its disclosure", (t) => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("playground", { cockpit: {
+    preview: "Next message composition", action: "Show composition details",
+    title: "Request preview", help: "Message composition"
+  } })
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /cockpit\.preview .*Use plain language/)
+  assert.match(result.stderr, /cockpit\.action .*Use plain language/)
+  assert.doesNotMatch(result.stderr, /cockpit\.title|cockpit\.help/)
+})
+
 test("checks character chat choices and reply styles without merging distinct profile types", (t) => {
   const { writeCatalog, lint } = setup(t)
   writeCatalog("option", { assistant: {

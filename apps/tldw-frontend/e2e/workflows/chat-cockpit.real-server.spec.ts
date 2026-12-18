@@ -497,10 +497,10 @@ const buildConfiguredChatModelSelection = (payload: any, metadata: unknown): Rea
   };
 };
 
-// The composition preview names the model as "model (Provider)" (CC-06); the
+// The request preview names the model as "model (Provider)" (CC-06); the
 // raw provider:model route is shown only in the runtime inspector.
-const compositionScopeText = (modelKey: string): string =>
-  `Scope: ${modelKey.slice(modelKey.indexOf(':') + 1)} (`;
+const previewModelText = (modelKey: string): string =>
+  `Model · ${modelKey.slice(modelKey.indexOf(':') + 1)} (`;
 
 const getConfiguredChatModelSelection = async (
   request: APIRequestContext
@@ -898,7 +898,7 @@ const getDesktopCompositionPreview = async (page: Page): Promise<Locator> => {
   const context = getDesktopContextRail(page);
   const expand = context.getByRole('button', { name: 'Expand Request preview', exact: true });
   if (await expand.isVisible()) await expand.click();
-  return context.getByRole('region', { name: 'Next message composition' });
+  return context.getByRole('region', { name: 'Request preview' });
 };
 
 const getDesktopRuntimeInspector = (page: Page): Locator =>
@@ -1914,7 +1914,7 @@ test.describe('/chat cockpit real-server parity', () => {
     const modeSummary = page.getByTestId('playground-cockpit-mode-summary');
     await expect(modeSummary).toHaveText('Context and runtime visible.');
     await expect(await getDesktopCompositionPreview(page)).toContainText(
-      compositionScopeText(chatModelSelection.key)
+      previewModelText(chatModelSelection.key)
     );
 
     await page
@@ -2229,7 +2229,7 @@ test.describe('/chat cockpit real-server parity', () => {
       const compositionPreview = await getDesktopCompositionPreview(page);
       await expect(compositionPreview).toBeVisible();
       await expect(compositionPreview).toContainText(promptName);
-      await expect(compositionPreview).toContainText(/Scope: [^()]+ \([^()]+\)/);
+      await expect(compositionPreview).toContainText(/Model · [^()]+ \([^()]+\)/);
       await expect(compositionPreview).toContainText(
         /Model tools|Tools unavailable|Model tools managed from composer/
       );
@@ -2889,7 +2889,7 @@ test.describe('/chat cockpit real-server parity', () => {
       const contextRail = getDesktopContextRail(page);
       const compositionPreview = await getDesktopCompositionPreview(page);
       await expect(compositionPreview).toContainText(characterName);
-      await expect(compositionPreview).toContainText(/Scope: [^()]+ \([^()]+\)/);
+      await expect(compositionPreview).toContainText(/Model · [^()]+ \([^()]+\)/);
       const assistantContextSource = assistantRegion.filter({ hasText: characterName });
       await expect(contextRail.getByRole('list', { name: 'Context sources' }).getByText(characterName)).toHaveCount(0);
       await expect(assistantContextSource).toContainText('Character');
@@ -3030,7 +3030,7 @@ test.describe('/chat cockpit real-server parity', () => {
       const contextRail = getDesktopContextRail(page);
       const compositionPreview = await getDesktopCompositionPreview(page);
       await expect(compositionPreview).toContainText(String(selectedPersona.name));
-      await expect(compositionPreview).toContainText(/Scope: [^()]+ \([^()]+\)/);
+      await expect(compositionPreview).toContainText(/Model · [^()]+ \([^()]+\)/);
       const personaContextSource = assistantRegion.filter({ hasText: String(selectedPersona.name) });
       await expect(contextRail.getByRole('list', { name: 'Context sources' }).getByText(String(selectedPersona.name))).toHaveCount(0);
       await expect(personaContextSource).toContainText('Persona');
@@ -3258,7 +3258,16 @@ test.describe('/chat cockpit real-server parity', () => {
     const runtimeInspector = getDesktopRuntimeInspector(page);
     const compositionPreview = await getDesktopCompositionPreview(page);
 
-    await expect(compositionPreview).toContainText(compositionScopeText(modelKey));
+    await expect(compositionPreview).toContainText(previewModelText(modelKey));
+    await expect(compositionPreview.getByRole('heading', { name: 'Request preview', exact: true })).toBeVisible();
+    const details = compositionPreview.getByRole('button', { name: 'Show request details' });
+    await details.press('Enter');
+    await expect(compositionPreview.getByText('Message context', { exact: true })).toBeVisible();
+    const hideDetails = compositionPreview.getByRole('button', { name: 'Hide request details' });
+    await expect(hideDetails).toBeFocused();
+    await hideDetails.press('Space');
+    await expect(details).toBeFocused();
+    await expect(compositionPreview.getByText('Message context', { exact: true })).toBeHidden();
     expect(modelKey).toBe(chatModelSelection.key);
     await assertRuntimeProviderSummary(runtimeInspector);
     const modelRoute = runtimeInspector.getByRole('region', { name: 'Model selection', exact: true });

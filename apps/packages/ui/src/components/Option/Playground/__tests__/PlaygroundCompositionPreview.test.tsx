@@ -116,7 +116,7 @@ describe("PlaygroundCompositionPreview", () => {
     render(<PlaygroundCompositionPreview summary={summary()} />);
 
     const region = screen.getByRole("region", {
-      name: "Next message composition",
+      name: "Request preview",
     });
 
     expect(
@@ -126,7 +126,7 @@ describe("PlaygroundCompositionPreview", () => {
     expect(within(region).getByText("Prompt")).toHaveClass("text-label");
     expect(within(region).getByText("Research brief")).toHaveClass("text-body");
     expect(within(region).getByText("System prompt")).toHaveClass("text-caption");
-    const label = within(region).getByText("Show composition details");
+    const label = within(region).getByText("Show request details");
     expect(label.closest("button")).toHaveClass("text-control");
     expect(label).not.toHaveClass("text-caption");
     expect(within(region).getByText("Research Persona")).toBeInTheDocument();
@@ -135,9 +135,23 @@ describe("PlaygroundCompositionPreview", () => {
       within(region).getAllByText("Model tools").length,
     ).toBeGreaterThanOrEqual(1);
     expect(
-      within(region).getByText("Scope: openai:gpt-4.1-mini"),
+      within(region).getByText("Model · openai:gpt-4.1-mini"),
     ).toBeInTheDocument();
   });
+
+  it("names the section from its heading and wraps the model when expanded", () => {
+    const model = "long-model-".repeat(20) + " (Local)"
+    render(<PlaygroundCompositionPreview summary={summary({ settingsScopeLabel: model })} defaultOpen={false} />)
+    const region = screen.getByRole("region", { name: "Request preview" })
+    const heading = within(region).getByRole("heading", { name: "Request preview" })
+    expect(heading.id).not.toBe("")
+    expect(region).toHaveAttribute("aria-labelledby", heading.id)
+    expect(within(region).queryByText(model, { exact: false })).toBeNull()
+    fireEvent.click(within(region).getByRole("button", { name: "Expand Request preview" }))
+    const label = within(region).getByText(model, { exact: false })
+    expect(label).not.toHaveClass("truncate")
+    expect(label).toHaveClass("[overflow-wrap:anywhere]")
+  })
 
   it("keeps composition/status rows visible in the closed summary", () => {
     render(
@@ -158,7 +172,7 @@ describe("PlaygroundCompositionPreview", () => {
     );
 
     const region = screen.getByRole("region", {
-      name: "Next message composition",
+      name: "Request preview",
     });
 
     expect(within(region).getByText("Context preview")).toBeInTheDocument();
@@ -173,15 +187,15 @@ describe("PlaygroundCompositionPreview", () => {
 
     expect(screen.queryByText("Launch notes")).not.toBeInTheDocument();
 
-    const toggle = screen.getByRole("button", { name: "Show composition details" });
+    const toggle = screen.getByRole("button", { name: "Show request details" });
     expect(toggle).toHaveClass("min-h-11", "sm:min-h-8", "rounded-lg", "text-control");
     expect(screen.getByRole("button", { name: "Collapse Request preview" })).toHaveClass(
       "h-11", "w-11", "sm:h-8", "sm:w-8", "rounded-lg",
     );
     fireEvent.click(toggle);
 
-    expect(screen.getByText("Context stack")).toHaveClass("text-label");
-    expect(screen.getByText("Context footprint")).toHaveClass("text-label");
+    expect(screen.getByText("Message context")).toHaveClass("text-label");
+    expect(screen.getByText("Request counts")).toHaveClass("text-label");
     expect(screen.getByText("Launch notes")).toHaveClass("text-body");
     expect(
       screen.getByText("1 provider message").closest(".text-caption"),
@@ -190,7 +204,7 @@ describe("PlaygroundCompositionPreview", () => {
     expect(screen.getByText("1 context piece")).toBeInTheDocument();
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Hide composition details" }),
+      screen.getByRole("button", { name: "Hide request details" }),
     );
 
     expect(screen.queryByText("Launch notes")).not.toBeInTheDocument();
@@ -295,7 +309,7 @@ describe("PlaygroundCompositionPreview", () => {
       />,
     );
     fireEvent.click(
-      screen.getByRole("button", { name: "Show composition details" }),
+      screen.getByRole("button", { name: "Show request details" }),
     );
     expect(screen.getByText("Not previewed")).toBeInTheDocument();
     expect(screen.queryByText("0 provider messages")).not.toBeInTheDocument();

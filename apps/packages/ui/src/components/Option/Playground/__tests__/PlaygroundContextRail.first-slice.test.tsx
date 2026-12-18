@@ -236,7 +236,7 @@ describe("PlaygroundContextRail first-slice controls", () => {
     });
 
     expect(
-      screen.getByRole("region", { name: "Next message composition" }),
+      screen.getByRole("region", { name: "Request preview" }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("heading", { name: "Instructions" }),
@@ -372,7 +372,7 @@ describe("PlaygroundContextRail first-slice controls", () => {
     });
 
     const preview = screen.getByRole("region", {
-      name: "Next message composition",
+      name: "Request preview",
     });
 
     expect(preview).toHaveTextContent("Research brief");
@@ -396,7 +396,7 @@ describe("PlaygroundContextRail first-slice controls", () => {
     });
 
     expect(
-      screen.getByRole("region", { name: "Next message composition" }),
+      screen.getByRole("region", { name: "Request preview" }),
     ).toHaveTextContent("No prompt selected");
 
     const promptManagement = screen.getByRole("region", {

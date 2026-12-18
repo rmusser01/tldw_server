@@ -902,7 +902,7 @@ describe("Playground cockpit controls", () => {
       const leftRail = await screen.findByTestId("playground-cockpit-left-rail");
       const contextRail = within(leftRail).getByTestId("playground-context-rail");
       const compositionPreview = within(contextRail).getByRole("region", {
-        name: "Next message composition",
+        name: "Request preview",
       });
       fireEvent.click(within(compositionPreview).getByRole("button", { name: "Expand Request preview" }));
       expect(within(compositionPreview).getByText("Inline system prompt selected")).toBeInTheDocument();
@@ -913,7 +913,7 @@ describe("Playground cockpit controls", () => {
       ).toBeGreaterThan(0);
       expect(within(compositionPreview).getAllByText("Model tools").length).toBeGreaterThan(0);
       expect(
-        within(compositionPreview).getByText("Scope: gpt-4.1-mini (OpenAI)"),
+        within(compositionPreview).getByText("Model · gpt-4.1-mini (OpenAI)"),
       ).toBeInTheDocument();
       expect(within(contextRail).getByText("1 file")).toBeInTheDocument();
       expect(
@@ -1762,7 +1762,7 @@ describe("Playground cockpit controls", () => {
     expect(screen.queryByTestId("playground-context-rail")).toBeNull();
     expect(screen.queryByTestId("playground-runtime-inspector")).toBeNull();
     expect(
-      screen.queryByRole("region", { name: "Next message composition" }),
+      screen.queryByRole("region", { name: "Request preview" }),
     ).toBeNull();
     await waitFor(() => {
       expect(layoutShellOverrideState.overrides).toContainEqual({

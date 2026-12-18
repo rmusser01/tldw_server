@@ -5304,6 +5304,21 @@
   "cockpit_requestPreview": {
     "message": "Request preview"
   },
+  "cockpit_requestPreviewModel": {
+    "message": "Model · {{model}}"
+  },
+  "cockpit_showRequestDetails": {
+    "message": "Show request details"
+  },
+  "cockpit_hideRequestDetails": {
+    "message": "Hide request details"
+  },
+  "cockpit_messageContext": {
+    "message": "Message context"
+  },
+  "cockpit_requestCounts": {
+    "message": "Request counts"
+  },
   "cockpit_currentRun": {
     "message": "Current run"
   },
