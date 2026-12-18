@@ -4021,19 +4021,29 @@ class WorkflowsDatabase:
                 return True, False
             return True, True
 
-    def list_artifacts_older_than(self, cutoff_iso: str) -> list[dict[str, Any]]:
+    def list_artifacts_older_than(
+        self, cutoff_iso: str, *, after_id: str | None = None, limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Page by immutable ID so retained rows and deletions cannot shift the next page."""
         sql = "SELECT * FROM workflow_artifacts WHERE created_at < ?"
+        params: tuple[Any, ...] = (cutoff_iso,)
+        if after_id is not None:
+            sql += " AND artifact_id > ?"
+            params += (after_id,)
+        if limit is not None:
+            if limit < 1:
+                raise ValueError("Artifact page size must be positive")
+            sql += " ORDER BY artifact_id LIMIT ?"
+            params += (limit,)
         rows: list[Any]
         if self._using_backend():
             with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                result = self._execute_backend(sql, (cutoff_iso,), connection=conn)
+                result = self._execute_backend(sql, params, connection=conn)
             rows = self._rows_from_result(result)
         else:
-            rows = self._conn.cursor().execute(sql, (cutoff_iso,)).fetchall()
-        out: list[dict[str, Any]] = []
-        for r in rows:
-            out.append(self._row_to_dict(r))
-        return out
+            with self._sqlite_conn_guard(self._conn):
+                rows = self._conn.execute(sql, params).fetchall()
+        return [self._row_to_dict(row) for row in rows]
 
     # ---------- Human-in-the-loop decisions ----------
     def approve_step_decision(

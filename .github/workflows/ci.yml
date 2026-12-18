@@ -1952,6 +1952,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_tts_workflow_normalization.py
               tldw_Server_API/tests/Workflows/test_versions_idempotency.py
               tldw_Server_API/tests/Workflows/test_workflows_artifact_gc_service.py
+              tldw_Server_API/tests/Workflows/test_worker_progress.py
               tldw_Server_API/tests/Workflows/test_workflows_dag_validation.py
               tldw_Server_API/tests/Workflows/test_workflows_extras.py
               tldw_Server_API/tests/Workflows/test_workflows_fuzz.py
@@ -3718,6 +3719,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_tts_workflow_normalization.py
               tldw_Server_API/tests/Workflows/test_versions_idempotency.py
               tldw_Server_API/tests/Workflows/test_workflows_artifact_gc_service.py
+              tldw_Server_API/tests/Workflows/test_worker_progress.py
               tldw_Server_API/tests/Workflows/test_workflows_dag_validation.py
               tldw_Server_API/tests/Workflows/test_workflows_extras.py
               tldw_Server_API/tests/Workflows/test_workflows_fuzz.py
@@ -5256,6 +5258,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_tts_workflow_normalization.py
               tldw_Server_API/tests/Workflows/test_versions_idempotency.py
               tldw_Server_API/tests/Workflows/test_workflows_artifact_gc_service.py
+              tldw_Server_API/tests/Workflows/test_worker_progress.py
               tldw_Server_API/tests/Workflows/test_workflows_dag_validation.py
               tldw_Server_API/tests/Workflows/test_workflows_extras.py
               tldw_Server_API/tests/Workflows/test_workflows_fuzz.py
