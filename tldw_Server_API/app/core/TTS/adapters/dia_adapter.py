@@ -191,14 +191,17 @@ class DiaAdapter(TTSAdapter):
             await self._load_dia_model()
 
             # Register model with resource manager
-            if self.model:
+            engine = self.model
+            if engine:
                 await self._register_managed_model(
                     resource_manager,
                     provider=self.provider_name.lower(),
-                    model_instance=self.model,
+                    model_instance=engine,
                     cleanup_callback=self._model_slot_cleanup("model", self._release_evicted_model),
                     model_key=str(self.model_path),
                 )
+                if self.model is not engine:
+                    return False
 
             logger.info(
                 f"{self.provider_name}: Initialized successfully "
@@ -365,7 +368,9 @@ class DiaAdapter(TTSAdapter):
             if request.stream:
                 # Return streaming response
                 return TTSResponse(
-                    audio_stream=self._stream_audio_dia(dialogue_parts, request),
+                    audio_stream=self._stream_audio_dia(
+                        dialogue_parts, request,
+                    ),
                     format=request.format,
                     sample_rate=sample_rate,
                     channels=1,
@@ -396,7 +401,7 @@ class DiaAdapter(TTSAdapter):
     def _stream_audio_dia(
         self,
         dialogue_parts: list[dict[str, Any]],
-        request: TTSRequest
+        request: TTSRequest,
     ) -> AsyncGenerator[bytes, None]:
         """Capture the active model and codec before the first stream read."""
         return self._stream_from_model(dialogue_parts, request, self.model, self.processor, self.sample_rate)
