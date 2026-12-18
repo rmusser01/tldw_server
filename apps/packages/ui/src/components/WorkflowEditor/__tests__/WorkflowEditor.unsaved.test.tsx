@@ -39,6 +39,7 @@ beforeEach(() => {
     scopeSignal: controller.signal, scopeInvalidatedSignal: controller.signal, release: vi.fn()
   })
   io.request.mockImplementation(async ({ path }: { path: string }) => {
+    if (path === "/api/v1/workflows/step-types") return []
     if (path.endsWith("/preflight")) return { valid: true, errors: [], warnings: [] }
     if (path === "/api/v1/workflows") return { id: 17, name: "Untitled Workflow", version: 1, description: "", tags: [], is_active: true }
     throw new Error(`Unexpected request: ${path}`)
@@ -68,6 +69,45 @@ describe("workflow editor unsaved work", () => {
     await waitFor(() => expect(useWorkflowEditorStore.getState().isDirty).toBe(false))
     expect(leave()).toBe(true)
   })
+
+  it.each(["metadata", "rename", "owner", "view", "unmount", "unchanged"])(
+    "finishes a delayed file import safely after %s",
+    async (change) => {
+      useWorkflowEditorStore.setState({ isDirty: false })
+      const { unmount } = render(<WorkflowEditor validateInputs={validateInputs} />)
+      await waitFor(() => expect(screen.getByRole("button", { name: "Open saved workflow" })).toBeEnabled())
+      const picker = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {})
+      fireEvent.click(screen.getByRole("button", { name: "Import workflow" }))
+      const input = picker.mock.contexts[0] as HTMLInputElement
+      let finish!: (text: string) => void
+      const text = new Promise<string>((resolve) => { finish = resolve })
+      fireEvent.change(input, { target: { files: [{ text: () => text }] } })
+      const initial = useWorkflowEditorStore.getState()
+      if (change === "metadata") act(() => initial.setWorkflowMeta("New draft", "Keep this"))
+      if (change === "owner") act(() => useWorkflowEditorStore.setState({ ownerScopeKey: "owner-2" }))
+      if (change === "view") act(() => initial.loadWorkflow(initial.saveWorkflow()))
+      if (change === "unmount") unmount()
+      if (change === "rename") {
+        fireEvent.click(screen.getByRole("button", { name: initial.workflowName }))
+        fireEvent.change(screen.getByDisplayValue(initial.workflowName), { target: { value: "Typing" } })
+      }
+      const before = useWorkflowEditorStore.getState()
+      await act(async () => {
+        finish(JSON.stringify({ name: "Imported", nodes, edges }))
+        await text
+      })
+      const current = useWorkflowEditorStore.getState()
+      if (change === "unchanged") {
+        expect(current.workflowName).toBe("Imported")
+        expect(current.isDirty).toBe(true)
+      } else {
+        expect(current.workflowName).toBe(before.workflowName)
+        expect(current.workflowDescription).toBe(before.workflowDescription)
+        expect(current.viewRevision).toBe(before.viewRevision)
+        expect(current.isDirty).toBe(before.isDirty)
+      }
+    }
+  )
 
   it("import asks before replacing unsaved changes", async () => {
     render(<WorkflowEditor validateInputs={validateInputs} />)

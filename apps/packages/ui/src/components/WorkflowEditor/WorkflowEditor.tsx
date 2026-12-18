@@ -26,9 +26,6 @@ import {
   Save,
   Undo2,
   Redo2,
-  ZoomIn,
-  ZoomOut,
-  Maximize2,
   Grid3X3,
   Map,
   FileDown,
@@ -48,6 +45,7 @@ import type {
   WorkflowRunStatus
 } from "@/types/workflow-editor"
 import { useWorkflowEditorApi } from "@/hooks/useWorkflowEditorApi"
+import { workflowCanvasKey } from "@/services/workflow-editor-definition"
 import { stepLabel, useWorkflowEditorStore } from "@/store/workflow-editor"
 import { useDesktop } from "@/hooks/useMediaQuery"
 import { WorkflowCanvas } from "./WorkflowCanvas"
@@ -94,7 +92,6 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
   const isMiniMapVisible = useWorkflowEditorStore((s) => s.isMiniMapVisible)
   const isGridVisible = useWorkflowEditorStore((s) => s.isGridVisible)
   const sidebarPanel = useWorkflowEditorStore((s) => s.sidebarPanel)
-  const isValid = useWorkflowEditorStore((s) => s.isValid)
   const issues = useWorkflowEditorStore((s) => s.issues)
   const status = useWorkflowEditorStore((s) => s.status)
   const stepTypesStatus = useWorkflowEditorStore((s) => s.stepTypesStatus)
@@ -200,7 +197,13 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
     message.success("Workflow exported")
   }, [saveWorkflow])
 
+  const importRevision = useRef(0)
+  useEffect(() => () => { importRevision.current += 1 }, [])
+
   const handleImport = useCallback(async () => {
+    const revision = ++importRevision.current
+    const before = useWorkflowEditorStore.getState()
+    const key = workflowCanvasKey(before.saveWorkflow())
     if (hasUnsavedChanges && !(await confirmDiscard("Replace the current workflow?", "Replace"))) return
     const input = document.createElement("input")
     input.type = "file"
@@ -213,11 +216,19 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
         const text = await file.text()
         const workflow = JSON.parse(text)
         if (!Array.isArray(workflow.nodes) || !Array.isArray(workflow.edges) || typeof workflow.name !== "string") throw new Error("Malformed canvas")
-        useWorkflowEditorStore.getState().loadWorkflow({ ...workflow, id: undefined, version: undefined })
+        // The file picker and file read can both outlive the draft that was approved for replacement.
+        if (revision !== importRevision.current) return
+        const current = useWorkflowEditorStore.getState()
+        if (current.ownerScopeKey !== before.ownerScopeKey || current.viewRevision !== before.viewRevision) return
+        if (workflowCanvasKey(current.saveWorkflow()) !== key) {
+          message.warning("Workflow changed during import. Review your draft before importing again.")
+          return
+        }
+        current.loadWorkflow({ ...workflow, id: undefined, version: undefined })
         useWorkflowEditorStore.setState({ isDirty: true })
         message.success("Workflow imported")
-      } catch (error) {
-        message.error("Failed to import workflow")
+      } catch {
+        if (revision === importRevision.current) message.error("Failed to import workflow")
       }
     }
     input.click()
@@ -355,7 +366,11 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
           {isEditing ? (
             <Input
               value={editName}
-              onChange={(e) => setEditName(e.target.value)}
+              onChange={(e) => {
+                // The name is local until blur, so the stored canvas does not include it yet.
+                importRevision.current += 1
+                setEditName(e.target.value)
+              }}
               onBlur={handleNameEdit}
               onPressEnter={handleNameEdit}
               size="small"
