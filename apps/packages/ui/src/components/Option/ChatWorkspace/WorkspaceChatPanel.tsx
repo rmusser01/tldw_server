@@ -1,6 +1,7 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { ChatReplyAnnouncerProvider } from "@/components/Common/Playground/ChatReplyAnnouncer"
+import { useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
 import { ChatTranscriptLog } from "@/components/Common/ChatTranscriptLog"
 import { X } from "lucide-react"
 
@@ -310,6 +311,7 @@ export const WorkspaceChatPanel = ({
     serverChatLoadError,
     serverChatLoadRecovery
   } = chat
+  const transcriptId = useTranscriptSkipTarget(messages.length > 0)
   const checkpoint = useWorkspaceChatCheckpoint({
     workspaceId: normalizedWorkspaceId, workspaceReady, draft, setDraft: writeDraft, chat
   })
@@ -799,6 +801,7 @@ export const WorkspaceChatPanel = ({
         ) : null}
         <ChatReplyAnnouncerProvider>
           <ChatTranscriptLog
+            id={transcriptId}
             label={transcriptLabel}
             messages={messages}
             isStreaming={Boolean(streaming)}

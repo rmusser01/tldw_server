@@ -1,3 +1,4 @@
+import { ChatTranscriptNavigation } from "@/components/Common/ChatTranscriptNavigation"
 import { createInstance } from "i18next"
 import { I18nextProvider } from "react-i18next"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
@@ -260,14 +261,17 @@ describe("WorkspaceChatPanel", () => {
     await i18n.init({ lng: "en", resources: {} })
     const panel = () => (
       <I18nextProvider i18n={i18n}>
-        <WorkspaceChatPanel workspaceId="workspace-1" stagedSources={[]}
-          backendAvailable onClearStagedSources={vi.fn()} />
+        <ChatTranscriptNavigation>
+          <WorkspaceChatPanel workspaceId="workspace-1" stagedSources={[]}
+            backendAvailable onClearStagedSources={vi.fn()} />
+        </ChatTranscriptNavigation>
       </I18nextProvider>
     )
     const { rerender } = render(panel())
     const log = screen.getByRole("log", { name: "Workspace chat" })
     expect(log).not.toContainElement(screen.getByTestId("chat-reply-announcer"))
     expect(log).not.toHaveAttribute("tabindex")
+    expect(screen.queryByRole("link", { name: "Skip to messages" })).toBeNull()
     chatHookState.value.messages = [
       { id: "question", isBot: false, role: "user", message: "Question" },
       { id: "run", isBot: true, role: "assistant", message: "",
@@ -283,7 +287,10 @@ describe("WorkspaceChatPanel", () => {
     expect(screen.getByRole("heading", { level: 3, name: /wrapup/ })).toBeInTheDocument()
     const up = { key: "ArrowUp", altKey: true }
     const down = { key: "ArrowDown", altKey: true }
-    log.focus()
+    const skip = screen.getByRole("link", { name: "Skip to messages" })
+    expect(skip).toHaveAttribute("href", "#" + log.id)
+    fireEvent.click(skip)
+    expect(log).toHaveFocus()
     fireEvent.keyDown(log, up)
     expect(answer).toHaveFocus()
     fireEvent.keyDown(answer, up)
@@ -302,6 +309,9 @@ describe("WorkspaceChatPanel", () => {
     expect(log).not.toHaveAttribute("aria-busy")
     expect(cancel).toHaveFocus()
     expect(log.scrollTo).not.toHaveBeenCalled()
+    chatHookState.value.messages = []
+    rerender(panel())
+    expect(skip).not.toBeInTheDocument()
   })
 
   it("forwards the active reply variant and heading offset to workspace transcript messages", () => {
