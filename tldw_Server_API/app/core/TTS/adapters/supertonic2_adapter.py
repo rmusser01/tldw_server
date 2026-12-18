@@ -104,11 +104,7 @@ class Supertonic2OnnxAdapter(TTSAdapter):
 
             self._status = ProviderStatus.INITIALIZING
             success = await self.initialize()
-            if success:
-                self._capabilities = await self.get_capabilities()
-                self._status = ProviderStatus.AVAILABLE
-                self._initialized = True
-            else:
+            if not success and self._status is not ProviderStatus.EVICTED:
                 self._status = ProviderStatus.ERROR
             return success
 
@@ -167,7 +163,7 @@ class Supertonic2OnnxAdapter(TTSAdapter):
             await self._register_managed_model(
                 resource_manager,
                 provider=self.PROVIDER_KEY,
-                model_instance=self._engine,
+                model_instance=engine,
                 cleanup_callback=self._model_slot_cleanup("_engine", self._release_evicted_model),
                 model_key=str(self.onnx_dir),
             )
@@ -177,8 +173,11 @@ class Supertonic2OnnxAdapter(TTSAdapter):
                 type(registration_error).__name__,
             )
 
+        # Cleanup of the displaced registration can evict this engine too.
+        if self._engine is not engine:
+            return False
         try:
-            self.sample_rate = int(getattr(self._engine, "sample_rate", self.sample_rate))
+            self.sample_rate = int(getattr(engine, "sample_rate", self.sample_rate))
         except Exception:
             logger.debug(
                 'Supertonic2: unable to read sample_rate from engine, using default {}',
@@ -188,6 +187,8 @@ class Supertonic2OnnxAdapter(TTSAdapter):
         self._voice_to_path, self._voice_infos = self._load_voice_mappings()
 
         self._capabilities = await self.get_capabilities()
+        if self._engine is not engine:
+            return False
         self._initialized = True
         self._status = ProviderStatus.AVAILABLE
         logger.info(
@@ -315,6 +316,7 @@ class Supertonic2OnnxAdapter(TTSAdapter):
         speed = float(request.speed if request.speed is not None else self.default_speed)
         language = (request.language or "en").lower()
 
+        engine = self._engine
         try:
             style = await asyncio.to_thread(self._load_voice_style, style_path)
         except Exception as exc:
@@ -327,7 +329,7 @@ class Supertonic2OnnxAdapter(TTSAdapter):
         try:
             async with hold_tts_engine(self._engine_lock) as run:
                 wav, duration = await run(
-                    self._engine, request.text, language, style, total_step, speed
+                    engine, request.text, language, style, total_step, speed
                 )
         except Exception as exc:
             raise TTSGenerationError(
