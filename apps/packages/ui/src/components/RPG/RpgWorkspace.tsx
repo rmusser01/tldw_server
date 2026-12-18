@@ -505,7 +505,7 @@ function SessionForm({
   created: (id: number) => void
 }) {
   const [title, setTitle] = useState("")
-  const write = useRpgWrite()
+  const write = useRpgWrite({ preserveRetryOnRefresh: !!source })
   // Until the original save is reconciled, keep its checkpoint and retry key.
   const newer =
     !write.busy &&

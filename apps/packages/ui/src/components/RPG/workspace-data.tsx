@@ -151,7 +151,7 @@ export function ReadStatus({
 
 // Retain the original operation and idempotency key for an unconfirmed save.
 // A fresh form submission after a rejected write gets a fresh key.
-export function useRpgWrite() {
+export function useRpgWrite({ preserveRetryOnRefresh = false } = {}) {
   const refresh = useRpgRefresh()
   const revision = getAuthConnectionRevision()
   const mutation = useMutation({
@@ -195,7 +195,7 @@ export function useRpgWrite() {
           <Button
             variant="ghost"
             onClick={() => {
-              mutation.reset()
+              if (!preserveRetryOnRefresh) mutation.reset()
               void refresh()
             }}
           >

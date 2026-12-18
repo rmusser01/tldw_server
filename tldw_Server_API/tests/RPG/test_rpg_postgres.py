@@ -171,20 +171,33 @@ def test_concurrent_roll_retries(pg_restricted_backend: DatabaseBackend, source:
         start = Barrier(2, timeout=60)
         draws: list[str] = []
 
-        class CountingRoller(DiceRoller):
-            def roll(self, expression: str) -> DiceRollResult:
-                """Keep the first transaction open while its retry reaches the database."""
-                draws.append(expression)
-                time.sleep(0.5)
-                return super().roll(expression)
+        pids = [0, 0]
 
-        def submit() -> dict[str, Any]:
-            with _owner(pg_restricted_backend) as worker:
+        def submit(index: int) -> dict[str, Any]:
+            """Start each command on a known PostgreSQL connection."""
+            with _owner(pg_restricted_backend) as worker, worker.repo.db.transaction() as conn:
+                pids[index] = conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
                 start.wait()
+
+                class CountingRoller(DiceRoller):
+                    def roll(self, expression: str) -> DiceRollResult:
+                        """Require an actual overlapping retry before the first roll can commit."""
+                        draws.append(expression)
+                        deadline = time.monotonic() + 10
+                        while time.monotonic() < deadline:
+                            blocked = conn.execute(
+                                "SELECT pg_backend_pid() = ANY(pg_blocking_pids(?)) AS waiting",
+                                (pids[1 - index],),
+                            ).fetchone()
+                            if blocked["waiting"]:
+                                return super().roll(expression)
+                            time.sleep(0.01)
+                        pytest.fail("Retry did not wait for the in-flight roll")
+
                 return worker.resolve_roll(sid, command, source, "once", roller=CountingRoller(injected_values=[3]))
 
         with ThreadPoolExecutor(max_workers=2) as workers:
-            first, second = [workers.submit(submit) for _ in range(2)]
+            first, second = [workers.submit(submit, i) for i in range(2)]
             assert first.result() == second.result()
         assert draws == ["1d6"]
         session, pending = gm.get_session_detail(sid)

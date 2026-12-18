@@ -32,13 +32,17 @@ def party():
     return gm, sid, shared
 
 
-def test_invalid_stored_membership_denies_shared_view(party, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_invalid_stored_membership_denies_shared_view(party) -> None:
     """A non-object entry in a stored grant is not a party membership."""
     gm, sid, shared = party
     session = gm.repo.get_session(gm.owner_user_id, sid)
     campaign = gm.repo.get_campaign(gm.owner_user_id, session.campaign_id)
     campaign.settings["party"][str(sid)]["2"] = "player"
-    monkeypatch.setattr(gm.repo, "get_campaign", lambda *args: campaign)
+    with gm.repo.db.transaction() as conn:
+        conn.execute(
+            "UPDATE rpg_campaigns SET settings_json = ? WHERE id = ? AND owner_user_id = ?",
+            (json.dumps(campaign.settings), campaign.id, gm.owner_user_id),
+        )
 
     with pytest.raises(RPGNotFoundError, match="shared_session_unavailable"):
         shared.view(sid, 2)

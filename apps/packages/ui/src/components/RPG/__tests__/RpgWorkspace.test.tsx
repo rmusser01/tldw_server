@@ -794,6 +794,8 @@ describe("RPG session workspace", () => {
     advance()
     await user.click(screen.getByLabelText("Refresh workspace"))
     expect(screen.queryByText("Use latest snapshot")).toBeNull()
+    await user.click(await button("Refresh"))
+    expect(screen.queryByText("Use latest snapshot")).toBeNull()
     await user.click(await button("Retry save"))
     expect(writes[0]?.key).toBe(original.headers["Idempotency-Key"])
     expect(writes[0]?.body).toEqual(original.body)
