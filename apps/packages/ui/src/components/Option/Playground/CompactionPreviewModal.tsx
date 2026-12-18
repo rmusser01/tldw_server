@@ -1,6 +1,7 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { Layers, X } from "lucide-react"
+import { wrapTabAtDialogEdges } from "@/components/Common/dialog-tab-wrap"
 import { toChatTurnPreview } from "@/utils/plain-text-preview"
 
 export interface CompactionCandidateMessage {
@@ -77,17 +78,31 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
     setSummaryText(draft)
   }, [draft, open, boundaryMessage?.id])
 
-  React.useEffect(() => {
-    if (!open) return
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault()
-        onClose()
+  const dialogRef = React.useRef<HTMLDialogElement>(null)
+  const closeRef = React.useRef<HTMLButtonElement>(null)
+  const openerRef = React.useRef<HTMLElement | null>(null)
+  React.useLayoutEffect(() => {
+    if (!open) {
+      // React can remove the dialog before native close restores focus.
+      const opener = openerRef.current
+      openerRef.current = null
+      if (document.activeElement === document.body && opener) {
+        const target = opener.isConnected ? opener : document.getElementById("main-content")
+        target?.focus()
       }
+      return
     }
-    window.addEventListener("keydown", handleKey)
-    return () => window.removeEventListener("keydown", handleKey)
-  }, [onClose, open])
+    const dialog = dialogRef.current
+    if (!dialog) return
+    const active = document.activeElement
+    if (active instanceof HTMLElement && active !== document.body && !dialog.contains(active)) {
+      openerRef.current = active
+    }
+    if (dialog.showModal) dialog.showModal()
+    else dialog.open = true
+    closeRef.current?.focus()
+    return () => dialog.close?.()
+  }, [open])
 
   if (!open) return null
 
@@ -100,15 +115,24 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
     Boolean(boundaryMessage?.id) && summaryText.trim().length > 0
 
   return (
-    <div
+    <dialog
+      ref={dialogRef}
       data-testid="compaction-preview-modal"
-      role="dialog"
       aria-modal="true"
+      onKeyDown={(event) => {
+        // Keep Chat shortcuts out of the dialog without cancelling native Escape.
+        event.stopPropagation()
+        wrapTabAtDialogEdges(event)
+      }}
+      onCancel={(event) => {
+        event.preventDefault()
+        onClose()
+      }}
       aria-label={t(
         "playground:compaction.modalTitle",
         "Compact conversation context"
       )}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-bg/70 p-4 text-caption backdrop-blur-xs"
+      className="fixed inset-0 z-50 m-0 h-full max-h-none w-full max-w-none items-center justify-center border-0 bg-bg/70 p-4 text-caption backdrop-blur-xs open:flex backdrop:bg-transparent"
     >
       <div className="max-h-full w-full max-w-lg overflow-y-auto rounded-xl border border-border bg-surface text-text shadow-xl">
         <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
@@ -122,6 +146,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
             </h2>
           </div>
           <button
+            ref={closeRef}
             type="button"
             onClick={onClose}
             aria-label={t("common:close", "Close")}
@@ -240,6 +265,6 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   )
 }

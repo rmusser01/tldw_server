@@ -26,6 +26,49 @@ describe("Horizon 2.2: CompactionPreviewModal & CompactionBoundaryRule (C09)", (
     cleanup()
   })
 
+  it("keeps Tab inside the preview and skips disabled Apply", () => {
+    render(<CompactionPreviewModal open messages={[{ id: "q", message: "Question" }]}
+      onApply={vi.fn()} onClose={vi.fn()} />)
+    const close = screen.getByRole("button", { name: "Close" })
+    const apply = screen.getByTestId("compaction-apply-button")
+    expect(close).toHaveFocus()
+    fireEvent.keyDown(close, { key: "Tab", shiftKey: true })
+    expect(apply).toHaveFocus()
+    fireEvent.keyDown(apply, { key: "Tab" })
+    expect(close).toHaveFocus()
+    fireEvent.change(screen.getByTestId("compaction-summary-input"), { target: { value: "" } })
+    expect(apply).toBeDisabled()
+    fireEvent.keyDown(close, { key: "Tab", shiftKey: true })
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus()
+  })
+
+  it("handles the dialog's own cancel without consuming Escape elsewhere", () => {
+    const onClose = vi.fn()
+    render(<CompactionPreviewModal open messages={[]} onApply={vi.fn()} onClose={onClose} />)
+    fireEvent.keyDown(window, { key: "Escape" })
+    expect(onClose).not.toHaveBeenCalled()
+    const dialog = screen.getByRole("dialog")
+    expect(dialog).toHaveAttribute("open")
+    fireEvent(dialog, new Event("cancel", { cancelable: true }))
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it("restores keyboard focus after the preview is removed", () => {
+    const preview = (open: boolean) => (
+      <>
+        <button>Compact</button>
+        <CompactionPreviewModal open={open} messages={[]} onApply={vi.fn()} onClose={vi.fn()} />
+      </>
+    )
+    const { rerender } = render(preview(false))
+    const opener = screen.getByRole("button", { name: "Compact" })
+    opener.focus()
+    rerender(preview(true))
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus()
+    rerender(preview(false))
+    expect(opener).toHaveFocus()
+  })
+
   it("drafts only visible excerpts and keeps the original message boundary", () => {
     const onApply = vi.fn()
     const messages = [
