@@ -29,7 +29,8 @@ def test_settings_normalize_a_bounded_plain_name():
 
 
 @pytest.mark.parametrize("saved_name", [None, "Captain <CHAR> {{description}}"])
-def test_both_prompt_contracts_render_the_saved_player_after_reopening(tmp_path, saved_name):
+@pytest.mark.parametrize("selected_durable", [False, True])
+def test_both_prompt_contracts_render_the_saved_player_after_reopening(tmp_path, saved_name, selected_durable):
     db_path = tmp_path / "player.db"
     db = CharactersRAGDB(db_path, client_id="player-test")
     card = db.add_character_card({"name": "Rowan", "description": "Looking for {{user}}."})
@@ -56,9 +57,11 @@ def test_both_prompt_contracts_render_the_saved_player_after_reopening(tmp_path,
                                "_message_version": 1, "extra_metadata": {}}],
             character_card=selected_card, continue_prefix=None, assistant_context=selected_context,
             historical_msgs=messages, server_existing_input=None, admission={"input_message_id": "new"},
-            history_selection=None, regenerate_reply_id=None, continue_reply_id=None, overlap_cut=0,
+            history_selection=None, selected_durable=selected_durable,
+            regenerate_reply_id=None, continue_reply_id=None, overlap_cut=0,
         )
-        assert messages[0]["content"] == f"Follow me, {expected}."
+        expected_text = "Follow me, {{user}}." if selected_durable else f"Follow me, {expected}."
+        assert messages[0]["content"] == expected_text
         overrides = state["materialized_settings"]["values"]["behavior_controls"]["applied_overrides"]
         if saved_name is None:
             assert "roleplayPlayerName" not in overrides

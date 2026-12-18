@@ -143,12 +143,16 @@ import {
   type MediaChatHandoffPayload,
 } from "@/services/tldw/media-chat-handoff";
 import {
-  normalizeVoiceConversationRuntimeError,
   isVoiceConversationAuthReady,
   resolveVoiceConversationAvailability,
   resolveVoiceConversationTtsConfig,
   shouldProbeVoiceConversationAudioHealth,
 } from "@/services/tldw/voice-conversation";
+import {
+  describeFollowUpResearchError,
+  describeVoiceConversationError,
+  describeVoiceConversationWarning,
+} from "@/utils/server-error-message";
 import {
   WatchlistChatHandoffBanner,
   useWatchlistChatHandoff,
@@ -1083,8 +1087,14 @@ export const PlaygroundForm = ({
     active: voiceChatEnabled && voiceChatAvailable,
     voiceChatMessages,
     systemPrompt: systemPrompt ?? null,
-    onErrorToast: (description) => notificationApi.error({ message: t("playground:voiceChat.errorTitle", "Voice chat error"), description }),
-    onWarningToast: (description) => notificationApi.warning({ message: t("playground:voiceChat.warningTitle", "Voice chat warning"), description }),
+    onErrorToast: (error, cause) => notificationApi.error({
+      message: t("playground:voiceChat.errorTitle", "Voice chat error"),
+      description: describeVoiceConversationError(error, cause, t),
+    }),
+    onWarningToast: (warningType) => notificationApi.warning({
+      message: t("playground:voiceChat.warningTitle", "Voice chat warning"),
+      description: describeVoiceConversationWarning(warningType, t),
+    }),
     onDisableVoiceChat: () => setVoiceChatEnabled(false),
   });
   const [documentGeneratorOpen, setDocumentGeneratorOpen] =
@@ -4055,11 +4065,11 @@ export const PlaygroundForm = ({
       });
     } catch (error) {
       notificationApi.error({
-        message: t(
-          "playground:actions.followUpResearchFailed",
-          "Unable to start follow-up research.",
+        message: t("playground:actions.followUpResearch", "Follow-up Research"),
+        description: describeFollowUpResearchError(
+          error,
+          (key, { defaultValue }) => t(key, defaultValue),
         ),
-        description: error instanceof Error ? error.message : undefined,
       });
     } finally {
       followUpResearchPendingRef.current = false;
@@ -6102,9 +6112,8 @@ export const PlaygroundForm = ({
         <ChatGreetingPicker selectedCharacter={selectedCharacter} selectedCharacterMode={getAssistantSelectionMode(activeAssistantSelection)}
           messages={messages} historyId={historyId} serverChatId={serverChatId}
           ready={draftReady && !assistantMeta?.isLoading && !temporaryChat && historySelection?.getCurrent().status === "idle" && !historySelection.getCurrent().owner}
-          draftOwnerKey={draftOwnerKey} draftAddress={greetingDraftAddress}
+          draftAddress={greetingDraftAddress} draftOwnerKey={draftOwnerKey} viewKey={String(greetingDraftRevision)}
           scope={greetingDraftAddress?.kind === "fresh" ? greetingDraftAddress.scope : undefined}
-          viewKey={String(greetingDraftRevision)}
           disabled={isSending || isPreparingDocuments || greetingStarting || Boolean(characterChatSendBlocker?.active)}
           blockedReason={creationRecovery.unavailable || (creationRecovery.active && !["prepared", "settled"].includes(creationRecovery.active.state)) ? t("sidepanel:greetingPicker.reviewCreation", "Review the previous save in Recover drafts before saving another opening.") : null}
           inputRevision={form.getRevision()} onStartGreeting={startCharacterGreeting} onStartWithMessage={() => textareaRef.current?.focus()}
@@ -7663,8 +7672,7 @@ export const PlaygroundForm = ({
               returnFocusRef={rolePlaySetupReturnFocusRef}
               beforeState={rolePlayState}
               trackedCharacterDraft={getAssistantSelectionMode(activeAssistantSelection) === "tracked" && messages.length === 0}
-              historyId={historyId}
-              serverChatId={serverChatId}
+              historyId={historyId} serverChatId={serverChatId}
               characterId={
                 selectedCharacter?.id ??
                 (rolePlayIdentity?.kind === "character"

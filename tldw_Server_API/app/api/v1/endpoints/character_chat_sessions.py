@@ -4918,9 +4918,11 @@ async def create_chat_session(
                 seed_first_message=seed_first_message,
                 greeting_strategy=greeting_strategy,
                 greeting_alternate_index=alternate_index,
-                **({"assistant_startup": AssistantStartup(
-                    source="fork" if validated_parent_id else "explicit",
-                )} if scope.scope_type == "workspace" else {}),
+                assistant_startup=(
+                    AssistantStartup(source="fork" if validated_parent_id else "explicit")
+                    if scope.scope_type == "workspace"
+                    else None
+                ),
                 create_request_fingerprint=create_fingerprint,
             )
             if seed_first_message:
