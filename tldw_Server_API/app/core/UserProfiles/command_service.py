@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     MembershipScopeNotFound,
     MembershipTargetNotFound,
 )
+from tldw_Server_API.app.core.DB_Management.user_profile_writes import email_in_use_by_another_user
 from tldw_Server_API.app.core.UserProfiles.contracts import ProfileUpdateCommand
 from tldw_Server_API.app.core.UserProfiles.effects import ProfileEffectDispatcher
 from tldw_Server_API.app.core.UserProfiles.error_mapping import (
@@ -28,28 +29,37 @@ from tldw_Server_API.app.core.UserProfiles.update_service import (
 )
 
 
-async def _own_email_change_refusal(
+async def _email_change_refusal(
     command: ProfileUpdateCommand,
     *,
     db_conn: Any,
     is_postgres: bool,
 ) -> LegacyProfileCommandResult | None:
-    """A refusal result when a self-service email change lacks the current password or is over a limit, else None.
+    """A refusal result for an email change, else None.
 
-    403, or 429 with ``retry_after`` for a limit. A route must answer ``current_password_invalid`` with a returned
-    response: the wrong password was counted on ``db_conn``, and a raise would roll the count back.
+    Own change: no or a wrong current password, or a limit (403, or 429 with ``retry_after``), or an address in use
+    (409), through ``authorize_own_email_change``. Another user's change: only an address another account holds
+    (409, TASK-16023). A route must answer ``current_password_invalid`` with a returned response: the wrong password
+    was counted on ``db_conn``, and a raise would roll the count back.
     """
     new_emails = tuple(str(value) for key, value in command.updates if key == "identity.email")
-    if command.actor_user_id != command.target_user_id or not new_emails:
+    if not new_emails:
         return None
     try:
-        await _email_change.authorize_own_email_change(
-            db_conn=db_conn,
-            is_postgres=is_postgres,
-            user_id=command.target_user_id,
-            new_emails=new_emails,
-            current_password=command.current_password,
-        )
+        if command.actor_user_id == command.target_user_id:
+            await _email_change.authorize_own_email_change(
+                db_conn=db_conn,
+                is_postgres=is_postgres,
+                user_id=command.target_user_id,
+                new_emails=new_emails,
+                current_password=command.current_password,
+            )
+        elif await email_in_use_by_another_user(
+            db_conn, new_emails, user_id=command.target_user_id, is_postgres=is_postgres
+        ):  # an administrator's change of another user: the address in use only (TASK-16023)
+            raise _email_change.EmailChangeRefused(
+                _email_change.EMAIL_IN_USE, _email_change.EMAIL_IN_USE_DETAIL, status_code=409
+            )
     except _email_change.EmailChangeRefused as exc:
         return LegacyProfileCommandResult(
             status_code=exc.status_code,
@@ -158,7 +168,7 @@ class ProfileCommandService:
                         skipped=({"key": "profile_version", "message": "mismatch"},),
                     )
 
-        refusal = await _own_email_change_refusal(
+        refusal = await _email_change_refusal(
             command,
             db_conn=db_conn,
             is_postgres=_is_postgres_backend_for_pool(self._db_pool),
@@ -174,7 +184,7 @@ class ProfileCommandService:
             "db_conn": db_conn,
             "updated_by": command.actor_user_id,
             "scope": scope,
-            "own_email_authorized": True,  # _own_email_change_refusal passed above
+            "own_email_authorized": True,  # _email_change_refusal passed above
         }
         if membership_keys:
             try:

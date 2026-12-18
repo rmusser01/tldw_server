@@ -944,6 +944,13 @@ async def test_recently_released_address_is_refused_in_any_letter_case(lock_db) 
     assert await _email_change_refusal(lock_db, other_user_id, "Old@Example.COM") == "email_recently_released"
 
 
+async def test_address_in_use_is_refused_in_any_letter_case(lock_db) -> None:
+    """Another account's address, stored in another letter case, is refused as in use (TASK-16023)."""
+    other = await _user(lock_db, "other", "other@example.com")
+    await _move_email(lock_db, "Taken@Example.COM", user_id=other)  # stored as given, as an administrator's write may
+    assert await _email_change_refusal(lock_db, lock_db.user_id, "taken@example.com") == "email_in_use"
+
+
 async def test_email_in_use_check_ignores_letter_case(lock_db) -> None:
     repo = AuthnzUsersRepo(lock_db.pool)
     other_user_id = await _user(lock_db, "other", "other@example.com")

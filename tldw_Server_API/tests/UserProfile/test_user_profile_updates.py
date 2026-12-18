@@ -39,6 +39,7 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.rate_limiter import get_rate_limiter
 from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
 from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
+from tldw_Server_API.app.core.UserProfiles import command_service
 from tldw_Server_API.app.core.UserProfiles import update_service as update_service_module
 from tldw_Server_API.app.core.UserProfiles.command_service import ProfileCommandService
 from tldw_Server_API.app.core.UserProfiles.contracts import ProfileContractMode, ProfileUpdateCommand
@@ -725,8 +726,12 @@ async def test_membership_authorization_drift_precedes_all_mixed_side_effects(
     class _Connection:
         pass
 
+    async def _address_free(*_args, **_kwargs) -> bool:
+        return False
+
     from tldw_Server_API.app.core.Evaluations import user_rate_limiter
 
+    monkeypatch.setattr(command_service, "email_in_use_by_another_user", _address_free)
     monkeypatch.setattr(
         update_service_module.UserProfileUpdateService,
         "_build_membership_context",
