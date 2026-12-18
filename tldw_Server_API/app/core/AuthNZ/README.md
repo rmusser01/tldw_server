@@ -41,11 +41,17 @@ Note: This README follows the project-wide template to help contributors quickly
   - Current support matrix is fail-closed: `AUTH_MODE=multi_user` plus a PostgreSQL `DATABASE_URL` are required.
   - `MCP_CREDENTIAL_BROKER_ENABLED` also requires `SECRET_BACKENDS_ENABLED`.
   - Explicit `PROFILE` values must be enterprise-compatible (`multi-user-postgres` / `enterprise*`) or the derived helpers report the feature as unsupported.
+- A federated subject belongs to one local account per identity provider.
+  Subsequent sign-ins can refresh that account's claims and last-seen time.
+  A competing callback for a different account receives HTTP 409 before the
+  server applies grants or issues a session.
 - Key Classes/Functions:
   - `settings.py` (`get_settings`, `is_single_user_mode`) for configuration.
   - `jwt_service.JWTService` issues/verifies tokens, password reset/email verification/virtual access tokens.
   - `session_manager.SessionManager` manages session lifecycle and revocation.
   - `password_service.PasswordService` handles Argon2id hashing and strength validation.
+  - The HTTP reset and `reset_admin_password` command write the password and revoke the account's sessions in one transaction. A sign-out failure rolls back the database changes. Retry the reset after resolving the failure. Cached revocation entries can still sign a session out.
+  - After that transaction, the command clears any security lock and optionally turns off MFA with `--disable-mfa`. If either step fails, it reports that the password changed and exits with status 1.
   - `api_key_manager` and `virtual_keys` provide API/Virtual key issuance, rotation, validation, and budgets.
   - `rate_limiter.RateLimiter` enforces token-bucket limits and lockouts; `quotas` records usage.
   - `orgs_teams`, `rbac`, `permissions`, `org_rbac` provide RBAC resolution and checks.
@@ -66,6 +72,17 @@ Note: This README follows the project-wide template to help contributors quickly
   - `SERVICE_TOKEN_ALLOWED_IPS` (optional allowlist for service tokens; empty means loopback-only).
   - `BYOK_ENABLED`, `BYOK_ALLOWED_PROVIDERS`, `BYOK_ENCRYPTION_KEY`, `BYOK_SECONDARY_ENCRYPTION_KEY`.
   - Settings merge env, `.env` files, and project config via `load_comprehensive_config`.
+
+### PostgreSQL session timestamps
+
+Session expiry timestamps store UTC without an offset. Session listing, validation,
+refresh, and expiry cleanup compare them to the database's UTC clock.
+
+PostgreSQL records revocation and activity timestamps in the connection's time
+zone. The AuthNZ pools set `TimeZone` to UTC. External writers and cleanup
+workers should also use UTC.
+Previously written timestamps carry no offset, so their original time zone
+cannot be recovered from the row.
 
 ### Session Encryption Key
 

@@ -73,7 +73,10 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
     - `GET /api/v1/evaluations/health` is public.
     - `GET /api/v1/evaluations/metrics` requires authenticated `EVALS_READ`.
     - Dataset routes use explicit permissions: create/delete require `EVALS_MANAGE`; list/get require `EVALS_READ`.
-  - Idempotency: `Idempotency-Key` header for create/run endpoints; replay indicated via `X-Idempotent-Replay`
+  - Core creation accepts an optional `Idempotency-Key` scoped to the authenticated creator and resource type. Until receipt cleanup, a matching definition, dataset or run request returns the same resource with `X-Idempotent-Replay: true`. A changed request returns HTTP 409, including a changed parent evaluation, dataset override or run configuration. Current response fields can reflect later edits to the resource. SQLite and PostgreSQL commit the fingerprint, key and resource in the same transaction, including any inline dataset. A failed local write or mandatory audit leaves no committed row or key.
+  - A keyed run records a pending local handoff. A matching retry can complete that handoff using the current request’s quota and judge credential. Competing retries schedule one evaluation. After the handoff commits, response loss or another request cannot relaunch it. Task handles and credentials are process-local under ADR-135. Process loss after that acknowledgement can interrupt execution. Replaying an already accepted run returns its stored state. The usual idempotency cleanup deadline still applies.
+  - Older mappings have no request fingerprint or handoff marker. The API checks the owner, parent, and retained creation fields. Requests with a nonempty historical run dataset override cannot be verified and return HTTP 409. A legacy run requested without an override replays when its stored fields match. Its original override was never recorded. Missing, edited or incompatible historical targets may return HTTP 409. Historical mappings never launch a run.
+  - The SQLite-to-PostgreSQL importer copies each owner’s receipts under the target’s forced row-level policy. Skipping either `idempotency_keys` or `evaluation_create_receipts` retains both destination tables together.
   - Test overrides: `EVALUATIONS_TEST_DB_PATH` to redirect DB in tests; single-user vs multi-user logic
 
 - Concurrency & Performance
@@ -81,6 +84,11 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
   - Queued recipe runs use Jobs for execution and retry scheduling. Read recipe status and reports through the Evaluations API; core run cancellation applies to core runs.
   - Batch endpoint parallel mode honors strict fail-fast when `continue_on_error=false` (cancel remaining work and stop scheduling new items)
   - Connection pooling and circuit breakers; streaming where supported
+
+- Advanced Prometheus metrics
+  - `evaluation_error_rate_sli{time_window="1m"}` reports the fraction of tracked requests that failed. Each scrape counts completions in the current second and the preceding 59 seconds for this process.
+  - `evaluation_error_budget_remaining_percentage{slo_type="availability"}` projects the monthly budget remaining if this failure rate continues. At a 99.9% target, one failure per 1,000 completions consumes the full budget.
+  - An empty minute reports a zero failure rate and 100% remaining budget. Latency compliance uses the latest 1,000 completions independently of this window.
 
 - Error Handling & Security
   - Standardized error responses via `create_error_response`; input sanitization in schemas
@@ -187,6 +195,8 @@ The unified evaluation API supports multiple evaluation modes beyond benchmarks.
 
 The `rag_answer_quality` recipe validates and runs each row with the first nonblank prompt in `query`, `input`, `question`, then `prompt`. For fixed-context runs, the first sample field with usable evidence wins, in the order `retrieved_contexts`, `inline_contexts`, `contexts`, `source_contexts`, `context`. The worker uses `run_config.inline_contexts` when the sample supplies no evidence.
 
+Summary and RAG reference reports map G-Eval fluency from 1–3 and coherence, consistency and relevance from 1–5 onto 0–1. A summary that already supplies grounding, coverage and usefulness keeps its unit scores, including 1.0. The summary recipe skips score sets with missing, malformed or nonfinite values. RAG reference scoring averages the available finite judge dimensions. A reference comparison with no usable dimension is reported as unavailable and its candidate is excluded from recommendations.
+
 Each context field accepts a string, an object with `text`, `content`, or `body`, or a list of these. An object may identify its source with `source` or `origin`.
 
 #### OCR (Text Extraction Quality)
@@ -216,7 +226,7 @@ Notes:
 
 #### SimpleQA Verified (Local Dataset)
 
-The curated SimpleQA Verified set ships in the repo as `Helper_Scripts/Evals/simpleqa-verified.zip` (one CSV with `problem`, `answer` and `topic` columns).
+The curated SimpleQA Verified set ships in the repo as `Helper_Scripts/Evals/simpleqa-verified.zip` (one CSV with `problem`, `answer` and `topic` columns). The benchmark is listed only when this archive is available; it does not fall back to unverified SimpleQA.
 
 - Registry key: `simpleqa_verified`
 - The loader reads the CSV out of the zip; its `problem` column reaches the evaluator as `question`

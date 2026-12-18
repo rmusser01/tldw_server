@@ -249,7 +249,7 @@ async def main() -> None:
 
     from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
 
-    register_moderation_gateway_hooks()
+    await asyncio.to_thread(register_moderation_gateway_hooks, worker=True)
     async with standalone_llm_provider_overrides():
         await run_embeddings_abtest_jobs_worker()
 

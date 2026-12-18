@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from typing import Any
 
-from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
-from tldw_Server_API.app.core.Workflows.adapters._common import (
-    resolve_artifacts_dir,
-    resolve_context_user_id,
-)
+from tldw_Server_API.app.core.Workflows.adapters._common import resolve_context_user_id
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.research._config import (
     DeepResearchWaitConfig,
+)
+from tldw_Server_API.app.core.Workflows.adapters.research._deep_research import (
+    _build_research_service,
+    _resolve_run_id,
+    write_research_artifact,
 )
 
 _TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
@@ -25,12 +25,6 @@ _CHECKPOINT_PHASES = {
 }
 
 
-def _build_research_service():
-    from tldw_Server_API.app.core.Research.service import ResearchService
-
-    return ResearchService(research_db_path=None, outputs_dir=None, job_manager=None)
-
-
 def _now() -> float:
     return time.monotonic()
 
@@ -39,50 +33,10 @@ async def _sleep(seconds: float) -> None:
     await asyncio.sleep(seconds)
 
 
-def _resolve_run_id(validated: DeepResearchWaitConfig, context: dict[str, Any]) -> str:
-    raw_run_id = validated.run_id
-    rendered_run_id = (
-        apply_template_to_string(raw_run_id, context)
-        if isinstance(raw_run_id, str)
-        else raw_run_id
-    )
-    run_id = str(rendered_run_id or "").strip()
-    if run_id:
-        return run_id
-    run_obj = validated.run if isinstance(validated.run, dict) else {}
-    run_obj_id = str(run_obj.get("run_id") or "").strip()
-    if run_obj_id:
-        return run_obj_id
-    raise ValueError("run_id must not be empty")
-
-
-def _write_wait_artifact(
-    *,
-    result: dict[str, Any],
-    context: dict[str, Any],
-) -> None:
-    add_artifact = context.get("add_artifact")
-    if not callable(add_artifact):
-        return
-
-    artifact_dir = resolve_artifacts_dir(str(context.get("step_run_id") or "deep_research_wait"))
-    artifact_dir.mkdir(parents=True, exist_ok=True)
-    artifact_path = artifact_dir / "deep_research_wait.json"
-    artifact_path.write_text(json.dumps(result, indent=2, sort_keys=True), encoding="utf-8")
-    add_artifact(
-        type="deep_research_wait",
-        uri=f"file://{artifact_path}",
-        size_bytes=artifact_path.stat().st_size,
-        mime_type="application/json",
-    )
-
-
 @registry.register(
     "deep_research_wait",
     category="research",
-    description=(
-        "waits for a launched deep-research run to finish and can return the final bundle"
-    ),
+    description=("waits for a launched deep-research run to finish and can return the final bundle"),
     parallelizable=False,
     tags=["research", "deep-research", "wait"],
     config_model=DeepResearchWaitConfig,
@@ -138,8 +92,12 @@ async def run_deep_research_wait_adapter(config: dict[str, Any], context: dict[s
             if session.status == "cancelled" and validated.fail_on_cancelled:
                 raise RuntimeError("research_run_cancelled")
 
-            if validated.save_artifact is not False:
-                _write_wait_artifact(result=result, context=context)
+            write_research_artifact(
+                result,
+                context,
+                artifact_type="deep_research_wait",
+                save_artifact=validated.save_artifact,
+            )
             return result
 
         if session.status == "waiting_human" and session.phase in _CHECKPOINT_PHASES:

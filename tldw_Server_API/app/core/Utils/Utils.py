@@ -50,7 +50,9 @@ from loguru import logger
 
 #
 # 3rd-Party Imports
+from tldw_Server_API.app.core.exceptions import DownloadChecksumError
 from tldw_Server_API.app.core.http_client import RetryPolicy, download, fetch
+from tldw_Server_API.app.core.Utils.search_registry import get_engines_for_surface
 
 #
 #######################################################################################################################
@@ -215,23 +217,7 @@ def ensure_directory_exists(path):
 
 global_api_endpoints = ["anthropic", "cohere", "google", "groq", "openai", "huggingface", "openrouter", "deepseek", "mistral", "custom_openai_api", "custom_openai_api_2", "llama", "ollama", "ooba", "kobold", "tabby", "vllm", "aphrodite"]
 
-global_search_engines = [
-    "baidu",
-    "bing",
-    "brave",
-    "duckduckgo",
-    "exa",
-    "firecrawl",
-    "google",
-    "kagi",
-    "searx",
-    "serper",
-    "tavily",
-    "yandex",
-    "sogou",
-    "startpage",
-    "stract",
-]
+global_search_engines = list(get_engines_for_surface("global"))
 
 openai_tts_voices = ["alloy", "echo", "fable", "onyx", "nova", "shimmer"]
 
@@ -468,14 +454,10 @@ def download_file(url, dest_path, expected_checksum=None, max_retries=3, delay=5
     # Use centralized downloader with resume+retries and atomic rename
     try:
         policy = RetryPolicy(attempts=max_retries, backoff_base_ms=int(delay * 1000))
-        download(url=url, dest=dest_path, resume=True, retry=policy)
-        if expected_checksum and not verify_checksum(dest_path, expected_checksum):
-            try:
-                if os.path.exists(dest_path):
-                    os.remove(dest_path)
-            except OSError as cleanup_error:
-                logging.exception(f"Failed to remove file after checksum mismatch: {cleanup_error}")
-            raise ValueError("Downloaded file's checksum does not match the expected checksum")
+        try:
+            download(url=url, dest=dest_path, resume=True, retry=policy, checksum=expected_checksum)
+        except DownloadChecksumError as exc:
+            raise ValueError("Downloaded file's checksum does not match the expected checksum") from exc
         logging.info("Download complete and verified!")
         return dest_path
     except Exception as e:

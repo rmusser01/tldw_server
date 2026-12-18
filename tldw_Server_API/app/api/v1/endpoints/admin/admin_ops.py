@@ -589,62 +589,7 @@ async def get_incident_sla_metrics(
 ) -> dict:
     """Compute SLA metrics across all incidents."""
     _require_platform_admin(principal)
-    incidents, _ = await asyncio.to_thread(
-        _admin_system_ops_service.list_incidents,
-        status=None,
-        severity=None,
-        tag=None,
-        limit=10000,
-        offset=0,
-    )
-
-    mtta_values: list[float] = []
-    mttr_values: list[float] = []
-
-    for inc in incidents:
-        created = inc.get("created_at")
-        acknowledged = inc.get("acknowledged_at")
-        resolved = inc.get("resolved_at")
-
-        if created and acknowledged:
-            try:
-                c = datetime.fromisoformat(str(created))
-                a = datetime.fromisoformat(str(acknowledged))
-                mtta_minutes = (a - c).total_seconds() / 60
-                if mtta_minutes >= 0:
-                    mtta_values.append(mtta_minutes)
-            except (ValueError, TypeError):
-                pass
-
-        if created and resolved:
-            try:
-                c = datetime.fromisoformat(str(created))
-                r = datetime.fromisoformat(str(resolved))
-                mttr_minutes = (r - c).total_seconds() / 60
-                if mttr_minutes >= 0:
-                    mttr_values.append(mttr_minutes)
-            except (ValueError, TypeError):
-                pass
-
-    def _avg(values: list[float]) -> float | None:
-        return round(sum(values) / len(values), 1) if values else None
-
-    def _p95(values: list[float]) -> float | None:
-        if not values:
-            return None
-        sorted_v = sorted(values)
-        idx = int(len(sorted_v) * 0.95)
-        return round(sorted_v[min(idx, len(sorted_v) - 1)], 1)
-
-    return {
-        "total_incidents": len(incidents),
-        "resolved_count": sum(1 for i in incidents if i.get("resolved_at")),
-        "acknowledged_count": sum(1 for i in incidents if i.get("acknowledged_at")),
-        "avg_mtta_minutes": _avg(mtta_values),
-        "avg_mttr_minutes": _avg(mttr_values),
-        "p95_mtta_minutes": _p95(mtta_values),
-        "p95_mttr_minutes": _p95(mttr_values),
-    }
+    return await asyncio.to_thread(_admin_system_ops_service.get_incident_sla_metrics)
 
 
 @router.patch("/incidents/{incident_id}", response_model=IncidentItem)
@@ -873,6 +818,25 @@ async def get_hosted_billing_capabilities(
     )
 
 
+def _active_group_mrr_cents(group: dict[str, Any]) -> int:
+    """Round to cents and floor annual prices per subscriber before multiplying."""
+    if group["price_usd_monthly"] is None:
+        return 0
+    try:
+        monthly = int(round(float(group["price_usd_monthly"]) * 100))
+    except (ValueError, TypeError):
+        monthly = 0
+    subscriptions: int = group["subscription_count"]
+    yearly: int = group["yearly_count"]
+    annual_share = monthly
+    if yearly and group["price_usd_yearly"] is not None:
+        try:
+            annual_share = int(round(float(group["price_usd_yearly"]) * 100)) // 12
+        except (ValueError, TypeError):
+            annual_share = monthly
+    return (subscriptions - yearly) * monthly + yearly * annual_share
+
+
 @router.get("/billing/analytics")
 async def get_billing_analytics(
     principal: AuthPrincipal = Depends(get_auth_principal),
@@ -890,27 +854,13 @@ async def get_billing_analytics(
     if not is_billing_enabled():
         raise HTTPException(status_code=503, detail="Billing analytics unavailable on this server.")
 
-    # The ledger can be measured as empty only after a successful read.
-    empty_response: dict = {
-        "mrr_cents": 0,
-        "subscriber_count": 0,
-        "active_count": 0,
-        "trialing_count": 0,
-        "past_due_count": 0,
-        "canceled_count": 0,
-        "plan_distribution": [],
-        "trial_conversion_rate_pct": 0.0,
-    }
-
     try:
         from tldw_Server_API.app.core.AuthNZ.repos.billing_repo import AuthnzBillingRepo
 
         pool = await _database.get_db_pool()
         repo = AuthnzBillingRepo(db_pool=pool)
 
-        subscriptions = await repo.list_all_subscriptions()
-        if not subscriptions:
-            return empty_response
+        groups = await repo.list_subscription_analytics()
 
         # Aggregate metrics
         mrr_cents = 0
@@ -922,49 +872,23 @@ async def get_billing_analytics(
         total_trials_ever = 0
         converted_trials = 0
 
-        for sub in subscriptions:
-            status = str(sub.get("status") or "").strip().lower()
-            plan_display = str(sub.get("plan_display_name") or sub.get("plan_name") or "Unknown")
-            plan_counts[plan_display] = plan_counts.get(plan_display, 0) + 1
+        for group in groups:
+            status = str(group["status"] or "").strip().lower()
+            plan_display = str(group["plan_display_name"] or group["plan_name"] or "Unknown")
+            count = group["subscription_count"]
+            plan_counts[plan_display] = plan_counts.get(plan_display, 0) + count
+            total_trials_ever += group["trial_count"]
 
             if status == "active":
-                active_count += 1
-                # MRR: use monthly price for active subs
-                price_monthly = sub.get("price_usd_monthly")
-                if price_monthly is not None:
-                    try:
-                        # price_usd_monthly is stored as dollars (float/int);
-                        # convert to cents for the response.
-                        monthly_cents = int(round(float(price_monthly) * 100))
-                    except (ValueError, TypeError):
-                        monthly_cents = 0
-                    billing_cycle = str(sub.get("billing_cycle") or "monthly").lower()
-                    if billing_cycle == "yearly":
-                        # For yearly billing, MRR = yearly_price / 12
-                        price_yearly = sub.get("price_usd_yearly")
-                        if price_yearly is not None:
-                            try:
-                                yearly_cents = int(round(float(price_yearly) * 100))
-                                mrr_cents += yearly_cents // 12
-                            except (ValueError, TypeError):
-                                mrr_cents += monthly_cents
-                        else:
-                            mrr_cents += monthly_cents
-                    else:
-                        mrr_cents += monthly_cents
+                active_count += count
+                converted_trials += group["trial_count"]
+                mrr_cents += _active_group_mrr_cents(group)
             elif status == "trialing":
-                trialing_count += 1
+                trialing_count += count
             elif status == "past_due":
-                past_due_count += 1
+                past_due_count += count
             elif status == "canceled":
-                canceled_count += 1
-
-            # Trial tracking: if there's a trial_end field, this sub had a trial.
-            if sub.get("trial_end"):
-                total_trials_ever += 1
-                # A converted trial is one that reached active status after trialing.
-                if status == "active":
-                    converted_trials += 1
+                canceled_count += count
 
         subscriber_count = active_count + trialing_count + past_due_count
         trial_conversion_rate = round(converted_trials / total_trials_ever * 100, 1) if total_trials_ever > 0 else 0.0
@@ -1000,14 +924,11 @@ async def get_realtime_stats(
 ) -> dict:
     """Realtime operational statistics for dashboard KPIs.
 
-    Returns active ACP session count and aggregate token consumption
-    across all sessions.  Gracefully degrades when the ACP session store
-    has not been initialised (e.g. ACP is disabled).
+    Returns active ACP sessions and tokens consumed on the current UTC day.
+    On the day an older ACP store is upgraded, historical usage is included
+    where its timestamp can be established. An unavailable store yields zeros.
     """
     _require_platform_admin(principal)
-
-    active_sessions = 0
-    tokens_today: dict[str, int] = {"prompt": 0, "completion": 0, "total": 0}
 
     try:
         from tldw_Server_API.app.services.admin_acp_sessions_service import (
@@ -1016,23 +937,10 @@ async def get_realtime_stats(
 
         store = await get_acp_session_store()
 
-        # Count active sessions via list_sessions with status filter
-        _records, total_active = await store.list_sessions(status="active", limit=1, offset=0)
-        active_sessions = total_active
-
-        # Aggregate token consumption from agent metrics
-        metrics = await store.get_agent_metrics()
-        for m in metrics:
-            tokens_today["prompt"] += int(m.get("total_prompt_tokens", 0) or 0)
-            tokens_today["completion"] += int(m.get("total_completion_tokens", 0) or 0)
-            tokens_today["total"] += int(m.get("total_tokens", 0) or 0)
+        return await store.get_realtime_stats()
     except Exception:
         logger.debug("Realtime stats: ACP session store unavailable")
-
-    return {
-        "active_sessions": active_sessions,
-        "tokens_today": tokens_today,
-    }
+        return {"active_sessions": 0, "tokens_today": {"prompt": 0, "completion": 0, "total": 0}}
 
 
 # ---------------------------------------------------------------------------------------------------------------------

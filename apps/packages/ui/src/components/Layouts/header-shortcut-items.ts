@@ -294,7 +294,7 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
         to: "/collections",
         icon: Library,
         labelKey: "option:header.modeCollections",
-        labelDefault: "Reading List"
+        labelDefault: "Reading Lists"
       },
       {
         id: "watchlists",

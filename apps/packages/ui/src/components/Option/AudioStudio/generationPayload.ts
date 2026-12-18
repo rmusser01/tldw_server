@@ -4,6 +4,7 @@ import type {
   AudioStudioArtifact,
   AudioStudioSection,
   AudioStudioRenderCreateRequest,
+  ReadyAudioProvenance,
 } from '@/services/audio-studio';
 import type { AudioStudioProject } from '@/store/audio-studio';
 
@@ -58,34 +59,72 @@ export const getSpeechOptions = (project: AudioStudioProject, section: AudioStud
   };
 };
 
-export const getCurrentSectionArtifacts = (
+export const isSectionTake = (artifact: AudioStudioArtifact, sectionId: string) =>
+  artifact.artifact_type === 'generated_audio' && artifact.source_resource_kind === 'section' &&
+  artifact.source_resource_id === sectionId && artifact.mime_type === 'audio/wav';
+
+export const isReadySectionTake = (artifact: AudioStudioArtifact, sectionId: string) =>
+  artifact.artifact_type === 'generated_audio' && artifact.source_resource_kind === 'section' &&
+  artifact.source_resource_id === sectionId && (artifact.size_bytes ?? 0) >= 44 &&
+  artifact.provider !== 'ace_step' && artifact.metadata.generation_kind !== 'music' &&
+  ['audio/wav', 'audio/x-wav', 'audio/wave', 'audio/vnd.wave'].includes(
+    (artifact.mime_type ?? '').split(';', 1)[0].trim().toLowerCase(),
+  );
+
+export const readyAudioLabels: Record<ReadyAudioProvenance, string> = {
+  current_mix: 'Mix from the current edit',
+  earlier_mix: 'Earlier mix',
+  current_take: 'Current generated take',
+  older_take: 'Older generated take',
+  unverified_take: 'Generated take · Provenance unavailable',
+};
+
+export function getReadyTakeProvenance(
+  project: Pick<AudioStudioProject, 'settings'>,
+  section: AudioStudioSection,
+  take: AudioStudioArtifact,
+): ReadyAudioProvenance {
+  const { source_text_hash, model, voice, source_provider_hint } = take.metadata;
+  const textHash = bytesToHex(sha256(utf8ToBytes(section.body_text ?? '')));
+  if (typeof source_text_hash === 'string' && source_text_hash !== textHash) return 'older_take';
+  const speech = project.settings.speech as Record<string, unknown> | undefined;
+  const fields = [
+    [source_text_hash, textHash],
+    [model, speech?.model],
+    [voice, section.settings?.voice || speech?.voice],
+    [source_provider_hint, speech?.provider_hint],
+  ];
+  const recorded = (value: unknown) => typeof value === 'string' && value.length > 0;
+  if (fields.some(([original, current]) => recorded(original) && recorded(current) && original !== current))
+    return 'older_take';
+  return fields.every(([original, current]) => recorded(original) && recorded(current)) ? 'current_take' : 'unverified_take';
+}
+
+export const findCurrentSectionArtifact = (
   project: AudioStudioProject,
+  section: AudioStudioSection,
   artifacts: AudioStudioArtifact[],
-) =>
+) => {
+  let options: ReturnType<typeof getSpeechOptions>;
+  try {
+    options = getSpeechOptions(project, section);
+  } catch {
+    return undefined;
+  }
+  const hash = bytesToHex(sha256(utf8ToBytes(section.body_text ?? '')));
+  return [...artifacts]
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+    .find((artifact) => isSectionTake(artifact, section.section_id) &&
+      artifact.metadata.source_text_hash === hash &&
+      artifact.metadata.model === options.model &&
+      artifact.metadata.voice === options.voice &&
+      artifact.metadata.source_provider_hint === options.provider_hint);
+};
+
+export const getCurrentSectionArtifacts = (project: AudioStudioProject, artifacts: AudioStudioArtifact[]) =>
   [...project.sections]
     .sort((a, b) => a.order - b.order)
-    .map((section) => {
-      let options: ReturnType<typeof getSpeechOptions>;
-      try {
-        options = getSpeechOptions(project, section);
-      } catch {
-        return undefined;
-      }
-      const hash = bytesToHex(sha256(utf8ToBytes(section.body_text ?? '')));
-      return [...artifacts]
-        .sort((a, b) => b.created_at.localeCompare(a.created_at))
-        .find(
-          (artifact) =>
-            artifact.artifact_type === 'generated_audio' &&
-            artifact.source_resource_kind === 'section' &&
-            artifact.source_resource_id === section.section_id &&
-            artifact.metadata.source_text_hash === hash &&
-            artifact.metadata.model === options.model &&
-            artifact.metadata.voice === options.voice &&
-            artifact.metadata.source_provider_hint === options.provider_hint &&
-            artifact.mime_type === 'audio/wav',
-        );
-    });
+    .map((section) => findCurrentSectionArtifact(project, section, artifacts));
 
 const getCurrentRenderArtifacts = (project: AudioStudioProject, artifacts: AudioStudioArtifact[]) => {
   if (project.workflow !== 'music') return getCurrentSectionArtifacts(project, artifacts);

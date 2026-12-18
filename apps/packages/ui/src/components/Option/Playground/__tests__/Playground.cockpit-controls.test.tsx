@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setTestViewportWidth } from "@/test-utils/viewportWidth";
 import React from "react";
 import {
   act,
@@ -78,6 +79,7 @@ const messageOptionState = vi.hoisted(() => ({
     serverChatTitle: "Research session" as string | null,
     serverChatLoadState: "loaded" as "idle" | "loading" | "loaded" | "failed",
     serverChatLoadError: null as string | null,
+    serverChatLoadRecovery: null as string | null,
     serverChatState: "active" as string | null,
     serverChatTopic: "Research" as string | null,
     serverChatSource: "webui" as string | null,
@@ -157,6 +159,7 @@ const modelSettingsState = vi.hoisted(() => ({
   value: {
     systemPrompt: "",
     setSystemPrompt: vi.fn(),
+    setChatLevelKeys: vi.fn(),
     temperature: 0.7 as number | undefined,
     topP: 0.9 as number | undefined,
     topK: undefined as number | undefined,
@@ -384,7 +387,8 @@ vi.mock("@/services/chat-settings", async importOriginal => ({
     chatSettingsState.syncChatSettingsForServerChat(params),
 }));
 
-vi.mock("@/services/tldw-server", () => ({
+vi.mock("@/services/tldw-server", async (original) => ({
+  ...await original<typeof import("@/services/tldw-server")>(),
   fetchChatModels: tldwServerState.fetchChatModels,
 }));
 
@@ -400,6 +404,9 @@ vi.mock("@/db/dexie/helpers", () => ({
   getRecentChatFromWebUI: vi.fn(async () => null),
 }));
 
+// Per-chat tool state has its own tests; these mocked stores don't subscribe.
+const toolReadFailed = vi.hoisted(() => vi.fn(() => false))
+vi.mock("@/hooks/chat/useChatToolState", () => ({ useChatToolState: toolReadFailed }))
 vi.mock("@/store/model", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/store/model")>();
   const useSettings = Object.assign(
@@ -595,6 +602,8 @@ const renderPlayground = () => render(<Playground />, {
 });
 afterEach(() => { cleanup(); queryClient.clear(); });
 
+setTestViewportWidth(1536);
+
 describe("Playground cockpit controls", () => {
   beforeEach(() => {
     Object.assign(connectionState, { isConnected: true, phase: "connected" });
@@ -635,6 +644,7 @@ describe("Playground cockpit controls", () => {
     messageOptionState.value.serverChatTitle = "Research session";
     messageOptionState.value.serverChatLoadState = "loaded";
     messageOptionState.value.serverChatLoadError = null;
+    messageOptionState.value.serverChatLoadRecovery = null;
     messageOptionState.value.serverChatState = "active";
     messageOptionState.value.serverChatTopic = "Research";
     messageOptionState.value.serverChatSource = "webui";
@@ -744,6 +754,36 @@ describe("Playground cockpit controls", () => {
     expect(forkSettings.update).not.toHaveBeenCalled();
     expect(messageOptionState.value.setSelectedAssistant).not.toHaveBeenCalled();
   });
+
+  it("carries a Prompts handoff through Strict Mode and drops it on account change", async () => {
+    modelSettingsState.useRealStore = true
+    messageOptionState.value.historyId = null
+    messageOptionState.value.serverChatId = null
+    messageOptionState.value.messages = []
+    const store = useStoreChatModelSettings.getState
+    store().setActiveSettingsScope("openai:a")
+    store().setChatDraftPrompt("Explicit draft")
+    const view = render(
+      <React.StrictMode>
+        <QueryClientProvider client={queryClient}><Playground /></QueryClientProvider>
+      </React.StrictMode>
+    )
+    await waitFor(() => expect(store().systemPrompt).toBe("Explicit draft"))
+    act(() => { window.dispatchEvent(new Event("tldw:auth-principal-changed")) })
+    expect(store().systemPrompt).toBeUndefined()
+    view.unmount()
+    expect(store().pendingChatPrompt).toBeUndefined()
+  })
+
+  it("warns beside the composer when stored chat instructions could not be read", () => {
+    toolReadFailed.mockReturnValue(true)
+    try {
+      renderPlayground()
+      expect(screen.getByText(/could not load this chat.s instructions/i)).toHaveAttribute("role", "alert")
+    } finally {
+      toolReadFailed.mockReturnValue(false)
+    }
+  })
 
   it("keeps a freshly entered prompt through the real Playground scope effect and dialog remount without an explicit provider", async () => {
     modelSettingsState.useRealStore = true;
@@ -867,7 +907,7 @@ describe("Playground cockpit controls", () => {
         within(contextRail).queryByText("Draft a concise summary"),
       ).not.toBeInTheDocument();
       fireEvent.click(
-        within(contextRail).getByRole("button", { name: "Clear prompt" }),
+        within(contextRail).getByRole("button", { name: "Clear instructions" }),
       );
       expect(messageOptionState.value.setSelectedQuickPrompt).toHaveBeenCalledWith(
         null,
@@ -1054,6 +1094,10 @@ describe("Playground cockpit controls", () => {
       await screen.findByTestId("playground-cockpit-left-rail"),
     ).getByTestId("playground-context-rail");
     expect(within(contextRail).getByText("Web search")).toBeInTheDocument();
+    // Web search stays on for the chat, so the rail must not say "next message".
+    expect(
+      within(contextRail).getByText("On for this chat."),
+    ).toBeInTheDocument();
     expect(
       within(contextRail).getByRole("button", { name: "Disable web search" }),
     ).toBeInTheDocument();
@@ -1135,7 +1179,7 @@ describe("Playground cockpit controls", () => {
 
     fireEvent.click(
       within(promptSource as HTMLElement).getByRole("button", {
-        name: "Clear prompt",
+        name: "Clear instructions",
       }),
     );
     expect(messageOptionState.value.setSelectedQuickPrompt).toHaveBeenCalledWith(
@@ -1166,7 +1210,8 @@ describe("Playground cockpit controls", () => {
     messageOptionState.value.serverChatId = "chat-2";
     messageOptionState.value.serverChatTitle = "Archived investigation";
     messageOptionState.value.serverChatLoadState = "failed";
-    messageOptionState.value.serverChatLoadError = "Conversation no longer exists";
+    messageOptionState.value.serverChatLoadError = "GET /api/v1/chats/chat-2/messages";
+    messageOptionState.value.serverChatLoadRecovery = "Check whether the chat is still in History.";
 
     renderPlayground();
 
@@ -1180,8 +1225,9 @@ describe("Playground cockpit controls", () => {
     ).toBeInTheDocument();
     expect(within(contextRail).getByText("Load failed")).toBeInTheDocument();
     expect(
-      within(contextRail).getByText("Conversation no longer exists"),
+      within(contextRail).getByText("Check whether the chat is still in History."),
     ).toBeInTheDocument();
+    expect(contextRail).not.toHaveTextContent("/api/v1/chats");
     expect(within(contextRail).queryByText("No saved history yet")).toBeNull();
   });
 
@@ -1584,17 +1630,16 @@ describe("Playground cockpit controls", () => {
     expect(messageOptionState.value.setHistoryId).not.toHaveBeenCalled()
   })
 
-  // CO-01: phones open /chat in Focus, which hides the header and sidebar.
-  // A slim bar keeps the chat list, the title, New chat and Exit focus.
+  // CO-01: the phone Focus layout provides navigation in its top bar.
   it("gives phone Focus a top bar with the chat list, title, New chat and Exit focus (CO-01)", async () => {
     mediaState.mobile = true;
+    storageState.values.set("playgroundChatLayoutMode", "focus");
     messageOptionState.value.temporaryChat = false;
     focusBarState.title = "Trip plans";
     renderPlayground();
-    // Focus stays the phone default.
     expect(await screen.findByTestId("playground-cockpit-shell")).toHaveAttribute("data-mode", "focus");
     const bar = screen.getByTestId("playground-focus-bar");
-    expect(within(bar).getByRole("heading", { name: "Trip plans" })).toBeInTheDocument();
+    expect(within(bar).getByRole("heading", { name: "Trip plans" })).toHaveClass("text-body");
 
     fireEvent.click(within(bar).getByRole("button", { name: "New saved chat" }));
     expect(focusBarState.startSavedChat).toHaveBeenCalledTimes(1);
@@ -1602,17 +1647,24 @@ describe("Playground cockpit controls", () => {
     // CO-N1: Exit focus sits in the bar, not floating over the messages.
     const exitFocus = within(bar).getByRole("button", { name: "Exit focus" });
     expect(exitFocus).toHaveAttribute("data-testid", "playground-chat-layout-mode-trigger");
+    expect(exitFocus).toHaveClass("text-caption", "min-h-11", "min-w-11");
     expect(screen.getAllByTestId("playground-chat-layout-mode-trigger")).toHaveLength(1);
     expect(exitFocus.className).not.toMatch(/\bfixed\b/);
     // Like the other layout triggers, it reports Focus as pressed; the
     // character-chat journey reads aria-pressed to decide whether to exit.
     expect(exitFocus).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(exitFocus);
+    await waitFor(() =>
+      expect(screen.getByTestId("playground-cockpit-shell")).toHaveAttribute("data-mode", "cockpit")
+    );
   });
 
   // CO-01 review: ☰ opens the chat list over Focus without leaving it, so
   // picking a chat (or closing the list) keeps the phone in Focus.
   it("opens the chat list from the phone Focus bar without leaving Focus (CO-01)", async () => {
     mediaState.mobile = true;
+    storageState.values.set("playgroundChatLayoutMode", "focus");
     messageOptionState.value.temporaryChat = false;
     const shellOpen = vi.fn();
     window.addEventListener("tldw:open-chat-sidebar", shellOpen);
@@ -1627,12 +1679,12 @@ describe("Playground cockpit controls", () => {
       expect(menu).toHaveAttribute("aria-expanded", "true");
       expect(shellOpen).not.toHaveBeenCalled();
       expect(screen.getByTestId("playground-cockpit-shell")).toHaveAttribute("data-mode", "focus");
-      expect(storageState.values.has("playgroundChatLayoutMode")).toBe(false);
+      expect(storageState.values.get("playgroundChatLayoutMode")).toBe("focus");
 
       fireEvent.click(within(list).getByRole("button", { name: "Pick a chat" }));
       await waitFor(() => expect(menu).toHaveAttribute("aria-expanded", "false"));
       expect(screen.getByTestId("playground-cockpit-shell")).toHaveAttribute("data-mode", "focus");
-      expect(storageState.values.has("playgroundChatLayoutMode")).toBe(false);
+      expect(storageState.values.get("playgroundChatLayoutMode")).toBe("focus");
       expect(layoutShellOverrideState.overrides.at(-1)).toEqual({ hideHeader: true, hideSidebar: true });
     } finally {
       window.removeEventListener("tldw:open-chat-sidebar", shellOpen);
@@ -1644,6 +1696,7 @@ describe("Playground cockpit controls", () => {
     [true, "Temporary chat (on this device)"],
   ])("names an untitled chat in the phone Focus bar (temporary: %s) (CO-01)", async (temporary, name) => {
     mediaState.mobile = true;
+    storageState.values.set("playgroundChatLayoutMode", "focus");
     messageOptionState.value.temporaryChat = temporary;
     renderPlayground();
     const bar = await screen.findByTestId("playground-focus-bar");

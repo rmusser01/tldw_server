@@ -107,6 +107,11 @@ class OmniVoiceSidecarSupervisor:
         return sys.executable
 
     @property
+    def scratch_dir(self) -> Path | None:
+        """Directory shared with the child process for staged clone recordings."""
+        return self._scratch_dir
+
+    @property
     def sidecar_token(self) -> str:
         return self._token
 

@@ -94,11 +94,27 @@ const rootsResponse = {
 }
 
 describe("workspace API domain contract", () => {
+  it.each([
+    ["getWorkspace", ""], ["getWorkspaceSources", "/sources"],
+    ["getWorkspaceArtifacts", "/artifacts"], ["getWorkspaceNotes", "/notes"]
+  ] as const)("pins activation %s to captured account and cancellation signal (unit double)", async (method, suffix) => {
+    const controller = new AbortController()
+    const requestScope = { config: { serverUrl: "https://owner.test", authMode: "multi-user" as const, orgId: "org-a" }, userId: 42 }
+    mocks.bgRequest.mockResolvedValue(method === "getWorkspace" ? workspaceResponse : [])
+    await workspaceApiMethods[method]("workspace with spaces", { signal: controller.signal, requestScope })
+    expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: `/api/v1/workspaces/workspace%20with%20spaces${suffix}`, method: "GET",
+      abortSignal: controller.signal,
+      servicePromptConfig: { ...requestScope.config, expectedUserId: 42 },
+      headers: { "X-TLDW-Expected-User-ID": "42" }
+    }))
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
   })
 
-  it("lists workspaces for destination pickers", async () => {
+  it("lists workspaces without a cross-origin collection redirect", async () => {
     mocks.bgRequest.mockResolvedValue({
       items: [
         {
@@ -138,6 +154,7 @@ describe("workspace API domain contract", () => {
     mocks.bgRequest.mockResolvedValue({
       id: "ws-1",
       name: "Workspace One",
+      description: "Research notes",
       archived: false,
       study_materials_policy: "workspace",
       workspace_profile: "research",
@@ -156,9 +173,11 @@ describe("workspace API domain contract", () => {
 
     const response = await workspaceApiMethods.upsertWorkspace("workspace with spaces", {
       name: "Workspace One",
+      description: "Research notes",
       study_materials_policy: "workspace"
     })
 
+    expect(response.description).toBe("Research notes")
     expect(response.version).toBe(1)
     expect(response.banner_title).toBe("Workspace One")
     expect(mocks.bgRequest).toHaveBeenCalledWith(
@@ -168,6 +187,7 @@ describe("workspace API domain contract", () => {
         headers: { "Content-Type": "application/json" },
         body: {
           name: "Workspace One",
+          description: "Research notes",
           study_materials_policy: "workspace"
         }
       })
