@@ -104,12 +104,12 @@ describe("SharedResearchWorkspace recipient surface", () => {
     expect(
       screen.getByLabelText("Shared workspace capabilities")
     ).toHaveTextContent("Can ask questions")
-    const tier = screen.getByLabelText("Access tier: view_chat_add")
-    expect(tier).toHaveTextContent("view_chat_add")
+    const tier = screen.getByRole("group", { name: "Access limit: Add sources" })
+    expect(tier).toHaveTextContent("Add sources")
     fireEvent.mouseOver(tier)
     expect(
       await screen.findByText(
-        "This access level is the owner's policy ceiling. Editing shared content is not available here yet."
+        "The owner sets this access limit. You can’t add sources or edit shared content here."
       )
     ).toBeInTheDocument()
 
@@ -254,11 +254,15 @@ describe("SharedResearchWorkspace recipient surface", () => {
     expect(checkbox).toBeChecked()
   })
 
-  it("keeps a literal view tier separate from an allowed chat capability", async () => {
+  it.each([
+    ["view", "View"],
+    ["view_chat", "View and chat"],
+    ["private_policy_key", "Unspecified"]
+  ])("keeps the %s access limit separate from the allowed chat capability", async (level, label) => {
     const bootstrap = buildBootstrap()
     api.bootstrap.mockResolvedValue({
       ...bootstrap,
-      share: { ...bootstrap.share, access_level: "view" }
+      share: { ...bootstrap.share, access_level: level }
     })
 
     renderWorkspace()
@@ -266,7 +270,12 @@ describe("SharedResearchWorkspace recipient surface", () => {
     expect(
       await screen.findByLabelText("Shared workspace capabilities")
     ).toHaveTextContent("Can ask questions")
-    expect(screen.getByLabelText("Access tier: view")).toHaveTextContent("view")
+    const tier = screen.getByRole("group", { name: "Access limit: " + label })
+    expect(tier).toHaveTextContent(label)
+    expect(document.body).not.toHaveTextContent(/view_chat|private_policy_key/)
+    fireEvent.focus(tier)
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("The owner sets this access limit.")
+    expect(tier).toHaveAccessibleDescription(/You can’t add sources or edit shared content here/)
   })
 
   it("treats server allowed_actions and its reason as the chat authority", async () => {
@@ -286,8 +295,8 @@ describe("SharedResearchWorkspace recipient surface", () => {
     expect(
       await screen.findByLabelText("Shared workspace capabilities")
     ).toHaveTextContent("View only: Ask the owner for permission to chat.")
-    expect(screen.getByLabelText("Access tier: full_edit")).toHaveTextContent(
-      "full_edit"
+    expect(screen.getByLabelText("Access limit: Full editing")).toHaveTextContent(
+      "Full editing"
     )
 
     fireEvent.change(screen.getByLabelText("Ask about shared sources"), {

@@ -38,7 +38,23 @@ export const SharedWorkspaceHeader: React.FC<SharedWorkspaceHeaderProps> = ({
   const capabilityCopy = capabilityReason
     ? `${capabilityLabel}: ${capabilityReason}`
     : capabilityLabel
-  const accessTier = bootstrap.share.access_level
+  const accessTier = (() => {
+    switch (bootstrap.share.access_level) {
+      case "view":
+        return t("sharedWorkspace.accessView", "View")
+      case "view_chat":
+        return t("sharedWorkspace.accessChat", "View and chat")
+      case "view_chat_add":
+        return t("sharedWorkspace.accessAdd", "Add sources")
+      case "full_edit":
+        return t("sharedWorkspace.accessEdit", "Full editing")
+      default:
+        return t("sharedWorkspace.accessUnknown", "Unspecified")
+    }
+  })()
+  const accessLabel = t("sharedWorkspace.accessTierLabel", "Access limit: {{tier}}", {
+    tier: accessTier
+  })
 
   return (
     <header className="flex min-h-[3.75rem] min-w-0 shrink-0 items-center gap-3 border-b border-border bg-surface px-3 py-2 sm:px-4">
@@ -77,22 +93,20 @@ export const SharedWorkspaceHeader: React.FC<SharedWorkspaceHeaderProps> = ({
         </p>
       </div>
       <Tooltip
+        trigger={["hover", "focus"]}
         title={t(
           "sharedWorkspace.accessTooltip",
-          "This access level is the owner's policy ceiling. Editing shared content is not available here yet."
+          "The owner sets this access limit. You can’t add sources or edit shared content here."
         )}
       >
         <span
+          role="group"
           tabIndex={0}
-          aria-label={t(
-            "sharedWorkspace.accessTierLabel",
-            "Access tier: {{tier}}",
-            { tier: accessTier }
-          )}
-          className="inline-flex h-8 max-w-32 shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface2 px-2.5 text-caption font-medium text-text-muted outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          aria-label={accessLabel}
+          className="inline-flex min-h-8 max-w-[45%] shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface2 px-2.5 text-caption font-medium text-text-muted outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
-          <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-          <span className="truncate">{accessTier}</span>
+          <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{accessLabel}</span>
         </span>
       </Tooltip>
     </header>

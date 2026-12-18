@@ -147,10 +147,10 @@
     "message": "Shared by {{owner}}"
   },
   "sharedWorkspace_accessTooltip": {
-    "message": "This access level is the owner's policy ceiling. Editing shared content is not available here yet."
+    "message": "The owner sets this access limit. You can’t add sources or edit shared content here."
   },
   "sharedWorkspace_accessTierLabel": {
-    "message": "Access tier: {{tier}}"
+    "message": "Access limit: {{tier}}"
   },
   "sharedWorkspace_capabilitiesLabel": {
     "message": "Shared workspace capabilities"
@@ -6203,5 +6203,20 @@
   },
   "sharedWorkspace_rateLimited_other": {
     "message": "Try again in {{count}} seconds"
+  },
+  "sharedWorkspace_accessView": {
+    "message": "View"
+  },
+  "sharedWorkspace_accessChat": {
+    "message": "View and chat"
+  },
+  "sharedWorkspace_accessAdd": {
+    "message": "Add sources"
+  },
+  "sharedWorkspace_accessEdit": {
+    "message": "Full editing"
+  },
+  "sharedWorkspace_accessUnknown": {
+    "message": "Unspecified"
   }
 }
