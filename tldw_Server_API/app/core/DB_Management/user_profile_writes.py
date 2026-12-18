@@ -170,7 +170,9 @@ async def email_recently_released_by_another_user(
 async def email_in_use_by_another_user(db_conn: Any, emails: Sequence[str], *, user_id: int, is_postgres: bool) -> bool:
     """Whether another user's ``email`` is one of ``emails``, in any letter case.
 
-    Reads on the caller's connection only (TASK-16023).
+    Reads on the caller's connection only (TASK-16023). Unlike the pool-based
+    ``AuthnzUsersRepo.email_in_use_by_another_user`` of the same name, which takes a second pool connection and one
+    address, this reads inside the request transaction and takes several addresses.
     """
     addresses = _normalized_addresses(emails)
     if not addresses:

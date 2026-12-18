@@ -25,6 +25,9 @@ _NOTICE_NONCRITICAL_EXCEPTIONS = (OSError, RuntimeError, ValueError, TypeError, 
 class EmailChangeRefused(Exception):
     """A self-service email change is refused; ``code`` is the API error code.
 
+    ``command_service`` also raises it (409 ``EMAIL_IN_USE``) when an administrator changes another user's
+    email to an address in use.
+
     ``status_code`` is 429 with ``retry_after`` (seconds) when a per-user limit refuses it, 409 for an address
     another account holds (``EMAIL_IN_USE``), else 403.
     """

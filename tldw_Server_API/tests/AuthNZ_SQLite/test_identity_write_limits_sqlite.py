@@ -184,12 +184,14 @@ async def test_email_change_to_an_address_in_use_is_refused_on_every_route(two_u
     """409 email_in_use on PUT and both PATCH versions; nothing is stored and the cap is not used (TASK-16023)."""
     ctx = two_user_client
     alice = bearer(login(ctx.client, "alice", ctx.password))
+    wrong = _put_email(ctx, alice, "Bob@Example.com", "not-the-password")  # the password check comes first
     put = _put_email(ctx, alice, "Bob@Example.com", ctx.password)
     v1 = _patch_email(ctx, alice, "Bob@Example.com", ctx.password)
     v2 = _patch_email(ctx, alice, "Bob@Example.com", ctx.password, version="v2")
     stored = _stored_email(ctx, alice)
     free = _put_email(ctx, alice, "one@example.com", ctx.password)
 
+    assert (wrong.status_code, wrong.json()["error_code"]) == (403, "current_password_invalid")
     assert _answer(put) == (409, _in_use("email"))
     assert _answer(v1) == (409, _in_use("identity.email"))
     assert _answer(v2) == (409, {"detail": _in_use("identity.email")})
@@ -210,10 +212,12 @@ async def test_admin_email_change_to_an_address_in_use_answers_409(two_user_clie
     step_up = {"reason": "owner asked for it", "admin_password": ctx.password}
     own = ctx.client.put(f"/api/v1/admin/users/{ctx.bob_id}", json={"email": "alice@example.com", **step_up}, headers=bob)
     other = ctx.client.put(f"/api/v1/admin/users/{ctx.alice_id}", json={"email": "Bob@Example.com"}, headers=bob)
+    bare = ctx.client.put(f"/api/v1/admin/users/{ctx.bob_id}", json={"email": "alice@example.com"}, headers=bob)
     stored = [_stored_email(ctx, bob), _stored_email(ctx, bearer(login(ctx.client, "alice", ctx.password)))]
     free = ctx.client.put(f"/api/v1/admin/users/{ctx.alice_id}", json={"email": "carol@example.com"}, headers=bob)
 
     assert [_answer(own), _answer(other)] == [(409, _in_use("email"))] * 2
+    assert _answer(bare) == (400, {"detail": "Reason is required for this action"})  # step-up first
     assert stored == ["bob@example.com", "alice@example.com"]
     assert _answer(free) == (200, {"message": f"User {ctx.alice_id} updated successfully", "details": None})
 
