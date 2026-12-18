@@ -122,6 +122,11 @@ test("flags internal turns in Chat labels and recovery but keeps ordinary verbs"
       limitTooltip: "Each turn has a limit."
     },
     cockpit: { idle: "No turn is running.", status: "Turn running" },
+    compaction: {
+      count: "{{count}} earlier turns",
+      keep: "Keep recent turns verbatim",
+      hint: "Original turns remain visible."
+    },
     turnChanges: { undo: "Undo turn", conflict: "A file changed since the turn completed." }
   })
   writeCatalog("common", { requestError: {
@@ -138,7 +143,7 @@ test("flags internal turns in Chat labels and recovery but keeps ordinary verbs"
   for (const key of [
     "composer.limit", "composer.next", "composer.recovery", "cockpit.idle", "cockpit.status",
     "turnChanges.undo", "turnChanges.conflict", "requestError.warning", "requestError.retry", "rag.synthesis",
-    "maxToolCallsPerTurn.label"
+    "maxToolCallsPerTurn.label", "compaction.count", "compaction.keep", "compaction.hint"
   ]) assert.ok(result.stderr.includes(key + " — "), result.stderr)
   assert.doesNotMatch(result.stderr, /composer\.(controls|hint|limitTooltip)|requestError\.help|unrelated/)
 })

@@ -26,7 +26,7 @@ export const CompactionBoundaryRule: React.FC<CompactionBoundaryRuleProps> = ({
       role="region"
       aria-label={t(
         "playground:compaction.boundaryAria",
-        "Conversation compaction boundary"
+        "Chat summary"
       )}
       className="my-3 min-w-0 rounded-lg border border-border bg-surface2/60 px-3 py-2 text-caption text-text"
     >
@@ -47,7 +47,9 @@ export const CompactionBoundaryRule: React.FC<CompactionBoundaryRuleProps> = ({
           <span className="min-w-0 break-words">
             {t("playground:compaction.boundaryLabel", {
               count: archivedCount,
-              defaultValue: `${archivedCount} earlier turns compacted for model context`
+              defaultValue: archivedCount === 1
+                ? "Summary of {{count}} earlier message"
+                : "Summary of {{count}} earlier messages"
             })}
           </span>
         </button>
@@ -66,7 +68,7 @@ export const CompactionBoundaryRule: React.FC<CompactionBoundaryRuleProps> = ({
               className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2 py-0.5 font-medium text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               <X className="h-3 w-3 shrink-0" aria-hidden="true" />
-              {t("playground:compaction.clear", "Clear")}
+              {t("playground:compaction.clear", "Clear summary")}
             </button>
           ) : null}
         </div>
@@ -79,7 +81,10 @@ export const CompactionBoundaryRule: React.FC<CompactionBoundaryRuleProps> = ({
           </p>
           {createdAt ? (
             <p className="mt-1 break-words text-text-subtle">
-              {t("playground:compaction.createdAt", "Compacted at")}: {createdAt}
+              {t("playground:compaction.createdAt", {
+                date: createdAt,
+                defaultValue: "Created on {{date}}"
+              })}
             </p>
           ) : null}
         </div>

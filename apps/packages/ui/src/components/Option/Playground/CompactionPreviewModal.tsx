@@ -111,6 +111,11 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
     0
   )
   const summaryTokens = estimateTokens(summaryText || " ")
+  const tokenEstimate = (count: number) =>
+    t("playground:compaction.tokenEstimate", {
+      count,
+      defaultValue: count === 1 ? "~{{count}} token" : "~{{count}} tokens"
+    })
   const canApply =
     Boolean(boundaryMessage?.id) && summaryText.trim().length > 0
 
@@ -130,7 +135,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
       }}
       aria-label={t(
         "playground:compaction.modalTitle",
-        "Compact conversation context"
+        "Summarize earlier messages"
       )}
       className="fixed inset-0 z-50 m-0 h-full max-h-none w-full max-w-none items-center justify-center border-0 bg-bg/70 p-4 text-caption backdrop-blur-xs open:flex backdrop:bg-transparent"
     >
@@ -141,7 +146,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
             <h2 className="min-w-0 break-words text-body font-semibold text-text">
               {t(
                 "playground:compaction.modalTitle",
-                "Compact conversation context"
+                "Summarize earlier messages"
               )}
             </h2>
           </div>
@@ -160,14 +165,14 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
           <p className="rounded-md border border-border bg-surface2/50 px-3 py-2 text-text-muted">
             {t(
               "playground:compaction.nonDestructiveHint",
-              "Original turns remain visible in transcript history. Only the model context above the boundary is replaced by this summary, and forks automatically clear inherited compaction state."
+              "Review the summary before applying it. Your original messages stay in this chat."
             )}
           </p>
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <label className="flex min-w-0 flex-col gap-1">
               <span className="font-medium text-text">
-                {t("playground:compaction.keepRecentLabel", "Keep recent turns verbatim")}
+                {t("playground:compaction.keepRecentLabel", "Recent messages to leave out")}
               </span>
               <input
                 type="number"
@@ -188,7 +193,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
 
             <label className="flex min-w-0 flex-col gap-1">
               <span className="font-medium text-text">
-                {t("playground:compaction.auxiliaryModelLabel", "Compaction model")}
+                {t("playground:compaction.auxiliaryModelLabel", "Summary model")}
               </span>
               <select
                 data-testid="compaction-auxiliary-model-select"
@@ -212,20 +217,23 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
             <span>
               {t("playground:compaction.scopeSummary", {
                 count: compactedMessages.length,
-                defaultValue: `Compacting ${compactedMessages.length} earlier turns (~${compactedTokens} tokens)`
+                estimate: tokenEstimate(compactedTokens),
+                defaultValue: compactedMessages.length === 1
+                  ? "{{count}} earlier message · {{estimate}}"
+                  : "{{count}} earlier messages · {{estimate}}"
               })}
             </span>
             <span>
               {t("playground:compaction.summarySize", {
-                tokens: summaryTokens,
-                defaultValue: `Summary: ~${summaryTokens} tokens`
+                estimate: tokenEstimate(summaryTokens),
+                defaultValue: "Summary · {{estimate}}"
               })}
             </span>
           </div>
 
           <label className="flex flex-col gap-1">
             <span className="font-medium text-text">
-              {t("playground:compaction.summaryLabel", "Compaction summary")}
+              {t("playground:compaction.summaryLabel", "Summary")}
             </span>
             <textarea
               data-testid="compaction-summary-input"
@@ -261,7 +269,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
             }}
             className="inline-flex min-h-8 items-center rounded-lg bg-primary px-3 font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
-            {t("playground:compaction.apply", "Apply compaction")}
+            {t("playground:compaction.apply", "Apply summary")}
           </button>
         </div>
       </div>

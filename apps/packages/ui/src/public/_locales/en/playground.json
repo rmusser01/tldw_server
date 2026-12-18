@@ -1,4 +1,61 @@
 {
+  "compaction_modalTitle": {
+    "message": "Summarize earlier messages"
+  },
+  "compaction_nonDestructiveHint": {
+    "message": "Review the summary before applying it. Your original messages stay in this chat."
+  },
+  "compaction_keepRecentLabel": {
+    "message": "Recent messages to leave out"
+  },
+  "compaction_auxiliaryModelLabel": {
+    "message": "Summary model"
+  },
+  "compaction_useActiveModel": {
+    "message": "Active chat model"
+  },
+  "compaction_scopeSummary_one": {
+    "message": "{{count}} earlier message · {{estimate}}"
+  },
+  "compaction_scopeSummary_other": {
+    "message": "{{count}} earlier messages · {{estimate}}"
+  },
+  "compaction_tokenEstimate_one": {
+    "message": "~{{count}} token"
+  },
+  "compaction_tokenEstimate_other": {
+    "message": "~{{count}} tokens"
+  },
+  "compaction_summarySize": {
+    "message": "Summary · {{estimate}}"
+  },
+  "compaction_summaryLabel": {
+    "message": "Summary"
+  },
+  "compaction_apply": {
+    "message": "Apply summary"
+  },
+  "compaction_boundaryAria": {
+    "message": "Chat summary"
+  },
+  "compaction_boundaryLabel_one": {
+    "message": "Summary of {{count}} earlier message"
+  },
+  "compaction_boundaryLabel_other": {
+    "message": "Summary of {{count}} earlier messages"
+  },
+  "compaction_clear": {
+    "message": "Clear summary"
+  },
+  "compaction_createdAt": {
+    "message": "Created on {{date}}"
+  },
+  "inspector_compactionHint": {
+    "message": "Summarize earlier messages without deleting them."
+  },
+  "inspector_compactAction": {
+    "message": "Summarize"
+  },
   "chatToolsReadFailed": {
     "message": "Chat could not load this chat’s instructions and tool settings. Check them before sending. Changes won’t be saved until you reopen the chat."
   },

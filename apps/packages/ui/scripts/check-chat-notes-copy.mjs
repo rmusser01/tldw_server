@@ -45,7 +45,7 @@ const chatAndNotesSections = {
 const supportCopy =
   /^(?:tooltip|tooltips|help|details|technicalDetails|learnMore|debug)$|(?:Tooltip|Help|TechnicalDetails|LearnMore)$/
 const terminology = [
-  [/\b(?:(?:per|next|latest|current|previous|your|voice|agent|assistant|undo|the|no) turns?|multi-turn|turn (?:running|completed|changes|attempt))\b/i,
+  [/\b(?:(?:per|next|latest|current|previous|earlier|recent|original|your|voice|agent|assistant|undo|the|no) turns?|multi-turn|turn (?:running|completed|changes|attempt))\b/i,
     "Name the message, reply or action instead of a turn."],
   [/^(?:(?:archive|clear|copy|delete|duplicate|export|find|load|move|new|open|recent|rename|restore|save|search|share|start|switch) (?:(?:a|all|another|character|for|in|more|new|the|this|to|your) )*)?(?:conversations?|sessions?|threads?)(?: insights| timeline)?$/i,
     "Use “chat” when naming a chat."],

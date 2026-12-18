@@ -1,4 +1,27 @@
 {
+  "compaction": {
+    "modalTitle": "Summarize earlier messages",
+    "nonDestructiveHint": "Review the summary before applying it. Your original messages stay in this chat.",
+    "keepRecentLabel": "Recent messages to leave out",
+    "auxiliaryModelLabel": "Summary model",
+    "useActiveModel": "Active chat model",
+    "scopeSummary_one": "{{count}} earlier message · {{estimate}}",
+    "scopeSummary_other": "{{count}} earlier messages · {{estimate}}",
+    "tokenEstimate_one": "~{{count}} token",
+    "tokenEstimate_other": "~{{count}} tokens",
+    "summarySize": "Summary · {{estimate}}",
+    "summaryLabel": "Summary",
+    "apply": "Apply summary",
+    "boundaryAria": "Chat summary",
+    "boundaryLabel_one": "Summary of {{count}} earlier message",
+    "boundaryLabel_other": "Summary of {{count}} earlier messages",
+    "clear": "Clear summary",
+    "createdAt": "Created on {{date}}"
+  },
+  "inspector": {
+    "compactionHint": "Summarize earlier messages without deleting them.",
+    "compactAction": "Summarize"
+  },
   "clipboardDenied": "Couldn't copy. Check clipboard permissions and try again.",
   "scratchWorkspace": {
     "offline": "Connect to the server to create or promote a private scratch workspace.",

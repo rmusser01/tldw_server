@@ -175,10 +175,10 @@ it("moves between Chat turns across a compaction summary without counting it as 
   fireEvent.keyDown(last, { altKey: true, key: "ArrowUp" })
   expect(first).toHaveFocus()
 
-  const summary = within(log).getByRole("region", { name: "Conversation compaction boundary" })
-  fireEvent.click(within(summary).getByRole("button", { name: /earlier turns compacted/ }))
+  const summary = within(log).getByRole("region", { name: "Chat summary" })
+  fireEvent.click(within(summary).getByRole("button", { name: "Summary of 1 earlier message" }))
   expect(within(summary).getByText("Earlier conversation summary")).toBeInTheDocument()
-  fireEvent.click(within(summary).getByRole("button", { name: "Clear" }))
+  fireEvent.click(within(summary).getByRole("button", { name: "Clear summary" }))
   expect(clearCompaction).toHaveBeenCalledOnce()
 })
 

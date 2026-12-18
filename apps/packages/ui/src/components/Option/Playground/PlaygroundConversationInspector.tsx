@@ -496,7 +496,7 @@ export const PlaygroundConversationInspector: React.FC<
                   <span className="text-caption text-text-muted">
                     {t(
                       "playground:inspector.compactionHint",
-                      "Summarize earlier turns for model context without deleting history."
+                      "Summarize earlier messages without deleting them."
                     )}
                   </span>
                   <button
@@ -505,7 +505,7 @@ export const PlaygroundConversationInspector: React.FC<
                     onClick={onOpenCompactionPreview}
                     className="inline-flex min-h-8 shrink-0 items-center rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
-                    {t("playground:inspector.compactAction", "Compact")}
+                    {t("playground:inspector.compactAction", "Summarize")}
                   </button>
                 </div>
               )}
