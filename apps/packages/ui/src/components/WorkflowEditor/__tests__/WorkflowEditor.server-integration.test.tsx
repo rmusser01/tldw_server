@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
 import { WorkflowEditor } from "../WorkflowEditor"
 import { validateWithAjv } from "../../../../../../tldw-frontend/lib/ajv"
@@ -13,6 +13,14 @@ vi.mock("../WorkflowCanvas", () => ({ WorkflowCanvas: () => <div aria-label="Wor
 vi.mock("../NodePalette", () => ({ NodePalette: () => <div>Palette</div> }))
 
 const initialState = useWorkflowEditorStore.getState()
+
+// Each test mounts the whole editor, which runs close to the 15 s default on a busy machine.
+vi.setConfig({ testTimeout: 30_000 })
+
+// The run panel is lazy; its cold load takes longer than Testing Library's 1 s wait.
+beforeAll(async () => {
+  await import("../ExecutionPanel")
+}, 60_000)
 const validateInputs = (data: unknown, schema: Record<string, unknown>) => validateWithAjv(data, schema, { strict: true })
 const nodes = [
   { id: "start", type: "start", position: { x: 0, y: 0 }, data: { label: "Start", stepType: "start", config: { inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } } } },
