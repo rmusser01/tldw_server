@@ -33,6 +33,30 @@ const NotesGraphToolbarPopover: React.FC<NotesGraphToolbarPopoverProps> = ({
   const [open, setOpen] = React.useState(false)
   const rootRef = React.useRef<HTMLDivElement | null>(null)
   const buttonRef = React.useRef<HTMLButtonElement | null>(null)
+  const panelRef = React.useRef<HTMLDivElement | null>(null)
+
+  React.useLayoutEffect(() => {
+    const root = rootRef.current
+    const panel = panelRef.current
+    // The positioned flex row resizes when the Notes sidebar changes width.
+    const row = root?.offsetParent
+    if (!open || !root || !panel || !row) return
+    const fitPanel = () => {
+      const bounds = row.getBoundingClientRect()
+      const anchor = root.getBoundingClientRect()
+      panel.style.maxWidth = `${bounds.width}px`
+      const width = panel.getBoundingClientRect().width
+      const preferred = iconOnly ? anchor.right - width : anchor.left
+      const left = Math.max(bounds.left, Math.min(preferred, bounds.right - width))
+      panel.style.left = `${left - anchor.left}px`
+    }
+    fitPanel()
+    const observer = new ResizeObserver(fitPanel)
+    observer.observe(row)
+    observer.observe(root)
+    observer.observe(panel)
+    return () => observer.disconnect()
+  }, [open, iconOnly])
 
   React.useEffect(() => {
     if (!open) return
@@ -86,7 +110,7 @@ const NotesGraphToolbarPopover: React.FC<NotesGraphToolbarPopoverProps> = ({
         </button>
       )}
       {open ? (
-        <div id={panelId} role="group" aria-label={title} className={panelClassName}>
+        <div ref={panelRef} id={panelId} role="group" aria-label={title} className={panelClassName}>
           {children}
         </div>
       ) : null}

@@ -289,7 +289,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
           controlsButton.current.focus()
         }
       }}>
-      <div className="flex flex-wrap items-end gap-2">
+      <div className="relative flex flex-wrap items-end gap-2">
         {onBackToEditor ? (
           <button
             type="button"
@@ -478,7 +478,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
                 ) : null
               }
               panelId="notes-graph-filters-panel"
-              panelClassName="absolute left-0 top-full z-20 mt-1 w-max max-w-[min(360px,80vw)] border border-border bg-elevated p-2 shadow-lg">
+              panelClassName="absolute left-0 top-full z-20 mt-1 w-[min(360px,80vw)] border border-border bg-elevated p-2 shadow-lg">
               {filterControls}
             </NotesGraphToolbarPopover>
           ) : null}
