@@ -95,6 +95,27 @@
   - RBAC by role; email/workspace validations; path/domain allow/deny lists; token handling in AuthNZ DB
   - Webhook deliveries are deduped via `external_webhook_receipts`
 
+### Drive and OneDrive callback recovery
+
+After validating the subscription and its secret, the callback reserves the new
+receipts for each source together. They share a pending delivery key. The Jobs
+idempotency key uses this persisted key, scoped to the source and owner, so
+retries can use different HTTP request IDs.
+
+Only a verified incremental sync can finalize the matching receipts. The first
+callback to store its Jobs ID reports one acceptance in `queued_jobs` and includes
+the source in `source_ids`. Later deliveries count as duplicates. A recovered
+acceptance may refer to work that has already finished.
+
+If admission fails or an unrelated active job occupies the source, the callback
+still attempts the other sources in the OneDrive batch before returning HTTP 503.
+Redeliver the batch to resume pending work. If Jobs
+cancels an admission because another job won the source reservation, the
+pending batch gets a new key for its next attempt. A partial OneDrive batch
+can be redelivered in any order. Submitted receipts and older
+receipts from before this upgrade keep their normal deduplication window.
+Pending receipts are exempt from age-based pruning until delivery succeeds.
+
 ## 3. Developer-Related/Relevant Information for Contributors
 
 - Folder Structure:
