@@ -163,7 +163,9 @@ async def test_zip64_comment_and_exact_metadata_boundary(upload, tmp_path, monke
     assert (result.file_count, result.bytes_received) == (2, 6)
 
 
-async def test_cancel_waits_for_workspace_worker(upload, tmp_path, monkeypatch):
+@pytest.mark.parametrize("cancellations", [1, 2])
+async def test_cancel_waits_for_workspace_worker(upload, tmp_path, monkeypatch, cancellations):
+    """Disconnect and shutdown must both wait for the archive writer to finish."""
     archive = _archive("tar", ["first"], b"saved")
     started = asyncio.Event()
     release = threading.Event()
@@ -179,9 +181,11 @@ async def test_cancel_waits_for_workspace_worker(upload, tmp_path, monkeypatch):
     task = asyncio.create_task(upload(archive))
     try:
         await asyncio.wait_for(started.wait(), timeout=2)
-        task.cancel()
-        await asyncio.sleep(0)
-        assert not task.done()
+        for _ in range(cancellations):
+            task.cancel()
+            await asyncio.sleep(0)
+        done, _ = await asyncio.wait({task}, timeout=0.25)
+        assert not done, "workspace lock released while archive writer was still running"
     finally:
         release.set()
     with pytest.raises(asyncio.CancelledError):

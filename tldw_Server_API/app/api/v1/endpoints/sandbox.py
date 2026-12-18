@@ -1093,8 +1093,14 @@ async def upload_files(
                     try:
                         added, size, workspace_used = await asyncio.shield(worker)
                     except asyncio.CancelledError:
-                        # The worker must finish before we release the session lock.
-                        await asyncio.gather(worker, return_exceptions=True)
+                        # A second cancellation cannot stop a running thread. Keep the
+                        # workspace locked until publication ends, then propagate the first.
+                        drain = asyncio.gather(worker, return_exceptions=True)
+                        while not drain.done():
+                            try:
+                                await asyncio.shield(drain)
+                            except asyncio.CancelledError:
+                                continue
                         raise
                     except ArchiveLimitError as exc:
                         raise HTTPException(status_code=413, detail=str(exc)) from exc
