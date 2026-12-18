@@ -698,6 +698,28 @@ describe("NotesManagerPage NL-05 select all", () => {
     expect(mockConfirmDanger).not.toHaveBeenCalled()
   })
 
+  it.each([
+    [Object.assign(new Error("private selection error"), { status: 429 }), "Wait a moment and try again."],
+    [{ status: 412, details: { detail: { code: "request_config_scope_changed" } } }, "The active server or account changed. Reopen the page and try again."],
+    [new Error("private selection error"), "Try again."]
+  ] as const)("keeps page selection and explains a failed gather (%s)", async (error, recovery) => {
+    const library = makeLibrary(5)
+    serve((_request, path, method) => {
+      if (method !== "GET" || !path.startsWith("/api/v1/notes/?")) return undefined
+      if (listParams(path).get("limit") === "100") throw error
+      return { items: library.slice(0, 3), pagination: { total: library.length } }
+    })
+    renderPage()
+    await screen.findByTestId("notes-select-checkbox-m3")
+    fireEvent.click(screen.getByTestId("notes-select-all-page"))
+    fireEvent.click(await screen.findByTestId("notes-bulk-select-all-matching"))
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalledExactlyOnceWith(
+      "Could not select all matching notes. " + recovery
+    ))
+    expect(screen.getByTestId("notes-bulk-selected-count")).toHaveTextContent("3 selected")
+    expect(screen.getByTestId("notes-bulk-select-all-matching")).toBeEnabled()
+  })
+
   it("goes back to the page selection when a row is unchecked after Select all matching", async () => {
     serveLibrary(makeLibrary(5))
     renderPage()

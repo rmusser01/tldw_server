@@ -1557,7 +1557,7 @@
     "message": "The first {{count}} of {{total}} matching notes are selected."
   },
   "notesSearch_bulkSelectAllMatchingError": {
-    "message": "Could not select all matching notes. Try again."
+    "message": "Could not select all matching notes."
   },
   "notesSearch_bulkRestore": {
     "message": "Restore selected"
@@ -8254,5 +8254,14 @@
   },
   "notesSearch_inboxHeaderLabelWithView": {
     "message": "Inbox · {{view}}"
+  },
+  "notesSearch_moodboardRemoveNoteError": {
+    "message": "Could not remove the note from this collection."
+  },
+  "notesSearch_moodboardRulesUpdateError": {
+    "message": "Could not update collection rules."
+  },
+  "notesSearch_notebookMigrateError": {
+    "message": "Could not create a collection from this saved filter."
   }
 }

@@ -413,6 +413,28 @@ async function checkWorkspace(page: Page, state: string) {
   expect.soft(violations.length, formatAxeViolations(state, violations)).toBe(0);
 }
 
+test('Notes keeps the current page selected after matching selection is rate limited', async ({ page }) => {
+  await setup(page);
+  await page.route('**/api/v1/notes/?**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('limit') === '100') {
+      return route.fulfill({ status: 429, json: { detail: 'private_selection_diagnostic' } });
+    }
+    return route.fulfill({ json: {
+      items: [{ id: 'a', title: 'First match', content: 'First', version: 1 }],
+      pagination: { total_items: 21 },
+    } });
+  });
+  await page.goto('/notes', { waitUntil: 'domcontentloaded' });
+  await page.getByTestId('notes-select-all-page').press('Space');
+  const selectMatching = page.getByTestId('notes-bulk-select-all-matching');
+  await selectMatching.press('Enter');
+  await expect(page.getByText('Could not select all matching notes. Wait a moment and try again.', { exact: true }).first()).toBeVisible();
+  await expect(page.getByTestId('notes-select-checkbox-a')).toBeChecked();
+  await expect(selectMatching).toBeEnabled();
+  await expect(page.locator('body')).not.toContainText('private_selection_diagnostic');
+});
+
 for (const theme of ['light', 'dark']) {
   test(`Notes load failure and keyboard recovery in ${theme} mode`, async ({ page }) => {
     test.slow(); // Initial workspace load, request retries and two full-page axe scans.
