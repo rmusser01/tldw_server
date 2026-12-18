@@ -7,6 +7,7 @@ import json
 import random
 import re
 import time
+import uuid
 from typing import Any, TypedDict
 
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
@@ -21,9 +22,9 @@ from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.Utils.Utils import logging
 from tldw_Server_API.app.core.Web_Scraping.orchestration import scrape_article
 from tldw_Server_API.app.core.Web_Scraping.search.dispatch import perform_websearch, process_web_search_results
+from tldw_Server_API.app.core.Web_Scraping.search.registry import SEARCH_ENGINE_REGISTRY, normalize_search_engine_name
 from tldw_Server_API.app.core.Web_Scraping.search_support import (
     _WEBSEARCH_NONCRITICAL_EXCEPTIONS,
-    _redact_websearch_log_value,
     _truncate_text,
     get_loaded_config,
 )
@@ -308,6 +309,39 @@ def initialize_web_search_results_dict(search_params: dict) -> dict:
     }
 
 
+def _perform_logged_search(*, search_id: str, query_index: int, **params: Any) -> Any:
+    """Log one bounded outcome per query, preserving provider return and raise behavior."""
+    engine = params["search_engine"]
+    # Direct callers can supply arbitrary engine names. Log only canonical names.
+    provider = normalize_search_engine_name(engine) if isinstance(engine, str) else "unknown"
+    if provider not in SEARCH_ENGINE_REGISTRY:
+        provider = "unknown"
+
+    started = time.monotonic()
+    status = "provider_error"
+    count = 0
+    try:
+        response = perform_websearch(**params)
+        if not isinstance(response, dict):
+            status = "invalid_response"
+        elif not response.get("processing_error"):
+            results = response.get("results", [])
+            if not isinstance(results, list):
+                status = "invalid_response"
+            else:
+                count = len(results)
+                if not response.get("error"):
+                    status = "success"
+        return response
+    finally:
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        log = logging.info if status == "success" else logging.error
+        log(
+            f"Web search search_id={search_id} provider={provider} query_index={query_index} "
+            f"status={status} result_count={count} elapsed_ms={elapsed_ms}"
+        )
+
+
 def generate_and_search(question: str, search_params: dict) -> dict:
     """
     Generates sub-queries (if enabled) and performs web searches for each query.
@@ -323,8 +357,6 @@ def generate_and_search(question: str, search_params: dict) -> dict:
     Raises:
         ValueError: If the input parameters are invalid.
     """
-    logging.info(f"Starting generate_and_search with query: {question}")
-
     # Validate input parameters
     if not question or not isinstance(question, str):
         raise ValueError("Invalid question parameter")
@@ -338,7 +370,7 @@ def generate_and_search(question: str, search_params: dict) -> dict:
             raise ValueError(f"Missing required key in search_params: {key}")
 
     # 1. Generate sub-queries if requested
-    logging.info(f"Generating sub-queries for the query: {question}")
+    search_id = uuid.uuid4().hex
     sub_query_dict = {
         "main_goal": question,
         "sub_questions": [],
@@ -361,7 +393,6 @@ def generate_and_search(question: str, search_params: dict) -> dict:
     ]
     sub_query_dict["sub_questions"] = sub_queries
     sub_query_dict["search_queries"] = sub_queries
-    logging.info(f"Sub-queries generated: {sub_queries}")
     all_queries = [question, *sub_queries]
 
     # 2. Initialize a single web_search_results_dict
@@ -387,8 +418,9 @@ def generate_and_search(question: str, search_params: dict) -> dict:
             root_question = re.sub(r"[\r\n\t]+", " ", str(question or "")).strip()
             if 1 <= len(root_question) <= 128:
                 call_search_params = {**search_params, "deepseek_ori_question": root_question}
-        logging.info(f"Performing web search for query: {q}")
-        raw_results = perform_websearch(
+        raw_results = _perform_logged_search(
+            search_id=search_id,
+            query_index=idx,
             search_engine=search_params.get('engine'),
             search_query=q,
             content_country=search_params.get('content_country', 'US'),
@@ -409,14 +441,8 @@ def generate_and_search(question: str, search_params: dict) -> dict:
             search_params=call_search_params,
         )
 
-        # Debug: Inspect raw results
-        logging.debug(
-            f"Raw results for query '{q}': {_redact_websearch_log_value(raw_results)}"
-        )
-
         # Check for errors or invalid data
         if not isinstance(raw_results, dict):
-            logging.error(f"Error or invalid data returned for query '{q}': {raw_results}")
             continue
         if raw_results.get("processing_error"):
             processing_error = str(raw_results.get("processing_error")).strip()
@@ -431,7 +457,6 @@ def generate_and_search(question: str, search_params: dict) -> dict:
                         "message": processing_error,
                     }
                 )
-            logging.error(f"Provider processing error for query '{q}': {raw_results}")
             continue
 
         raw_warnings = raw_results.get("warnings")
@@ -457,13 +482,10 @@ def generate_and_search(question: str, search_params: dict) -> dict:
         if not isinstance(raw_results_list, list):
             raw_results_list = []
 
-        logging.info(f"Search results found for query '{q}': {len(raw_results_list)}")
-
         # Append results to the single web_search_results_dict
         web_search_results_dict["results"].extend(raw_results_list)
         web_search_results_dict["total_results_found"] += raw_results.get("total_results_found", 0)
         web_search_results_dict["search_time"] += raw_results.get("search_time", 0.0)
-        logging.info(f"Total results found so far: {len(web_search_results_dict['results'])}")
 
     if deferred_provider_error_warnings:
         web_search_results_dict["warnings"].extend(deferred_provider_error_warnings)
@@ -533,7 +555,6 @@ async def analyze_and_aggregate(web_search_results_dict: dict, sub_query_dict: d
 #
 #
 def analyze_question(question: str, api_endpoint) -> dict:
-    logging.debug(f"Analyzing question: {question} with API endpoint: {api_endpoint}")
     """
     Analyzes the input question and generates sub-questions
 
@@ -619,15 +640,15 @@ def analyze_question(question: str, api_endpoint) -> dict:
                         logging.info("Successfully extracted sub-questions using regex")
                         break
 
-        except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as e:
-            logging.error(f"Error generating sub-questions: {str(e)}")
+        except _WEBSEARCH_NONCRITICAL_EXCEPTIONS:
+            logging.error(f"Sub-question generation failed on attempt {attempt + 1}")
 
     if not sub_questions:
         logging.error("Failed to extract sub-questions from API response after all attempts.")
         sub_questions = []
 
     # Construct and return the result dictionary
-    logging.info("Sub-questions generated successfully")
+    logging.info(f"Sub-question count={len(sub_questions)}")
     return {
         "main_goal": original_query,
         "sub_questions": sub_questions,

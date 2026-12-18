@@ -107,6 +107,7 @@ export function BuddyCharacterArtwork({
         ownerKey,
         conversationId,
         characterId,
+        shareableStates: () => Object.keys(manifest.states ?? {}),
         accepts: (label) => isCurrent() && hasArtwork(profileId, raster, label),
         present(label, ownsTurn) {
           if (!isCurrent() || !hasArtwork(profileId, raster, label)) return

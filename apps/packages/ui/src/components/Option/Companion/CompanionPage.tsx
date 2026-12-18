@@ -652,7 +652,7 @@ export const CompanionPage = ({
           <p className="mt-2 max-w-2xl text-sm leading-6 text-text-muted">
             Personalization is scoped to derived Companion features: Reflections,
             Derived Goals, Knowledge Cards, and Proactive Nudges. Your Home
-            Action Center, Notifications, Automations, Reading List, Notes, and
+            Action Center, Notifications, Automations, Reading Lists, Notes, and
             Persona Roster work independently without opting in.
           </p>
           {error ? (

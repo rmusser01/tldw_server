@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
 import json
 import os
 import re
@@ -63,6 +64,8 @@ from tldw_Server_API.app.core.DB_Management.tag_identity import (
     match_tag_ids,
     tags_containing,
 )
+from tldw_Server_API.app.core.DB_Management.watchlist_enrichment_index import INDEX_NAME as _ENRICHMENT_INDEX
+from tldw_Server_API.app.core.DB_Management.watchlist_enrichment_index import ensure_pending_index
 from tldw_Server_API.app.core.exceptions import (
     InvalidStorageUserIdError,
     StoragePathValidationError,
@@ -88,6 +91,11 @@ from .backends.pg_rls_policies import (
 )
 from .backends.query_utils import prepare_backend_statement
 from .db_path_utils import DatabasePaths, normalize_output_storage_filename
+from .watchlist_output_versions import (
+    allocate_output_version,
+    ensure_output_versions,
+    output_versions_ready,
+)
 
 
 class FileExportChanged(DatabaseError):
@@ -283,6 +291,47 @@ def _resolve_output_size_bytes(user_id: str, storage_path: str | None) -> int | 
     except OSError as exc:
         logger.warning("audiobook_quota: failed to stat {}: {}", storage_path, exc)
     return None
+
+
+def _settings_project_id(settings_json: str | None) -> str:
+    """Use an empty string for examined settings without a usable legacy ID."""
+    if not settings_json:
+        return ""
+    try:
+        settings = json.loads(settings_json)
+    except (TypeError, ValueError, RecursionError):
+        return ""
+    value = settings.get("project_id") if isinstance(settings, dict) else None
+    if not isinstance(value, str) or "\x00" in value:
+        return ""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return ""
+    return value
+
+
+def _project_alias_key(value: str) -> str:
+    """Keep the lookup key within PostgreSQL index limits even for oversized historical values."""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest() if value else ""
+
+
+_AUDIOBOOK_PROJECT_DDL = """
+CREATE TABLE IF NOT EXISTS audiobook_projects (
+    id {key} PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    project_id TEXT,
+    project_id_checked_at TEXT,
+    settings_project_key TEXT,
+    title TEXT,
+    source_ref TEXT,
+    status TEXT,
+    settings_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audiobook_projects_user ON audiobook_projects(user_id);
+"""
 
 # Reuse the partial-index predicate verbatim in the pending-owner lookup.
 _PENDING_AUDIOBOOK_PROJECT_ID = (
@@ -972,6 +1021,7 @@ _POSTGRES_COLLECTIONS_AUTHORITY_SQL = (
     "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
     "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate, "
     "to_regclass('public.idx_audiobook_projects_pending_id') IS NOT NULL "
+    "AND to_regclass('public.idx_audiobook_settings_id') IS NOT NULL "
     "AND to_regclass('public.personal_collections') IS NOT NULL "
     "AND to_regclass('public.personal_collection_versions') IS NOT NULL "
     "AND to_regclass('public.personal_collection_creations') IS NOT NULL "
@@ -1013,6 +1063,7 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
     "reading_bookmark_receipts": (
         "user_id dataset_id device_id mutation_id request_hash accepted_head", "user_id dataset_id device_id mutation_id"
     ),
+    "watchlist_output_versions": ("user_id run_id last_version", "user_id run_id"),
     "file_export_handoffs": ("generation user_id request_key request_digest file_id settings_json published retired", "generation"),
     "reading_import_receipts": ("user_id job_uuid result_json", "user_id job_uuid"),
     "output_templates": (
@@ -1072,7 +1123,7 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
         "id",
     ),
     "audiobook_projects": (
-        "id user_id project_id project_id_checked_at title source_ref status settings_json created_at updated_at", "id"
+        "id user_id project_id project_id_checked_at settings_project_key title source_ref status settings_json created_at updated_at", "id"
     ),
     "audiobook_chapters": (
         "id project_id chapter_index title start_offset end_offset voice_profile_id speed metadata_json",
@@ -1750,7 +1801,10 @@ class CollectionsDatabase:
                 "collections",
                 getattr(getattr(self._backend, "config", None), "sqlite_path", None),
                 self._ensure_schema_and_tag_identity,
-                verify=lambda: self._collections_schema_present() and render_removals_ready(self._backend),
+                verify=lambda: (
+                    self._collections_schema_present() and render_removals_ready(self._backend)
+                    and output_versions_ready(self._backend)
+                ),
             )
             self._initialize_owner_data()
 
@@ -1836,8 +1890,8 @@ class CollectionsDatabase:
         return self._backend
 
     def _bootstrap_current_postgres_catalog(self, backend: DatabaseBackend) -> None:
-        """An in-place restore can predate deletion receipts while retaining its cached target identity."""
-        if not render_removals_ready(backend):
+        """An in-place restore can predate output tracking while retaining its cached target identity."""
+        if not render_removals_ready(backend) or not output_versions_ready(backend):
             type(self)._bootstrapped_backend_targets.discard(self._backend_target_key(backend))
         self._ensure_bootstrap_for_backend(backend)
 
@@ -1865,6 +1919,14 @@ class CollectionsDatabase:
         _validate_postgres_plan_policies(backend)
         if not render_removals_ready(backend):
             raise DatabaseError("Collections presentation render removal tracking requires owner migration")
+        if not output_versions_ready(backend):
+            raise DatabaseError("Collections Watchlist output versions require owner migration")
+        access = backend.execute(
+            "SELECT has_table_privilege(current_user, 'public.watchlist_output_versions', 'INSERT') AND "
+            "has_table_privilege(current_user, 'public.watchlist_output_versions', 'UPDATE') AS ready"
+        ).first
+        if not access or not access["ready"]:
+            raise DatabaseError("Collections Watchlist output version grants require owner migration")
         _validate_file_export_access(backend)
         columns = backend.execute(
             "SELECT table_name,column_name, "
@@ -1949,13 +2011,14 @@ class CollectionsDatabase:
         logs them and rebuilds. The pending-audiobook index also distinguishes a
         restored pre-upgrade snapshot that already had every required table.
         """
-        expected_indexes = (*_COLLECTIONS_MIGRATED_INDEXES, "idx_outputs_pending_purge")
+        expected_indexes = (*_COLLECTIONS_MIGRATED_INDEXES, "idx_outputs_pending_purge", _ENRICHMENT_INDEX)
         table_placeholders = ", ".join("?" for _ in _COLLECTIONS_REQUIRED_TABLES)
         index_placeholders = ", ".join("?" for _ in expected_indexes)
         rows = self._backend.execute(
             f"SELECT name FROM sqlite_master WHERE (type='table' AND name IN ({table_placeholders})) "  # nosec B608
             f"OR (type='index' AND name IN ({index_placeholders})) "
-            "OR (type='index' AND tbl_name='audiobook_projects' AND name='idx_audiobook_projects_pending_id')",
+            "OR (type='index' AND tbl_name='audiobook_projects' "
+            "AND name IN ('idx_audiobook_projects_pending_id', 'idx_audiobook_settings_id'))",
             (*_COLLECTIONS_REQUIRED_TABLES, *expected_indexes),
         )
         # QueryResult yields dict rows, so the column has to be named:
@@ -1965,7 +2028,7 @@ class CollectionsDatabase:
         if not (
             found.issuperset(_COLLECTIONS_REQUIRED_TABLES)
             and found.issuperset(expected_indexes)
-            and "idx_audiobook_projects_pending_id" in found
+            and {"idx_audiobook_projects_pending_id", "idx_audiobook_settings_id"} <= found
         ):
             return False
         # A warm adapter skips ensure_schema(), so it must inspect this file's
@@ -2084,31 +2147,10 @@ class CollectionsDatabase:
             self._backend_refresh_suspended = previous_suspend
 
     def _resolve_backend(self) -> tuple[DatabaseBackend, bool]:
-        backend_mode_env = (os.getenv("TLDW_CONTENT_DB_BACKEND") or "").strip().lower()
-        if backend_mode_env in {"postgres", "postgresql"}:
-            parser = load_comprehensive_config()
-            resolved = get_content_backend(parser)
-            if resolved is None:
-                raise DatabaseError("PostgreSQL content backend requested but not initialized")
+        resolved = get_content_backend(load_comprehensive_config())
+        if resolved is not None:
             self._owns_backend = False
             return resolved, True
-
-        try:
-            parser = load_comprehensive_config()
-        except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-            parser = None
-
-        if parser is not None:
-            try:
-                content_settings = load_content_db_settings(parser)
-                if content_settings.backend_type == BackendType.POSTGRESQL:
-                    resolved = get_content_backend(parser)
-                    if resolved is None:
-                        raise DatabaseError("PostgreSQL content backend requested but not initialized")
-                    self._owns_backend = False
-                    return resolved, True
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-                pass
 
         db_path = str(DatabasePaths.get_media_db_path(int(self.user_id)))
         cfg = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=db_path)
@@ -2314,6 +2356,33 @@ class CollectionsDatabase:
             if row.get("name")
         }
 
+    def _index_audiobook_settings(self) -> None:
+        """Fill pre-upgrade aliases in bounded pages without overwriting concurrent edits."""
+        after_id = 0
+        while True:
+            rows = self.backend.execute(
+                "SELECT id, settings_json FROM audiobook_projects "
+                "WHERE user_id = ? AND settings_project_key IS NULL AND id > ? ORDER BY id LIMIT 250",
+                (self.user_id, after_id),
+            ).rows
+            if not rows:
+                return
+            self.backend.execute_many(
+                "UPDATE audiobook_projects SET settings_project_key = ? "
+                "WHERE user_id = ? AND id = ? AND settings_project_key IS NULL "
+                "AND COALESCE(settings_json, '') = ?",
+                [
+                    (
+                        _project_alias_key(_settings_project_id(row["settings_json"])),
+                        self.user_id, row["id"], row["settings_json"] or "",
+                    )
+                    for row in rows
+                ],
+            )
+            if len(rows) < 250:
+                return
+            after_id = rows[-1]["id"]
+
     def _backfill_audiobook_project_ids(self) -> int:
         """Reconcile only this owner's previously unexamined settings revisions."""
         try:
@@ -2327,13 +2396,7 @@ class CollectionsDatabase:
             return 0
         updated = 0
         for row in rows:
-            try:
-                settings = json.loads(row["settings_json"])
-            except (TypeError, ValueError, RecursionError):
-                settings = None
-            project_id = settings.get("project_id") if isinstance(settings, dict) else None
-            if not isinstance(project_id, str) or not project_id:
-                project_id = None
+            project_id = _settings_project_id(row["settings_json"]) or None
             try:
                 result = self.backend.execute(
                     "UPDATE audiobook_projects SET project_id = COALESCE(?, project_id), "  # nosec B608 -- constant index predicate, bound values
@@ -2346,6 +2409,7 @@ class CollectionsDatabase:
                 continue
             if project_id is not None:
                 updated += result.rowcount
+        self._index_audiobook_settings()
         if updated:
             logger.debug("collections backfill: audiobook_projects.project_id updated {} rows", updated)
         return updated
@@ -2390,6 +2454,26 @@ class CollectionsDatabase:
             self._create_schema_tables()
             self._ensure_audiobook_pending_index(backend)
         self._backfill_audiobook_project_ids()
+
+    def _ensure_audiobook_identity_columns(self) -> None:
+        """Upgrade owner-scoped primary and legacy project lookups on both stores."""
+        audiobook_project_columns = self._table_columns("audiobook_projects")
+        # Unchecked legacy settings remain eligible when an owner edits the
+        # project. Keep the request-time lookup proportional to pending work.
+        for column in ("project_id", "project_id_checked_at", "settings_project_key"):
+            if column not in audiobook_project_columns:
+                try:
+                    self.backend.execute(f"ALTER TABLE audiobook_projects ADD COLUMN {column} TEXT")
+                except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
+                    # Another SQLite process may have migrated this file concurrently.
+                    if not _is_backfill_noop_error(exc):
+                        raise
+        self.backend.execute(
+            "CREATE INDEX IF NOT EXISTS idx_audiobook_projects_project_id ON audiobook_projects(user_id, project_id)"
+        )
+        self.backend.execute(
+            "CREATE INDEX IF NOT EXISTS idx_audiobook_settings_id ON audiobook_projects(user_id, settings_project_key, id)"
+        )
 
     def _create_schema_tables(self) -> None:
         if self.backend.backend_type == BackendType.POSTGRESQL:
@@ -2598,20 +2682,7 @@ class CollectionsDatabase:
                 PRIMARY KEY (user_id, storage_path)
             );
 
-            CREATE TABLE IF NOT EXISTS audiobook_projects (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                project_id TEXT,
-                project_id_checked_at TEXT,
-                title TEXT,
-                source_ref TEXT,
-                status TEXT,
-                settings_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_audiobook_projects_user ON audiobook_projects(user_id);
-
+            """ + _AUDIOBOOK_PROJECT_DDL.format(key="BIGSERIAL") + """
             CREATE TABLE IF NOT EXISTS audiobook_chapters (
                 id BIGSERIAL PRIMARY KEY,
                 project_id BIGINT NOT NULL,
@@ -3017,20 +3088,7 @@ class CollectionsDatabase:
                 PRIMARY KEY (user_id, storage_path)
             );
 
-            CREATE TABLE IF NOT EXISTS audiobook_projects (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                project_id TEXT,
-                project_id_checked_at TEXT,
-                title TEXT,
-                source_ref TEXT,
-                status TEXT,
-                settings_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_audiobook_projects_user ON audiobook_projects(user_id);
-
+            """ + _AUDIOBOOK_PROJECT_DDL.format(key="INTEGER") + """
             CREATE TABLE IF NOT EXISTS audiobook_chapters (
                 id INTEGER PRIMARY KEY,
                 project_id INTEGER NOT NULL,
@@ -3245,7 +3303,6 @@ class CollectionsDatabase:
         output_columns = self._table_columns("outputs")
         digest_columns = self._table_columns("reading_digest_schedules")
         file_artifact_columns = self._table_columns("file_artifacts")
-        audiobook_project_columns = self._table_columns("audiobook_projects")
         # Backfill columns for existing tables
         if "metadata_json" not in output_template_columns:
             try:
@@ -3312,8 +3369,10 @@ class CollectionsDatabase:
                     logger.debug("collections backfill: outputs.idempotency_key already exists or skipped")
                 else:
                     raise
+        ensure_output_versions(self.backend)
         self._ensure_output_idempotency_index()
         ensure_render_removals(self.backend)
+        ensure_pending_index(self.backend)
         try:
             self.backend.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_outputs_user_title_format ON outputs(user_id, title, format) WHERE deleted = 0", ())
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
@@ -3521,19 +3580,7 @@ class CollectionsDatabase:
                     logger.debug("collections backfill: file_artifacts.export_consumed_at already exists or skipped")
                 else:
                     raise
-        # Unchecked legacy settings remain eligible when an owner edits the
-        # project. Keep the request-time lookup proportional to pending work.
-        for column in ("project_id", "project_id_checked_at"):
-            if column not in audiobook_project_columns:
-                try:
-                    self.backend.execute(f"ALTER TABLE audiobook_projects ADD COLUMN {column} TEXT")
-                except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                    # Another SQLite process may have migrated this file concurrently.
-                    if not _is_backfill_noop_error(exc):
-                        raise
-        self.backend.execute(
-            "CREATE INDEX IF NOT EXISTS idx_audiobook_projects_project_id ON audiobook_projects(user_id, project_id)"
-        )
+        self._ensure_audiobook_identity_columns()
         # Collections layer tables
         fts_available = self.backend.backend_type == BackendType.SQLITE
         try:
@@ -6236,6 +6283,10 @@ class CollectionsDatabase:
         chatbook_path: str | None
         idempotency_key: str | None = None
 
+    def allocate_watchlist_output_version(self, run_id: int) -> int:
+        """Reserve a version shared by all outputs generated in one Watchlist request."""
+        return allocate_output_version(self.backend, self.user_id, run_id)
+
     def create_output_artifact(
         self,
         *,
@@ -6368,6 +6419,23 @@ class CollectionsDatabase:
             raise KeyError("output_not_found")
         return self.get_output_artifact(output_id, connection=connection)
 
+    def patch_output_artifact_metadata(
+        self, output_id: int, *, updates: dict[str, Any], remove: tuple[str, ...] = (),
+        chatbook_path: str | None = None, required_status: str | None = None,
+    ) -> CollectionsDatabase.OutputArtifactRow:
+        """Merge side effects under the output lock; preserve concurrent deliveries and enrichment."""
+        with self.transaction() as conn:
+            row = self.get_output_artifact(output_id, connection=conn, for_update=True)
+            metadata = json.loads(row.metadata_json or "{}")
+            if required_status is not None and metadata.get("enrichment_status") != required_status:
+                return row
+            for key in remove:
+                metadata.pop(key, None)
+            metadata.update(updates)
+            return self.update_output_artifact_metadata(
+                output_id, metadata_json=json.dumps(metadata), chatbook_path=chatbook_path, connection=conn,
+            )
+
     def get_output_artifact(
         self, output_id: int, include_deleted: bool = False, *, connection: Any = None, for_update: bool = False
     ) -> CollectionsDatabase.OutputArtifactRow:
@@ -6443,6 +6511,59 @@ class CollectionsDatabase:
         if not row:
             raise KeyError("output_not_found")
         return CollectionsDatabase.OutputArtifactRow(**row)
+
+    def find_subtitle_render(self, title_prefix: str, format_: str) -> OutputArtifactRow | None:
+        """Look up one reusable render, including historical unscoped cache titles."""
+        row = self.backend.execute(
+            "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, "
+            "workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "
+            "FROM outputs WHERE user_id = ? AND type = 'audiobook_subtitle' AND format = ? AND deleted = 0 "
+            "AND (title = ? OR title LIKE ? ESCAPE '^') ORDER BY title LIMIT 1",
+            (self.user_id, format_, title_prefix, title_prefix.replace("_", "^_") + "^_%"),
+        ).first
+        return CollectionsDatabase.OutputArtifactRow(**row) if row else None
+
+    def refresh_subtitle_export(
+        self,
+        output_id: int,
+        *,
+        metadata: dict[str, Any],
+        retention_until: str | None,
+    ) -> None:
+        """Renew one live subtitle output and synchronize its destination link in the same transaction."""
+        encoded = json.dumps(metadata)
+        project = None
+        if metadata.get("project_id"):
+            try:
+                project = self.get_audiobook_project_by_project_id(str(metadata["project_id"]))
+            except KeyError:
+                # Exports may precede project creation. A retry can attach the link later.
+                project = None
+        with self.transaction() as conn:
+            # Updating first serializes retries before checking for a missing link.
+            result = self.backend.execute(
+                "UPDATE outputs SET metadata_json = ?, retention_until = COALESCE(?, retention_until) "
+                "WHERE id = ? AND user_id = ? AND type = 'audiobook_subtitle' AND deleted = 0",
+                (encoded, retention_until, output_id, self.user_id),
+                connection=conn,
+            )
+            if not result.rowcount:
+                raise KeyError("output_not_found")
+            if project is None:
+                return
+            updated = self.backend.execute(
+                "UPDATE audiobook_artifacts SET metadata_json = ? "
+                "WHERE output_id = ? AND project_id = ? AND artifact_type = 'subtitle'",
+                (encoded, output_id, project.id),
+                connection=conn,
+            )
+            if not updated.rowcount:
+                self.backend.execute(
+                    "INSERT INTO audiobook_artifacts (project_id, artifact_type, format, output_id, metadata_json) "
+                    "VALUES (?, 'subtitle', ?, ?, ?)",
+                    (project.id, metadata["format"], output_id, encoded),
+                    connection=conn,
+                )
 
     def list_output_artifacts(
         self,
@@ -6846,12 +6967,13 @@ class CollectionsDatabase:
     ) -> AudiobookProjectRow:
         now = _utcnow_iso()
         q = (
-            "INSERT INTO audiobook_projects (user_id, project_id, title, source_ref, status, settings_json, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            "INSERT INTO audiobook_projects (user_id, project_id, settings_project_key, title, source_ref, status, "
+            "settings_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
         params = (
             self.user_id,
             project_id,
+            _project_alias_key(_settings_project_id(settings_json)),
             title,
             source_ref,
             status,
@@ -6876,11 +6998,21 @@ class CollectionsDatabase:
         return AudiobookProjectRow(**row)
 
     def get_audiobook_project_by_project_id(self, project_id: str) -> AudiobookProjectRow:
+        """Prefer a persisted external ID, then the newest matching settings alias for this owner."""
         q = (
             "SELECT id, user_id, project_id, title, source_ref, status, settings_json, created_at, updated_at "
-            "FROM audiobook_projects WHERE user_id = ? AND project_id = ?"
+            "FROM audiobook_projects WHERE user_id = ? AND project_id = ? ORDER BY created_at DESC, id DESC LIMIT 1"
         )
         row = self.backend.execute(q, (self.user_id, project_id)).first
+        if not row and project_id:
+            row = self.backend.execute(
+                "SELECT id, user_id, project_id, title, source_ref, status, settings_json, created_at, updated_at "
+                "FROM audiobook_projects WHERE user_id = ? AND settings_project_key = ? "
+                "ORDER BY created_at DESC, id DESC LIMIT 1",
+                (self.user_id, _project_alias_key(project_id)),
+            ).first
+            if row and _settings_project_id(row["settings_json"]) != project_id:
+                raise KeyError("audiobook_project_not_found")
         if not row:
             raise KeyError("audiobook_project_not_found")
         return AudiobookProjectRow(**row)
@@ -6915,8 +7047,8 @@ class CollectionsDatabase:
         fields = ["status = ?", "updated_at = ?"]
         params: list[Any] = [status, _utcnow_iso()]
         if settings_json is not None:
-            fields.extend(("settings_json = ?", "project_id_checked_at = NULL"))
-            params.append(settings_json)
+            fields.extend(("settings_json = ?", "settings_project_key = ?", "project_id_checked_at = NULL"))
+            params.extend((settings_json, _project_alias_key(_settings_project_id(settings_json))))
         params.extend([project_id, self.user_id])
         q = f"UPDATE audiobook_projects SET {', '.join(fields)} WHERE id = ? AND user_id = ?"  # nosec B608
         res = self.backend.execute(q, tuple(params))

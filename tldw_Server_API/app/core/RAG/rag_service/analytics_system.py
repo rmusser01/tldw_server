@@ -364,6 +364,17 @@ class FeedbackOwnershipError(Exception):
     """The live parent conversation belongs to another user."""
 
 
+class PersonalizationPersistenceError(RuntimeError):
+    """An enabled implicit event could not be published to the user's store."""
+
+
+def _persist_implicit_event(user_id: str | None, **event: Any) -> bool:
+    """Keep lock acquisition, JSON and disk I/O on a worker, reading the file only once."""
+    from .user_personalization_store import UserPersonalizationStore
+
+    return UserPersonalizationStore(user_id, load_snapshot=False).record_event(**event)
+
+
 class UserFeedbackStore:
     """
     Stores user-specific feedback in ChaChaNotes_DB.
@@ -1007,12 +1018,12 @@ class UnifiedFeedbackSystem:
         Updates per-user personalization priors and pairwise preferences.
         Also emits anonymized analytics event when enabled.
         """
+        saved = False
         try:
-            # Update per-user store (isolated per tenant)
             try:
-                from .user_personalization_store import UserPersonalizationStore  # lazy import
-                store = UserPersonalizationStore(user_id)
-                store.record_event(
+                saved = await asyncio.to_thread(
+                    _persist_implicit_event,
+                    user_id,
                     event_type=event_type,
                     doc_id=doc_id,
                     corpus=corpus,
@@ -1068,6 +1079,8 @@ class UnifiedFeedbackSystem:
                 await self.analytics.record_event(evt)
         except (BackendDatabaseError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
             logger.debug("Implicit interaction recording failed")
+        if not saved:
+            raise PersonalizationPersistenceError("Could not save personalization feedback")
 
     async def record_search(
         self,

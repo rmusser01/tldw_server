@@ -401,8 +401,13 @@ def validate_cluster_rebuild_payload(value: Any) -> dict[str, Any]:
         if isinstance(value, dict):
             if not is_routable_claims_owner_id_text(value.get("owner_user_id")):
                 code = "claims_missing_owner"
-            elif any(type(value.get(key)) is int and value[key] != 1 for key in ("version", "algorithm_version")):
-                code = "claims_unsupported_payload_version"
+            else:
+                latest = _cluster_contract.ClusterRebuildSettings.current_algorithm(value.get("method", ""))
+                if any(
+                    type(value.get(key)) is int and not 1 <= value[key] <= maximum
+                    for key, maximum in (("version", 1), ("algorithm_version", latest))
+                ):
+                    code = "claims_unsupported_payload_version"
         raise ClaimsJobError("Invalid Claims cluster rebuild contract.", failure_code=code) from None
 
 

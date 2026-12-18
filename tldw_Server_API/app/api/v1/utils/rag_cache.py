@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from loguru import logger
 
@@ -30,13 +30,21 @@ async def delete_media_vectors(
     namespaces: Iterable[str] | None = None,
 ) -> None:
     """Best-effort vector-store cleanup for a media item."""
-    cache_namespaces = _collect_cache_namespaces(current_user, namespaces)
-    if not cache_namespaces:
-        cache_namespaces = {"0"}
+    # Embeddings are published under the owner ID. A cache alias such as a
+    # username may identify another user's collection and cannot authorize deletion.
+    if current_user is not None:
+        owner = getattr(current_user, "id", None)
+        if owner is None or not str(owner).strip():
+            return
+        owners = {str(owner)}
+    else:
+        owners = _collect_cache_namespaces(None, namespaces)
+    if not owners:
+        return
 
     try:
         from tldw_Server_API.app.core.config import settings as _settings
-        if not isinstance(_settings, dict):
+        if not isinstance(_settings, Mapping):
             return
         rag_cfg = _settings.get("RAG", {}) or {}
         if not rag_cfg.get("vector_store_type"):
@@ -53,20 +61,22 @@ async def delete_media_vectors(
         logger.debug("Vector cleanup skipped (factory import error): {}", exc)
         return
 
-    for namespace in cache_namespaces:
+    for user_id in owners:
         try:
-            user_id = str(namespace)
-            adapter = create_from_settings_for_user(_settings, user_id)
+            adapter = create_from_settings_for_user(dict(_settings), user_id)
             if adapter is None:
                 continue
-            if not getattr(adapter, "_initialized", False):
-                await adapter.initialize()
-            collection_name = f"user_{user_id}_media_embeddings"
-            await adapter.delete_by_filter(collection_name, {"media_id": str(media_id)})
+            try:
+                if not getattr(adapter, "_initialized", False):
+                    await adapter.initialize()
+                collection_name = f"user_{user_id}_media_embeddings"
+                await adapter.delete_by_filter(collection_name, {"media_id": str(media_id)})
+            finally:
+                await adapter.close()
         except _RAG_CACHE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(
                 "Vector cleanup skipped for user {} media {}: {}",
-                namespace,
+                user_id,
                 media_id,
                 exc,
             )
