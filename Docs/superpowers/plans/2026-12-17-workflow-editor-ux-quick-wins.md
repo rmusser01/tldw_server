@@ -494,22 +494,45 @@ Each PR merges on its own. The PRs share files (`WorkflowCanvas.tsx`, `WorkflowN
   - **Text:** the port label, in `text-[11px] text-text-muted whitespace-nowrap pointer-events-none`. Without `whitespace-nowrap`, the narrow box at `left: 100%` wraps one word per line. Screen readers read it too: no `aria-hidden` and no aria on the handles.
   - **Position:** absolutely positioned just outside the node's right edge, at the handle's `top`, raised above the handle, so the edge line runs below the text and clear of the header.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - **`labelEdges names both ends by label`:** with nodes Start and Log, the edge's `ariaLabel` is `Connection from Start to Log`.
   - **`WorkflowNode.test.tsx`:**
     - A `wait_for_human` node renders visible `Approved` and `Rejected` text.
     - A `log` node renders no output label text.
-- [ ] **Step 2: Run the tests and see them fail.**
-- [ ] **Step 3: Implement the interfaces above.**
-- [ ] **Step 4: Run the tests and see them pass.** Then run the editor tests, typecheck and lint.
-- [ ] **Step 5: Live check.** Use a Playwright script against the stack, in both themes:
+- [x] **Step 2: Run the tests and see them fail.**
+- [x] **Step 3: Implement the interfaces above.**
+- [x] **Step 4: Run the tests and see them pass.** Then run the editor tests, typecheck and lint.
+- [x] **Step 5: Live check.** Use a Playwright script against the stack, in both themes:
   - A focused node has a solid outline.
   - A zoom button's background and icon colours reach 3:1 contrast.
   - The Human Approval labels are legible and clear of the edges.
   - `document.title` is `Workflow Editor | tldw`, and the page has exactly one `h1`.
   - Then run `cd apps/tldw-frontend && npx playwright test e2e/smoke/stage4-axe-high-risk-routes.spec.ts -g "Workflow Editor" --reporter=line`.
   - Expected: pass. If something on this page fails, fix it in this task.
-- [ ] **Step 6: Commit, review, open, arm.** Message: `fix(workflow-editor): canvas focus ring, edge names, output labels, control contrast, page title (TASK-16535.13)`.
+- [x] **Results (2026-12-18).**
+  - Task 7 passed task review in f610511a31, with fix round d6e0d44405.
+  - **Plan defect, found live:** Tailwind turns every `_` in an arbitrary variant into a space. So `[&_.react-flow__node:focus-visible]` never matched, and xyflow's `outline: none` won. The classes now escape `\_\_` inside a `String.raw` constant, and a unit guard fails on any unescaped `__`.
+  - **Edge labels:** `labelEdges` memoises on a label signature, so a drag keeps edge identity.
+  - **Whole-branch review (opus) came back "with fixes"; the fixes are in 796ea21bec and a scoped re-review addressed all of them:**
+    - **Focus vs selection.** The focus ring matched the selection ring, and Delete acts on the selection, not focus. Focus is now `outline-dashed` with offset 4.
+    - **Rejected output.** The new visible "Rejected" label promised routing that the linear compiler ignores: it ignores `sourceHandle`, so a step wired from Rejected ran after an approval. Both the drag and compile now refuse it: "A rejection stops the run. Connect the next step from Approved."
+    - **Minors.** A Log-node test that could not fail. Edge names now fall back to `stepLabel`, so a blank label no longer shows an id. The output labels gain an `sr-only` "Output " prefix. A route-title test row was added.
+  - **Parked:** edge names do not say which output an edge leaves.
+  - **Checks:**
+    - The editor tests pass: 88 files, 946 tests, with no update-depth warnings.
+    - The entry-shell test passes 63/63.
+    - The UI typecheck has only the 69 known errors, none in changed files. The tldw-frontend typecheck has 0 errors.
+    - `run_local_ci --fast` passes, and `check-shared-hooks` reports 6988 files with 0 failures.
+    - In `core-route-titles.test.tsx`, the new row passes. The Media Analysis row fails the same way before this change, so it is pre-existing.
+  - **E2e:** `workflow-editor.spec.ts` passes 9/9, and the axe spec passes with `-g "Workflow Editor"`.
+  - **Live, in both themes:**
+    - Title and headings: the title is `Workflow Editor | tldw`, and the page has one `h1`.
+    - Edge names: "Connection from Start to Human Approval" and "… to End".
+    - Output labels: Approved and Rejected sit just outside the node, above their handles. Their text contrast is 5.35 in light and 9.69 in dark.
+    - Zoom icons: contrast is 15.8 in light and 14.36 in dark.
+    - Focus ring: a focused node shows `dashed 2px` primary at offset 4px, distinct from the selected node's solid ring.
+    - Rejected drag: dragging from Rejected is refused with the message above, and no edge is created.
+- [x] **Step 6: Commit, review, open, arm.** Message: `fix(workflow-editor): canvas focus ring, edge names, output labels, control contrast, page title (TASK-16535.13)`.
 
 ## Close-out (after #5856 and each PR merge)
 
