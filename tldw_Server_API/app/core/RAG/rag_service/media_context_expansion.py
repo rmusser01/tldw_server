@@ -90,6 +90,44 @@ def _sentence_end(content: str, end: int, limit: int, page_map: list[dict[str, A
     return end + match.end()
 
 
+def _context_terms(query: str) -> set[str]:
+    """Identify substantive terms for expanding a clipped PDF vector hit."""
+    return set(re.findall(r"\b\w{4,}\b", query.casefold())).difference({
+        "that", "this", "these", "those", "what", "when", "where", "which", "from",
+        "with", "does", "have", "their", "they", "were", "would", "under", "into",
+    })
+
+
+def _paragraph_neighbors(
+    content: str, start: int, end: int, lower: int, upper: int,
+    pages: list[dict[str, Any]], terms: set[str], budget: int,
+) -> tuple[int, int]:
+    """Recover a relevant lead and one complete neighboring paragraph inside verified bounds."""
+    if len(terms) < 2 or not budget:
+        return start, end
+
+    def relevant(text: str) -> bool:
+        words = set(re.findall(r"\b\w{4,}\b", text.casefold()))
+        return len(terms & words) >= 2 and not re.search(r"(?m)^\s*#", text)
+
+    first = next((row["start_char"] for row in pages if row["start_char"] <= start < row["end_char"]), start)
+    last = next((row["end_char"] for row in pages if row["start_char"] < end <= row["end_char"]), end)
+    floor = max(lower, first)
+    cut = content.rfind("\n\n", max(floor, start - min(640, budget)), start)
+    lead = cut + 2 if cut >= 0 else floor
+    if 0 < start - lead <= min(640, budget) and relevant(content[lead:start]):
+        budget -= start - lead
+        start = lead
+    ceiling = min(last, upper, end + min(800, budget))
+    if content.startswith("\n\n", end):
+        stop = content.find("\n\n", end + 2, ceiling + 2)
+        if stop < 0 and ceiling == last:
+            stop = last
+        if end + 2 < stop <= ceiling and relevant(content[end + 2:stop]):
+            end = stop
+    return start, end
+
+
 def _comparison_terms(query: str) -> set[str]:
     if not re.search(r"\b(?:compare|contrast|agree|disagree|differ|versus|both)\b", query, re.I):
         return set()
@@ -163,6 +201,8 @@ async def expand_media_context(
         parents: dict[int, tuple[str | None, list[dict[str, Any]], dict[str, Any]] | None] = {}
         incorporated = set()
         terms = _comparison_terms(query) if finish_pdf_sentences else set()
+        neighbors_terms = _context_terms(query) if finish_pdf_sentences else set()
+        neighbor_budget = 3200
         remaining = 3200
         session = (
             nullcontext(media_db)
@@ -283,6 +323,11 @@ async def expand_media_context(
                     floor = section_start if section_start is not None and 0 <= section_start <= start else 0
                     expanded_start = _list_item_start(content, start, end, floor, page_map)
                     expanded_end = _sentence_end(content, end, limit, page_map)
+                    earlier, later = _paragraph_neighbors(
+                        content, expanded_start, expanded_end, floor, limit, page_map, neighbors_terms, neighbor_budget,
+                    )
+                    neighbor_budget -= (expanded_start - earlier) + (later - expanded_end)
+                    expanded_start, expanded_end = earlier, later
                 elif (terms and remaining and verify_locations and not enable_parent_expansion
                       and not include_sibling_chunks and owner_metadata["type"] == "pdf"
                       and metadata.get("chunk_type") == "text" and metadata.get("retrieval_method") != "vector"

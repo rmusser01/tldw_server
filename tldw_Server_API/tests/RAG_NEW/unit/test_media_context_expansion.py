@@ -466,3 +466,28 @@ async def test_comparison_follows_relevant_paragraphs_only_in_the_verified_secti
     assert result[0].content == expected
     assert result[0].metadata["page_spans"][0]["end_char"] == len(expected)
     assert stats["context_expanded_count"] == int(stop == "match")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["same", "page", "section", "unrelated"])
+async def test_scoped_vector_recovers_a_matching_paragraph_and_its_lead(scope):
+    lead = "For fiscal year 2031 the city assigned $90 million, of which "
+    hit = "$30 million goes to bridges."
+    paragraph = "The bridge inspectors can issue repair notices."
+    content = lead + hit + "\n\n" + paragraph + "\n\nAnother paragraph." + " " * 400
+    db = OwnedParentReader(content)
+    end = len(lead + hit)
+    if scope == "page":
+        db.metadata["page_map"][0]["end_char"] = end
+        db.metadata["page_map"][1]["start_char"] = end
+    doc = seed(content, len(lead), end, retrieval_method="vector", section_start=0,
+               section_end=end if scope == "section" else len(content))
+    query = "What can bridge inspectors do for fiscal year 2031?" if scope != "unrelated" else "Who manages airports?"
+    result, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                             finish_pdf_sentences=True, query=query)
+    expected = hit if scope == "unrelated" else lead + hit
+    if scope == "same":
+        expected += "\n\n" + paragraph
+    assert result[0].content == expected
+    assert content[result[0].start_char:result[0].end_char] == expected
+    assert result[0].metadata["page_spans"][0]["end_char"] == result[0].end_char

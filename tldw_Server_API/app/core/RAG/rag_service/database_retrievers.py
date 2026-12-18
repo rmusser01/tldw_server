@@ -499,6 +499,12 @@ _MEDIA_NAMED_CHAPTER_RE = re.compile(r"\b((?:[A-Z][a-z]+\s+){2,5}[A-Z][a-z]+)\s+
 
 def _has_explicit_fts_syntax(query: str) -> bool:
     """Keep deliberate phrases, operators, scopes and prefixes strict."""
+    # Parenthesized subdivision identifiers attached to a numbered legal citation
+    # are not grouping operators. Keep all other query syntax strict.
+    query = re.sub(
+        r"(?i:\bsections?|\bsec\.|§)\s*\d+(?:\.\d+)*(?:\((?:[a-zA-Z]|[ivxlcdmIVXLCDM]{2,8}|\d{1,6})\)){1,8}",
+        " ", query,
+    )
     if re.search(r'["*()^]|\b(?:AND|OR|NOT|NEAR)\b', query):
         return True
     # Natural questions use colons too. Preserve actual Media FTS scopes with

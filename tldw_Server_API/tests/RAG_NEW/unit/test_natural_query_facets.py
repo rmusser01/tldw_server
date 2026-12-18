@@ -242,3 +242,12 @@ async def test_comparison_keeps_role_and_direct_agency_statement(media_database)
     assert {role, policy} <= {doc.content for doc in docs[:4]}
     assert len({doc.id for doc in docs}) == len(docs) <= 8
     assert all(content[doc.start_char:doc.end_char] == doc.content for doc in docs)
+
+
+@pytest.mark.parametrize("locator", ["section 45(c)(2)", "§ 311(b)(ii)", "Section 12.3(A)"])
+def test_statutory_locators_are_not_boolean_expressions(locator):
+    from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import _has_explicit_fts_syntax
+
+    assert not _has_explicit_fts_syntax(f"What are the exceptions under {locator}?")
+    for expr in ('"permit"', 'fee OR tax', '(permit)', 'title:water', 'fee*', 'NEAR(permit tax)', '(a OR b)'):
+        assert _has_explicit_fts_syntax(f"{locator} {expr}")
