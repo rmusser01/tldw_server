@@ -5,7 +5,8 @@ from typing import Any, Optional
 from uuid import UUID
 
 from fastapi import Query
-from pydantic import BaseModel
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+
 from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
 
 
@@ -489,23 +490,47 @@ class IacrConferenceResponse(BaseModel):
 
 # ---------------- Ingest Batch Schemas ----------------
 
+PAPER_BATCH_MAX_ITEMS = 25
+
+
 class IngestBatchItem(BaseModel):
+    """Select one source, retaining the provider aliases supported by the handler."""
+
+    model_config = ConfigDict(extra="forbid")
+
     doi: Optional[str] = None
     pdf_url: Optional[str] = None
-    pmcid: Optional[str] = None
-    arxiv_id: Optional[str] = None
+    pmcid: Optional[str] = Field(default=None, validation_alias=AliasChoices("pmcid", "PMCID"))
+    arxiv_id: Optional[str] = Field(default=None, validation_alias=AliasChoices("arxiv_id", "arXiv", "ArXiv"))
     title: Optional[str] = None
     author: Optional[str] = None
     keywords: Optional[list[str]] = None
 
+    @field_validator("doi", "pdf_url", "pmcid", "arxiv_id")
+    @classmethod
+    def strip_identifier(cls, value: str | None) -> str | None:
+        """Do not dispatch whitespace as a provider identifier."""
+        return (value or "").strip() or None
+
+    @model_validator(mode="after")
+    def validate_source(self) -> "IngestBatchItem":
+        """Reject ambiguity instead of silently choosing a different provider."""
+        # A direct PDF may carry its DOI as provenance without a second lookup.
+        sources = (self.pdf_url or self.doi, self.pmcid, self.arxiv_id)
+        if sum(bool(value) for value in sources) != 1:
+            raise ValueError("Select a PDF URL (optional DOI), a DOI, a PMCID or an arXiv ID")
+        return self
+
 
 class IngestBatchRequest(BaseModel):
-    items: list[IngestBatchItem]
+    """Synchronous paper imports. Submit larger PDF sets through Media Ingest Jobs."""
+
+    items: list[IngestBatchItem] = Field(min_length=1, max_length=PAPER_BATCH_MAX_ITEMS)
     perform_chunking: bool = True
     parser: Optional[str] = "pymupdf4llm"
     chunk_method: Optional[str] = None
-    chunk_size: int = 500
-    chunk_overlap: int = 200
+    chunk_size: int = Field(default=500, ge=50, le=4000)
+    chunk_overlap: int = Field(default=200, ge=0, le=1000)
     perform_analysis: bool = False
     api_name: Optional[str] = None
     custom_prompt: Optional[str] = None
@@ -513,11 +538,18 @@ class IngestBatchRequest(BaseModel):
     enable_ocr: bool = False
     ocr_backend: Optional[str] = None
     ocr_lang: Optional[str] = "eng"
-    ocr_dpi: int = 300
+    ocr_dpi: int = Field(default=300, ge=72, le=600)
     ocr_mode: Optional[str] = "fallback"
-    ocr_min_page_text_chars: int = 40
+    ocr_min_page_text_chars: int = Field(default=40, ge=0, le=2000)
     ocr_output_format: Optional[str] = None
     ocr_prompt_preset: Optional[str] = None
+
+    @model_validator(mode="after")
+    def validate_chunk_step(self) -> "IngestBatchRequest":
+        """Require chunking to advance through the document."""
+        if self.perform_chunking and self.chunk_overlap >= self.chunk_size:
+            raise ValueError("chunk_overlap must be smaller than chunk_size")
+        return self
 
 
 class IngestBatchResultItem(BaseModel):

@@ -4,6 +4,21 @@ Submit background media ingestion jobs with cancellation support.
 
 Base path: `/api/v1/media`
 
+## Importing a collection of papers
+
+`POST /api/v1/paper-search/ingest/batch` accepts 1–25 papers and returns an outcome for each item in order. Select one source per item with `doi`, `pmcid`, `arxiv_id` or `pdf_url`. A direct PDF may also carry its DOI as provenance. An invalid batch returns HTTP 422 before provider work begins.
+
+| Setting | Range | Default |
+| --- | --- | --- |
+| `chunk_size` | 50–4,000 | 500 |
+| `chunk_overlap` | 0–1,000 and below the chunk size when chunking is enabled | 200 |
+| `ocr_dpi` | 72–600 | 300 |
+| `ocr_min_page_text_chars` | 0–2,000 | 40 |
+
+Direct and provider-resolved PDF downloads through the paper HTTP client accept up to 50 MiB per file. A smaller positive `[Media-Processing] max_pdf_file_size_mb` lowers the limit. The response must start with the PDF signature even when the server supplies a generic content type. PMC OA uses its own downloader.
+
+For a larger import, resolve provider IDs to PDF URLs or files first. Submit them to `POST /api/v1/media/ingest/jobs` as media form data. Keep the returned batch ID and each accepted job ID alongside the original paper identifiers. After an interruption, query `GET /api/v1/media/ingest/jobs?batch_id=...` and check individual results before retrying missing items. Use stable per-item keys for collection URL submissions as described below. The synchronous endpoint never enqueues rejected batches.
+
 ## Related Connector Sync Jobs
 
 External file-hosting sync does not use the `/api/v1/media/ingest/jobs` endpoints directly.

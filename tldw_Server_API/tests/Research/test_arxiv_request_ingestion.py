@@ -61,14 +61,11 @@ async def test_paper_ingest_fetches_each_atom_entry_once_off_loop(monkeypatch, p
             f"<author><name>Case Author</name></author>{link}</entry></feed>",
         )
 
-    async def preflight(**_kwargs):
-        return SimpleNamespace(headers={"content-type": "application/pdf"}, aclose=lambda: asyncio.sleep(0))
-
-    async def download(*, url, dest, **_kwargs):
+    async def download(*, url, **_kwargs):
         downloads.append(url)
         if fail_second and ids[1] in url:
             raise OSError("synthetic PDF transfer failure")
-        dest.write_bytes(b"%PDF-test")
+        return httpx.Response(200, content=b"%PDF-test")
 
     async def process(**_kwargs):
         return {"status": "Success", "content": "extracted", "metadata": {}}
@@ -80,8 +77,7 @@ async def test_paper_ingest_fetches_each_atom_entry_once_off_loop(monkeypatch, p
     repo = SimpleNamespace(add_media_with_keywords=persist)
     paper_search_app.dependency_overrides[get_media_db_for_user] = lambda: repo
     monkeypatch.setattr(media_api, "get_media_repository", lambda _db: repo)
-    monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", preflight)
-    monkeypatch.setattr("tldw_Server_API.app.core.http_client.adownload", download)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", download)
     monkeypatch.setattr(PDF_Processing_Lib, "process_pdf_task", process)
     monkeypatch.setattr(Arxiv, "fetch", transport)
     monkeypatch.setattr(Arxiv, "parse_arxiv_feed", parse_feed)
