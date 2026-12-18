@@ -20,7 +20,7 @@ export const parseAmazonWebsite = (html: string) => {
     // Product title
     "#productTitle",
     "h1.a-size-large",
-    
+
     // Price information
     ".a-price",
     ".a-price-whole",
@@ -29,41 +29,41 @@ export const parseAmazonWebsite = (html: string) => {
     "#priceblock_dealprice",
     "#priceblock_ourprice",
     ".a-price-current",
-    
+
     // Product details
     "#feature-bullets",
     "#productDescription",
     "#aplus",
     ".a-unordered-list.a-nostyle.a-vertical.feature",
-    
+
     // Product specifications
     "#productDetails_techSpec_section_1",
     "#productDetails_detailBullets_sections1",
     ".a-keyvalue",
-    
+
     // Reviews summary
     "#averageCustomerReviews",
     ".a-icon-alt",
     "#acrPopover",
-    
+
     // Availability
     "#availability",
     ".a-color-success",
     ".a-color-price",
-    
+
     // Product images (keep alt text)
     "#landingImage",
     ".a-dynamic-image",
-    
+
     // Brand and manufacturer
     "#bylineInfo",
     ".a-brand",
-    
+
     // Product variations (size, color, etc.)
     "#variation_size_name",
     "#variation_color_name",
     ".a-button-text",
-    
+
     // Key product features
     ".a-spacing-mini",
     ".a-list-item"
@@ -71,7 +71,7 @@ export const parseAmazonWebsite = (html: string) => {
 
   // Extract only product-related content
   let productContent = ""
-  
+
   productSelectors.forEach(selector => {
     const elements = $(selector)
     elements.each((_, element) => {
