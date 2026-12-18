@@ -1,3 +1,4 @@
+import { verificationFailure } from "../claim-report"
 import React, { useState, useEffect, useRef } from "react"
 import { hasResearchWorkspaceMigrationTombstone, useWorkspaceStore } from "@/store/workspace"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
@@ -2747,6 +2748,7 @@ const OUTPUT_BUTTON_TYPES: ArtifactType[] = [
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface UseArtifactGenerationDeps {
+  onTableRejection?: (report: Record<string, unknown>, sources: WorkspaceSource[], scopeKey?: string) => void
   messageApi: MessageInstance
   selectedMediaIds: number[]
   selectedSources: WorkspaceSource[]
@@ -2802,6 +2804,7 @@ const isVisibleArtifactDraft = (artifact: GeneratedArtifact): boolean => {
 export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
   const {
     messageApi,
+    onTableRejection,
     selectedMediaIds,
     selectedSources,
     selectedMediaCount,
@@ -3862,6 +3865,7 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
             useWorkspaceStore.getState().workspaceId !== workspaceId ||
             scope?.scopeInvalidatedSignal.aborted || accountRetired) return
         const generationWasAborted = activeAbort.signal.aborted || isAbortLikeError(error)
+        const rejected = type === "data_table" && !generationWasAborted ? verificationFailure(error) : null
         const sourceCoverage = isLiteratureSourceCoverageError(error)
           ? error.sourceCoverage
           : undefined
@@ -3873,12 +3877,15 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
                   "playground:studio.generateCancelled",
                   "Generation canceled before completion."
                 )
-              : error instanceof Error
-                ? error.message
-                : "Generation failed"
+              : rejected
+                ? t("playground:ledger.rejected", "Claim verification failed. Review the sources and retry.")
+                : error instanceof Error
+                  ? error.message
+                  : "Generation failed"
           })
         }
 
+        if (rejected) onTableRejection?.(rejected, operationSources, scope?.scopeKey)
         if (generationWasAborted) {
           messageApi.info(
             t("playground:studio.generateCancelledToast", "Generation canceled")
@@ -3911,6 +3918,7 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
       generatedArtifacts,
       hasSelectedSources,
       messageApi,
+      onTableRejection,
       normalizedApiProvider,
       outputButtons,
       resolveStudioChatModel,

@@ -310,6 +310,45 @@ test.describe("Research Workspace Workflow", () => {
     })
   })
 
+  test("inspects the saved claim ledger and locates a row after filtering", async ({ authedPage: page }) => {
+    test.setTimeout(180_000)
+    const workspace = new ResearchWorkspacePage(page)
+    await workspace.goto()
+    await workspace.waitForReady()
+    await page.evaluate(() => {
+      const store = (window as unknown as {
+        __tldw_useWorkspaceStore: { setState(state: Record<string, unknown>): void }
+      }).__tldw_useWorkspaceStore
+      const rows = Array.from({ length: 12 }, (_, i) => String(i + 1))
+      store.setState({
+        generatedArtifacts: [{
+          id: "ledger-study", type: "data_table", title: "Study outputs",
+          status: "completed", createdAt: new Date(), ownerScope: "user",
+          content: ["| Output |", "| --- |", ...rows.map(n => "| " + n + " |")].join("\n"),
+          data: { claimVerification: {
+            verdict: "grounded",
+            report: { claims: rows.map(n => ({
+              claim_id: "c" + n, claim_text: "Output: " + n, status: "verified"
+            })) },
+            unitResults: rows.map(n => ({ unit_id: "data_table:row:" + n, claim_ids: ["c" + n] }))
+          } }
+        }]
+      })
+    })
+    const card = workspace.getStudioArtifactCards().filter({ hasText: "Study outputs" })
+    await card.getByRole("button", { name: /view/i }).click()
+    await page.getByLabel("Filter table rows").fill("1")
+    await page.locator("summary").filter({ hasText: /claims verification/i }).click()
+    const ledger = page.getByRole("region", { name: "Claim Ledger" })
+    await expect(ledger).toContainText("12 of 12 rows checked")
+    await ledger.getByRole("searchbox").fill("Output: 12")
+    await ledger.getByRole("button", { name: "Row 12" }).press("Enter")
+    await expect(page.locator('tr[data-row-key="12"]')).toBeFocused()
+    await page.setViewportSize({ width: 360, height: 800 })
+    await expect(ledger.getByRole("searchbox")).toBeVisible()
+    expect(await ledger.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  })
+
   test("loads research workspace and renders core panes", async ({
     authedPage,
     diagnostics

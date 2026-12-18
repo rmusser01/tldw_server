@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import threading
 from typing import Any
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
 
 import pytest
 
@@ -16,7 +18,6 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_engine import (
 from tldw_Server_API.app.core.Moderation.async_execution import _run_moderation_offload
 from tldw_Server_API.app.core.Moderation.execution_models import ExecutionBounds, execution_scope
 from tldw_Server_API.app.core.RAG.rag_service.types import Document, VerificationStatus
-
 
 pytestmark = pytest.mark.unit
 
@@ -707,3 +708,39 @@ async def test_x04_bound_model_defaults_do_not_reuse_another_providers_model(
     assert dispatches == [(expected_provider, expected_model)]  # nosec B101 # Pytest behavioral oracle; not a runtime guard.
     assert result.metadata["verification_provider"] == expected_provider  # nosec B101 # Pytest behavioral oracle; not a runtime guard.
     assert result.metadata["verification_model"] == expected_model  # nosec B101 # Pytest behavioral oracle; not a runtime guard.
+
+
+class TableReportContractTest(IsolatedAsyncioTestCase):
+    """Exercise the Studio table payload across the real unit and report serializers."""
+
+    async def test_table_claims_are_nested_and_linked_by_unit_id(self) -> None:
+        """Keep the checked text and unit mapping, including when the text cap is hit."""
+        from tldw_Server_API.app.core.Claims_Extraction import artifact_verification
+        from tldw_Server_API.app.core.Research_Workspace.artifact_generation import _table_units
+
+        for value, truncated in (("13%", False), ("a" * 2100, True)):
+            with self.subTest(truncated=truncated), patch.object(
+                artifact_verification, "ClaimsEngine",
+                side_effect=lambda analyze: _FakeClaimsEngine(analyze, [VerificationStatus.VERIFIED]),
+            ):
+                result = await artifact_verification.verify_generated_artifact_against_sources(
+                    artifact_type="data_table",
+                    units=_table_units(f"| Output |\n| --- |\n| {value} |"),
+                    source_documents=[Document(id="media:42", content=value, metadata={})],
+                    generation_provider="llamacpp",
+                    generation_model="test",
+                    analyze_fn=_noop_analyze,
+                )
+                payload = result.to_dict()
+                self.assertNotIn("claims", payload)
+                claim = payload["report"]["claims"][0]
+                unit = payload["unitResults"][0]
+                self.assertEqual(unit["unit_id"], "data_table:row:1")
+                self.assertEqual(unit["claim_ids"], [claim["claim_id"]])
+                self.assertEqual(claim["evidence"], [])
+                self.assertEqual(claim["citations"], [])
+                self.assertEqual(bool(unit["metadata"].get("text_truncated")), truncated)
+                if truncated:
+                    self.assertEqual(payload["verdict"], "needs_revision")
+                else:
+                    self.assertEqual(claim["claim_text"], "Output: 13%")

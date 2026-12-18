@@ -2,7 +2,7 @@ import React from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ConfigProvider, Modal } from "antd"
-import { bindWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec"
+import { bindWorkspaceArtifactOrigin, readWorkspaceArtifactClientPayload, workspaceArtifactDraftPayload } from "@/store/workspace-artifact-codec"
 import type { GeneratedArtifact, WorkspaceSource } from "@/types/workspace"
 import { StudioPane } from "../StudioPane"
 import { createGroundedClaimVerification } from "./studio-test-fixtures"
@@ -1990,6 +1990,69 @@ describe("StudioPane Stage 2 workflows", () => {
       )
     })
   }, 15000)
+
+  it("reopens a generated table and locates its verified row after a native save", async () => {
+    mockGenerateResearchWorkspaceArtifact.mockResolvedValueOnce({
+      artifact_type: "data_table",
+      content: "| Output |\n| --- |\n| 13% |\n| 27% |",
+      data: {},
+      claim_verification: {
+        verdict: "grounded",
+        report: { claims: [
+          { claim_id: "a", claim_text: "Output: 13%", status: "verified" },
+          { claim_id: "b", claim_text: "Output: 27%", status: "verified" }
+        ] },
+        unitResults: [
+          { unit_id: "data_table:row:1", claim_ids: ["a"] },
+          { unit_id: "data_table:row:2", claim_ids: ["b"] }
+        ]
+      }
+    })
+    const first = renderStudioPane()
+    expandMoreOutputsSection(first.container)
+    fireEvent.click(within(first.container).getByRole("button", { name: "Data Table" }))
+    await waitFor(() => expect(workspaceStoreState.generatedArtifacts[0]?.status).toBe("completed"))
+    const generated = workspaceStoreState.generatedArtifacts[0]
+    const saved = JSON.parse(JSON.stringify(workspaceArtifactDraftPayload(generated)))
+    first.unmount()
+    workspaceStoreState.generatedArtifacts = [{
+      ...generated, data: undefined, ...readWorkspaceArtifactClientPayload(saved.version_metadata)
+    }]
+    renderStudioPane()
+    fireEvent.click(screen.getByRole("button", { name: "View" }))
+    const filter = await screen.findByLabelText("Filter table rows", {}, { timeout: 15000 })
+    fireEvent.change(filter, { target: { value: "27%" } })
+    fireEvent.click(screen.getByText("Claims verification, review state & provenance"))
+    const ledger = within(screen.getByRole("region", { name: "Claim Ledger" }))
+    await waitFor(() => expect(ledger.getByText("Output: 13%")).toBeVisible(), { timeout: 5000 })
+    fireEvent.click(ledger.getAllByRole("button", { name: /Row/ })[0])
+    await waitFor(() => expect(screen.getByText("13%").closest("tr")).toHaveFocus())
+    expect(mockGenerateResearchWorkspaceArtifact).toHaveBeenCalledTimes(1)
+  }, 60000)
+
+  it("explains rejected table claims without saving a completed artifact", async () => {
+    mockGenerateResearchWorkspaceArtifact.mockRejectedValueOnce(Object.assign(
+      new Error("Request failed"), { status: 422, details: { detail: {
+        code: "claim_verification_failed",
+        claimVerification: {
+          verdict: "failed", report: { claims: [
+            { claim_id: "c1", claim_text: "Output: 31%", status: "numerical_error" }
+          ] }, unitResults: [{ unit_id: "data_table:row:1", claim_ids: ["c1"] }]
+        }
+      } } }
+    ))
+    const { container } = renderStudioPane()
+    expandMoreOutputsSection(container)
+    fireEvent.click(within(container).getByRole("button", { name: "Data Table" }))
+    await waitFor(() => expect(mockUpdateArtifactStatus).toHaveBeenCalledWith(
+      expect.any(String), "failed",
+      expect.objectContaining({ errorMessage: expect.stringContaining("verification") })
+    ))
+    await waitFor(() => expect(screen.getByText("Output: 31%")).toBeVisible(), { timeout: 5000 })
+    expect(mockUpdateArtifactStatus).not.toHaveBeenCalledWith(
+      expect.any(String), "completed", expect.anything()
+    )
+  }, 30000)
 
   it("fails data table artifacts when every parsed cell is placeholder-only", async () => {
     mockGenerateResearchWorkspaceArtifact.mockResolvedValue({
