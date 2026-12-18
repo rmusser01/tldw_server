@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import suppress
 from dataclasses import asdict
 from itertools import islice
 from pathlib import Path
@@ -169,8 +170,9 @@ def _chunk_code_structure(text: str, size: int, overlap: int, language: str) -> 
 
     _validate_window(size, overlap)
     # Structural cores pack disjoint source spans up to size, then prefix
-    # overlap. Reject an impossible minimum before invoking the parser.
-    _check_output_limit((len(text) + size - 1) // size, len(text.encode("utf-8")))
+    # overlap. The public chunker emits no chunks for whitespace-only text.
+    if text and not text.isspace():
+        _check_output_limit((len(text) + size - 1) // size, len(text.encode("utf-8")))
     config = ChunkerConfig(default_method=ChunkingMethod.CODE, default_max_size=size, default_overlap=overlap)
     chunker = Chunker(config=config)
     results = chunker.chunk_text_with_metadata(text, method="code", max_size=size, overlap=overlap, language=language)
@@ -190,16 +192,16 @@ def chunk_code(
         return chunk_code_lines(text, size, overlap, language), None
     if method != "code":
         raise ValueError("Expected 'code' or 'lines' chunk method")
-    from tldw_Server_API.app.core.Chunking import ChunkingError
-
     try:
-        return _chunk_code_structure(text, size, overlap, language), None
+        from tldw_Server_API.app.core.Chunking import ChunkingError
+
+        with suppress(ChunkingError):
+            return _chunk_code_structure(text, size, overlap, language), None
     except CodeChunkLimitError:
         raise
     except (
         ArithmeticError,
         AttributeError,
-        ChunkingError,
         ImportError,
         LookupError,
         OSError,
@@ -207,8 +209,9 @@ def chunk_code(
         TypeError,
         ValueError,
     ):
-        warning = "Structure-aware code chunker failed; fell back to line chunking."
-        return chunk_code_lines(text, size, overlap, language), warning
+        logger.debug("Structural code chunking unavailable")
+    warning = "Structure-aware code chunker failed; fell back to line chunking."
+    return chunk_code_lines(text, size, overlap, language), warning
 
 
 __all__ = ["CodeChunkLimitError", "detect_code_language", "read_text_safe", "chunk_code_lines", "chunk_code"]
