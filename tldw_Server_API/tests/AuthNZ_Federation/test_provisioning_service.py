@@ -1,58 +1,77 @@
+"""Unit contracts for federation snapshots and transaction-scoped membership operations."""
+
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ.federation import provisioning_service as provisioning_module
-from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import (
-    FederationProvisioningService,
-)
+from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
 from tldw_Server_API.app.core.AuthNZ.membership_writer import AnchorOwnership
+from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import DEFAULT_BASE_TEAM_NAME
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+def context(monkeypatch):
+    """Observe savepoints and granted writes on the caller's sole connection."""
+    conn = AsyncMock()
+    pool = SimpleNamespace(pool=None, writes=[])
+
+    @asynccontextmanager
+    async def transaction(*, acquire_timeout_seconds=None, read_only=False):
+        if not read_only:
+            pool.writes.append(acquire_timeout_seconds)
+        yield conn
+
+    pool.transaction = transaction
+    storage = AsyncMock()
+    storage.membership_rows.return_value = []
+    storage.active_roles.return_value = set()
+    storage.ownership_rows.return_value = []
+    managed = AsyncMock()
+    orgs = AsyncMock()
+    monkeypatch.setattr(provisioning_module, "storage", storage)
+    monkeypatch.setattr(provisioning_module, "AuthnzOrgsTeamsRepo", lambda _: orgs)
+    monkeypatch.setattr(provisioning_module, "FederatedManagedGrantRepo", lambda _: managed)
+    return SimpleNamespace(
+        service=FederationProvisioningService(pool),
+        pool=pool,
+        conn=conn,
+        storage=storage,
+        orgs=orgs,
+        managed=managed,
+        provider={"id": 5, "provisioning_policy": {"mode": "sync_managed_only"}},
+    )
 
 
 @pytest.mark.parametrize(
-    ("role_reads", "managed", "assigned", "applied"),
-    (
-        ([False, True], False, True, True),
-        ([False, False], False, True, False),
-        ([True], False, False, False),
-        ([True], True, False, True),
-    ),
+    ("present", "managed", "inserted", "applied"),
+    ((False, False, True, True), (False, False, False, False), (True, False, False, False), (True, True, False, True)),
 )
-@pytest.mark.asyncio
 async def test_role_grants_preserve_assignment_and_managed_ownership(
-    monkeypatch: pytest.MonkeyPatch,
-    role_reads: list[bool],
+    context,
+    present: bool,
     managed: bool,
-    assigned: bool,
+    inserted: bool,
     applied: bool,
 ) -> None:
-    users_repo = Mock()
-    users_repo.has_role_assignment = AsyncMock(side_effect=role_reads)
-    users_repo.assign_role_if_missing = AsyncMock()
-    managed_repo = Mock()
-    managed_repo.ensure_tables = AsyncMock()
-    managed_repo.list_for_provider_user = AsyncMock(
-        return_value=[{"grant_kind": "role", "target_ref": "member"}] if managed else [],
-    )
-    managed_repo.upsert_grant = AsyncMock()
-    monkeypatch.setattr(provisioning_module, "AuthnzUsersRepo", lambda **_: users_repo)
-    monkeypatch.setattr(provisioning_module, "AuthnzOrgsTeamsRepo", lambda **_: Mock())
-    monkeypatch.setattr(
-        provisioning_module,
-        "FederatedManagedGrantRepo",
-        lambda **_: managed_repo,
-    )
-
-    result = await FederationProvisioningService(db_pool=object()).apply_mapped_grants(
+    context.storage.active_roles.return_value = {"member"} if present else set()
+    context.storage.assign_role.return_value = inserted
+    if managed:
+        context.storage.ownership_rows.return_value = [
+            {"identity_provider_id": 5, "grant_kind": "role", "target_ref": "member"}
+        ]
+    result = await context.service.apply_mapped_grants(
         provider={"id": 5, "provisioning_policy": {"mode": "jit_grant_only"}},
         user_id=7,
         mapped_claims={"derived_roles": ["member"]},
     )
-
     assert result == {
         "mode": "jit_grant_only",
         "applied": applied,
@@ -63,345 +82,137 @@ async def test_role_grants_preserve_assignment_and_managed_ownership(
         "revoked_team_ids": [],
         "revoked_roles": [],
     }
-    if assigned:
-        users_repo.assign_role_if_missing.assert_awaited_once_with(
-            user_id=7,
-            role_name="member",
+    if present:
+        context.storage.assign_role.assert_not_awaited()
+    else:
+        context.storage.assign_role.assert_awaited_once_with(context.conn, False, 7, "member")
+    if inserted:
+        context.managed.upsert_grant.assert_awaited_once_with(
+            identity_provider_id=5, user_id=7, grant_kind="role", target_ref="member", conn=context.conn
         )
     else:
-        users_repo.assign_role_if_missing.assert_not_awaited()
-    if applied:
-        managed_repo.upsert_grant.assert_awaited_once_with(
-            identity_provider_id=5,
-            user_id=7,
-            grant_kind="role",
-            target_ref="member",
-        )
-    else:
-        managed_repo.upsert_grant.assert_not_awaited()
+        context.managed.upsert_grant.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_preview_mapped_grants_ignores_memberships_with_missing_ids(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class _StubOrgsRepo:
-        def __init__(self, db_pool=None) -> None:
-            self.db_pool = db_pool
+def _stale_org(context) -> None:
+    context.storage.membership_rows.return_value = [
+        {"org_id": None, "team_id": None, "team_name": "Unexpected"},
+        {"org_id": 12, "team_id": None, "role": "member"},
+        {"org_id": 12, "team_id": 99, "team_name": DEFAULT_BASE_TEAM_NAME},
+    ]
+    context.storage.ownership_rows.return_value = [{"identity_provider_id": 5, "grant_kind": "org", "target_ref": "12"}]
 
-        async def get_org_member(self, org_id: int, user_id: int):
-            if org_id == 12 and user_id == 7:
-                return {"role": "member"}
-            return None
 
-        async def get_team_member(self, team_id: int, user_id: int):
-            return None
-
-        async def list_memberships_for_user(self, user_id: int):
-            return [
-                {"org_id": None, "team_id": None, "team_name": "Unexpected"},
-                {"org_id": 12, "team_id": 99, "team_name": provisioning_module.DEFAULT_BASE_TEAM_NAME},
-            ]
-
-    class _StubUsersRepo:
-        def __init__(self, db_pool=None) -> None:
-            self.db_pool = db_pool
-
-        async def has_role_assignment(self, user_id: int, role_name: str) -> bool:
-            return False
-
-    class _StubManagedGrantRepo:
-        def __init__(self, db_pool=None) -> None:
-            self.db_pool = db_pool
-
-        async def ensure_tables(self) -> None:
-            return None
-
-        async def list_for_provider_user(self, *, identity_provider_id: int, user_id: int):
-            return [{"grant_kind": "org", "target_ref": "12"}]
-
-    monkeypatch.setattr(provisioning_module, "AuthnzOrgsTeamsRepo", _StubOrgsRepo)
-    monkeypatch.setattr(provisioning_module, "AuthnzUsersRepo", _StubUsersRepo)
-    monkeypatch.setattr(provisioning_module, "FederatedManagedGrantRepo", _StubManagedGrantRepo)
-
-    service = FederationProvisioningService(db_pool=None)
-
-    preview = await service.preview_mapped_grants(
-        provider={"id": 5, "provisioning_policy": {"mode": "sync_managed_only"}},
-        user_id=7,
-        mapped_claims={"derived_org_ids": [], "derived_team_ids": [], "derived_roles": []},
-    )
-
+async def test_preview_mapped_grants_ignores_memberships_with_missing_ids(context):
+    _stale_org(context)
+    preview = await context.service.preview_mapped_grants(provider=context.provider, user_id=7, mapped_claims={})
     assert preview["revoke_org_ids"] == [12]
+    assert not context.pool.writes
 
 
-@pytest.mark.asyncio
-async def test_apply_mapped_grants_ignores_memberships_with_missing_ids(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class _StubOrgsRepo:
-        def __init__(self, db_pool=None) -> None:
-            self.db_pool = db_pool
+def _check_writer(context, writer):
+    assert len(context.pool.writes) == 1 and context.pool.writes[0] is not None
+    writer.assert_awaited_once()
+    kwargs = writer.await_args.kwargs
+    assert kwargs["conn"] is context.conn
+    assert kwargs["context"] is provisioning_module._FEDERATION_MEMBERSHIP_CONTEXT
+    assert kwargs["anchor_ownership"] is AnchorOwnership.WRITER_OWNS_ANCHOR
+    assert isinstance(kwargs["operation_time"], datetime)
+    return kwargs
 
-        async def get_org_member(self, org_id: int, user_id: int):
-            if org_id == 12 and user_id == 7:
-                return {"role": "member"}
-            return None
 
-        async def get_team_member(self, team_id: int, user_id: int):
-            return None
-
-        async def list_memberships_for_user(self, user_id: int):
-            return [
-                {"org_id": None, "team_name": None},
-                {"org_id": 12, "team_name": provisioning_module.DEFAULT_BASE_TEAM_NAME},
-            ]
-
-        async def remove_org_member_on_connection(self, **kwargs):
-            observed_removals.append(kwargs)
-            return {"removed": True}
-
-    class _StubUsersRepo:
-        def __init__(self, db_pool=None) -> None:
-            self.db_pool = db_pool
-
-        async def has_role_assignment(self, user_id: int, role_name: str) -> bool:
-            return False
-
-        async def remove_role_if_present(self, user_id: int, role_name: str) -> bool:
-            return False
-
-    class _StubManagedGrantRepo:
-        def __init__(self, db_pool=None) -> None:
-            self.db_pool = db_pool
-            self.deleted: list[tuple[str, str]] = []
-
-        async def ensure_tables(self) -> None:
-            return None
-
-        async def list_for_provider_user(self, *, identity_provider_id: int, user_id: int):
-            return [{"grant_kind": "org", "target_ref": "12"}]
-
-        async def delete_grant(
-            self,
-            *,
-            identity_provider_id: int,
-            user_id: int,
-            grant_kind: str,
-            target_ref: str,
-        ) -> None:
-            self.deleted.append((grant_kind, target_ref))
-
-        async def upsert_grant(self, **kwargs) -> None:  # noqa: ANN003
-            return None
-
-    class _ObservedPool:
-        pool = None
-
-        def __init__(self) -> None:
-            self.transaction_count = 0
-            self.conn = object()
-
-        @asynccontextmanager
-        async def transaction(
-            self,
-            *,
-            acquire_timeout_seconds: float | None = None,
-        ):
-            assert acquire_timeout_seconds is not None
-            self.transaction_count += 1
-            yield self.conn
-
-    observed_removals: list[dict] = []
-    pool = _ObservedPool()
-    monkeypatch.setattr(provisioning_module, "AuthnzOrgsTeamsRepo", _StubOrgsRepo)
-    monkeypatch.setattr(provisioning_module, "AuthnzUsersRepo", _StubUsersRepo)
-    monkeypatch.setattr(provisioning_module, "FederatedManagedGrantRepo", _StubManagedGrantRepo)
-
-    service = FederationProvisioningService(db_pool=pool)
-
-    result = await service.apply_mapped_grants(
-        provider={"id": 5, "provisioning_policy": {"mode": "sync_managed_only"}},
-        user_id=7,
-        mapped_claims={"derived_org_ids": [], "derived_team_ids": [], "derived_roles": []},
-    )
-
+async def test_apply_mapped_grants_ignores_memberships_with_missing_ids(context):
+    _stale_org(context)
+    context.orgs.remove_org_member_on_connection.return_value = {"removed": True}
+    result = await context.service.apply_mapped_grants(provider=context.provider, user_id=7, mapped_claims={})
     assert result["revoked_org_ids"] == [12]
-    assert pool.transaction_count == 1
-    assert len(observed_removals) == 1
-    assert observed_removals[0]["conn"] is pool.conn
-    assert observed_removals[0]["preserve_non_default_teams"] is True
-    assert (
-        observed_removals[0]["context"]
-        is provisioning_module._FEDERATION_MEMBERSHIP_CONTEXT
-    )
-    assert (
-        observed_removals[0]["anchor_ownership"]
-        is AnchorOwnership.WRITER_OWNS_ANCHOR
-    )
-    assert isinstance(observed_removals[0]["operation_time"], datetime)
+    assert _check_writer(context, context.orgs.remove_org_member_on_connection)["preserve_non_default_teams"]
+    assert context.managed.delete_grant.await_args.kwargs["conn"] is context.conn
 
 
-@pytest.mark.asyncio
-async def test_federated_org_grant_uses_bootstrap_writer_on_caller_transaction(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    observed_grants: list[dict] = []
-
-    class _ObservedPool:
-        pool = None
-
-        def __init__(self) -> None:
-            self.transaction_count = 0
-            self.conn = object()
-
-        @asynccontextmanager
-        async def transaction(
-            self,
-            *,
-            acquire_timeout_seconds: float | None = None,
-        ):
-            assert acquire_timeout_seconds is not None
-            self.transaction_count += 1
-            yield self.conn
-
-    class _StubOrgsRepo:
-        def __init__(self, db_pool=None) -> None:
-            self.db_pool = db_pool
-
-        async def get_org_member(self, org_id: int, user_id: int):
-            return None
-
-        async def provision_org_membership_on_connection(self, **kwargs):
-            observed_grants.append(kwargs)
-            return None
-
-    class _StubUsersRepo:
-        def __init__(self, db_pool=None) -> None:
-            self.db_pool = db_pool
-
-    class _StubManagedGrantRepo:
-        def __init__(self, db_pool=None) -> None:
-            self.db_pool = db_pool
-
-        async def ensure_tables(self) -> None:
-            return None
-
-        async def list_for_provider_user(self, **kwargs):
-            return []
-
-        async def upsert_grant(self, **kwargs) -> None:
-            return None
-
-    pool = _ObservedPool()
-    monkeypatch.setattr(provisioning_module, "AuthnzOrgsTeamsRepo", _StubOrgsRepo)
-    monkeypatch.setattr(provisioning_module, "AuthnzUsersRepo", _StubUsersRepo)
-    monkeypatch.setattr(
-        provisioning_module,
-        "FederatedManagedGrantRepo",
-        _StubManagedGrantRepo,
-    )
-
-    result = await FederationProvisioningService(db_pool=pool).apply_mapped_grants(
-        provider={"id": 5, "provisioning_policy": {"mode": "jit_grant_only"}},
+async def test_federated_org_grant_uses_bootstrap_writer_on_caller_transaction(context):
+    writer = context.orgs.provision_org_membership_on_connection
+    writer.return_value = SimpleNamespace(org_membership=SimpleNamespace(changed=True))
+    result = await context.service.apply_mapped_grants(
+        provider=context.provider,
         user_id=7,
-        mapped_claims={
-            "derived_org_ids": [12],
-            "derived_team_ids": [],
-            "derived_roles": [],
-        },
+        mapped_claims={"derived_org_ids": [12]},
     )
-
     assert result["org_ids"] == [12]
-    assert pool.transaction_count == 1
-    assert len(observed_grants) == 1
-    assert observed_grants[0]["conn"] is pool.conn
-    assert (
-        observed_grants[0]["context"]
-        is provisioning_module._FEDERATION_MEMBERSHIP_CONTEXT
-    )
-    assert (
-        observed_grants[0]["anchor_ownership"]
-        is AnchorOwnership.WRITER_OWNS_ANCHOR
-    )
-    assert observed_grants[0]["team_id"] is None
-    assert observed_grants[0]["team_role"] is None
-    assert observed_grants[0]["team_failure_is_best_effort"] is False
-    assert isinstance(observed_grants[0]["operation_time"], datetime)
+    args = _check_writer(context, writer)
+    assert args["team_id"] is None and args["team_role"] is None
+    assert args["team_failure_is_best_effort"] is False
+    assert context.managed.upsert_grant.await_args.kwargs["conn"] is context.conn
 
 
-@pytest.mark.parametrize(
-    ("mode", "derived_roles", "managed_rows"),
-    (
-        ("jit_grant_only", ["member"], []),
-        (
-            "sync_managed_only",
-            [],
-            [{"grant_kind": "role", "target_ref": "member"}],
-        ),
-    ),
-)
-@pytest.mark.asyncio
-async def test_role_grant_failures_do_not_render_backend_exception(
-    monkeypatch: pytest.MonkeyPatch,
-    mode: str,
-    derived_roles: list[str],
-    managed_rows: list[dict[str, str]],
-) -> None:
+@pytest.mark.parametrize("revoke", [False, True])
+async def test_role_grant_failures_do_not_render_backend_exception(context, monkeypatch, revoke):
     secret = "secret SQL at /private/federation.db"
-
-    class _StubOrgsRepo:
-        def __init__(self, db_pool=None) -> None:
-            self.db_pool = db_pool
-
-    class _StubUsersRepo:
-        def __init__(self, db_pool=None) -> None:
-            self.db_pool = db_pool
-
-        async def has_role_assignment(self, **_kwargs) -> bool:
-            raise RuntimeError(secret)
-
-    class _StubManagedGrantRepo:
-        def __init__(self, db_pool=None) -> None:
-            self.db_pool = db_pool
-
-        async def ensure_tables(self) -> None:
-            return None
-
-        async def list_for_provider_user(self, **_kwargs):
-            return managed_rows
-
-    class _Logger:
-        def __init__(self) -> None:
-            self.events: list[str] = []
-
-        def bind(self, **values):
-            self.events.append(repr(values))
-            return self
-
-        def warning(self, message: str, *args) -> None:
-            self.events.append(message.format(*args))
-
-    logger_stub = _Logger()
-    monkeypatch.setattr(provisioning_module, "AuthnzOrgsTeamsRepo", _StubOrgsRepo)
-    monkeypatch.setattr(provisioning_module, "AuthnzUsersRepo", _StubUsersRepo)
-    monkeypatch.setattr(
-        provisioning_module,
-        "FederatedManagedGrantRepo",
-        _StubManagedGrantRepo,
-    )
-    monkeypatch.setattr(provisioning_module, "logger", logger_stub)
-
-    await FederationProvisioningService(db_pool=object()).apply_mapped_grants(
-        provider={"id": 5, "provisioning_policy": {"mode": mode}},
+    logger = Mock()
+    monkeypatch.setattr(provisioning_module, "logger", logger)
+    if revoke:
+        context.storage.active_roles.return_value = {"member"}
+        context.storage.ownership_rows.return_value = [
+            {"identity_provider_id": 5, "grant_kind": "role", "target_ref": "member"}
+        ]
+        context.storage.remove_role.side_effect = RuntimeError(secret)
+    else:
+        context.storage.assign_role.side_effect = RuntimeError(secret)
+    result = await context.service.apply_mapped_grants(
+        provider=context.provider,
         user_id=7,
-        mapped_claims={
-            "derived_org_ids": [],
-            "derived_team_ids": [],
-            "derived_roles": derived_roles,
-        },
+        mapped_claims={} if revoke else {"derived_roles": ["member"]},
+    )
+    assert not result["applied"]
+    assert secret not in str(logger.mock_calls)
+    logger.bind.assert_called_once_with(error_type="RuntimeError")
+    context.conn.rollback_savepoint.assert_awaited_once()
+    context.managed.delete_grant.assert_not_awaited()
+    context.managed.upsert_grant.assert_not_awaited()
+
+
+async def test_failed_team_resolution_warns_and_never_revokes_user_access(context):
+    _stale_org(context)
+    context.storage.team_parents.side_effect = RuntimeError("unavailable")
+    args = {"provider": context.provider, "user_id": 7, "mapped_claims": {"derived_team_ids": [3]}}
+    preview = await context.service.preview_mapped_grants(**args)
+    assert preview["warnings"] == ["Failed to resolve mapped team 3"]
+    assert not preview["would_change"]
+    assert not (await context.service.apply_mapped_grants(**args))["applied"]
+    context.managed.delete_grant.assert_not_awaited()
+
+
+async def test_dependent_team_skipped_when_parent_ownership_fails(context):
+    context.storage.team_parents.return_value = {91: 12}
+    context.orgs.provision_org_membership_on_connection.return_value = SimpleNamespace(
+        org_membership=SimpleNamespace(changed=True)
+    )
+    context.managed.upsert_grant.side_effect = RuntimeError("failed to record organization ownership")
+    result = await context.service.apply_mapped_grants(
+        provider=context.provider, user_id=7, mapped_claims={"derived_team_ids": [91]}
+    )
+    assert not result["applied"]
+    context.orgs.add_team_member_on_connection.assert_not_awaited()
+
+
+async def test_independent_child_preserves_parent_and_releases_provenance(context):
+    _stale_org(context)
+    context.storage.membership_rows.return_value.append({"org_id": 12, "team_id": 100, "team_name": "Manual"})
+    args = {"provider": context.provider, "user_id": 7, "mapped_claims": {}}
+    assert not (await context.service.preview_mapped_grants(**args))["would_change"]
+    assert not (await context.service.apply_mapped_grants(**args))["applied"]
+    context.orgs.remove_org_member_on_connection.assert_not_awaited()
+    context.managed.delete_grant.assert_awaited_once_with(
+        identity_provider_id=5, user_id=7, grant_kind="org", target_ref="12", conn=context.conn
     )
 
-    rendered = "\n".join(logger_stub.events)
-    assert secret not in rendered
-    assert "RuntimeError" in rendered
+
+async def test_grant_conflict_reaches_transaction_boundary(context):
+    from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseConcurrencyConflict
+
+    context.storage.assign_role.side_effect = DatabaseConcurrencyConflict()
+    with pytest.raises(DatabaseConcurrencyConflict):
+        await context.service.apply_mapped_grants(
+            provider=context.provider, user_id=7, mapped_claims={"derived_roles": ["member"]}
+        )
+    context.managed.upsert_grant.assert_not_awaited()

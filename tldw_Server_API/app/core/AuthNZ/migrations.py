@@ -7104,9 +7104,9 @@ def ensure_authnz_tables(db_path: Path) -> None:
 
     with sqlite3.connect(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute(USAGE_ROLLUP_RETENTION_DDL)
         if needs_latency_samples({row[1] for row in conn.execute("PRAGMA table_info(usage_daily)")}):
             conn.execute(ADD_SQLITE_LATENCY_SAMPLES)
+        conn.execute(USAGE_ROLLUP_RETENTION_DDL)
         validate_sqlite_profile_version_readiness(conn)
         validate_sqlite_profile_candidate_schema(conn)
         # Existing ledgers already ran the original usage-table migration.
