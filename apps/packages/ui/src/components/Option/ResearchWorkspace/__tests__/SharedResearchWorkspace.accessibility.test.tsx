@@ -101,6 +101,32 @@ describe("SharedResearchWorkspace accessibility", () => {
     expect(screen.getByRole("log", { name: "Shared workspace messages" })).toBeInTheDocument()
   })
 
+  it("keeps pagination outside keyboard-navigable, named transcript turns", async () => {
+    const user = userEvent.setup()
+    renderWorkspace()
+    await user.click(await screen.findByRole("tab", { name: "Chat" }))
+    const log = screen.getByRole("log", { name: "Shared workspace messages" })
+    expect(log).not.toContainElement(screen.getByRole("button", { name: "Load older messages" }))
+    expect(log).toHaveAttribute("aria-live", "off")
+    expect(log).toHaveAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown")
+    log.focus()
+    await user.keyboard("{Alt>}{ArrowDown}{/Alt}")
+    const time = new Date("2026-08-21T11:30:00Z").toLocaleTimeString([], {
+      hour: "numeric", minute: "2-digit"
+    })
+    expect(screen.getByRole("article", {
+      name: `Assistant, ${time}, Chat item 1 of 1`
+    })).toHaveFocus()
+    await user.type(screen.getByLabelText("Ask about shared sources"), "Explain")
+    await user.click(screen.getByRole("button", { name: "Ask shared workspace" }))
+    const answer = await screen.findByRole("article", { name: /Assistant, .*Chat item 3 of 3/ })
+    log.focus()
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}")
+    expect(answer).toHaveFocus()
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}")
+    expect(screen.getByRole("article", { name: /You, .*Chat item 2 of 3/ })).toHaveFocus()
+  })
+
   it("opens sources and citations from the keyboard and returns preview focus", async () => {
     const user = userEvent.setup()
     renderWorkspace()

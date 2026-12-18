@@ -10,6 +10,8 @@ type Props = {
   isStreaming: boolean
   /** Stored history opens at the beginning and must not announce the entire transcript. */
   stored?: boolean
+  /** A separate status region announces replies without reading paged history. */
+  live?: "polite" | "off"
   /** A refreshed snapshot must not move someone reading earlier messages. */
   preserveScroll?: boolean
   className: string
@@ -33,7 +35,7 @@ const navigateTurns = (event: React.KeyboardEvent<HTMLDivElement>) => {
   if (target instanceof HTMLElement) target.focus()
 }
 
-export const ChatTranscriptLog = ({ label, messages, isStreaming, stored = false, preserveScroll = false, className, children }: Props) => {
+export const ChatTranscriptLog = ({ label, messages, isStreaming, stored = false, live = "polite", preserveScroll = false, className, children }: Props) => {
   const transcript = useRef<HTMLDivElement>(null)
   const populated = messages.length > 0
 
@@ -48,7 +50,7 @@ export const ChatTranscriptLog = ({ label, messages, isStreaming, stored = false
       ref={transcript}
       className={`${className} focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus`}
       role={stored ? "region" : "log"}
-      aria-live={stored ? undefined : "polite"}
+      aria-live={stored ? undefined : live}
       aria-relevant={stored ? undefined : "additions"}
       aria-busy={isStreaming || undefined}
       aria-label={label}
@@ -61,6 +63,7 @@ export const ChatTranscriptLog = ({ label, messages, isStreaming, stored = false
 }
 
 type TurnProps = {
+  as?: "div" | "article"
   message: { timestamp: number } & (
     | { role: "user" | "assistant"; model?: string | null }
     | { speaker: string }
@@ -72,7 +75,7 @@ type TurnProps = {
   "data-testid"?: string
 }
 
-export function ChatTranscriptTurn({ message, position, total, className, children, ...props }: TurnProps) {
+export function ChatTranscriptTurn({ as: Turn = "div", message, position, total, className, children, ...props }: TurnProps) {
   const { t } = useTranslation(["option", "common", "playground"])
   let speaker: string
   if ("speaker" in message) {
@@ -96,14 +99,14 @@ export function ChatTranscriptTurn({ message, position, total, className, childr
     current: position, total
   })
   return (
-    <div
+    <Turn
       {...props}
       className={`${className} focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus`}
-      role="article"
+      role={Turn === "article" ? undefined : "article"}
       tabIndex={-1}
       aria-label={`${heading}, ${turnPosition}`}>
       <h2 className="sr-only">{heading}</h2>
       {children}
-    </div>
+    </Turn>
   )
 }

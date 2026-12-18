@@ -2,6 +2,7 @@ import React from "react"
 import { Link, useNavigate } from "react-router-dom"
 import { Loader2, Send } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { ChatTranscriptLog, ChatTranscriptTurn } from "@/components/Common/ChatTranscriptLog"
 import { ChatModelSelectorDropdown } from "@/components/Option/Playground/ChatModelSelectorDropdown"
 import { useModelSelector } from "@/hooks/playground"
 import {
@@ -304,7 +305,10 @@ export const SharedWorkspaceChatPane: React.FC<
     }
     announcedAssistantIdRef.current = completedAssistantId
     setAnnouncement(t("sharedWorkspace.answerAdded", "Answer added"))
-    messagesEndRef.current?.scrollIntoView?.({ block: "nearest" })
+    const scroll = messagesScrollRef.current
+    if (!scroll?.contains(scroll.ownerDocument.activeElement)) {
+      messagesEndRef.current?.scrollIntoView?.({ block: "nearest" })
+    }
   }, [state.lastCompletedAssistantMessageId, t])
 
   React.useLayoutEffect(() => {
@@ -390,11 +394,7 @@ export const SharedWorkspaceChatPane: React.FC<
 
       <div
         ref={messagesScrollRef}
-        role="log"
-        aria-label={t(
-          "sharedWorkspace.messagesLabel",
-          "Shared workspace messages"
-        )}
+        data-testid="shared-workspace-history-scroll"
         className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5"
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
@@ -440,39 +440,52 @@ export const SharedWorkspaceChatPane: React.FC<
               {hiddenOlderMessageCount})
             </button>
           ) : null}
-          {visibleMessages.map((message) => (
-            <article
-              key={message.message_id}
-              data-message-id={message.message_id}
-              className={
-                message.role === "user"
-                  ? "ml-auto min-w-0 max-w-[85%] rounded-lg bg-primary/10 px-3 py-2"
-                  : "min-w-0 max-w-[min(100%,72ch)] border-b border-border px-1 py-3"
-              }
-            >
-              <span className="sr-only">
-                {message.role === "user"
-                  ? t("sharedWorkspace.you", "You")
-                  : t("sharedWorkspace.assistant", "Assistant")}
-              </span>
-              <SharedWorkspaceSafeMarkdown content={message.content} />
-              {message.citations.length ? (
-                <div className="mt-3 grid min-w-0 gap-2">
-                  {message.citations.map((citation, index) => (
-                    <CitationButton
-                      key={citation.citation_id}
-                      citation={citation}
-                      disabled={
-                        !state.allowedActions.inspect_sources.allowed
-                      }
-                      index={index}
-                      onPreviewCitation={onPreviewCitation}
-                    />
-                  ))}
-                </div>
-              ) : null}
-            </article>
-          ))}
+          <ChatTranscriptLog
+            label={t("sharedWorkspace.messagesLabel", "Shared workspace messages")}
+            messages={visibleMessages}
+            isStreaming={false}
+            live="off"
+            preserveScroll
+            className="flex min-w-0 flex-col gap-3"
+          >
+            {visibleMessages.map((message, index) => (
+              <ChatTranscriptTurn
+                as="article"
+                position={hiddenOlderMessageCount + index + 1}
+                total={state.messages.length}
+                message={{
+                  timestamp: Date.parse(message.created_at),
+                  speaker: message.role === "user"
+                    ? t("sharedWorkspace.you", "You")
+                    : t("sharedWorkspace.assistant", "Assistant")
+                }}
+                key={message.message_id}
+                data-message-id={message.message_id}
+                className={
+                  message.role === "user"
+                    ? "ml-auto min-w-0 max-w-[85%] rounded-lg bg-primary/10 px-3 py-2"
+                    : "min-w-0 max-w-[min(100%,72ch)] border-b border-border px-1 py-3"
+                }
+              >
+                <SharedWorkspaceSafeMarkdown content={message.content} />
+                {message.citations.length ? (
+                  <div className="mt-3 grid min-w-0 gap-2">
+                    {message.citations.map((citation, index) => (
+                      <CitationButton
+                        key={citation.citation_id}
+                        citation={citation}
+                        disabled={
+                          !state.allowedActions.inspect_sources.allowed
+                        }
+                        index={index}
+                        onPreviewCitation={onPreviewCitation}
+                      />
+                    ))}
+                  </div>
+                ) : null}
+              </ChatTranscriptTurn>
+            ))}
+          </ChatTranscriptLog>
           <div ref={messagesEndRef} />
         </div>
       </div>

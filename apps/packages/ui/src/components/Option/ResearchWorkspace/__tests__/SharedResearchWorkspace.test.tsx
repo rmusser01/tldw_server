@@ -524,8 +524,8 @@ describe("SharedResearchWorkspace recipient surface", () => {
         screen.getByRole("log", { name: "Shared workspace messages" })
       ).toHaveTextContent("Existing grounded answer.")
     )
-    const log = screen.getByRole("log", { name: "Shared workspace messages" })
-    Object.defineProperty(log, "scrollTop", { value: 120, writable: true })
+    const historyScroll = screen.getByTestId("shared-workspace-history-scroll")
+    Object.defineProperty(historyScroll, "scrollTop", { value: 120, writable: true })
     const anchor = document.querySelector<HTMLElement>(
       '[data-message-id="message-existing"]'
     )
@@ -543,7 +543,7 @@ describe("SharedResearchWorkspace recipient surface", () => {
       ).toHaveTextContent("Older question")
     )
     expect(document.querySelectorAll('[data-message-id="message-existing"]')).toHaveLength(1)
-    expect(log.scrollTop).toBe(180)
+    expect(historyScroll.scrollTop).toBe(180)
     expect(scrollIntoView).not.toHaveBeenCalled()
     rect.mockRestore()
   })
