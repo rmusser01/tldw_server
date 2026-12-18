@@ -3,7 +3,7 @@ name: Post-merge
 # Push-time work that used to run in required-checks.yml (TASK-15788, review C1). A push run of the
 # orchestrator would publish `All required checks pass (v1)` and the legacy required names
 # (skipped counts as passing) on the pushed commit, which is also the head of the next release or
-# back-merge PR, and release.py reads those names on main's tip. Every job name here is prefixed
+# back-merge PR. Every job name here is prefixed
 # with this workflow's caller job, so none can match a context a ruleset requires.
 #
 # pre-commit checks what was pushed, and its run saves the hook cache that pull requests only

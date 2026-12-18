@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 import yaml
 from Helper_Scripts.ci import required_checks_plan as rp
-from Helper_Scripts.release import extract_required_check_names
+from Helper_Scripts.release import LEGACY_REPORTERS, extract_required_check_names
 
 pytestmark = pytest.mark.unit
 
@@ -566,7 +566,7 @@ def _evaluated_name(name: str, event: str) -> str:
 
 def test_no_run_outside_a_pull_request_reports_a_required_name():
     """A push, dispatch or schedule run's check lands on the commit it ran for, which is also the head
-    of the next release or back-merge PR, and release.py reads the required names on main's tip: a
+    of the next release or back-merge PR. A
     green or skipped (which counts as passing) check there would satisfy a ruleset without any PR
     run. Jobs of a called workflow are prefixed with the caller's job name, so only a workflow's own
     jobs, under each trigger other than pull_request, are checked."""
@@ -628,3 +628,20 @@ def test_no_lane_step_saves_a_cache_on_a_pull_request(workflow):
                 assert "cache" not in given, where
             if uses.startswith("oven-sh/setup-bun@"):
                 assert given.get("no-cache") == "${{ github.event_name == 'pull_request' }}", where
+
+
+def test_release_evidence_identifies_target_pull_and_exact_base():
+    data = yaml.safe_load(ORCHESTRATOR.read_text(encoding="utf-8"))
+    assert data["run-name"] == (
+        "Required checks for ${{ github.base_ref }} PR #${{ github.event.pull_request.number }} "
+        "at ${{ github.event.pull_request.base.sha }}"
+    )
+
+
+def test_release_validation_tracks_legacy_and_publication_job_names():
+    assert set(LEGACY) == LEGACY_REPORTERS
+    caller = _wf(WORKFLOWS / "publish-pypi.yml")["jobs"]["qualify"]
+    assert caller["uses"] == "./.github/workflows/ci.yml"
+    assert caller["name"] == "Qualify the publication commit"
+    qualification = _wf(WORKFLOWS / "ci.yml")["jobs"]["release-qualified"]
+    assert qualification["name"].endswith("|| 'Full release qualification' }}")

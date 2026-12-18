@@ -1,4 +1,6 @@
 name: Required Checks
+# Retain the reviewed base after GitHub drops the deleted head branch from the run's PR list.
+run-name: "Required checks for ${{ github.base_ref }} PR #${{ github.event.pull_request.number }} at ${{ github.event.pull_request.base.sha }}"
 
 # The one workflow behind the one required check (TASK-15788,
 # Docs/superpowers/specs/2026-11-30-single-required-check-design.md).
@@ -12,8 +14,8 @@ name: Required Checks
 #
 # Pull requests only. A push or dispatch run would publish `All required checks pass (v1)` and the
 # legacy names (skipped counts as passing) on a commit that is also the head of a release or
-# back-merge PR, and release.py reads those names on main's tip. Push-time work (pre-commit, the
-# cache saves) is post-merge.yml's, whose job names no ruleset requires (review C1 of TASK-15788;
+# back-merge PR. Push-time work runs in post-merge.yml under names no ruleset requires
+# (review C1 of TASK-15788;
 # tldw_Server_API/tests/CI/test_required_checks_workflow.py pins it for every workflow).
 on:
   # No `paths:` filter: a required check from a workflow that never triggers never reports.
