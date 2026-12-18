@@ -76,7 +76,7 @@
     "reason": null
   },
   "api/v1/endpoints/agent_client_protocol.py": {
-    "calls": 49,
+    "calls": 39,
     "reason": null
   },
   "api/v1/endpoints/agent_orchestration.py": {
