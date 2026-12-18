@@ -90,6 +90,98 @@ def _sentence_end(content: str, end: int, limit: int, page_map: list[dict[str, A
     return end + match.end()
 
 
+_TABLE_LABEL = re.compile(r"\btable[ \t]+([0-9]{1,5}(?:\.[0-9]{1,5})?[a-z]?)\b(?![./–—-]\w)", re.I)
+_TABLE_RULE = re.compile(r"\|(?:[ \t]*:?-{3,}:?[ \t]*\|){2,}")
+
+
+def _named_table(query: str, content: str, pages: list[dict[str, Any]], budget: int) -> tuple[int, int] | None:
+    """Find a unique numbered caption followed by a pipe table on the same physical page."""
+    labels = _TABLE_LABEL.findall(query)
+    if len(labels) != 1 or not pages or budget <= 0:
+        return None
+    caption = re.compile(
+        r"(?im)^[ \t#*_]{0,24}table[ \t]+" + re.escape(labels[0]) + r"\b(?![./–—-]\w)[^\n]{0,320}\n"
+    )
+    candidate = None
+    for match in caption.finditer(content):
+        cursor = match.end()
+        if content.startswith("\n", cursor):
+            cursor += 1
+        if not content.startswith("|", cursor):
+            continue
+        # Resolve ambiguity before applying any length cutoffs.
+        if candidate is not None:
+            return None
+        candidate = match.start(), cursor
+    if candidate is None:
+        return None
+    start, cursor = candidate
+    page = next((p for p in pages if p["start_char"] <= start < cursor < p["end_char"]), None)
+    if not page:
+        return None
+    # Reports often put the units in parentheses directly above the caption.
+    lead = content[max(page["start_char"], start - 200):start]
+    units = re.search(r"(?m)^\([^\n()]{1,175}\)[ \t]*\n{1,2}\Z", lead)
+    if units:
+        start -= len(lead) - units.start()
+    stop = min(page["end_char"], start + budget)
+    row_ends: list[int] = []
+    columns = 0
+    while cursor < stop:
+        boundary = content.find("\n", cursor, stop + 1)
+        if boundary < 0:
+            if stop != page["end_char"]:
+                break
+            boundary = stop
+        line = content[cursor:boundary].strip()
+        if not row_ends:
+            columns = line.count("|")
+        if columns < 3 or not line.startswith("|") or not line.endswith("|") or line.count("|") != columns:
+            break
+        if _TABLE_RULE.fullmatch(line):
+            if len(row_ends) != 1:
+                # Another separator belongs to a new table, as does its header.
+                if row_ends:
+                    row_ends.pop()
+                break
+        elif len(row_ends) == 1:
+            return None
+        row_ends.append(boundary)
+        cursor = boundary + 1
+    return (start, row_ends[-1]) if len(row_ends) >= 3 else None
+
+
+def _prioritize_named_table(documents: list[Document], query: str, content: str, pages: list[dict[str, Any]],
+                            owner: dict[str, Any], budget: int) -> None:
+    """Reserve a single result for an exact table locator in a verified, single-source search."""
+    if not documents or owner["type"] != "pdf" or any(
+        d.source != DataSource.MEDIA_DB or d.metadata.get("media_id") != owner["media_id"]
+        or d.start_char is None or d.end_char is None or not d.metadata.get("page_spans") for d in documents
+    ):
+        return
+    target = _named_table(query, content, pages, budget)
+    if not target:
+        return
+    start, end = target
+    for doc in documents:
+        if doc.start_char is not None and doc.end_char is not None and doc.start_char <= start and end <= doc.end_char:
+            return
+    spans = page_spans_for_range(pages, start, end)
+    if len(spans) != 1:
+        return
+    page = spans[0]["page_number"]
+    metadata = dict(owner, chunk_type="table", retrieval_method="pdf_table_locator",
+                    start_char=start, end_char=end, page_number=page, page_spans=spans)
+    hit = Document(id=f"media:{owner['media_id']}:table:{start}:{end}", content=content[start:end],
+                   metadata=metadata, score=documents[0].score, start_char=start, end_char=end, page_number=page)
+    # Keep the result count and all other relative ranks. Replace a redundant row first.
+    redundant = next((i for i, d in enumerate(documents)
+                      if d.start_char is not None and d.end_char is not None
+                      and start <= d.start_char < d.end_char <= end), -1)
+    documents.pop(redundant)
+    documents.insert(0, hit)
+
+
 def _table_neighbors(content: str, start: int, end: int, lower: int, upper: int,
                      pages: list[dict[str, Any]], budget: int) -> tuple[int, int]:
     """Restore adjacent whole pipe rows around a verified table hit, within one page."""
@@ -227,13 +319,13 @@ async def expand_media_context(
     finish_pdf_sentences: bool = False,
     query: str = "",
 ) -> tuple[list[Document], dict[str, int]]:
-    """Expand exact media seeds in place in ranking, with a per-side character cap.
+    """Expand verified media excerpts with a per-side character cap.
 
-    Neighbor chunks extend the same seed rather than becoming separately ranked
-    results. Hidden parents are removed; outdated excerpts remain unexpanded.
-    Cancellation stops the worker before its next database read.
-    Verification alone preserves the seed. Single-source search may additionally
-    complete a clipped sentence or recover whole nearby table rows.
+    Neighbor chunks extend the original seed. Hidden parents are removed and
+    outdated excerpts remain unexpanded. Cancellation stops the worker before
+    its next database read. Single-source search can complete sentences and
+    table rows. An explicit table number can reserve one result for an exact
+    caption and its rows, preserving the relative order of the other results.
     """
     stats = {
         "context_expanded_count": 0,
@@ -419,6 +511,11 @@ async def expand_media_context(
                         page_number=spans[0]["page_number"] if spans else None,
                     )
                 )
+        if (finish_pdf_sentences and verify_locations and not enable_parent_expansion
+                and not include_sibling_chunks and len(parents) == 1 and not cancelled.is_set()):
+            owned = next(iter(parents.values()))
+            if owned and owned[0] and _TABLE_LABEL.search(query):
+                _prioritize_named_table(output, query, owned[0], owned[1], owned[2], neighbor_budget)
         stats["siblings_added_count"] = len(incorporated)
         return output, stats
 

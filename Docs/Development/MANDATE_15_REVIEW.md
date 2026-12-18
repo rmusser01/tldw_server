@@ -2,7 +2,7 @@
 
 The [panel](../../Helper_Scripts/Evals/configs/mandate_15.v1.json) carries the original questions, page fingerprints, expected facts and **frozen, assistant-reviewed grades** for NotebookLM and Luna. The prior Luna run used `e56cabec342`. The file contains no original responses. This familiar panel measures regressions. It cannot establish general superiority, validate new NotebookLM behavior or substitute for independent review.
 
-See the [three-pass comparison and fresh PDF panel](PDF_THREE_PASS_REVIEW.md), the [full paired repeats and five-PDF review](PDF_REPEAT_REVIEW.md), the [previous paired trial](PDF_QA_RELIABILITY.md#fresh-first-attempts), the [earlier comparison](PDF_QA_SCOPE_REVIEW.md#fresh-comparison), the [original regression](MANDATE_15_SCORECARD.md) and the [multi-PDF guide](PDF_CORPUS_REVIEW.md). For the latest settings, use one model per run as shown below and configure the corresponding server credentials privately.
+See the [fixed-outline comparison and table replay](PDF_FIXED_BRIEF_REVIEW.md), the [three-pass comparison and fresh PDF panel](PDF_THREE_PASS_REVIEW.md), the [full paired repeats and five-PDF review](PDF_REPEAT_REVIEW.md), the [previous paired trial](PDF_QA_RELIABILITY.md#fresh-first-attempts), the [earlier comparison](PDF_QA_SCOPE_REVIEW.md#fresh-comparison), the [original regression](MANDATE_15_SCORECARD.md) and the [multi-PDF guide](PDF_CORPUS_REVIEW.md). For the latest settings, use one model per run as shown below and configure the corresponding server credentials privately.
 
 ## Start a new trial
 

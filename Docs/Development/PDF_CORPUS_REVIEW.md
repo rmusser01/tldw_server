@@ -83,7 +83,7 @@ Check the text behind each local ID against the original reference page. If the 
 
 ## Compare writers on one fixed outline
 
-Use this procedure to measure variation after planning. Start from a private Mandate config and corpus settings as above with strict verification, retrieved context only, brief planning enabled and a **single** planner model. Use a new directory per experiment. The [table regression bank](../../Helper_Scripts/Evals/configs/pdf_tables_10.v1.json) uses mineral.pdf, storm.pdf, homes.pdf, economy.pdf and energy.pdf. For a held-out assessment, freeze different sources and questions before inspecting retrieval.
+See the [six-draft comparison and table replay](PDF_FIXED_BRIEF_REVIEW.md) for results and limitations. Use this procedure to measure variation after planning. Start from a private Mandate config and corpus settings as above with strict verification, retrieved context only, brief planning enabled and a **single** planner model. Use a new directory per experiment. The [table regression bank](../../Helper_Scripts/Evals/configs/pdf_tables_10.v1.json) uses mineral.pdf, storm.pdf, homes.pdf, economy.pdf and energy.pdf. For a held-out assessment, freeze different sources and questions before inspecting retrieval.
 
 The two commands below perform real retrieval and paid planning. Each short question gets one planning request. They submit no drafts or verification requests. Use the same server, source versions and workspace bindings throughout. Set the local authentication variable named by the configs privately.
 

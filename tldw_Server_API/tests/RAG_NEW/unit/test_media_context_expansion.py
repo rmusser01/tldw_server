@@ -544,3 +544,106 @@ def test_table_neighbors_preserve_seed_and_respect_shared_character_budget(budge
     assert 0 <= low <= start < end <= high <= len(text)
     assert start - low + high - end <= budget
     assert all(item == line for item in text[low:high].splitlines())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["present", "missing", "ambiguous", "unscoped", "hidden", "stale", "other", "cross_page", "covered"])
+async def test_explicit_table_locator_uses_only_unambiguous_verified_pdf_rows(case):
+    intro = "The index mentions Table 8b. City routes\n\n"
+    wrong = "**Table 8. Timetables**\n\n|City|Fare|\n|---|---|\n|Vale|30|\n\n"
+    table = "(Fares in cents)\n\n### **Table 8b. City routes**\n\n|City|Fare|\n|---|---|\n|Vale|25|\n|Grove|40|"
+    content = intro + wrong + table + "\n\nEnd of appendix.\n" + (table if case == "ambiguous" else "") + " " * 700
+    db = OwnedParentReader(content, type="text" if case == "other" else "pdf")
+    if case == "hidden":
+        db.parent["deleted"] = True
+    if case == "stale":
+        db.metadata["page_map_content_hash"] = "stale"
+    if case == "cross_page":
+        pos = content.index("|City", len(intro + wrong))
+        db.metadata["page_map"][0]["end_char"] = pos
+        db.metadata["page_map"][1]["start_char"] = pos
+    first = seed(content, 0, len(intro), retrieval_method="vector")
+    if case == "covered":
+        first = seed(content, len(intro + wrong), len(intro + wrong + table))
+    query = "Read Table 8c" if case == "missing" else "What fares does Table 8B list?"
+    result, _ = await expand([first], db, enable_parent_expansion=False, verify_locations=True,
+                             finish_pdf_sentences=case != "unscoped", query=query)
+    if case == "hidden":
+        assert not result
+        return
+    assert len(result) == 1
+    hit = result[0]
+    if case != "present":
+        assert hit.id == first.id and hit.content == first.content
+        return
+    assert hit.content == content[hit.start_char:hit.end_char] == table
+    assert hit.metadata["page_spans"][0]["start_char"] == hit.start_char
+    assert hit.metadata["media_id"] == "1" and hit.id != first.id
+    assert "chunk_index" not in hit.metadata and hit.chunk_index is None
+
+
+@pytest.mark.asyncio
+async def test_explicit_table_does_not_truncate_a_row_or_replace_a_different_source():
+    intro = "A general description of short routes."
+    title = "# Table 13.4 — Long routes"
+    rows = "|Route|Time|\n|---|---|\n|Central|25|"
+    content = intro + "\n\n" + title + "\n" + rows + "\n|West|" + "a" * 3700 + "|\n" + " " * 4500
+    db = OwnedParentReader(content)
+    original = seed(content, 0, len(intro), retrieval_method="vector")
+    unrelated = Document(id="personal", content="My journal", metadata={}, source=DataSource.NOTES)
+    opts = {
+        "enable_parent_expansion": False,
+        "verify_locations": True,
+        "finish_pdf_sentences": True,
+        "query": "Look up Table 13.4.",
+    }
+    result, _ = await expand([original, unrelated], db, **opts)
+    assert [d.id for d in result] == [original.id, unrelated.id]
+    result, _ = await expand([original], db, **opts)
+    assert result[0].content == title + "\n" + rows
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query, label, row", [
+    ("Read Table 9-4", "9", "|Port|18|"),
+    ("Read Table 9", "9-4", "|Port|18|"),
+    ("Read Table 9", "9.4", "|Port|18|"),
+    ("Compare Table 9 and Table 5", "9", "|Port|18|"),
+    ("Read Table 9", "9", "|Port|18|12|"),
+    ("Read Table 9", "9", "|---|---|"),
+    ("Read Table 9", "9", "|Port|18|\n\nTable 9. Inland\n|Town|Toll|\n|---|---|\n|" + "X" * 3200 + "|21|"),
+])
+async def test_table_locator_declines_partial_labels_ambiguous_or_invalid_tables(query, label, row):
+    intro = "General port access."
+    content = f"{intro}\nTable {label}. Port tolls\n|Town|Toll|\n|---|---|\n{row}\n" + " " * 4500
+    first = seed(content, 0, len(intro), retrieval_method="vector")
+    result, _ = await expand([first], OwnedParentReader(content), enable_parent_expansion=False,
+                             verify_locations=True, finish_pdf_sentences=True, query=query)
+    assert [doc.id for doc in result] == [first.id]
+
+
+@pytest.mark.asyncio
+async def test_table_locator_preserves_other_ranks_when_replacing_redundant_row():
+    intro = "The route network.\nPort closures.\n"
+    row = "|Bay|11|"
+    table = "Table 3. Routes\n|Port|Time|\n|---|---|\n" + row
+    content = intro + table + "\n" + " " * 400
+    row_start = content.index(row)
+    hits = [
+        seed(content, 0, intro.index("\n"), retrieval_method="vector"),
+        seed(content, row_start, row_start + len(row)),
+        seed(content, intro.index("\n") + 1, len(intro) - 1),
+    ]
+    result, _ = await expand(hits, OwnedParentReader(content), enable_parent_expansion=False,
+                             verify_locations=True, finish_pdf_sentences=True, query="Show Table 3.")
+    assert [doc.content for doc in result] == [table, hits[0].content, hits[2].content]
+
+@pytest.mark.asyncio
+async def test_table_locator_stops_before_new_header_and_preserves_search_score():
+    intro = "Nearby port locations."
+    table = "Table 2. Docks\n|Port|Dock|\n|---|---|\n|Vale|5|"
+    content = intro + "\n" + table + "\n|Ship|Tonnage|\n|---|---|\n|Wind|91|\n" + " " * 240
+    first = seed(content, 0, len(intro), retrieval_method="vector")
+    result, _ = await expand([first], OwnedParentReader(content), enable_parent_expansion=False,
+                             verify_locations=True, finish_pdf_sentences=True, query="Read Table 2")
+    assert result[0].content == table
+    assert result[0].score == first.score
