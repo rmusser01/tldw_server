@@ -382,13 +382,15 @@ async def test_stream_holds_only_its_engine_through_cancelled_close(adapter, mon
 
     engine = adapter._engine
     engine.infer = infer
-    monkeypatch.setattr(adapter, "_convert_stream_chunk", lambda *args: b"pcm")
+    # WAV buffers until finalization. Emit the first converted chunk immediately
+    # so the consumer can disconnect while the native iterator is suspended.
+    monkeypatch.setattr(index_tts_mod.StreamingAudioWriter, "write_chunk", lambda self, pcm: pcm.tobytes())
     stream = (await adapter.generate(_reference_request(stream=True))).audio_stream
     assert calls == []
     lock = index_tts_mod.tts_generation_lock(engine)
     assert not lock.locked()
     async with asyncio.timeout(5):
-        assert await stream.__anext__() == b"pcm"
+        assert await stream.__anext__() == samples.tobytes()
         # Another engine on the same adapter must not wait for the paused stream.
         adapter._engine = MagicMock()
         adapter._engine.infer.return_value = (22050, samples)
