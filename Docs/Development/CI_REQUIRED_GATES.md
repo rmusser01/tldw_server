@@ -41,9 +41,10 @@ decision: [ADR-115](../ADR/115-single-required-check.md).
 A PR into a branch other than `dev` or `main` no longer runs pre-commit. pre-commit used to trigger on every pull
 request.
 
-- **`detect`.** It waits for the license audit (`.github/actions/license-first-gate`) and classifies the change
-  once. It also checks backlog task ids and the dev quickstart target. Then `Helper_Scripts/ci/required_checks_plan.py`
-  chooses the lanes.
+- **`detect`.** With `LICENSE_FIRST_CI_ENABLED=true`, the license gate waits for the audit on the PR head.
+  Otherwise CI can start immediately. The separate trusted license status remains required for merge.
+  After admission, the job classifies the change, checks Backlog task IDs and verifies the quickstart
+  target on `dev` PRs. Then `Helper_Scripts/ci/required_checks_plan.py` chooses the lanes.
   - It fails open, running every lane eligible for the base, when any of these holds:
     - a change under `.github/`;
     - a change to the planner or to `Helper_Scripts/ci/path_classifier.py`;
@@ -115,9 +116,12 @@ in this order.
 2. Add `All required checks pass (v1)` with integration `15368` to `main-full-ci` (27745295).
    Keep `Main PR release qualification`, strict enforcement and the independent
    `frontend-license-policy/trusted/main` status. To roll back, remove only the aggregate.
-3. After both switches, remove the seven compatibility jobs and their outputs in a follow-up PR.
+3. After both switches, verify the aggregate on the exact `origin/main` SHA that
+   `Helper_Scripts/release.py` checks before bumping the version. A successful check on a
+   PR head can be absent on the resulting merge commit. If the aggregate is missing there,
+   keep the compatibility jobs and the numbered list until release validation can verify it.
+4. Once verified, remove the seven compatibility jobs and their outputs in a follow-up PR.
    In that same PR change the numbered release list below and its contract tests to the aggregate.
-   Confirm that the target release commit reports the check before using the new list.
 
 **Transition checks: verify each once on GitHub.** Each was designed to fail closed, so a wrong assumption gives a
 false red, never a false green. The aggregate's job summary lists each lane's verdict and job result.
@@ -193,9 +197,9 @@ Reproduce a failure locally: `env -u TEST_MODE -u TESTING -u TLDW_TEST_MODE TLDW
 
 ## Conditional Execution and No-op Behavior
 
-The orchestrator reports the aggregate even when no lane applies. Its `detect` job waits
-for the trusted license status and checks Backlog task IDs on every PR, including
-Backlog-only changes. A duplicate ID fails detection. Use `backlog-py task renumber` on the
+The orchestrator reports the aggregate even when no lane applies. Once the license gate
+admits a run, `detect` checks Backlog task IDs even for Backlog-only changes.
+A duplicate ID fails detection. Use `backlog-py task renumber` on the
 newer record as described in AGENTS.md.
 
 An unsuccessful detection, an incomplete license wait or a missing verdict for a selected

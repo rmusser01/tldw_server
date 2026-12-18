@@ -79,6 +79,7 @@ Code review of 4715e407c3..13d4ce2d3f ("with fixes"), fixed on 2026-11-30.
 - Landing additions and three fail-closed transition checks are in CI_REQUIRED_GATES.md and design section 7. The checks are: a matrix job's result, the outputs of a failed called workflow, and check-run id = job id.
 ADR required: no. This applies the dev switch already specified by Docs/ADR/115-single-required-check.md and section 7 of the design. Verified #3857 and PR-only trigger fix 01a68dfd297 in dev 46e5abacc51. Actions integration 15368 reported a successful aggregate for #5002 and #5868. The queue and orchestrator preflight passed 905 tests, with one existing Bash 4+ skip. Migrated dev-core-required-gates (21824526) from version 58227847 to 63556114 by replacing only the required check list. Verified the active strict rule and unchanged bypass actors, branch scope and trusted license rule. GitHub and the queue reader agree on the two required checks. Open PR #5454 reports both and remains behind the current base. The separate main release and license gates are unchanged. main c786f6fdd81 lacks required-checks.yml and open main PR #5098 cannot emit the aggregate. Retain the transition jobs and release helper list through the main rollout. Track remaining steps in Docs/Development/CI_REQUIRED_GATES.md under Ruleset transition.
 Post-switch evidence: GitHub rule suite 5938614803 passed the core status, license status and pull-request rule without bypass on #5020, merge 92cd9054674. Both required checks succeeded for head 2bd24f788cd. The combined queue, required workflow, Backlog, release helper and release documentation suites passed 1,078 tests, including strict MkDocs. The existing Bash 4+ test skipped on Bash 3. No workflow or Python code changed.
+PR #5873 review verified the conditional license wait in required-checks.yml and confirmed that release.py checks the fetched origin/main SHA before preparing release metadata. Verify the aggregate on that commit before retiring compatibility jobs.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -86,11 +87,11 @@ Post-switch evidence: GitHub rule suite 5938614803 passed the core status, licen
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 required-checks.yml now runs PR CI:
 
-- One detect job: the license wait, one classification, and a fail-open plan in Helper_Scripts/ci/required_checks_plan.py.
+- The detect job waits for the trusted audit when LICENSE_FIRST_CI_ENABLED is true. After admission it checks Backlog IDs and classifies the change once for Helper_Scripts/ci/required_checks_plan.py.
 - The former gates as workflow_call lanes: backend, frontend, security-lane, coverage, e2e, container, e2e-critical, pre-commit.
 - One if: always() aggregate, 'All required checks pass (v1)'. It fails when a selected lane did not succeed, an unselected lane did not skip, detection did not succeed, or the license did not pass.
 
-Seven transition jobs report the legacy names (skipped when their lane passed), so the PR satisfies today's dev ruleset. merge_queue.py judges the aggregate from the one orchestrator run: only success passes, and the check name follows the dev ruleset.
+The dev ruleset requires the aggregate on the current base and a separate trusted license status. The queue reads the configured aggregate and requires success. The seven legacy names remain available for release validation and rollback until the main switch and verification of the pre-bump origin/main SHA.
 
 PRs restore caches and never save; pushes save. Heavy E2E left required dev-PR CI: on dev it runs nightly (all browser tiers) and for a PR labelled run-e2e, which it then gates, never on push; main PRs keep full E2E.
 
