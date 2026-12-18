@@ -421,10 +421,18 @@ const extractConfiguredProviders = (payload: any): any[] => {
   });
 };
 
-const normalizeCockpitProviderKey = (provider: string): string => {
+// Match modelSelectorUtils for row identity. API aliases are only for comparing providers.
+const pickerProviderKey = (provider: string): string => {
   const normalized = provider.trim().toLowerCase();
-  if (normalized === 'llama.cpp' || normalized === 'llama') return 'llamacpp';
+  if (normalized === 'llama.cpp') return 'llamacpp';
   if (normalized === 'local-llm') return 'local';
+  return normalized;
+};
+
+const normalizeCockpitProviderKey = (provider: string): string => {
+  const normalized = pickerProviderKey(provider);
+  if (normalized === 'llama' || normalized === 'llamacpp') return 'llama.cpp';
+  if (normalized === 'local') return 'local-llm';
   if (normalized === 'custom_openai_api') return 'custom-openai-api';
   return normalized;
 };
@@ -493,7 +501,7 @@ const buildConfiguredChatModelSelection = (payload: any, metadata: unknown): Rea
   return {
     provider: providerName,
     model,
-    key: `${configuredProvider}:${matches[0].id}`,
+    key: `${pickerProviderKey(matches[0].provider)}:${matches[0].id}`,
   };
 };
 
@@ -1252,7 +1260,7 @@ const assertProviderQualifiedPayload = async (page: Page, responseOrRequest: Res
     expect(payload.model).toBe(model);
     expect(routedProvider).toBeTruthy();
     if (provider !== 'tldw') {
-      expect(routedProvider).toBe(provider);
+      expect(routedProvider).toBe(normalizeCockpitProviderKey(provider));
     }
   }
 };
@@ -1263,7 +1271,7 @@ const escapeCssAttrValue = (value: string): string =>
 const selectConfiguredCockpitModel = async (
   page: Page,
   selection: RealChatModelSelection
-): Promise<string> => {
+): Promise<void> => {
   await ensureComposerOptionsVisible(page);
   await page.getByTestId('model-selector').first().click();
 
@@ -1282,16 +1290,11 @@ const selectConfiguredCockpitModel = async (
 
   await page.getByLabel('Search models').fill(selection.model);
 
-  const modelKey = `${normalizeCockpitProviderKey(selection.provider)}:${selection.model}`;
-  const option = page
-    .locator(
-      `[data-testid="model-selector-option"][data-model-key="${escapeCssAttrValue(modelKey)}"]`
-    )
-    .first();
+  const option = page.locator(
+    `[data-testid="model-selector-option"][data-model-key="${escapeCssAttrValue(selection.key)}"]`
+  );
   await expect(option).toBeVisible({ timeout: 30_000 });
   await option.click();
-
-  return modelKey;
 };
 
 const openDesktopChatCockpit = async (
@@ -1761,6 +1764,16 @@ test.describe('/chat cockpit real-server parity', () => {
       { models: [{ name: 'gpt-4.1-mini', provider: 'openai' }] })).toEqual({
       provider: 'openai', model: 'gpt-4.1-mini', key: 'openai:gpt-4.1-mini'
     });
+  });
+
+  test('preserves the picker catalog key when the configured provider uses an alias', () => {
+    const selection = buildConfiguredChatModelSelection({
+      providers: [{ name: 'custom-openai-api', is_configured: true, models: ['gpt-4.1-mini'] }],
+    }, { models: [{ name: 'gpt-4.1-mini', provider: 'custom_openai_api' }] });
+    expect(selection.key).toBe('custom_openai_api:gpt-4.1-mini');
+    expect(normalizeCockpitProviderKey(selection.key.split(':')[0])).toBe('custom-openai-api');
+    expect(normalizeCockpitProviderKey('llamacpp')).toBe('llama.cpp');
+    expect(normalizeCockpitProviderKey('local')).toBe('local-llm');
   });
 
   test('rejects missing or ambiguous configured model catalog entries', () => {
@@ -3254,7 +3267,8 @@ test.describe('/chat cockpit real-server parity', () => {
     });
     await assertNoBlockingServerDialog(page);
 
-    const modelKey = await selectConfiguredCockpitModel(page, chatModelSelection);
+    await selectConfiguredCockpitModel(page, chatModelSelection);
+    const modelKey = chatModelSelection.key;
     const runtimeInspector = getDesktopRuntimeInspector(page);
     const compositionPreview = await getDesktopCompositionPreview(page);
 
@@ -3268,7 +3282,6 @@ test.describe('/chat cockpit real-server parity', () => {
     await hideDetails.press('Space');
     await expect(details).toBeFocused();
     await expect(compositionPreview.getByText('Message context', { exact: true })).toBeHidden();
-    expect(modelKey).toBe(chatModelSelection.key);
     await assertRuntimeProviderSummary(runtimeInspector);
     const modelRoute = runtimeInspector.getByRole('region', { name: 'Model selection', exact: true });
     const routeValues = modelRoute.locator('dl').first().locator('dd');
