@@ -22,8 +22,12 @@ from functools import wraps
 from pathlib import Path
 from typing import ParamSpec, TypeVar
 
-if os.name == "posix":
+try:
     import fcntl
+except ImportError:
+    _LOCKING_SUPPORTED = False
+else:
+    _LOCKING_SUPPORTED = os.name == "posix" and hasattr(fcntl, "flock")
 
 
 class Refused(RuntimeError):
@@ -75,7 +79,7 @@ def _close_lock(fd: int) -> None:
 
 @contextmanager
 def _locked(root: Path, *, write: bool = False):
-    _check(os.name == "posix" and root.is_absolute())
+    _check(_LOCKING_SUPPORTED and root.is_absolute())
     entered = False
     try:
         fd = _lock_fd(root, os.O_DIRECTORY | os.O_RDONLY)
@@ -163,7 +167,7 @@ class Controller:
 
     def initialize(self, slots: int) -> None:
         """Create a new closed control directory. Never reset an existing one."""
-        _check(os.name == "posix" and self.root.is_absolute() and type(slots) is int and 0 < slots <= _MAX_SLOTS)
+        _check(_LOCKING_SUPPORTED and self.root.is_absolute() and type(slots) is int and 0 < slots <= _MAX_SLOTS)
         self.root.mkdir(mode=0o750)
         with _locked(self.root, write=True) as fd:
             for index in range(slots):
