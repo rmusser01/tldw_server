@@ -7529,6 +7529,9 @@
   "notesSearch_graphManualLinkCreated": {
     "message": "Manual link created."
   },
+  "notesSearch_graphManualLinkRemoved": {
+    "message": "Manual link removed."
+  },
   "notesSearch_graphManualLinkFailed": {
     "message": "The manual link could not be created. Try again."
   },

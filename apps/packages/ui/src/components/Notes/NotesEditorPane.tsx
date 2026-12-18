@@ -313,8 +313,8 @@ export interface NotesEditorPaneProps {
   deleteNote: () => Promise<void>
   handleSelectNote: (id: string | number) => Promise<void>
   openGraphWorkspace: () => void
-  createManualLink: () => Promise<void>
-  removeManualLink: (edgeId: string) => Promise<void>
+  createManualLink: (beforeRefresh: () => void) => Promise<void>
+  removeManualLink: (edgeId: string, beforeRefresh: () => void) => Promise<void>
   debouncedLoadKeywordSuggestions: (text: string) => void
   renderKeywordLabelWithFrequency: (
     keyword: string,
@@ -860,6 +860,11 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   // NE-10: Related leaves out manual links (they have their own list), and
   // Connections stays open across notes.
   const relatedNotes = noteRelations.related
+  const connectionsToggleRef = React.useRef<HTMLButtonElement>(null)
+  // Refresh replaces the entire link list with a loading status.
+  const restoreConnectionsFocus = (trigger: HTMLElement) => () => {
+    if (trigger.ownerDocument.activeElement === trigger) connectionsToggleRef.current?.focus()
+  }
   const connectionsDisclosure = useConnectionsDisclosure(noteNeighborsRequestKey, onRequestNeighbors, connectionsMemory)
 
   const renderRelationMeta = (
@@ -2005,6 +2010,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             selectedId != null ? (
               <CollapsibleSection
                 key={noteNeighborsRequestKey}
+                toggleRef={connectionsToggleRef}
                 headingLevel={3}
                 title={t('option:notesSearch.connectionsSectionTitle', {
                   defaultValue: 'Connections'
@@ -2111,8 +2117,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                         <Button
                           size="small"
                           type="primary"
-                          onClick={() => {
-                            void createManualLink()
+                          onClick={(event) => {
+                            void createManualLink(restoreConnectionsFocus(event.currentTarget))
                           }}
                           disabled={!manualLinkTargetId || editorDisabled}
                           loading={manualLinkSaving}
@@ -2169,10 +2175,13 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                               <button
                                 type="button"
                                 className="text-xs text-danger hover:underline"
-                                onClick={() => {
-                                  void removeManualLink(link.edgeId)
+                                onClick={(event) => {
+                                  if (!manualLinkDeletingEdgeId) {
+                                    void removeManualLink(link.edgeId, restoreConnectionsFocus(event.currentTarget))
+                                  }
                                 }}
-                                disabled={manualLinkDeletingEdgeId === link.edgeId}
+                                aria-disabled={Boolean(manualLinkDeletingEdgeId)}
+                                aria-busy={manualLinkDeletingEdgeId === link.edgeId || undefined}
                                 aria-label={t('option:notesSearch.manualLinkRemoveAria', {
                                   defaultValue: `Remove manual link ${link.title}`
                                 })}

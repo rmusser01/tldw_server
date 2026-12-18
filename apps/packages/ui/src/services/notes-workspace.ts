@@ -114,10 +114,11 @@ export const searchNotesByTitle = async (
     .filter((row) => Boolean(row.id))
 }
 
-export const deleteManualNoteLink = async (edgeId: string): Promise<void> => {
+export const deleteManualNoteLink = async (edgeId: string, abortSignal?: AbortSignal): Promise<void> => {
   let expectedVersion: number | null = null
   try {
     const linkDetail = await bgRequest<{ version?: number; edge?: { version?: number } }, AllowedPath, "GET">({
+      abortSignal,
       path: toAllowedPath(`/api/v1/notes/links/${encodeId(edgeId)}`),
       method: "GET"
     })
@@ -128,12 +129,14 @@ export const deleteManualNoteLink = async (edgeId: string): Promise<void> => {
   } catch {
     // Legacy servers without GET /links/{id} proceed without expected_version.
   }
+  abortSignal?.throwIfAborted()
   const basePath = toAllowedPath(`/api/v1/notes/links/${encodeId(edgeId)}`)
   const deletePath =
     expectedVersion != null
       ? appendPathQuery(basePath, `?expected_version=${encodeURIComponent(String(expectedVersion))}`)
       : basePath
   await bgRequest<unknown, AllowedPath, "DELETE">({
+    abortSignal,
     path: deletePath,
     method: "DELETE"
   })

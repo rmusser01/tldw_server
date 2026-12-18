@@ -681,13 +681,13 @@
   },
   "packages/ui/src/components/Notes/NotesManagerPage.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 24
+      "count": 21
     },
     "no-restricted-imports": {
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 15
+      "count": 13
     }
   },
   "packages/ui/src/components/Notes/NotesSidebar.tsx": {

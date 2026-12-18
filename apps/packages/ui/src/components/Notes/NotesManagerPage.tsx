@@ -1265,7 +1265,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   ])
 
   // Manual links
-  const createManualLink = React.useCallback(async () => {
+  const createManualLink = React.useCallback(async (beforeRefresh: () => void) => {
     if (ed.manualLinkSaving) return
     if (ed.selectedId == null || !ed.manualLinkTargetId) return
     const fromId = normalizeGraphNoteId(ed.selectedId)
@@ -1275,11 +1275,15 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       message.warning('Cannot link a note to itself')
       return
     }
+    const operation = ed.captureNoteMutation()
+    const controller = new AbortController()
+    const unregister = operation.register(controller)
     ed.setManualLinkSaving(true)
     try {
-      await bgRequest<any>({
-        path: `/api/v1/notes/${encodeURIComponent(fromId)}/links` as any,
-        method: 'POST' as any,
+      await bgRequest<unknown>({
+        abortSignal: controller.signal,
+        path: `${notePath(fromId)}/links`,
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: {
           to_note_id: toId,
@@ -1287,10 +1291,13 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
           weight: 1.0
         }
       })
-      message.success('Manual link created')
+      if (!operation.isSelectionCurrent()) return
+      beforeRefresh()
+      message.success(t('option:notesSearch.graphManualLinkCreated', { defaultValue: 'Manual link created.' }))
       ed.setManualLinkTargetId(null)
       ed.setGraphMutationTick((current) => current + 1)
     } catch (error) {
+      if (!operation.isSelectionCurrent()) return
       const response = error as { status?: unknown; response?: { status?: unknown } } | null
       const status = Number(response?.status ?? response?.response?.status)
       if (status === 409) {
@@ -1299,32 +1306,41 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         reportNotesRequestError(error, 'option:notesSearch.requestErrors.createManualLink', 'Could not create the manual link.')
       }
     } finally {
+      unregister()
       ed.setManualLinkSaving(false)
     }
-  }, [ed, message, reportNotesRequestError])
+  }, [ed, message, reportNotesRequestError, t])
 
   const removeManualLink = React.useCallback(
-    async (edgeId: string) => {
+    async (edgeId: string, beforeRefresh: () => void) => {
       if (!edgeId || ed.manualLinkDeletingEdgeId) return
+      const operation = ed.captureNoteMutation()
       const ok = await confirmDanger({
+        waitForClose: true,
         title: 'Remove link?',
         content: 'This removes the manual relationship between these notes.',
         okText: 'Remove',
         cancelText: 'Cancel'
       })
-      if (!ok) return
+      if (!ok || !operation.isSelectionCurrent()) return
+      const controller = new AbortController()
+      const unregister = operation.register(controller)
       ed.setManualLinkDeletingEdgeId(edgeId)
       try {
-        await deleteManualNoteLink(edgeId)
-        message.success('Manual link removed')
+        await deleteManualNoteLink(edgeId, controller.signal)
+        if (!operation.isSelectionCurrent()) return
+        beforeRefresh()
+        message.success(t('option:notesSearch.graphManualLinkRemoved', { defaultValue: 'Manual link removed.' }))
         ed.setGraphMutationTick((current) => current + 1)
       } catch (error) {
+        if (!operation.isSelectionCurrent()) return
         reportNotesRequestError(error, 'option:notesSearch.requestErrors.removeManualLink', 'Could not remove the manual link.')
       } finally {
+        unregister()
         ed.setManualLinkDeletingEdgeId(null)
       }
     },
-    [confirmDanger, ed, message, reportNotesRequestError]
+    [confirmDanger, ed, message, reportNotesRequestError, t]
   )
 
   // Mutations and their retained Undo callbacks belong to the original owner.
