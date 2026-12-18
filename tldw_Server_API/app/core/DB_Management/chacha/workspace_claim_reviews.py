@@ -347,9 +347,13 @@ class ClaimReviewStore:
                     item["action"] = "pending"
         return result
 
-    @owns_chacha_checkouts
     def occurrences(self, base: Head, *, current: Inputs) -> list[dict]:
         """Return the bounded full-table projection only while all checked inputs still match."""
+        return self.checked_snapshot(base, current=current)[1]
+
+    @owns_chacha_checkouts
+    def checked_snapshot(self, base: Head, *, current: Inputs) -> tuple[dict, list[dict]]:
+        """Read the original verdict, coverage and effective decisions at one pinned revision."""
         with self.db.transaction() as conn:
             live, _ = self._live(conn, base, current)
             if base != live:
@@ -358,7 +362,7 @@ class ClaimReviewStore:
             rows = self._rows(conn, base)
             if len(rows) != run["expected_units"]:
                 raise ReviewConflict
-            return rows
+            return run, rows
 
     @owns_chacha_checkouts
     def history(self, base: Head, occurrence: str, *, current: Inputs, after: int = 0) -> list[dict]:

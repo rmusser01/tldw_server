@@ -405,6 +405,20 @@ test.describe("Research Workspace Workflow", () => {
           return respond({ operation_id: operation, job_uuid: operation, run_id: head().run_id,
             state: revision ? "installed" : "awaiting_installation" })
         }
+        if (pathname === ledgerPath + "/worksheet") {
+          const format = searchParams.get("format")!
+          expect(Object.fromEntries(searchParams)).toEqual({
+            ledger_id: ledgerId, run_id: run, artifact_version_id: version,
+            expected_ledger_revision: String(revision), format
+          })
+          const files = {
+            json: ["application/json", JSON.stringify({ run_id: run, worksheet_status: "reviewed" })],
+            csv: ["text/csv", "run_id,worksheet_status\r\n" + run + ",reviewed\r\n"],
+            md: ["text/markdown", "# Private worksheet\n\n" + run]
+          }
+          const [contentType, body] = files[format as keyof typeof files]
+          return route.fulfill({ contentType, body })
+        }
         if (pathname === ledgerPath + "/" + occurrence + "/history") {
           expect(searchParams.get("ledger_id")).toBe(ledgerId)
           expect(searchParams.get("run_id")).toBe(run)
@@ -452,6 +466,17 @@ test.describe("Research Workspace Workflow", () => {
       await expect(ledger.getByText("Approved", { exact: true })).toBeVisible()
       await expect(ledger.getByRole("listitem").getByText("Supported", { exact: true })).toBeVisible()
       expect(decisions).toBe(1)
+      for (const [label, ext] of [["JSON", "json"], ["CSV", "csv"], ["Markdown", "md"]]) {
+        const button = ledger.getByRole("button", { name: `Download ${label} worksheet` })
+        await expect(button).toBeEnabled()
+        const [file] = await Promise.all([page.waitForEvent("download"), button.click()])
+        expect(file.suggestedFilename()).toBe("claim-worksheet." + ext)
+        const stream = await file.createReadStream()
+        let text = ""
+        for await (const chunk of stream) text += chunk.toString()
+        expect(text).toContain(run)
+        expect(text).not.toContain("Checked in field notes")
+      }
       await ledger.getByRole("button", { name: "Review history", exact: true }).click()
       await expect(ledger.getByText("Checked in field notes")).toBeVisible()
       stale = true
@@ -459,6 +484,7 @@ test.describe("Research Workspace Workflow", () => {
       await expect(ledger.getByText(/Evidence changed or is unavailable/)).toBeVisible()
       await expect(ledger.getByText("Observed output was 13%")).toHaveCount(0)
       await expect(ledger.getByText("Checked in field notes")).toHaveCount(0)
+      await expect(ledger.getByRole("button", { name: /Download .* worksheet/ })).toHaveCount(0)
       await expect(ledger.getByRole("button", { name: "Reopen" })).toHaveCount(0)
       await expect(ledger.getByRole("button", { name: "Recheck table" })).toBeEnabled()
     })

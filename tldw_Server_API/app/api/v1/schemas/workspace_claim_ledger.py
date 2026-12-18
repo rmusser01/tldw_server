@@ -4,8 +4,21 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from tldw_Server_API.app.core.Workspaces.claim_worksheet import WorksheetFormat
+
 CanonicalID = Annotated[str, Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
 Revision = Annotated[int, Field(ge=0, le=2**63 - 1)]
+
+
+class WorksheetQuery(BaseModel):
+    """An explicit output format pinned to the displayed native review snapshot."""
+
+    model_config = ConfigDict(extra="forbid")
+    format: WorksheetFormat
+    ledger_id: CanonicalID
+    run_id: CanonicalID
+    artifact_version_id: str = Field(min_length=1, max_length=512)
+    expected_ledger_revision: Revision
 
 
 class Enrollment(BaseModel):

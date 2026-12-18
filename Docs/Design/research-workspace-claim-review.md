@@ -67,6 +67,16 @@ ADR check. ADR required: no new ADR. [ADR-348](../ADR/348-workspace-claim-review
 
 The UI offers full-table and single-row rechecks. Confirmation precedes enrollment or submission. Polling distinguishes execution from installation and stops when the viewer closes. Retrying a lost write uses the original operation ID. A conflict requests a new snapshot and requires another explicit decision. Whole-output review, editing, sharing and publication are independent. See the [component tests](../../apps/packages/ui/src/components/Option/ResearchWorkspace/StudioPane/__tests__/ClaimLedger.owner.test.tsx) and [desktop and mobile workflows](../../apps/tldw-frontend/e2e/workflows/research-workspace.spec.ts).
 
+### Downloading an owner worksheet · TASK-16546
+
+The Studio client calls `GET /api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}/ledger/worksheet` with five required query fields. Send `format` as `json`, `csv` or `md` and pin `artifact_version_id`, `ledger_id`, `run_id` and `expected_ledger_revision` to the displayed current run. The download uses the same owner, expected-user, read-rate and Media guards as the ledger. It never consumes the browser's report or visible row subset.
+
+The [worksheet projection](../../tldw_Server_API/app/core/Workspaces/claim_worksheet.py) maps the stored findings to the saved assertions and validates the live passages. It exposes workspace source IDs and half-open character ranges. It excludes snippets, user identities, reasons, raw verifier output and runtime settings. It marks the sheet `draft` unless all rows are supported and approved with complete, issue-free coverage. An inherited action keeps its original run and occurrence references. `reviewed` grants no authorization.
+
+The server buffers a bounded attachment and rechecks the native head, every selected source, the verification policy and durable account access before delivery. A changed revision or source returns 409. A missing source or card returns 404. Revoked Media permission returns 403. No partial sheet, automatic retry, import path, export reference or change to artifact acceptance follows. These checks do not create a transaction across databases. A downloaded copy describes its run at the time of export.
+
+[Encoder tests](../../tldw_Server_API/tests/Workspaces/test_claim_worksheet.py) exercise quoting, hidden formula prefixes and Markdown escaping. [API tests](../../tldw_Server_API/tests/Research_Workspace/test_claim_ledger_api.py) exercise both owner databases, mid-render revocation, decision conflicts and the independent artifact export gate.
+
 ## Phase 2A implementation
 
 [SQLite 104 and PostgreSQL 110](../../tldw_Server_API/app/core/DB_Management/chacha/workspace_claim_review_schema.py) create six empty tables. Upgrading a database leaves existing reports read-only. The [workspace store](../../tldw_Server_API/app/core/DB_Management/chacha/workspace_claim_reviews.py) exposes these internal operations through `db.workspace_store.claim_reviews` under the authenticated owner scope.
@@ -186,7 +196,7 @@ The staging window is 24 hours after reservation, bounded by authoritative Jobs 
 
 ## Proposed API and UI contract
 
-All routes are relative to `/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}`. Use dedicated Pydantic schemas, owner dependencies, the expected-user guard, read/write rate limits, Media authorization and [route policy registration](../ADR/018-resource-governance-endpoint-policy-and-route-map.md). TASK-16544 implements the first six routes. TASK-16545 integrates the first six in Studio. The worksheet remains planned.
+All routes are relative to `/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}`. Use dedicated Pydantic schemas, owner dependencies, the expected-user guard, read/write rate limits, Media authorization and [route policy registration](../ADR/018-resource-governance-endpoint-policy-and-route-map.md). TASK-16544 implements the first six routes. TASK-16545 integrates the first six in Studio. TASK-16546 implements the worksheet route and Studio downloads.
 
 | Method and path | Inputs and result |
 | --- | --- |
@@ -221,7 +231,7 @@ Use per-owner SQLite with foreign keys enforced. On PostgreSQL enable and force 
 
 ## Implementation and verification gates
 
-Implementation plan for TASK-16538 under TASK-16534. Stages 2A.1 and 2A.2 are complete for the storage layer. TASK-16544 implements the Phase 2B backend. TASK-16545 implements the Studio controls. Phase 2C remains separate. The initial verification included 17 storage cases, 8 rule tests and 73 regression tests. The storage suite covered 94% of statements in the three new production modules. Exchange, clone and worksheet restrictions must be retested as those integrations are wired.
+Implementation plan for TASK-16538 under TASK-16534. Stages 2A.1 and 2A.2 are complete for the storage layer. TASK-16544 implements the Phase 2B backend. TASK-16545 implements the Studio controls. TASK-16546 implements Phase 2C. The initial verification included 17 storage cases, 8 rule tests and 73 regression tests. The storage suite covered 94% of statements in the three new production modules. Keep exchange, clone and worksheet restrictions covered when changing those integrations.
 
 | Stage | Deliverable and tests to write first | Exit gate |
 | --- | --- | --- |
@@ -229,3 +239,13 @@ Implementation plan for TASK-16538 under TASK-16534. Stages 2A.1 and 2A.2 are co
 | 2A.2 · Decisions and isolation | Race two independent connections against one revision. Inject failure between event, head and receipt. Test exact retries, altered requests, forged legacy grounding, spoofed actor, restore, redaction, deletion, clone and worksheet exclusion. Extend [native history](../../tldw_Server_API/tests/Sync/test_research_studio_history_owner.py) and [exchange](../../tldw_Server_API/tests/Sync/test_research_studio_history_exchange.py) tests. | Exactly one committed outcome per operation. Native artifact version and portable bytes stay unchanged after a decision. |
 | 2B · Rechecks and owner UX | Add API and worker tests with fake providers. Exercise crashes before admission, after admission, before completion and after completion. Race lease loss, cancellation, stale callbacks, two requests, changed Media under one ID and owner revocation. Property-test reordered duplicates, header changes, caps and missing mappings. Repeat desktop and mobile flows with stale tabs. | Only a validated completed attempt can advance the matching head. Every conflict is visible, and failed work cannot hide stale evidence. |
 | 2C · Worksheets | Test all formats, exact JSON IDs, formula prefixes, restricted references, reason omission, draft labeling and a source change mid-export. | The owner receives one consistent authorized snapshot. Reimport cannot authorize anything. |
+
+### Phase 2C · Owner worksheet implementation plan (TASK-16546)
+
+ADR check. ADR required: no new record. [ADR-348](../ADR/348-workspace-claim-review-authority.md) already permits a private worksheet with no review or publication authority.
+
+| Stage | Goal and success criteria | Tests | Status |
+| --- | --- | --- | --- |
+| 2C.1 | Define one allowlisted snapshot with exact IDs, row locations, source ranges, decisions and draft status. | JSON round trip, CSV prefixes, Unicode, Markdown escaping and private field exclusion | Complete |
+| 2C.2 | Require a current owner run and validate access again before returning any bytes. | SQLite and PostgreSQL downloads, lost permissions, mid-render changes, rejected artifact gate | Complete |
+| 2C.3 | Download the full worksheet from the current owner view only. | Scoped requests, conflicts, account changes, desktop and mobile downloads | Complete |

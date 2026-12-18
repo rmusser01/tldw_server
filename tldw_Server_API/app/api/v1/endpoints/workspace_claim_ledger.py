@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -24,6 +25,7 @@ from tldw_Server_API.app.api.v1.schemas.workspace_claim_ledger import (
     Decision,
     Enrollment,
     Recheck,
+    WorksheetQuery,
 )
 from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_READ_RATE_LIMIT,
@@ -40,6 +42,7 @@ from tldw_Server_API.app.core.Research_Workspace.claim_ledger import (
     ReviewConflict,
     ReviewUnavailable,
 )
+from tldw_Server_API.app.core.Workspaces import claim_worksheet
 
 
 class LedgerRoute(NotesPublicationRoute):
@@ -90,7 +93,7 @@ class Owner:
             raise ReviewUnavailable
         return head
 
-    def expected(self, command: Command) -> Head:
+    def expected(self, command: Command | WorksheetQuery) -> Head:
         head = self.head()
         if head.artifact_version_id != command.artifact_version_id or head.ledger_id != command.ledger_id:
             raise ReviewConflict
@@ -149,6 +152,40 @@ def get_claim_ledger(
         "expected_units": len(items),
         "checked_units": sum(not r["issues"] for r in items),
     }
+
+
+def _render_worksheet(owner: Owner, media: Any, query: WorksheetQuery) -> tuple[Head, Response]:
+    """Buffer the bounded output so no bytes escape on a conflict or access change."""
+    head = owner.expected(query)
+    sheet = claim_worksheet.project(owner.db, media, head)
+    return head, Response(
+        content=claim_worksheet.render(sheet, query.format),
+        media_type=claim_worksheet.CONTENT_TYPES[query.format],
+        headers={
+            "Content-Disposition": f'attachment; filename="claim-worksheet.{query.format}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+def _revalidate_worksheet(owner: Owner, media: Any, head: Head) -> None:
+    """Check even uncited selected sources and concurrent changes to the native head."""
+    fresh = claim_evidence.resolve(owner.db, media, head)
+    owner.db.workspace_store.claim_reviews.occurrences(head, current=fresh.inputs)
+
+
+@router.get("/worksheet", dependencies=_READ, response_class=Response)
+async def export_claim_worksheet(
+    query: Annotated[WorksheetQuery, Query()],
+    owner: Owner = Depends(_owner),
+    media: Any = Depends(get_media_db_for_user),
+) -> Response:
+    """Download a private worksheet without creating an artifact export or authorizing publication."""
+    head, response = await run_in_threadpool(_render_worksheet, owner, media, query)
+    await run_in_threadpool(_revalidate_worksheet, owner, media, head)
+    if not await claim_evidence.owner_can_read(int(head.owner_id)):
+        raise HTTPException(status_code=403, detail="Claim Ledger unavailable")
+    return response
 
 
 @router.post("", dependencies=_WRITE)

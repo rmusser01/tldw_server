@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { downloadBlob } from "@/utils/download-blob"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import {
   claimLedgerClient,
   type LedgerRow,
   type LedgerSnapshot,
   type ReviewAction,
-  type ReviewEvent
+  type ReviewEvent,
+  type WorksheetFormat
 } from "@/services/workspace-claim-ledger"
 import { useWorkspaceStore } from "@/store/workspace"
 import { buildResearchWorkspaceServerSourceSignature } from "@/store/workspace-api"
@@ -166,6 +168,14 @@ export function useClaimReview(
     void run(submit, submit)
   }
 
+  function downloadWorksheet(format: WorksheetFormat) {
+    if (snapshot?.state !== "current") return
+    void run(async (signal) => {
+      const blob = await client.worksheet(snapshot, format, signal)
+      if (!signal.aborted) downloadBlob(blob, "claim-worksheet." + format)
+    })
+  }
+
   function recheck() {
     if (!snapshot || !confirm) return
     const operation = newUuid()
@@ -227,6 +237,7 @@ export function useClaimReview(
     confirm,
     setConfirm,
     recheck,
+    downloadWorksheet,
     decide,
     history,
     loadHistory,

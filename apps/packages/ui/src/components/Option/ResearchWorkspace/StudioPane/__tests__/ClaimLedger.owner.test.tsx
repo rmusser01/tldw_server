@@ -7,7 +7,8 @@ import { bindWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec"
 import type { GeneratedArtifact, WorkspaceSource } from "@/types/workspace"
 import { ClaimLedger } from "../ClaimLedger"
 
-const io = vi.hoisted(() => ({ request: vi.fn(), scope: vi.fn() }))
+const io = vi.hoisted(() => ({ request: vi.fn(), scope: vi.fn(), download: vi.fn() }))
+vi.mock("@/utils/download-blob", () => ({ downloadBlob: io.download }))
 vi.mock("@/services/background-proxy", () => ({
   bgRequest: io.request,
   sanitizeResponseData: (data: unknown) => data
@@ -70,6 +71,7 @@ const sent = () => io.request.mock.calls.map(([request]) => request).filter((r) 
 
 beforeEach(() => {
   const signal = new AbortController().signal
+  io.download.mockReset()
   io.scope.mockReset().mockResolvedValue({
     scopeKey: "scope",
     requestScope: { config: { serverUrl: "https://owner.test" }, userId: "101" },
@@ -92,7 +94,17 @@ it("admits only the scoped ledger routes with their correct methods and precondi
     id(2) +
     "&artifact_version_id=saved%3Av2&after=0"
   const poll = path + "/rechecks/" + id(5) + "?ledger_id=" + id(1)
-  for (const url of [get, history, poll]) {
+  const sheet = `${path}/worksheet?artifact_version_id=saved%3Av2&format=csv&ledger_id=${id(1)}&run_id=${id(2)}&expected_ledger_revision=5`
+  for (const bad of [
+    sheet.replace("csv", "html"),
+    sheet.replace("=5", "=-1"),
+    sheet + "&reason=true",
+    sheet.replace("/worksheet", "/worksheet/path"),
+    sheet.replace("&format=csv", "")
+  ]) {
+    expect(isServicePromptRequestPath(bad, "GET")).toBe(false)
+  }
+  for (const url of [get, history, poll, sheet]) {
     expect(isServicePromptRequestPath(url, "GET")).toBe(true)
     expect(isServicePromptRequestPath(url, "POST")).toBe(false)
     expect(isServicePromptRequestPath(url + "&ledger_id=" + id(1), "GET")).toBe(false)
@@ -320,4 +332,67 @@ it("withdraws open evidence when a source is removed without waiting for a tab s
   expect(screen.queryByText("Live statement")).toBeNull()
   expect(await screen.findByText(/Evidence changed or is unavailable/)).toBeVisible()
   expect(sent()).toHaveLength(0)
+})
+
+it.each([
+  ["JSON", "json", "application/json"],
+  ["CSV", "csv", "text/csv"],
+  ["Markdown", "md", "text/markdown"]
+])("downloads only server-projected %s for the pinned owner run", async (label, format, mime) => {
+  io.request.mockResolvedValueOnce(current).mockResolvedValueOnce("β sheet")
+  open()
+  await screen.findByText("Live statement")
+  click(`Download ${label} worksheet`)
+  await waitFor(() => expect(io.download).toHaveBeenCalledTimes(1))
+  const [blob, file] = io.download.mock.calls[0]
+  expect(file).toBe("claim-worksheet." + format)
+  expect(blob.type).toContain(mime)
+  expect(blob.size).toBe(new Blob(["β sheet"]).size)
+  const request = io.request.mock.calls[1][0]
+  expect(request).toMatchObject({
+    method: "GET",
+    responseType: "text",
+    headers: { "X-TLDW-Expected-User-ID": "101" }
+  })
+  const url = new URL(request.path, "https://owner.test")
+  expect(url.pathname).toBe(path + "/worksheet")
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    format,
+    artifact_version_id: version,
+    run_id: id(2),
+    ledger_id: id(1),
+    expected_ledger_revision: "5"
+  })
+  expect(sent()).toHaveLength(0)
+})
+
+it.each([403, 409])("discards worksheet and clears passages on HTTP %s", async (status) => {
+  io.request.mockResolvedValueOnce(current).mockRejectedValueOnce({ status }).mockResolvedValue(stale)
+  open()
+  await screen.findByText("Live statement")
+  click("Download CSV worksheet")
+  await screen.findByText(status === 409 ? /Evidence changed or is unavailable/ : /Owner review unavailable/)
+  expect(screen.queryByText("Live statement")).toBeNull()
+  expect(screen.queryByRole("button", { name: /Download .* worksheet/ })).toBeNull()
+  expect(io.download).not.toHaveBeenCalled()
+})
+
+it("discards a late worksheet after switching away from the table", async () => {
+  let finish!: (value: string) => void
+  io.request.mockResolvedValueOnce(current).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      })
+  )
+  open()
+  await screen.findByText("Live statement")
+  click("Download Markdown worksheet")
+  await waitFor(() => expect(io.request).toHaveBeenCalledTimes(2))
+  expect(screen.getByRole("button", { name: "Download CSV worksheet" })).toBeDisabled()
+  await act(async () => {
+    useWorkspaceStore.setState({ generatedArtifacts: [] })
+    finish("late worksheet")
+  })
+  expect(io.download).not.toHaveBeenCalled()
 })

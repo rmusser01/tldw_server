@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..AuthNZ.account_lock import is_security_locked
+from ..AuthNZ.permissions import MEDIA_READ
+from ..AuthNZ.rbac import user_has_permission
+from ..AuthNZ.repos.users_repo import AuthnzUsersRepo
 from ..Claims_Extraction import artifact_verification as verifier
 from ..Claims_Extraction.claims_engine import _find_offsets
 from ..Claims_Extraction.runtime_config import resolve_claims_llm_config, resolve_claims_verification_llm_config
@@ -27,6 +32,19 @@ from .claim_ledger import (
 )
 
 PARSER = "studio-table-v1"
+
+
+async def owner_can_read(owner: int) -> bool:
+    """Revalidate the durable account and Media grant for workers and worksheet delivery."""
+    repo = await AuthnzUsersRepo.from_pool()
+    user = await repo.get_user_by_id(owner)
+    return bool(
+        user
+        and user.get("is_active")
+        and not is_security_locked(user)
+        and not user.get("deleted")
+        and await asyncio.to_thread(user_has_permission, owner, MEDIA_READ)
+    )
 
 
 @dataclass(frozen=True)

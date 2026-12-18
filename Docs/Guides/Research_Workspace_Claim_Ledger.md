@@ -21,6 +21,16 @@ The native owner of a saved Studio table with Media read access can use **Owner 
 
 **If a request is interrupted.** Use **Retry request** in the open ledger to reuse the same operation. After admission, Studio checks the existing job. Closing the viewer stops local polling. The worker can still finish. Reopen the saved table to see installed results. A failed, cancelled or superseded recheck cannot replace the current run.
 
+## Download a private worksheet
+
+Under **Owner review**, choose **JSON**, **CSV** or **Markdown** beside **Private worksheet**. This downloads every row of the current saved run, including rows hidden by search or filters. A download does not start a recheck. If the controls are missing, refresh the ledger and check your source access. A saved table without a current run needs a full recheck.
+
+- Choose **JSON** for exact identifiers and structured source ranges. **CSV** repeats the version and coverage on each row. It prefixes potentially executable cells with an apostrophe. **Markdown** groups the results by original row number.
+- Each file contains the saved claim wording, verification result, effective owner decision and source references. Source ranges use character offsets, starting at zero and ending just before the end offset. Excerpts and private review reasons stay on the server.
+- The sheet says **draft** until every row is checked, supported and approved without outstanding issues. **Reviewed** describes the rows only. Whole-output acceptance and publication remain separate.
+
+The server checks access and freshness again before releasing the file. If the run changes, refresh and choose the format again. Keep downloaded copies private. Later changes to permissions cannot revoke files already on your device.
+
 ## Availability
 
 Local tables and generation diagnostics remain read-only. Literature templates, the separate Data Tables product and shared recipient views have different evidence contracts. Studio does not save private ledger responses in the workspace cache or portable history. The server keeps the review history.
@@ -29,7 +39,7 @@ The Studio host can pass `claimLedgerEnabled={false}` to `StudioPane` to return 
 
 ## Maintainer verification
 
-TASK-16535 covers the original report viewer. TASK-16545 connects the owner controls to the API from TASK-16544 under the Phase 2 plan in TASK-16534.
+TASK-16535 covers the original report viewer. TASK-16545 connects the owner controls to the API from TASK-16544 under the Phase 2 plan in TASK-16534. TASK-16546 adds private worksheets.
 
 The [Studio ledger](../../apps/packages/ui/src/components/Option/ResearchWorkspace/StudioPane/ClaimLedger.tsx) reads original reports from `claim_verification.report.claims` and joins `claim_id` to `unitResults[].claim_ids`. It also reads flat legacy reports. The [owner client](../../apps/packages/ui/src/services/workspace-claim-ledger.ts) independently checks the native version, coverage and occurrence mapping. It uses the server's authorized evidence and never falls back to global Media.
 
@@ -48,6 +58,6 @@ bun run e2e:research-workspace:ledger
 
 This command sets `TLDW_WEB_READY_CHECK=research-workspace`. Playwright requests `/research-workspace` during server startup, giving Next.js up to six minutes to compile it before the first browser test starts. Each test retains its three-minute limit. Other suites keep the default two-minute startup check on the home page.
 
-Each viewport (1440 × 900 and 360 × 800) runs two cases. The read-only case seeds a local table, filters both views and focuses row 12 on page two. The owner case opens `/research-workspace?workspace=ledger-e2e` through native workspace activation, confirms a full recheck, waits for installation, approves a row, reads history and verifies that stale evidence hides both the passage and history. Playwright uses the real Next.js route and intercepted API responses. Server persistence and provider execution are outside these browser tests.
+Each viewport (1440 × 900 and 360 × 800) runs two cases. The read-only case seeds a local table, filters both views and focuses row 12 on page two. The owner case opens `/research-workspace?workspace=ledger-e2e` through native workspace activation, confirms a full recheck, waits for installation, approves a row, checks all three downloaded files, reads history and verifies that stale evidence hides the passage, history and download controls. Playwright uses the real Next.js route and intercepted API responses. Server persistence and provider execution are outside these browser tests.
 
 ADR check — ADR required: no new ADR. [ADR-348](../ADR/348-workspace-claim-review-authority.md) governs private review authority. [ADR-145](../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md), [ADR-165](../ADR/165-studio-artifact-history.md) and [ADR-166](../ADR/166-studio-text-history.md) govern workspace state and portable history.

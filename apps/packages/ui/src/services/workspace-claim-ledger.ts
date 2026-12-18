@@ -82,6 +82,7 @@ const status = z.object({
   run_id: id.nullable(),
   job_uuid: id.nullable()
 })
+export type WorksheetFormat = "json" | "csv" | "md"
 export type LedgerSnapshot = z.infer<typeof snapshot>
 export type LedgerRow = z.infer<typeof occurrence>
 export type ReviewAction = z.infer<typeof action>
@@ -114,7 +115,7 @@ export function claimLedgerClient(
     `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/artifacts/${encodeURIComponent(artifact.workspaceArtifactId!)}/ledger` as const
   const isCurrent = () =>
     reviewableTable(artifact, workspaceId, scopeKey) && artifact.artifactVersionId === version
-  function request(suffix: string, signal: AbortSignal, body?: object) {
+  function request(suffix: string, signal: AbortSignal, body?: object, responseType?: "text") {
     return withWorkspaceFileAccess(
       artifact,
       { workspaceId, signal, isCurrent },
@@ -130,6 +131,7 @@ export function claimLedgerClient(
           path: `${path}${suffix}`,
           method: body ? "POST" : "GET",
           body,
+          responseType,
           abortSignal: signal,
           ...requestScopeFields(scope.requestScope),
           timeoutMs: timeoutMs()
@@ -169,6 +171,23 @@ export function claimLedgerClient(
           throw new Error("Invalid occurrence mapping.")
       }
       return view
+    },
+    async worksheet(
+      base: Extract<LedgerSnapshot, { state: "current" }>,
+      format: WorksheetFormat,
+      signal: AbortSignal
+    ) {
+      const params = new URLSearchParams({
+        format,
+        artifact_version_id: version,
+        ledger_id: base.ledger_id,
+        run_id: base.run_id,
+        expected_ledger_revision: String(base.revision)
+      })
+      const text = await request("/worksheet?" + params, signal, undefined, "text")
+      if (typeof text !== "string" || !text.length) throw new Error("Worksheet unavailable.")
+      const mime = { json: "application/json", csv: "text/csv", md: "text/markdown" }
+      return new Blob([text], { type: mime[format] + ";charset=utf-8" })
     },
     async enroll(signal: AbortSignal) {
       const result = head.parse(await request("", signal, { artifact_version_id: version }))

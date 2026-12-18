@@ -9,28 +9,16 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import managed_media_db_for_owner
-from tldw_Server_API.app.core.AuthNZ.account_lock import is_security_locked
-from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ
-from tldw_Server_API.app.core.AuthNZ.rbac import user_has_permission
-from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import get_chacha_db_for_user_id
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import ResearchWorkspaceOutputJobError
-from tldw_Server_API.app.core.Research_Workspace import claim_recheck_jobs
+from tldw_Server_API.app.core.Research_Workspace import claim_evidence, claim_recheck_jobs
 
 
 async def _authorize(owner: int) -> None:
     """Revalidate durable account authority after queuing, including before publication."""
-    repo = await AuthnzUsersRepo.from_pool()
-    user = await repo.get_user_by_id(owner)
-    if (
-        not user
-        or not user.get("is_active")
-        or is_security_locked(user)
-        or user.get("deleted")
-        or not await asyncio.to_thread(user_has_permission, owner, MEDIA_READ)
-    ):
+    if not await claim_evidence.owner_can_read(owner):
         raise ResearchWorkspaceOutputJobError("claim_recheck_unavailable")
 
 

@@ -115,6 +115,13 @@ function ledgerRequest(suffix: string, query: string, method: string): boolean {
   const saved = !!version && version.length <= 512 && !/[\r\n]/.test(version)
   if (!suffix) return saved && only("artifact_version_id")
   if (!ledgerUuid.test(params.get("ledger_id") ?? "")) return false
+  if (suffix === "/worksheet") {
+    const revision = params.get("expected_ledger_revision") ?? ""
+    return saved && ledgerUuid.test(params.get("run_id") ?? "") &&
+      /^(json|csv|md)$/.test(params.get("format") ?? "") &&
+      /^(0|[1-9]\d*)$/.test(revision) && Number.isSafeInteger(Number(revision)) &&
+      only("ledger_id", "run_id", "artifact_version_id", "expected_ledger_revision", "format")
+  }
   if (first === "rechecks") return ledgerUuid.test(second) && only("ledger_id")
   const after = params.get("after") ?? "0"
   return ledgerUuid.test(first) && second === "history" && saved &&

@@ -14,6 +14,7 @@ from tldw_Server_API.app.api.v1.endpoints import workspaces
 from tldw_Server_API.app.core.Claims_Extraction import artifact_verification as verifier
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Research_Workspace import claim_evidence
 from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime  # noqa: F401
 from tldw_Server_API.tests.Research_Workspace.test_claim_review_store import VERSION, _create, _scope
 
@@ -287,7 +288,7 @@ def test_duplicate_snippet_is_document_only_and_cannot_be_approved(env):
 
 
 @pytest.mark.parametrize("env", ["sqlite", "postgres"], indirect=True)
-def test_targeted_recheck_keeps_only_untouched_decisions_and_rejects_another_attempt(env):
+def test_targeted_recheck_keeps_only_untouched_decisions_and_rejects_another_attempt(env, worksheet_access):
     from tldw_Server_API.app.core.Research_Workspace.claim_recheck_jobs import reconcile
 
     _admit(env)
@@ -313,6 +314,11 @@ def test_targeted_recheck_keeps_only_untouched_decisions_and_rejects_another_att
     assert kept["origin_run_id"] == run_id and kept["action"] == "approve"
     assert reset["action"] == "pending"
     assert kept["review_version"] == 0
+    sheet = env.client.get(ROOT + "/worksheet", params=_worksheet(view)).json()
+    carried, pending = sheet["occurrences"]
+    assert carried["origin_run_id"] == run_id and carried["origin_occurrence_id"] == first["occurrence_id"]
+    assert carried["action"] == "approve" and pending["action"] == "pending"
+    assert sheet["worksheet_status"] == "draft"
     _post(env, "/rechecks", dict(_command(view), scope="full"), 202)
     row = _acquire(env)
     result = _stage(env, row)
@@ -347,8 +353,8 @@ def test_worker_blocks_locked_or_revoked_owner_before_loading_private_inputs(mon
 
     user = {"id": 101, "is_active": True, "security_locked_at": "2026-12-17" if locked else None}
     repo = SimpleNamespace(get_user_by_id=AsyncMock(return_value=user))
-    monkeypatch.setattr(worker.AuthnzUsersRepo, "from_pool", AsyncMock(return_value=repo))
-    monkeypatch.setattr(worker, "user_has_permission", lambda uid, perm: permitted)
+    monkeypatch.setattr(claim_evidence.AuthnzUsersRepo, "from_pool", AsyncMock(return_value=repo))
+    monkeypatch.setattr(claim_evidence, "user_has_permission", lambda uid, perm: permitted)
     load = AsyncMock()
     monkeypatch.setattr(worker, "get_chacha_db_for_user_id", load)
     with pytest.raises(ResearchWorkspaceOutputJobError):
@@ -364,10 +370,10 @@ def test_worker_revalidates_owner_and_installs_from_persisted_completion(env, mo
     from tldw_Server_API.app.services import workspace_claim_recheck_worker as worker
 
     repo = SimpleNamespace(get_user_by_id=AsyncMock(return_value={"id": 101, "is_active": True}))
-    monkeypatch.setattr(worker.AuthnzUsersRepo, "from_pool", AsyncMock(return_value=repo))
+    monkeypatch.setattr(claim_evidence.AuthnzUsersRepo, "from_pool", AsyncMock(return_value=repo))
     monkeypatch.setattr(worker, "get_chacha_db_for_user_id", AsyncMock(return_value=env.db))
     monkeypatch.setattr(worker, "managed_media_db_for_owner", lambda uid: nullcontext(env.media))
-    monkeypatch.setattr(worker, "user_has_permission", lambda uid, perm: uid == 101 and perm == "media.read")
+    monkeypatch.setattr(claim_evidence, "user_has_permission", lambda uid, perm: uid == 101 and perm == "media.read")
     body, _ = _admit(env)
     row = _acquire(env)
     result = asyncio.run(worker.run_attempt(row, env.jobs))
@@ -435,7 +441,6 @@ def test_real_verifier_report_and_long_excerpt_mapping(monkeypatch):
     """Exercise the actual report and unit adapter while stubbing only the claims judge."""
     from tldw_Server_API.app.core.Claims_Extraction import claims_engine as engine
     from tldw_Server_API.app.core.RAG.rag_service.types import Document, VerificationStatus
-    from tldw_Server_API.app.core.Research_Workspace import claim_evidence
     from tldw_Server_API.app.core.Research_Workspace.artifact_generation import _table_units
     from tldw_Server_API.tests.Research_Workspace.test_claim_review_store import CARD, _inputs
 
@@ -479,3 +484,201 @@ def test_recovery_pass_uses_existing_jobs_and_never_calls_verifier_twice(env, mo
     asyncio.run(worker.recover_page(env.jobs, "default"))
     assert _status(env, body)["state"] == "installed"
     assert len(env.calls) == 1
+
+
+@pytest.fixture
+def worksheet_access(env, monkeypatch):
+    """Keep the durable permission independent of request claims, as with a cached token."""
+    from unittest.mock import AsyncMock
+
+    env.allowed = True
+    repo = SimpleNamespace(get_user_by_id=AsyncMock(return_value={"id": 101, "is_active": True}))
+    monkeypatch.setattr(claim_evidence.AuthnzUsersRepo, "from_pool", AsyncMock(return_value=repo))
+    monkeypatch.setattr(
+        claim_evidence, "user_has_permission", lambda uid, perm: uid == 101 and perm == "media.read" and env.allowed
+    )
+
+
+@pytest.fixture
+def checked_table(env, worksheet_access):
+    """Use a real installed recheck, including the recovery path."""
+    body, _ = _admit(env)
+    job = _acquire(env)
+    _complete(env, job, _stage(env, job))
+    _post(env, "/rechecks", body, 202)
+    return _snapshot(env)
+
+
+def _worksheet(view, fmt="json"):
+    params = _command(view)
+    del params["operation_id"]
+    return dict(params, format=fmt)
+
+
+@pytest.mark.parametrize("env", ["sqlite", "postgres"], indirect=True)
+def test_worksheet_private_projection_all_formats_and_unchanged_publication_gate(env, checked_table):
+    import csv
+    import io
+    import json
+
+    from tldw_Server_API.app.core.Workspaces.workspace_artifact_exports import (
+        WorkspaceArtifactExportStateError,
+        export_workspace_artifact_version,
+    )
+
+    view = checked_table
+    first, second = view["occurrences"]
+    _post(
+        env,
+        "/" + first["occurrence_id"] + "/decisions",
+        dict(_command(view), action="flag", expected_review_version=0, reason="private deliberation"),
+    )
+    latest = _snapshot(env)
+    card = env.db.workspace_store.get_workspace_artifact("real", "table")
+    expected_ranges = [{"source_id": "s", "start": 20, "end": 23}]
+    for fmt, mime in (("json", "application/json"), ("csv", "text/csv"), ("md", "text/markdown")):
+        response = env.client.get(ROOT + "/worksheet", params=_worksheet(latest, fmt))
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"].split(";")[0] == mime
+        assert response.headers["content-disposition"] == f'attachment; filename="claim-worksheet.{fmt}"'
+        assert response.headers["cache-control"] == "private, no-store"
+        assert response.headers["x-content-type-options"] == "nosniff"
+        for private in (
+            "private deliberation",
+            "private model",
+            "snippet",
+            "actor",
+            "reason",
+            "provider",
+            "policy_digest",
+            "sources_json",
+            "Observed output",
+            env.media.row["uuid"],
+        ):
+            assert private not in response.text
+        for value in (
+            "draft",
+            "current",
+            "verified",
+            "flag",
+            "pending",
+            first["occurrence_id"],
+            second["occurrence_id"],
+        ):
+            assert value in response.text.lower()
+        if fmt == "json":
+            sheet = response.json()
+            assert sheet["ledger_id"] == latest["ledger_id"] and sheet["run_id"] == latest["run_id"]
+            assert sheet["artifact_version_id"] == VERSION and sheet["revision"] == latest["revision"]
+            assert sheet["checked_units"] == sheet["expected_units"] == 2
+            assert sheet["reviewed_units"] == 1 and sheet["worksheet_status"] == "draft"
+            assert sheet["verdict"] == "grounded"
+            one, two = sheet["occurrences"]
+            assert one["unit_key"] == first["unit_key"] and one["unit_ordinal"] == 1
+            assert one["claim_id"] == "data_table:row:1:c1" and one["claim_text"] == "Output: 13%"
+            assert one["action"] == "flag" and one["machine_status"] == "verified"
+            assert one["evidence"] == expected_ranges
+            assert two["action"] == "pending" and two["unit_ordinal"] == 2
+        elif fmt == "csv":
+            records = list(csv.DictReader(io.StringIO(response.text)))
+            assert [r["occurrence_id"] for r in records] == [first["occurrence_id"], second["occurrence_id"]]
+            assert json.loads(records[0]["evidence"]) == expected_ranges
+            assert all(r["worksheet_status"] == "draft" and r["run_id"] == latest["run_id"] for r in records)
+        else:
+            assert "Output: 13%" in response.text and VERSION in response.text
+    assert latest == _snapshot(env) and len(env.calls) == 1
+    assert env.db.workspace_store.get_workspace_artifact("real", "table") == card
+    publication = env.client.post(ROOT.removesuffix("/ledger") + "/exports", json={"format": "json"})
+    assert publication.status_code == 409 and publication.json()["detail"] == "workspace_artifact_not_accepted"
+    with pytest.raises(WorkspaceArtifactExportStateError):
+        export_workspace_artifact_version(dict(card, review_state="rejected"), export_format="json")
+
+
+def test_worksheet_cannot_bootstrap_or_export_a_pending_run(env, worksheet_access):
+    query = dict(QUERY, format="md", ledger_id=str(uuid4()), run_id=str(uuid4()), expected_ledger_revision=0)
+    assert env.client.get(ROOT + "/worksheet", params=query).status_code == 404
+    assert _snapshot(env)["state"] == "uninitialized"
+    pending = _post(env, "", QUERY)
+    query.update(ledger_id=pending["ledger_id"], expected_ledger_revision=pending["revision"])
+    assert env.client.get(ROOT + "/worksheet", params=query).status_code == 409
+    assert _snapshot(env)["state"] == "pending" and not env.calls
+
+
+def test_worksheet_pins_head_and_requires_explicit_format(env, checked_table):
+    view = checked_table
+    params = _worksheet(view)
+    for key in params:
+        incomplete = params.copy()
+        del incomplete[key]
+        assert env.client.get(ROOT + "/worksheet", params=incomplete).status_code == 422
+    for change in (
+        {"include_reasons": "true"},
+        {"format": "html"},
+        {"expected_ledger_revision": -1},
+        {"run_id": "invalid"},
+    ):
+        assert env.client.get(ROOT + "/worksheet", params=params | change).status_code == 422
+    for change in ({"ledger_id": str(uuid4())}, {"run_id": str(uuid4())}, {"artifact_version_id": "other:v2"}):
+        assert env.client.get(ROOT + "/worksheet", params=params | change).status_code == 409
+    for row in view["occurrences"]:
+        _post(
+            env,
+            "/" + row["occurrence_id"] + "/decisions",
+            dict(_command(_snapshot(env)), action="approve", expected_review_version=0),
+        )
+    assert env.client.get(ROOT + "/worksheet", params=params).status_code == 409
+    sheet = env.client.get(ROOT + "/worksheet", params=_worksheet(_snapshot(env))).json()
+    assert sheet["worksheet_status"] == "reviewed" and sheet["reviewed_units"] == 2
+
+
+def test_worksheet_refuses_wrong_owner_lost_access_and_stale_evidence(env, checked_table):
+    params = _worksheet(checked_table)
+
+    def denied(code, **kwargs):
+        response = env.client.get(ROOT + "/worksheet", params=params, **kwargs)
+        assert response.status_code == code, response.text
+        assert "content-disposition" not in response.headers
+        assert "13%" not in response.text and params["run_id"] not in response.text
+
+    denied(412, headers={"X-TLDW-Expected-User-ID": "202"})
+    env.user.id = 202
+    denied(403)
+    env.user.id = 101
+    env.user.permissions.clear()
+    denied(403)
+    env.user.permissions.append("media.read")
+    env.media.row["content"] += " corrected"
+    denied(409)
+    env.media.row["owner_user_id"] = 202
+    denied(404)
+    env.media.row = None
+    denied(404)
+
+
+@pytest.mark.parametrize(("change", "code"), [("drift", 409), ("lost", 404), ("decision", 409), ("permission", 403)])
+def test_worksheet_revalidates_after_rendering_before_sending(env, checked_table, monkeypatch, change, code):
+    from tldw_Server_API.app.core.Workspaces import claim_worksheet
+
+    view = checked_table
+    render = claim_worksheet.render
+
+    def raced(*args, **kwargs):
+        result = render(*args, **kwargs)
+        if change == "lost":
+            env.media.row = None
+        elif change == "drift":
+            env.media.row["version"] += 1
+        elif change == "permission":
+            env.allowed = False
+        else:
+            _post(
+                env,
+                "/" + view["occurrences"][0]["occurrence_id"] + "/decisions",
+                dict(_command(view), action="approve", expected_review_version=0),
+            )
+        return result
+
+    monkeypatch.setattr(claim_worksheet, "render", raced)
+    response = env.client.get(ROOT + "/worksheet", params=_worksheet(view, "csv"))
+    assert response.status_code == code
+    assert "content-disposition" not in response.headers and "13%" not in response.text

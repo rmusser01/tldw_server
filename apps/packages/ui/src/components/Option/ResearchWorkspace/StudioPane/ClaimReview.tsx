@@ -83,6 +83,33 @@ export function ReviewToolbar({ review }: { review: ClaimReview }) {
           )}
         </div>
       </div>
+      {snapshot?.state === "current" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-text-muted">
+            {t("playground:ledger.worksheet", "Private worksheet")}
+          </span>
+          {(
+            [
+              ["json", "JSON"],
+              ["csv", "CSV"],
+              ["md", "Markdown"]
+            ] as const
+          ).map(([format, label]) => (
+            <button
+              key={format}
+              type="button"
+              className={button}
+              aria-label={t("playground:ledger.downloadWorksheet", "Download {{format}} worksheet", {
+                format: label
+              })}
+              disabled={busy || !!review.confirm}
+              onClick={() => review.downloadWorksheet(format)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       <div role="status" className="space-y-1">
         {snapshot?.state === "current" && (
           <p>
