@@ -273,6 +273,36 @@ describe("provider status after a provider key changes", () => {
     expect(statusReads()).toBe(2)
   })
 
+  it.each(["save", "delete", "event"])("separates pending reads across a %s", async (action) => {
+    const { TldwApiClient } = await importClient()
+    const client = new TldwApiClient()
+    await client.updateConfig({ serverUrl: "https://tldw.test", authMode: "single-user", apiKey: "k" })
+    const before = action === "delete" ? oneConfigured : noneConfigured
+    const after = action === "delete" ? noneConfigured : oneConfigured
+    let finish!: (value: typeof before) => void
+    const pending = new Promise<typeof before>((resolve) => { finish = resolve })
+    mocks.bgRequest.mockImplementationOnce(() => pending)
+    mocks.bgRequest.mockImplementation(async (request: { path: string }) =>
+      request.path === STATUS_PATH ? after : keySaved
+    )
+
+    const oldRead = client.getProvidersStatus()
+    if (action === "save") await client.upsertUserProviderKey("openai", "sk-new")
+    else if (action === "delete") await client.deleteUserProviderKey("openai")
+    else window.dispatchEvent(new CustomEvent("tldw:config-updated"))
+
+    const freshReads = [client.getProvidersStatus(), client.getProvidersStatus()]
+    try {
+      expect(statusReads()).toBe(2)
+      expect(await Promise.all(freshReads)).toEqual([after, after])
+    } finally {
+      finish(before)
+    }
+    expect(await oldRead).toEqual(after)
+    expect(await client.getProvidersStatus()).toEqual(after)
+    expect(statusReads()).toBe(2)
+  })
+
   it("keeps the cached value when saving the key fails", async () => {
     const { TldwApiClient } = await importClient()
     const client = new TldwApiClient()

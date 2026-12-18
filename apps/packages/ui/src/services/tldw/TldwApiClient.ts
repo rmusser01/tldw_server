@@ -1666,6 +1666,7 @@ let providersStatusInFlight: { revision: number; request: Promise<TldwProvidersS
 // A provider-key write changes what the status reports, so it drops the cached answer.
 const invalidateProvidersStatusCache = () => {
   providersStatusCache = null
+  providersStatusInFlight = null
 }
 // Saves that announce themselves this way, such as saveSetupProvider, change it too.
 if (typeof window !== "undefined") {
@@ -1693,6 +1694,11 @@ const getProvidersStatusCached = async (): Promise<TldwProvidersStatus> => {
   }).then(value => {
     if (revision !== getAuthConnectionRevision()) {
       throw createServicePromptScopeChangedError()
+    }
+    // A successful key change can supersede a read without changing the
+    // connection. Join the current read instead of publishing stale status.
+    if (providersStatusInFlight?.request !== request) {
+      return getProvidersStatusCached()
     }
     providersStatusCache = { at: Date.now(), revision, value }
     return value
