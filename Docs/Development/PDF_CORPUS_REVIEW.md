@@ -4,6 +4,8 @@ Run one source-scoped question set per document. Use a macOS or Linux checkout w
 
 ## Choose a panel
 
+The [claim preservation review](PDF_CLAIM_PRESERVATION_REVIEW.md) used [pdf_coverage_10.v1.json](../../Helper_Scripts/Evals/configs/pdf_coverage_10.v1.json). For a regression run replace the first `BANK` assignment below with `BANK=Helper_Scripts/Evals/configs/pdf_coverage_10.v1.json` and use honey.pdf, health.pdf, wind.pdf, water.pdf and schools.pdf. For a new held-out run choose other documents before searching. Include at least one row near a table boundary and a qualification outside the main paragraph. Check actual rows, units and footnotes in the citable passages. A match in an attribution excerpt alone cannot support a factual claim.
+
 The bank at `Helper_Scripts/Evals/configs/political_pdf_holdout.v1.json` records the source URL, file digest and question references for five public PDFs. Put copies named dnc.pdf, rnc.pdf, law.pdf, policy.pdf and report.pdf in one directory. Keep all run data outside git. The [first live review](PDF_REPEAT_REVIEW.md#five-pdf-transfer-test) used this bank on 17 December 2026. Subsequent runs on it measure regression. Freeze a different bank for another held-out assessment.
 
 ```bash

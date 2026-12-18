@@ -1231,7 +1231,10 @@ async def _review_short_overview(
     metrics = {"integrity_valid": True, "all_claims_evaluated": report.get("coverage", {}).get("complete")}
     bounds = requested_word_range(question)
     count = len(re.sub(r"\[E\d+\.\d+\.\d+\]", "", draft).split())
-    checks = {"summary_word_count": count, "summary_length_valid": not bounds or bounds[0] <= count <= bounds[1]}
+    checks: dict[str, Any] = {
+        "summary_word_count": count,
+        "summary_length_valid": not bounds or bounds[0] <= count <= bounds[1],
+    }
     cited = [key for key in extract_citation_ids(draft) if key in evidence]
     if not cited or not metrics["all_claims_evaluated"]:
         return
@@ -1267,8 +1270,8 @@ async def _review_short_overview(
         await verify(review, "verification", candidate, evidence, "brief_review")
         receipt = review["verification"]
         if verification_is_current(receipt, candidate, evidence, provider=provider, model=model):
-            complete = not brief_warnings(question, candidate, sources, [])
-            review["status"] = "supported" if complete and receipt.get("verdict") == "supported" else "needs_revision"
+            covered = not brief_warnings(question, candidate, sources, [])
+            review["status"] = "supported" if covered and receipt.get("verdict") == "supported" else "needs_revision"
     except _GENERATION_ERRORS as exc:
         review.update(status="failed", error_code=_generation_failure(exc)[0])
 

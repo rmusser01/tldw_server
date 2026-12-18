@@ -1734,6 +1734,8 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Claims/test_citation_support.py
               tldw_Server_API/tests/Claims/test_citation_support_types.py
+              tldw_Server_API/tests/Claims/test_citation_relationships.py
+              tldw_Server_API/tests/Claims/test_shared_citation_audit.py
               tldw_Server_API/tests/Claims/test_claims_dashboard_analytics.py
               tldw_Server_API/tests/Claims/test_claims_embedding_refresh_config.py
               tldw_Server_API/tests/Claims/test_claims_endpoints_api.py
@@ -1808,6 +1810,14 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_geval_judge_contract.py
               tldw_Server_API/tests/Evaluations/test_ocr_metrics.py
               tldw_Server_API/tests/Evaluations/test_claims_calibration.py
+              tldw_Server_API/tests/Evaluations/test_answer_reliability.py
+              tldw_Server_API/tests/Evaluations/test_generation_variability.py
+              tldw_Server_API/tests/Evaluations/test_paired_context_and_scope.py
+              tldw_Server_API/tests/Evaluations/test_paired_pdf_review.py
+              tldw_Server_API/tests/Evaluations/test_pdf_brief_pipeline.py
+              tldw_Server_API/tests/Evaluations/test_pdf_corpus.py
+              tldw_Server_API/tests/Evaluations/test_qa_scope_transfer.py
+              tldw_Server_API/tests/Evaluations/test_short_summary_scope.py
               tldw_Server_API/tests/Evaluations/test_political_pdf_eval_report.py
               tldw_Server_API/tests/Evaluations/test_political_pdf_eval_workflow.py
               tldw_Server_API/tests/Evaluations/test_political_pdf_footnote_regressions.py
@@ -3560,6 +3570,8 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Claims/test_citation_support.py
               tldw_Server_API/tests/Claims/test_citation_support_types.py
+              tldw_Server_API/tests/Claims/test_citation_relationships.py
+              tldw_Server_API/tests/Claims/test_shared_citation_audit.py
               tldw_Server_API/tests/Claims/test_claims_dashboard_analytics.py
               tldw_Server_API/tests/Claims/test_claims_embedding_refresh_config.py
               tldw_Server_API/tests/Claims/test_claims_endpoints_api.py
@@ -5118,6 +5130,8 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Claims/test_citation_support.py
               tldw_Server_API/tests/Claims/test_citation_support_types.py
+              tldw_Server_API/tests/Claims/test_citation_relationships.py
+              tldw_Server_API/tests/Claims/test_shared_citation_audit.py
               tldw_Server_API/tests/Claims/test_claims_dashboard_analytics.py
               tldw_Server_API/tests/Claims/test_claims_embedding_refresh_config.py
               tldw_Server_API/tests/Claims/test_claims_endpoints_api.py
