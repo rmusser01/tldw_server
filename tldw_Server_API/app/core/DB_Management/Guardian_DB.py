@@ -469,8 +469,15 @@ class GuardianDB:
         current = _file_stamp(self.db_path)
         if original is None or current is None or current[:2] != original[:2]:
             raise sqlite3.OperationalError("Guardian database changed during initialization")
-        state.main = current
-        state.wal = _file_stamp(wal_path)
+        if signature is None:
+            return
+        # Sample both stamps before verifying the migrated catalog. A concurrent
+        # schema change must not pair fresh stamps with an obsolete signature.
+        current_wal = _file_stamp(wal_path)
+        with closing(self._connect()) as conn:
+            if _schema_signature(conn) != signature:
+                raise sqlite3.OperationalError("Guardian schema changed during initialization")
+        state.main, state.wal = current, current_wal
         state.signature = signature
 
     def _connect(self) -> sqlite3.Connection:

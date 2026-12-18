@@ -163,3 +163,19 @@ def test_swap_before_readiness_publication_does_not_mark_replacement_ready(tmp_p
     with pytest.raises(sqlite3.OperationalError, match="changed during"):
         ReplaceAfterMigration(str(path))
     assert GuardianDB(str(path)).list_activation_runs("home") == []
+
+
+def test_schema_change_after_migration_cannot_publish_stale_readiness(tmp_path):
+    """The next opener must repair a table removed before stamps are cached."""
+    path = str(tmp_path / "changed.db")
+
+    class ChangeAfterMigration(GuardianDB):
+        def _migrate_schema(self) -> bytes | None:
+            signature = super()._migrate_schema()
+            with closing(self._connect()) as writer:
+                writer.execute("DROP TABLE guardian_relationships")
+            return signature
+
+    with pytest.raises(sqlite3.OperationalError, match="schema changed during"):
+        ChangeAfterMigration(path)
+    assert GuardianDB(path).get_relationships_for_guardian("parent") == []
