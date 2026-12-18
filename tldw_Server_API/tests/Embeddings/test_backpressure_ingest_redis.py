@@ -188,3 +188,41 @@ async def test_legacy_stream_id_decoding(identifier):
             await bp.ingest_pressure._legacy_suffix(client, "work", "0-0", 1)
     else:
         assert await bp.ingest_pressure._legacy_suffix(client, "work", "0-0", 1) == (1, "42-9")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["pending", "age", "timeout", "legacy"])
+async def test_partial_probe_preserves_admission_depth_without_charging_quota(admission, monkeypatch, failure):
+    """A failed follow-up cannot erase work already counted by Redis."""
+    from redis.exceptions import ResponseError
+    from redis.exceptions import TimeoutError as RedisTimeout
+
+    _, check = admission
+    client = Redis()
+    queues = SimpleNamespace(streams={"storage": "items"}, groups={"storage": "writers"})
+    monkeypatch.setattr(bp.ingest_pressure, "load_queues", lambda: queues)
+    monkeypatch.setattr(bp, "_get_redis_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(bp, "ensure_async_client_closed", AsyncMock())
+    limit = 130 if failure == "legacy" else 3
+    monkeypatch.setattr(bp, "_bp_limits", lambda: (limit, 300))
+    state = {"name": "writers", "pending": 3, "lag": 0, "last-delivered-id": "1-0"}
+    second = [ResponseError("pending unavailable")]
+    if failure == "age":
+        state.update(pending=0, lag=3)
+        second = [ResponseError("age unavailable")]
+    elif failure == "timeout":
+        state.update(pending=1, lag=2)
+        second = RedisTimeout()
+    elif failure == "legacy":
+        state.update(pending=1, lag=None)
+        second = [{"pending": 1, "min": None}]
+        monkeypatch.setattr(client, "xrevrange", AsyncMock(return_value=[("200-0", {})]))
+        page = [(f"{index}-0", {}) for index in range(2, 130)]
+        monkeypatch.setattr(client, "xrange", AsyncMock(side_effect=[page, RedisTimeout()]))
+    execute = AsyncMock(side_effect=[[[state]], second, [1, True]])
+    monkeypatch.setattr(Pipeline, "execute", execute)
+    with pytest.raises(HTTPException) as error:
+        await check()
+    assert error.value.status_code == 429
+    assert error.value.detail == "Backpressure: queue overload"
+    assert execute.await_count == 2

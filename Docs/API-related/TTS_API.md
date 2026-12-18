@@ -101,7 +101,7 @@ OpenRouter's official speech catalog, and is a published top-provider rate,
 not a guarantee of the final bill or the rate on other routes. A live quote
 is ranked only when the row has a valid prompt rate, explicit zero completion,
 and no extra pricing fields. See the
-[setup guide](../STT-TTS/TTS-SETUP-GUIDE.md#compare-speech-rates) for
+[setup guide](https://github.com/rmusser01/tldw_server/blob/dev/Docs/STT-TTS/TTS-SETUP-GUIDE.md#compare-speech-rates) for
 administrator overrides.
 
 For explicit gateway synthesis, successful responses include:
@@ -332,6 +332,10 @@ Streaming variant (Python):
     - `disable_phoneme_overrides`: boolean kill-switch for this request
     - `phoneme_overrides_enabled`: explicit on/off flag (overrides provider default)
   - Runtime precedence for Kokoro overrides: `request > provider > global`.
+  - Kokoro matches terms against the original input, ignoring case and requiring word boundaries unless `boundary` is false.
+    Longer terms win overlaps. Equal-length ties follow merged rule order.
+    A pronunciation is emitted once as a literal. For example, mapping `Kokoro` to `ko` and `ko` to `kə` turns
+    `Kokoro ko` into `[[ko]] [[kə]]`.
 
   ———
 

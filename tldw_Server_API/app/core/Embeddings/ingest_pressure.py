@@ -36,7 +36,11 @@ def _stream_id(value: str | bytes | None) -> str:
 
 async def _legacy_suffix(client: Redis, stream: str, after: str, remaining: int) -> tuple[int, str | None]:
     """Redis 6 and trimmed streams can lack lag. Never chase a moving tail."""
-    tail = await client.xrevrange(stream, count=1)
+    try:
+        tail = await client.xrevrange(stream, count=1)
+    except (RedisError, OSError) as exc:
+        logger.debug("Ingest queue tail unavailable ({})", type(exc).__name__)
+        return 0, None
     if not tail:
         return 0, None
     upper = _stream_id(tail[0][0])
@@ -44,7 +48,11 @@ async def _legacy_suffix(client: Redis, stream: str, after: str, remaining: int)
     first = None
     while after != upper and total < remaining:
         size = min(128, remaining - total)
-        page = await client.xrange(stream, min=next_stream_id(after), max=upper, count=size)
+        try:
+            page = await client.xrange(stream, min=next_stream_id(after), max=upper, count=size)
+        except (RedisError, OSError) as exc:
+            logger.debug("Partial ingest queue count ({})", type(exc).__name__)
+            break
         if not page:
             break
         first = first or _stream_id(page[0][0])
@@ -62,9 +70,10 @@ async def _measure(client: Redis, probe: _Probe, replies: list[Any], stop_at: in
     unread = probe.lag
     if probe.summary is not None:
         result = replies[probe.summary]
-        if isinstance(result, RedisError):
-            raise result
-        if probe.after is None:
+        if isinstance(result, (RedisError, OSError)):
+            # XINFO already counted pending deliveries even when XPENDING fails.
+            logger.debug("Ingest queue summary unavailable ({})", type(result).__name__)
+        elif probe.after is None:
             unread = int(result)
         else:
             pending = min(pending, int(result["pending"]))
@@ -74,9 +83,9 @@ async def _measure(client: Redis, probe: _Probe, replies: list[Any], stop_at: in
         oldest = oldest or first
     if probe.first is not None and not oldest:
         rows = replies[probe.first]
-        if isinstance(rows, RedisError):
-            raise rows
-        if rows:
+        if isinstance(rows, (RedisError, OSError)):
+            logger.debug("Ingest queue age unavailable ({})", type(rows).__name__)
+        elif rows:
             oldest = _stream_id(rows[0][0])
     return pending + (unread or 0), oldest
 
@@ -120,7 +129,12 @@ async def orchestrator_depth_and_age(client: Redis, *, stop_at: int) -> tuple[in
             if probe.lag:
                 probe.first = len(pipe)
                 pipe.xrange(stream, min=next_stream_id(probe.after), count=1)
-        replies = await pipe.execute(raise_on_error=False) if len(pipe) else []
+        count = len(pipe)
+        try:
+            replies = await pipe.execute(raise_on_error=False) if count else []
+        except (RedisError, OSError) as exc:
+            # Keep the first batch's group counts when all dependent reads fail.
+            replies = [exc] * count
 
     depth, age = 0, 0.0
     now = time.time()

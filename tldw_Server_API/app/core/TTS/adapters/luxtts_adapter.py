@@ -28,6 +28,7 @@ from ..tts_exceptions import (
 )
 from ..tts_validation import validate_tts_request
 from ..utils import hold_tts_engine, parse_bool, tts_model_load_lock
+from ..waveform_streamer import stream_audio_chunks
 
 #
 # Local Imports
@@ -543,11 +544,9 @@ class LuxTTSAdapter(TTSAdapter):
             try:
                 for start in range(0, len(audio_i16), chunk_samples):
                     chunk = audio_i16[start:start + chunk_samples]
-                    data = writer.write_chunk(chunk)
-                    if data:
+                    async for data in stream_audio_chunks(writer, chunk):
                         yield data
-                final_bytes = writer.write_chunk(finalize=True)
-                if final_bytes:
+                async for final_bytes in stream_audio_chunks(writer, finalize=True):
                     yield final_bytes
             except Exception as exc:
                 logger.error(
