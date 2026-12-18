@@ -34,6 +34,17 @@ def test_plain_brief_uses_shorter_sentences_without_requiring_initials(audience)
     assert spans == [{"id": "P1", "start_char": 0, "end_char": len(source), "text": source}]
 
 
+def test_saved_overview_combines_sentence_budget_with_source_qualifications() -> None:
+    """Saved evidence needs the same audience constraints alongside the newer claim rules."""
+    prompt = build_section_overview_instruction(
+        "summary", "Summarize the permit conditions in 90–150 words for beginners.", {"selected_sections": 1}
+    )
+    assert prompt.count("Plan 6 sentences of 15–22 prose words each") == 1
+    assert "avoid unexplained abbreviations" in prompt
+    assert "Keep passive clauses passive if no actor is named" in prompt
+    assert "precise situation that triggers it and what changes then" in prompt
+
+
 def test_plain_language_direction_survives_an_explicit_sentence_limit():
     instruction = "Explain this in plain English in three sentences, 80 to 130 words."
     prompt, _ = build_section_extraction_prompt("River", instruction, "Water levels.", focused_qa=True)

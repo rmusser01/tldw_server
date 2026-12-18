@@ -110,7 +110,8 @@ def test_only_exact_terminal_citation_echoes_can_be_removed(claim, labels, expec
     assert without_echoed_passages(claim, labels) == expected
 
 
-def test_runner_preserves_prose_and_projects_each_bound_id_once(tmp_path):
+@pytest.mark.parametrize("stage", ["qa", "qa_repair"])
+def test_runner_preserves_prose_and_projects_each_bound_id_once(tmp_path, stage: str) -> None:
     from Helper_Scripts.Evals.run_political_pdf_eval import Runner
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import local_citation_gaps
 
@@ -132,10 +133,12 @@ def test_runner_preserves_prose_and_projects_each_bound_id_once(tmp_path):
         def answer_locators(self, passages):
             return {"evidence": passages}
 
-        def request(self, *args, body, **kwargs):
+        def request(self, operation, verification_stage, *args, body, **kwargs):
+            assert verification_stage == f"{stage}_verification"
+            assert operation == f"{verification_stage.replace('_', '-')}:demo:a:retrieved"
             return body
 
-    answer = {"case_id": "a", "context": "retrieved", "model_key": "demo", "request_path": "request.json"}
+    answer = {"stage": stage, "case_id": "a", "context": "retrieved", "model_key": "demo", "request_path": "request.json"}
     submitted = Runner.verify_answer(Capture(), answer, {"key": "demo", "provider": "demo", "model": "test"})
     text = submitted["text"]
     assert text.startswith(summary + "\n\n")

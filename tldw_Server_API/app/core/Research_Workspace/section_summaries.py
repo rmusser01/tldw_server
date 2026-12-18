@@ -213,10 +213,9 @@ def build_section_overview_instruction(artifact_type: str, summary_instruction: 
         bounds = requested_word_range(summary_instruction)
         if not bounds:
             length += "Unless a different length is requested, use 120–200 words in total. "
+        length += brief_plan(bounds, instruction=summary_instruction)
         if brief_requested(summary_instruction):
             length += writing_rules(summary_instruction) + " "
-        else:
-            length += brief_plan(bounds, instruction=summary_instruction)
     return (
         ("Compare positions, agreements and disagreements" if artifact_type == "compare_sources" else "Synthesize the completed selected sections")
         + ". " + summary_instruction
