@@ -461,53 +461,53 @@ describe("schemaToConfigFields", () => {
     expect(byKey.run_ids.type).toBe("multiselect")
     expect(byKey.item_ids.type).toBe("multiselect")
   })
+})
 
-  describe("palette", () => {
-    const registry = buildStepRegistry(
-      [
-        ...new Set([
-          ...Object.keys(BASE_STEP_REGISTRY),
-          ...Object.keys(CATEGORY_OVERRIDES)
-        ])
-      ].map((name) => ({ name })) as any
-    )
-    const paletteSteps = getCategorizedSteps(registry).flatMap((c) => c.steps)
-    const node = (id: string, stepType: string) => ({
-      id,
-      type: stepType,
-      position: { x: 0, y: 0 },
-      data: { label: stepType, stepType, config: {} }
-    })
+describe("palette", () => {
+  const registry = buildStepRegistry(
+    [
+      ...new Set([
+        ...Object.keys(BASE_STEP_REGISTRY),
+        ...Object.keys(CATEGORY_OVERRIDES)
+      ])
+    ].map((name) => ({ name }))
+  )
+  const paletteSteps = getCategorizedSteps(registry).flatMap((c) => c.steps)
+  const node = (id: string, stepType: string) => ({
+    id,
+    type: stepType,
+    position: { x: 0, y: 0 },
+    data: { label: stepType, stepType, config: {} }
+  })
 
-    it("every palette step connects Start to End and compiles", () => {
-      for (const step of paletteSteps) {
-        const nodes: any[] = [node("start", "start"), node("s", step.type), node("end", "end")]
-        const input = step.inputs.find((p) => p.dataType !== "control")
-        const output = step.outputs.find((p) => p.dataType !== "control")
-        const edges = [
-          { id: "e1", source: "start", target: "s", sourceHandle: "output", targetHandle: input?.id ?? null },
-          { id: "e2", source: "s", target: "end", sourceHandle: output?.id ?? null, targetHandle: "input" }
-        ]
-        for (const e of edges) {
-          expect(validateWorkflowConnection(e, nodes, registry).valid, step.type).toBe(true)
-        }
-        expect(
-          () => compileWorkflowCanvas({ name: "t", description: "", nodes, edges } as any),
-          step.type
-        ).not.toThrow()
+  it("every palette step connects Start to End and compiles", () => {
+    for (const step of paletteSteps) {
+      const nodes: any[] = [node("start", "start"), node("s", step.type), node("end", "end")]
+      const input = step.inputs.find((p) => p.dataType !== "control")
+      const output = step.outputs.find((p) => p.dataType !== "control")
+      const edges = [
+        { id: "e1", source: "start", target: "s", sourceHandle: "output", targetHandle: input?.id ?? null },
+        { id: "e2", source: "s", target: "end", sourceHandle: output?.id ?? null, targetHandle: "input" }
+      ]
+      for (const e of edges) {
+        expect(validateWorkflowConnection(e, nodes, registry).valid, step.type).toBe(true)
       }
-    })
+      expect(
+        () => compileWorkflowCanvas({ name: "t", description: "", nodes, edges } as any),
+        step.type
+      ).not.toThrow()
+    }
+  })
 
-    it("hides steps whose outputs are control-only", () => {
-      const types = paletteSteps.map((s) => s.type)
-      for (const hidden of ["branch", "acp_stage", "retry", "cache_result", "checkpoint", "workflow_call"]) {
-        expect(types).not.toContain(hidden)
-      }
-    })
+  it("hides steps whose outputs are control-only", () => {
+    const types = paletteSteps.map((s) => s.type)
+    for (const hidden of ["branch", "acp_stage", "retry", "cache_result", "checkpoint", "workflow_call"]) {
+      expect(types).not.toContain(hidden)
+    }
+  })
 
-    it("keeps hidden steps resolvable for saved canvases", () => {
-      expect(getStepMetadata("branch", registry)?.label).toBe("Branch")
-      expect(getStepMetadata("retry", registry)?.outputs.length).toBeGreaterThan(0)
-    })
+  it("keeps hidden steps resolvable for saved canvases", () => {
+    expect(getStepMetadata("branch", registry)?.label).toBe("Branch")
+    expect(getStepMetadata("retry", registry)?.outputs.length).toBeGreaterThan(0)
   })
 })

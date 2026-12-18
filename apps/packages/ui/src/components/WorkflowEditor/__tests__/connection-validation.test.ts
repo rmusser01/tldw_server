@@ -142,28 +142,30 @@ describe("validateWorkflowConnection", () => {
     })
 
     it("orients a drag that starts on an input", () => {
-      const nodes2 = [makeNode("n1", "src_string"), makeNode("n3", "src_audio")]
       const reg = {
         ...customRegistry,
         src_audio: {
           ...customRegistry.src_string,
           type: "src_audio",
-          outputs: [{ id: "out", label: "Out", dataType: "audio" as const }]
+          label: "Audio Source",
+          outputs: [{ id: "out", label: "Audio Out", dataType: "audio" as const }]
         },
         dst_string: {
           ...customRegistry.dst_audio,
           type: "dst_string",
-          inputs: [{ id: "in", label: "In", dataType: "string" as const, required: true }]
+          label: "String Target",
+          inputs: [{ id: "in", label: "String In", dataType: "string" as const, required: true }]
         }
       }
-      const nodes3 = [makeNode("t", "dst_string"), nodes2[1]]
+      const stringTarget = makeNode("t", "dst_string")
+      const audioSource = makeNode("a", "src_audio")
       expect(
         refusedDragReason(
-          { fromNode: nodes3[0], fromHandle: handle("target", "in"), toNode: nodes3[1], toHandle: handle("source", "out") },
-          nodes3,
+          { fromNode: stringTarget, fromHandle: handle("target", "in"), toNode: audioSource, toHandle: handle("source", "out") },
+          [stringTarget, audioSource],
           reg
         )
-      ).toContain("Port type mismatch")
+      ).toBe('Port type mismatch: "Audio Out" outputs audio, but "String In" expects string.')
     })
 
     it("returns null when there is no target", () => {

@@ -87,7 +87,6 @@ export const validateWorkflowConnection = (
   return { valid: true }
 }
 
-
 type DragEnd = {
   fromNode: { id: string } | null
   fromHandle: { id?: string | null; type: "source" | "target" } | null
