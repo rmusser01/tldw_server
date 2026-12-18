@@ -868,7 +868,7 @@ async def test_index_tts_generation_keeps_engine_until_worker_returns(first_stre
 
 @pytest.mark.asyncio
 @CANCEL_MODES
-async def test_index_tts_late_pull_failure_after_disconnect_is_observed(monkeypatch, via_anyio_scope):
+async def test_index_tts_late_pull_failure_after_disconnect_is_observed(via_anyio_scope):
     """A late next() error cannot escape the disconnected request or strand the next stream."""
     from tldw_Server_API.app.core.TTS.adapters.index_tts_adapter import IndexTTS2Adapter
 
@@ -883,7 +883,6 @@ async def test_index_tts_late_pull_failure_after_disconnect_is_observed(monkeypa
             raise RuntimeError("late worker failure")
 
     adapter._engine = types.SimpleNamespace(infer=infer)
-    monkeypatch.setattr(adapter, "_convert_stream_chunk", lambda *args: b"pcm")
 
     async def call():
         response = await adapter.generate(TTSRequest(
