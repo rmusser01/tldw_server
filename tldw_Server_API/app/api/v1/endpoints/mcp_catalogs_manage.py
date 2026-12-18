@@ -8,6 +8,7 @@ within their scope. Admins also permitted.
 from __future__ import annotations
 
 from sqlite3 import Error as SQLiteError
+from typing import Any
 
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException
@@ -43,11 +44,14 @@ _CATALOG_PAGE_SIZE = 1000
 _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
 
 
-def _is_manager(role: str | None) -> bool:
-    if not role:
-        return False
-    r = str(role).lower()
-    return r in {"owner", "admin", "lead"}
+def _is_active_manager(member: dict[str, Any] | None, user_id: int) -> bool:
+    """Require the caller's own active membership before trusting a scoped role."""
+    return (
+        member is not None
+        and int(member["user_id"]) == user_id
+        and str(member.get("status") or "").strip().lower() == "active"
+        and str(member.get("role") or "").lower() in {"owner", "admin", "lead"}
+    )
 
 
 def _is_admin_principal(principal: AuthPrincipal) -> bool:
@@ -69,7 +73,7 @@ async def _require_org_manager(principal: AuthPrincipal, org_id: int) -> None:
     try:
         uid = int(principal.user_id)
         member = await _orgs_teams.get_org_member(org_id=org_id, user_id=uid)
-        if member and int(member["user_id"]) == uid and _is_manager(member.get("role")):
+        if _is_active_manager(member, uid):
             return
     except _MEMBERSHIP_ERRORS:
         logger.debug("Org manager check failed")
@@ -85,7 +89,7 @@ async def _require_team_manager(principal: AuthPrincipal, team_id: int) -> None:
     try:
         uid = int(principal.user_id)
         member = await _orgs_teams.get_team_member(team_id=team_id, user_id=uid)
-        if member and int(member["user_id"]) == uid and _is_manager(member.get("role")):
+        if _is_active_manager(member, uid):
             return
     except _MEMBERSHIP_ERRORS:
         logger.debug("Team manager check failed")

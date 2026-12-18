@@ -117,6 +117,21 @@ async def test_catalog_routes_read_only_the_callers_membership(
             assert (await client.post(path, json={"name": "Docs"})).status_code == 201
             lookup.assert_awaited_once_with(7, 1)
 
+            update = (
+                "UPDATE org_members SET status=? WHERE org_id=7 AND user_id=1"
+                if scope == "org"
+                else "UPDATE team_members SET status=? WHERE team_id=7 AND user_id=1"
+            )
+            for status in ("inactive", "pending", "suspended", "", None):
+                await conn.execute(update, (status,))
+                await conn.commit()
+                denied = await client.get(path)
+                assert denied.status_code == 403
+                assert denied.json()["detail"] == f"{scope.title()} manager role required"
+                assert (await client.post(path, json={"name": "Docs"})).status_code == 403
+            admin_tool_catalog_service.create_tool_catalog.assert_awaited_once()
+            admin_tool_catalog_service.list_tool_catalogs.assert_awaited_once()
+
             principal = _principal(user_id=1001)
             lookup.reset_mock()
             assert (await client.get(path)).status_code == 403
@@ -200,7 +215,7 @@ async def test_require_team_manager_allows_lead_member(
     async def _fake_team_member(team_id: int, user_id: int) -> dict[str, Any]:
         assert team_id == 88
         assert user_id == 42
-        return {"user_id": user_id, "role": "lead"}
+        return {"user_id": user_id, "role": "lead", "status": "active"}
 
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.get_team_member", _fake_team_member)
 
@@ -217,7 +232,7 @@ async def test_require_team_manager_denies_non_manager_member(
     async def _fake_team_member(team_id: int, user_id: int) -> dict[str, Any]:
         assert team_id == 3
         assert user_id == 42
-        return {"user_id": user_id, "role": "member"}
+        return {"user_id": user_id, "role": "member", "status": "active"}
 
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.get_team_member", _fake_team_member)
 
