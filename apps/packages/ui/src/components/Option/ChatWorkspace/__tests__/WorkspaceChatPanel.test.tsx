@@ -87,6 +87,7 @@ vi.mock("@/components/Common/Playground/Message", () => ({
     conversationInstanceId: string
     message: string
     headingOffset?: number
+    activeVariantIndex?: number
     isBot?: boolean
     role?: "user" | "assistant" | "system"
     sources?: unknown[]
@@ -105,6 +106,7 @@ vi.mock("@/components/Common/Playground/Message", () => ({
       data-testid="workspace-panel-message"
       data-conversation-instance-id={props.conversationInstanceId}
       data-heading-offset={props.headingOffset}
+      data-active-variant={props.activeVariantIndex}
       data-message-role={props.role}
       data-citation-sources={JSON.stringify(props.sources)}
       data-hide-source-actions={props.hideSourceActions}
@@ -302,13 +304,14 @@ describe("WorkspaceChatPanel", () => {
     expect(log.scrollTo).not.toHaveBeenCalled()
   })
 
-  it("forwards a one-level heading offset to workspace transcript messages", () => {
+  it("forwards the active reply variant and heading offset to workspace transcript messages", () => {
     chatHookState.value.messages = [{
-      id: "assistant-heading", isBot: true, role: "assistant", message: "# Model response"
+      id: "assistant-heading", isBot: true, role: "assistant", message: "# Model response", activeVariantIndex: 2
     }] as UseMessageOptionState["messages"]
     render(<WorkspaceChatPanel workspaceId="workspace-1" stagedSources={[]}
       backendAvailable onClearStagedSources={vi.fn()} />)
     expect(screen.getByTestId("workspace-panel-message")).toHaveAttribute("data-heading-offset", "1")
+    expect(screen.getByTestId("workspace-panel-message")).toHaveAttribute("data-active-variant", "2")
   })
 
   it("forwards existing RAG citation sources without projecting away metadata", () => {

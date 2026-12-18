@@ -497,6 +497,20 @@ describe("PlaygroundMessage error recovery integration", () => {
     expect(announcer.textContent?.trim()).toBe("Response complete")
   })
 
+  it.each([true, false])("keeps a restored reply silent after cancelling regeneration (restored while streaming: %s)", restoredWhileStreaming => {
+    const view = render(<TranscriptReply streaming message="▋" variant={2} />)
+    const announcer = screen.getByTestId("chat-reply-announcer")
+    if (restoredWhileStreaming) {
+      view.rerender(<TranscriptReply streaming message="Saved answer" variant={1} />)
+    }
+    view.rerender(<TranscriptReply streaming={false} message="Saved answer" variant={1} />)
+    expect(announcer).toBeEmptyDOMElement()
+
+    view.rerender(<TranscriptReply streaming message="▋" variant={2} />)
+    view.rerender(<TranscriptReply streaming={false} message="New answer" variant={2} />)
+    expect(announcer.textContent).toBe("Response complete")
+  })
+
   it("announces a continuation that finishes on the same reply and variant", () => {
     const view = render(<TranscriptReply streaming message="First part" />)
     view.rerender(<TranscriptReply streaming={false} message="First part" />)

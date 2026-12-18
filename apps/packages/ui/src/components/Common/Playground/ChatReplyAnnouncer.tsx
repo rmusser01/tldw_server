@@ -31,7 +31,7 @@ export function useChatReplyCompletion({
   successful: boolean
 }) {
   const instanceId = React.useId()
-  const startedReply = React.useRef<string | null>(null)
+  const startedReply = React.useRef<{ replyId: string; variant: number } | null>(null)
   const sequence = React.useRef(0)
   const [completion, setCompletion] = React.useState<{
     replyId: string
@@ -41,15 +41,15 @@ export function useChatReplyCompletion({
 
   React.useEffect(() => {
     if (replyId !== null && generating) {
-      // A view change while generation is active cannot give it a new owner.
-      startedReply.current ??= replyId
+      // Cancelling regeneration can restore an older variant under the same reply ID.
+      startedReply.current ??= { replyId, variant }
       setCompletion(null)
       return
     }
 
     const originalReply = startedReply.current
     startedReply.current = null
-    if (replyId === null || originalReply !== replyId || !successful) {
+    if (originalReply?.replyId !== replyId || originalReply.variant !== variant || !successful) {
       setCompletion(null)
       return
     }

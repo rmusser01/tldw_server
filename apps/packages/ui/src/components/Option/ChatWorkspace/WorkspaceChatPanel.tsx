@@ -846,6 +846,7 @@ export const WorkspaceChatPanel = ({
                     createdAt={message?.createdAt}
                     metadataExtra={message?.metadataExtra}
                     generationInfo={message?.generationInfo}
+                    activeVariantIndex={message.activeVariantIndex}
                     scope={scope}
                     recoveryActions={message.id === failedTurn?.assistantMessageId ? recoveryActions : []}
                     dynamicUISurface="workspace"
