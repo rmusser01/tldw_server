@@ -1929,31 +1929,23 @@ class WorkflowEngine:
         step_cfg: dict[str, Any],
         context: dict[str, Any],
     ) -> str | None:
-        """Resolve assigned_to_user_id for human steps, applying templates if needed."""
+        """Resolve the approver of a human step; an unresolved one is the run's user."""
         if step_type not in {"wait_for_human", "wait_for_approval"}:
             return None
         raw = step_cfg.get("assigned_to_user_id")
-        if raw is None:
-            return None
-        if isinstance(raw, bool):
-            return None
-        if isinstance(raw, (int, float)):
-            try:
-                return str(int(raw))
-            except _WF_NONCRITICAL_EXCEPTIONS:
-                return str(raw)
-        if isinstance(raw, str):
+        resolved: str | None = None
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            resolved = str(int(raw))
+        elif isinstance(raw, str):
             try:
                 from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
-                rendered = apply_template_to_string(raw, context) or raw
+                resolved = str(apply_template_to_string(raw, context) or "").strip() or None
             except _WF_NONCRITICAL_EXCEPTIONS:
-                rendered = raw
-            rendered = str(rendered).strip()
-            return rendered or None
-        try:
-            return str(raw)
-        except _WF_NONCRITICAL_EXCEPTIONS:
-            return None
+                resolved = None
+        if resolved:
+            return resolved
+        starter = context.get("user_id")
+        return str(starter) if starter else None
 
     def _schedule_human_timeout(
         self,

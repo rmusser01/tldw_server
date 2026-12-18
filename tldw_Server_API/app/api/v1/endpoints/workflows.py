@@ -920,7 +920,6 @@ def _validate_definition_payload(defn: dict[str, Any]) -> None:
                 "form_schema": {"type": "object"},
                 "timeout_seconds": {"type": "integer", "minimum": 1},
             },
-            "required": ["assigned_to_user_id"],
             "additionalProperties": True,
         },
         "wait_for_approval": {
@@ -930,7 +929,6 @@ def _validate_definition_payload(defn: dict[str, Any]) -> None:
                 "assigned_to_user_id": {"type": ["string", "integer"]},
                 "timeout_seconds": {"type": "integer", "minimum": 1},
             },
-            "required": ["assigned_to_user_id"],
             "additionalProperties": True,
         },
     }
@@ -948,12 +946,6 @@ def _validate_definition_payload(defn: dict[str, Any]) -> None:
             raise HTTPException(status_code=422, detail="Invalid step config JSON") from None
         if cfg_bytes > MAX_STEP_CONFIG_BYTES:
             raise HTTPException(status_code=413, detail=f"Step '{sid}' config too large")
-        if t in {"wait_for_human", "wait_for_approval"}:
-            assigned = cfg.get("assigned_to_user_id")
-            if assigned is None:
-                raise HTTPException(status_code=422, detail=f"Step '{sid}' requires assigned_to_user_id")
-            if isinstance(assigned, str) and not assigned.strip():
-                raise HTTPException(status_code=422, detail=f"Step '{sid}' requires assigned_to_user_id")
         if t == "llm":
             has_prompt = bool(cfg.get("prompt") or cfg.get("input") or cfg.get("template"))
             has_messages = bool(cfg.get("messages") or cfg.get("messages_payload"))
@@ -3846,9 +3838,11 @@ async def list_step_types():
             "type": "object",
             "properties": {
                 "instructions": {"type": "string"},
-                "assigned_to_user_id": {"type": ["string","integer"]}
+                "assigned_to_user_id": {
+                    "type": ["string","integer"],
+                    "description": "Who can approve. Leave empty to assign the person who starts the run.",
+                }
             },
-            "required": ["assigned_to_user_id"],
             "additionalProperties": True,
             "example": {"instructions": "Review the summary and approve.", "assigned_to_user_id": 1},
             "min_engine_version": "0.1.3"
@@ -3857,9 +3851,11 @@ async def list_step_types():
             "type": "object",
             "properties": {
                 "instructions": {"type": "string"},
-                "assigned_to_user_id": {"type": ["string","integer"]}
+                "assigned_to_user_id": {
+                    "type": ["string","integer"],
+                    "description": "Who can approve. Leave empty to assign the person who starts the run.",
+                }
             },
-            "required": ["assigned_to_user_id"],
             "additionalProperties": True,
             "example": {"instructions": "Await approval.", "assigned_to_user_id": 1},
             "min_engine_version": "0.1.3"
