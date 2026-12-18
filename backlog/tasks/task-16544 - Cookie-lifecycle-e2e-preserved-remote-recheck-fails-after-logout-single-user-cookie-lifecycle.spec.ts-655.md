@@ -1,5 +1,5 @@
 ---
-id: TASK-16533
+id: TASK-16544
 title: 'Cookie lifecycle e2e: preserved-remote recheck fails after logout (single-user-cookie-lifecycle.spec.ts:655)'
 status: To Do
 labels:
@@ -32,6 +32,7 @@ Candidate 2: checkOnce's quickstart rewrite replaces the preserved manual server
 Candidate 3: under heavy machine load the probe fires after the 15 s poll (the probe's own fetch timeout is 10 s).
 History: the step was added 2026-07-12 (dd61c4493067). Later changes on that path: dca4653ce90 (generation-guarded loadConfig), fd907edee80 (useSession branch in testConnection), 1c50e2b79ef (query-client replacement on account changes). The config-service extraction ff3051d21a6 (PR #4629) preserves behaviour on the traced paths, and the failure reproduces on dev without it.
 Candidate fixes once the cause is confirmed: probe the configured server instead of the raw form draft; exempt non-cookie manual configs from the quickstart rewrite; or make the spec await the probe instead of racing a fixed poll.
+PR #5832 now holds TASK-16533 and its RPG subtasks. Renumbered the unrelated cookie lifecycle follow-up for #5845. Its scope, open status and acceptance criteria are unchanged.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
