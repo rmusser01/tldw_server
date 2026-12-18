@@ -30,6 +30,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.health import probe_chacha_co
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
     chacha_operation,
     current_operation_holds_connection,
+    operation_handle,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.Utils.app_services import app_services
@@ -486,6 +487,16 @@ class ChaChaRuntimeManager:
         """Return a cached owner database or serialize and publish its initialization."""
         if self.shutting_down:
             raise ChaChaRuntimeUnavailableError(_CHACHA_SHUTDOWN_INIT_ERROR_DETAIL)
+        pinned: CharactersRAGDB | None = operation_handle(self, key)
+        if pinned is not None:
+            return pinned
+        instance = await self._resolve_db(key, factory, user_id=user_id)
+        if getattr(instance, "backend_type", None) == BackendType.POSTGRESQL:
+            instance = operation_handle(self, key, instance)
+        return instance
+
+    async def _resolve_db(self, key: str, factory: Callable[[], CharactersRAGDB], *, user_id: int) -> CharactersRAGDB:
+        """Resolve the process cache independently of each operation's handle lifetime."""
         with self._cache_lock:
             db_instance = self._instances.get(key)
         if db_instance:

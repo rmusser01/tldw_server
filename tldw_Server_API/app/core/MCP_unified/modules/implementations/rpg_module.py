@@ -587,7 +587,8 @@ class RPGModule(BaseModule):
         try:
             db = CharactersRAGDB(
                 db_path=str(db_paths["chacha"]),
-                client_id=f"mcp_rpg_{self.config.name}",
+                client_id=str(owner_user_id),
+                owner_user_id=str(owner_user_id),
             )
             closeables.append(db)
             if media_path:

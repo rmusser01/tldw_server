@@ -564,6 +564,53 @@ def test_http_caller_keeps_pending_write_until_explicit_decision(pg_http, owner,
     asyncio.run(_run(f, operation))
 
 
+def test_late_probe_eviction_preserves_http_checkout(pg_http: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed probe after the deadline evicts for later requests only."""
+    f = pg_http
+    release = threading.Event()
+    runtime = get_chacha_runtime()
+
+    def delayed_failure(database: CharactersRAGDB) -> None:
+        """Finish the independent probe after the request has an uncommitted write."""
+        if database is f.db:
+            if not release.wait(timeout=30):
+                pytest.fail("request never reached the pending write")
+            raise RuntimeError("late health probe failure")
+
+    monkeypatch.setattr(runtime_module, "probe_chacha_connection", delayed_failure)
+
+    @f.app.post("/probe/late")
+    async def late(db: CharactersRAGDB = Depends(deps.get_chacha_db_for_user)) -> dict[str, object]:
+        """Wait for eviction before resolving the same owner again."""
+        raw = db._get_thread_connection()
+        db.execute_query("UPDATE notes SET title=? WHERE id=?", ("Pending title", f.note))
+        release.set()
+        await asyncio.gather(*tuple(runtime._probes.values()))
+        assert db not in runtime.cached_instances()
+        nested = await deps.get_chacha_db_for_user_id(1)
+        title = nested.get_note_by_id(f.note)["title"]
+        raw.rollback()
+        return {"same": nested is db, "title": title}
+
+    @f.app.get("/probe/fresh")
+    async def fresh(db: CharactersRAGDB = Depends(deps.get_chacha_db_for_user)) -> dict[str, object]:
+        """The next request must open a replacement after eviction."""
+        return {"replaced": db is not f.db, "title": db.get_note_by_id(f.note)["title"]}
+
+    async def operation(client: httpx.AsyncClient) -> None:
+        """Check transaction visibility and normal recovery on the next request."""
+        try:
+            response = await client.post("/probe/late")
+            assert response.json() == {"same": True, "title": "Pending title"}
+            _assert_finished(f, "/probe/late")
+            response = await client.get("/probe/fresh")
+            assert response.json() == {"replaced": True, "title": "Committed title"}
+        finally:
+            release.set()
+
+    asyncio.run(_run(f, operation))
+
+
 def test_nested_accessor_keeps_request_instance_when_reprobe_would_evict(
     pg_http: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

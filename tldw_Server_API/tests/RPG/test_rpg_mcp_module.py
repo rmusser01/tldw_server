@@ -89,6 +89,17 @@ def _chacha_path(tmp_path: Path) -> str:
     return str(tmp_path / "rpg-mcp-chacha.sqlite")
 
 
+def test_mcp_rpg_uses_the_authenticated_tenant(tmp_path: Path) -> None:
+    """PostgreSQL derives tenant identity from the ChaCha client id."""
+    module = RPGModule(ModuleConfig(name="rpg"))
+    service, resources = module._service_for_context(_context(tmp_path))
+    try:
+        assert service.repo.db.client_id == service.repo.db.owner_user_id == "42"
+    finally:
+        for resource in resources:
+            resource.close_connection()
+
+
 def _seed_session(chacha_path: str) -> int:
     repo = RPGRepository.initialized(CharactersRAGDB(chacha_path, "rpg-mcp-seed"))
     service = RPGService(repo=repo, owner_user_id=42)

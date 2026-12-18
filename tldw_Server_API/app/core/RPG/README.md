@@ -6,7 +6,7 @@ The API stores campaigns, sessions, append-only events, snapshots and reviewable
 
 ## Storage Model
 
-RPG data lives in the authenticated user's ChaChaNotes database, alongside the rest of the user's local/self-hosted data. `RPGRepository.initialized(db)` ensures the RPG tables exist before use. SQLite uses the owner’s database file. PostgreSQL uses the configured ChaCha content database, with owner-scoped queries and transactional schema creation. The application role needs permission to create the tables on first use.
+RPG data lives in the authenticated user's ChaChaNotes database, alongside the rest of the user's local/self-hosted data. `RPGRepository.initialized(db)` ensures the RPG tables exist before use. SQLite uses the owner’s database file. PostgreSQL uses the configured ChaCha content database. All six RPG tables enforce row-level security using the numeric ChaCha tenant ID, including for the table owner. Use a non-superuser role without BYPASSRLS that can create tables and manage their policies. Owner initialization upgrades existing tables transactionally. Shared reads use the GM’s checkout and return only the authorized party projection.
 
 The main tables are:
 

@@ -152,6 +152,7 @@ class ChaChaOperation:
         self._lock = RLock()
         self._closed = False
         self._states: dict[Any, ConnectionState] = {}
+        self._handles: dict[tuple[object, str], Any] = {}
         for binding in bindings:
             if binding.connection is None or binding.backend is None:
                 raise ValueError("External bindings require a connection and backend")
@@ -180,6 +181,7 @@ class ChaChaOperation:
             if self._closed:
                 return
             self._closed = True
+            self._handles.clear()
             states = tuple(self._states.values())
         first_error = None
         for state in states:
@@ -226,6 +228,24 @@ def attach_prepared_checkout(
             state.lock.release()
     finally:
         state.allocation_lock.release()
+
+
+def operation_handle(runtime: object, key: str, candidate: Any = None) -> Any:
+    """Look up or pin the first accepted PostgreSQL handle for this operation.
+
+    A background probe or LRU eviction can remove a process cache entry while
+    this operation still owns its checkout. Concurrent lookups must converge
+    on the same handle even if they awaited different initializations.
+    """
+    owner = _current_operation.get()
+    if owner is None:
+        return candidate
+    with owner._lock:
+        if owner._closed:
+            raise ClosedChaChaOperationError("The ChaCha operation has finished")
+        if candidate is None:
+            return owner._handles.get((runtime, key))
+        return owner._handles.setdefault((runtime, key), candidate)
 
 
 def current_operation_holds_connection(database: Any) -> bool:

@@ -1,17 +1,22 @@
 """Exercise multiplayer across real ChaCha PostgreSQL checkouts."""
 
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from threading import Barrier
 from typing import Any
 
 import pytest
 
 from tldw_Server_API.app.core.Character_Chat.character_conversation_factory import create_character_conversation
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend, DatabaseError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import BackendConnectionWrapper, CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
+from tldw_Server_API.app.core.RPG.dice import DiceRoller
 from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGNotFoundError
+from tldw_Server_API.app.core.RPG.mechanics import RollRequest
+from tldw_Server_API.app.core.RPG.models import DiceRollResult
 from tldw_Server_API.app.core.RPG.party import PartyService
 from tldw_Server_API.app.core.RPG.service import RPGService
 
@@ -154,3 +159,67 @@ def test_revocation_during_party_poll(pg_restricted_backend: DatabaseBackend, mo
         assert gm.get_snapshot(sid).last_event_sequence == 1
         with pytest.raises(RPGNotFoundError):
             party.view(sid, 2)
+
+
+@pytest.mark.parametrize("source", ["user", "mcp"])
+def test_concurrent_roll_retries(pg_restricted_backend: DatabaseBackend, source: str) -> None:
+    """Two simultaneous commands on separate checkouts must share one draw and receipt."""
+    with _owner(pg_restricted_backend) as gm:
+        campaign = gm.create_campaign("Coast", None, "fate", "c")
+        sid = gm.create_session(campaign.id, "Fog", "fate", "s").id
+        command = RollRequest(expression="1d6", expected_last_event_sequence=0)
+        start = Barrier(2, timeout=60)
+        draws: list[str] = []
+
+        class CountingRoller(DiceRoller):
+            def roll(self, expression: str) -> DiceRollResult:
+                """Keep the first transaction open while its retry reaches the database."""
+                draws.append(expression)
+                time.sleep(0.5)
+                return super().roll(expression)
+
+        def submit() -> dict[str, Any]:
+            with _owner(pg_restricted_backend) as worker:
+                start.wait()
+                return worker.resolve_roll(sid, command, source, "once", roller=CountingRoller(injected_values=[3]))
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            first, second = [workers.submit(submit) for _ in range(2)]
+            assert first.result() == second.result()
+        assert draws == ["1d6"]
+        session, pending = gm.get_session_detail(sid)
+        assert (session.last_event_sequence, pending) == ((1, 0) if source == "user" else (0, 1))
+        with pytest.raises(RPGConflictError):
+            gm.resolve_roll(sid, command.model_copy(update={"expression": "1d4"}), source, "once")
+
+
+def test_postgres_tenant_policies(pg_restricted_backend: DatabaseBackend) -> None:
+    """The database itself must isolate owners even with incorrect repository arguments."""
+    with _owner(pg_restricted_backend, 1) as host, _owner(pg_restricted_backend, 2) as guest:
+        campaign = host.create_campaign("Coast", None, "fate", "campaign")
+        sid = host.create_session(campaign.id, "Pier", "fate", "session").id
+        party = PartyService(host)
+        party.grant(sid, 2, "spectator", [], campaign.version, "grant")
+        assert party.view(sid, 2)["role"] == "spectator"
+        own = guest.create_campaign("Forest", None, "fate", "campaign")
+        assert guest.repo.get_campaign(2, own.id).title == "Forest"
+        with pytest.raises(RPGNotFoundError):
+            guest.repo.get_campaign(1, campaign.id)
+        with pytest.raises(RPGNotFoundError):
+            guest.repo.get_latest_snapshot(1, sid)
+        with pytest.raises(RPGNotFoundError):
+            PartyService(RPGService(repo=guest.repo, owner_user_id=1)).view(sid, 2)
+        with pytest.raises(DatabaseError):
+            RPGService(repo=guest.repo, owner_user_id=1).create_campaign("Wrong owner", None, "fate", "bad")
+
+        # Simulate a deployment with the original tables but incomplete policies.
+        with host.repo.db.transaction() as conn:
+            conn.execute("ALTER TABLE rpg_sessions NO FORCE ROW LEVEL SECURITY")
+            conn.execute("DROP POLICY rpg_tenant ON rpg_campaigns")
+            conn.execute("ALTER POLICY rpg_tenant ON rpg_session_events USING (true)")
+        assert not host.repo._schema_present()
+        repaired = RPGRepository.initialized(host.repo.db)
+        assert repaired._schema_present()
+        assert repaired.get_session(1, sid).campaign_id == campaign.id
+        with pytest.raises(RPGNotFoundError):
+            guest.repo.get_session(1, sid)
