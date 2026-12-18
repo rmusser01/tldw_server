@@ -1,6 +1,6 @@
 import React from "react"
 import type { SlashCommandItem } from "@/types/slash-command"
-import { handleSuggestionKey, useSuggestionSelection } from "./useComposerCombobox"
+import { handleSuggestionKey, isComposerComposing, useSuggestionSelection } from "./useComposerCombobox"
 
 const SLASH_MENU_REGEX = /^\s*\/([\w-]*)$/
 
@@ -14,12 +14,17 @@ export const useSlashCommandInput = (
   )
 
   const slashQuery = slashMatch?.[1] ?? ""
-  // Escape dismisses only this draft. Editing and then returning to it reopens the menu.
-  const [dismissed, setDismissed] = React.useState<string | null>(null)
-  if (dismissed !== null && dismissed !== inputValue) setDismissed(null)
-  const showSlashMenu = Boolean(slashMatch) && dismissed !== inputValue
+  // A manual open or dismissal belongs only to the current draft.
+  const [override, setOverride] = React.useState<{ draft: string; open: boolean } | null>(null)
+  if (override && override.draft !== inputValue) setOverride(null)
+  const showSlashMenu = override?.open ?? Boolean(slashMatch)
+  const prefixDraft = showSlashMenu && !slashMatch ? inputValue : null
 
   const filteredSlashCommands = React.useMemo(() => {
+    // Both composers handle insertText before actions. Stage the choice for review.
+    if (prefixDraft !== null) {
+      return slashCommands.map(item => ({ ...item, insertText: `/${item.command} ${prefixDraft}` }))
+    }
     if (!slashQuery) return slashCommands
     const q = slashQuery.toLowerCase()
     return slashCommands.filter((command) => {
@@ -29,19 +34,19 @@ export const useSlashCommandInput = (
         keyword.toLowerCase().includes(q)
       )
     })
-  }, [slashCommands, slashQuery])
+  }, [slashCommands, slashQuery, prefixDraft])
 
   const [slashActiveIndex, setSlashActiveIndex] = useSuggestionSelection(
     filteredSlashCommands, showSlashMenu ? inputValue : null
   )
 
   const openSlashMenu = (setInputValue: (value: string) => void) => {
-    setDismissed(null)
-    if (!slashMatch && !inputValue.endsWith("/")) setInputValue(inputValue + "/")
+    if (!inputValue) setInputValue("/")
+    else setOverride({ draft: inputValue, open: true })
   }
-  const dismissSlashMenu = () => setDismissed(inputValue)
+  const dismissSlashMenu = () => setOverride({ draft: inputValue, open: false })
   const handleSlashKeyDown = (event: React.KeyboardEvent, select: (command: SlashCommandItem) => void) =>
-    handleSuggestionKey(event, {
+    event.defaultPrevented || isComposerComposing(event) || handleSuggestionKey(event, {
       items: filteredSlashCommands,
       activeIndex: slashActiveIndex,
       setActiveIndex: setSlashActiveIndex,

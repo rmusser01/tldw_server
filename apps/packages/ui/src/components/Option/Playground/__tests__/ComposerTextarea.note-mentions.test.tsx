@@ -121,6 +121,21 @@ beforeEach(() => {
 const NOTES_DENIED = "Notes are unavailable for this account. Ask an administrator for access."
 
 describe("ComposerTextarea note mentions", () => {
+  it("gives the explicit command menu sole ownership of a draft ending in a mention", () => {
+    renderComposer({
+      value: "Compare @reb",
+      displayValue: "Compare @reb",
+      showSlashMenu: true,
+      slashCommands: [{ id: "web", command: "web", label: "Web search" }]
+    })
+    const input = typedAtEnd()
+    const commands = screen.getByRole("listbox", { name: "Commands" })
+    expect(screen.getAllByRole("listbox")).toHaveLength(1)
+    expect(input).toHaveAttribute("aria-controls", commands.id)
+    expect(input).toHaveAttribute("aria-activedescendant", within(commands).getByRole("option").id)
+    expect(input).toHaveValue("Compare @reb")
+  })
+
   it("lists matching notes as the textarea's suggestions when @ is typed", async () => {
     renderComposer({ value: "Compare @reb", displayValue: "Compare @reb" })
     typedAtEnd()

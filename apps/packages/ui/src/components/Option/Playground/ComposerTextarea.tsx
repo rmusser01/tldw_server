@@ -125,7 +125,7 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
     textareaRef,
     onSetMessage,
     // A collapsed paste shows other text than the draft, so the caret can't be mapped.
-    enabled: Boolean(capabilities?.hasNotes) && !isCollapsed && displayValue === value
+    enabled: Boolean(capabilities?.hasNotes) && !showSlashMenu && !isCollapsed && displayValue === value
   })
   const noteCombobox = useComposerCombobox({
     open: noteMentions.open,

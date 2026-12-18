@@ -1909,7 +1909,7 @@ export const SidepanelForm = ({
   const syncTabMention = (input: HTMLTextAreaElement) => {
     if (tabMentionsEnabled) handleTextChange(input.value, input.selectionStart)
   }
-  const showMentionMenu = Boolean(mentionPosition) && tabMentionsEnabled
+  const showMentionMenu = Boolean(mentionPosition) && tabMentionsEnabled && !showSlashMenu
   const [mentionActiveIndex, setMentionActiveIndex] = useSuggestionSelection(
     mentionItems, showMentionMenu ? `${mentionPosition?.start}:${mentionQuery}` : null,
     { loading: tabNotice?.loading }
