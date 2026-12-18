@@ -168,6 +168,7 @@ class ServerStatusResponse(BaseModel):
     surface: dict[str, Any] | None = None
     problem_modules: list[dict[str, str]] | None = None
     config_warnings: list[dict[str, str]] | None = None
+    rate_limit: dict[str, str] | None = None
 
 
 class ServerMetricsResponse(BaseModel):
