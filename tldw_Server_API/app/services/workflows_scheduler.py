@@ -3,11 +3,13 @@ Workflows Scheduler service
 
 Provides a lightweight recurring scheduler (cron-based) that enqueues
 `workflow_run` tasks into the core Scheduler and persists definitions
-in the Workflows Scheduler DB.
+in the Workflows Scheduler DB. Watchlist jitter belongs to the active trigger.
+Skipped runs report that timer's next occurrence, including its actual delay.
 
 Env:
   WORKFLOWS_SCHEDULER_ENABLED=false  -> opt out of startup (enabled by default)
   WORKFLOWS_SCHEDULER_TZ=<IANA>      -> default timezone (e.g., UTC)
+  WATCHLISTS_SCHEDULER_JITTER_SEC=90 -> maximum watchlist delay in seconds (0 disables)
 """
 
 from __future__ import annotations
@@ -161,9 +163,12 @@ def schedule_cron_trigger(cron: str, timezone: str | None) -> RecurringCronTrigg
         raise InvalidScheduleTiming(f"Invalid cron or timezone. Timezone must be an IANA name. Details: {exc}") from exc
 
 
-def _next_run_iso(schedule: WorkflowSchedule) -> str | None:
-    """Next fire time of ``schedule`` as ISO text, or None when it cannot be computed."""
+def _next_run_iso(schedule: WorkflowSchedule, scheduler: AsyncIOScheduler | None = None) -> str | None:
+    """Use the registered fire time, including jitter, or estimate for a direct run."""
     try:
+        job = scheduler.get_job(schedule.id) if scheduler is not None else None
+        if job is not None:
+            return job.next_run_time.isoformat() if job.next_run_time else None
         trigger = schedule_cron_trigger(schedule.cron, schedule.timezone or None)
         nxt = trigger.get_next_fire_time(None, datetime.now(trigger.timezone))
         return nxt.isoformat() if nxt else None
@@ -795,7 +800,7 @@ class _WFRecurringScheduler:
         if await blocked_owners.owner_blocked_async(user_id):
             logger.debug("Workflows scheduler: ACP schedule {} skipped, owner {} is {}", schedule_id, user_id, blocked_owners.OWNER_BLOCKED_REASON)
             try:
-                db.set_history(schedule_id, last_status="skipped_owner_blocked", next_run_at=_next_run_iso(s))
+                db.set_history(schedule_id, last_status="skipped_owner_blocked", next_run_at=_next_run_iso(s, self._aps))
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set skipped status for ACP schedule {schedule_id}: {e}")
             return
@@ -890,7 +895,7 @@ class _WFRecurringScheduler:
         if await blocked_owners.owner_blocked_async(owner_user_id):
             logger.debug("Workflows scheduler: schedule {} skipped, owner {} is {}", schedule_id, owner_user_id, blocked_owners.OWNER_BLOCKED_REASON)
             try:
-                db.set_history(schedule_id, last_status="skipped_owner_blocked", next_run_at=_next_run_iso(s))
+                db.set_history(schedule_id, last_status="skipped_owner_blocked", next_run_at=_next_run_iso(s, self._aps))
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set skipped status for {schedule_id}: {e}")
             return
@@ -913,7 +918,7 @@ class _WFRecurringScheduler:
                 skipped_status = None if sessions else "skipped_offline"
             if skipped_status is not None:
                 try:
-                    db.set_history(schedule_id, last_status=skipped_status, next_run_at=_next_run_iso(s))
+                    db.set_history(schedule_id, last_status=skipped_status, next_run_at=_next_run_iso(s, self._aps))
                 except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as exc:
                     logger.debug("Failed to record {} for schedule {} ({})", skipped_status, schedule_id, type(exc).__name__)
                 return
