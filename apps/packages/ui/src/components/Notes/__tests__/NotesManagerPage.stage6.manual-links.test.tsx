@@ -1,6 +1,6 @@
 import React from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NotesManagerPage from '../NotesManagerPage'
 
@@ -213,9 +213,12 @@ describe('NotesManagerPage stage 6 manual link management', () => {
         return {
           items: [
             { id: 'note-a', title: 'Seed note', content: 'Seed content', version: 1 },
+            { id: 'note-e', title: 'Untitled note (1)', content: '', version: 1 },
+            { id: 'note-c', title: '   ', content: '', version: 1 },
+            { id: 'note-d', title: '', content: '', version: 1 },
             { id: 'note-b', title: 'Target note', content: 'Target content', version: 1 }
           ],
-          pagination: { total_items: 2, total_pages: 1 }
+          pagination: { total_items: 5, total_pages: 1 }
         }
       }
       if (path === '/api/v1/notes/' && method === 'POST') {
@@ -234,12 +237,12 @@ describe('NotesManagerPage stage 6 manual link management', () => {
       if (path.startsWith('/api/v1/notes/note-a/neighbors')) {
         const edges =
           relationMode === 'linked'
-            ? [{ id: 'e:link1', source: 'note-a', target: 'note-b', type: 'manual', directed: false }]
+            ? [{ id: 'e:link1', source: 'note-a', target: 'note-d', type: 'manual', directed: false }]
             : []
         return {
           nodes: [
             { id: 'note-a', type: 'note', label: 'Seed note' },
-            { id: 'note-b', type: 'note', label: 'Target note' }
+            { id: 'note-d', type: 'note', label: '  ' }
           ],
           edges
         }
@@ -248,7 +251,7 @@ describe('NotesManagerPage stage 6 manual link management', () => {
         relationMode = 'linked'
         return {
           status: 'created',
-          edge: { edge_id: 'link1', from_note_id: 'note-a', to_note_id: 'note-b' }
+          edge: { edge_id: 'link1', from_note_id: 'note-a', to_note_id: 'note-d' }
         }
       }
       if (path === '/api/v1/notes/links/e%3Alink1' && method === 'DELETE') {
@@ -263,13 +266,15 @@ describe('NotesManagerPage stage 6 manual link management', () => {
     await openConnections()
 
     const targetContainer = screen.getByTestId('notes-manual-link-target-select')
+    expect(within(targetContainer).getByRole('combobox', { name: 'Select a note to link' })).toBeEnabled()
     const targetContent = targetContainer.querySelector('.ant-select-content') || targetContainer
     fireEvent.mouseDown(targetContent)
     await waitFor(() => {
-      const options = document.querySelectorAll('.ant-select-item-option')
-      const match = Array.from(options).find(el => el.textContent === 'Target note')
-      if (!match) throw new Error('Option "Target note" not found')
-      fireEvent.click(match)
+      const options = within(screen.getByRole('listbox')).getAllByRole('option')
+      expect(options.map(el => el.textContent)).toEqual([
+        'Target note', 'Untitled note (2)', 'Untitled note (3)', 'Untitled note (1)'
+      ])
+      fireEvent.click(screen.getByRole('option', { name: 'Untitled note (3)' }))
     })
     fireEvent.click(screen.getByTestId('notes-manual-link-add'))
 
@@ -277,13 +282,13 @@ describe('NotesManagerPage stage 6 manual link management', () => {
       const called = mockBgRequest.mock.calls.some(([request]) => {
         const path = String(request?.path || '')
         const method = String(request?.method || '').toUpperCase()
-        return path === '/api/v1/notes/note-a/links' && method === 'POST'
+        return path === '/api/v1/notes/note-a/links' && method === 'POST' && request.body.to_note_id === 'note-d'
       })
       expect(called).toBe(true)
     })
     expect(mockMessageSuccess).toHaveBeenCalledWith('Manual link created')
 
-    expect(await screen.findByTestId('notes-manual-links-list')).toHaveTextContent('Target note')
+    expect(await screen.findByTestId('notes-manual-links-list')).toHaveTextContent('Untitled note')
 
     fireEvent.click(screen.getByTestId('notes-manual-link-remove-e_link1'))
 

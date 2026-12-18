@@ -790,6 +790,9 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   })
   const unavailableStateLabel =
     getDesignSystemState('unavailable')?.label ?? UNAVAILABLE_STATE_LABEL
+  const manualLinkLabel = t('option:notesSearch.manualLinkTargetPlaceholder', {
+    defaultValue: 'Select a note to link'
+  })
   const unavailableLabel = t('option:notesSearch.linkedNoteUnavailable', {
     defaultValue: unavailableStateLabel
   })
@@ -2095,16 +2098,14 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                             editorDisabled ||
                             (manualLinkOptions.length === 0 && !canSearchMoreNotes)
                           }
-                          placeholder={t('option:notesSearch.manualLinkTargetPlaceholder', {
-                            defaultValue: 'Select a note to link'
-                          })}
+                          aria-label={manualLinkLabel}
+                          placeholder={manualLinkLabel}
                           allowClear
                           showSearch
                           optionFilterProp="label"
-                          options={manualLinkOptions.map((option) => ({
-                            value: option.value,
-                            label: option.label
-                          }))}
+                          // Virtual options put the internal note ID in the hidden listbox.
+                          virtual={false}
+                          options={manualLinkOptions}
                           data-testid="notes-manual-link-target-select"
                         />
                         <Button

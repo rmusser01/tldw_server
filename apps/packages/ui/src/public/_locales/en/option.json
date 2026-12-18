@@ -6512,6 +6512,9 @@
   "notesSearch_graphPreviewHeading": {
     "message": "Note preview"
   },
+  "notesSearch_manualLinkTargetPlaceholder": {
+    "message": "Select a note to link"
+  },
   "notesSearch_graphPreviewUntitled": {
     "message": "Untitled note"
   },

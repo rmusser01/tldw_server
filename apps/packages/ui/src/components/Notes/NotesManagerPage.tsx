@@ -735,6 +735,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   const unavailableStateLabel =
     getDesignSystemState('unavailable')?.label ?? UNAVAILABLE_STATE_LABEL
 
+  const untitledNote = t('option:notesSearch.graphPreviewUntitled', { defaultValue: 'Untitled note' })
   const noteRelations = React.useMemo(() => {
     const selectedNormalized = normalizeGraphNoteId(ed.selectedId)
     const nodes = Array.isArray(noteNeighborsData?.nodes) ? noteNeighborsData.nodes : []
@@ -753,7 +754,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         const deleted = Boolean(node?.deleted)
         noteNodeMap.set(normalizedId, {
           id: normalizedId,
-          title: String(node?.label || node?.title || `Note ${normalizedId}`),
+          title: String(node?.label ?? "").trim() || String(node?.title ?? "").trim() || untitledNote,
           available: !deleted,
           unavailableReason: deleted
             ? t('option:notesSearch.linkedNoteDeleted', { defaultValue: unavailableStateLabel })
@@ -930,7 +931,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       ),
       sources: sourceItems
     }
-  }, [noteNeighborsData, ed.selectedId, t, unavailableStateLabel])
+  }, [noteNeighborsData, ed.selectedId, t, unavailableStateLabel, untitledNote])
 
   const { data: serverManualLinkCandidates } = useQuery({
     queryKey: ['notes-manual-link-search', notesGraphAuthorityScope, debouncedManualLinkSearchQuery],
@@ -965,17 +966,17 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       seen.add(normalized)
       options.push({
         value: normalized,
-        label: noteTitle || `Note ${normalized}`
+        label: noteTitle.trim() || untitledNote
       })
     }
     if (Array.isArray(serverManualLinkCandidates)) {
       for (const item of serverManualLinkCandidates) {
-        append(item.id, item.title || `Note ${item.id}`)
+        append(item.id, item.title)
       }
     }
     if (Array.isArray(list.data)) {
       for (const item of list.data) {
-        append(String(item.id), String(item.title || `Note ${item.id}`))
+        append(String(item.id), String(item.title ?? ""))
       }
     }
     for (const item of noteRelations.related) {
@@ -986,8 +987,19 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       if (item.unavailableReason != null) continue
       append(item.id, item.title)
     }
-    return options.sort((a, b) => a.label.localeCompare(b.label))
-  }, [list.data, noteRelations.backlinks, noteRelations.related, ed.selectedId, serverManualLinkCandidates])
+    options.sort((a, b) => a.label.localeCompare(b.label) || a.value.localeCompare(b.value))
+    const counts = new Map<string, number>()
+    for (const { label } of options) counts.set(label, (counts.get(label) ?? 0) + 1)
+    // Reserve actual titles so a note named "Meeting (1)" keeps its own label.
+    const positions = new Map<string, number>()
+    return options.map(({ value, label }) => {
+      if (counts.get(label) === 1) return { value, label }
+      let position = (positions.get(label) ?? 0) + 1
+      while (counts.has(`${label} (${position})`)) position++
+      positions.set(label, position)
+      return { value, label: `${label} (${position})` }
+    })
+  }, [list.data, noteRelations.backlinks, noteRelations.related, ed.selectedId, serverManualLinkCandidates, untitledNote])
 
   // ---- Wikilinks hook ----
   const wikilinkCreateNoteLabel = React.useCallback(
