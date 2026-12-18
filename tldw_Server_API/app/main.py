@@ -1705,7 +1705,7 @@ OPENAPI_TAGS = [
     {"name": "research-runs", "description": "Manage deep research session lifecycle and run state."},
     {"name": "research-workspace", "description": "Inspect readiness and capability state for the Research Workspace UI."},
     {"name": "ocr", "description": "List OCR backends and run OCR extraction."},
-    {"name": "text2sql", "description": "Convert natural language questions into SQL-oriented workflows."},
+    {"name": "text2sql", "description": "Run read-only SQL statements beginning with SELECT or WITH."},
     {"name": "vlm", "description": "Use visual-language model processing endpoints."},
     {"name": "reading", "description": "Manage reading-list entries and reading state."},
     {"name": "reading-highlights", "description": "Create and manage highlights for reading items."},

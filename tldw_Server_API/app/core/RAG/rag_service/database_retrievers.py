@@ -60,6 +60,7 @@ from tldw_Server_API.app.core.Embeddings.provider_resolution import (
 from tldw_Server_API.app.core.Kanban.vector_search import create_kanban_vector_search
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
+from tldw_Server_API.app.core.Text2SQL.explicit_sql import ExplicitSqlGenerator
 from tldw_Server_API.app.core.testing import is_production_like_env
 
 from .hyde import _embed_texts_via_runtime
@@ -4818,19 +4819,6 @@ class CharacterCardsRetriever(BaseRetriever):
         return {}
 
 
-class _PassThroughSqlGenerator:
-    """Temporary SQL generator used by SQLRetriever until NL generation is added."""
-
-    async def generate(self, *, query: str, target_id: str) -> dict[str, str]:
-        _ = target_id
-        sql = str(query or "").strip()
-        if not sql:
-            raise ValueError("Query must not be empty")
-        if not sql.lower().startswith(("select", "with")):
-            raise ValueError("sql_generation_failed: provide SQL beginning with SELECT or WITH")
-        return {"sql": sql}
-
-
 class SQLRetriever(BaseRetriever):
     """Retriever that executes read-only SQL and maps result rows to RAG documents."""
 
@@ -4849,8 +4837,12 @@ class SQLRetriever(BaseRetriever):
         self.target_id = target_id
         self.timeout_ms = int(timeout_ms)
         self.max_rows = int(max_rows)
-        self.allow_nl_generation = bool(allow_nl_generation)
-        self._service = service or self._build_default_service()
+        self._service = service if service is not None else self._build_default_service()
+        self.allow_nl_generation = bool(
+            allow_nl_generation
+            and service is not None
+            and not isinstance(getattr(service, "generator", None), ExplicitSqlGenerator)
+        )
 
     @staticmethod
     def _looks_like_sql(query: str) -> bool:
@@ -4899,7 +4891,7 @@ class SQLRetriever(BaseRetriever):
             from tldw_Server_API.app.core.Text2SQL.service import Text2SQLCoreService
 
             return Text2SQLCoreService(
-                generator=_PassThroughSqlGenerator(),
+                generator=ExplicitSqlGenerator(),
                 executor=SqliteReadOnlyExecutor(self.db_path),
             )
         except (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
