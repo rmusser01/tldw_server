@@ -522,3 +522,18 @@ async def test_bound_fetchone_native_guarded_sqlite_closes_cursor_inside_borrowe
         await native.rollback()
         async with native.execute("SELECT 1") as usable:
             assert await usable.fetchone() == (1,)
+
+
+@pytest.mark.asyncio
+async def test_other_file_paths_includes_alias_beyond_first_page() -> None:
+    """A sparse ID range must not hide a sibling registration on a later page."""
+    rows = [{"id": i, "storage_path": f"images/{i}.png", "file_category": "images"} for i in range(1, 257)]
+    alias = {"id": 300, "storage_path": "images/./shared.png", "file_category": "images"}
+    fetchall = AsyncMock(side_effect=[rows, [alias]])
+    repo = AuthnzGeneratedFilesRepo(db_pool=SimpleNamespace(fetchall=fetchall))
+
+    siblings = [item async for item in repo.iter_other_file_paths(user_id=7, file_id=299)]
+
+    assert len(siblings) == 257
+    assert siblings[-1] == ("images/./shared.png", "images")
+    assert [call.args[1:] for call in fetchall.await_args_list] == [(7, 299, 0, 256), (7, 299, 256, 256)]
