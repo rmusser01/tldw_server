@@ -151,6 +151,23 @@ describe("toPlainPreview", () => {
     expect(toPlainPreview("Title\n=====\nBody", { skipLine: "Title" })).toBe("Body")
   })
 
+  it("reads headings, dividers and tables inside the same blockquote", () => {
+    const quote = "> # Report\n> ---\n> > Name | Command\n> > --- | ---\n> > Run | `a\\|b`\ncat | sort"
+    expect(toPlainPreview(quote, { skipLine: "Report" })).toBe("Name · Command")
+    expect(toChatTurnPreview(quote, "user")).toBe("Report Name · Command Run · a|b cat | sort")
+    expect(toChatMatchPreview("> ### **Trip** details")).toBe("Trip details")
+    expect(toPlainPreview("> cat | sort\n--- | ---")).toBe("cat | sort")
+    expect(toPlainPreview("\\> # literal")).toBe("> # literal")
+  })
+
+  it("keeps quoted code literal until the fence or its containing quote ends", () => {
+    const quote = "> > ~~~md\n> > > **literal**\n> > ~~~\n> **after**"
+    expect(toPlainPreview(quote)).toBe("> **literal**")
+    expect(toSearchResultPreview(quote, 140)).toBe("> **literal** after")
+    expect(toChatTurnPreview("> ```js\n> a  **  b\n**outside**", "user")).toBe("a  **  b outside")
+    expect(toPlainPreview("~~~\n> # literal\n~~~")).toBe("> # literal")
+  })
+
   it("reads a table's first row as its cells", () => {
     expect(toPlainPreview("| a | b |\n|---|---|\n| 1 | 2 |")).toBe("a · b")
   })

@@ -124,6 +124,16 @@ test('Quick note distinguishes a duplicate beyond the wikilink menu', async ({ p
   await expect(editor).toBeFocused();
 });
 
+test('mobile Notes skips a quoted title and keeps quoted code literal', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await setup(page, '> # Example\n> ~~~md\n> **literal**\n> ~~~', 'Example');
+  await page.goto('/notes', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Browse notes' }).click();
+  const row = page.getByRole('button', { name: 'Open note Example', exact: true });
+  await expect(row.getByText('**literal**', { exact: true })).toBeVisible();
+  await expect(row).toHaveAccessibleDescription(/\*\*literal\*\*/);
+});
+
 test('mobile Notes keeps whole characters in long row titles and previews', async ({ page }) => {
   const title = 'A'.repeat(79) + '👩🏽‍💻 Research';
   const preview = 'B'.repeat(139) + '🇯🇵';
@@ -293,7 +303,7 @@ for (const width of [1440, 390]) {
     const items = [
       { id: 'trip', title: 'Trip plan', state: 'in-progress' },
       { id: 'old-trip', title: 'Archived trip', state: 'archived' },
-    ].map(item => ({ ...item, created_at: '2026-09-11T00:00:00Z', matched_in: ['content'], match_snippet: '**Trip** details' }));
+    ].map(item => ({ ...item, created_at: '2026-09-11T00:00:00Z', matched_in: ['content'], match_snippet: '> ### **Trip** details' }));
     await page.route('**/api/v1/chats/conversations**', route =>
       route.fulfill({ json: { items, total: items.length } }));
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });

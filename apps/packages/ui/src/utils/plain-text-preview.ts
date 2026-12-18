@@ -39,6 +39,18 @@ const scanPrefix = (text: string, limit: number): string => {
 export const firstPreviewCharacter = (text: string): string =>
   graphemes ? graphemes.segment(text).containing(0)?.segment ?? '' : text[Symbol.iterator]().next().value ?? ''
 
+/** Inside fenced code, only the containing quote markers are structural. */
+const readQuote = (line: string, maxDepth = Infinity) => {
+  const marker = / {0,3}>[ \t]?/y
+  let depth = 0
+  let offset = 0
+  while (depth < maxDepth && offset < MAX_LINE_SCAN && marker.test(line)) {
+    offset = marker.lastIndex
+    depth++
+  }
+  return { depth, content: line.slice(offset) }
+}
+
 const FENCE_LINE = /^(`{3,}|~{3,})/
 const EXCERPT_FENCE = /`{3,}|~{3,}/g
 const RULE_LINE = /^([-*_])(\s*\1){2,}\s*$/
@@ -124,7 +136,7 @@ const tableRowToText = (line: string, inTable: boolean): string =>
 
 /** Strips one line's Markdown markup: headings, quotes, callouts, lists, tables, HTML, emphasis, code, links. */
 export const markdownLineToPlainText = (line: string, preserveSearchText = false, inTable = false): string => {
-  const source = scanPrefix(line, MAX_LINE_SCAN).trim()
+  const source = readQuote(scanPrefix(line, MAX_LINE_SCAN).trim()).content.trimStart()
   // Pick unused characters from the private-use area so existing glyphs round-trip.
   const reserved = new Set(source.match(PRIVATE_USE))
   const literals = new Map<string, string>()
@@ -141,7 +153,6 @@ export const markdownLineToPlainText = (line: string, preserveSearchText = false
   const blocks = maskInlineCode(source, hold, inTable || source.startsWith('|'))
     .replace(/^#{1,6}\s+/, '')
     .replace(/\s+#+\s*$/, '')
-    .replace(/^(>\s?)+/, '')
     .replace(CALLOUT_MARKER, '')
     .replace(/^([-*+]|\d+[.)])\s+/, '')
     .replace(/^\[[ xX]\]\s+/, '')
@@ -217,24 +228,25 @@ export const toPlainPreview = (markdown: string, options: PlainPreviewOptions = 
   const sourceText = options.multiline ? scanPrefix(input, scanLimit) : input
   const lines = sourceText.split(/\r?\n/)
   const parts: string[] = []
-  let openFence: string | undefined
-  let inTable = false
+  let openFence: { marker: string; depth: number } | undefined
+  let tableDepth: number | undefined
   for (let index = bodyStart(lines); index < lines.length; index += 1) {
-    const source = lines[index]
-    const line = source.trim()
-    const fence = FENCE_LINE.exec(source.replace(/^ {1,3}/, ''))?.[0]
+    const { depth, content } = readQuote(lines[index], openFence?.depth)
+    if (openFence && depth < openFence.depth) openFence = undefined
+    const line = content.trim()
+    const fence = FENCE_LINE.exec(content.replace(/^ {1,3}/, ''))?.[0]
     let literal: string | undefined
     if (openFence) {
-      if (fence === line && fence.startsWith(openFence)) {
+      if (fence === line && fence.startsWith(openFence.marker)) {
         openFence = undefined
         continue
       }
       literal = line
     } else if (fence) {
-      inTable = false
+      tableDepth = undefined
       // Backtick info strings cannot contain backticks. A tilde fence can.
       if (fence[0] !== '`' || !line.includes('`', fence.length)) {
-        openFence = fence
+        openFence = { marker: fence, depth }
         continue
       }
       // A standalone code span ends on this line and cannot affect the next.
@@ -242,13 +254,17 @@ export const toPlainPreview = (markdown: string, options: PlainPreviewOptions = 
       literal = line.slice(fence.length, -fence.length).trim()
     }
     // A divider distinguishes borderless tables from pipes in ordinary prose.
-    inTable = literal === undefined && line.includes('|') &&
-      (inTable || isTableSeparator(lines[index + 1]?.slice(0, scanLimit).trim() ?? ''))
+    if (literal !== undefined || !line.includes('|')) {
+      tableDepth = undefined
+    } else if (tableDepth !== depth) {
+      const next = readQuote(lines[index + 1]?.slice(0, scanLimit) ?? '')
+      tableDepth = next.depth === depth && isTableSeparator(next.content.trim()) ? depth : undefined
+    }
     if (literal === undefined && (!line || isMarkupOnlyLine(line))) continue
     const prefix = scanPrefix(literal ?? line, scanLimit)
     const text = literal !== undefined
       ? prefix.trimEnd()
-      : markdownLineToPlainText(prefix, options.preserveSearchText, inTable)
+      : markdownLineToPlainText(prefix, options.preserveSearchText, tableDepth !== undefined)
     if (!text) continue
     if (skip && (literal !== undefined ? comparable(text) : text.toLowerCase()) === skip) continue
     if (!options.multiline) return clipPlainText(text, maxLength, (literal ?? line).length > prefix.length)

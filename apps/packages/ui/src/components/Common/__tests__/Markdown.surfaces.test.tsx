@@ -96,8 +96,9 @@ describe("shared Markdown surfaces", () => {
     expect(toChatTurnPreview(source, "assistant")).toBe(rendered)
   })
 
-  it("uses the rendered cell text in compact table previews", () => {
-    const source = "**Result** | Status\n:- | -:\nCount | [Ready](https://example.test)"
+  it.each(["", "> ", "> > "])("uses the rendered cell text in compact table previews with prefix %j", prefix => {
+    const source = ["**Result** | Status", ":- | -:", "Count | [Ready](https://example.test)"]
+      .map(line => prefix + line).join("\n")
     render(<Markdown message={source} variant="compact" />)
     const rows = within(screen.getByRole("table")).getAllByRole("row").map(row =>
       Array.from(row.querySelectorAll("th, td"), cell => cell.textContent).join(" · ")
