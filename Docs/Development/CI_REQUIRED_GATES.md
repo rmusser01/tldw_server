@@ -41,9 +41,10 @@ decision: [ADR-115](../ADR/115-single-required-check.md).
 A PR into a branch other than `dev` or `main` no longer runs pre-commit. pre-commit used to trigger on every pull
 request.
 
-- **`detect`.** It waits for the license audit (`.github/actions/license-first-gate`) and classifies the change
-  once. It also checks backlog task ids and the dev quickstart target. Then `Helper_Scripts/ci/required_checks_plan.py`
-  chooses the lanes.
+- **`detect`.** With `LICENSE_FIRST_CI_ENABLED=true`, the license gate waits for the audit on the PR head.
+  Otherwise CI can start immediately. The separate trusted license status remains required for merge.
+  After admission, the job classifies the change, checks Backlog task IDs and verifies the quickstart
+  target on `dev` PRs. Then `Helper_Scripts/ci/required_checks_plan.py` chooses the lanes.
   - It fails open, running every lane eligible for the base, when any of these holds:
     - a change under `.github/`;
     - a change to the planner or to `Helper_Scripts/ci/path_classifier.py`;
@@ -92,49 +93,35 @@ The license status `frontend-license-policy/trusted/dev` stays separate: the `pu
 
 ### Ruleset transition
 
-1. **The PR that introduces the orchestrator reports both shapes.** Besides the aggregate, seven transition jobs
-   carry the legacy names below.
-   - Each one is skipped (no runner, and it counts as passing) when its lanes passed the aggregate.
-   - It runs and fails otherwise. `backend-required` also fails when pre-commit does, because pre-commit now holds
-     the contract tests that used to fail it.
-   - All seven fail when the aggregate fails for a reason none of them covers.
-   - So that PR satisfies today's ruleset, and a legacy name is never green while the aggregate is red.
-2. **Land that PR by hand, with the queue paused.**
-   - **Land PR #3759 first, then retarget this PR to `dev`.** It is stacked on `ci/license-first-in-changes`, and the
-     orchestrator triggers only for a base of `dev` or `main`, so nothing reports until it is retargeted.
-   - **Never arm it.** dev's queue code is the old code until this PR merges, and the old code would delete the
-     orchestrator's held run after a rebase.
-   - Run `gh variable set MERGE_QUEUE --body off`, rebase the PR onto `dev` by hand, and wait for the seven legacy
-     checks and the license status.
-   - Merge it, then run `gh variable set MERGE_QUEUE --body on`. From then on the queue judges the aggregate.
-   - **Expect armed PRs to be evicted** with the "`dev` changed workflow files" reason. The Actions token cannot
-     rebase a branch across a workflow change. Each owner rebases by hand (`git fetch origin dev && git rebase
-     origin/dev`, force-push with lease) and arms again.
-   - **Make steps 3 and 4 only with this PR's review fix C1 on `dev`.** The orchestrator must trigger on pull
-     requests only. Before that fix, a push run's skipped legacy checks and green aggregate on `dev`'s head could
-     satisfy a ruleset.
-3. **At any time after step 2, the owner edits ruleset `dev-core-required-gates` (21824526).** In its
-   `required_status_checks` rule:
-   - remove the seven contexts;
-   - add `All required checks pass (v1)` with `integration_id` 15368;
-   - keep `strict_required_status_checks_policy: true`.
+**Completed on `dev`.** [PR #3857](https://github.com/rmusser01/tldw_server/pull/3857) installed
+the PR-only orchestrator. The seven compatibility jobs report failures for the old check names
+and skip on success. The queue already reads the versioned aggregate.
+[Ruleset 21824526](https://github.com/rmusser01/tldw_server/rules/21824526) switched from
+version 58227847 to 63556114. Only the required check list changed. The
+[effective checks](#live-dev-enforcement) remain bound to GitHub Actions.
 
-   Rollback: put the seven back. The transition jobs report them until step 5.
-4. **After step 3, the owner edits ruleset `main-full-ci` (27745295)** (owner decision, 2026-11-30). In its
-   `required_status_checks` rule:
-   - keep `Main PR release qualification`;
-   - add `All required checks pass (v1)` with `integration_id` 15368;
-   - keep `strict_required_status_checks_policy: true`.
+**Rollback on `dev`.** While the compatibility jobs exist, restore all seven names in
+[Required Check Names](#required-check-names) in one edit to the core ruleset. Keep Actions
+integration `15368`, strict enforcement, the existing bypass settings and the separate license
+ruleset. Verify the effective rules on the branch and a current PR after the edit.
 
-   Main PRs then also require the lanes that run there (coverage, the image builds, E2E).
-   - A release PR from `dev` reports the aggregate as soon as `dev` has the orchestrator.
-   - A PR into `main` whose branch lacks `required-checks.yml` cannot report it. That means a hotfix cut from `main`
-     before the release that carries the file. If such a hotfix may come first, make this edit once that release has
-     merged.
+**Pending on `main`.** A branch cut from `main` before the release containing
+`required-checks.yml` cannot emit the aggregate. Keep the existing release and license
+protections while such PRs are in use. Follow [ADR-115](../ADR/115-single-required-check.md)
+and [the transition design](../superpowers/specs/2026-11-30-single-required-check-design.md)
+in this order.
 
-   Rollback: remove the aggregate from `main-full-ci`.
-5. **A follow-up PR removes the transition jobs.** It also replaces the list below, which `Helper_Scripts/release.py`
-   reads, with the aggregate.
+1. Verify that the orchestrator has reached `main` and that a current PR targeting `main`
+   reports the aggregate from the pull request event. Check the matrix result below.
+2. Add `All required checks pass (v1)` with integration `15368` to `main-full-ci` (27745295).
+   Keep `Main PR release qualification`, strict enforcement and the independent
+   `frontend-license-policy/trusted/main` status. To roll back, remove only the aggregate.
+3. After both switches, verify the aggregate on the exact `origin/main` SHA that
+   `Helper_Scripts/release.py` checks before bumping the version. A successful check on a
+   PR head can be absent on the resulting merge commit. If the aggregate is missing there,
+   keep the compatibility jobs and the numbered list until release validation can verify it.
+4. Once verified, remove the seven compatibility jobs and their outputs in a follow-up PR.
+   In that same PR change the numbered release list below and its contract tests to the aggregate.
 
 **Transition checks: verify each once on GitHub.** Each was designed to fail closed, so a wrong assumption gives a
 false red, never a false green. The aggregate's job summary lists each lane's verdict and job result.
@@ -157,9 +144,9 @@ false red, never a false green. The aggregate's job summary lists each lane's ve
 
 ## Required Check Names
 
-The active `dev-core-required-gates` repository ruleset requires these checks until the switch in
-[Ruleset transition](#ruleset-transition), after which it requires `All required checks pass (v1)` alone. Until the
-follow-up PR, `required-checks.yml`'s transition jobs report them:
+The release helper still reads this numbered list to validate the tip of `main` during the
+[ruleset transition](#ruleset-transition). These names also serve as the rollback list for
+`dev-core-required-gates`. See [live enforcement](#live-dev-enforcement) for the current PR checks.
 
 1. `backend-required`
 2. `security-required`
@@ -169,32 +156,30 @@ follow-up PR, `required-checks.yml`'s transition jobs report them:
 6. `container-build-check`
 7. `E2E Critical (Tier 1 + Journeys)`
 
-These check names are stable and must remain unchanged. Each status is bound to
-GitHub Actions integration `15368`.
-
-`coverage-required`, `e2e-required`, `container-build-check`, and `E2E Critical (Tier 1 + Journeys)`
-report skipped jobs on `dev` PRs. Keep those workflows' unfiltered `dev` PR triggers while the ruleset
-requires the contexts. GitHub counts a skipped job as passing. A workflow skipped by a trigger filter can leave
-its required check pending.
-
 ## Live `dev` Enforcement
 
-GitHub aggregates two active, `dev`-only repository rulesets:
+GitHub enforces two active rulesets on `dev`. Both checks use GitHub Actions integration `15368`.
 
-- `dev-core-required-gates` (ID `21824526`) requires all seven checks above (until the
-  [Ruleset transition](#ruleset-transition)), uses strict/current-base enforcement, and has no bypass actors.
-- `frontend-license-gate-dev` (ID `19362594`) retains the pull-request rule
-  and requires `frontend-license-policy/trusted/dev` from integration `15368`.
+- `dev-core-required-gates` (21824526) requires `All required checks pass (v1)` on an up-to-date
+  branch. Its existing repository role 5 bypass is limited to pull requests.
+- `frontend-license-gate-dev` (19362594) requires `frontend-license-policy/trusted/dev` on the
+  exact commit and retains the pull-request rule. It has no bypass actors.
 
-The effective pull-request rule sets the required approving-review count to
-zero, dismisses stale reviews after a push, and requires extra approval for
-unattributed changes.
-Neither ruleset grants an administrative bypass; GitHub reports
-`current_user_can_bypass: never` for both.
+The pull-request rule allows merge commits only, requires zero approving reviews, dismisses
+stale reviews after a push and requires extra approval for unattributed changes. Use the
+[merge queue](#merge-queue) to land eligible PRs.
 
-If the additive core ruleset malfunctions, disable ruleset `21824526` without
-deleting it or modifying ruleset `19362594`, then record the before/after API
-responses in TASK-13013.2.
+### Checking the current state
+
+Replace `PR_NUMBER` with the PR number. Confirm that both checks succeeded for the current
+head and that GitHub considers the branch current. A missing or cancelled aggregate needs
+investigation even if the compatibility jobs skipped.
+
+```bash
+gh api repos/rmusser01/tldw_server/rules/branches/dev --jq '.[] | select(.type == "required_status_checks") | [.ruleset_id, .parameters]'
+gh pr view PR_NUMBER --json headRefOid,mergeStateStatus
+gh pr checks PR_NUMBER --required --json name,state
+```
 
 ### Container Build Check Details
 
@@ -212,41 +197,14 @@ Reproduce a failure locally: `env -u TEST_MODE -u TESTING -u TLDW_TEST_MODE TLDW
 
 ## Conditional Execution and No-op Behavior
 
-Each required gate is designed to always report a status, so branch protection behaves
-deterministically. Between an unknown date and 2026-09-23 it did not; see
-[Gate Reporting and the `workflow_run` Admission Path](#gate-reporting-and-the-workflow_run-admission-path),
-and check current behaviour rather than assuming.
+The orchestrator reports the aggregate even when no lane applies. Once the license gate
+admits a run, `detect` checks Backlog task IDs even for Backlog-only changes.
+A duplicate ID fails detection. Use `backlog-py task renumber` on the
+newer record as described in AGENTS.md.
 
-- If relevant paths changed, the gate executes the checks for the target branch.
-- If relevant paths did not change, the gate exits with an explicit no-op success message.
-  `E2E Critical (Tier 1 + Journeys)` instead skips its job, which GitHub counts as passing;
-  its workflow has no `paths:` filter, so the check always reports.
-- If the change-detection job itself fails, the gate reports failure. Before TASK-13462 the gate job was skipped in
-  that case, and GitHub counts a skipped required job as satisfied.
-- The orchestrator's `detect` job also fails when two backlog task files share an id
-  (`Helper_Scripts/ci/check_backlog_task_ids.py`, TASK-13960). That job runs on every PR, backlog-only ones
-  included, so a duplicate id turns the required check red even when no backend path changed. Its log names
-  each file; renumber the newer one with `task renumber` (AGENTS.md, Backlog.md Task Tracking).
-- If the gate's own license wait is cancelled, fails, or reports a negative verdict, the gate reports
-  failure. Each required workflow has its own license wait, so a runner that never picks one up affects only
-  that workflow. Before TASK-13502 only `backend-required` reported this; the other five were skipped and read as
-  passed (seen on #3188, where `container-build-check` showed as satisfied with nothing built).
-- Where the license wait runs: since TASK-15788 it is the second step of `required-checks.yml`'s `detect` job,
-  right after the checkout it is read from, and no lane runs unless `detect` selected it after the wait passed
-  (TASK-15735 had put it in each gate's first job). If that job ends before the wait reports, the gate's refusal says change detection did not finish
-  rather than blaming the licence. Hosted runners are shared across the account and often all busy, so each job
-  that starts after another waits in the queue again: the separate `await_license` job took about 3 seconds of
-  runner time but cost each of those workflows one whole extra queue wait. `container-build-check`, `E2E Critical`
-  and the other pull-request workflows still wait in an `await_license` job (`license-first-await.yml`). Both forms
-  run one composite action, `.github/actions/license-first-gate`.
-
-Examples:
-
-- UI-only PRs no-op `backend-required`.
-- Backend-only PRs no-op `frontend-required`.
-- For `main` PRs, `e2e-required` runs on frontend changes and selected backend API/schema/auth paths.
-- For `main` PRs, `E2E Critical (Tier 1 + Journeys)` runs on backend, workflow, shared-UI, web or
-  extension changes. On `dev` it reports skipped.
+An unsuccessful detection, an incomplete license wait or a missing verdict for a selected
+lane fails the aggregate. Lanes outside the plan must skip. For the selection rules and
+the `run-e2e` opt-in, see [One Required Check](#one-required-check-task-15788).
 
 ## Gate Reporting and the `workflow_run` Admission Path
 
@@ -259,7 +217,7 @@ With `LICENSE_FIRST_CI_ENABLED` **unset**, required gates did not report at all.
 four PRs (#2981-#2984) and six pushes, every check reached `CANCELLED` within roughly 40
 seconds of each push -- 45 to 50 checks per PR, all six required gates included, with
 zero `FAILURE` -- and each PR stayed `BLOCKED` until the gates were re-run by hand. All
-four were landed with the procedure below.
+four were landed with a manual retry procedure.
 
 ### Configuration change, 2026-09-23
 
@@ -314,9 +272,8 @@ file from the head branch, so the PR exercised its own change:
 - Final tally on that PR: 62 checks `SUCCESS`, zero `FAILURE`, zero `CANCELLED`, against
   the 45 to 50 `CANCELLED` per PR recorded above.
 
-The procedure below is therefore **historical**. It is kept because it is the fallback if
-gates ever stop reporting again, and because `Helper_Scripts/ci/land_required_gates.sh`
-still implements it.
+This incident predates the orchestrator. For current PRs use
+[Checking the current state](#checking-the-current-state) and the [merge queue](#merge-queue).
 
 ### Mechanism
 
@@ -354,78 +311,8 @@ is given.
 The run that would have reported a status was cancelled by a run that then reported
 nothing.
 
-### Checking the current state
-
-Do not trust the prose above; check. The question that matters is whether the seven
-required check *names* reach a conclusion on the pull request, so ask the pull request:
-
-```bash
-gh pr checks <pr> --json name,state \
-  --template '{{range .}}{{.state}} {{.name}}{{"\n"}}{{end}}' \
-  | grep -E "required|container-build-check|E2E Critical"
-```
-
-- `SUCCESS` for all seven (`SKIPPED` also passes for `E2E Critical`): gates are reporting,
-  nothing to work around.
-- `CANCELLED`: the run that would have reported was superseded. Use the landing
-  procedure below.
-- A name missing entirely: that lane never started for this head.
-
-To see whether the admitted path is doing the work, and against which commit:
-
-```bash
-gh api "repos/rmusser01/tldw_server/actions/runs?event=workflow_run&per_page=20" \
-  --template '{{range .workflow_runs}}{{.name}} {{.conclusion}} {{.head_sha}}{{"\n"}}{{end}}' \
-  | grep -E "required|container-build-check"
-```
-
-`skipped` means admission is declining. A conclusion paired with a `head_sha` that is the
-default-branch tip rather than the PR head means the work ran but the status landed
-somewhere the pull request cannot see -- which is the state recorded above for
-2026-09-23.
-
-### Fallback: landing a pull request when gates do not report
-
-Not needed as of 2026-09-23 -- see Fixed above. Use this only if the check below
-shows gates being cancelled or skipped again.
-
-`Helper_Scripts/ci/land_required_gates.sh <branch> <pr-number>` automates this. Run it
-from a checkout whose branch is already rebased onto the current `dev` and pushed. Pass
-`--no-merge` to stop after the gates go green.
-
-The steps it performs, and why each is shaped that way:
-
-1. **Rebase onto the current `dev` and push.** `dev-core-required-gates` uses
-   strict/current-base enforcement, so a branch even one commit behind cannot merge, and
-   GitHub reports the required checks as "expected" rather than counting those that
-   already passed on the older base.
-2. **Wait for the audit on that exact head SHA to complete.** Not merely "the latest
-   audit" -- a rebase-push spawns a new one, and re-running gates while it is pending
-   gets them cancelled when it finishes.
-3. **Re-run the seven gates individually, paced roughly 40 seconds apart.** A burst makes
-   them cancel each other, and `gh run rerun` fails on a run that is already queued or
-   in progress, which silently skips that gate.
-4. **Merge once all seven are green**, before anything else lands on `dev`.
-
-**Landing several PRs is serial, not parallel.** Strict-base enforcement means each merge
-moves `dev` and puts every remaining PR behind, so each one needs its own
-rebase-push-gates-merge cycle, and an unrelated merge landing midway restarts the cycle
-for the rest. Four PRs took roughly four hours of wall-clock on 2026-09-22 for this
-reason.
-
-Three traps worth stating outright:
-
-- **Do not edit the PR description after opening it** if you want its gates to survive.
-  `pull_request_target` fires on `edited`, which spawns an audit and cancels every gate
-  run in flight.
-- **`--admin` does not bypass either requirement**, and they fail differently. Neither
-  ruleset grants an administrative bypass (`current_user_can_bypass: never`), so with
-  checks missing `gh pr merge --admin` is refused with *"Repository rule violations found
-  / 6 of 6 required status checks are expected"*. Separately, when the branch is behind,
-  a plain `gh pr merge` is refused with *"the head branch is not up to date with the base
-  branch"*. Merging through the GitHub UI as a user whose own admin bypass applies does
-  work.
-- **`--squash` is rejected repository-wide**; merges must use `--merge`.
+The old workaround of manually rerunning seven gates applied to the September incident.
+The queue now retries the orchestrator for an armed PR.
 
 ## Merge Queue
 
@@ -436,9 +323,10 @@ Tracked as TASK-13462, decided in [ADR-063](../ADR/063-in-repo-merge-queue.md), 
 Strict enforcement means one merge puts every other ready PR behind. The queue serializes that work by updating and
 testing the armed PR at the front of the line.
 
-The queue reads all open PRs targeting `dev`, including drafts, in pages of 25. It can read up to 80 pages
-(2,000 PRs). If another page remains or a read fails after retries, the run stops before selecting a candidate.
-When a run reports a partial line, check the total open PR count against this limit.
+The queue reads all open PRs targeting `dev`, including drafts, in pages of 25. It follows
+GraphQL cursors through the last page without a fixed PR count limit. A failed read after
+retries or an invalid continuation stops the pass before it can act on an incomplete list
+([PR #5868](https://github.com/rmusser01/tldw_server/pull/5868)).
 
 The shortened `dev` lane reduces the work after a rebase. Avoid rebasing waiting PRs in bulk. If the
 maintainer changes the `dev` ruleset to loose required checks, GitHub can accept checks on a head that no
@@ -594,18 +482,11 @@ Expired allowlist entries are ignored by the gate.
 
 ## Rollout Status
 
-1. Introduce required lanes and deterministic no-op semantics.
-2. Tighten blocking behavior across required lanes.
-3. Refine path coupling and flake handling in `e2e-required`.
-4. Enforce the required lane names on `dev` with strict/current-base checks.
-5. Enforce `container-build-check` with the other required statuses.
-
-The required-status enforcement described in phases 4 and 5 is complete for
-`dev` as of 2026-08-29. The controlled TASK-13013.2 proof PR recorded a
-failing `coverage-required` check from integration `15368` and GitHub reported
-the ready pull request as `BLOCKED`.
+The original rollout verified that a failed `coverage-required` check blocked a ready PR
+(TASK-13013.2). The [ruleset transition](#ruleset-transition) replaced the individual
+checks on `dev` with the versioned aggregate. A failed selected lane still blocks the PR.
 
 ## Legacy CI Workflow
 
-The large legacy `.github/workflows/ci.yml` workflow remains available during rollout for broad visibility and historical comparison.
-Required merge protection is provided by `required-checks.yml`'s aggregate (TASK-15788).
+`.github/workflows/ci.yml` supplies release qualification and nightly validation.
+See [Server CI tiers](#server-ci-tiers) for when each runs.
