@@ -80,11 +80,11 @@ def _definition(name: str, config: dict) -> dict:
     }
 
 
-def _run_until_waiting(client: TestClient, definition: dict) -> str:
+def _run_until_waiting(client: TestClient, definition: dict, inputs: dict | None = None) -> str:
     created = client.post("/api/v1/workflows", json=definition)
     assert created.status_code == 201, created.text
     wid = created.json()["id"]
-    started = client.post(f"/api/v1/workflows/{wid}/run", json={"inputs": {}})
+    started = client.post(f"/api/v1/workflows/{wid}/run", json={"inputs": inputs or {}})
     assert started.status_code in (200, 202), started.text
     run_id = started.json()["run_id"]
     deadline = time.monotonic() + 15
@@ -105,7 +105,7 @@ def _assert_starter_alone_can_approve(client, state, db, run_id: str) -> None:
 
     state["id"] = 2  # another non-admin user must not be able to approve
     other = client.post(f"/api/v1/workflows/runs/{run_id}/steps/w1/approve", json={})
-    assert other.status_code in (403, 404), other.text
+    assert other.status_code == 404, other.text
 
     state["id"] = int(run.user_id)
     ok = client.post(f"/api/v1/workflows/runs/{run_id}/steps/w1/approve", json={})
@@ -117,6 +117,15 @@ def test_definition_without_approver_is_accepted(wf_client) -> None:
     resp = client.post("/api/v1/workflows", json=_definition("no-approver", {}))
     assert resp.status_code == 201, resp.text
     assert resp.json()["name"] == "no-approver"
+
+
+def test_null_approver_is_accepted_at_save(wf_client) -> None:
+    client, _, _ = wf_client
+    resp = client.post(
+        "/api/v1/workflows", json=_definition("null-approver", {"assigned_to_user_id": None})
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["name"] == "null-approver"
 
 
 def test_step_types_do_not_require_an_approver(wf_client) -> None:
@@ -138,13 +147,14 @@ def test_run_without_approver_waits_for_its_starter_who_can_approve(wf_client) -
     _assert_starter_alone_can_approve(client, state, db, run_id)
 
 
-def test_blank_template_approver_is_stored_as_the_run_user(wf_client) -> None:
+@pytest.mark.parametrize("inputs", [{}, {"reviewer_user_id": None}])
+def test_blank_template_approver_is_stored_as_the_run_user(wf_client, inputs: dict) -> None:
     client, state, db = wf_client
     definition = _definition(
         "blank-template-approver",
         {"assigned_to_user_id": "{{ inputs.reviewer_user_id }}"},
     )
-    run_id = _run_until_waiting(client, definition)
+    run_id = _run_until_waiting(client, definition, inputs)
     _assert_starter_alone_can_approve(client, state, db, run_id)
 
 

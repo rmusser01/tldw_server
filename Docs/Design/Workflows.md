@@ -107,7 +107,7 @@ Registered under `StepTypeRegistry`:
 - `mcp_tool`: Execute MCP tools through the unified server registry. Test-friendly fallback for `tool_name=echo`.
 - `webhook`: Send events to a URL (HMAC signing and SSRF/egress controls) or dispatch to registered webhooks.
 - `wait_for_human`: Pause run with status `waiting_human` until `approve`/`reject`. The approver (`assigned_to_user_id`) defaults to the person who starts the run.
-- `wait_for_approval`: Pause run with status `waiting_approval` until `approve`/`reject`. Semantically identical wait state, surfaced distinctly for UI/ops.
+- `wait_for_approval`: Pause run with status `waiting_approval` until `approve`/`reject`. Semantically identical wait state, surfaced distinctly for UI/ops. The approver (`assigned_to_user_id`) defaults to the person who starts the run.
 - `delay`: Pause the workflow for a fixed time (milliseconds). Useful for demos, backoffs or pacing.
 - `log`: Log a templated message at the chosen level (`debug|info|warning|error`). Helps with debugging and audit trails.
 - `branch`: Evaluate a boolean condition and optionally jump to a target step id (`true_next` / `false_next`).

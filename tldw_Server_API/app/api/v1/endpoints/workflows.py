@@ -916,7 +916,7 @@ def _validate_definition_payload(defn: dict[str, Any]) -> None:
             "type": "object",
             "properties": {
                 "instructions": {"type": "string"},
-                "assigned_to_user_id": {"type": ["string", "integer"]},
+                "assigned_to_user_id": {"type": ["string", "integer", "null"]},
                 "form_schema": {"type": "object"},
                 "timeout_seconds": {"type": "integer", "minimum": 1},
             },
@@ -926,7 +926,7 @@ def _validate_definition_payload(defn: dict[str, Any]) -> None:
             "type": "object",
             "properties": {
                 "instructions": {"type": "string"},
-                "assigned_to_user_id": {"type": ["string", "integer"]},
+                "assigned_to_user_id": {"type": ["string", "integer", "null"]},
                 "timeout_seconds": {"type": "integer", "minimum": 1},
             },
             "additionalProperties": True,
@@ -3855,7 +3855,7 @@ async def list_step_types():
             "properties": {
                 "instructions": {"type": "string"},
                 "assigned_to_user_id": {
-                    "type": ["string","integer"],
+                    "type": ["string", "integer", "null"],
                     "description": "Who can approve. Leave empty to assign the person who starts the run.",
                 }
             },
@@ -3868,7 +3868,7 @@ async def list_step_types():
             "properties": {
                 "instructions": {"type": "string"},
                 "assigned_to_user_id": {
-                    "type": ["string","integer"],
+                    "type": ["string", "integer", "null"],
                     "description": "Who can approve. Leave empty to assign the person who starts the run.",
                 }
             },

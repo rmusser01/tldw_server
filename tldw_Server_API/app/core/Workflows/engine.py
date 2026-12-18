@@ -1940,6 +1940,9 @@ class WorkflowEngine:
             try:
                 from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
                 resolved = str(apply_template_to_string(raw, context) or "").strip() or None
+                # a null input renders as "None"; user ids are numeric, so it is unresolved
+                if resolved and resolved.lower() in {"none", "null"}:
+                    resolved = None
             except _WF_NONCRITICAL_EXCEPTIONS:
                 resolved = None
         if resolved:

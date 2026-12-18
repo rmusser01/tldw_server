@@ -4,7 +4,7 @@ import pytest
 
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
-from tldw_Server_API.app.core.exceptions import AdapterError, LLMPolicyRefusal
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Workflows import engine as engine_mod
 from tldw_Server_API.app.core.Workflows.failures import (
     _DEFINITION_REASONS,
