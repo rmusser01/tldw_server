@@ -4,7 +4,12 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 
 /** Deterministic HTTP/provider boundary. This is not native DB authority evidence. */
-export async function startHistoryServer(options: { native?: boolean; loseForkResponse?: boolean; characterAck?: 'missing' | 'wrong' } = {}) {
+export async function startHistoryServer(options: {
+  native?: boolean
+  loseForkResponse?: boolean
+  characterAck?: 'missing' | 'wrong'
+  workspaceItems?: ReadonlyArray<{ id: string; title: string; content: string }>
+} = {}) {
   const requests: { method: string; path: string; body: any }[] = []
   const nativeChats = new Map<string, any[]>([['native-source', [
     { id: 'native-user', role: 'user', content: 'Native original question', parent_message_id: null },
@@ -12,6 +17,13 @@ export async function startHistoryServer(options: { native?: boolean; loseForkRe
     { id: 'native-b', role: 'assistant', content: 'Native variant B', parent_message_id: 'native-user' }
   ]]])
   const nativeMetadataOverrides = new Map<string, Record<string, unknown>>()
+  const items = options.workspaceItems
+  for (const item of items ?? []) {
+    nativeMetadataOverrides.set(item.id, { title: item.title })
+    nativeChats.set(item.id, [
+      { id: item.id + '-question', role: 'user', content: item.content, parent_message_id: null }
+    ])
+  }
   const nativeSettings = new Map<string, any>()
   const holds = new Map<string, { started: () => void; released: Promise<void>; settled: (event: string) => void; firstDelta?: string }>()
   const holdNext = (method: string, path: string, firstDelta?: string) => {
@@ -51,6 +63,16 @@ export async function startHistoryServer(options: { native?: boolean; loseForkRe
     const waitHeld = async () => { if (held) { held.started(); await held.released } }
     const pauseStream = held?.firstDelta && body?.stream && path.endsWith('/chat/completions')
     if (!pauseStream && !(path === '/api/v1/chats/' && req.method === 'POST')) await waitHeld()
+    if (items && req.method === 'GET') {
+      const route = path.replace(/\/$/, '')
+      if (route === '/api/v1/auth/me') return json({ id: 1, username: 'demo', role: 'user', is_active: true })
+      if (route === '/api/v1/chats') return json({ chats: items, total: items.length })
+      if (route === '/api/v1/notes') return json({ items, pagination: { total_items: items.length } })
+      if (route === '/api/v1/notes/search') return json({ notes: items, total: items.length })
+      if (route === '/api/v1/notes/keywords') return json({ keywords: [], total: 0 })
+      const note = items.find(item => route === '/api/v1/notes/' + item.id)
+      if (note) return json(note)
+    }
     {
       const captureId = /^\/api\/v1\/chat\/conversations\/([^/]+)\/history\/selection$/.exec(path)?.[1]
       if (captureId) {
@@ -104,7 +126,13 @@ export async function startHistoryServer(options: { native?: boolean; loseForkRe
     if (path.endsWith('/llm/models/metadata')) return json([{ id: 'h1-model', name: 'H1 Model', provider: 'openai', capabilities: ['chat'], context_length: 32768 }])
     if (path.endsWith('/llm/models')) return json(['h1-model'])
     if (path.endsWith('/llm/providers')) return json([{ id: 'openai', name: 'OpenAI', configured: true, available: true }])
-    if (path === '/openapi.json') return json({ openapi: '3.0.0', info: { version: 'fixture' }, paths: { '/api/v1/chat/completions': {}, '/api/v1/llm/models': {}, '/api/v1/health': {} } })
+    if (path === '/openapi.json') return json({
+      openapi: '3.0.0', info: { version: 'fixture' },
+      paths: {
+        '/api/v1/chat/completions': {}, '/api/v1/llm/models': {}, '/api/v1/health': {},
+        ...(items ? { '/api/v1/notes/': {}, '/api/v1/notes/search/': {} } : {})
+      }
+    })
     if (path.endsWith('/chat/completions')) {
       const selection = body.tldw_history_selection_v1
       if (selection && nativeMetadataOverrides.get(body.conversation_id)?.character_id) {

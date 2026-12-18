@@ -91,7 +91,13 @@ For TASK-16781, run the following from `apps/tldw-frontend` with all five trials
 ./node_modules/.bin/playwright test e2e/smoke/workspace-trials.spec.ts --project=chromium --workers=1 --retries=0 -g 'keeps saved item'
 ```
 
-At 1440 px, open a saved note or server chat by link. Choose a second item from the list with Enter. Reload, go Back to the first item and go Forward to the second. Check the browser address, tab title and editor or transcript content at each step. The test uses sample notes and the local Chat history fixture. It does not cover live account switching, temporary chats or chats saved only on this device.
+For TASK-16784, run the same checks from `apps/extension` against the packaged options page. Both clients use a local server with a sample account, notes and chats.
+
+```sh
+TLDW_E2E_EXTENSION_HEADLESS=1 ./node_modules/.bin/playwright test tests/e2e/sidepanel-chat-reading.spec.ts --grep 'keeps saved item' --workers=1 --retries=0
+```
+
+At 1440 px, open a saved note or server chat by link. Choose a second item from the list with Enter. Reload, go Back to the first item and go Forward to the second. Check the browser address, tab title and editor or transcript content at each step. The extension keeps the route after the hash and uses the chat title alone. The WebUI appends the site name to the chat title. These checks exclude live account switching, temporary chats and chats saved only on this device.
 
 ## Companion trial for editable titles
 

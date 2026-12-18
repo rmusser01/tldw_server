@@ -1,3 +1,4 @@
+import { checkWorkspaceHistory, workspaceItems } from './utils/workspace-history'
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 import path from 'node:path'
@@ -116,6 +117,30 @@ test('side panel Compact rows preserves the current chat and search at phone wid
     await server.close()
   }
 })
+
+for (const workspace of ['Notes', 'Chat'] as const) {
+  test(`${workspace} keeps saved item links and titles through reload, Back and Forward`, async () => {
+    const server = await startHistoryServer({ native: true, workspaceItems })
+    try {
+      const { context, extensionId, page, optionsUrl } = await launchWithExtension(
+        path.resolve('build/chrome-mv3'), {
+          seedConfig: {
+            ...historySeedConfig(server.url), ff_workspaceTitle: true, ff_workspaceSaveDetails: true,
+            ff_workspaceFilterChips: true, ff_workspaceListDensity: true, ff_workspaceNewMenu: true
+          }
+        }
+      )
+      try {
+        expect(await grantHostPermission(context, extensionId, server.url + '/*')).toBe(true)
+        await checkWorkspaceHistory(page, workspace, optionsUrl)
+      } finally {
+        await context.close()
+      }
+    } finally {
+      await server.close()
+    }
+  })
+}
 
 for (const surface of ['casual', 'pro', 'full page'] as const) {
   test(`Chat (${surface}) keeps a long draft through phone reflow`, async () => {

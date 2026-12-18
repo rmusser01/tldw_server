@@ -1,3 +1,4 @@
+import { checkWorkspaceHistory, workspaceItems } from '../../../extension/tests/e2e/utils/workspace-history';
 import { expect, test, type Page } from '@playwright/test';
 import { seedWebStorage, startHistoryServer } from '../../../extension/tests/e2e/utils/history-selection';
 import { checkNarrowDraft } from '../../../extension/tests/e2e/utils/workspace-composer';
@@ -48,68 +49,16 @@ test('Chat keeps a long draft through Tools and phone reflow', async ({ page }) 
 
 for (const workspace of ['Notes', 'Chat'] as const) {
   test(`${workspace} keeps saved item links and titles through reload, Back and Forward`, async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    const notes = workspace === 'Notes';
-    const items = [
-      { id: 'coast', title: 'Coastal survey', content: 'Measure the tide' },
-      { id: 'forest', title: 'Forest survey', content: 'Record the canopy' },
-    ].map(item => ({
-      ...item, version: 1, state: 'in-progress', keywords: [],
-      created_at: '2026-09-11T00:00:00Z', updated_at: '2026-09-11T00:00:00Z',
-    }));
-    const server = notes ? null : await startHistoryServer({ native: true });
+    const server = await startHistoryServer({ native: true, workspaceItems });
     try {
-      if (server) {
-        await seedWebStorage(page, server.url);
-        await page.addInitScript(flags => {
-          for (const flag of flags) localStorage.setItem('ff_workspace' + flag, 'true');
-          localStorage.setItem('__tldw_test_bypass', 'true');
-        }, trials);
-        for (const item of items) {
-          server.nativeMetadataOverrides.set(item.id, { title: item.title });
-          server.nativeChats.set(item.id, [
-            { id: item.id + '-question', role: 'user', content: item.content, parent_message_id: null },
-          ]);
-        }
-        await page.route(url => url.pathname === '/api/v1/chats/', route =>
-          route.fulfill({ json: { chats: items, total: items.length } }));
-      } else {
-        await setup(page);
-        await page.route('**/api/v1/notes**', route => {
-          const path = new URL(route.request().url()).pathname.replace(/\/$/, '');
-          if (path === '/api/v1/notes') return route.fulfill({ json: { items, pagination: { total_items: items.length } } });
-          if (path === '/api/v1/notes/search') return route.fulfill({ json: { notes: items, total: items.length } });
-          const item = items.find(entry => path === '/api/v1/notes/' + entry.id);
-          return item ? route.fulfill({ json: item }) : route.fallback();
-        });
-      }
-      const address = (id: string) => (notes ? '/notes?note=' : '/chat?chat=') + id;
-      const expectItem = async (item: typeof items[number]) => {
-        await expect(page).toHaveURL(address(item.id));
-        if (notes) {
-          await expect(page.getByRole('textbox', { name: 'Note content' })).toHaveValue(item.content);
-        } else {
-          await expect(page.getByRole('article').filter({ hasText: item.content })).toBeVisible();
-        }
-        await expect(page).toHaveTitle(item.title + (notes ? ' · Notes | tldw' : ' | tldw'));
-      };
-      await page.goto(address(items[0].id), { waitUntil: 'domcontentloaded' });
-      await expectItem(items[0]);
-      if (notes) {
-        await page.getByRole('button', { name: 'Open note Forest survey' }).press('Enter');
-      } else {
-        await page.getByRole('button', { name: 'Expand sidebar', exact: true }).click();
-        await page.getByTestId('chat-sidebar').getByRole('button', { name: /^Forest survey/ }).press('Enter');
-      }
-      await expectItem(items[1]);
-      await page.reload({ waitUntil: 'domcontentloaded' });
-      await expectItem(items[1]);
-      await page.goBack();
-      await expectItem(items[0]);
-      await page.goForward();
-      await expectItem(items[1]);
+      await seedWebStorage(page, server.url);
+      await page.addInitScript(flags => {
+        for (const flag of flags) localStorage.setItem('ff_workspace' + flag, 'true');
+        localStorage.setItem('__tldw_test_bypass', 'true');
+      }, trials);
+      await checkWorkspaceHistory(page, workspace);
     } finally {
-      await server?.close();
+      await server.close();
     }
   });
 }
