@@ -135,8 +135,13 @@ if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
 
 
-def _decode_study_pack_job_result(raw: str) -> dict[str, Any]:
-    result = json.loads(raw)
+def _decode_study_pack_job_result(raw: str | None) -> dict[str, Any]:
+    if raw is None:
+        raise CharactersRAGDBError("Missing committed study pack job result")
+    try:
+        result = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise CharactersRAGDBError("Invalid committed study pack job result") from exc
     if not isinstance(result, dict):
         raise CharactersRAGDBError("Invalid committed study pack job result")
     return result
@@ -5058,7 +5063,7 @@ class FlashcardStore:
                     "SELECT result_json FROM study_pack_job_receipts WHERE client_id = ? AND job_key = ?",
                     (owner_id, job_key),
                 ).fetchone()
-                if row is None or row["result_json"] is None:
+                if row is None:
                     raise CharactersRAGDBError("Missing committed study pack job result")
                 return _decode_study_pack_job_result(row["result_json"])
             result = write_result()
