@@ -851,7 +851,8 @@ class DockerRunner:
                 import queue as _queue
 
                 from tldw_Server_API.app.core.Sandbox.streams import get_hub as _get_hub
-                q = _get_hub().get_stdin_queue(run_id)
+                hub = _get_hub()
+                q = hub.register_stdin_consumer(run_id)
                 proc = None
                 try:
                     # Use sh -lc to write to /proc/1/fd/0 continuously until stdin closes
@@ -896,6 +897,7 @@ class DockerRunner:
                             # On any unexpected error, exit the pump loop
                             break
                 finally:
+                    hub.unregister_stdin_consumer(run_id, q)
                     try:
                         if proc is not None:
                             try:
