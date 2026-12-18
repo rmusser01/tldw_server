@@ -1110,8 +1110,7 @@ const CATEGORY_COLOR_CLASSES: Record<StepCategory, string> = {
 }
 
 export const CATEGORY_OVERRIDES: Record<string, StepCategory> = {
-  // AI & LLM (22 types)
-  prompt: "text",
+  // AI & LLM (21 types)
   llm: "ai",
   llm_with_tools: "ai",
   llm_compare: "ai",
@@ -1160,7 +1159,8 @@ export const CATEGORY_OVERRIDES: Record<string, StepCategory> = {
   document_merge: "media",
   document_diff: "media",
 
-  // Text & Data Transform (16 types)
+  // Text & Data Transform (17 types)
+  prompt: "text",
   json_transform: "text",
   json_validate: "text",
   csv_to_json: "text",
@@ -1540,7 +1540,7 @@ export const PALETTE_HIDDEN_STEP_TYPES: ReadonlySet<string> = new Set<string>([
   "wait_for_approval"
 ])
 
-/** True when the canvas can wire the step between Start and End and save it. */
+/** True when the canvas can wire the step between Start and End and save it, and it is not a hidden duplicate. */
 export const isPaletteStep = (step: StepTypeMetadata): boolean =>
   step.type !== "start" &&
   step.type !== "end" &&

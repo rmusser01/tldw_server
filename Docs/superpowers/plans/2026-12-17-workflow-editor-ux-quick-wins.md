@@ -126,7 +126,7 @@ Each PR merges on its own. The PRs share files (`WorkflowCanvas.tsx`, `WorkflowN
   - When `fromHandle.type === toHandle.type`, it returns `"Connect an output to an input."`.
   - Otherwise it orients the connection: when `fromHandle.type === "source"` the drag's start is the source, and otherwise the target. Handle ids are `handle.id ?? null`. It then returns `validateWorkflowConnection(...).reason ?? null` when the connection is not valid, and `null` when it is.
 
-- [ ] **Step 1: Write the failing tests.** In `step-registry.test.ts`:
+- [x] **Step 1: Write the failing tests.** In `step-registry.test.ts`:
   - **`every palette step connects Start to End and compiles`:**
     - Build `registry = buildStepRegistry([...new Set([...Object.keys(BASE_STEP_REGISTRY), ...Object.keys(CATEGORY_OVERRIDES)])].map((name) => ({ name })))`.
     - For each step in `getCategorizedSteps(registry).flatMap((c) => c.steps)`, make nodes `start`, `s` (the step, with `config: {}`) and `end`.
@@ -140,16 +140,16 @@ Each PR merges on its own. The PRs share files (`WorkflowCanvas.tsx`, `WorkflowN
   - **`refusedDragReason explains a drag between two outputs`:** both handles have `type: "source"`. Expect `"Connect an output to an input."`.
   - **`refusedDragReason orients a drag that starts on an input`:** the drag starts on a string input and is released on an `audio` output. Expect a reason containing "Port type mismatch".
   - **Missing target:** with `toHandle: null`, expect `null`.
-- [ ] **Step 2: Run the tests and see them fail.**
+- [x] **Step 2: Run the tests and see them fail.**
   - `bunx vitest run src/components/WorkflowEditor/__tests__/step-registry.test.ts src/components/WorkflowEditor/__tests__/connection-validation.test.ts`.
   - Expected: the palette test names `branch` or a control step, and `refusedDragReason` is not exported.
-- [ ] **Step 3: Implement.**
+- [x] **Step 3: Implement.**
   - Add `PALETTE_HIDDEN_STEP_TYPES`, `isPaletteStep` and `refusedDragReason`.
   - Filter the palette with `isPaletteStep`.
   - On `<ReactFlow>`, add `onConnectEnd={(_, state) => { if (state.isValid !== false) return; const reason = refusedDragReason(state, nodes, stepRegistry); if (reason) message.warning(reason) }}`. Wrap it in `useCallback`.
   - Leave `handleConnect` unchanged.
-- [ ] **Step 4: Run the tests and see them pass.** Same command. Expected: all pass, including the rest of both files.
-- [ ] **Step 5: Commit.** Message: `fix(workflow-editor): offer only steps the canvas can save; say why a connection is refused (TASK-16535.2)`.
+- [x] **Step 4: Run the tests and see them pass.** Same command. Expected: all pass, including the rest of both files.
+- [x] **Step 5: Commit.** Message: `fix(workflow-editor): offer only steps the canvas can save; say why a connection is refused (TASK-16535.2)`.
 
 ### Task 2: Step names match what the steps do (TASK-16535.9)
 
@@ -175,7 +175,7 @@ Each PR merges on its own. The PRs share files (`WorkflowCanvas.tsx`, `WorkflowN
   - `configSchema` of one field, `{ key: "template", type: "template-editor", label: "Template", required: true }`, matching the server's schema.
   - The ports stay as they are.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - In `step-registry.test.ts`:
     - **`prompt is a text template, not an LLM call`:** check the label, the category `text` in both `BASE_STEP_REGISTRY` and the built registry, and that the only config key is `template`.
     - Move `"prompt"` from the `ai` list to the `text` list in `ALL_STEP_TYPES`.
@@ -184,24 +184,36 @@ Each PR merges on its own. The PRs share files (`WorkflowCanvas.tsx`, `WorkflowN
     - Replace both `Add LLM Prompt` expectations (lines 75 and 100) with `Add RAG Search`, and the expected `type: "prompt"` (line 79) with `type: "rag_search"`. Prompt Template now sits in Text, which starts collapsed.
     - **`searching llm lists the model-calling step first`:** set the store registry to `buildStepRegistry(Object.keys(CATEGORY_OVERRIDES).map((name) => ({ name })))`, type `llm` in the search box, and expect the first palette item's accessible name to be `Add LLM`.
   - In the store test, **`a new node takes its label from the step registry`:** for `prompt`, `tts` and `wait_for_human`, `addNode` gives the label `getStepMetadata(type, stepRegistry).label`. `prompt` is the case that fails today.
-- [ ] **Step 2: Run the tests and see them fail.** `bunx vitest run src/components/WorkflowEditor/__tests__/step-registry.test.ts src/components/WorkflowEditor/__tests__/NodePalette.test.tsx src/store/__tests__`.
-- [ ] **Step 3: Implement the interfaces above.**
-- [ ] **Step 4: Run the tests and see them pass.**
+- [x] **Step 2: Run the tests and see them fail.** `bunx vitest run src/components/WorkflowEditor/__tests__/step-registry.test.ts src/components/WorkflowEditor/__tests__/NodePalette.test.tsx src/store/__tests__`.
+- [x] **Step 3: Implement the interfaces above.**
+- [x] **Step 4: Run the tests and see them pass.**
   - Also run `grep -rn "LLM Prompt" apps/packages/ui/src apps/tldw-frontend/e2e apps/tldw-frontend/pages`.
   - Expected: hits only in the two locale JSON files (`assets/locale/en/workflows.json`, `public/_locales/en/workflows.json`). Those keys are unused; leave them.
-- [ ] **Step 5: Commit.** Message: `fix(workflow-editor): name the template step for what it does; hide the duplicate approval step (TASK-16535.9)`.
+- [x] **Step 5: Commit.** Message: `fix(workflow-editor): name the template step for what it does; hide the duplicate approval step (TASK-16535.9)`.
 
 ### Task 3: Close TASK-15570.1, then verify and open PR A
 
-- [ ] **Step 1: Close TASK-15570.1.** Run `task edit TASK-15570.1 -s Done --check-dod 3 --append-notes "2026-12-17: closed during the Workflows burn-down. Fixed by #3516 (merged 2026-11-21); DoD #3 needs no documentation, since pool retirement is internal."`
-- [ ] **Step 2: Run the checks.** Run the editor tests, typecheck and lint the changed files. Expected: all green, with no new lint findings.
-- [ ] **Step 3: Run the e2e spec (.9 AC#5).**
+- [x] **Step 1: Close TASK-15570.1.** Run `task edit TASK-15570.1 -s Done --check-dod 3 --append-notes "2026-12-17: closed during the Workflows burn-down. Fixed by #3516 (merged 2026-11-21); DoD #3 needs no documentation, since pool retirement is internal."`
+- [x] **Step 2: Run the checks.** Run the editor tests, typecheck and lint the changed files. Expected: all green, with no new lint findings.
+- [x] **Step 3: Run the e2e spec (.9 AC#5).**
   - Start the stack.
   - Run `cd apps/tldw-frontend && npx playwright test e2e/workflows/tier-3-automation/workflow-editor.spec.ts --reporter=line`. Expected: pass.
-- [ ] **Step 4: Live check of refused drags.**
+- [x] **Step 4: Live check of refused drags.**
   - Drag a TTS step's audio output onto a RAG Search query input. Expected: a warning toast with the type-mismatch reason.
   - Drag an output onto another output. Expected: "Connect an output to an input."
-- [ ] **Step 5: Commit, review, open.**
+- [x] **Results (2026-12-17).**
+  - Tasks 1 and 2 passed task review: commits 9d47ca75d4 and 63659a7f46, then 32422b540f.
+  - **Editor tests:** 83 files and 884 tests pass. The typecheck shows only the 69 known errors, none in changed files. Lint passes with the repo's suppressions.
+  - **E2e:** `workflow-editor.spec.ts` passes 9 of 9 against a local stack (API on 18800, web on 18880).
+  - **Live refused drags:**
+    - TTS audio output onto RAG Search's query input shows `Port type mismatch: "Audio" outputs audio, but "Query" expects string.`
+    - Output onto output shows `Connect an output to an input.`
+    - Neither drag creates an edge.
+  - **Clean range review:** "with fixes". Its one Important item was this record. Its stale-comment notes are fixed.
+  - **Follow-ups recorded:**
+    - `prompt` and `template_render` both render templates; the server's descriptions should tell them apart.
+    - Click-to-connect refusals stay silent (`onClickConnectEnd` has no `toHandle`); this belongs with keyboard connection, TASK-16535.21.
+- [x] **Step 5: Commit, review, open.**
   - Commit this plan and the backlog edit.
   - Run the clean-subagent review (`superpowers:requesting-code-review`) on the branch range.
   - Push, open the PR to `dev`, and arm it.
