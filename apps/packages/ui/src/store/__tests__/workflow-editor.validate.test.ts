@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { useWorkflowEditorStore } from "../workflow-editor"
 import { BASE_STEP_REGISTRY } from "@/components/WorkflowEditor/step-registry"
 import { getWorkflowStepTypes } from "@/services/tldw/workflows"
+import { workflowCanvasKey } from "@/services/workflow-editor-definition"
 import type { WorkflowNode, WorkflowStepSchema } from "@/types/workflow-editor"
 
 vi.mock("@/services/tldw/workflows", () => ({
@@ -33,6 +34,23 @@ const DELAY_SCHEMA = {
   example: { milliseconds: 500 },
   min_engine_version: "0.1.0"
 } as WorkflowStepSchema
+
+// Translate's target_lang is required but has a default the server does not enforce on
+// save, so saved Translate steps may lack it.
+const TRANSLATE_SCHEMA: WorkflowStepSchema = {
+  type: "object",
+  properties: { text: { type: "string" }, target_lang: { type: "string", default: "en" } },
+  required: ["target_lang"]
+}
+
+const savedTranslate = () => ({
+  id: "9",
+  version: 1,
+  name: "Saved translate",
+  description: "",
+  nodes: [node("t", "translate")],
+  edges: []
+})
 
 describe("workflow editor connectivity warnings", () => {
   beforeEach(() => {
@@ -152,6 +170,43 @@ describe("workflow editor required config fields", () => {
     expect(delay.data.config.milliseconds).toBe(1000)
   })
 
+  it("keeps a reopened Translate step saved when the step types load after it", async () => {
+    const canvas = savedTranslate()
+    useWorkflowEditorStore.getState().loadWorkflow(canvas)
+    useWorkflowEditorStore.setState({ savedCanvasKey: workflowCanvasKey(canvas) })
+    vi.mocked(getWorkflowStepTypes).mockResolvedValue([
+      { name: "translate", description: "Translate", schema: TRANSLATE_SCHEMA }
+    ])
+
+    await useWorkflowEditorStore.getState().loadStepTypes(true)
+
+    const state = useWorkflowEditorStore.getState()
+    expect(workflowCanvasKey(state.saveWorkflow())).toBe(state.savedCanvasKey)
+    expect(requiredIssues()).toEqual([])
+  })
+
+  it("does not flag a loaded Translate step whose target language is its default", () => {
+    useWorkflowEditorStore.setState({
+      stepSchemas: { translate: TRANSLATE_SCHEMA },
+      stepTypesStatus: "ready"
+    })
+
+    useWorkflowEditorStore.getState().loadWorkflow(savedTranslate())
+
+    expect(requiredIssues()).toEqual([])
+  })
+
+  it("names a step with a blank label by its type", () => {
+    useWorkflowEditorStore.setState({
+      stepSchemas: { log: LOG_SCHEMA },
+      nodes: [{ ...node("l", "log"), data: { label: " ", stepType: "log", config: {} } }]
+    })
+
+    expect(requiredIssues().map((issue) => issue.message)).toEqual([
+      "Log: Message is required"
+    ])
+  })
+
   it("keeps the same nodes when the step types fill nothing", async () => {
     const nodes = useWorkflowEditorStore.getState().nodes
     vi.mocked(getWorkflowStepTypes).mockResolvedValue([
@@ -161,6 +216,16 @@ describe("workflow editor required config fields", () => {
     await useWorkflowEditorStore.getState().loadStepTypes()
 
     expect(useWorkflowEditorStore.getState().nodes).toBe(nodes)
+  })
+})
+
+describe("workflow editor save error rings", () => {
+  it("outlive a reset of the run, as the save error they belong to does", () => {
+    useWorkflowEditorStore.getState().setSaveErrorStepIds(["n1"])
+
+    useWorkflowEditorStore.getState().resetExecution()
+
+    expect(useWorkflowEditorStore.getState().saveErrorStepIds).toEqual(["n1"])
   })
 })
 

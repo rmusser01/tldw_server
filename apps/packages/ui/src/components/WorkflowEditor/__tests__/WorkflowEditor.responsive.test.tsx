@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
 import type { WorkflowEdge, WorkflowNode } from "@/types/workflow-editor"
@@ -9,8 +9,9 @@ const io = vi.hoisted(() => ({ request: vi.fn(), loadOwner: vi.fn() }))
 vi.mock("@/services/background-proxy", () => ({ bgRequest: (...args: unknown[]) => io.request(...args) }))
 vi.mock("@/services/service-prompts", () => ({ loadServicePromptSnapshot: (...args: unknown[]) => io.loadOwner(...args) }))
 
+const viewport = vi.hoisted(() => ({ desktop: false }))
 vi.mock("@/hooks/useMediaQuery", () => ({
-  useDesktop: () => false
+  useDesktop: () => viewport.desktop
 }))
 
 vi.mock("../WorkflowCanvas", () => ({
@@ -46,6 +47,7 @@ const originalState = {
 }
 
 beforeEach(() => {
+  viewport.desktop = false
   io.request.mockReset()
   const owner = new AbortController()
   io.loadOwner.mockResolvedValue({ scopeKey: "owner-1", requestScope: { config: { serverUrl: "http://workflow.test", authMode: "single-user", authSource: "cookie-session" }, userId: "1" }, scopeSignal: owner.signal, scopeInvalidatedSignal: owner.signal, release: vi.fn() })
@@ -147,6 +149,16 @@ describe("WorkflowEditor responsive layout", () => {
     )
   })
 
+  it("does not claim no issues while the step types load", () => {
+    useWorkflowEditorStore.setState({ stepTypesStatus: "loading" })
+
+    render(<WorkflowEditor />)
+
+    expect(screen.getByTestId("workflow-editor-status-summary")).not.toHaveTextContent(
+      "No issues found"
+    )
+  })
+
   it("states a waiting run in words and hides the idle run status", () => {
     useWorkflowEditorStore.setState({ status: "waiting_human" })
     const { rerender } = render(<WorkflowEditor />)
@@ -243,7 +255,7 @@ describe("WorkflowEditor points errors at their step", () => {
       ]
     })
     render(<WorkflowEditor />)
-    const button = screen.getByRole("button", { name: "Validation issues: 1 errors" })
+    const button = screen.getByRole("button", { name: "Validation issues: 1 error" })
     expect(screen.queryByText("Log: Message is required")).toBeNull()
 
     if (how === "click") await user.click(button)
@@ -267,6 +279,36 @@ describe("WorkflowEditor points errors at their step", () => {
     expect(button).toHaveAttribute("aria-expanded", "false")
   })
 
+  const requiredIssue = { id: "required-n1-message", nodeId: "n1", field: "message", severity: "error" as const, message: "Log: Message is required" }
+
+  it("returns focus to the issues button after Show step", async () => {
+    viewport.desktop = true
+    const user = userEvent.setup()
+    useWorkflowEditorStore.setState({ ...logCanvas, issues: [requiredIssue] })
+    render(<WorkflowEditor />)
+    const button = screen.getByRole("button", { name: "Validation issues: 1 error" })
+    await user.click(button)
+    await user.click(await screen.findByRole("button", { name: 'Show step "Log"' }))
+    await waitFor(() => expect(screen.queryByText("Log: Message is required")).toBeNull(), { timeout: 3000 })
+    expect(document.activeElement).not.toBe(document.body)
+    expect(button).toHaveFocus()
+  })
+
+  it("does not reopen the issue list by itself when issues come back", async () => {
+    const user = userEvent.setup()
+    useWorkflowEditorStore.setState({ ...logCanvas, issues: [requiredIssue] })
+    render(<WorkflowEditor />)
+    await user.click(screen.getByRole("button", { name: "Validation issues: 1 error" }))
+    expect(await screen.findByText("Log: Message is required")).toBeInTheDocument()
+
+    // Undo removes the last issue while the list is open, then a later edit brings one back.
+    act(() => useWorkflowEditorStore.setState({ issues: [] }))
+    act(() => useWorkflowEditorStore.setState({ issues: [requiredIssue] }))
+
+    expect(screen.getByRole("button", { name: "Validation issues: 1 error" })).toHaveAttribute("aria-expanded", "false")
+    expect(screen.queryByText("Log: Message is required")).toBeNull()
+  })
+
   it("offers to show the step a failed save names", async () => {
     io.request.mockImplementation(async ({ path }: { path: string }) => {
       if (path === "/api/v1/workflows/preflight") return { valid: false, errors: [{ code: "definition_invalid", message: "Invalid config for step 'n1': missing required field 'message'", step_id: null }], warnings: [] }
@@ -279,6 +321,8 @@ describe("WorkflowEditor points errors at their step", () => {
 
     const show = await screen.findByRole("button", { name: 'Show "Log"' })
     expect(show.closest('[role="alert"]')).toHaveTextContent('Invalid config for step "Log"')
+    // The server refused what the client found no issue with.
+    expect(screen.getByTestId("workflow-editor-status-summary")).not.toHaveTextContent("No issues found")
     fireEvent.click(show)
     expect(useWorkflowEditorStore.getState().selectedNodeIds).toEqual(["n1"])
     expect(useWorkflowEditorStore.getState().sidebarPanel).toBe("config")

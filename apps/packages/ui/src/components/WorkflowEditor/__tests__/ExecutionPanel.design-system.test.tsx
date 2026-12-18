@@ -103,6 +103,7 @@ describe("ExecutionPanel design-system alerts", () => {
     useWorkflowEditorStore.setState({ status: "idle", pendingRunSubmission: pending })
     render(<ExecutionPanel />)
     fireEvent.click(screen.getByRole("button", { name: "Reset pending submission" }))
+    expect(await screen.findByText("A new run may repeat work already accepted by the server.")).toBeInTheDocument()
     fireEvent.click(await screen.findByRole("button", { name: button }))
     await act(async () => {})
     if (clears) await waitFor(() => expect(useWorkflowEditorStore.getState().pendingRunSubmission).toBeNull())

@@ -45,4 +45,8 @@ it("shows a required-field error on the field itself", () => {
   const help = screen.getByText("Log: Message is required")
   expect(help.closest(".ant-form-item")).toHaveClass("ant-form-item-has-error")
   expect(help.closest(".ant-form-item")).toHaveTextContent("Message")
+  // Assistive technology hears the error, not only sees it.
+  const control = help.closest(".ant-form-item")!.querySelector("textarea")
+  expect(control).toHaveAttribute("aria-invalid", "true")
+  expect(control).toHaveAccessibleDescription("Log: Message is required")
 })

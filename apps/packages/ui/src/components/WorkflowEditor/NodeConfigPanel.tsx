@@ -5,7 +5,7 @@
  * Dynamically renders form fields based on the step's config schema.
  */
 
-import { useMemo, useCallback, useEffect, useState } from "react"
+import { useMemo, useCallback, useEffect, useId, useState } from "react"
 import {
   Input,
   InputNumber,
@@ -49,6 +49,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
   const stepRegistry = useWorkflowEditorStore((s) => s.stepRegistry)
   const stepSchemas = useWorkflowEditorStore((s) => s.stepSchemas)
   const issues = useWorkflowEditorStore((s) => s.issues)
+  const helpIdPrefix = useId()
 
   const selectedNode = useMemo(
     () =>
@@ -188,12 +189,20 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
     )
   }
 
-  const fieldIssueProps = (key: string) => {
-    const issue = issues.find(
+  const fieldIssue = (key: string) =>
+    issues.find(
       (i) => i.nodeId === selectedNode.id && i.field === key && i.severity === "error"
     )
-    return issue ? { validateStatus: "error" as const, help: issue.message } : {}
+  // Form.Items here have no `name`, so antd links neither the help nor the control: do it here.
+  const helpId = (key: string) => `${helpIdPrefix}-${key}-help`
+  const fieldIssueProps = (key: string) => {
+    const issue = fieldIssue(key)
+    return issue
+      ? { validateStatus: "error" as const, help: <span id={helpId(key)}>{issue.message}</span> }
+      : {}
   }
+  const controlIssueProps = (key: string) =>
+    fieldIssue(key) ? { "aria-invalid": true, "aria-describedby": helpId(key) } : {}
 
   const renderField = (field: ConfigFieldSchema) => {
     if (!isConfigFieldVisible(field, selectedNode.data.config)) return null
@@ -219,6 +228,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
         return (
           <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <Input
+              {...controlIssueProps(field.key)}
               value={value as string}
               onChange={(e) => handleConfigChange(field.key, e.target.value)}
               placeholder={field.description}
@@ -232,6 +242,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
         return (
           <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <TextArea
+              {...controlIssueProps(field.key)}
               value={value as string}
               onChange={(e) => handleConfigChange(field.key, e.target.value)}
               placeholder={field.description}
@@ -251,6 +262,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
         return (
           <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <InputNumber
+              {...controlIssueProps(field.key)}
               value={value as number}
               onChange={(val) => handleConfigChange(field.key, val)}
               min={field.validation?.min}
@@ -266,6 +278,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
         return (
           <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <Select
+              {...controlIssueProps(field.key)}
               value={value as string}
               onChange={(val) => handleConfigChange(field.key, val)}
               options={field.options ?? []}
@@ -284,6 +297,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
         return (
           <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <Select
+              {...controlIssueProps(field.key)}
               mode="multiple"
               value={value as string[]}
               onChange={(val) => handleConfigChange(field.key, val)}
@@ -305,6 +319,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
             <div className="flex items-center justify-between">
               {label}
               <Switch
+                {...controlIssueProps(field.key)}
                 checked={value as boolean}
                 onChange={(checked) => handleConfigChange(field.key, checked)}
               />
@@ -316,6 +331,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
         return (
           <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <TextArea
+              {...controlIssueProps(field.key)}
               value={
                 typeof value === "string"
                   ? value
@@ -340,6 +356,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
         return (
           <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <Select
+              {...controlIssueProps(field.key)}
               value={value as string}
               onChange={(val) => handleConfigChange(field.key, val)}
               className="w-full"
@@ -358,6 +375,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
         return (
           <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <Select
+              {...controlIssueProps(field.key)}
               value={value as string}
               onChange={(val) => handleConfigChange(field.key, val)}
               className="w-full"
@@ -376,6 +394,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
         return (
           <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <Input
+              {...controlIssueProps(field.key)}
               value={value as string}
               onChange={(e) => handleConfigChange(field.key, e.target.value)}
             />

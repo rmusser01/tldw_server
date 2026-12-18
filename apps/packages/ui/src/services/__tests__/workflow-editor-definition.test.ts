@@ -48,9 +48,10 @@ describe("workflow canvas definition boundary", () => {
 })
 
 describe("nameStepsInMessage", () => {
+  const nameOf = (node: WorkflowNode) => node.data.label
   it("replaces a quoted step id with the step's name", () => {
     const nodes = [{ id: "node-1-abc", data: { label: "Log" } }] as WorkflowNode[]
-    expect(nameStepsInMessage("Invalid config for step 'node-1-abc': missing required field 'message'", nodes)).toEqual({
+    expect(nameStepsInMessage("Invalid config for step 'node-1-abc': missing required field 'message'", nodes, nameOf)).toEqual({
       message: `Invalid config for step "Log": missing required field 'message'`,
       stepIds: ["node-1-abc"]
     })
@@ -58,7 +59,7 @@ describe("nameStepsInMessage", () => {
 
   it("lets the longer of two overlapping ids name its own step", () => {
     const nodes = [{ id: "a", data: { label: "First" } }, { id: "a'b", data: { label: "Second" } }] as WorkflowNode[]
-    expect(nameStepsInMessage("Invalid config for step 'a'b': missing required field 'message'", nodes)).toEqual({
+    expect(nameStepsInMessage("Invalid config for step 'a'b': missing required field 'message'", nodes, nameOf)).toEqual({
       message: `Invalid config for step "Second": missing required field 'message'`,
       stepIds: ["a'b"]
     })

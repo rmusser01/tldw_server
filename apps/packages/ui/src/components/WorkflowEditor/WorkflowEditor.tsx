@@ -48,7 +48,7 @@ import type {
   WorkflowRunStatus
 } from "@/types/workflow-editor"
 import { useWorkflowEditorApi } from "@/hooks/useWorkflowEditorApi"
-import { useWorkflowEditorStore } from "@/store/workflow-editor"
+import { stepLabel, useWorkflowEditorStore } from "@/store/workflow-editor"
 import { useDesktop } from "@/hooks/useMediaQuery"
 import { WorkflowCanvas } from "./WorkflowCanvas"
 import { NodePalette } from "./NodePalette"
@@ -101,6 +101,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
   const stepTypesError = useWorkflowEditorStore((s) => s.stepTypesError)
   const stepSchemas = useWorkflowEditorStore((s) => s.stepSchemas)
   const saveErrorStepIds = useWorkflowEditorStore((s) => s.saveErrorStepIds)
+  const stepRegistry = useWorkflowEditorStore((s) => s.stepRegistry)
 
   // Store actions
   const setWorkflowMeta = useWorkflowEditorStore((s) => s.setWorkflowMeta)
@@ -141,6 +142,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
   const [isMobilePanelsOpen, setIsMobilePanelsOpen] = useState(false)
   const [isOpenPickerVisible, setIsOpenPickerVisible] = useState(false)
   const [isIssueListOpen, setIsIssueListOpen] = useState(false)
+  const issueListTrigger = useRef<HTMLButtonElement>(null)
   const [selectedWorkflow, setSelectedWorkflow] = useState<number | undefined>()
 
   useEffect(() => {
@@ -272,6 +274,11 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
 
   const errorCount = issues.filter((i) => i.severity === "error").length
   const warningCount = issues.filter((i) => i.severity === "warning").length
+  const hasListedIssues = errorCount + warningCount > 0
+  // The list unmounts with its last issue; it must not pop open again with the next one.
+  useEffect(() => {
+    if (!hasListedIssues) setIsIssueListOpen(false)
+  }, [hasListedIssues])
   // Only the non-ready states are worth the user's attention.
   const stepTypesStatusLabel =
     stepTypesStatus === "loading"
@@ -279,22 +286,16 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
       : stepTypesStatus === "error"
         ? "Step types unavailable"
         : null
+  const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`
+  // "1 error, 2 warnings"; empty when there are none.
+  const issueCounts = [
+    errorCount > 0 ? count(errorCount, "error") : "",
+    warningCount > 0 ? count(warningCount, "warning") : ""
+  ].filter(Boolean).join(", ")
+  // "No issues found" only once the required checks have run and no error says otherwise.
   const validationSummaryLabel =
-    errorCount > 0 && warningCount > 0
-      ? `${errorCount} error${errorCount === 1 ? "" : "s"}, ${warningCount} warning${
-          warningCount === 1 ? "" : "s"
-        }`
-      : errorCount > 0
-        ? `${errorCount} error${errorCount === 1 ? "" : "s"}`
-        : warningCount > 0
-          ? `${warningCount} warning${warningCount === 1 ? "" : "s"}`
-          : "No issues found"
-  const validationIssuesAriaLabel =
-    errorCount > 0 && warningCount > 0
-      ? `Validation issues: ${errorCount} errors, ${warningCount} warnings`
-      : errorCount > 0
-        ? `Validation issues: ${errorCount} errors`
-        : `Validation issues: ${warningCount} warnings`
+    issueCounts || (stepTypesStatus === "ready" && !api.error ? "No issues found" : null)
+  const validationIssuesAriaLabel = `Validation issues: ${issueCounts}`
 
   const renderSidebarPanel = () => {
     if (sidebarPanel === "config") {
@@ -442,7 +443,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
         <div className="flex-1" />
 
         {/* Validation status */}
-        {(errorCount > 0 || warningCount > 0) && (
+        {hasListedIssues && (
           // Its own container, so the list is inserted right after the trigger.
           <span className="inline-flex">
             <Popover
@@ -470,9 +471,11 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
                             type="link"
                             size="small"
                             className="h-auto p-0"
-                            aria-label={`Show step "${node.data.label}"`}
+                            aria-label={`Show step "${stepLabel(node, stepRegistry)}"`}
                             onClick={() => {
                               setIsIssueListOpen(false)
+                              // The list is destroyed with focus inside it; keep focus on the page.
+                              issueListTrigger.current?.focus()
                               focusStep(node.id)
                             }}
                           >
@@ -491,6 +494,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
                 size="small"
               >
                 <Button
+                  ref={issueListTrigger}
                   type="text"
                   size="small"
                   aria-label={validationIssuesAriaLabel}
@@ -554,9 +558,11 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
         {stepTypesError ? (
           <span className="max-w-full truncate text-state-error">{stepTypesError}</span>
         ) : null}
-        <span className="inline-flex items-center rounded-full border border-border bg-surface px-2 py-0.5 font-medium text-text">
-          {validationSummaryLabel}
-        </span>
+        {validationSummaryLabel ? (
+          <span className="inline-flex items-center rounded-full border border-border bg-surface px-2 py-0.5 font-medium text-text">
+            {validationSummaryLabel}
+          </span>
+        ) : null}
         <span className="inline-flex items-center rounded-full border border-border bg-surface px-2 py-0.5 font-medium text-text">
           {hasUnsavedChanges ? "Unsaved changes" : useWorkflowEditorStore.getState().workflowId ? `Saved version ${useWorkflowEditorStore.getState().workflowVersion}` : "Not saved on server"}
         </span>
@@ -594,14 +600,15 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
         </div>
       </section>
 
-      {api.error && sidebarPanel !== "execution" && (
+      {/* The Run panel shows other errors itself; a save error needs this banner's Show buttons. */}
+      {api.error && (sidebarPanel !== "execution" || saveErrorStepIds.length > 0) && (
         <div role="alert" className="flex flex-wrap items-center gap-2 px-3 py-2 text-danger">
           <span>{api.error}</span>
           {saveErrorStepIds.map((id) => {
             const node = nodes.find((n) => n.id === id)
             return node ? (
               <Button key={id} size="small" onClick={() => focusStep(id)}>
-                {`Show "${node.data.label}"`}
+                {`Show "${stepLabel(node, stepRegistry)}"`}
               </Button>
             ) : null
           })}

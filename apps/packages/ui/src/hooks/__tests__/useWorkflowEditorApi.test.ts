@@ -253,6 +253,16 @@ it("matches step ids and inserts step names literally", async () => {
   expect(saveErrorStepIds()).toEqual([id])
 })
 
+it("names a refused step with a blank label by its type, never its id", async () => {
+  logCanvas("n1", "")
+  refuseStep("n1")
+  const { result } = renderHook(() => useWorkflowEditorApi())
+  await waitFor(() => expect(result.current.ready).toBe(true))
+  await act(async () => { await result.current.save() })
+  expect(result.current.error).toBe(`Invalid config for step "Log": missing required field 'message'`)
+  expect(saveErrorStepIds()).toEqual(["n1"])
+})
+
 it("keeps a failed save's error when a step moves after an edit made during the save", async () => {
   logCanvas()
   let refuse: () => void = () => {}
@@ -290,17 +300,19 @@ it("does not clear a later run status error when the canvas changes", async () =
   expect(result.current.error).toBe("Workflow status is unavailable.")
 })
 
-it("keeps a reopened workflow saved when the step schemas load", async () => {
+// A saved "" is the user's value; a missing key shows the schema default (as saved Translate
+// steps lack target_lang). Neither may be rewritten, or the reopened workflow stops being saved.
+it.each([[{ message: "" }], [{}]])("keeps a reopened workflow with config %j saved when the step schemas load", async (config) => {
   const saved = { name: "Saved log", description: "", nodes: [
     { id: "s", type: "start", position: { x: 0, y: 0 }, data: { label: "Start", stepType: "start", config: {} } },
-    { id: "n1", type: "log", position: { x: 200, y: 0 }, data: { label: "Log", stepType: "log", config: { message: "" } } },
+    { id: "n1", type: "log", position: { x: 200, y: 0 }, data: { label: "Log", stepType: "log", config } },
     { id: "e", type: "end", position: { x: 400, y: 0 }, data: { label: "End", stepType: "end", config: {} } }
   ], edges: [{ id: "e1", source: "s", target: "n1" }, { id: "e2", source: "n1", target: "e" }] }
   const definition = compileWorkflowCanvas(saved)
   const run = { run_id: "reopened-run", workflow_id: 9, definition_version: 1, user_id: "1", status: "succeeded", inputs: {} }
   io.request.mockImplementation(async ({ path }: { path: string }) => {
     if (path === "/api/v1/workflows/9") return { id: 9, name: saved.name, version: 1, is_active: true, definition }
-    // A required key whose schema has a default: the saved "" must survive.
+    // A required key whose schema has a default.
     if (path === "/api/v1/workflows/step-types") return [{ name: "log", schema: { type: "object", properties: { message: { type: "string", default: "step reached" } }, required: ["message"] } }]
     if (path.endsWith("/steps")) return { run_id: run.run_id, steps: [] }
     if (path.includes("/run?") || path === `/api/v1/workflows/runs/${run.run_id}`) return run
@@ -312,7 +324,7 @@ it("keeps a reopened workflow saved when the step schemas load", async () => {
   await act(async () => { await useWorkflowEditorStore.getState().loadStepTypes(true) })
   const state = useWorkflowEditorStore.getState()
   expect(state.stepTypesStatus).toBe("ready")
-  expect(state.nodes.find((node) => node.id === "n1")!.data.config.message).toBe("")
+  expect(state.nodes.find((node) => node.id === "n1")!.data.config).toEqual(config)
   expect(workflowCanvasKey(state.saveWorkflow())).toBe(state.savedCanvasKey)
   await act(async () => { await result.current.run("{}") })
   expect(result.current.error).toBeNull()

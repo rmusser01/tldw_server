@@ -95,6 +95,11 @@ interface CanvasState {
 interface UIState extends EditorUIState {
   isLoading: boolean
   error: string | null
+  /**
+   * Steps the last failed save named; their nodes are ringed while its error shows.
+   * Not run state: resetting a run must not take the rings from the save error's banner.
+   */
+  saveErrorStepIds: string[]
 }
 
 interface ExecutionState extends WorkflowRunState {
@@ -105,8 +110,6 @@ interface ExecutionState extends WorkflowRunState {
   runInvestigation: WorkflowRunInvestigation | null
   runInvestigationLoading: boolean
   runInvestigationError: string | null
-  /** Steps the last failed save named; their nodes are ringed while its error shows. */
-  saveErrorStepIds: string[]
 }
 
 interface HistoryState {
@@ -182,6 +185,7 @@ interface UIActions {
   setLoading: (isLoading: boolean) => void
   setError: (error: string | null) => void
   fitView: () => void
+  setSaveErrorStepIds: (ids: string[]) => void
 }
 
 interface ExecutionActions {
@@ -201,7 +205,6 @@ interface ExecutionActions {
   clearRunInvestigation: () => void
   resetExecution: () => void
   setConnected: (connected: boolean) => void
-  setSaveErrorStepIds: (ids: string[]) => void
 }
 
 interface HistoryActions {
@@ -270,7 +273,8 @@ const initialUIState: UIState = {
   isDragging: false,
   isConnecting: false,
   isLoading: false,
-  error: null
+  error: null,
+  saveErrorStepIds: []
 }
 
 const initialExecutionState: ExecutionState = {
@@ -288,8 +292,7 @@ const initialExecutionState: ExecutionState = {
   isConnected: false,
   runInvestigation: null,
   runInvestigationLoading: false,
-  runInvestigationError: null,
-  saveErrorStepIds: []
+  runInvestigationError: null
 }
 
 const initialHistoryState: HistoryState = {
@@ -322,6 +325,12 @@ const initialState = {
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
+
+/** A step's name in messages: its label, else its type's name; never its id. */
+export const stepLabel = (node: WorkflowNode, registry: StepRegistry): string =>
+  node.data.label.trim() ||
+  getStepMetadata(node.data.stepType, registry)?.label ||
+  node.data.stepType
 
 const generateId = () =>
   `node-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
@@ -412,15 +421,18 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
         }
         set((state) => {
           // Nodes added before the schemas arrived get their required defaults now.
-          const nodes = state.nodes.map((node) => {
-            const config = withRequiredDefaults(
-              node.data.config,
-              schemas[node.data.stepType]
-            )
-            return config === node.data.config
-              ? node
-              : { ...node, data: { ...node.data, config } }
-          })
+          // A clean canvas is the saved one: filling it would leave it unsaved yet not dirty.
+          const nodes = state.isDirty
+            ? state.nodes.map((node) => {
+                const config = withRequiredDefaults(
+                  node.data.config,
+                  schemas[node.data.stepType]
+                )
+                return config === node.data.config
+                  ? node
+                  : { ...node, data: { ...node.data, config } }
+              })
+            : state.nodes
           return {
             stepRegistry: registry,
             stepSchemas: schemas,
@@ -723,6 +735,10 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
 
     setError: (error) => set({ error }),
 
+    setSaveErrorStepIds: (ids) => {
+      set({ saveErrorStepIds: ids })
+    },
+
     fitView: () => {
       // This will be called from the React Flow component
       // Just reset zoom to indicate fit view was requested
@@ -925,10 +941,6 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
       set({ isConnected: connected })
     },
 
-    setSaveErrorStepIds: (ids) => {
-      set({ saveErrorStepIds: ids })
-    },
-
     // ─────────────────────────────────────────────────────────────────────────
     // History Actions
     // ─────────────────────────────────────────────────────────────────────────
@@ -1032,7 +1044,7 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
             id: `disconnected-${node.id}`,
             nodeId: node.id,
             severity: "warning",
-            message: `Node "${node.data.label}" has no incoming connections`
+            message: `Node "${stepLabel(node, stepRegistry)}" has no incoming connections`
           })
         }
       })
@@ -1047,7 +1059,7 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
             id: `no-output-${node.id}`,
             nodeId: node.id,
             severity: "warning",
-            message: `Node "${node.data.label}" has no outgoing connections`
+            message: `Node "${stepLabel(node, stepRegistry)}" has no outgoing connections`
           })
         }
       })
@@ -1066,10 +1078,13 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
         )
         for (const key of required) {
           const field = fields.find((f) => f.key === key)
+          const value = node.data.config[key]
           if (
             !field ||
             !isConfigFieldVisible(field, node.data.config) ||
-            !isEmptyConfigValue(node.data.config[key])
+            !isEmptyConfigValue(value) ||
+            // An absent key shows its schema default, as saved Translate steps lack target_lang.
+            (value === undefined && schema?.properties?.[key]?.default !== undefined)
           ) {
             continue
           }
@@ -1078,7 +1093,7 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
             nodeId: node.id,
             field: key,
             severity: "error",
-            message: `${node.data.label}: ${field.label} is required`
+            message: `${stepLabel(node, stepRegistry)}: ${field.label} is required`
           })
         }
       })

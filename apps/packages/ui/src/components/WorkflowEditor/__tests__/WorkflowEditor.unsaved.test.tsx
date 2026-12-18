@@ -26,7 +26,7 @@ const edges = [
   { id: "e1", source: "start", target: "log", sourceHandle: "output", targetHandle: "input" },
   { id: "e2", source: "log", target: "end", sourceHandle: "output", targetHandle: "input" }
 ]
-const validateInputs = () => ({ valid: true as const })
+const validateInputs = async (): Promise<string[]> => []
 
 const leave = () => window.dispatchEvent(new Event("beforeunload", { cancelable: true }))
 

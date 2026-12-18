@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
 import { compileWorkflowCanvas, nameStepsInMessage, reopenWorkflowDefinition, workflowCanvasKey, workflowInputSchema } from "@/services/workflow-editor-definition"
 import { controlWorkflowRun, getWorkflowDefinition, getWorkflowInvestigation, getWorkflowRun, getWorkflowRunSteps, listWorkflowDefinitions, preflightWorkflowDefinition, reviewWorkflowStep, runSavedWorkflow, saveWorkflowDefinition, type WorkflowRequestOptions } from "@/services/tldw/workflows"
-import { useWorkflowEditorStore, type WorkflowEditorState } from "@/store/workflow-editor"
+import { stepLabel, useWorkflowEditorStore, type WorkflowEditorState } from "@/store/workflow-editor"
 import type { SavedWorkflowSummary, ServerWorkflowRun, WorkflowInputValidator, WorkflowRunStepSummary, StepExecutionState } from "@/types/workflow-editor"
 
 const terminal = (status: ServerWorkflowRun["status"]) => ["succeeded", "failed", "cancelled"].includes(status)
@@ -266,7 +266,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
       // Server messages quote step ids (preflight's step_id is often null): name the steps instead.
       // The content is read now, not at the start: edits made while the save ran are already seen.
       const current = useWorkflowEditorStore.getState()
-      const named = nameStepsInMessage(message(failure), current.nodes)
+      const named = nameStepsInMessage(message(failure), current.nodes, (node) => stepLabel(node, current.stepRegistry))
       const onCanvas = new Set(current.nodes.map((node) => node.id))
       throw new SaveError(named.message, [...new Set([...named.stepIds, ...issueStepIds])].filter((id) => onCanvas.has(id)), contentKey(current))
     }

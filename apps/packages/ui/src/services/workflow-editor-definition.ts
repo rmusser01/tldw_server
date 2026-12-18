@@ -112,10 +112,10 @@ export const workflowInputSchema = (canvas: ServerWorkflowDefinition): Record<st
 
 /**
  * Name the canvas steps a server message quotes by id: each `'<id>'` or `"<id>"`
- * becomes `"<label>"`. Ids come from reopened or imported canvases and may hold
- * any character, so matching is literal (split/join, never RegExp or replace).
+ * becomes `"<name>"`, as `nameOf` gives it. Ids come from reopened or imported canvases
+ * and may hold any character, so matching is literal (split/join, never RegExp or replace).
  */
-export const nameStepsInMessage = (text: string, nodes: WorkflowNode[]): { message: string; stepIds: string[] } => {
+export const nameStepsInMessage = (text: string, nodes: WorkflowNode[], nameOf: (node: WorkflowNode) => string): { message: string; stepIds: string[] } => {
   const quote = (id: string) => [`'${id}'`, `"${id}"`]
   const firstAt = (id: string) => Math.min(...quote(id).map((quoted) => text.indexOf(quoted)).filter((at) => at >= 0))
   // Longest first, so an id that prefixes another cannot claim the other's match.
@@ -129,7 +129,7 @@ export const nameStepsInMessage = (text: string, nodes: WorkflowNode[]): { messa
     if (!pair) return part
     const pieces = part.split(pair.quoted)
     if (pieces.length > 1) named.add(pair.node.id)
-    return pieces.map((piece) => name(piece, rest)).join(`"${pair.node.data.label}"`)
+    return pieces.map((piece) => name(piece, rest)).join(`"${nameOf(pair.node)}"`)
   }
   const message = name(text, pairs)
   return { message, stepIds: [...named].sort((a, b) => firstAt(a) - firstAt(b)) }

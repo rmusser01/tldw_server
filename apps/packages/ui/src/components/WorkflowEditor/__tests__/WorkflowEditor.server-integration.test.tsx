@@ -100,6 +100,23 @@ describe("workflow editor server integration", () => {
     expect(useWorkflowEditorStore.getState().isDirty).toBe(false)
   })
 
+  it("offers to show the step a failed save names while the Run panel is open, saying it once", async () => {
+    io.request.mockImplementation(async ({ path }: { path: string }) => {
+      if (path.endsWith("/preflight")) return { valid: false, errors: [{ code: "definition_invalid", message: "Invalid config for step 'clean': missing required field 'text'", step_id: null }], warnings: [] }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    render(<WorkflowEditor validateInputs={validateInputs} />)
+    expect(await screen.findByRole("heading", { name: "Execution" })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled())
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+    const show = await screen.findByRole("button", { name: 'Show "Text Clean"' })
+    expect(screen.getAllByText(`Invalid config for step "Text Clean": missing required field 'text'`)).toHaveLength(1)
+    fireEvent.click(show)
+    expect(useWorkflowEditorStore.getState().selectedNodeIds).toEqual(["clean"])
+    expect(useWorkflowEditorStore.getState().sidebarPanel).toBe("config")
+  })
+
   it("dispatches valid inputs once and displays actual server steps and output", async () => {
     const canvas = useWorkflowEditorStore.getState().saveWorkflow()
     useWorkflowEditorStore.setState({ workflowId: "17", workflowVersion: 1, savedCanvasKey: workflowCanvasKey(canvas), isDirty: false })

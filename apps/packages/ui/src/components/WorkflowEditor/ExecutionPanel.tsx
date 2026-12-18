@@ -108,6 +108,8 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
   const runInvestigation = useWorkflowEditorStore((s) => s.runInvestigation)
   const runInvestigationLoading = useWorkflowEditorStore((s) => s.runInvestigationLoading)
   const runInvestigationError = useWorkflowEditorStore((s) => s.runInvestigationError)
+  // A save error that names steps is shown once, in the editor's banner with its Show buttons.
+  const hasSaveErrorSteps = useWorkflowEditorStore((s) => s.saveErrorStepIds.length > 0)
 
   // Store actions
   const resetExecution = useWorkflowEditorStore((s) => s.resetExecution)
@@ -222,7 +224,7 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
 
         {/* Control buttons */}
         {isIdle && <div className="mb-3"><label htmlFor="workflow-run-inputs" className="text-xs font-medium">Run inputs (JSON object)</label><TextArea id="workflow-run-inputs" aria-label="Run inputs" value={inputJson} onChange={(event) => setInputJson(event.target.value)} rows={4} className="font-mono" /></div>}
-        {isIdle && pendingSubmission && <Alert variant="warning" title="Run submission has an unknown outcome" className="mb-3">Retry the original inputs to recover the same server run. Starting a new attempt may repeat work already accepted by the server.<Button size="small" disabled={api?.pending} onClick={async () => { if (await confirmDanger({ title: "Reset this submission?", content: "Forget this pending submission? A new Run may repeat work already accepted by the server.", okText: "Reset" })) resetExecution() }}>Reset pending submission</Button></Alert>}
+        {isIdle && pendingSubmission && <Alert variant="warning" title="Run submission has an unknown outcome" className="mb-3">Retry the original inputs to recover the same server run. Starting a new attempt may repeat work already accepted by the server.<Button size="small" disabled={api?.pending} onClick={async () => { if (await confirmDanger({ title: "Reset this submission?", content: "A new run may repeat work already accepted by the server.", okText: "Reset" })) resetExecution() }}>Reset pending submission</Button></Alert>}
         <div className="flex items-center gap-2">
           {isIdle && (
             <Button
@@ -310,7 +312,7 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
 
       {/* Content */}
       <div className="flex-1 overflow-y-auto p-3">
-        {api?.error && <Alert variant="error" title="Workflow request failed" className="mb-3">{api.error}</Alert>}
+        {api?.error && !hasSaveErrorSteps && <Alert variant="error" title="Workflow request failed" className="mb-3">{api.error}</Alert>}
         {api?.output && <div className="mb-3"><h4 className="text-sm font-medium">Server output</h4><pre className="mt-2 whitespace-pre-wrap break-all rounded border border-border p-2 text-xs">{JSON.stringify(api.output, null, 2)}</pre></div>}
         {/* Error display */}
         {error && (
