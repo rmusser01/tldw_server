@@ -18,32 +18,16 @@ export const TRANSITIONAL_DOMAIN_OVERLAPS = {
   "presentations": [],
   "models-audio": [],
   "characters": [
-    "exportCharacter",
-    "filterCharactersByTags",
-    "getCharacter",
-    "importCharacterFile",
-    "listCharacterMessages",
-    "listCharacterVersions",
-    "searchCharacters",
-    "sendCharacterMessage",
-    "streamCharacterMessage"
+    "getCharacter"
   ],
-  "collections": [
-    "listNotes",
-    "searchNotes"
-  ],
+  "collections": [],
   "media": [
-    "createAnnotation",
     "createImageArtifact",
-    "deleteAnnotation",
     "getMediaDetails",
-    "listAnnotations",
     "listMedia",
     "listMediaIngestJobs",
     "searchMedia",
-    "syncAnnotations",
-    "translate",
-    "updateAnnotation"
+    "translate"
   ],
   "chat-rag": [
     "addChatMessage",
@@ -54,21 +38,16 @@ export const TRANSITIONAL_DOMAIN_OVERLAPS = {
     "createChatCompletion",
     "createConversationShareLink",
     "deleteChat",
-    "deleteMessage",
     "dictionaryActivity",
     "dictionaryVersions",
-    "editMessage",
     "getChat",
     "getChatLorebookDiagnostics",
     "getChatSettings",
-    "getMessage",
     "importChatbook",
     "listChatMessages",
     "listChats",
-    "listChatsWithMeta",
     "listConversationShareLinks",
     "listDictionaryEntries",
-    "persistCharacterCompletion",
     "ragSearchStream",
     "reorderDictionaryEntries",
     "restoreChat",

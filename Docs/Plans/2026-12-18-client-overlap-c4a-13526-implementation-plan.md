@@ -41,7 +41,19 @@ And shrink `TRANSITIONAL_DOMAIN_OVERLAPS` to the 35 names left.
 error list identical to before (69 lines); the services tree gives the same results as on the
 commit below.
 **Tests**: the guard, the typecheck diff, `bunx vitest run src/services`.
-**Status**: Not Started.
+**Status**: Complete.
+
+- 20 members removed by parser: `TldwApiClient.ts` goes from 4,263 lines to 3,958. The inventory
+  goes from 55 names to 35.
+- `tldw-api-client.ownership-guard.test.ts` passes with the three tests that switch on the base
+  copy: 235 tests in 4 files.
+- Shared UI typecheck: 69 error lines before and after, sorted lists identical. A first run showed
+  7 new errors, all in `TldwApiClient.request-scope.test.ts`: two tests ran the same check through
+  the base copy and the mixin copy (annotations; message reads and edits). Each now runs once,
+  through the only copy left, as the progress half of the first already did after PR #5849.
+- `bunx vitest run src/services`: 356 files, 7,775 tests, 7,772 pass; before, 7,777 tests, 7,774
+  pass. The two missing are the two base variants. The 3 failures are the same three on both runs.
+- WebUI typecheck and the strict typecheck: 0 errors each.
 
 - Removal is done with the TypeScript parser (find the class member by name, cut from its leading
   comment to the end of its line), not with regular expressions: the bodies contain template
@@ -52,7 +64,7 @@ commit below.
 `getCharacter` and `listChatMessages` (three tests switch on the base copy), and
 `createChatCompletion` (the documented carve-out).
 **Success Criteria**: the note is on TASK-13526.
-**Status**: Not Started.
+**Status**: Complete. On TASK-13526, in the dispositions recorded after this slice.
 
 ## Out of scope
 - The other 35 overlaps: chat-rag 28 (including `listChatMessages`), media 6, and `getCharacter`.
