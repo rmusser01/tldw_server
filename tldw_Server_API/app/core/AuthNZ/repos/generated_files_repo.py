@@ -67,6 +67,8 @@ RETENTION_POLICY_USER_DEFAULT = "user_default"
 RETENTION_POLICY_PERMANENT = "permanent"
 RETENTION_POLICY_TRANSIENT = "transient"
 RETENTION_POLICY_CUSTOM = "custom"
+# Internal, not user-selectable. Bytes may already be gone after the first purge commit.
+RETENTION_POLICY_PURGE_PENDING = "purge_pending"
 
 
 def is_vn_item_source_ref(source_feature: str, source_ref: str | None) -> bool:
@@ -564,7 +566,7 @@ class AuthnzGeneratedFilesRepo:
                 update_sql_template = """
                     UPDATE generated_files
                     SET {set_clause_sql}
-                    WHERE id = {file_id_param}
+                    WHERE id = {file_id_param} AND COALESCE(retention_policy, '') <> 'purge_pending'
                 """
                 update_sql = update_sql_template.format_map(locals())  # nosec B608
 
@@ -619,6 +621,7 @@ class AuthnzGeneratedFilesRepo:
                         UPDATE generated_files
                         SET is_deleted = FALSE, deleted_at = NULL, updated_at = CURRENT_TIMESTAMP
                         WHERE id = $1 AND is_deleted = TRUE
+                          AND COALESCE(retention_policy, '') <> 'purge_pending'
                         """,
                         file_id,
                     )
@@ -629,6 +632,7 @@ class AuthnzGeneratedFilesRepo:
                         UPDATE generated_files
                         SET is_deleted = 0, deleted_at = NULL, updated_at = ?
                         WHERE id = ? AND is_deleted = 1
+                          AND COALESCE(retention_policy, '') <> 'purge_pending'
                         """,
                         (now_iso, file_id),
                     )
@@ -636,6 +640,24 @@ class AuthnzGeneratedFilesRepo:
         except Exception as exc:
             logger.error(f"AuthnzGeneratedFilesRepo.restore_file failed: {exc}")
             raise
+
+    async def iter_other_file_paths(self, user_id: int, file_id: int) -> AsyncIterator[tuple[str, str]]:
+        """Page through sibling registrations, including trash, under the caller's owner lock."""
+        # Legacy paths need not be canonical. A string equality filter would
+        # miss registrations that resolve to the same directory entry.
+        after_id = 0
+        page_size = 256
+        while True:
+            rows = await self.db_pool.fetchall(
+                "SELECT id, storage_path, file_category FROM generated_files "
+                "WHERE user_id = ? AND id <> ? AND id > ? ORDER BY id LIMIT ?",
+                user_id, file_id, after_id, page_size,
+            )
+            for row in rows:
+                yield row["storage_path"], row["file_category"]
+            if len(rows) < page_size:
+                return
+            after_id = rows[-1]["id"]
 
     async def hard_delete_file(self, file_id: int) -> bool:
         """Permanently delete a file record."""
