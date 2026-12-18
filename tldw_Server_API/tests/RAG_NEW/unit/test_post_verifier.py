@@ -239,7 +239,7 @@ async def test_runtime_bound_real_claims_engine_starts_direct_and_closes_after_e
         # with the releases below unreached (TASK-16154). asyncio.wait never cancels.
         done, _ = await asyncio.wait({task}, timeout=1.0)
         assert task in done
-        assert task.cancelled()
+        assert task.cancelled(), task
     finally:
         provider_release.set()
         usage_release.set()
