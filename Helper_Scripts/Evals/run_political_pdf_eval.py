@@ -727,7 +727,10 @@ class Runner:
         content = self.body(answer)["choices"][0]["message"]["content"]
         parsed = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", content))
         from tldw_Server_API.app.core.Research_Workspace.section_verification import batch_claim_text
-        claims = [{**row, "id": identifier} for row in parsed["evidence"] for identifier in row["source_span_ids"]]
+        # Project the validated array into the same shape as a workspace batch.
+        # An inline echo is never an independent source of passage IDs.
+        claims = [{**row, "id": identifier, "source_span_id": identifier}
+                  for row in parsed["evidence"] for identifier in row["source_span_ids"]]
         text = parsed["summary"] + "\n\n" + batch_claim_text({"evidence": claims})
         config = self.config.get("verification", {})
         body = {**self.answer_locators(passages), "text": text,

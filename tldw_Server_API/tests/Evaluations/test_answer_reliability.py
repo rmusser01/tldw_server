@@ -90,3 +90,55 @@ def test_source_guidance_targets_only_excerpts_with_scoped_effects():
     })
     assert "Inspect P1, P3" in prompt
     assert "P2" not in prompt and "sample snow" not in prompt
+
+
+@pytest.mark.parametrize(("claim", "labels", "expected"), [
+    ("Ink dries [P2].", ["P2"], "Ink dries."),
+    ("Ink dries. [P2]", ["P2"], "Ink dries."),
+    ("Ink dries [P2][P7].", ["P2", "P7"], "Ink dries."),
+    ("Ink dries [P2] [P7]!", ["P2", "P7"], "Ink dries!"),
+    ("Ink dries [P2].", ["P3"], "Ink dries [P2]."),
+    ("Ink dries [P2][P7].", ["P7", "P2"], "Ink dries [P2][P7]."),
+    ("Ink dries [P2][P7].", ["P2"], "Ink dries [P2][P7]."),
+    ("Ink dries [P2]. Clay dries [P7].", ["P2", "P7"], "Ink dries [P2]. Clay dries [P7]."),
+    ("Ink dries [P2–P7].", ["P2", "P7"], "Ink dries [P2–P7]."),
+    ("[P2].", ["P2"], "[P2]."),
+])
+def test_only_exact_terminal_citation_echoes_can_be_removed(claim, labels, expected):
+    from tldw_Server_API.app.core.Research_Workspace.section_verification import without_echoed_passages
+
+    assert without_echoed_passages(claim, labels) == expected
+
+
+def test_runner_preserves_prose_and_projects_each_bound_id_once(tmp_path):
+    from Helper_Scripts.Evals.run_political_pdf_eval import Runner
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import local_citation_gaps
+
+    summary = "Ink dries [P2][P7]."
+    fields = {"summary": summary, "evidence": [
+        {"claim": summary, "source_span_ids": ["P2", "P7"]},
+        {"claim": "Avoid sunlight [P7].", "source_span_ids": ["P7"], "limitations": "After drying"},
+    ]}
+    request = {"context_evidence": {"passages": [{"id": "P2"}, {"id": "P7"}]}}
+    (tmp_path / "request.json").write_text(json.dumps(request))
+
+    class Capture:
+        directory = tmp_path
+        config = {}
+
+        def body(self, _event):
+            return {"choices": [{"message": {"content": json.dumps(fields)}}]}
+
+        def answer_locators(self, passages):
+            return {"evidence": passages}
+
+        def request(self, *args, body, **kwargs):
+            return body
+
+    answer = {"case_id": "a", "context": "retrieved", "model_key": "demo", "request_path": "request.json"}
+    submitted = Runner.verify_answer(Capture(), answer, {"key": "demo", "provider": "demo", "model": "test"})
+    text = submitted["text"]
+    assert text.startswith(summary + "\n\n")
+    assert text.count("[P2]") == 2 and text.count("[P7]") == 3
+    assert "Limitations: After drying." in text
+    assert not any(gap["reason"] == "citation_without_claim" for gap in local_citation_gaps(text, {"P2", "P7"}))

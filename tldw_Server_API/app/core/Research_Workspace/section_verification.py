@@ -41,14 +41,18 @@ def section_evidence_map(section: dict[str, Any], snapshot: dict[str, Any]) -> d
 
 
 def without_echoed_passages(claim: str, passages: list[str]) -> str:
-    """Remove a redundant trailing extraction label, never infer evidence from it."""
-    match = re.fullmatch(r"([^\[\]]+)\[(P[1-9]\d{0,5})(?:[-–](P[1-9]\d{0,5}))?\]\s*", claim)
+    """Remove only a complete terminal echo of the supplied IDs, retaining punctuation."""
+    label = r"P[1-9]\d{0,5}"
+    match = re.fullmatch(rf"([^\[\]]+)(\[{label}\](?:[ \t]*\[{label}\])*)([.!?]?)\s*", claim)
+    if match and re.findall(label, match[2]) == passages and any(c.isalnum() for c in match[1]):
+        return match[1].rstrip() + match[3]
+    # Older extraction drafts may have used a single consecutive pair range.
+    match = re.fullmatch(rf"([^\[\]]+)\[({label})[-–]({label})\]\s*", claim)
     if not match or not match[1].strip():
         return claim
-    if match[3] and int(match[3][1:]) != int(match[2][1:]) + 1:
+    if int(match[3][1:]) != int(match[2][1:]) + 1:
         return claim
-    labels = [match[2], match[3]] if match[3] else [match[2]]
-    return match[1].rstrip() if passages == labels else claim
+    return match[1].rstrip() if passages == [match[2], match[3]] else claim
 
 
 def _claim_groups(batch: dict[str, Any]) -> dict[tuple[str, ...], list[dict[str, Any]]]:

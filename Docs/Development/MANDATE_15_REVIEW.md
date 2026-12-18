@@ -2,7 +2,7 @@
 
 The [panel](../../Helper_Scripts/Evals/configs/mandate_15.v1.json) carries the original questions, page fingerprints, expected facts and **frozen, assistant-reviewed grades** for NotebookLM and Luna. The prior Luna run used `e56cabec342`. The file contains no original responses. This familiar panel measures regressions. It cannot establish general superiority, validate new NotebookLM behavior or substitute for independent review.
 
-See the [fresh Luna and DeepSeek comparison](PDF_QA_SCOPE_REVIEW.md#fresh-comparison) for the latest results, the [previous scorecard](MANDATE_15_SCORECARD.md) for the original regression and the [multi-PDF guide](PDF_CORPUS_REVIEW.md) for a separate panel.
+See the [latest paired results and repeat](PDF_QA_RELIABILITY.md#fresh-first-attempts), the [previous comparison](PDF_QA_SCOPE_REVIEW.md#fresh-comparison), the [original regression](MANDATE_15_SCORECARD.md) and the [multi-PDF guide](PDF_CORPUS_REVIEW.md). For the latest settings, use one model per run as shown below and configure the corresponding server credentials privately.
 
 ## Start a new trial
 
@@ -22,7 +22,7 @@ Record the server and runner commit with `git rev-parse HEAD`. Use the same chec
   "workspace_id": "replace-with-new-workspace-id",
   "qa": {"contexts": ["retrieved"], "retrieval_mode": "hybrid"},
   "retrieval": {"modes": ["hybrid"], "top_k": 8, "hybrid_alpha": 0.5},
-  "models": [{"key": "openai-gpt-6-luna", "provider": "openai", "model": "gpt-6-luna", "max_tokens": 16384}],
+  "models": [{"key": "openai-gpt-6-luna", "provider": "openai", "model": "gpt-6-luna", "max_tokens": 16384, "reasoning_effort": "medium"}],
   "verification": {"provider": "openai", "model": "gpt-6-luna", "required": true}
 }
 ```
