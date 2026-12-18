@@ -951,7 +951,7 @@ def test_list_notes(client: TestClient):
     assert items[0]["id"] == note1_id
     assert items[0]["content"] == "Content for Note 1"
     mock_chacha_db_instance.list_notes.assert_called_once_with(
-        limit=10, offset=0, sort_by="last_modified", sort_order="desc"
+        limit=10, offset=0, sort_by="last_modified", sort_order="desc", pinned_first=False
     )
 
 
@@ -1198,7 +1198,7 @@ def test_search_notes(client: TestClient):
     assert data["notes"][0]["title"] == "Important Note"
     assert data["notes"][0]["content"] == "This content is important."
     mock_chacha_db_instance.search_notes.assert_called_once_with(
-        search_term=query_term, limit=5, offset=0, sort_by=None, sort_order="desc"
+        search_term=query_term, limit=5, offset=0, sort_by=None, sort_order="desc", pinned_first=False
     )
     mock_chacha_db_instance.count_notes_matching.assert_called_once_with(query_term)
 
@@ -1221,7 +1221,7 @@ def test_search_notes_without_trailing_slash(client: TestClient):
     assert data["pagination"]["total"] == 1
     assert data["notes"][0]["id"] == note_id_val
     mock_chacha_db_instance.search_notes.assert_called_once_with(
-        search_term=query_term, limit=5, offset=0, sort_by=None, sort_order="desc"
+        search_term=query_term, limit=5, offset=0, sort_by=None, sort_order="desc", pinned_first=False
     )
     mock_chacha_db_instance.count_notes_matching.assert_called_once_with(query_term)
 
@@ -1254,6 +1254,7 @@ def test_search_notes_with_keyword_tokens(client: TestClient):
         sort_by=None,
         sort_order="desc",
         required_tokens=[],
+        pinned_first=False,
     )
     mock_chacha_db_instance.count_notes_matching_keywords.assert_called_once_with(
         search_term=query_term,

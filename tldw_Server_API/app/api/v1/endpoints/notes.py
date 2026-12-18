@@ -3697,6 +3697,9 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
 ):
     """Search the current user's notes by text, keyword tokens, or both.
 
+    If the count fails, ``total`` is null and a full page offers a next offset.
+    A short or empty page ends the search.
+
     Each item carries ``snippet``: a short excerpt of the body around the text
     match, as runs of plain text with ``match`` marking the matched terms.
     """
@@ -3716,9 +3719,6 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail="query or tokens is required")
         search_sort_by, search_sort_order = _normalize_note_search_sort(sort_by, sort_order)
-        logger.debug(
-            f"User (DB client_id: {db.client_id}) searching notes: query='{query_term}', limit={limit}, offset={offset}, "
-            f"tokens={token_list}, required_tokens={required_list}")
         total = None
         if token_list or required_list:
             notes_data = db.search_notes_with_keywords(
@@ -3740,13 +3740,13 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
                     required_tokens=required_list,
                 )
             except _NOTES_NONCRITICAL_EXCEPTIONS:
-                total = offset + len(notes_data)
+                total = None
         elif title_only:
             notes_data = db.search_note_titles(search_term=query_term, limit=limit, offset=offset)
             try:
                 total = db.count_note_titles_matching(query_term)
             except _NOTES_NONCRITICAL_EXCEPTIONS:
-                total = offset + len(notes_data)
+                total = None
         else:
             notes_data = db.search_notes(
                 search_term=query_term,
@@ -3759,7 +3759,7 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
             try:
                 total = db.count_notes_matching(query_term)
             except _NOTES_NONCRITICAL_EXCEPTIONS:
-                total = offset + len(notes_data)
+                total = None
         if include_snippets and query_term and (token_list or required_list or not title_only):  # title_only matches titles alone
             _attach_search_snippets(db, query_term, notes_data)
         _attach_folders_bulk(db, notes_data)
@@ -7556,6 +7556,44 @@ async def _search_keywords_impl(
         handle_db_errors(e, "keywords search")
 
 
+def _schedule_note_update_monitors(
+    db: CharactersRAGDB,
+    note_id: str,
+    previous: dict[str, Any] | None,
+    saved: dict[str, Any],
+    changes: dict[str, Any],
+) -> None:
+    """Evaluate supplied, changed text only after the save and readback succeed."""
+    if previous is None:
+        return
+    texts = [
+        saved[key]
+        for key in ("title", "content")
+        if saved.get(key) and saved[key] == changes.get(key) and saved[key] != previous.get(key)
+    ]
+    if not texts:
+        return
+    try:
+        monitor = get_topic_monitoring_service()
+        owner = str(db.client_id) if db.client_id else None
+    except _NOTES_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning("notes_update_monitor_failed {}", type(exc).__name__)
+        return
+
+    for text in texts:
+        try:
+            monitor.schedule_evaluate_and_alert(
+                user_id=owner,
+                text=text,
+                source="notes.update",
+                scope_type="user",
+                scope_id=owner,
+                source_id=str(note_id),
+            )
+        except _NOTES_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning("notes_update_schedule_failed {}", type(exc).__name__)
+
+
 @router.put(
     "/{note_id}",
     response_model=NoteResponse,
@@ -7711,31 +7749,8 @@ async def update_note(
             if message_supplied:
                 update_data["message_id"] = validated_message_id
         logger.info("notes_update_requested")
-        # Topic monitoring (non-blocking) for updated fields
-        try:
-            mon = get_topic_monitoring_service()
-            uid = getattr(db, 'client_id', None)
-            src_id = str(note_id)
-            if 'title' in update_data and update_data['title']:
-                mon.schedule_evaluate_and_alert(
-                    user_id=str(uid) if uid else None,
-                    text=str(update_data['title']),
-                    source="notes.update",
-                    scope_type="user",
-                    scope_id=str(uid) if uid else None,
-                    source_id=src_id,
-                )
-            if 'content' in update_data and update_data['content']:
-                mon.schedule_evaluate_and_alert(
-                    user_id=str(uid) if uid else None,
-                    text=str(update_data['content']),
-                    source="notes.update",
-                    scope_type="user",
-                    scope_id=str(uid) if uid else None,
-                    source_id=src_id,
-                )
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            pass
+        if compound_note is None and current_note is None and ("title" in update_data or "content" in update_data):
+            current_note = await _run_db_call(db.get_note_by_id, note_id=note_id)
         if compound_note is None and coordinator is not None:
             current_note = _get_current_note()
             current_version = current_note.get("version")
@@ -7856,7 +7871,10 @@ async def update_note(
             patch=raw_data,
         )
         logger.info("notes_update_completed")
-        return _attach_note_provenance(db, updated_note_data)
+        updated_note_data = _attach_note_provenance(db, updated_note_data)
+        if not compound_replayed:
+            _schedule_note_update_monitors(db, note_id, current_note, updated_note_data, update_data)
+        return updated_note_data
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "note")
 
@@ -8028,6 +8046,8 @@ async def patch_note(
             if message_supplied:
                 update_data["message_id"] = validated_message_id
         logger.info("notes_patch_requested")
+        if compound_note is None and current_note is None and ("title" in update_data or "content" in update_data):
+            current_note = await _run_db_call(db.get_note_by_id, note_id=note_id)
         if compound_note is None:
             if expected_version is None:
                 raise ConflictError("Note version mismatch")
@@ -8149,7 +8169,10 @@ async def patch_note(
             action="patch",
             patch=raw_data,
         )
-        return _attach_note_provenance(db, updated_note_data)
+        updated_note_data = _attach_note_provenance(db, updated_note_data)
+        if not compound_replayed:
+            _schedule_note_update_monitors(db, note_id, current_note, updated_note_data, update_data)
+        return updated_note_data
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "note")
 
@@ -8468,44 +8491,14 @@ async def restore_note(
 
         keywords = await _run_db_call(db.get_keywords_for_note, note_id)
         folders = await _run_db_call(db.get_note_folders_for_note, note_id)
+        restored_note = {
+            **restored_note,
+            "keywords": [{"deleted": False, **keyword} for keyword in (keywords or [])],
+            "folders": list(folders or []),
+        }
         if was_deleted:
-            restored_note_for_activity = dict(restored_note)
-            restored_note_for_activity["keywords"] = list(keywords or [])
-            restored_note_for_activity["folders"] = list(folders or [])
-            record_note_restored(user_id=current_user.id, note=restored_note_for_activity)
-        keyword_responses = [
-            KeywordResponse(
-                id=kw['id'],
-                sync_id=kw['sync_id'],
-                keyword=kw['keyword'],
-                created_at=kw['created_at'],
-                last_modified=kw['last_modified'],
-                version=kw['version'],
-                client_id=kw['client_id'],
-                deleted=kw.get('deleted', False),
-            )
-            for kw in keywords
-        ] if keywords else []
-
-        _attach_note_provenance(db, restored_note)
-        return NoteResponse.model_validate(
-            dict(
-                **{key: value for key, value in restored_note.items() if key.startswith("knowledge_provenance")},
-                id=str(restored_note["id"]),
-                title=restored_note.get("title", ""),
-                content=restored_note.get("content", ""),
-                created_at=restored_note.get("created_at"),
-                last_modified=restored_note.get("last_modified"),
-                version=restored_note.get("version", 1),
-                client_id=restored_note.get("client_id", ""),
-                deleted=bool(restored_note.get("deleted", False)),
-                pinned_at=restored_note.get("pinned_at"),
-                keywords=keyword_responses,
-                folders=list(folders or []),
-                conversation_id=restored_note.get("conversation_id"),
-                message_id=restored_note.get("message_id"),
-            )
-        )
+            record_note_restored(user_id=current_user.id, note=dict(restored_note))
+        return NoteResponse.model_validate(_attach_note_provenance(db, restored_note))
     except HTTPException:
         raise
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:

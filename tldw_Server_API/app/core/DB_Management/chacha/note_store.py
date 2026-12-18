@@ -1199,10 +1199,14 @@ class NoteStore:
         note_id: str,
         include_deleted: bool = False,
         include_studio_summary: bool = False,
+        *,
+        summary_only: bool = False,
     ) -> dict[str, Any] | None:
+        """Read an owned note, optionally limiting the result to its heading and version."""
         self._require_deletion_authority()
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id, "")
-        query = f"SELECT * FROM notes WHERE id = ?{owner_clause}"  # nosec B608
+        columns = "id, title, version" if summary_only else "*"
+        query = f"SELECT {columns} FROM notes WHERE id = ?{owner_clause}"  # nosec B608 - fixed columns and owner filter
         params: list[Any] = [note_id, *owner_params]
         if not include_deleted:
             query += " AND deleted = ?"
@@ -3891,6 +3895,17 @@ class NoteStore:
     # Note search
     # ------------------------------------------------------------------
 
+    def _postgres_note_text_indexed(self, tsquery: str) -> bool:
+        """Choose indexed search if any live note of this owner matches, independent of offset."""
+        if not tsquery:
+            return False
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")
+        query = (
+            f"SELECT 1 AS hit FROM notes n WHERE n.deleted = FALSE{owner_clause} "  # nosec B608 - owner clause is fixed SQL
+            "AND n.notes_fts_tsv @@ to_tsquery('english', ?) LIMIT 1"
+        )
+        return self._ctx.execute_query(query, (*owner_params, tsquery)).fetchone() is not None
+
     def note_text_indexed(self, search_term: str) -> bool:
         """Whether the notes index matches any live note for search box text.
 
@@ -3899,15 +3914,7 @@ class NoteStore:
         not per page, keeps every page and the total on the same rule.
         """
         if self._ctx.backend_type == BackendType.POSTGRESQL:
-            tsquery = postgres_note_search_tsquery(search_term)
-            if not tsquery:
-                return False
-            owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")
-            query = (
-                f"SELECT 1 AS hit FROM notes n WHERE n.deleted = FALSE{owner_clause} "  # nosec B608 - owner clause is fixed SQL
-                "AND n.notes_fts_tsv @@ to_tsquery('english', ?) LIMIT 1"
-            )
-            return self._ctx.execute_query(query, (*owner_params, tsquery)).fetchone() is not None
+            return self._postgres_note_text_indexed(postgres_note_search_tsquery(search_term))
         query = (
             "SELECT 1 AS hit FROM notes_fts JOIN notes AS main ON notes_fts.rowid = main.rowid "
             "WHERE notes_fts MATCH ? AND main.deleted = 0 LIMIT 1"
@@ -3938,19 +3945,6 @@ class NoteStore:
         terms = list(dict.fromkeys(re.findall(r"\w+", search_term[:MAX_FTS_QUERY_LENGTH])))[:64] if match_any else []
         if match_any and not terms:
             return []
-        # Debug: Log FTS table state to help diagnose E2E test failures
-        # Only run for SQLite; PostgreSQL uses tsvector columns, not a notes_fts table.
-        if self._ctx.backend_type == BackendType.SQLITE:
-            try:
-                fts_count = self._ctx.execute_query("SELECT COUNT(*) as cnt FROM notes_fts").fetchone()
-                notes_count = self._ctx.execute_query("SELECT COUNT(*) as cnt FROM notes WHERE deleted = 0").fetchone()
-                logger.debug(
-                    f"search_notes: term='{search_term[:50] if search_term else ''}' notes_fts_count={fts_count['cnt'] if fts_count else 0} "
-                    f"notes_count={notes_count['cnt'] if notes_count else 0}"
-                )
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as diag_err:
-                logger.debug(f"search_notes diagnostic query failed: {diag_err}")
-
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             if not search_term or not str(search_term).strip():
                 logger.debug("Empty notes search term; returning no results.")
@@ -3971,8 +3965,7 @@ class NoteStore:
                 fallback_match = " OR ".join(["n.title ILIKE ? OR n.content ILIKE ?"] * len(terms))
                 fallback_values = tuple(value for term in terms for value in ["%" + term.replace("_", "\\_") + "%"] * 2)
             else:
-                # An empty tsquery sends the search box straight to the substring match below.
-                tsquery = postgres_note_search_tsquery(search_term) if self.note_text_indexed(search_term) else ""
+                tsquery = postgres_note_search_tsquery(search_term)
                 fallback_match, substring_params = note_search_substring_filter(search_term, "n", "ILIKE")
                 fallback_values = tuple(substring_params)
             fallback_query = """
@@ -3986,8 +3979,8 @@ class NoteStore:
                 locals()
             )  # nosec B608
             fallback_params = (*owner_params, *fallback_values, limit, offset)
-            if not tsquery:
-                logger.debug("Notes search term normalized to empty tsquery for input '{}'", search_term)
+            # Missing or stale vectors can require substring search. An exhausted page cannot.
+            if not self._postgres_note_text_indexed(tsquery):
                 cursor = self._ctx.execute_query(fallback_query, fallback_params)
                 return [dict(row) for row in cursor.fetchall()]
 
@@ -4003,14 +3996,9 @@ class NoteStore:
             )  # nosec B608
             try:
                 cursor = self._ctx.execute_query(query, (tsquery, *owner_params, tsquery, limit, offset))
-                rows = cursor.fetchall()
-                if rows or not match_any:  # the search box chose its rule up front (note_text_indexed)
-                    return [dict(row) for row in rows]
-                # Fallback: if FTS vectors are missing/stale, use ILIKE search.
-                cursor = self._ctx.execute_query(fallback_query, fallback_params)
                 return [dict(row) for row in cursor.fetchall()]
             except CharactersRAGDBError as exc:
-                logger.error("PostgreSQL FTS search failed for notes term '{}': {}", search_term, exc)
+                logger.error("PostgreSQL FTS note search failed ({})", type(exc).__name__)
                 raise
 
         if not match_any and not self.note_text_indexed(search_term):
@@ -4057,7 +4045,7 @@ class NoteStore:
             cursor = self._ctx.execute_query(query, (safe_search_term, limit, offset))
             return [dict(row) for row in cursor.fetchall()]
         except CharactersRAGDBError as e:
-            logger.error(f"Error searching notes for '{search_term}': {e}")
+            logger.error("SQLite FTS note search failed ({})", type(e).__name__)
             raise
 
     def note_search_snippets(self, search_term: str, note_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
@@ -4259,7 +4247,7 @@ class NoteStore:
         if match == "all" and len(groups) > 1:
             for ids in groups:
                 clause += (
-                    " AND EXISTS (SELECT 1 FROM note_keywords nk2 WHERE nk2.note_id = n.id "
+                    " AND EXISTS (SELECT 1 FROM note_keywords nk2 WHERE nk2.note_id = n.id "  # nosec B608 - only placeholders vary, IDs are bound
                     f"AND nk2.keyword_id IN ({', '.join(['?'] * len(ids))}))"
                 )
                 params.extend(ids)
@@ -4268,7 +4256,7 @@ class NoteStore:
             if not ids:
                 return "1 = 0", []
             clause += (
-                " AND EXISTS (SELECT 1 FROM note_keywords nk3 WHERE nk3.note_id = n.id "
+                " AND EXISTS (SELECT 1 FROM note_keywords nk3 WHERE nk3.note_id = n.id "  # nosec B608 - only placeholders vary, IDs are bound
                 f"AND nk3.keyword_id IN ({', '.join(['?'] * len(ids))}))"
             )
             params.extend(ids)
@@ -4343,7 +4331,6 @@ class NoteStore:
             if ranked:
                 tsquery = postgres_note_search_tsquery(str(search_term))
                 if not tsquery:
-                    logger.debug("Notes search term normalized to empty tsquery for input '{}'", search_term)
                     return []
                 query = """
                     SELECT DISTINCT n.*, ts_rank(n.notes_fts_tsv, to_tsquery('english', ?)) AS rank{sort_select}
@@ -4445,7 +4432,6 @@ class NoteStore:
             if ranked:
                 tsquery = postgres_note_search_tsquery(str(search_term))
                 if not tsquery:
-                    logger.debug("Notes search term normalized to empty tsquery for input '{}'", search_term)
                     return 0
                 query = """
                     SELECT COUNT(DISTINCT n.id) AS cnt

@@ -1283,6 +1283,7 @@ class TaskStore:
         metadata_filters: dict[str, Any] | None = None,
         offset: int = 0,
         limit: int = 100,
+        include_details: bool = False,  # Include active note summaries and nullable projections.
     ) -> list[dict[str, Any]]:
         """List tasks with optional note/status filters."""
         owner, dataset = self._scope(owner_user_id, dataset_id)
@@ -1322,6 +1323,18 @@ class TaskStore:
             clauses.append("n.deleted = ?")
             params.append(self._deleted_value(False))
         sql_query = "SELECT t.* FROM note_tasks t"
+        if include_details:
+            from ..notes_deletion_home import require_existing_product_owner
+
+            require_existing_product_owner(self._db)
+            if include_deleted:
+                raise InputError("Task details require active notes.")
+            sql_query = (
+                "SELECT t.*, n.title AS note_title, n.version AS note_version, "
+                f"{self._JOINED_PROJECTION_COLUMNS} FROM note_tasks t"  # nosec B608 - fixed column aliases only
+                " LEFT JOIN task_note_projections p ON p.owner_user_id = t.owner_user_id"
+                " AND p.dataset_id = t.dataset_id AND p.task_id = t.id"
+            )
         if not include_deleted:
             sql_query += " JOIN notes n ON n.id = t.note_id AND n.client_id = t.owner_user_id"
         if clauses:
@@ -1332,7 +1345,21 @@ class TaskStore:
 
         def _read_tasks(read_conn: TaskConnection | None) -> list[dict[str, Any]]:
             cursor = self._read(sql_query, tuple(params), conn=read_conn)
-            return [self._decode_task_row(row) for row in cursor.fetchall()]
+            tasks = []
+            for row in cursor.fetchall():
+                task = self._decode_task_row(row)
+                if task is None:
+                    continue
+                if include_details:
+                    task["note"] = {
+                        "id": task["note_id"],
+                        "title": task.pop("note_title"),
+                        "version": task.pop("note_version"),
+                    }
+                    locator = {field: task.pop(f"locator_{field}") for field in self._PROJECTION_FIELDS}
+                    task["projection"] = locator if locator["task_id"] is not None else None
+                tasks.append(task)
+            return tasks
 
         return self._with_scoped_read(
             dataset_id=dataset,

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,6 +14,7 @@ from tldw_Server_API.app.core.Notes_Tasks.markdown_parser import parse_note_chec
 from tldw_Server_API.app.core.Notes_Tasks.models import TaskActor
 from tldw_Server_API.app.core.Notes_Tasks.projection_markers import render_task_marker
 from tldw_Server_API.app.core.Notes_Tasks.reconciler import (
+    NotesTaskReconciler,
     classify_managed_projection,
 )
 from tldw_Server_API.app.core.Notes_Tasks.service import NotesTaskService
@@ -565,3 +568,88 @@ def test_current_note_validation_uses_public_task_store_snapshot(
         dataset_id=TASK_DATASET_ID,
         note_id=note["id"],
     ) is None
+
+
+def _projection_reads(size: int, *, reorder: bool) -> int:
+    """Count actual locator field reads in reconciliation, excluding database and parser work."""
+    reads = 0
+    writes: list[str] = []
+
+    class Projection(dict):
+        def __getitem__(self, key):
+            nonlocal reads
+            reads += 1
+            return super().__getitem__(key)
+
+    lines = [f"- [ ] Task {index}\n" for index in range(size)]
+    source = parse_note_checklists(note_id="n", note_version=1, content="".join(lines))
+    live = [
+        {"task": {"id": str(index), "text": item.text, "status": "open"}, "projection": Projection(vars(item.locator))}
+        for index, item in enumerate(source.items)
+    ]
+    content = "".join(reversed(lines) if reorder else lines)
+    db = SimpleNamespace(
+        transaction=nullcontext,
+        task_store=SimpleNamespace(
+            get_note_reconciliation_snapshot=lambda **kw: {"version": 2, "content": content, "deleted": False},
+            list_live_projected_tasks=lambda **kw: live,
+        ),
+        set_task_projection=lambda **kw: writes.append(kw["task_id"]),
+        set_reconciliation_state=lambda **kw: None,
+    )
+    result = NotesTaskReconciler().reconcile_note(
+        db=db,
+        note_id="n",
+        note_version=2,
+        content=content,
+        actor=_actor(),
+        owner_user_id=TASK_OWNER_USER_ID,
+        dataset_id=TASK_DATASET_ID,
+    )
+    expected = [str(index) for index in range(size)]
+    if reorder:
+        expected.reverse()
+    assert result.matched_task_ids == writes == expected  # nosec B101
+    assert not result.warning_count  # nosec B101
+    return reads
+
+
+@pytest.mark.parametrize("reorder", [False, True], ids=["unchanged", "reordered"])
+def test_projection_reads_scale_linearly(reorder: bool) -> None:
+    small = _projection_reads(1000, reorder=reorder)
+    large = _projection_reads(2000, reorder=reorder)
+    assert 0 < small <= 12_000  # nosec B101
+    assert 1.9 * small <= large <= 2.1 * small  # nosec B101
+
+
+def test_duplicate_live_locator_is_ambiguous(notes_db: CharactersRAGDB, service: NotesTaskService) -> None:
+    """Two stored locators at the same position cannot select an arbitrary task."""
+    note = _create_note(notes_db, "- [ ] Same\n- [ ] Same\n")
+    _reconcile(service, notes_db, note)
+    scope = {"owner_user_id": TASK_OWNER_USER_ID, "dataset_id": TASK_DATASET_ID}
+    live = _live_tasks_by_line(notes_db, note["id"])
+    first, second = [live[line]["id"] for line in sorted(live)]
+    projection = notes_db.get_task_projection(task_id=first, **scope)
+    notes_db.set_task_projection(
+        task_id=second,
+        **scope,
+        **{
+            key: projection[key]
+            for key in (
+                "note_id",
+                "note_version",
+                "line_number",
+                "start_offset",
+                "end_offset",
+                "normalized_text_hash",
+                "occurrence_index",
+                "block_fingerprint",
+                "raw_line",
+                "has_child_content",
+            )
+        },
+    )
+    changed = _update_note(notes_db, note["id"], int(note["version"]), "- [ ] Same\n")
+    result = _reconcile(service, notes_db, changed)
+    assert result.ambiguous_count == result.created_count == 1  # nosec B101
+    assert set(result.unlinked_task_ids) == {first, second}  # nosec B101
