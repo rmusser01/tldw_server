@@ -675,6 +675,15 @@ export const describeNotesCollectionWriteError = (
   )
 }
 
+export const describeChatDocumentHandoffError = (error: unknown, translate: RequestErrorTranslator): string => {
+  const recovery = getRequestRecovery(error)
+  return recovery === "retry"
+    ? translate("sidepanel:composer.documentHandoffFailedDescription", {
+        defaultValue: "Try again, or remove the files and open chat without them."
+      })
+    : translateRequestRecovery(recovery, translate)
+}
+
 export const describeAttachmentCheckError = (error: unknown, translate: RequestErrorTranslator): string =>
   formatServerRequestErrorToast(error, translate("common:requestError.attachmentCheckFailed", {
     defaultValue: "Could not check this attachment."

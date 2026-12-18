@@ -181,6 +181,7 @@ import {
 import { createSafeStorage } from "@/utils/safe-storage"
 import {
   describeAttachmentCheckError,
+  describeChatDocumentHandoffError,
   describeChatRequestError,
   describeVoiceConversationError,
   describeVoiceConversationWarning
@@ -968,10 +969,9 @@ export const SidepanelForm = ({
     } catch (error) {
       if (!current()) return false
       if (contextFiles.length === 0) throw error
-      console.error("[Sidepanel] Failed to create document handoff draft:", error)
       notification.error({
         message: t("sidepanel:composer.documentHandoffFailedTitle", "Could not open documents in chat"),
-        description: t("sidepanel:composer.documentHandoffFailedDescription", "Try again, or remove the files and open chat without them.")
+        description: describeChatDocumentHandoffError(error, t)
       })
       return false
     }
