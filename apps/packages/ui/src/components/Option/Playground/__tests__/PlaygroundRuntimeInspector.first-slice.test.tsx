@@ -3,7 +3,8 @@ import React from "react";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { PlaygroundRuntimeInspector } from "../PlaygroundRuntimeInspector";
+import { PlaygroundRuntimeInspector, runtimeSettingSource } from "../PlaygroundRuntimeInspector";
+import { CHAT_LEVEL_SETTING_KEYS } from "@/store/model";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -528,5 +529,25 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
     ).toBeGreaterThan(0);
     expect(screen.queryByText("Error")).toBeNull();
     expect(screen.queryByText("Ready")).toBeNull();
+  });
+});
+
+describe("runtimeSettingSource", () => {
+  const scoped = { "openai:a": { numCtx: 8192, temperature: 0.9 } };
+
+  it("marks a chat-level value as this chat's, not the default", () => {
+    const settings = { activeSettingsScope: "openai:a", scopedSettingsByModelKey: scoped,
+      chatLevelKeys: CHAT_LEVEL_SETTING_KEYS, globalSettings: { temperature: 0.2 } };
+    expect(runtimeSettingSource("temperature", settings)).toBe("override");
+    expect(runtimeSettingSource("topP", settings)).toBe("default");
+    expect(runtimeSettingSource("numCtx", settings)).toBe("override");
+  });
+
+  it("reads the active model's values when chat-level keys aren't set", () => {
+    const settings = { activeSettingsScope: "openai:a", scopedSettingsByModelKey: scoped,
+      chatLevelKeys: [], globalSettings: {} };
+    expect(runtimeSettingSource("temperature", settings)).toBe("override");
+    expect(runtimeSettingSource("topP", settings)).toBe("default");
+    expect(runtimeSettingSource("topP", { ...settings, activeSettingsScope: undefined })).toBeUndefined();
   });
 });

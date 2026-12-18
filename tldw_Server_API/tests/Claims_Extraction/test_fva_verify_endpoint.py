@@ -363,6 +363,47 @@ async def test_multi_user_admin_without_user_id_runs_for_itself(fva):
     _assert_all_for(spies, await post(), ADMIN)
 
 
+@pytest.fixture
+def fva_handoffs(monkeypatch):
+    """Retain each real retriever so finalization cannot hide a missing explicit close."""
+    from tldw_Server_API.app.core.Claims_Extraction.fva_pipeline import FVAPipeline
+
+    calls = []
+    process = FVAPipeline.process_batch
+
+    async def observe(pipeline, **kwargs):
+        calls.append((pipeline.retriever, kwargs))
+        return await process(pipeline, **kwargs)
+
+    monkeypatch.setattr(FVAPipeline, "process_batch", observe)
+    return calls
+
+
+@pytest.mark.parametrize("fva", ["sqlite+vectors", "postgresql+vectors"], indirect=True)
+@pytest.mark.parametrize("budget", [None, 5.0])
+async def test_real_fva_handoff_is_bounded_and_releases_retriever(fva, fva_handoffs, budget) -> None:
+    """Run with a one-document limit against two matching rows per owner."""
+    from tldw_Server_API.app.api.v1.schemas.claims_schemas import FVAVerifyResponse
+
+    spies, post, as_multi_user = fva
+    as_multi_user(MEMBER, "user")
+    config = {"force_claim_types": ["general"]}
+    if budget is not None:
+        config["max_budget_usd"] = budget
+    response = await post(f"?user_id={OTHER_USER}", body={**_BODY, "query": "sky", "top_k": 1, "fva_config": config})
+    _assert_all_for(spies, response, MEMBER)
+    FVAVerifyResponse.model_validate(response.json())
+    ((retriever, handoff),) = fva_handoffs
+    assert len(handoff["documents"]) == 1
+    assert handoff["user_id"] == str(MEMBER)
+    assert handoff["job_context"].user_id == MEMBER
+    if budget is None:
+        assert handoff["budget"] is None
+    else:
+        assert handoff["budget"].max_cost_usd == budget
+    assert not retriever.retrievers
+
+
 async def test_a_request_without_max_budget_usd_runs_too(fva):
     """On dev this body failed at MultiDatabaseRetriever(media_db=db), the body with a budget at ClaimsJobContext."""
     spies, post, as_multi_user = fva
@@ -399,7 +440,7 @@ async def test_single_user_mode_honours_user_id_because_the_single_user_is_an_ad
 
 
 @pytest.mark.parametrize(("admitted", "refused"), [(0, "verify"), (1, "adjudicate")])
-async def test_a_quota_refusal_at_the_verify_or_adjudication_call_answers_402(fva, admitted, refused):
+async def test_a_quota_refusal_at_the_verify_or_adjudication_call_answers_402(fva, admitted, refused, fva_handoffs):
     """AC #2: the refusal reaches the client as the 402 limit_exceeded body, for the request's user."""
     spies, post, as_multi_user = fva
     as_multi_user(MEMBER, "user")
@@ -408,6 +449,8 @@ async def test_a_quota_refusal_at_the_verify_or_adjudication_call_answers_402(fv
     response = await post()
 
     assert response.status_code == 402, response.text
+    ((retriever, _),) = fva_handoffs
+    assert not retriever.retrievers
     assert response.json()["detail"]["error"] == "limit_exceeded"
     assert spies.calls[-1] == (refused, MEMBER)
     assert set(spies.decided_for) == {MEMBER}

@@ -56,6 +56,19 @@ Content-Type: application/json
 - `GET /regression/check`
 - `POST /regression/check`
 
+## Implicit feedback
+
+When enabled, `POST /feedback/implicit` returns `{"ok": true}` after the per-user
+personalization update is saved. When disabled, the response also includes
+`"disabled": true` and no event is saved. Optional analytics runs independently.
+
+HTTP 503 means the event could not be saved. Wait for the `Retry-After`
+interval before retrying. Persistent failures can indicate an unreadable or
+malformed `rag_personalization.json`. The service leaves damaged history in
+place so an operator can restore it from a backup. Each user keeps the most
+recent 200 events with up to 50 chunk IDs and 50 impression IDs per event.
+Aggregate counts and document preferences outlive that window.
+
 ## Core Request Options
 
 `POST /search` accepts `UnifiedRAGRequest`.
@@ -158,6 +171,15 @@ curl -X POST http://localhost:8000/api/v1/rag/search \
 When all selected sources complete successfully and find no matches, agentic search returns HTTP 200 with empty document and citation lists and `generated_answer: null`. If retrieval fails and leaves no usable evidence, `POST /search` returns HTTP 503 with `detail.error_code` set to `document_retrieval_failed`. If another selected source supplies evidence, the response keeps those documents and identifies failed sources in `metadata.source_status`.
 
 ## Streaming Answers
+
+With `strict_extractive`, the server selects sentences directly from the retrieved
+sources. With `require_hard_citations`, it checks the entire answer against the
+returned sources before sending any answer text. A verified answer arrives as
+a `hard_citations` event with sentence offsets followed by one `delta`. Missing
+evidence, incomplete coverage or an answer longer than the 10,000-character
+verification window produces a terminal `insufficient_evidence` error without
+answer text. Retrieval and provider failures can also end the stream with an
+error. Respect `allow_non_stream_fallback` before retrying.
 
 `POST /search/stream` streams NDJSON and requires `enable_generation: true`.
 

@@ -51,7 +51,17 @@ def snapshot_registered_executors() -> tuple[tuple[str, Executor], ...]:
 
 
 def _shutdown_executor_blocking(name: str, executor: Executor, wait: bool, cancel_futures: bool) -> None:
-    """Shutdown helper that runs in a worker thread when awaited."""
+    """Shutdown helper that runs in a worker thread when awaited.
+
+    The executor is unregistered before it is shut down, and only while it is
+    still the one registered under ``name``. Work that arrives during the
+    shutdown may build a new pool and register it (a lazily built pool
+    registers itself again, the same object or a new one); that registration
+    stands, so the next shutdown stops it.
+    """
+    with _registry_lock:
+        if _executors.get(name) is executor:
+            del _executors[name]
     try:
         try:
             executor.shutdown(wait=wait, cancel_futures=cancel_futures)
@@ -62,8 +72,6 @@ def _shutdown_executor_blocking(name: str, executor: Executor, wait: bool, cance
         # capture streams, so skip the informational log to avoid noisy errors.
     except Exception as exc:  # pragma: no cover - defensive logging
         logger.warning(f"Executor '{name}' shutdown raised: {exc}", name=name, exc=exc)
-    finally:
-        unregister_executor(name)
 
 
 async def shutdown_executor(name: str, wait: bool = True, cancel_futures: bool = True) -> None:

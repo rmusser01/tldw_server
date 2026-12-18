@@ -1,7 +1,7 @@
 # D7: native history for Sync v2 owners
 
 - **Date:** 2026-10-04
-- **Status:** §3 is implemented on `feat/chat-sync-v2-native-history`. §5.2 and §5.3 are fixed on `fix/sync-v2-unenrolled-delete` (#3181, #3182). The migration in §5.3 and the tombstone rule in §5.4 are on `fix/sync-v2-placeholder-and-device-tombstone`. The owner's decisions Q7 and Q8 of 2026-10-19 (the §5.4 rule for chats and notes, and the id-only tombstone of a direct delete in §5.2) are on `fix/sync-v2-satisfied-tombstones-all`. §5.1 is open and waits for §4.2. §4 is proposed; §6 records what the owner has decided and what is still open.
+- **Status:** §3 is implemented on `feat/chat-sync-v2-native-history`. §5.2 and §5.3 are fixed on `fix/sync-v2-unenrolled-delete` (#3181, #3182). The migration in §5.3 and the tombstone rule in §5.4 are on `fix/sync-v2-placeholder-and-device-tombstone`. The owner's decisions Q7 and Q8 of 2026-10-19 (the §5.4 rule for chats and notes, and the id-only tombstone of a direct delete in §5.2) are on `fix/sync-v2-satisfied-tombstones-all`. §4.2 (the outbox) and the fix for §5.1 are built in Wave 12 of #3101 (#3182, `ux/burndown-wave12`), with decision 35's durable tombstones for §5.2, the periodic sweep and the drain at a device's push or pull. The rest of §4 is proposed: §4.1 is Wave 12b, and the other writers that skip Sync are Wave 12c. §6 records what the owner has decided and what is still open.
 - **Tracking:** epic #3101 · E2 #3126 · D7 design PR #3165, §8 Q4 ("Sync v2 users are in scope")
 - **Builds on:** P3 (PR #3174, client-supplied chat id). Independent of P1 (#3171) and P2; see §8 for the merge.
 - **Code base:** `origin/feat/chat-idempotent-create-p3 @ a96114f238`. Line numbers are on that commit.
@@ -32,7 +32,7 @@ This is the client-managed turn the WebUI uses for ordinary chats today: capture
 - Versioned messages with an image (400 `sync_v2_binary_message_unsupported`, the existing Sync v2 M1 limit).
 - The character routes `complete-v2` and `completions/persist`, message edit, chat restore and permanent delete. These were already refused under Sync v2 and are unchanged.
 
-**Four defects found on the base branch** are listed in §5. The second (a delete that blocked the dataset), the third (the placeholder persona, including the rows that already hold it) and the fourth (a device's delete that blocked the dataset) are fixed. The first is open: its rows are no longer a risk to the dataset, but other devices still do not receive them.
+**Four defects found on the base branch** are listed in §5. The second (a delete that blocked the dataset), the third (the placeholder persona, including the rows that already hold it) and the fourth (a device's delete that blocked the dataset) are fixed. The first is fixed by the outbox (§4.2, Wave 12): the rows reach the other devices.
 
 ---
 
@@ -127,7 +127,7 @@ The owner commit and the Sync commit are two commits. If the process dies betwee
 - Settlement publishes an unpublished input before the reply, even if the admission was never retried.
 - A replayed client-id create publishes a chat whose first capture was lost.
 
-What is not repaired: a client that never retries, or that retries with a new message id (which adds a second message). The first row then stays out of the log until something else publishes it. It can still be deleted (§5.2). §4.2 proposes the durable fix.
+What is not repaired: a client that never retries, or that retries with a new message id (which adds a second message). The first row then stays out of the log until something else publishes it. It can still be deleted (§5.2). §4.2 is the durable fix; Wave 12 wires it for the unversioned completion save and for direct deletes, not for this client-managed turn, which still relies on the retry.
 
 A server-origin write that fails after its owner commit is logged at warning level with the dataset and object ids.
 
@@ -168,23 +168,58 @@ Unchanged. With no active profile the same code path runs the owner write direct
 
 ### 4.2 A durable record of unpublished rows (transactional outbox)
 
+**Status: built in Wave 12 (#3182)** for the unversioned completion save (§5.1) and the direct deletes of §5.2 (decision 35). Server-settled turns (§4.1) use it in Wave 12b (decision 37); the other writers that skip Sync are wired in Wave 12c (decision 33). The build is recorded in `Docs/Development/2026-11-12-ux-burndown/wave12-log.md`.
+
 **Problem.** §3.4 relies on a client retry. Three cases have none: a client that goes away, server-settled turns (§4.1), and the unversioned completion save (§5.1).
 
-**Proposal.** A small table in ChaChaNotes, written in the same transaction as the message or conversation whenever the owner has an active profile:
+**The table.** `sync_outbox` in ChaChaNotes (SQLite v93, PostgreSQL v99). It is not called `chat_sync_outbox` as first proposed, because it also holds `notes.note` tombstones.
 
-```
-chat_sync_outbox(object_domain, object_id, conversation_id, created_at)
-```
+- One row per owner and object, with its domain (`chat.conversation`, `chat.message` or `notes.note`), the parent chat of a message, and a kind: `create`, or `tombstone` with an id-only payload that carries no content.
+- A state (`pending` or `failed`), the attempts and the last error code.
+- No foreign keys, so a row outlives a hard delete of its object. On PostgreSQL, row-level security is forced, by owner.
+- There is no backfill: rows written before the migration are enrollment (§4.3).
 
-- The applied capture deletes the outbox row after it records the envelope.
-- A row that survives is published by the next Sync-routed request for that owner, and by a periodic sweep. Publication is idempotent (§3.3).
-- This closes the window for every path, and it is what makes §4.1 safe.
+**Who writes it.** Every row is written in the ChaChaNotes transaction of the row it names, so neither commits without the other:
 
-**Cost.** One schema migration on both backends, and a drain step. It was left out of this change because it needs a migration while P1–P3 are also in flight, and because the client-managed turn already repairs itself.
+- `/chat/completions` with `save_to_db` and no selection, for an owner with an active profile, in a global chat: the chat if the request creates it, and every system, user, retry-instruction, assistant and tool row it saves. An in-place update (the legacy regenerate re-parent) is not recorded; Wave 12c routes updates. The request decides once, before its first write (`api/core/Chat/sync_outbox_arming.py`). A save into an existing chat also records that chat, in each of its message transactions and ahead of the messages, under a savepoint so that a chat row that cannot be written never takes the messages' rows with it; the chat keeps the row and sequence of its first enqueue (§4.3). A workspace-scoped save is not recorded, unless it forks its workspace chat into a new global chat (the chat's assistant does not match): the owner's profile is looked up then, and the new chat and its rows are recorded as any global save's.
+- A direct delete of a message or chat Sync never saw, and a Notes Trash purge whose tombstone Sync cannot take now: the id-only tombstone (§5.2).
+
+**The drain** (`drain_sync_outbox` in `api/core/Sync/v2/outbox.py`) publishes an owner's pending rows in order as applied server-origin envelopes, as an applied capture records a create (§3.1), under the dataset fence.
+
+- Rows are published as stored, as text; image bytes stay on the server (decision 34).
+- A row deleted before its drain is published as an id-only tombstone, never with its content.
+- It drops what must never be published: a workspace chat, an object another dataset of the owner holds (Q9), a tombstone of a row that is still live in the owner's database, and every row the owner's default dataset itself refuses (a client-private policy, or a domain it does not enrol).
+- Rows drain in outbox order. A tombstone replaces its object's pending create under a new sequence, so it orders after everything recorded before it: a chat's tombstone follows its messages'.
+- A blocked dataset or a Sync failure leaves the row pending, with an attempt counted on the row at fault. A history that has not applied yet under a delete also waits, since it may still apply.
+- A row fails (`failed`, never retried) when an adapter refuses it, or when its own publication fails with the same error 10 drains in a row once it has been queued an hour, so the rows after it go on. Only an error of the row's own counts: a blocked dataset, or a database or network error (a driver, connection or timeout error, wherever it happened), never fails a row in an ordinary outage. Both backends raise most statement errors as the same bare `DatabaseError` as a lost connection, so the drain cannot tell a statement that fails the same way every time from an outage: such an error met publishing a row fails that row once it has repeated 100 attempts in a row over at least 7 days (`error_since` on the row), with an ERROR log naming the owner and the error classes. A failed row is kept 30 days for diagnosis, then a drain deletes it.
+- A message create never goes ahead of its chat. A chat create that fails takes its pending message creates with it, and a message create whose chat the dataset holds no history of is refused (`sync_parent_not_published`). Such a refusal is retried: a later pass that lists the chat's create (a later save into the chat writes it when the first one's row was lost) reopens those messages and publishes them right after the chat, whether it publishes the chat or finds Sync already has it; within a pass, a chat create always goes ahead of the message creates listed with it. Message tombstones still publish: a device holding a copy outside Sync applies them.
+- The owner commit, the Sync commit and the outbox delete are three commits. If the last one is lost, the next drain finds the object already published and drops the row, so no device receives it twice.
+
+**When it runs.**
+
+- **Inline, after a completion's last save:** after the non-streamed reply (and its tool loop), and at the end of the stream's finalizer, after the tool rows. It does not run after a provider failure, or when the profile lookup failed; those rows wait.
+- **At the start of a device's push or pull,** for the owner's default personal dataset, so the device receives those rows in the same exchange (`SyncV2Service`, with the drainer the Sync factory injects).
+- **By a periodic sweep** over every owner with an active profile (`services/sync_outbox_drain_service.py`), for what neither published: a blocked dataset, a busy fence, a Sync outage. It is on by default and off under pytest (`SYNC_V2_OUTBOX_DRAIN_ENABLED`), runs every 300 seconds (each process's first pass after a random wait of up to a quarter of that), and warns once about a row pending for a day.
+
+The inline drain and the push/pull drain are the same drainer (`api/core/Sync/v2/outbox_drainer.py`):
+
+- It reads at most `SYNC_V2_OUTBOX_DRAIN_BATCH` rows (200).
+- The reply never waits for it: the inline drain is started on the drainer's own pool and the reply, its tool results and the stream's `[DONE]` go out at once.
+- A push or pull waits for its drain first, at most `SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC` (2 seconds), so the device receives the rows in that exchange; a drain still running then finishes in the background. That bounds the wait, not the drain: the drain keeps the projection fence, and a push's own projection can queue behind it (on PostgreSQL up to the fence's 10-second lock timeout, then a retryable `sync_projection_busy`).
+- In each process an owner is drained by one drain at a time. A drain that finds the owner claimed leaves the rows to the drain holding it and does not wait.
+- A push or pull skips its drain for 60 seconds after an unresolved conflict that blocks the dataset refused the owner's next row (`sync_projection_predecessor_unresolved`), so a device that exchanges every few seconds does not retry a refused drain, under the fence, each time. The sweep is not held back, and a push settles a stranded tombstone before its drain.
+- Each drain runs in its own ChaCha operation and never fails the save, the reply, the push or the pull.
+- The drainer's pool is shut down with the app (the executor registry) without waiting for a drain: one not yet started is cancelled and its rows stay pending.
+
+The settings are in `Docs/Operations/Env_Vars.md`.
+
+**What it does not cover.** The client-managed turn (§3.4) still relies on its retry. Enrollment of rows that predate the profile is §4.3.
 
 ### 4.3 Conversations that predate the profile (enrollment)
 
 **Problem.** Nothing publishes chats that existed before the profile was activated. Their new messages are published with a parent and a conversation the other device has never seen. This is also true of ordinary Sync-routed writes on the base branch.
+
+The completion save (§4.2) covers its own case: a save into a chat it did not create also enqueues the chat, once per request and before its first message, so the drain publishes the chat ahead of the turn, or drops it when Sync already has it. The chat's older messages are still not published; that remains enrollment.
 
 **Options**
 
@@ -225,9 +260,11 @@ So two devices can take turns in one conversation, but each hand-over from the d
 
 ## 5. Defects found on the base branch
 
-These existed before this change. §5.2 and §5.3 are fixed on `fix/sync-v2-unenrolled-delete` (#3181, #3182); the migration in §5.3 and §5.4 are fixed on `fix/sync-v2-placeholder-and-device-tombstone`. Q7 and Q8 (§6) extend §5.4 and §5.2 on `fix/sync-v2-satisfied-tombstones-all`. §5.1 is open, for the reason given there.
+These existed before this change. §5.2 and §5.3 are fixed on `fix/sync-v2-unenrolled-delete` (#3181, #3182); the migration in §5.3 and §5.4 are fixed on `fix/sync-v2-placeholder-and-device-tombstone`. Q7 and Q8 (§6) extend §5.4 and §5.2 on `fix/sync-v2-satisfied-tombstones-all`. §5.1 is fixed by the outbox in Wave 12 (#3182).
 
-### 5.1 An unversioned completion save publishes nothing (open, #3182)
+### 5.1 An unversioned completion save publishes nothing (fixed by the outbox, #3182)
+
+**Fixed in Wave 12.** With an active profile, the save records each row in the outbox in its own transaction, and the drain publishes them, the chat first and then the messages in save order (§4.2). Nothing is refused (decision 20; §6 Q4). A test pulls the turn into a second device, streamed and not, on SQLite and PostgreSQL, including an inline drain that was lost or failed (`tldw_Server_API/tests/Sync/test_sync_v2_completion_outbox_end_to_end.py`). The analysis below is what led there.
 
 With an active profile, `POST /chat/completions` with `save_to_db: true` and no selection writes the system, user and assistant rows directly. No envelope and no object state are written. Verified with a probe: three rows, an empty log. `chat.py` has no Sync capture on this path; only the character routes are guarded.
 
@@ -241,6 +278,8 @@ Neither of the two possible fixes was shipped as a bug fix.
 | Refuse the save with 409, before the provider call and any write | No | It turns a send that works today into an error. The UI package sends `save_to_db: true` without a selection whenever no history turn is in play (`ui/models/index.ts:146-149`, where the default is `!temporaryChat`; `ui/hooks/chat-modes/chatModePipeline.ts:716` forces `false` only for a client-managed turn), and so can any OpenAI-compatible client. Which of those flows a Sync v2 owner reaches was not audited. A refusal first needs a signal the client can read before it sends (§6 Q2). |
 
 Refusal is the only one of the two that cannot lose or duplicate data, so it is the fix to ship once the clients can handle it. The place is `chat.py`, before `_build_context_and_messages_compat`: `build_context_and_messages` (`api/core/Chat/chat_service.py`) both decides `should_persist` and writes the user turn. Publication becomes possible with §4.2.
+
+The outbox removes both objections to publication: a lost capture is published by the next drain, and the server-generated ids do not matter, because nothing is captured inline and the client does not retry the save. So the owner kept the save working, and Wave 12 publishes it (decision 20).
 
 ### 5.2 Deleting a row Sync never saw blocked the dataset (fixed, #3181)
 
@@ -281,7 +320,8 @@ Since §5.4 there is a third option: a tombstone for such a row is applied inste
 - **What a device does with it** is the rule in §5.4. A device that never had the row applies it as a no-op: it records the object as tombstoned and changes nothing else. A device that keeps a copy outside Sync deletes it. A device that later pushes its own copy of the id meets the tombstone as the object's head, so that push is a push conflict, which blocks nothing, and the device pulls the delete.
 - **Cost.** One envelope per row deleted this way. A chat that predates the profile costs one per live message and one for the chat. Each is recorded in the same Sync transaction, under the dataset fence, as the check that allowed its direct delete.
 - **Idempotent.** A second delete of the row finds the tombstone as its head, so the row counts as published and nothing is published twice. The route answers 404 before that anyway: the row is already deleted.
-- **It never blocks.** While an unresolved conflict blocks the dataset, the row is still deleted directly and nothing is published: the dataset accepts no new history then. If the Sync transaction fails after the direct delete, the row stays deleted, nothing is published, the failure is logged and the request succeeds. In both cases the delete behaves as it did before Q8, and a device that keeps a copy is not told. A durable record of such rows is §4.2.
+- **It never blocks.** While an unresolved conflict blocks the dataset, the row is still deleted directly and nothing is published then: the dataset accepts no new history. If the Sync transaction fails after the direct delete, the row stays deleted, nothing is published then, the failure is logged and the request succeeds.
+- **It is not lost (owner decision 35, Wave 12).** The direct delete records the id-only tombstone in the outbox (§4.2), in the delete's own transaction, and the drain publishes it once the conflict is resolved or Sync is back, so a device that keeps a copy is told then. Whether Sync takes the tombstone is known only after the delete commits, so the record is written every time; when the tombstone was published at once, or another dataset holds the row (below), the drain drops it. The Notes Trash purge does the same. Before decision 35, a device that kept a copy was never told.
 - **Not for a row another dataset of the owner holds** (route 3 below). That row has Sync history there, and a device that holds it there would read a tombstone in the default dataset as not its own to apply (§5.4) and record a conflict. It is deleted directly, as before, and nothing is published.
 - **Notes** are not deleted directly: the note route always deletes through the log. A note Sync never saw is covered by Q7 instead (see "Notes" at the end of this section).
 
@@ -438,10 +478,10 @@ Still open: a contract violation in one envelope raises out of `push` and fails 
 
 ## 6. Questions for the owner
 
-1. **§4.2 outbox.** Approve a small ChaChaNotes table and migration to make publication durable? It is the prerequisite for server-settled turns under Sync v2.
+1. **§4.2 outbox.** Approve a small ChaChaNotes table and migration to make publication durable? It is the prerequisite for server-settled turns under Sync v2. Decided (2026-11-19, decision 20 of #3101): approved, and the current save behaviour stays until it lands. Built in Wave 12 (§4.2); decision 35 (2026-12-11) adds the durable tombstones of §5.2.
 2. **§4.1 timing.** P5 moves every chat to server-settled turns. Should P5 wait for §4.2 and §4.1, or should P5 keep the client-managed turn for Sync v2 owners until they land? The second needs a signal the client can read before it dispatches. The 409 on `/chat/completions` comes too late: the WebUI has already marked the turn as dispatched and would keep an "unknown outcome" record. The capture response is the natural place for that signal. Decided (2026-11-23, Wave 8 of #3101): P5 keeps the client-managed turn for Sync v2 owners until the outbox lands (#3182). The signal is `native_completion_v1.supported` on the capture.
 3. **§4.4.** Is it acceptable for the Sync materializer to mark a pushed message as graph data when it names its parent? Does the Chatbook client send `parent_message_id` on every message?
-4. **§5.1.** Decided: wait. The unversioned completion save is not refused now; it waits for the outbox (§4.2).
+4. **§5.1.** Decided: wait. The unversioned completion save is not refused now; it waits for the outbox (§4.2). Shipped in Wave 12 (§5.1).
 5. **§5.3.** Decided: migrate. Shipped (§5.3).
 6. **§5.4, messages.** Decided: a device's tombstone of a message the server does not have is not rejected and must not block. Shipped (§5.4).
 7. **§5.4, conversations and notes.** Decided (2026-10-19): yes, the same rule as for messages. Shipped (§5.4).

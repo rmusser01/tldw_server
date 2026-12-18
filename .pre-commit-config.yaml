@@ -35,11 +35,26 @@ repos:
         pass_filenames: false
         always_run: true
         stages: [pre-commit, pre-push]
+      - id: guard-python-suppressions-and-todos
+        name: Guard against unreasoned Python suppressions and unreferenced TODOs (TASK-16446)
+        entry: python3 Helper_Scripts/checks/guard_python_suppressions_and_todos.py --staged
+        language: system
+        files: ^(?:tldw_Server_API|Helper_Scripts)/.*\.py$
+        pass_filenames: false
+        stages: [pre-commit, pre-push]
       - id: python-syntax-check
         name: Python syntax check (py_compile)
         entry: python3 Helper_Scripts/checks/check_python_syntax.py
         language: system
         types: [python]
+      - id: ruff-diff-ratchet
+        name: Ruff diff-ratchet on staged backend Python files (ADR-324)
+        entry: python Helper_Scripts/ci/check_python_static_ratchet.py --tool ruff --staged
+        language: python
+        additional_dependencies: ["ruff==0.15.10"]
+        files: ^(?:tldw_Server_API|apps/mcp-unified/src/mcp_unified)/.*\.py$
+        pass_filenames: false
+        stages: [pre-commit, pre-push]
       # Pre-push only: reproduce the gating CI lanes (compileall + guards +
       # pytest on changed tests). The runner auto-uses .venv, so it never runs
       # against system Python. Enable with:

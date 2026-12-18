@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -47,12 +48,6 @@ class _FakeDbPool:
         return None
 
 
-class _ExistingPolicyDbPool(_FakeDbPool):
-    async def fetchone(self, query: str, *args: Any) -> Any:
-        self.fetchone_calls.append((str(query), tuple(args)))
-        return {"version": 1}
-
-
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_initialize_sqlite_backend_selection_uses_sqlite_schema() -> None:
@@ -83,82 +78,17 @@ async def test_initialize_postgres_backend_selection_uses_postgres_schema() -> N
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_upsert_policy_sqlite_backend_selection_uses_sqlite_upsert() -> None:
-    db = _FakeDbPool(is_postgres=False)
+@pytest.mark.parametrize("is_postgres", [False, True], ids=["sqlite", "postgres"])
+@pytest.mark.parametrize("version", [None, 7], ids=["automatic", "explicit"])
+async def test_upsert_policy_uses_one_write(is_postgres: bool, version: int | None) -> None:
+    db = _FakeDbPool(is_postgres=is_postgres)
     admin = AuthNZPolicyAdmin(db_pool=db)
-    admin._initialized = True
+    await admin.initialize()
 
-    await admin.upsert_policy("p.sqlite", {"requests": {"rpm": 10}})
+    await admin.upsert_policy("test.policy", {"requests": {"rpm": 10}}, version=version)
 
-    assert db.execute_calls
-    query, args = db.execute_calls[0]
-    assert "insert or replace into rg_policies" in query.lower()
-    assert "?" in query
-    assert args and args[0] == "p.sqlite"
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_upsert_policy_postgres_backend_selection_uses_postgres_upsert() -> None:
-    db = _FakeDbPool(is_postgres=True)
-    admin = AuthNZPolicyAdmin(db_pool=db)
-    admin._initialized = True
-
-    await admin.upsert_policy("p.pg", {"requests": {"rpm": 11}})
-
-    assert db.execute_calls
-    query, args = db.execute_calls[0]
-    assert "on conflict (id) do update" in query.lower()
-    assert "$1" in query and "$2::jsonb" in query
-    assert args and args[0] == "p.pg"
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_upsert_policy_sqlite_expected_version_uses_atomic_version_guard() -> None:
-    db = _ExistingPolicyDbPool(is_postgres=False)
-    admin = AuthNZPolicyAdmin(db_pool=db)
-    admin._initialized = True
-
-    await admin.upsert_policy("p.sqlite", {"requests": {"rpm": 12}}, version=1)
-
-    assert db.execute_calls
-    query, args = db.execute_calls[0]
-    q_lower = query.lower()
-    assert "where id = ?" in q_lower
-    assert "version = ?" in q_lower
-    assert args[-2:] == ("p.sqlite", 1)
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_upsert_policy_sqlite_expected_version_create_does_not_replace() -> None:
-    db = _FakeDbPool(is_postgres=False)
-    admin = AuthNZPolicyAdmin(db_pool=db)
-    admin._initialized = True
-
-    await admin.upsert_policy("p.sqlite.create", {"requests": {"rpm": 12}}, version=1)
-
-    assert db.execute_calls
-    query, args = db.execute_calls[0]
-    q_lower = query.lower()
-    assert "insert or ignore into rg_policies" in q_lower
-    assert "insert or replace" not in q_lower
-    assert args[0] == "p.sqlite.create"
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_upsert_policy_postgres_expected_version_uses_atomic_version_guard() -> None:
-    db = _ExistingPolicyDbPool(is_postgres=True)
-    admin = AuthNZPolicyAdmin(db_pool=db)
-    admin._initialized = True
-
-    await admin.upsert_policy("p.pg", {"requests": {"rpm": 13}}, version=1)
-
-    assert db.execute_calls
-    query, args = db.execute_calls[0]
-    q_lower = query.lower()
-    assert "on conflict (id) do update" in q_lower
-    assert "where rg_policies.version = $5" in q_lower
-    assert args[-1] == 1
+    assert db.fetchone_calls == []
+    assert len(db.execute_calls) == 1
+    _, args = db.execute_calls[0]
+    assert args[:3] == ("test.policy", '{"requests": {"rpm": 10}}', 1 if version is None else version)
+    assert isinstance(args[3], datetime if is_postgres else str)

@@ -25,6 +25,7 @@ from ..tts_exceptions import (
 )
 from ..tts_validation import validate_tts_request
 from ..utils import parse_bool
+from ..waveform_streamer import run_writer_io, stream_audio_chunks
 from .base import AudioFormat, ProviderStatus, TTSAdapter, TTSCapabilities, TTSRequest, TTSResponse
 from .pocket_tts_cpp_runtime import (
     PROVIDER_MANAGED_VOICE_TOKEN_KEY,
@@ -455,8 +456,8 @@ class PocketTTSCppAdapter(TTSAdapter):
                         ) from exc
                     if not chunk:
                         break
-                    data = self._write_stream_chunk(chunk, remainder, writer)
-                    if data:
+                    pcm = await run_writer_io(self._convert_stream_chunk, chunk, remainder)
+                    async for data in stream_audio_chunks(writer, pcm):
                         yield data
 
                 try:
@@ -475,35 +476,33 @@ class PocketTTSCppAdapter(TTSAdapter):
                         details={"returncode": process.returncode},
                     )
 
-                tail = writer.write_chunk(finalize=True)
-                if tail:
+                async for tail in stream_audio_chunks(writer, finalize=True):
                     yield tail
 
         return stream()
 
-    def _write_stream_chunk(
+    def _convert_stream_chunk(
         self,
         raw_chunk: bytes,
         remainder: bytearray,
-        writer: StreamingAudioWriter,
-    ) -> bytes:
+    ) -> np.ndarray | None:
         if not raw_chunk:
-            return b""
+            return None
 
         remainder.extend(raw_chunk)
         usable = len(remainder) - (len(remainder) % 4)
         if usable <= 0:
-            return b""
+            return None
 
         pcm_bytes = bytes(remainder[:usable])
         del remainder[:usable]
         audio = np.frombuffer(pcm_bytes, dtype=np.dtype("<f4")).astype(np.float32, copy=False)
 
         if audio.size == 0:
-            return b""
+            return None
 
         audio_i16 = self._audio_normalizer.normalize(audio, target_dtype=np.int16)
-        return writer.write_chunk(audio_i16) or b""
+        return audio_i16
 
     async def _convert_stdout_audio(self, stdout: bytes, target_format: AudioFormat) -> bytes:
         if not stdout:

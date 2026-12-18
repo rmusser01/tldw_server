@@ -185,8 +185,14 @@ vi.mock('@/components/Media/MediaSectionNavigator', () => ({
 }))
 
 vi.mock('@/components/Media/ResultsList', () => ({
-  ResultsList: ({ results, selectedId, onSelect }: any) => (
+  ResultsList: ({ results, selectedId, onSelect, loadError, onRetry }: any) => (
     <div data-testid="results-list">
+      {loadError ? (
+        <div role="alert">
+          Couldn't load media
+          <button type="button" onClick={onRetry}>Retry</button>
+        </div>
+      ) : null}
       {results.map((result: any) => (
         <button
           key={String(result.id)}
@@ -269,6 +275,27 @@ describe('ViewMediaPage stage 13 error handling', () => {
       }
       return {}
     })
+  })
+
+  it('shows the load error with Retry, not the empty library, when the server is down on first load', async () => {
+    let serverUp = false
+    mocks.libraryRows = [
+      { kind: 'media', id: 21, title: 'Back online', snippet: '', keywords: [], meta: { type: 'document' }, raw: {} }
+    ]
+    const answer = mocks.bgRequest.getMockImplementation()!
+    mocks.bgRequest.mockImplementation(async (request: { path?: string }) => {
+      if (!serverUp && String(request?.path || '').startsWith('/api/v1/media/?page=')) {
+        throw Object.assign(new Error('Failed to fetch (GET /api/v1/media/)'), { status: 0 })
+      }
+      return answer(request)
+    })
+
+    renderMediaPage()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load media")
+    serverUp = true
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByTestId('result-21')).toBeInTheDocument()
   })
 
   it('shows inline fetch failure with retry and recovers on successful retry', async () => {

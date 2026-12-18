@@ -23,7 +23,6 @@ from tldw_Server_API.app.core.StudyPacks.generation_service import (
 from tldw_Server_API.app.core.StudyPacks.jobs import (
     STUDY_PACKS_DOMAIN,
     STUDY_PACKS_JOB_TYPE,
-    build_study_pack_job_result,
     study_pack_jobs_queue,
 )
 
@@ -38,17 +37,6 @@ def _close_worker_database(db: Any) -> None:
         db.close_connection()
 
 
-async def _get_databases_for_user(user_id: str) -> tuple[Any, Any]:
-    normalized_user_id = int(str(user_id).strip())
-    note_db = await get_chacha_db_for_user_id(normalized_user_id)
-    try:
-        media_db = get_media_db_for_owner(normalized_user_id)
-    except Exception:
-        _close_worker_database(note_db)
-        raise
-    return note_db, media_db
-
-
 async def handle_study_pack_job(job: dict[str, Any]) -> dict[str, Any]:
     if str(job.get("job_type") or STUDY_PACKS_JOB_TYPE).strip().lower() != STUDY_PACKS_JOB_TYPE:
         raise ValueError("unsupported_study_pack_job_type")
@@ -56,6 +44,11 @@ async def handle_study_pack_job(job: dict[str, Any]) -> dict[str, Any]:
     owner_user_id = str(job.get("owner_user_id") or "").strip()
     if not owner_user_id:
         raise ValueError("missing_owner_user_id")
+
+    owner_id = int(owner_user_id)
+    # Jobs UUIDs distinguish incarnations when a numeric Jobs row ID is reused.
+    job_uuid = str(job.get("uuid") or "").strip()
+    job_key = f"uuid:{job_uuid}" if job_uuid else f"id:{int(job['id'])}"
 
     payload = job.get("payload") or {}
     request = StudyPackCreateJobRequest.model_validate(payload)
@@ -66,14 +59,18 @@ async def handle_study_pack_job(job: dict[str, Any]) -> dict[str, Any]:
     if expected_version is not None:
         expected_version = int(expected_version)
 
-    with scoped_context(user_id=int(owner_user_id), is_admin=False), chacha_operation(independent=True):
+    with scoped_context(user_id=owner_id, is_admin=False), chacha_operation(independent=True):
         note_db = None
         media_db = None
         try:
-            note_db, media_db = await _get_databases_for_user(owner_user_id)
+            note_db = await get_chacha_db_for_user_id(owner_id)
+            previous = note_db.flashcard_store.get_study_pack_job_result(str(owner_id), job_key)
+            if previous is not None:
+                return previous
+            media_db = get_media_db_for_owner(owner_id)
             resolved_provider, resolved_model, _ = _resolve_generation_provider_and_model(None, None)
             own_key = await users_own_key_credentials(
-                int(owner_user_id),
+                owner_id,
                 resolved_provider,
                 model=resolved_model,
             )
@@ -84,16 +81,12 @@ async def handle_study_pack_job(job: dict[str, Any]) -> dict[str, Any]:
                 model=resolved_model,
                 provider_credentials=own_key,
             )
-            created = await service.create_from_request(
+            return await service.create_job_result(
                 request,
+                owner_id=str(owner_id),
+                job_key=job_key,
                 regenerate_from_pack_id=regenerate_from_pack_id,
                 expected_regenerate_version=expected_version,
-            )
-            return build_study_pack_job_result(
-                pack_id=created.pack_id,
-                deck_id=created.deck_id,
-                deck_name=created.deck_name,
-                regenerated_from_pack_id=created.regenerated_from_pack_id,
             )
         finally:
             for db in (media_db, note_db):

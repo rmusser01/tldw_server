@@ -120,6 +120,12 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
   }
 }))
 
+// A verified owner, so the empty list is a real empty fetch, not the wait for verification (R2-ORG-06).
+vi.mock("@/components/Notes/hooks/useNotesGraphAuthorityScope", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/Notes/hooks/useNotesGraphAuthorityScope")>()),
+  useNotesGraphAuthorityScope: () => "notes-graph:first-time-test-owner"
+}))
+
 vi.mock("@/components/Common/MarkdownPreview", () => ({
   MarkdownPreview: ({ content }: { content: string }) => (
     <div data-testid="markdown-preview-content">{content}</div>

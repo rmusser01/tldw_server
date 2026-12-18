@@ -106,6 +106,11 @@ export interface WatchlistSourceUpdate {
   group_ids?: number[]
 }
 
+export interface WatchlistSourceWriteResult {
+  was_created?: boolean | null
+  was_attached?: boolean | null
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Group Types
 // ─────────────────────────────────────────────────────────────────────────────
@@ -915,6 +920,8 @@ export interface WatchlistReportEvidenceAlert {
 }
 
 export interface WatchlistReportEvidenceItem {
+  run_id?: number | null
+  job_id?: number | null
   id: number
   title?: string | null
   url?: string | null
@@ -982,6 +989,7 @@ export interface WatchlistOutput {
 }
 
 export interface WatchlistOutputCreate {
+  selection_watchlist_id?: number
   run_id: number
   item_ids?: number[]
   title?: string
@@ -1234,7 +1242,7 @@ export interface SourcesCheckNowResponse {
   failed: number
 }
 
-export interface SourcesBulkCreateItem {
+export interface SourcesBulkCreateItem extends WatchlistSourceWriteResult {
   name?: string | null
   url: string
   id?: number | null
@@ -1260,6 +1268,9 @@ export interface SourcesImportItem {
 export interface SourcesImportResponse {
   items: SourcesImportItem[]
   total: number
+  created: number
+  skipped: number
+  errors: number
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
