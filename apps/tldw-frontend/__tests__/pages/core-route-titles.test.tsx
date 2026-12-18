@@ -8,7 +8,7 @@ import { HeadManagerContext } from "next/dist/shared/lib/head-manager-context.sh
 vi.mock("next/dynamic", () => ({
   default: (_load: unknown, options: { ssr?: boolean }) => {
     if (options.ssr !== false) throw new Error("Shared routes require browser-only loading")
-    return () => <main>Shared route</main>
+    return ({ to }: { to?: string }) => <main data-redirect-to={to}>Shared route</main>
   }
 }))
 
@@ -16,7 +16,7 @@ import Home from "@web/pages/index"
 import Setup from "@web/pages/setup"
 import Media from "@web/pages/media"
 import MediaTrash from "@web/pages/media-trash"
-import Analysis from "@web/pages/media-multi"
+import MediaCompareRedirect from "@web/pages/media-multi"
 import Knowledge from "@web/pages/knowledge"
 import Flashcards from "@web/pages/flashcards"
 import ServerSettings from "@web/pages/settings/tldw"
@@ -32,12 +32,17 @@ afterEach(() => {
 })
 
 describe("core route title ownership", () => {
+  it("redirects the legacy comparison route to the Media comparison view", () => {
+    const { getByRole } = render(<MediaCompareRedirect />)
+    expect(getByRole("main").getAttribute("data-redirect-to")).toBe("/media?view=compare")
+  })
+
   it.each([
     [Home, "Home | tldw"],
     [Setup, "Setup | tldw"],
     [Media, "Media | tldw"],
     [MediaTrash, "Trash | tldw"],
-    [Analysis, "Media Analysis | tldw"],
+    [MediaCompareRedirect, "Compare & Batch Review | tldw"],
     [Knowledge, "Knowledge | tldw"],
     [Flashcards, "Flashcards | tldw"],
     [ServerSettings, "Server Settings | tldw"],
