@@ -104,10 +104,26 @@ def load_plan(config_path: Path) -> dict:
     retrieval = config["retrieval"]
     if not retrieval["modes"] or set(retrieval["modes"]) - {"text", "vector", "hybrid"} or not 1 <= retrieval["top_k"] <= 100 or not 0 <= retrieval["hybrid_alpha"] <= 1:
         raise ValueError("Invalid retrieval configuration")
-    fields(config["qa"], "contexts retrieval_mode brief_pipeline")
+    fields(config["qa"], "contexts retrieval_mode brief_pipeline frozen_briefs")
     briefs = config["qa"].get("brief_pipeline", False)
     if type(briefs) is not bool or (briefs and not verification.get("required")):
         raise ValueError("brief_pipeline must be boolean and requires strict verification")
+    if "frozen_briefs" in config["qa"]:
+        from tldw_Server_API.app.core.Research_Workspace.source_briefs import brief_requested
+
+        frozen = config["qa"]["frozen_briefs"]
+        expected = {c["id"] for c in cases if brief_requested(c["question"])}
+        if (not briefs or config["qa"]["contexts"] != ["retrieved"] or not isinstance(frozen, dict)
+                or set(frozen) != expected):
+            raise ValueError("Frozen outlines require strict retrieved briefs and exactly one record per short request")
+        for record in frozen.values():
+            fields(record, "input_sha256 claims writer_sha256")
+            if (not isinstance(record.get("claims"), list) or not 1 <= len(record["claims"]) <= 8
+                    or any(not isinstance(record.get(k), str) or not re.fullmatch("[0-9a-f]{64}", record[k])
+                           for k in ("input_sha256", "writer_sha256"))):
+                raise ValueError("Frozen outline is malformed")
+            for claim in record["claims"]:
+                fields(claim, "role source actor action condition")
     if set(config["qa"]["contexts"]) - {"reference_pages", "retrieved"}:
         raise ValueError("Unknown QA context mode")
     if config["qa"].get("retrieval_mode", retrieval["modes"][0]) not in retrieval["modes"]:
@@ -160,7 +176,8 @@ def load_plan(config_path: Path) -> dict:
         from tldw_Server_API.app.core.Research_Workspace.source_briefs import brief_requested
 
         count = sum(brief_requested(c["question"]) for c in cases) * len(config["models"]) * len(config["qa"]["contexts"])
-        plan["paid_operations"].update(qa_plan=count, qa_repair_max=count, qa_repair_verification_max=count)
+        plan["paid_operations"].update(qa_plan=0 if "frozen_briefs" in config["qa"] else count,
+                                       qa_repair_max=count, qa_repair_verification_max=count)
     if calibration:
         plan["paid_operations"]["verification_calibration"] = len(cases_to_review) * len(config["models"])
     return plan
@@ -848,7 +865,26 @@ class Runner:
             context_evidence=evidence,
             checks=lambda payload: completion_checks(payload, passages, case["question"], strict=True))
 
-    def answer(self, case: dict, model: dict, context: str, *, results: list | None = None) -> dict:
+    def freeze_briefs(self) -> dict:
+        """Plan each eligible question once, without submitting a writer or a verifier."""
+        from tldw_Server_API.app.core.Research_Workspace.source_briefs import brief_requested
+
+        qa = self.config["qa"]
+        if (not qa.get("brief_pipeline") or "frozen_briefs" in qa or qa["contexts"] != ["retrieved"]
+                or len(self.config["models"]) != 1):
+            raise ValueError("Select one planner and strict retrieved briefs without existing outlines")
+        checks = self.source()
+        if qa.get("retrieval_mode", self.config["retrieval"]["modes"][0]) != "text":
+            checks.append(self.vector_readiness())
+        if any(row["outcome"] != "completed" for row in checks):
+            raise UnsafeResume("Source not ready for outline generation")
+        return {
+            case["id"]: self.answer(case, self.config["models"][0], "retrieved", outline_only=True)
+            for case in self.plan["cases"] if brief_requested(case["question"])
+        }
+
+    def answer(self, case: dict, model: dict, context: str, *, results: list | None = None,
+               outline_only: bool = False) -> dict:
         """Ask the production extraction prompt against reference or frozen retrieved evidence."""
         import pymupdf
 
@@ -904,9 +940,24 @@ class Runner:
 
             if brief_requested(case["question"]):
                 evidence["headings"] = headings
-                event, plan = self._plan_brief(body, metadata, evidence, case["question"])
-                if results is not None:
-                    results.append(event)
+                frozen = self.config["qa"].get("frozen_briefs")
+                fingerprint = digest(encoded([self.config["source"]["sha256"], self.config.get("workspace_id"),
+                                              case["id"], case["question"], context, evidence]))
+                if frozen is None:
+                    event, plan = self._plan_brief(body, metadata, evidence, case["question"])
+                    if results is not None:
+                        results.append(event)
+                else:
+                    from tldw_Server_API.app.core.Research_Workspace.source_briefs import evidence_plan
+
+                    record = frozen[case["id"]]
+                    sources = {p["id"]: p["text"] for p in passages}
+                    plan = evidence_plan(json.dumps({"claims": record["claims"]}), sources)
+                    if fingerprint != record["input_sha256"] or not plan or plan != record["claims"]:
+                        raise UnsafeResume("Frozen brief evidence or outline changed before writing")
+                    evidence["initial_passages"] = passages
+                if outline_only and not plan:
+                    raise UnsafeResume("Planner returned no usable evidence. No outline frozen.")
                 metadata["brief_plan_used"] = bool(plan)
                 if plan:
                     selected = {row["source"] for row in plan}
@@ -919,6 +970,15 @@ class Runner:
                     sources = {p["id"]: p["text"] for p in passages}
                     prompt = candidate_prompt(case["question"], plan, sources) + "\n" + headings
                     body["messages"] = [{"role": "user", "content": prompt}]
+                    if frozen is not None or outline_only:
+                        writer = digest(encoded(body["messages"]))
+                        if outline_only:
+                            return {"input_sha256": fingerprint, "writer_sha256": writer, "claims": plan}
+                        if writer != frozen[case["id"]]["writer_sha256"]:
+                            raise UnsafeResume("Frozen writer messages changed before dispatch")
+                        metadata["brief_writer_sha256"] = writer
+        if outline_only:
+            raise ValueError("Only strict retrieved short requests can be frozen")
         return self.request(f"qa:{model['key']}:{case['id']}:{context}", "qa", "POST", "/api/v1/chat/completions", body=body,
             metadata=metadata, context_evidence=evidence,
             checks=lambda payload: completion_checks(payload, passages, case["question"], strict=strict))

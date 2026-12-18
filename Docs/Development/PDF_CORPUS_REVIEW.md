@@ -80,3 +80,27 @@ On 17 December 2026 both answers cited only their own P1 and both passed all fiv
 ## Diagnose an incomplete answer
 
 Check the text behind each local ID against the original reference page. If the fact is absent, look for it in the retained canonical version. Compare its character range with every excerpt sent to generation. A page hit can include just the beginning or end of the page. Record separately whether extraction preserved the fact, retrieval reached the page, and the supplied text included the fact. A fully supported answer can still omit what the reader asked for.
+
+## Compare writers on one fixed outline
+
+Use this procedure to measure variation after planning. Start from a private Mandate config and corpus settings as above with strict verification, retrieved context only, brief planning enabled and a **single** planner model. Use a new directory per experiment. The [table regression bank](../../Helper_Scripts/Evals/configs/pdf_tables_10.v1.json) uses mineral.pdf, storm.pdf, homes.pdf, economy.pdf and energy.pdf. For a held-out assessment, freeze different sources and questions before inspecting retrieval.
+
+The two commands below perform real retrieval and paid planning. Each short question gets one planning request. They submit no drafts or verification requests. Use the same server, source versions and workspace bindings throughout. Set the local authentication variable named by the configs privately.
+
+```bash
+python -m Helper_Scripts.Evals.pdf_corpus outlines --config "$WORK/mandate-planner.json" --out "$WORK/mandate-outlines" --execute
+python -m Helper_Scripts.Evals.pdf_corpus outlines --bank "$BANK" --pdf-dir "$PDF_DIR" --settings "$WORK/planner.json" --bindings "$WORK/bindings.json" --out "$WORK/panel-outlines" --execute
+```
+
+Keep the planning journals private. Do not edit the selected spans after reading answers. If preparation stops, inspect the operation journal for dispatched requests before starting another directory. Use the exported records from one successful preparation for **every** writer. For example, using jq with one config and one settings file per model,
+
+```bash
+for model in luna deepseek; do
+  jq --slurpfile f "$WORK/mandate-outlines/frozen_briefs.json" '.qa.frozen_briefs = $f[0]' "$WORK/$model.json" > "$WORK/$model-fixed.json"
+  jq --slurpfile f "$WORK/panel-outlines/frozen_briefs.json" '.frozen_briefs = $f[0]' "$WORK/$model-settings.json" > "$WORK/$model-fixed-settings.json"
+done
+```
+
+Repeat the offline plan checks on the fixed files. Expect zero new planning calls. Count the initial planning cost separately. Run the [single PDF procedure](MANDATE_15_REVIEW.md) and the corpus commands above three times per writer with those files and six distinct output directories per panel. Use only one generator per run. Preserve all first attempts and any optional revisions separately.
+
+The runner compares the source digest, workspace, case, question, full canonical passages including offsets and versions, and attribution context. It revalidates every outline span and checks the hash of the rebuilt writer messages. A mismatch stops the affected request before generation. A failure can follow earlier paid questions. Across passes compare `brief_writer_sha256` on the first QA events for each short question. Keep missing events visible. A shared outline can omit a fact on every run. Compare initial evidence, the outline and the selected writer passages before attributing omissions to prose generation.

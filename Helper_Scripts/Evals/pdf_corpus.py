@@ -88,7 +88,7 @@ def plans(bank: dict, root: Path, settings: dict, bindings: dict, folder: Path) 
     """Validate every page and model before creating any paid requests."""
     if bank.get("schema_version") != 1 or not bank.get("documents"):
         raise ValueError("Expected a frozen PDF bank")
-    pilot.fields(settings, "api models retrieval verification brief_pipeline")
+    pilot.fields(settings, "api models retrieval verification brief_pipeline frozen_briefs")
     settings = settings.copy()
     briefs = settings.pop("brief_pipeline", False)
     if not settings["models"] or len(settings["retrieval"]["modes"]) != 1:
@@ -96,6 +96,11 @@ def plans(bank: dict, root: Path, settings: dict, bindings: dict, folder: Path) 
     keys = [_id(d["id"]) for d in bank["documents"]]
     if len({k.casefold() for k in keys}) != len(keys) or len({d["source_sha256"] for d in bank["documents"]}) != len(keys):
         raise ValueError("Repeated document in frozen panel")
+    frozen = settings.get("frozen_briefs")
+    if "frozen_briefs" in settings:
+        if not isinstance(frozen, dict) or set(frozen) != set(keys):
+            raise ValueError("Frozen outlines must cover every document")
+        settings.pop("frozen_briefs")
     if bindings and set(bindings) != set(keys):
         raise ValueError("Provide a binding for each PDF")
     folder.mkdir(mode=0o700)
@@ -114,6 +119,8 @@ def plans(bank: dict, root: Path, settings: dict, bindings: dict, folder: Path) 
                   "qa": {"contexts": ["retrieved"], "retrieval_mode": settings["retrieval"]["modes"][0],
                          "brief_pipeline": briefs},
                   "verification": {**settings.get("verification", {}), "required": True}}
+        if frozen is not None:
+            config["qa"]["frozen_briefs"] = frozen[key]
         path = folder / (key + ".config.json")
         _write(path, config)
         result[key] = pilot.load_plan(path)
@@ -162,10 +169,24 @@ def run_all(prepared: dict, out: Path) -> int:
                              for row in review["summary"].values()))
 
 
+def prepare_outlines(prepared: dict, out: Path, *, single: bool = False) -> int:
+    """Journal a single planning pass and export only the matched input records."""
+    from Helper_Scripts.common.repo_utils import configure_local_egress
+
+    configure_local_egress(next(iter(prepared.values()))["config"]["api"]["base_url"])
+    frozen = {}
+    for key, plan in prepared.items():
+        with pilot.Runner(plan, out / key) as trial:
+            frozen[key] = trial.freeze_briefs()
+    _write(out / "frozen_briefs.json", frozen["single"] if single else frozen)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """No provider or upload requests without an explicit execute flag."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["freeze", "plan", "run", "review", "score"])
+    parser.add_argument("command", choices=["freeze", "plan", "run", "review", "score", "outlines"])
+    parser.add_argument("--config", type=Path)
     parser.add_argument("--bank", type=Path)
     parser.add_argument("--settings", type=Path, default=DEFAULT_SETTINGS)
     parser.add_argument("--bindings", type=Path)
@@ -183,6 +204,12 @@ def main(argv: list[str] | None = None) -> int:
             result = packet(args.out, grades)
             print(json.dumps(result if grades is None else result["summary"], indent=2, ensure_ascii=False))
             return 0
+        if args.config:
+            if args.command != "outlines" or args.bank or not args.execute or not args.out:
+                raise ValueError("Single-PDF planning requires outlines --config, --execute and a new --out directory")
+            single = pilot.load_plan(args.config)
+            args.out.mkdir(mode=0o700)
+            return prepare_outlines({"single": single}, args.out, single=True)
         if not args.bank or not args.pdf_dir:
             raise ValueError("Supply --bank and --pdf-dir")
         bank = json.loads(args.bank.read_text())
@@ -191,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("Supply a new bank filename with --out")
             _write(args.out, freeze(bank, args.pdf_dir))
             return 0
-        if args.command == "run" and not (args.execute and args.out and args.bindings):
+        if args.command in ("run", "outlines") and not (args.execute and args.out and args.bindings):
             raise ValueError("Live runs require --execute, --bindings and a new --out directory")
         settings = json.loads(args.settings.read_text())
         bindings = json.loads(args.bindings.read_text()) if args.bindings else {}
@@ -209,6 +236,8 @@ def main(argv: list[str] | None = None) -> int:
         args.out.mkdir(mode=0o700)
         prepared = plans(bank, args.pdf_dir, settings, bindings, args.out / "_config")
         _write(args.out / "panel.json", {"documents": {k: p["config_sha256"] for k, p in prepared.items()}})
+        if args.command == "outlines":
+            return prepare_outlines(prepared, args.out)
         return run_all(prepared, args.out)
     except (ValueError, KeyError, TypeError, OSError, pilot.UnsafeResume, pymupdf.FileDataError) as exc:
         print(f"Corpus stopped ({type(exc).__name__}): {exc}", file=sys.stderr)

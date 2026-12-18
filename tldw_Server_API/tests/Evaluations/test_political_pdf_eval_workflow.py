@@ -1281,3 +1281,82 @@ def test_brief_pipeline_limits_repairs_and_preserves_first_verification(
                 assert "only if funded" in run.body(stages["qa_repair"])["choices"][0]["message"]["content"]
                 assert stages["qa_repair_verification"]["outcome"] == "failed"
     assert len(calls) == (7 if status == "unsupported" else 4)
+
+
+@pytest.mark.parametrize("mutation", ["none", "unselected", "heading", "question", "claim", "writer"])
+def test_fixed_briefs_share_one_outline_and_stop_before_dispatch_on_drift(
+    runner_module, strict_config, tmp_path, monkeypatch, mutation,
+):
+    config = json.loads(strict_config.read_text())
+    config["qa"].update(brief_pipeline=True, contexts=["retrieved"])
+    fixture = Path(config["cases"])
+    bank = json.loads(fixture.read_text())
+    bank["cases"][0]["question"] = "Write a short summary of the housing policy."
+    fixture.write_text(json.dumps(bank))
+    strict_config.write_text(json.dumps(config))
+    passages = [{"id": key, "source_id": "unit", "navigation_version": "rev1",
+                 "start_char": offset, "end_char": offset + len(text), "text": text}
+                for key, offset, text in [("P1", 0, "The plan opens in autumn."),
+                                          ("P2", 64, "Residents may apply if eligible.")]]
+    monkeypatch.setattr(runner_module.Runner, "canonical_qa_passages", lambda *_: (passages, [1]))
+    monkeypatch.setattr(runner_module.Runner, "source", lambda *_: [])
+    heading = "Public housing"
+    writers = []
+    planners = []
+
+    def server(**kwargs):
+        body = kwargs["json"]
+        if kwargs["url"].endswith("/context"):
+            return httpx.Response(200, json={"context": heading})
+        if kwargs["url"].endswith("/verify"):
+            return httpx.Response(200, json=_strict_receipt(body["text"], body["evidence"]))
+        prompt = body["messages"][0]["content"]
+        assert "Do not put these expected facts" not in prompt
+        if "claims array" in prompt:
+            planners.append(prompt)
+            value = {"claims": [{"role": "point", "source": "P2", "actor": "Residents", "action": "may apply",
+                                 "condition": "if eligible"}]}
+        else:
+            writers.append(body["messages"])
+            value = {"summary": "Residents may apply if eligible [P2].",
+                     "evidence": [{"claim": "Residents may apply if eligible", "source_span_ids": ["P2"]}]}
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(value)}}]})
+
+    with runner_module.Runner(runner_module.load_plan(strict_config), tmp_path / "prepare", fetch=server) as run:
+        frozen = run.freeze_briefs()
+    assert len(planners) == 1 and not writers
+    if mutation == "unselected":
+        passages[0]["navigation_version"] = "rev2"
+    if mutation == "heading":
+        heading = "Private property"
+    if mutation == "question":
+        bank["cases"][0]["question"] += " Explain exceptions."
+        fixture.write_text(json.dumps(bank))
+    if mutation == "claim":
+        frozen["R01"]["claims"][0]["condition"] = "if approved"
+    if mutation == "writer":
+        frozen["R01"]["writer_sha256"] = "0" * 64
+    config["qa"]["frozen_briefs"] = frozen
+    config["models"].append(dict(config["models"][0], key="b", provider="deepseek", model="second"))
+    strict_config.write_text(json.dumps(config))
+    plan = runner_module.load_plan(strict_config)
+    assert plan["paid_operations"]["qa_plan"] == 0
+    for i in range(3):
+        with runner_module.Runner(plan, tmp_path / f"repeat-{i}", fetch=server) as run:
+            if mutation == "none":
+                run.execute(["qa"])
+            else:
+                with pytest.raises(runner_module.UnsafeResume, match="Frozen"):
+                    run.execute(["qa"])
+    assert len(planners) == 1
+    assert len(writers) == (6 if mutation == "none" else 0)
+    assert all(messages == writers[0] and "P1" not in messages[0]["content"] for messages in writers)
+
+
+def test_frozen_briefs_require_exact_short_case_set_and_strict_mode(runner_module, strict_config):
+    config = json.loads(strict_config.read_text())
+    for enabled in (False, True):
+        config["qa"].update(contexts=["retrieved"], brief_pipeline=enabled, frozen_briefs={"unexpected": {}})
+        strict_config.write_text(json.dumps(config))
+        with pytest.raises(ValueError, match="Frozen"):
+            runner_module.load_plan(strict_config)

@@ -151,3 +151,53 @@ def test_anchor_accounts_for_pdf_table_line_breaks_without_joining_cells():
     from Helper_Scripts.Evals.pdf_corpus import anchor_hits
 
     assert anchor_hits(["two days", "days later"], ["|two<br />days|later|"]) == [True, False]
+
+
+def test_fixed_outline_panel_scopes_by_document_and_preserves_initial_anchors(tmp_path, bank):
+    settings = json.loads(corpus.DEFAULT_SETTINGS.read_text())
+    for doc in bank["documents"]:
+        doc["cases"][0]["question"] = "Write a short summary."
+    frozen = {key: {"Q1": {"input_sha256": "b" * 64, "writer_sha256": mark * 64, "claims": [
+        {"role": "point", "source": "P1", "actor": "Office", "action": "may open", "condition": "on Monday"}]}}
+        for key, mark in (("north", "a"), ("south", "c"))}
+    settings.update(brief_pipeline=True, frozen_briefs=frozen)
+    fixed = corpus.freeze(bank, tmp_path)
+    plans = corpus.plans(fixed, tmp_path, settings, {}, tmp_path / "settings")
+    assert all(p["config"]["qa"]["frozen_briefs"] == frozen[k] for k, p in plans.items())
+    del frozen["south"]
+    with pytest.raises(ValueError, match="Frozen"):
+        corpus.plans(fixed, tmp_path, settings, {}, tmp_path / "missing")
+    request = {"context_evidence": {"passages": [{"text": "beta"}], "initial_passages": [{"text": "alpha beta"}]}}
+    (tmp_path / "writer").write_text(json.dumps(request))
+    case = dict(fixed["documents"][0]["cases"][0], evidence_anchors=["alpha", "beta"])
+    row = review._row(tmp_path, {"qa:m:Q1:retrieved": {"request_path": "writer"}},
+                      {"qa": {"retrieval_mode": "text"}}, {"key": "m", "model": "x", "provider": "p"}, case)
+    assert row["anchor_hits"] == {"retrieved": [True, True], "writer": [False, True]}
+
+
+def test_outlines_require_explicit_execution_and_never_submit_writers(tmp_path, bank, monkeypatch):
+    settings = json.loads(corpus.DEFAULT_SETTINGS.read_text())
+    settings.update(brief_pipeline=True)
+    settings["models"] = settings["models"][:1]
+    for doc in bank["documents"]:
+        doc["cases"][0]["question"] = "Write a short summary."
+    args = ["outlines", "--pdf-dir", str(tmp_path)]
+    for flag, value in [("settings", settings), ("bank", corpus.freeze(bank, tmp_path)),
+                        ("bindings", {k: {"media_id": n, "workspace_id": k} for n, k in enumerate(("north", "south"), 1)})]:
+        path = tmp_path / f"{flag}.json"
+        path.write_text(json.dumps(value))
+        args.extend(["--" + flag, str(path)])
+    output = tmp_path / "out"
+    args.extend(["--out", str(output)])
+    monkeypatch.setattr(corpus.pilot.Runner, "freeze_briefs", lambda self: {"Q1": self.config["workspace_id"]})
+    monkeypatch.setattr(corpus.pilot.Runner, "execute", lambda *a: pytest.fail("Writer dispatched"))
+    monkeypatch.setenv(settings["api"]["api_key_env"], "offline-eval")
+    assert corpus.main(args) == 2
+    assert not output.exists()
+    assert corpus.main([*args, "--execute"]) == 0
+    assert json.loads((output / "frozen_briefs.json").read_text()) == {"north": {"Q1": "north"}, "south": {"Q1": "south"}}
+    assert corpus.main([*args, "--execute"]) == 2
+    single = tmp_path / "single"
+    command = ["outlines", "--config", str(output / "_config/north.config.json"), "--out", str(single), "--execute"]
+    assert corpus.main(command) == 0
+    assert json.loads((single / "frozen_briefs.json").read_text()) == {"Q1": "north"}
