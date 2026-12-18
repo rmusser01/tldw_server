@@ -1145,6 +1145,10 @@ def _postgres_schema_is_current(
                 connection=conn,
             )
             ctx.db._message_metadata_table_ready = True
+        if current_version >= 110:
+            from .workspace_claim_review_schema import verify_postgres as verify_claim_reviews
+
+            verify_claim_reviews(ctx, conn)
         if current_version >= 105:
             from .research_studio_schema import verify_postgres as verify_research_studio
 

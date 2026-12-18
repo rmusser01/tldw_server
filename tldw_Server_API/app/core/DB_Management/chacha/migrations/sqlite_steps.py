@@ -8,7 +8,12 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.chacha import message_order_schema, persona_transcript_store, schema_sql, sqlite_schema
+from tldw_Server_API.app.core.DB_Management.chacha import (
+    message_order_schema,
+    persona_transcript_store,
+    schema_sql,
+    sqlite_schema,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import support as migration_support
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import _CHACHA_NONCRITICAL_EXCEPTIONS, SchemaError
 from tldw_Server_API.app.core.DB_Management.sql_utils import split_sql_statements
@@ -2721,6 +2726,20 @@ def _migrate_from_v102_to_v103_sqlite(ctx, conn: sqlite3.Connection) -> None:
         raise SchemaError("SQLite Chat catalog version changed during migration.")
 
 
+def _migrate_from_v103_to_v104_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Install empty private review records without trusting old reports."""
+    from ..workspace_claim_review_schema import statements, verify_sqlite
+
+    for sql in statements(False):
+        conn.execute(sql)
+    verify_sqlite(conn)
+    updated = conn.execute(
+        "UPDATE db_schema_version SET version=104 WHERE schema_name=? AND version=103", (ctx.schema_name,)
+    )
+    if updated.rowcount != 1:
+        raise SchemaError("SQLite Claim Ledger version changed during migration.")
+
+
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
@@ -2825,4 +2844,5 @@ SQLITE_STEPS: dict[int, str] = {
     100: "_migrate_from_v100_to_v101_sqlite",
     101: "_migrate_from_v101_to_v102_sqlite",
     102: "_migrate_from_v102_to_v103_sqlite",
+    103: "_migrate_from_v103_to_v104_sqlite",
 }

@@ -153,6 +153,7 @@ _WORKSPACE_ARTIFACT_JSON_FIELDS: tuple[tuple[str, str, Any], ...] = (
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_claim_reviews import ClaimReviewStore
     from tldw_Server_API.app.core.Sharing.clone_models import WorkspaceCloneSnapshot
 
 
@@ -168,6 +169,30 @@ class WorkspaceToolBindingRevision:
 class WorkspaceStore:
     def __init__(self, ctx: ChaChaContext) -> None:
         self._ctx = ctx
+
+    @property
+    def claim_reviews(self) -> ClaimReviewStore:
+        """Private server-side review operations for saved Studio tables."""
+        from .workspace_claim_reviews import ClaimReviewStore
+
+        return ClaimReviewStore(self._ctx.db)
+
+    def _invalidate_claim_reviews(self, conn: Any, workspace_id: str, artifact_id: str | None = None) -> None:
+        """Fence pending checks and clear approval on a new version or soft deletion."""
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            if self._ctx.postgres_schema_version < 110:
+                return
+        elif self._ctx.code_schema_version < 104:
+            return
+        query = (
+            "UPDATE workspace_claim_ledgers SET current_run_id=NULL, revision=revision+1 "
+            "WHERE owner_id=? AND workspace_id=?"
+        )
+        params = (self._ctx.owner_user_id, workspace_id)
+        if artifact_id is not None:
+            query += " AND artifact_id=?"
+            params += (artifact_id,)
+        conn.execute(query, params)
 
     def list_note_clipper_workspace_placements(self, clip_id: str) -> list[dict[str, Any]]:
         """Return active workspace placements for a clip."""
@@ -1409,6 +1434,7 @@ class WorkspaceStore:
             )
             if cursor.rowcount == 0:
                 raise self._workspace_delete_incomplete(workspace_id)
+            self._invalidate_claim_reviews(conn, workspace_id)
 
     @staticmethod
     def _workspace_delete_incomplete(workspace_id: str) -> ConflictError:
@@ -6205,6 +6231,7 @@ class WorkspaceStore:
                     entity="workspace_artifacts",
                     entity_id=artifact_id,
                 )
+            self._invalidate_claim_reviews(conn, workspace_id, artifact_id)
             if prior is not None:
                 research_studio_history.retain_before_edit(self._ctx.db, conn, prior, updates)
             self._insert_workspace_artifact_version(

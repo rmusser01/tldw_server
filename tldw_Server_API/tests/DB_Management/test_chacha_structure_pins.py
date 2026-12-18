@@ -238,8 +238,8 @@ def test_schema_sql_imports_nothing_from_chachanotes_db() -> None:
 
 def test_versions_stay_literal() -> None:
     """The schema versions are read by the registry pins and the migration ladders; they are not moved or computed."""
-    assert CharactersRAGDB._CURRENT_SCHEMA_VERSION == 103  # nosec B101
-    assert CharactersRAGDB._POSTGRES_SCHEMA_VERSION == 109  # nosec B101
+    assert CharactersRAGDB._CURRENT_SCHEMA_VERSION == 104  # nosec B101
+    assert CharactersRAGDB._POSTGRES_SCHEMA_VERSION == 110  # nosec B101
     assert CharactersRAGDB._SCHEMA_NAME == "rag_char_chat_schema"  # nosec B101
 
 
@@ -346,6 +346,7 @@ FROZEN_SQLITE = [
     (100, '_migrate_from_v100_to_v101_sqlite'),
     (101, '_migrate_from_v101_to_v102_sqlite'),
     (102, '_migrate_from_v102_to_v103_sqlite'),
+    (103, '_migrate_from_v103_to_v104_sqlite'),
 ]
 FROZEN_POSTGRES = [
     (72, '_migrate_from_v72_to_v73_postgres'),
@@ -385,6 +386,7 @@ FROZEN_POSTGRES = [
     (106, '_migrate_from_v106_to_v107_postgres'),
     (107, '_migrate_from_v107_to_v108_postgres'),
     (108, '_migrate_from_v108_to_v109_postgres'),
+    (109, '_migrate_from_v109_to_v110_postgres'),
 ]
 
 
@@ -446,7 +448,7 @@ def test_module_patch_reaches_registry_and_direct_calls(monkeypatch: pytest.Monk
 def test_bootstrap_reads_versions_at_call_time(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests patch the version on the class 139 times; the context reads it per call, so a patch reaches the moved bootstrap."""
     db = CharactersRAGDB.__new__(CharactersRAGDB)
-    assert db.ctx.postgres_schema_version == 109  # nosec B101
+    assert db.ctx.postgres_schema_version == 110  # nosec B101
     monkeypatch.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 123)
     assert db.ctx.postgres_schema_version == 123  # nosec B101
     monkeypatch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 120)

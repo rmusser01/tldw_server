@@ -1,10 +1,10 @@
 # Claim Ledger · Durable owner reviews and rechecks
 
-**Phase 2A · Design for review · 2026-12-17 · TASK-16537**
+**Phase 2A · Accepted storage design · 2026-12-17 · TASK-16537**
 
-**ADR check.** ADR required: yes. ADR path: [Docs/ADR/348-workspace-claim-review-authority.md](../ADR/348-workspace-claim-review-authority.md). Deciding which records can establish owner approval creates a durable persistence and access rule. The ADR is proposed.
+**ADR check.** ADR required: yes. ADR path: [Docs/ADR/348-workspace-claim-review-authority.md](../ADR/348-workspace-claim-review-authority.md). Deciding which records can establish owner approval creates a durable persistence and access rule. The owner accepted ADR-348 for TASK-16538. No additional ADR is required for implementing this rule.
 
-**Recommendation.** Keep private verification runs and review history beside the native Studio card in ChaCha. Recheck the saved version on the server before enabling decisions. Preserve the existing [read-only ledger](../Guides/Research_Workspace_Claim_Ledger.md) when there is no trusted run. This document covers the storage boundary and its consumers. It ships no tables, endpoints or review controls.
+**Recommendation.** Keep private verification runs and review history beside the native Studio card in ChaCha. Recheck the saved version on the server before enabling decisions. Preserve the existing [read-only ledger](../Guides/Research_Workspace_Claim_Ledger.md) when there is no trusted run. TASK-16538 implements the storage boundary. Endpoints, worker integration and review controls remain follow-up work.
 
 **Scope.** Standard owner-created Studio `data_table` outputs first. Exclude literature templates, the separate Data Tables product, unsaved drafts and recipient views. Sharing a workspace does not transfer owner rights. Disagreement Explorer, briefs and publication remain later phases. Requirements L4–L7 and the Phase 2 plan are in TASK-16534, local planning commit `af3b9e67d06`. The planning files are `Docs/Product/Research_Workspace_Evidence_and_Interactive_Briefs_PRD.md` and `Docs/superpowers/plans/2026-12-17-research-workspace-evidence-and-interactive-briefs.md` in that commit.
 
@@ -17,7 +17,7 @@
 
 ## Owner decisions
 
-| Question | Proposed default | Cost or limitation |
+| Question | Accepted default | Cost or limitation |
 | --- | --- | --- |
 | What makes a report reviewable? | Explicit owner recheck of the exact saved version. No backfill from client reports. | Existing tables need a new check that may incur provider cost. |
 | When may a decision survive? | Only an unambiguous, untouched occurrence in a targeted run on the **same** version, with a visible link to the original event. Every new version or restore starts pending. | Even a title-only save requires renewed review in the first release. Cross-version carry can be evaluated once reliable edit lineage exists. |
@@ -25,7 +25,22 @@
 | How long do records live? | Keep successful runs and decisions with the card, purge on hard deletion. Discard abandoned staging after the bounded recovery window. Keep private reasons out of worksheets by default. | Private history increases storage and backup size. Source removal can make an old passage impossible to reconstruct. |
 | Which concurrent recheck wins? | First eligible completed result committed against the same ledger revision. A fresh human action also changes that revision. | Different requests may spend provider work concurrently. A losing result requires a fresh request. |
 
-Acceptance of these defaults is the gate for schema implementation. In particular, retaining event history without copying source text and requiring new review after edits are deliberate product choices.
+The owner accepted these defaults for schema implementation. In particular, retaining event history without copying source text and requiring new review after edits are deliberate product choices.
+
+## Phase 2A implementation
+
+[SQLite 104 and PostgreSQL 110](../../tldw_Server_API/app/core/DB_Management/chacha/workspace_claim_review_schema.py) create six empty tables. Upgrading a database leaves existing reports read-only. The [workspace store](../../tldw_Server_API/app/core/DB_Management/chacha/workspace_claim_reviews.py) exposes these internal operations through `db.workspace_store.claim_reviews` under the authenticated owner scope.
+
+| Call | Contract |
+| --- | --- |
+| `head` and `enroll` | Read the live identity or explicitly enroll an expected native version. The returned head supplies write preconditions. Its run ID alone does not establish current support. |
+| `install` | Accept a normalized server completion and fresh input fingerprints. Validate the saved bytes, table mapping, source membership and base revision before recording the immutable run. This first implementation handles a full table of at most 120 units, one assertion per row. It refuses ambiguous mappings and oversized tables. |
+| `occurrences` and `history` | Require matching current inputs. Return a bounded current view or page events in review order. A stale mapping raises a conflict. |
+| `decide` | Record the event and receipt and advance the revision atomically. Return the original event ID on an exact authorized retry. Never write the native artifact or its portable snapshots. |
+
+**Trust boundary.** [CheckedRun and Inputs](../../tldw_Server_API/app/core/Research_Workspace/claim_ledger.py) are internal values. Never bind them from a request or deserialize them from Studio reports. The store checks the ChaCha associations and compares supplied fingerprints. The integrating service must independently authorize and resolve Media, verify unique passage offsets against the actual input, and authenticate the persisted successful Jobs attempt before calling the store. No route or worker supplies these values in 2A. Do not enable owner writes until those checks are connected. Targeted rechecks, admission, candidate recovery and the Studio controls remain in 2B. The candidate table is reserved for that work.
+
+[Store tests](../../tldw_Server_API/tests/Research_Workspace/test_claim_review_store.py) use actual ChaCha transactions and synthetic server completions. [Rule tests](../../tldw_Server_API/tests/Research_Workspace/test_claim_review_rules.py) cover transitions and table agreement. Native saves and soft deletion invalidate the current pointer in the same transaction. Hard deletion removes the ledger and its dependents. The accepted lifecycle and rollout requirements below also apply to future integrations.
 
 ## Existing implementation and reuse
 
@@ -48,9 +63,9 @@ A saved version `table:v7` has 12 rows. Ten were fully checked and eight approve
 
 An owner flags row 4 while a recheck of row 9 is running. The flag commits and advances the ledger revision. The older recheck cannot install a snapshot that drops the flag. A fresh row 9 check can link the untouched row 4 flag to its original author and time. If a save changes the heading from “Output (%)” to “Error rate (%)”, `table:v8` starts pending. Restoring the old Markdown as `v9` also starts pending. The owner can still inspect the history of `v7` subject to current access.
 
-## Proposed storage contract
+## Storage contract
 
-Use the owner's ChaCha database. Put DDL and all queries under `tldw_Server_API/app/core/DB_Management/chacha/` in `workspace_claim_review_schema.py` and `workspace_claim_reviews.py`. Put normalization, eligibility and transition rules in `core/Research_Workspace/claim_ledger.py`. This proposal defers executable SQL until the decision is accepted. These logical records describe keys, ownership and transaction boundaries.
+Use the owner's ChaCha database. Put DDL and all queries under `tldw_Server_API/app/core/DB_Management/chacha/` in `workspace_claim_review_schema.py` and `workspace_claim_reviews.py`. Put normalization, eligibility and transition rules in `core/Research_Workspace/claim_ledger.py`. These logical records describe keys, ownership and transaction boundaries.
 
 Let `L` be the composite key `(owner_id, workspace_id, artifact_id, ledger_id)`. Use the server's canonical owner string, opaque server-generated UUIDs and server UTC timestamps. Include the full parent scope in every unique key, foreign key, lookup and delete. Scope child records by `L` even if a UUID looks globally unique.
 
@@ -67,7 +82,7 @@ erDiagram
     OPERATION ||--o| DECISION : appends
 ```
 
-| Proposed record | Key and minimum data | Invariant |
+| Record | Key and minimum data | Invariant |
 | --- | --- | --- |
 | `workspace_claim_ledgers` | PK `L`, unique `(owner_id, workspace_id, artifact_id)`, nullable `current_run_id`, monotonic `revision`, `created_at` | One private identity per enrolled native card. FK `(workspace_id, artifact_id)` to `workspace_artifacts(workspace_id,id)` with cascade. Revision starts at zero. Only server code advances it. |
 | `workspace_claim_operations` | PK `(L, operation_id)`, kind, canonical request fingerprint, pinned version, base run and revision, target IDs, source and policy fingerprints, optional Jobs UUID, immutable outcome reference or terminal conflict, creation and recovery deadline | A client-generated operation UUID identifies one intent across retries. Decision and recheck keys share this namespace. No queue state, worker lease or provider payload here. |
@@ -158,7 +173,7 @@ Corrections edit the native artifact through a new version with optimistic locki
 | Hard delete or account purge | Cascade private children within native deletion, including candidates, reasons and receipts. Check both workspace and direct artifact deletion paths. A late worker cannot recreate a ledger. Retained opaque Jobs references carry no permission. Include owner data erasure and backup expiry tests. |
 | Operator backup and restore | Include private rows only in protected owner database backups. Restore with the original owner mapping. Invalidate heads and outstanding operations before enabling writes. Revalidate access and require a fresh run. Never import a backup as worksheet evidence. |
 
-**Migration plan.** Follow [Studio schema and RLS](../../tldw_Server_API/app/core/DB_Management/chacha/research_studio_schema.py). At this baseline [CharactersRAGDB](../../tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py) targets SQLite 103 and PostgreSQL 109. Allocate each backend's next free version at implementation time. Register separate steps in [SQLITE_STEPS](../../tldw_Server_API/app/core/DB_Management/chacha/migrations/sqlite_steps.py) and [POSTGRES_STEPS](../../tldw_Server_API/app/core/DB_Management/chacha/migrations/postgres_steps.py), raise both version constants and extend [structure pins](../../tldw_Server_API/tests/DB_Management/test_chacha_structure_pins.py). Verify fresh bootstrap, upgrades, required constraints, indexes and ownership policies in the matching [bootstrap](../../tldw_Server_API/app/core/DB_Management/chacha/schema_bootstrap.py) and SQLite validation paths. Advance the version only after success.
+**Migration plan.** Follow [Studio schema and RLS](../../tldw_Server_API/app/core/DB_Management/chacha/research_studio_schema.py). [CharactersRAGDB](../../tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py) now targets SQLite 104 and PostgreSQL 110. The upgrades from 103 and 109 have separate steps in [SQLITE_STEPS](../../tldw_Server_API/app/core/DB_Management/chacha/migrations/sqlite_steps.py) and [POSTGRES_STEPS](../../tldw_Server_API/app/core/DB_Management/chacha/migrations/postgres_steps.py) with corresponding [structure pins](../../tldw_Server_API/tests/DB_Management/test_chacha_structure_pins.py). Verify fresh bootstrap, upgrades, required constraints, indexes and ownership policies in the matching [bootstrap](../../tldw_Server_API/app/core/DB_Management/chacha/schema_bootstrap.py) and SQLite validation paths. Advance the version only after success.
 
 Use per-owner SQLite with foreign keys enforced. On PostgreSQL enable and force row-level security on **every** private table with owner predicates for reads and writes using `app.current_user_id`. Missing owner context denies access. Use the authenticated tenant for native joins. Follow [operation scope](../../tldw_Server_API/app/core/DB_Management/chacha/operation_scope.py) and `@owns_chacha_checkouts` for worker and recovery entry points, releasing each checkout before external calls. Keep database operations serial within an operation. No migration scans client metadata for authority. No cross-database foreign keys.
 
@@ -166,7 +181,7 @@ Use per-owner SQLite with foreign keys enforced. On PostgreSQL enable and force 
 
 ## Implementation and verification gates
 
-All stages below are **not started**. This is the design portion of 2A. Keep the roadmap in TASK-16534. Create separate implementation tasks after owner review.
+Implementation plan for TASK-16538 under TASK-16534. Stages 2A.1 and 2A.2 are complete for the storage layer. Stages 2B and 2C have not started. The initial verification included 17 storage cases, 8 rule tests and 73 regression tests. The storage suite covered 94% of statements in the three new production modules. Exchange, clone and worksheet restrictions must be retested as those integrations are wired.
 
 | Stage | Deliverable and tests to write first | Exit gate |
 | --- | --- | --- |

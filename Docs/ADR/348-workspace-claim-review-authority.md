@@ -1,14 +1,14 @@
 # ADR-348: Keep Claim Ledger reviews private to the native workspace owner
 
-**Status:** Proposed
+**Status:** Accepted
 
 **Date:** 2026-12-17
 
 **Backfilled from:** not backfilled
 
-**Decision owner:** Research Workspace maintainer, pending review
+**Decision owner:** Research Workspace maintainer
 
-**Related task:** TASK-16537
+**Related task:** TASK-16537, TASK-16538
 
 **Related spec/plan:** [Phase 2 storage design](../Design/research-workspace-claim-review.md) · TASK-16534, Stage 2A
 
@@ -31,7 +31,7 @@ The native workspace is the place where a write can check the current card and s
 | Embed approvals in artifact metadata or portable history | Easy to display, but callers can supply the fields, ordinary saves advance versions, and restore or exchange could replay private judgments. |
 | Reuse Media claim reviews directly | Existing review queues and logs refer to extracted Media claims. A source claim can occur in many outputs with different headers, evidence and reviewers. There is no atomic native card check. |
 | Keep the result on a Job or in the browser | Useful for progress or display. Job expiry, browser resets and independent tabs make either an unreliable record of human decisions. |
-| Separate private records in ChaCha (proposed) | Adds two migration paths and explicit cleanup. Supports atomic owner decisions and preserves existing artifact, history and review semantics. |
+| Separate private records in ChaCha (accepted) | Adds two migration paths and explicit cleanup. Supports atomic owner decisions and preserves existing artifact, history and review semantics. |
 
 ## Consequences
 
@@ -45,4 +45,4 @@ This extends [ADR-145](145-research-workspace-calm-ia-evidence-integrity-and-ser
 
 ## Follow-up
 
-Review [the proposed defaults and implementation gates](../Design/research-workspace-claim-review.md#owner-decisions) before registering migrations. This proposal grants no publication rights and changes no runtime behavior.
+Follow [the accepted defaults and implementation gates](../Design/research-workspace-claim-review.md#owner-decisions). Owner reviews grant no publication rights.
