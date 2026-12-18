@@ -10,6 +10,7 @@ import {
   getWorldBookImportFormatLabel,
   getWorldBookImportJsonErrorMessage,
   validateWorldBookImportConversion,
+  type WorldBookImportConversionResult,
   type WorldBookImportFormat
 } from "../worldBookInteropUtils"
 
@@ -37,6 +38,7 @@ export interface ImportPreview {
   conflict?: boolean
   format?: WorldBookImportFormat
   warnings?: string[]
+  summary?: WorldBookImportConversionResult["summary"]
   settings?: {
     scanDepth?: number
     tokenBudget?: number
@@ -77,6 +79,9 @@ export function useWorldBookImportExport(deps: UseWorldBookImportExportDeps) {
   const [importError, setImportError] = React.useState<string | null>(null)
   const [importErrorDetails, setImportErrorDetails] = React.useState<string | null>(null)
   const [importFileName, setImportFileName] = React.useState<string | null>(null)
+
+  const uploadVersion = React.useRef(0)
+  const [lossesReviewed, setLossesReviewed] = React.useState(false)
 
   // Export state
   const [exportingId, setExportingId] = React.useState<number | null>(null)
@@ -247,6 +252,13 @@ export function useWorldBookImportExport(deps: UseWorldBookImportExportDeps) {
 
   const handleImportUpload = React.useCallback(
     async (file: File) => {
+      const version = ++uploadVersion.current
+      setImportPayload(null)
+      setImportPreview(null)
+      setImportError(null)
+      setImportErrorDetails(null)
+      setLossesReviewed(false)
+      setMergeOnConflict(false)
       const isJsonFile =
         file?.type === "application/json" || String(file?.name || "").toLowerCase().endsWith(".json")
       setImportFileName(file.name)
@@ -263,8 +275,9 @@ export function useWorldBookImportExport(deps: UseWorldBookImportExportDeps) {
       }
       try {
         const text = await file.text()
+        if (version !== uploadVersion.current) return false
         const parsed = JSON.parse(text)
-        const conversion = convertWorldBookImport(parsed)
+        const conversion = convertWorldBookImport(parsed, file.name)
         const validationError = validateWorldBookImportConversion(parsed, conversion)
         const conversionDetail = [
           `Detected format: ${getWorldBookImportFormatLabel(conversion.format)}`,
@@ -282,9 +295,6 @@ export function useWorldBookImportExport(deps: UseWorldBookImportExportDeps) {
           setImportErrorDetailsOpen(false)
           setImportPreview(null)
           setImportPayload(null)
-          if (conversionDetail) {
-            console.debug("[WorldBooks] Import conversion failed", conversionDetail)
-          }
           return false
         }
 
@@ -309,6 +319,7 @@ export function useWorldBookImportExport(deps: UseWorldBookImportExportDeps) {
           conflict,
           format: conversion.format,
           warnings: conversion.warnings,
+          summary: conversion.summary,
           settings: {
             scanDepth:
               typeof worldBookSettings?.scan_depth === "number"
@@ -335,24 +346,19 @@ export function useWorldBookImportExport(deps: UseWorldBookImportExportDeps) {
           setImportErrorDetails(conversionDetail || null)
           setImportErrorDetailsOpen(false)
           setImportPayload(null)
-          if (conversionDetail) {
-            console.debug("[WorldBooks] Import validation failed", conversionDetail)
-          }
         } else {
           setImportError(null)
           setImportErrorDetails(null)
           setImportPayload(payload)
         }
       } catch (err: any) {
+        if (version !== uploadVersion.current) return false
         const rawErrorDetails = String(err?.message || err || "").trim()
         setImportError(getWorldBookImportJsonErrorMessage(err))
         setImportErrorDetails(rawErrorDetails || null)
         setImportErrorDetailsOpen(false)
         setImportPreview(null)
         setImportPayload(null)
-        if (rawErrorDetails) {
-          console.debug("[WorldBooks] Import parse failed", rawErrorDetails)
-        }
       }
       return false
     },
@@ -367,18 +373,9 @@ export function useWorldBookImportExport(deps: UseWorldBookImportExportDeps) {
   }, [])
 
   const closeImportModal = React.useCallback(() => {
-    setOpenImport(false)
-    setImportFormatHelpOpen(false)
-    setImportErrorDetailsOpen(false)
-    setImportPreviewEntriesOpen(false)
-    setImportPreview(null)
-    setImportPayload(null)
-    setImportError(null)
-    setImportErrorDetails(null)
-    setImportFileName(null)
-  }, [])
-
-  const resetImportAfterSuccess = React.useCallback(() => {
+    uploadVersion.current++
+    setLossesReviewed(false)
+    setMergeOnConflict(false)
     setOpenImport(false)
     setImportFormatHelpOpen(false)
     setImportErrorDetailsOpen(false)
@@ -402,6 +399,8 @@ export function useWorldBookImportExport(deps: UseWorldBookImportExportDeps) {
     setImportPreviewEntriesOpen,
     mergeOnConflict,
     setMergeOnConflict,
+    lossesReviewed,
+    setLossesReviewed,
     importPreview,
     importPayload,
     importError,
@@ -419,6 +418,6 @@ export function useWorldBookImportExport(deps: UseWorldBookImportExportDeps) {
     handleImportUpload,
     openImportModal,
     closeImportModal,
-    resetImportAfterSuccess,
+    resetImportAfterSuccess: closeImportModal,
   }
 }

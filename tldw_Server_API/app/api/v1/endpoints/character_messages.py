@@ -794,12 +794,19 @@ async def send_message(
             for extra_bytes, extra_mime in images_to_append:
                 db.append_message_image(created_id, extra_bytes, extra_mime)
 
-        # Retrieve created message with placeholder parameters
-        created_msg = retrieve_message_details(db, created_id, character_name, user_name)
+        # Read the committed label. A switch after the write must not relabel this reply.
+        player = None
+        if character_id or conversation.get("assistant_kind") == "character":
+            extra = (db.message_store.get_message_metadata(created_id) or {}).get("extra")
+            if isinstance(extra, dict) and isinstance(extra.get("roleplayPlayerName"), str):
+                player = extra["roleplayPlayerName"]
+        created_msg = retrieve_message_details(db, created_id, character_name, player or user_name)
 
         logger.info(f"Created message {created_id} in chat {chat_id} by user {current_user.id}")
 
         response = _convert_db_message_to_response(created_msg)
+        if player:
+            response.metadata_extra = {"sender_role": sender_override, "roleplayPlayerName": player}
         response.tldw_history_admission_v1 = (
             HistoryAdmissionV1.model_validate(history_admission) if history_admission is not None else None
         )
@@ -842,7 +849,8 @@ def _format_chat_completion_page(
     include_message_ids: bool,
     include_metadata: bool,
     offset: int,
-    _replace_text: Callable[[Any], str],
+    _render_message: Callable[[dict[str, Any]], str],
+    _metadata: Callable[[dict[str, Any]], dict[str, Any] | None],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Build completion messages and their optional metadata sidecar."""
     # Return format ready for chat completions endpoint
@@ -875,7 +883,7 @@ def _format_chat_completion_page(
             character_name if character else None,
             default_role="user",
         )
-        content = _replace_text(msg.get('content'))
+        content = _render_message(msg)
         msg_id = msg.get('id')
 
         base_message: dict[str, Any] = {
@@ -888,7 +896,7 @@ def _format_chat_completion_page(
         # If assistant message has tool_calls in metadata, include tool role messages (OpenAI-compatible)
         md = None
         try:
-            md = db.get_message_metadata(msg_id) if msg_id else None
+            md = _metadata(msg) if msg_id else None
         except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS:
             md = None
 
@@ -1081,6 +1089,32 @@ async def get_chat_messages(
             with db.transaction() as conn:
                 file_metadata = public_metadata(conn, [m["id"] for m in paginated])
 
+        player_fallback = None
+        user_name = conversation.get("user_name") or "User"
+        roleplay_metadata = {}
+        if (include_metadata or render_placeholders or format_for_completions) and (
+            conversation.get("character_id") or conversation.get("assistant_kind") == "character"
+        ):
+            chat_settings = (db.conversation_store.get_conversation_settings(chat_id) or {}).get("settings") or {}
+            player_fallback = _message_store.original_player_name(chat_settings)
+            user_name = chat_settings.get("roleplayPlayerName") or user_name
+            if player_fallback:
+                roleplay_metadata = db.message_store.get_message_metadata_map([row["id"] for row in paginated])
+
+        def _metadata(row: dict[str, Any]) -> dict[str, Any] | None:
+            """Read a stamped author or project the original name for pre-pin transcripts."""
+            if not player_fallback:
+                return db.get_message_metadata(row["id"])
+            metadata = roleplay_metadata.get(row["id"]) or {}
+            return {**metadata, "extra": _message_store.with_player_label(metadata.get("extra"), row["sender"], player_fallback)}
+
+        def _message_player(row: dict[str, Any]) -> str:
+            extra = (roleplay_metadata.get(row["id"]) or {}).get("extra") or {}
+            player = extra.get("roleplayPlayerName") if isinstance(extra, dict) else None
+            if isinstance(player, str):
+                return player
+            return player_fallback or user_name
+
         # Compute total message count for pagination metadata
         try:
             total_count = recovery_total if include_history_recovery_v1 is True else db.count_messages_for_conversation(chat_id, include_deleted=include_deleted)
@@ -1094,38 +1128,28 @@ async def get_chat_messages(
             )
             total_count = len(messages)
 
-        # If character context or completions format requested
+        character_id = conversation.get("character_id")
+        character = db.get_character_card_by_id(character_id) if character_id else None
+        character_name = character.get("name", "Assistant") if character else "Assistant"
+
+        def _replace_text(value: Any, player: str = user_name) -> str:
+            """Expand the original card template once, using the historical player."""
+            text = "" if value is None else str(value)
+            try:
+                return replace_placeholders(text, character_name, player)
+            except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug("Placeholder replacement failed for chat_id={}: {}", chat_id, exc)
+                return text
+
         if include_character_context or format_for_completions:
-            # Get character info
-            character_id = conversation.get('character_id')
-            character = db.get_character_card_by_id(character_id) if character_id else None
-            character_name = character.get('name', 'Assistant') if character else 'Assistant'
-            user_name = conversation.get('user_name', 'User')
-
-            def _replace_text(value: Any) -> str:
-                if value is None:
-                    return ""
-                text = value if isinstance(value, str) else str(value)
-                if not text:
-                    return ""
-                try:
-                    return replace_placeholders(text, character_name, user_name)
-                except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.debug(
-                        "Placeholder replacement failed for chat_id={} value_type={}: {}",
-                        chat_id,
-                        type(value).__name__,
-                        exc,
-                    )
-                    return text
-
             if format_for_completions:
                 formatted_messages, metadata_extra_map = _format_chat_completion_page(
                     db, chat_id, paginated, attachment_urls,
                     character=character, character_name=character_name, user_name=user_name,
                     include_character_context=include_character_context, include_deleted=include_deleted,
                     include_message_ids=include_message_ids, include_metadata=include_metadata,
-                    offset=offset, _replace_text=_replace_text,
+                    offset=offset, _metadata=_metadata,
+                    _render_message=lambda row: _replace_text(row.get("content"), _message_player(row)),
                 )
 
                 pagination = build_offset_pagination_meta(
@@ -1158,14 +1182,14 @@ async def get_chat_messages(
             for m in paginated:
                 msg_copy = dict(m)
                 if render_placeholders:
-                    msg_copy["content"] = _replace_text(msg_copy.get("content"))
+                    msg_copy["content"] = _replace_text(msg_copy.get("content"), _message_player(m))
                 resp = _convert_db_message_to_response(msg_copy).model_copy(update={"attachments": file_metadata.get(msg_copy["id"]) or None})
                 if expand_images:
                     resp = resp.model_copy(update={"images": attachment_urls[resp.id]})
                 # Fetch metadata once if either flag is set (avoid duplicate queries)
                 if include_tool_calls or include_metadata:
                     try:
-                        md = db.get_message_metadata(resp.id)
+                        md = _metadata(m)
                         if md:
                             updates = {}
                             if include_tool_calls and md.get('tool_calls') is not None:
@@ -1205,39 +1229,17 @@ async def get_chat_messages(
 
         # Standard response (no character context)
         built_messages = []
-        character_id = conversation.get('character_id')
-        character = db.get_character_card_by_id(character_id) if character_id else None
-        character_name = character.get('name', 'Assistant') if character else 'Assistant'
-        user_name = conversation.get('user_name', 'User')
-
-        def _replace_text_std(value: Any) -> str:
-            if value is None:
-                return ""
-            text = value if isinstance(value, str) else str(value)
-            if not text:
-                return ""
-            try:
-                return replace_placeholders(text, character_name, user_name)
-            except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(
-                    "Placeholder replacement failed for chat_id={} value_type={}: {}",
-                    chat_id,
-                    type(value).__name__,
-                    exc,
-                )
-                return text
-
         for m in paginated:
             msg_copy = dict(m)
             if render_placeholders:
-                msg_copy["content"] = _replace_text_std(msg_copy.get("content"))
+                msg_copy["content"] = _replace_text(msg_copy.get("content"), _message_player(m))
             resp = _convert_db_message_to_response(msg_copy).model_copy(update={"attachments": file_metadata.get(msg_copy["id"]) or None})
             if expand_images:
                 resp = resp.model_copy(update={"images": attachment_urls[resp.id]})
             # Fetch metadata once if either flag is set (avoid duplicate queries)
             if include_tool_calls or include_metadata:
                 try:
-                    md = db.get_message_metadata(resp.id)
+                    md = _metadata(m)
                     if md:
                         updates = {}
                         if include_tool_calls and md.get('tool_calls') is not None:
@@ -1345,8 +1347,13 @@ async def get_message(
                 md = db.get_message_metadata(resp.id)
                 if include_tool_calls and md and md.get('tool_calls') is not None:
                     resp = resp.model_copy(update={"tool_calls": md.get('tool_calls')})
-                if include_metadata and md and md.get('extra') is not None:
-                    resp = resp.model_copy(update={"metadata_extra": md.get('extra')})
+                if include_metadata:
+                    extra = (md or {}).get("extra")
+                    if not extra or "roleplayPlayerName" not in extra:
+                        settings = (db.conversation_store.get_conversation_settings(resp.conversation_id) or {}).get("settings") or {}
+                        extra = _message_store.with_player_label(extra, resp.sender, _message_store.original_player_name(settings))
+                    if extra is not None:
+                        resp = resp.model_copy(update={"metadata_extra": extra})
             except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(
                     "Non-fatal: failed to load metadata for message {}: {}",

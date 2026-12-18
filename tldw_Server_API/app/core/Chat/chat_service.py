@@ -3453,6 +3453,7 @@ def _history_for_request(
     character_card: dict[str, Any],
     continue_prefix: str | None,
     *,
+    user_name: str = "User",
     target_provider: str | None = None,
     target_model: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -3466,6 +3467,7 @@ def _history_for_request(
         snapshot,
         content,
         character_card,
+        user_name=user_name,
         target_provider=target_provider,
         target_model=target_model,
     )
@@ -3520,7 +3522,8 @@ def _format_selected_history_messages(
                 text = answer
         image_details = _saved_image_details(extra, len(item["images"]))
         if text and not literal_text and role != "tool" and (role != "user" or replace_user_placeholders):
-            text = replace_placeholders(text, character_card.get("name", "Char"), user_name)
+            player = extra.get("roleplayPlayerName")
+            text = replace_placeholders(text, character_card.get("name", "Char"), player if isinstance(player, str) else user_name)
         placeholder = extra.get("content_placeholder_reason")
         if placeholder == "invalid_content" or (
             placeholder in {"tool_calls", "function_call"}

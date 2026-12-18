@@ -14,8 +14,8 @@ export const CHARACTER_PROMPT_PRESETS: Array<{
   },
   {
     id: "st_default",
-    label: "SillyTavern default",
-    description: "Format character context with ST-style sections."
+    label: "SillyTavern-style character sections",
+    description: "Includes examples and post-history instructions in the opening system message, before the chat history."
   }
 ]
 

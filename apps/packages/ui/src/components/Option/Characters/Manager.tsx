@@ -48,6 +48,8 @@ export { withCharacterNameInLabel } from "./utils"
 
 // --- Extracted sub-components ---
 import { CharacterListToolbar } from "./CharacterListToolbar"
+import { invalidateServerChatHistory } from "@/services/query-client"
+import { TranscriptImport } from "./TranscriptImport"
 import { CharacterListContent } from "./CharacterListContent"
 
 const loadCharacterDialogs = () =>
@@ -66,7 +68,7 @@ const LazyCharacterEditorForm = React.lazy(() =>
 type CharactersManagerProps = {
   forwardedNewButtonRef?: React.RefObject<HTMLButtonElement | null>
   autoOpenCreate?: boolean
-  routeFocus?: "expressions" | null
+  routeFocus?: "expressions" | "transcript" | null
   routeCharacterId?: string | null
 }
 
@@ -281,7 +283,7 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
   })
   const {
     quickChatCharacter,
-    quickChatMessages,
+    quickChatMessages, quickChatPlayer, quickChatPlayerUnavailable,
     quickChatDraft, setQuickChatDraft,
     quickChatSessionId,
     quickChatSending,
@@ -1173,6 +1175,12 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
         openTagManager={openTagManager}
       />
 
+      <TranscriptImport
+        autoOpen={routeFocus === "transcript"}
+        models={generationModels ?? []}
+        onSaved={isCurrent => { void invalidateServerChatHistory(qc, isCurrent) }}
+      />
+
       <CharacterListContent
         t={t}
         status={status}
@@ -1300,6 +1308,8 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
         setQuickChatModelOverride={setQuickChatModelOverride}
         quickChatError={quickChatError}
         quickChatMessages={quickChatMessages}
+        quickChatPlayer={quickChatPlayer}
+        quickChatPlayerUnavailable={quickChatPlayerUnavailable}
         quickChatDraft={quickChatDraft}
         setQuickChatDraft={setQuickChatDraft}
         quickChatSending={quickChatSending}

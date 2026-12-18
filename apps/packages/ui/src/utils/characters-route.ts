@@ -9,7 +9,7 @@ export type CharactersDestinationMode =
 export type BuildCharactersRouteOptions = {
   from: string
   create?: boolean
-  focus?: "expressions"
+  focus?: "expressions" | "transcript"
   characterId?: string | number | null
 }
 

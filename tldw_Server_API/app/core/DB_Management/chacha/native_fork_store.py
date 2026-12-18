@@ -711,8 +711,8 @@ class NativeForkStore:
                     != 1
                 ):
                     raise NativeForkStoreError("message_write_failed")
-            if (calls or extra) and not self._db.add_message_metadata(
-                mid, tool_calls=calls or None, extra=extra or None, conn=conn
+            if (calls or extra) and not self._db.message_store._add_message_metadata_with_conn(
+                mid, calls or None, extra or None, conn, player_name=extra.get("roleplayPlayerName")
             ):
                 raise NativeForkStoreError("metadata_write_failed")
             authority = {

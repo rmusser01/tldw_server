@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { replaceUserDisplayNamePlaceholders } from "../chat-display-name";
+import { playerDisplayName, replaceUserDisplayNamePlaceholders } from "../chat-display-name";
 
 describe("user and character display names", () => {
+  it("keeps a turn's own player distinct from the device display name", () => {
+    expect(playerDisplayName({roleplayPlayerName:"Jo {{char}}"}, "Taylor")).toBe("Jo {{char}}");
+    expect(playerDisplayName({roleplayPlayerName:{}}, "Taylor")).toBe("Taylor");
+    expect(playerDisplayName(undefined, "Taylor")).toBe("Taylor");
+  });
   it("renders user and character placeholders with distinct identities and literal dollar names", () => {
     expect(
       replaceUserDisplayNamePlaceholders(

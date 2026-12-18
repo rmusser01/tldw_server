@@ -3662,8 +3662,8 @@ export const SidepanelForm = ({
       <ChatGreetingPicker selectedCharacter={storedCharacter} selectedCharacterMode={getAssistantSelectionMode(characterToAssistantSelection(storedCharacter))}
         messages={messages} historyId={historyId} serverChatId={serverChatId}
         ready={draftReady && !characterMeta?.isLoading && !temporaryChat && greetingHistorySelection?.getCurrent().status === "idle" && !greetingHistorySelection.getCurrent().owner}
+        draftAddress={draftAddress} draftOwnerKey={draftOwnerKey} viewKey={String(useStoreMessageOption.getState().chatDraftRevision)}
         scope={draftAddress?.kind === "fresh" ? draftAddress.scope : undefined}
-        viewKey={String(useStoreMessageOption.getState().chatDraftRevision)}
         disabled={isSending || streaming || greetingStarting}
         blockedReason={creationRecovery.unavailable || (creationRecovery.active && !["prepared", "settled"].includes(creationRecovery.active.state)) ? t("sidepanel:greetingPicker.reviewCreation", "Review the previous save in Recover drafts before saving another opening.") : null}
           inputRevision={form.getRevision()} onStartGreeting={startCharacterGreeting} onStartWithMessage={() => textareaRef.current?.focus()} className="mb-3" />

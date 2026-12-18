@@ -12,6 +12,11 @@ from tldw_Server_API.app.core.Character_Chat.character_behavior_snapshot import 
     DEFAULT_MAX_SNAPSHOT_BYTES,
     is_credential_key,
 )
+from tldw_Server_API.app.core.Character_Chat.roleplay_player_name import (
+    ORIGINAL_PLAYER_NAME,
+    normalize_player_settings,
+    saved_roleplay_player_name,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_resume_store import (
     validate_materialized_behavior_settings,
     validate_roleplay_readiness_settings,
@@ -22,7 +27,7 @@ MAX_CHAT_SETTINGS_BYTES = 200_000
 MAX_CHAT_SETTINGS_DEPTH = 32
 PENDING_GREETING_SETTINGS_KEY = "roleplayPendingGreetingV1"
 INTERNAL_CHAT_SETTINGS_KEYS = frozenset(
-    {"roleplayResumeV1", "roleplayBehaviorV1", PENDING_GREETING_SETTINGS_KEY}
+    {"roleplayResumeV1", "roleplayBehaviorV1", PENDING_GREETING_SETTINGS_KEY, ORIGINAL_PLAYER_NAME}
 )
 MAX_CHAT_SETTINGS_TOTAL_BYTES = (
     MAX_CHAT_SETTINGS_BYTES + 2 * DEFAULT_MAX_SNAPSHOT_BYTES + 16 * 1024
@@ -213,6 +218,7 @@ def validate_chat_settings_storage(
     if not isinstance(settings, Mapping):
         raise InputError("Settings payload must be an object.")
     normalized = dict(settings)
+    normalized.update(normalize_player_settings(settings))
     internal_keys = INTERNAL_CHAT_SETTINGS_KEYS.intersection(normalized)
     if internal_keys and not allow_internal:
         raise InputError(f"{sorted(internal_keys)[0]} is reserved server-owned state.")
@@ -243,6 +249,7 @@ def validate_chat_settings_storage(
                 behavior,
                 snapshot_binding=snapshot_binding,
             )
+            saved_roleplay_player_name(normalized, behavior["values"]["behavior_controls"]["applied_overrides"])
         readiness = normalized.get("roleplayResumeV1")
         if readiness is None:
             raise InputError("Stored roleplay authority requires a readiness marker.")

@@ -6112,8 +6112,8 @@ export const PlaygroundForm = ({
         <ChatGreetingPicker selectedCharacter={selectedCharacter} selectedCharacterMode={getAssistantSelectionMode(activeAssistantSelection)}
           messages={messages} historyId={historyId} serverChatId={serverChatId}
           ready={draftReady && !assistantMeta?.isLoading && !temporaryChat && historySelection?.getCurrent().status === "idle" && !historySelection.getCurrent().owner}
+          draftAddress={greetingDraftAddress} draftOwnerKey={draftOwnerKey} viewKey={String(greetingDraftRevision)}
           scope={greetingDraftAddress?.kind === "fresh" ? greetingDraftAddress.scope : undefined}
-          viewKey={String(greetingDraftRevision)}
           disabled={isSending || isPreparingDocuments || greetingStarting || Boolean(characterChatSendBlocker?.active)}
           blockedReason={creationRecovery.unavailable || (creationRecovery.active && !["prepared", "settled"].includes(creationRecovery.active.state)) ? t("sidepanel:greetingPicker.reviewCreation", "Review the previous save in Recover drafts before saving another opening.") : null}
           inputRevision={form.getRevision()} onStartGreeting={startCharacterGreeting} onStartWithMessage={() => textareaRef.current?.focus()}
@@ -7671,8 +7671,8 @@ export const PlaygroundForm = ({
               onPickerRequestHandled={() => { pendingPickerRequestRef.current = null; }}
               returnFocusRef={rolePlaySetupReturnFocusRef}
               beforeState={rolePlayState}
-              historyId={historyId}
-              serverChatId={serverChatId}
+              trackedCharacterDraft={getAssistantSelectionMode(activeAssistantSelection) === "tracked" && messages.length === 0}
+              historyId={historyId} serverChatId={serverChatId}
               characterId={
                 selectedCharacter?.id ??
                 (rolePlayIdentity?.kind === "character"

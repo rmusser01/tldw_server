@@ -63,6 +63,9 @@ export type AuthorNotePosition =
     }
 
 export type ChatSettingsRecord = {
+  roleplayPlayerId?: string
+  roleplayPlayerName?: string
+  roleplayPlayerDescription?: string
   schemaVersion: number
   updatedAt: string
   autoSummaryEnabled?: boolean

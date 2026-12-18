@@ -7,7 +7,7 @@ import json
 import math
 import os
 import random
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
@@ -21,8 +21,8 @@ from tldw_Server_API.app.core.Character_Chat.character_behavior_snapshot import 
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
     PENDING_GREETING_SETTINGS_KEY,
     build_pending_greeting_record,
-    validate_pending_greeting_record,
     validate_chat_settings_storage,
+    validate_pending_greeting_record,
 )
 from tldw_Server_API.app.core.Character_Chat.modules.character_generation_presets import (
     resolve_character_generation_settings,
@@ -31,6 +31,12 @@ from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets im
     DEFAULT_PROMPT_PRESET,
     get_builtin_presets,
     resolve_character_prompt_preset,
+)
+from tldw_Server_API.app.core.Character_Chat.modules.character_validation import portable_character_book
+from tldw_Server_API.app.core.Character_Chat.roleplay_player_name import (
+    ORIGINAL_PLAYER_NAME,
+    PLAYER_SETTINGS,
+    normalize_player_settings,
 )
 from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _resolve_author_note_position,
@@ -132,6 +138,8 @@ PROMPT_COMPLETION_SETTING_CLASSIFICATION = dict.fromkeys(
         "promptPreset",
         "prompt_preset",
         "provider",
+        *sorted(PLAYER_SETTINGS),
+        ORIGINAL_PLAYER_NAME,
         "summary",
         "turnTakingMode",
         "useCharacterDefault",
@@ -164,6 +172,7 @@ _INELIGIBLE_SAFE_BEHAVIOR_KEYS = frozenset(
         "greetingScope",
         "greetingSelectionId",
         "pinnedMessageIds",
+        *PLAYER_SETTINGS,
         "summary",
         "useCharacterDefault",
     }
@@ -402,6 +411,7 @@ def build_materialized_behavior_controls(
         for key in sorted(RESUMABLE_BEHAVIOR_SETTING_KEYS)
         if key in settings
     }
+    applied_overrides.update(normalize_player_settings(settings))
     prompt_context = {
         key: _safe_json(settings[key])
         for key in (
@@ -1239,10 +1249,14 @@ def _materialize_behavior(
         )
         if primary_character is None:
             primary_character = character
-        extensions = _safe_json(character.get("extensions") or {})
+        extensions = character.get("extensions") or {}
+        if isinstance(extensions, dict) and portable_character_book(extensions.get("character_book")) is not None:
+            # Only attached books enter the frozen prompt. A card can also retain
+            # a large portable book for later review and explicit attachment.
+            extensions = {k: v for k, v in extensions.items() if k != "character_book"}
         prompt_extensions: dict[str, Any] = {"prompt_preset": _safe_json(preset)}
         if isinstance(extensions, dict):
-            prompt_extensions["character_extensions"] = extensions
+            prompt_extensions["character_extensions"] = _safe_json(extensions)
         memory = memory_by_character_id.get(str(character_id))
         persona_memory_entries = _load_persona_memory_entries(
             conn,
@@ -1848,6 +1862,23 @@ def _validated_pending_greeting(
     return dict(validated["values"]["greeting"])
 
 
+def _stored_behavior_values(resume_state: Mapping[str, Any]) -> dict[str, Any]:
+    """Detach an existing behavior envelope, refusing an invalid stored record."""
+    stored_settings = resume_state.get("settings")
+    current_materialized = resume_state.get("materialized_settings")
+    if (
+        isinstance(stored_settings, Mapping)
+        and "roleplayBehaviorV1" in stored_settings
+        and not isinstance(current_materialized, Mapping)
+    ):
+        raise InputError("Stored materialized behavior settings are invalid.")
+    return (
+        dict(current_materialized.get("values") or {})
+        if isinstance(current_materialized, Mapping)
+        else {}
+    )
+
+
 def _materialize_roleplay_behavior_settings_once(
     conn: Any,
     *,
@@ -1860,19 +1891,7 @@ def _materialize_roleplay_behavior_settings_once(
 ) -> dict[str, Any] | None:
     """Rebuild the complete, immutable resumable behavior authority."""
     reject_resumable_behavior_credentials(merged_settings)
-    stored_settings = resume_state.get("settings")
-    current_materialized = resume_state.get("materialized_settings")
-    if (
-        isinstance(stored_settings, Mapping)
-        and "roleplayBehaviorV1" in stored_settings
-        and not isinstance(current_materialized, Mapping)
-    ):
-        raise InputError("Stored materialized behavior settings are invalid.")
-    current_values = (
-        dict(current_materialized.get("values") or {})
-        if isinstance(current_materialized, Mapping)
-        else {}
-    )
+    current_values = _stored_behavior_values(resume_state)
     snapshot = resume_state.get("behavior_snapshot")
     if not isinstance(snapshot, Mapping) or snapshot.get("status") != "valid":
         raise InputError("Conversation has no valid behavior snapshot.")
@@ -1893,6 +1912,17 @@ def _materialize_roleplay_behavior_settings_once(
             "Conversation requires valid effective completion settings before "
             "changing referenced behavior sources."
         )
+
+    if (
+        conversation.get("assistant_binding_mode") == "snapshot_v1"
+        and behavior_changed_keys
+        and behavior_changed_keys <= PLAYER_SETTINGS
+    ):
+        # A player change on a native fork must not consult the live character.
+        if not current_values or not has_base_effective:
+            raise InputError("The frozen character has no saved behavior.")
+        frozen_values = {**current_values, "behavior_controls": build_materialized_behavior_controls(merged_settings)}
+        return build_materialized_behavior_settings(frozen_values, max_bytes=max_bytes)
 
     if has_base_effective:
         sampling = dict(base_effective.get("sampling") or {})
@@ -2424,6 +2454,7 @@ def create_character_conversation(
     conversation_settings: Mapping[str, Any] | None = None,
     max_snapshot_bytes: int = DEFAULT_MAX_SNAPSHOT_BYTES,
     create_request_fingerprint: str | None = None,
+    initialize_history: Callable[[Any], None] | None = None,
 ) -> str:
     """Create conversation, settings, messages, snapshot and trusted origin atomically.
 
@@ -2431,7 +2462,8 @@ def create_character_conversation(
     World-book schema preflight must stay outside the creation transaction.
     ``create_request_fingerprint`` marks a client-id create (D7 P3) and is
     written by the conversation INSERT; a taken id raises ``ConflictError``
-    and rolls the whole creation back.
+    and rolls the whole creation back. An import can initialize and validate its
+    message graph using the same transaction after snapshot creation.
     """
     owner_user_id = str(getattr(db, "client_id", "") or "").strip()
     if not owner_user_id:
@@ -2613,6 +2645,8 @@ def create_character_conversation(
                     current.snapshot,
                     conn=conn,
                 )
+                if initialize_history is not None:
+                    initialize_history(conn)
                 return conversation_id
         except CharacterBehaviorSourceDrift:
             if attempt == 1:

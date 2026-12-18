@@ -151,6 +151,10 @@ from tldw_Server_API.app.core.Character_Chat.constants import (
     THROTTLE_CACHE_MAX_KEYS,
     THROTTLE_STALE_SECONDS,
 )
+from tldw_Server_API.app.core.Character_Chat.roleplay_player_name import (
+    ORIGINAL_PLAYER_NAME,
+    PLAYER_SETTINGS,
+)
 from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _extract_character_default_author_note as _extract_character_default_author_note,
 )
@@ -4622,6 +4626,26 @@ def _client_chat_replay_response(
     )
 
 
+def _check_sync_chat_creation(session_data: ChatSessionCreate, *, document: bool) -> None:
+    """Reject behavior the Sync v2 creation path cannot persist."""
+    if session_data.player_persona is not None:
+        raise HTTPException(
+            409,
+            detail={
+                "code": "sync_owner_unsupported",
+                "message": "This Sync v2 profile cannot save a player pin. Start without a player profile.",
+            },
+        )
+    if document:
+        raise HTTPException(
+            409,
+            detail={
+                "code": "sync_owner_unsupported",
+                "message": "Document chats cannot be saved with this Sync v2 profile.",
+            },
+        )
+
+
 @router.post("/", response_model=ChatSessionResponse, status_code=status.HTTP_201_CREATED,
              summary="Create a new chat session", tags=["Chat Sessions"],
              dependencies=[Depends(require_expected_user)],
@@ -4693,8 +4717,8 @@ async def create_chat_session(
         rate_limiter = get_character_rate_limiter()
         await rate_limiter.check_rate_limit(current_user.id, "chat_create")
         sync_service = _active_chat_sync_service(current_user, scope)
-        if document and sync_service is not None:
-            raise HTTPException(409, detail={"code": "sync_owner_unsupported", "message": "Document chats cannot be saved with this Sync v2 profile."})
+        if sync_service is not None:
+            _check_sync_chat_creation(session_data, document=document is not None)
         if client_chat_id is not None:
             create_fingerprint = conversation_create_fingerprint(
                 session_data.model_dump(mode="json", exclude_unset=True, exclude={"id"}),
@@ -4874,6 +4898,7 @@ async def create_chat_session(
             created_id = create_character_conversation(
                 db,
                 conversation_data=conv_data,
+                conversation_settings=session_data.player_persona.settings() if session_data.player_persona else None,
                 participant_character_ids=session_data.participant_character_ids,
                 prompt_preset_id=session_data.prompt_preset_id,
                 memory_by_character_id=session_data.memory_by_character_id,
@@ -4893,9 +4918,11 @@ async def create_chat_session(
                 seed_first_message=seed_first_message,
                 greeting_strategy=greeting_strategy,
                 greeting_alternate_index=alternate_index,
-                **({"assistant_startup": AssistantStartup(
-                    source="fork" if validated_parent_id else "explicit",
-                )} if scope.scope_type == "workspace" else {}),
+                assistant_startup=(
+                    AssistantStartup(source="fork" if validated_parent_id else "explicit")
+                    if scope.scope_type == "workspace"
+                    else None
+                ),
                 create_request_fingerprint=create_fingerprint,
             )
             if seed_first_message:
@@ -5270,6 +5297,8 @@ async def import_chat_session(
                 "message_limit_exceeded", error.status_code, str(error.detail), limit=limits.max_messages_per_chat
             ) from None
         request_body = import_data.model_dump()
+        if import_data.roleplay_setup is not None:
+            request_body["roleplay_setup"] = import_data.roleplay_setup.model_dump(exclude_none=True)
         for source, message in zip(import_data.messages, request_body["messages"], strict=True):
             if source.document_chat_sources_v1 is None:
                 continue
@@ -5327,6 +5356,7 @@ async def import_chat_session(
                 prepared.messages,
                 owner_client_id=owner_id,
                 request_fingerprint=prepared.fingerprint,
+                **({"roleplay_setup": request_body["roleplay_setup"]} if import_data.roleplay_setup else {}),
             )
         except ConflictError as error:
             if getattr(error, "entity", None) == "messages":
@@ -8536,8 +8566,7 @@ def _update_chat_settings_sync(
                 lock_for_update=True,
                 owner_client_id=str(current_user.id),
             )
-            conversation = resume_state.get("conversation")
-            _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
+            conversation = _verify_chat_ownership(resume_state.get("conversation"), current_user.id, chat_id, scope)
             existing_settings = resume_state.get("settings") or {}
             merged_settings = _merge_conversation_settings(
                 existing_settings,
@@ -8558,6 +8587,21 @@ def _update_chat_settings_sync(
             snapshot_valid = (
                 isinstance(snapshot, Mapping) and snapshot.get("status") == "valid"
             )
+            if PLAYER_SETTINGS.intersection(incoming_settings):
+                if not snapshot_valid or scope.scope_type != "global" or not (
+                    conversation.get("character_id") or conversation.get("assistant_binding_mode") == "snapshot_v1"
+                ):
+                    raise HTTPException(422, detail="A player pin requires a personal character chat with a snapshot.")
+                if "roleplayPlayerId" in existing_settings and "roleplayPlayerId" not in incoming_settings:
+                    raise HTTPException(422, detail="Update a player pin with its ID, name and description together.")
+                # A stale patch cannot fill only the missing fields of a reviewed name.
+                if not _incoming_settings_timestamp_wins(
+                    _parse_iso_timestamp(existing_settings.get("updatedAt")),
+                    _parse_iso_timestamp(incoming_settings.get("updatedAt")),
+                ):
+                    raise HTTPException(409, detail="The chat settings changed. Reload before changing player.")
+                if "roleplayPlayerId" not in existing_settings and resume_state.get("message_count"):
+                    merged_settings.setdefault(ORIGINAL_PLAYER_NAME, existing_settings.get("roleplayPlayerName", "User"))
             if snapshot_valid:
                 reject_resumable_behavior_credentials(incoming_settings)
             if snapshot_valid and _BEHAVIOR_SETTING_KEYS.intersection(incoming_settings):

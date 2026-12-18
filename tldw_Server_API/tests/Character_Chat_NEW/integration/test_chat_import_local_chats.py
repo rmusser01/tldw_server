@@ -1231,3 +1231,251 @@ def test_fork_source_must_be_a_message_of_the_parent(client: TestClient, db: Cha
     assert response.status_code == 422, response.text
     assert _error(response) == "invalid_fork_source"
     assert _counts(db) == before
+
+
+@pytest.mark.parametrize("player", [None, "Kit {{char}}"])
+def test_roleplay_import_freezes_card_and_continues_from_chosen_swipe(client, db, monkeypatch, player):
+    """A return visit sends the selected transcript path with the saved character."""
+    card = db.add_character_card({"name": "Rowan", "description": "Keeper of the beacon. Welcome, {{user}}."})
+    messages = [
+        _message("arrival", None, "user", 0),
+        _message("row_00000001", "arrival", "assistant", 2, content="Unchosen reply."),
+        _message("row_00000002", "arrival", "assistant", 2, content="  The beacon answers.\n"),
+    ]
+    setup = {"provider": "local-llm", "model": "local-test"}
+    if player:
+        setup["player_name"] = player
+    body = _body(messages, character_id=card, roleplay_setup=setup)
+    accepted = client.post(PATH, json=body)
+    assert accepted.status_code == 201, accepted.text
+    assert client.post(PATH, json=body).status_code == 200
+    assert client.post(PATH, json={**body, "roleplay_setup": {**setup, "model": "different"}}).status_code == 409
+    detail = client.get(f"{CHATS}{CHAT_ID}").json()
+    assert detail["resume_eligible"] is True
+    assert detail["tail"]["message_id"] == "row_00000002"
+    fence = {"version": 1, "snapshot_digest": detail["behavior_snapshot"]["digest"],
+             "settings_version": detail["settings_version"], "history_version": detail["history_version"], "tail": detail["tail"]}
+    appended = client.post(f"{CHATS}{CHAT_ID}/roleplay/messages", json={
+        "message_id": "next_input", "content": "I light the lantern.", "expected": fence,
+    })
+    assert appended.status_code == 201, appended.text
+    calls = []
+
+    def reply(**kwargs):
+        calls.append(kwargs)
+        return {"choices": [{"message": {"content": "The ship turns toward shore."}}]}
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", reply)
+    completed = client.post(f"{CHATS}{CHAT_ID}/complete-v2", json={"tldw_roleplay_resume_v1": {
+        "version": 1, "input_message_id": "next_input", "input_message_version": 1,
+        "assistant_message_id": "next_reply", "expected": appended.json()["fence"],
+    }})
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["saved"] is True
+    context = str(calls[0]["messages_payload"])
+    assert "Keeper of the beacon" in context and "The beacon answers." in context
+    assert "Unchosen reply." not in context
+    assert "Welcome, " + (player or "User") + "." in context
+
+
+def test_roleplay_import_refuses_unusable_setup_without_writing(client, db):
+    card = db.add_character_card({"name": "Rowan", "description": "Keeper of the beacon."})
+    body = _simple(character_id=card, roleplay_setup={"provider": "missing-provider", "model": "unknown"})
+    response = client.post(PATH, json=body)
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["error_code"] == "roleplay_setup_unavailable"
+    assert db.get_conversation_by_id(CHAT_ID) is None
+
+
+def test_player_pin_creation_replay_change_and_reset(client, db, monkeypatch):
+    """A first send, a switch and a reset retain the identities of earlier turns."""
+    from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import roleplay_resume_fence
+    from tldw_Server_API.app.core.Character_Chat.roleplay_resume_prompt import build_roleplay_resume_messages
+
+    card = db.add_character_card({"name": "Ari", "first_message": "Hello {{user}}.", "description": "Guide {{user}}."})
+    profile = {"id": "86fb0134-2ce8-46d3-96b2-fd77c25af230", "name": "Kit <CHAR>", "description": "Scout {{user}}."}
+    body = {
+        "id": CHAT_ID,
+        "character_id": card,
+        "provider": "local-llm",
+        "model": "local-test",
+        "player_persona": profile,
+    }
+    url = CHATS + "?seed_first_message=true"
+    accepted = client.post(url, json=body)
+    assert accepted.status_code == 201, accepted.text
+    assert client.post(url, json=body).status_code == 200
+    changed = {**body, "player_persona": {**profile, "description": "New text"}}
+    assert client.post(url, json=changed).status_code == 409
+    settings_url = f"{CHATS}{CHAT_ID}/settings"
+    saved = client.get(settings_url).json()["settings"]
+    assert saved["roleplayPlayerName"] == profile["name"]
+    assert saved["roleplayPlayerId"] == profile["id"]
+    assert saved["roleplayPlayerDescription"] == profile["description"]
+
+    state = db.conversation_resume_store.get_roleplay_resume_state(CHAT_ID)
+    send_url = f"{CHATS}{CHAT_ID}/roleplay/messages"
+    send = {"message_id": "q1", "content": "Tell me.", "expected": roleplay_resume_fence(state)}
+    admitted = client.post(send_url, json=send)
+    assert admitted.status_code == 201, admitted.text
+    assert client.post(send_url, json=send).json() == admitted.json()
+    switch = {
+        "roleplayPlayerId": "46d22958-57a8-4d2e-b650-9857c5aa2386",
+        "roleplayPlayerName": "Lark",
+        "roleplayPlayerDescription": "Pilot <USER>",
+    }
+    changed = client.put(settings_url, json={"settings": switch})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["settings"].items() >= switch.items()
+    state = db.conversation_resume_store.get_roleplay_resume_state(CHAT_ID)
+    send = {"message_id": "q2", "content": "Welcome.", "expected": roleplay_resume_fence(state)}
+    admitted = client.post(send_url, json=send)
+    assert admitted.status_code == 201, admitted.text
+    calls = []
+
+    def reply(**kwargs):
+        calls.append(kwargs["messages_payload"])
+        return {"choices": [{"message": {"content": "The harbor opens."}}]}
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", reply)
+    completed = client.post(
+        f"{CHATS}{CHAT_ID}/complete-v2",
+        json={
+            "tldw_roleplay_resume_v1": {
+                "version": 1,
+                "input_message_id": "q2",
+                "input_message_version": 1,
+                "assistant_message_id": "a2",
+                "expected": admitted.json()["fence"],
+            }
+        },
+    )
+    assert completed.status_code == 200, completed.text
+    assert "Pilot <USER>" in calls[0][0]["content"]
+    assert calls[0][1]["content"] == "Hello Kit <CHAR>."
+    assert profile["description"] not in str(calls[0])
+    reset = {"roleplayPlayerId": "", "roleplayPlayerName": "User", "roleplayPlayerDescription": ""}
+    response = client.put(settings_url, json={"settings": reset})
+    assert response.status_code == 200, response.text
+    assert response.json()["settings"].items() >= reset.items()
+    state = db.conversation_resume_store.get_roleplay_resume_state(CHAT_ID)
+    context, _ = build_roleplay_resume_messages(state, [])
+    assert "Guide User." in context["card"]["system_prompt"]
+    assert "Pilot" not in context["card"]["system_prompt"]
+    messages = client.get(f"{CHATS}{CHAT_ID}/messages?include_metadata=true&render_placeholders=false").json()[
+        "messages"
+    ]
+    assert messages[0]["content"] == "Hello {{user}}."
+    expected = ["Kit <CHAR>", "Kit <CHAR>", "Lark", "Lark"]
+    assert [m["metadata_extra"]["roleplayPlayerName"] for m in messages] == expected
+    rendered = client.get(f"{CHATS}{CHAT_ID}/messages").json()["messages"]
+    assert rendered[0]["content"] == "Hello Kit <CHAR>."
+    captured = _capture(client, {"kind": "after_message", "message_id": "a2"})
+    assert [m["extra_metadata"]["roleplayPlayerName"] for m in captured["selected_content"]] == expected
+
+
+def test_chat_history_keeps_original_files_and_the_stamped_player(client: TestClient, db: CharactersRAGDB) -> None:
+    """Switching player must preserve both the attachment and the speaker of an earlier turn."""
+    import hashlib
+
+    card = db.add_character_card({"name": "Ari"})
+    setup = {"provider": "local-llm", "model": "local-test", "player_name": "Original"}
+    created = client.post(PATH, json=_simple(character_id=card, roleplay_setup=setup))
+    assert created.status_code == 201, created.text
+    pin = {"roleplayPlayerName": "Kit", "roleplayPlayerId": CHAT_ID, "roleplayPlayerDescription": ""}
+    assert client.put(f"{CHATS}{CHAT_ID}/settings", json={"settings": pin}).status_code == 200
+    captured = _capture(client, {"kind": "after_message", "message_id": "pa_a1"})
+    selection = resolve_history_selection(captured["snapshot"], captured["view"], "send", "client-only")["selection"]
+    sent = client.post(
+        f"{CHATS}{CHAT_ID}/messages",
+        json={
+            "id": "pa_q2", "role": "user", "content": "Read this.", "tldw_history_selection_v1": selection,
+            "attachments": [{"display_name": "note.txt", "mime_type": "text/plain", "data_base64": "SGVsbG8="}],
+        },
+    )
+    assert sent.status_code == 201, sent.text
+    replacement = {**pin, "roleplayPlayerName": "New"}
+    assert client.put(f"{CHATS}{CHAT_ID}/settings", json={"settings": replacement}).status_code == 200
+    for render in ("true", "false"):
+        response = client.get(f"{CHATS}{CHAT_ID}/messages?include_metadata=true&render_placeholders={render}")
+        assert response.status_code == 200, response.text
+        turn = next(row for row in response.json()["messages"] if row["id"] == "pa_q2")
+        assert turn["metadata_extra"]["roleplayPlayerName"] == "Kit"
+        assert turn["attachments"] == [{
+            "position": 0, "display_name": "note.txt", "mime_type": "text/plain",
+            "size_bytes": 5, "sha256": hashlib.sha256(b"Hello").hexdigest(),
+        }]
+
+
+@pytest.mark.parametrize("name", [None, "Original"])
+def test_first_player_pin_preserves_unstamped_transcript_labels(client, db, name):
+    card = db.add_character_card({"name": "Ari"})
+    setup = {"provider": "local-llm", "model": "local-test", "player_name": name}
+    created = client.post(PATH, json=_simple(character_id=card, roleplay_setup=setup))
+    assert created.status_code == 201, created.text
+    # Arbitrary imported or client-supplied extras are never an authority for the author.
+    assert db.add_message_metadata("pa_q1", extra={"sender_role": "user", "roleplayPlayerName": ["forged"]})
+    assert db.get_message_metadata("pa_q1")["extra"] == {"sender_role": "user"}
+    pin = {"roleplayPlayerName": "Kit", "roleplayPlayerId": CHAT_ID, "roleplayPlayerDescription": ""}
+    response = client.put(f"{CHATS}{CHAT_ID}/settings", json={"settings": pin})
+    assert response.status_code == 200, response.text
+    messages = client.get(f"{CHATS}{CHAT_ID}/messages?include_metadata=true").json()["messages"]
+    assert messages[0]["metadata_extra"]["roleplayPlayerName"] == (name or "User")
+    single = client.get("/api/v1/messages/pa_q1?include_metadata=true").json()
+    assert single["metadata_extra"]["roleplayPlayerName"] == (name or "User")
+    captured = _capture(client, {"kind": "after_message", "message_id": "pa_a1"})
+    selection = resolve_history_selection(captured["snapshot"], captured["view"], "send", "client-only")["selection"]
+    sent = client.post(
+        f"{CHATS}{CHAT_ID}/messages",
+        json={"id": "pa_q2", "role": "user", "content": "Continue.", "tldw_history_selection_v1": selection},
+    )
+    assert sent.status_code == 201, sent.text
+    replacement = {**pin, "roleplayPlayerName": "New"}
+    assert client.put(f"{CHATS}{CHAT_ID}/settings", json={"settings": replacement}).status_code == 200
+    stale = {**pin, "updatedAt": response.json()["settings"]["updatedAt"]}
+    assert client.put(f"{CHATS}{CHAT_ID}/settings", json={"settings": stale}).status_code == 409
+    captured = _capture(client, {"kind": "after_message", "message_id": "pa_q2"})
+    assert [item["extra_metadata"]["roleplayPlayerName"] for item in captured["selected_content"]] == [
+        name or "User",
+        name or "User",
+        "Kit",
+    ]
+    assert sent.json()["tldw_history_admission_v1"]["input_message_id"] == "pa_q2"
+    assert sent.json()["metadata_extra"]["roleplayPlayerName"] == "Kit"
+
+    # A protected edit is a new branch. The original input keeps its own author.
+    previous = captured["selected_content"][-1]
+    before = _capture(client, {"kind": "before_message", "message_id": "pa_q2"})
+    selection = resolve_history_selection(before["snapshot"], before["view"], "send", "client-only")["selection"]
+    edit = client.post(
+        f"{CHATS}{CHAT_ID}/messages",
+        json={
+            "id": "pa_q3",
+            "role": "user",
+            "content": "Changed input.",
+            "tldw_history_selection_v1": selection,
+            "tldw_history_branch": True,
+            "tldw_history_edit_v1": {"version": 1, "message_id": "pa_q2", "message_revision": previous["revision"]},
+        },
+    )
+    assert edit.status_code == 201, edit.text
+    assert previous["extra_metadata"]["sender_role"] == "user"
+    assert edit.json()["metadata_extra"] == {"sender_role": "user", "roleplayPlayerName": "New"}
+    assert db.add_message_metadata("pa_q2", extra={"sender_role": "assistant", "roleplayPlayerName": "Fake"})
+    assert db.get_message_metadata("pa_q2")["extra"] == {"sender_role": "user", "roleplayPlayerName": "Kit"}
+
+
+def test_player_pins_refuse_unsupported_targets(db, monkeypatch):
+    card = db.add_character_card({"name": "Ari"})
+    active = _client(db, monkeypatch, sync_service=object())
+    response = active.post(
+        CHATS, json={"character_id": card, "player_persona": {"name": "Kit", "description": "", "id": CHAT_ID}}
+    )
+    assert response.status_code == 409, response.text
+    assert _counts(db)["conversations"] == 0
+    client = _client(db, monkeypatch)
+    created = client.post(CHATS, json={"id": CHAT_ID})
+    assert created.status_code == 201, created.text
+    pin = {"roleplayPlayerName": "Kit", "roleplayPlayerId": CHAT_ID, "roleplayPlayerDescription": ""}
+    response = client.put(f"{CHATS}{CHAT_ID}/settings", json={"settings": pin})
+    assert response.status_code == 422, response.text

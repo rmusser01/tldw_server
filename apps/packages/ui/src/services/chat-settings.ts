@@ -52,6 +52,9 @@ const ASSISTANT_OVERLAY_ALLOWED_KEYS = new Set([
 const ASSISTANT_OVERLAY_ALLOWED_KINDS = new Set(["character", "persona"])
 const MAX_ASSISTANT_OVERLAY_TEXT_CHARS = 20_000
 const CHAT_SETTINGS_OPTIONAL_KEYS = [
+  "roleplayPlayerId",
+  "roleplayPlayerName",
+  "roleplayPlayerDescription",
   "autoSummaryEnabled",
   "autoSummaryThresholdMessages",
   "autoSummaryWindowMessages",
@@ -406,6 +409,9 @@ const coerceSettings = (raw: any): ChatSettingsRecord | null => {
     ...copyKnownChatSettings(raw),
     schemaVersion,
     updatedAt
+  }
+  for (const field of ["roleplayPlayerId", "roleplayPlayerName", "roleplayPlayerDescription"] as const) {
+    if (typeof next[field] !== "string") delete next[field]
   }
   if (hasOwn(raw, "generationOverrides") && raw.generationOverrides !== null && !isRecord(raw.generationOverrides))
     delete next.generationOverrides
@@ -979,6 +985,18 @@ const saveAcknowledgedServerSettings = async (
   return settings
 }
 
+export const readServerChatSettings = async (target: ChatSettingsTarget): Promise<ChatSettingsRecord | null> => {
+  if (!target.serverChatId) throw new Error("chat_settings_owner_unavailable")
+  assertSettingsCurrent(target)
+  await tldwClient.initialize()
+  assertSettingsCurrent(target)
+  const raw = requireServerSettingsResponse(target.serverChatId, await tldwClient.getChatSettings(target.serverChatId, settingsRequestOptions(target)))
+  assertSettingsCurrent(target)
+  const remote = Object.keys(raw).length ? coerceSettings(raw) : null
+  if (Object.keys(raw).length && !remote) throw new Error("chat_settings_ack_invalid")
+  return remote
+}
+
 export const syncChatSettingsForServerChat = async (target: ChatSettingsTarget & {
   allowScratchFallback?: boolean
   sourceDraftAddress?: ChatDraftAddress | null
@@ -988,12 +1006,7 @@ export const syncChatSettingsForServerChat = async (target: ChatSettingsTarget &
   const chatKey = resolveChatSettingsKey(target)
   const before = await readQualifiedSettings(chatKey)
   assertSettingsCurrent(target)
-  await tldwClient.initialize()
-  assertSettingsCurrent(target)
-  const raw = requireServerSettingsResponse(target.serverChatId, await tldwClient.getChatSettings(target.serverChatId, settingsRequestOptions(target)))
-  assertSettingsCurrent(target)
-  const remote = Object.keys(raw).length ? coerceSettings(raw) : null
-  if (Object.keys(raw).length && !remote) throw new Error("chat_settings_ack_invalid")
+  const remote = await readServerChatSettings(target)
   await saveAcknowledgedServerSettings(target, remote, before)
   // Only an explicit first binding may copy its captured fresh draft. Bare-ID caches and local mirrors never become native authority.
   if (!remote && target.allowScratchFallback && target.sourceDraftAddress?.kind === "fresh") {

@@ -295,7 +295,7 @@ export const CharacterEditorForm: React.FC<CharacterEditorFormProps> = ({
           })}
           help={t("settings:manageCharacters.form.promptPreset.help", {
             defaultValue:
-              "Controls how character fields are formatted in system prompts for character chats.",
+              "The SillyTavern-style preset puts examples and post-history instructions in the opening system message, before chat history.",
           })}
         >
           <Select options={promptPresetOptions} />
