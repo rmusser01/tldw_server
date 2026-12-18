@@ -268,6 +268,10 @@ export const toChatTurnPreview = (value: string | null | undefined, role?: strin
   })
 }
 
+/** Reserve one of the reply label's 140 characters for the ellipsis. */
+export const toReplyTargetPreview = (message: string, role: string, fallback: string): string =>
+  toChatTurnPreview(message, role, 139).replace(/\s+/g, ' ').trim() || fallback
+
 /** Search result cards can match terms after a title, in code or in a link target. */
 export const toSearchResultPreview = (source: string, maxLength: number): string =>
   toPlainPreview(source, { maxLength, multiline: true, preserveSearchText: true })

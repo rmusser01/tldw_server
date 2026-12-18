@@ -623,6 +623,18 @@ describe("PlaygroundMessage error recovery integration", () => {
   })
 
   it.each([
+    ["<think>private trace</think># **Answer**\n- [x] Read [[Plan|the plan]]", "Answer Read the plan"],
+    ["<think>private trace</think>", "Message"],
+    ["<reasoning>unfinished", "Message"]
+  ])("uses only visible assistant text in a reply target for %j", (message, preview) => {
+    render(<PlaygroundMessage {...baseProps} messageId="original-turn" message={message} />)
+    fireEvent.click(screen.getByRole("button", { name: "Reply to message" }))
+    expect(setReplyTargetMock).toHaveBeenCalledWith({
+      id: "original-turn", name: "Assistant", isBot: true, preview
+    })
+  })
+
+  it.each([
     ["Video unavailable.", "Try again.", "Video unavailable.\nTry again."],
     ["", "", "Could not complete the chat request."]
   ])("keeps technical details out of Chat actions for %j", async (summary, hint, expected) => {

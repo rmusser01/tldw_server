@@ -1,3 +1,4 @@
+import { toReplyTargetPreview } from "@/utils/plain-text-preview"
 import { ChatErrorDetails } from "./ChatErrorDetails"
 import { borderRadius } from "@/styles/tokens/borders"
 import { SavedChatFiles } from "./SavedChatFiles"
@@ -1279,20 +1280,6 @@ const PlaygroundMessageImpl = (props: Props) => {
     !props.compareSelectable &&
     !props.message_type?.startsWith("compare")
 
-  const buildReplyPreview = React.useCallback(
-    (value: string) => {
-      const collapsed = value.replace(/\s+/g, " ").trim()
-      if (!collapsed) {
-        return t("common:replyTargetFallback", "Message")
-      }
-      if (collapsed.length > 140) {
-        return `${collapsed.slice(0, 137)}...`
-      }
-      return collapsed
-    },
-    [t]
-  )
-
   const {
     trackCopy,
     trackSourcesExpanded,
@@ -1339,14 +1326,17 @@ const PlaygroundMessageImpl = (props: Props) => {
     if (!replyId) return
     setReplyTarget({
       id: replyId,
-      preview: buildReplyPreview(errorFriendlyText || props.message),
+      preview: toReplyTargetPreview(
+        errorFriendlyText || props.message, resolvedRole, t("common:replyTargetFallback", "Message")
+      ),
       name: props.name,
       isBot: props.isBot
     })
   }, [
     replyId,
     setReplyTarget,
-    buildReplyPreview,
+    resolvedRole,
+    t,
     errorFriendlyText,
     props.message,
     props.name,

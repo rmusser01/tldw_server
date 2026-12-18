@@ -1,3 +1,4 @@
+import { toReplyTargetPreview } from "@/utils/plain-text-preview"
 import type { ChatMessageView } from "@/services/settings/ui-settings"
 import { ChatAttachmentImage } from "./ChatAttachmentImage"
 import { useChatCopy } from "@/hooks/useChatCopy"
@@ -182,20 +183,6 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
   const TurnHeading = props.headingOffset ? "h3" : "h2"
   const isSystemMessage = resolvedRole === "system"
   const systemLabel = t("playground:systemPrompt", "System prompt")
-  const buildReplyPreview = React.useCallback(
-    (value: string) => {
-      const collapsed = value.replace(/\s+/g, " ").trim()
-      if (!collapsed) {
-        return t("replyTargetFallback", "Message")
-      }
-      if (collapsed.length > 140) {
-        return `${collapsed.slice(0, 137)}...`
-      }
-      return collapsed
-    },
-    [t]
-  )
-
   const handleEditMessage = React.useCallback(
     (event: Event) => {
       const detail = (event as CustomEvent<{ messageId?: string }>).detail
@@ -295,7 +282,9 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
               if (!replyId) return
               setReplyTarget({
                 id: replyId,
-                preview: buildReplyPreview(props.message),
+                preview: toReplyTargetPreview(
+                  props.message, resolvedRole, t("replyTargetFallback", "Message")
+                ),
                 name: props.name,
                 isBot: props.isBot
               })

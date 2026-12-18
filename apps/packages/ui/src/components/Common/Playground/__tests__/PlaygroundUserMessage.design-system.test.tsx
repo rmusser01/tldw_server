@@ -62,12 +62,13 @@ vi.mock("@/store/ui-mode", () => ({
     selector({ mode: uiMode.value })
 }))
 
+const setReplyTarget = vi.hoisted(() => vi.fn())
 vi.mock("@/store/option", () => ({
   useStoreMessageOption: (
     selector: (state: { setReplyTarget: (...args: unknown[]) => void }) => unknown
   ) =>
     selector({
-      setReplyTarget: vi.fn()
+      setReplyTarget
     })
 }))
 
@@ -89,6 +90,15 @@ const renderUserMessage = (
       {...props}
     />
   )
+
+it.each([
+  ["# **Read** [[Guide|the guide]]\n- [ ] Check `<think>example</think>`", "Read the guide Check <think>example</think>"],
+  ["x".repeat(138) + "👩🏽‍💻more", "x".repeat(138) + "👩🏽‍💻…"]
+])("previews the chosen user message without losing its identity for %j", (message, preview) => {
+  renderUserMessage({ message, isProcessing: false, messageView: "research", serverMessageId: "saved" })
+  fireEvent.click(screen.getByRole("button", { name: "Reply" }))
+  expect(setReplyTarget).toHaveBeenLastCalledWith({ id: "saved", name: "You", isBot: false, preview })
+})
 
 describe("Playground user message design-system badges", () => {
   it("keeps a readable counter and touch-sized branch controls", () => {
