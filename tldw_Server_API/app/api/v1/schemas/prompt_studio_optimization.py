@@ -15,6 +15,7 @@ from pydantic import (
 
 from tldw_Server_API.app.core.Prompt_Management.optimization_model_config import (
     ACCEPTED_OPTIMIZATION_STRATEGIES,
+    BootstrapConfig,
     normalize_durable_optimization_config,
     normalize_optimization_strategy,
 )
@@ -74,6 +75,7 @@ class OptimizationConfig(BaseModel):
         validation_alias=AliasChoices("model_config", "model_configuration"),
         serialization_alias="model_config",
     )
+    bootstrap_config: BootstrapConfig | None = Field(default=None, exclude_if=lambda value: value is None)
     strategy_params: dict[str, Any] = Field(
         default_factory=dict,
         description="Additional parameters for the selected strategy",
@@ -103,12 +105,6 @@ class OptimizationConfig(BaseModel):
             raise ValueError("temperature values must be between 0.0 and 2.0")
         return v
 
-class BootstrapConfig(BaseModel):
-    """Configuration for bootstrapping examples"""
-    num_samples: int = Field(default=50, ge=10, le=1000, description="Number of samples to bootstrap")
-    selection_method: str = Field(default="diverse", description="Selection method for examples")
-    quality_threshold: float = Field(default=0.7, ge=0.0, le=1.0, description="Quality threshold for examples")
-    max_examples_per_prompt: int = Field(default=5, ge=1, le=20, description="Max examples to include")
 
 class OptimizationCreate(BaseModel):
     """Optimization creation request"""

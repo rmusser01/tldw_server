@@ -19,12 +19,14 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
 )
 
 from ..optimization_model_config import (
+    bootstrap_options,
     normalize_durable_optimization_config,
     optimization_execution_strategy,
     reconcile_optimization_strategy,
     strip_sensitive_optimization_config,
 )
 from . import mcts_optimizer as mcts_optimizer_module
+from .bootstrap_examples import example_diversity, example_output, select_diverse
 from .comparison_scores import CaseScores, report_evaluation_failures, reviewed_grading_mode
 from .evaluation_metrics import EvaluationMetrics
 from .mcts_optimizer import MCTSOptimizer
@@ -507,6 +509,8 @@ class BootstrapOptimizer:
                        model_config: dict[str, Any],
                        num_examples: int = 3,
                        selection_strategy: str = "diverse",
+                       *,
+                       quality_threshold: float | None = None,
                        provider_credentials: ProviderCallCredentials | None = None,
                        on_provider_success: Callable[[], Awaitable[None]] | None = None,
                        ) -> dict[str, Any]:
@@ -519,6 +523,7 @@ class BootstrapOptimizer:
             model_config: Model configuration
             num_examples: Number of examples to include
             selection_strategy: How to select examples (best, diverse, random)
+            quality_threshold: Minimum grade, or None for historical fallback selection
 
         Returns:
             Optimization results
@@ -547,7 +552,20 @@ class BootstrapOptimizer:
             original_scores.add(test_case_id, result)
 
         # Select best examples
-        examples = self._select_examples(test_runs, num_examples, selection_strategy)
+        examples = self._select_examples(test_runs, num_examples, selection_strategy, quality_threshold)
+        if not examples and quality_threshold is not None:
+            if not original_scores.validated and on_provider_success is not None:
+                raise ValueError("Optimization requires one validated baseline result")
+            return {
+                "initial_prompt_id": prompt_id,
+                "optimized_prompt_id": prompt_id,
+                "initial_score": original_scores.mean,
+                "final_score": original_scores.mean,
+                "improvement": 0.0,
+                "iterations": 0,
+                "num_examples": 0,
+                "strategy": "Bootstrap",
+            }
 
         # Create new prompt with examples
         new_prompt_id = await self._create_prompt_with_examples(prompt_id, examples)
@@ -594,18 +612,20 @@ class BootstrapOptimizer:
 
     def _select_examples(self, test_runs: list[dict[str, Any]],
                         num_examples: int,
-                        strategy: str) -> list[dict[str, Any]]:
+                        strategy: str,
+                        quality_threshold: float | None = None) -> list[dict[str, Any]]:
         """Select examples based on strategy."""
         test_runs = [run for run in test_runs if reviewed_grading_mode(run) != "human_review"]
-        # Filter successful runs with good scores
-        good_runs = [
-            run for run in test_runs
-            if run.get("success") and
-            run.get("scores", {}).get("aggregate_score", 0) > 0.8
-        ]
-
-        if not good_runs:
-            good_runs = [run for run in test_runs if run.get("success")]
+        successes = [run for run in test_runs if run.get("success")]
+        if quality_threshold is None:
+            # Old requests preferred high scores but accepted successful runs as a fallback.
+            good_runs = [run for run in successes if run.get("scores", {}).get("aggregate_score", 0) > 0.8] or successes
+        else:
+            good_runs = [
+                run for run in successes
+                if isinstance(score := run.get("scores", {}).get("aggregate_score"), (int, float))
+                and quality_threshold <= score <= 1.0
+            ]
 
         if strategy == "best":
             # Select top scoring examples
@@ -616,57 +636,12 @@ class BootstrapOptimizer:
             return good_runs[:num_examples]
 
         elif strategy == "diverse":
-            # Select diverse examples
-            selected = []
-            remaining = good_runs.copy()
+            return select_diverse(good_runs, num_examples)
 
-            while len(selected) < num_examples and remaining:
-                # Pick one at random
-                if not selected:
-                    # Non-security sampling for diverse few-shot example selection.
-                    idx = random.randint(0, len(remaining) - 1)  # nosec B311
-                    selected.append(remaining.pop(idx))
-                else:
-                    # Pick most different from selected
-                    max_diff = -1
-                    max_idx = 0
+        random.shuffle(good_runs)
+        return good_runs[:num_examples]
 
-                    for i, candidate in enumerate(remaining):
-                        diff = self._calculate_diversity(candidate, selected)
-                        if diff > max_diff:
-                            max_diff = diff
-                            max_idx = i
-
-                    selected.append(remaining.pop(max_idx))
-
-            return selected
-
-        else:  # random
-            random.shuffle(good_runs)
-            return good_runs[:num_examples]
-
-    def _calculate_diversity(self, candidate: dict[str, Any],
-                           selected: list[dict[str, Any]]) -> float:
-        """Calculate diversity score for candidate."""
-        # Simple diversity based on input/output differences
-        diversity_scores = []
-
-        for s in selected:
-            # Compare inputs
-            input_diff = 0
-            for key in candidate.get("inputs", {}):
-                if str(candidate["inputs"][key]) != str(s.get("inputs", {}).get(key)):
-                    input_diff += 1
-
-            # Compare outputs
-            output_diff = 0
-            for key in candidate.get("actual_output", {}):
-                if str(candidate["actual_output"][key]) != str(s.get("actual_output", {}).get(key)):
-                    output_diff += 1
-
-            diversity_scores.append(input_diff + output_diff)
-
-        return min(diversity_scores) if diversity_scores else float('inf')
+    _calculate_diversity = staticmethod(example_diversity)
 
     async def _create_prompt_with_examples(self, base_prompt_id: int,
                                           examples: list[dict[str, Any]]) -> int:
@@ -684,7 +659,7 @@ class BootstrapOptimizer:
             for i, example in enumerate(examples, 1):
                 examples_text += f"Example {i}:\n"
                 examples_text += f"Input: {json.dumps(example.get('inputs', {}), indent=2)}\n"
-                examples_text += f"Output: {json.dumps(example.get('actual_output', {}), indent=2)}\n\n"
+                examples_text += f"Output: {json.dumps(example_output(example), indent=2)}\n\n"
 
             # Add examples to user prompt (preserve system_prompt)
             base_user_prompt = prompt.get("user_prompt") or ""
@@ -935,12 +910,16 @@ class OptimizationEngine:
                     on_provider_success=on_provider_success,
                 )
             elif strategy == "bootstrap":
+                settings = bootstrap_options(config)
+                if not settings and optimization.get("bootstrap_samples") is not None:
+                    settings = bootstrap_options({"num_samples": optimization["bootstrap_samples"]})
                 results = await self.bootstrap.optimize(
                     prompt_id=optimization["initial_prompt_id"],
-                    test_case_ids=test_case_ids,
+                    test_case_ids=test_case_ids[: settings.get("num_samples")],
                     model_config=model_config,
-                    num_examples=config.get("num_examples", 3),
-                    selection_strategy=config.get("selection_strategy", "diverse"),
+                    num_examples=settings.get("max_examples_per_prompt", 3),
+                    selection_strategy=settings.get("selection_method", "diverse"),
+                    quality_threshold=settings.get("quality_threshold"),
                     provider_credentials=provider_credentials,
                     on_provider_success=on_provider_success,
                 )
