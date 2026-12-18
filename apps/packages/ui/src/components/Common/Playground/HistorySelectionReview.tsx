@@ -458,6 +458,8 @@ export function HistorySelectionReview({
   const [failedRetry, setFailedRetry] = React.useState<string | null>(null)
   const [retryRefusal, setRetryRefusal] = React.useState<string | null>(null)
   const trigger = React.useRef<HTMLButtonElement>(null)
+  const historyRegion = React.useRef<HTMLElement>(null)
+  const checkAction = React.useRef<HTMLButtonElement>(null)
   // "Start fresh" moves focus to "Restore all", which is its undo (CC-04):
   // it returns to the choice Start fresh replaced, on the same branch.
   const restoreAction = React.useRef<HTMLButtonElement>(null)
@@ -586,10 +588,22 @@ export function HistorySelectionReview({
     setFailedRetry(null)
     setRetryRefusal(null)
   }, [reviewOwner, selection.view?.view_session_id, selection.view?.selection_revision])
-  React.useEffect(() => {
-    if (stale && expanded && !selection.freshnessConflict)
+  // The check button disappears and the confirm button becomes disabled during a save.
+  // Only hand focus back if the user stayed on this chat's history region.
+  React.useLayoutEffect(() => {
+    const region = historyRegion.current
+    if (!region || previousReviewOwner.current !== reviewOwner || !region.contains(document.activeElement)) return
+    if (stale && !selection.freshnessConflict && (expanded || document.activeElement === region)) {
       errorRegion.current?.focus()
-  }, [stale, expanded, selection.freshnessConflict])
+    } else if (document.activeElement === region && selection.status !== "loading") {
+      (checkAction.current ?? trigger.current)?.focus()
+    }
+  }, [stale, expanded, selection.freshnessConflict, selection.status, reviewOwner])
+
+  const confirmSelection = (button: HTMLButtonElement | null, ids: string[], boundary: HistoryCursorV1) => {
+    if (button && document.activeElement === button) historyRegion.current?.focus()
+    void selection.confirm(ids, boundary)
+  }
   // A new chat's first load is quiet; any other load shows only when slow (CM-14).
   const showLoading = useShowAfterDelay(
     selection.status === "loading" && !selection.quietLoad,
@@ -1084,7 +1098,9 @@ export function HistorySelectionReview({
   if (selection.status === "idle") return null
   return (
     <section
-      className="w-full min-w-0 px-3 py-2"
+      ref={historyRegion}
+      tabIndex={-1}
+      className="w-full min-w-0 px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
       aria-label={text("region", "Chat history selection")}>
       {savedSetup && savedChatId === selection.view?.conversation_id && (
         <p className="mb-2 text-sm text-text-muted">{text("savedRoleplaySetup", "Saved roleplay setup")}: {savedSetup.name}
@@ -1190,7 +1206,8 @@ export function HistorySelectionReview({
           )}
           primaryAction={{
             label: text("checkConfirmation", "Check selection"),
-            onClick: () => void selection.confirm([], { kind: "empty" })
+            ref: checkAction,
+            onClick: () => confirmSelection(checkAction.current, [], { kind: "empty" })
           }}
         />
       )}
@@ -1592,14 +1609,15 @@ export function HistorySelectionReview({
           <div className="flex flex-wrap gap-2">
             <Button
               disabled={pending || selection.status === "loading"}
-              onClick={() => void selection.confirm(included, cursor)}>
+              onClick={(event) => confirmSelection(event.currentTarget, included, cursor)}>
               {text("confirm", "Confirm selected history")}
             </Button>
             <Button
               variant="ghost"
               onClick={() => {
                 setExpanded(false)
-                trigger.current?.focus()
+                const target = checkAction.current ?? (pending ? historyRegion.current : trigger.current)
+                target?.focus()
               }}>
               {text("cancel", "Cancel review")}
             </Button>

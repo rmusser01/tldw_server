@@ -86,6 +86,55 @@ beforeEach(() => {
 })
 
 describe("history review", () => {
+  it("keeps a keyboard check in history through retries, loading and completion", () => {
+    const selection = controller()
+    const review = (status: HistorySelectionController["status"]) => (
+      <HistorySelectionReview selection={{ ...selection, status }} />
+    )
+    const { rerender } = render(review("pending_unknown"))
+    const check = () => screen.getByRole("button", { name: "Check selection" })
+    const region = screen.getByRole("region", { name: "Chat history selection" })
+    check().focus()
+    fireEvent.click(check())
+    rerender(review("pending"))
+    expect(region).toHaveFocus()
+    rerender(review("pending_unknown"))
+    expect(check()).toHaveFocus()
+    fireEvent.click(check())
+    rerender(review("pending"))
+    rerender(review("loading"))
+    expect(region).toHaveFocus()
+    rerender(review("ready"))
+    expect(screen.getByRole("button", { name: "Review chat history" })).toHaveFocus()
+  })
+
+  it("respects focus outside an expanded review when confirmation goes stale", () => {
+    const selection = controller()
+    const review = (status: HistorySelectionController["status"]) => (
+      <><textarea /><HistorySelectionReview selection={{ ...selection, status }} /></>
+    )
+    const { rerender } = render(review("legacy_review_required"))
+    fireEvent.click(screen.getByRole("button", { name: "Review chat history" }))
+    const confirm = screen.getByRole("button", { name: "Confirm selected history" })
+    confirm.focus()
+    fireEvent.click(confirm)
+    rerender(review("pending"))
+    expect(screen.getByRole("region", { name: "Chat history selection" })).toHaveFocus()
+    const composer = screen.getByRole("textbox")
+    composer.focus()
+    rerender(review("stale_selection"))
+    expect(composer).toHaveFocus()
+  })
+
+  it("returns Cancel review to the check action while the review trigger is disabled", () => {
+    const selection = controller()
+    const { rerender } = render(<HistorySelectionReview selection={selection} />)
+    fireEvent.click(screen.getByRole("button", { name: "Review chat history" }))
+    rerender(<HistorySelectionReview selection={{ ...selection, status: "pending_unknown" }} />)
+    fireEvent.click(screen.getByRole("button", { name: "Cancel review" }))
+    expect(screen.getByRole("button", { name: "Check selection" })).toHaveFocus()
+  })
+
   it("only offers to check a selection when the save result is unknown", () => {
     const selection = controller()
     const { rerender } = render(
