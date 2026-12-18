@@ -96,6 +96,22 @@ beforeEach(() => {
   })
 })
 
+it("keeps the shell's single main landmark while redirecting to workspace chat", () => {
+  // Keep the redirect mounted so we can inspect it before the destination replaces it.
+  render(
+    <MemoryRouter initialEntries={[alias]}>
+      <LocationProbe />
+      <main id="main-content">
+        <OptionChatWorkspace />
+      </main>
+    </MemoryRouter>
+  )
+
+  expect(screen.getAllByRole("main")).toHaveLength(1)
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Opening Chat Workspace")
+  expect(screen.getByLabelText("Current route")).toHaveTextContent(canonical)
+})
+
 it.each([null, undefined])("redirects to the requested workspace and waits for canonical activation (%j snapshot)", async (serverWorkspace) => {
   useWorkspaceStore.setState({ serverWorkspace })
   const finish = deferNotes()
