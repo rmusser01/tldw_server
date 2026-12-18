@@ -80,6 +80,38 @@ describe("Playground slash commands", { timeout: 60_000 }, () => {
     await resetPlaygroundHarness()
   })
 
+  it("dismisses suggestions without editing the draft or moving its selection", async () => {
+    const server = createFakeTldwServer({
+      chatCommands: [{ name: "time", description: "Show the current time" }]
+    })
+    const view = await renderPlayground({ server })
+    await view.user.type(view.composer, "  /tim")
+    const option = await screen.findByRole("option", { name: /Show the current time/ }, HARNESS_WAIT)
+    if (!(view.composer instanceof HTMLTextAreaElement)) throw new Error("Expected the Chat textarea")
+    view.composer.setSelectionRange(4, 6)
+    await view.user.keyboard("{Escape}")
+    expect(view.composer).toHaveValue("  /tim")
+    expect(view.composer).toHaveFocus()
+    expect([view.composer.selectionStart, view.composer.selectionEnd]).toEqual([4, 6])
+    expect(view.composer).not.toHaveAttribute("aria-controls")
+    expect(view.composer).not.toHaveAttribute("aria-activedescendant")
+    expect(option).not.toBeInTheDocument()
+    expect(server.completionRequests()).toHaveLength(0)
+
+    await view.user.keyboard("i")
+    const restored = await screen.findByRole("option", { name: /Show the current time/ }, HARNESS_WAIT)
+    const list = screen.getByRole("listbox", { name: "Commands" })
+    const options = within(list).getAllByRole("option")
+    expect(view.composer).toHaveAttribute("aria-activedescendant", options[0].id)
+    for (const item of options) {
+      if (item === restored) break
+      await view.user.keyboard("{ArrowDown}")
+    }
+    expect(view.composer).toHaveAttribute("aria-activedescendant", restored.id)
+    await view.user.keyboard("{Tab}")
+    await waitFor(() => expect(view.composer).toHaveValue("/time "), HARNESS_WAIT)
+  })
+
   it("leaves IME confirmation, text selection and newline keys to the editor during slash completion", async () => {
     const server = createFakeTldwServer({
       chatCommands: [{ name: "time", description: "Show the current time" }]

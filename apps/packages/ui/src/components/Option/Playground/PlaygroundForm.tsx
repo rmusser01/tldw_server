@@ -30,7 +30,7 @@ import { CharacterSelect } from "@/components/Common/CharacterSelect";
 import { ChatQueuePanel } from "@/components/Common/ChatQueuePanel";
 import { type KnowledgeTab } from "@/components/Knowledge";
 import type { SlashCommandItem } from "@/components/Sidepanel/Chat/SlashCommandMenu";
-import { handleSuggestionKey, isComposerComposing } from "@/hooks/useComposerCombobox";
+import { isComposerComposing } from "@/hooks/useComposerCombobox";
 import { STT_DEFAULTS } from "@/config/ui-constants";
 import { getDesignSystemState } from "@/design-system";
 import { generateID } from "@/db/dexie/helpers";
@@ -4181,6 +4181,8 @@ export const PlaygroundForm = ({
   const startNewChat = React.useCallback(() => void startSavedChat({ clearChat, setTemporaryChat, setSelectedCharacter }), [clearChat, setSelectedCharacter, setTemporaryChat]);
   const {
     showSlashMenu,
+    handleSlashKeyDown,
+    openSlashMenu,
     slashActiveIndex,
     setSlashActiveIndex,
     filteredSlashCommands,
@@ -5027,13 +5029,7 @@ export const PlaygroundForm = ({
 
   const composerDraftSendable = hasSendableDraft({ message: form.values.message, image: form.values.image, attachmentCount: selectedDocuments.length + uploadedFiles.length, hasImportedContext: Boolean(importedSidepanelContext), pinnedResultCount: sendablePins(ragPinnedResults, { fileRetrievalEnabled }).length });
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (showSlashMenu && handleSuggestionKey(e, {
-      items: filteredSlashCommands,
-      activeIndex: slashActiveIndex,
-      setActiveIndex: setSlashActiveIndex,
-      select: handleSlashCommandSelect,
-      dismiss: () => form.setFieldValue("message", form.values.message.replace(/^\s*\//, ""))
-    })) return;
+    if (showSlashMenu && handleSlashKeyDown(e, handleSlashCommandSelect)) return;
     if (
       showMentions &&
       (e.key === "ArrowDown" ||
@@ -7250,17 +7246,7 @@ export const PlaygroundForm = ({
                                 stopStreaming={stopStreamingFromUi}
                                 tokens={tokensProp}
                                 onPaletteTrigger={() => {
-                                  // V5 design: ⌘K injects `/` into the
-                                  // textarea, opening the existing
-                                  // ComposerTextarea slash menu instead
-                                  // of a separate palette surface.
-                                  const current = form.values.message;
-                                  form.setFieldValue(
-                                    "message",
-                                    current.endsWith("/")
-                                      ? current
-                                      : `${current}/`,
-                                  );
+                                  openSlashMenu(value => form.setFieldValue("message", value));
                                   textareaRef.current?.focus();
                                 }}
                                 textareaSlot={composerTextareaNode}

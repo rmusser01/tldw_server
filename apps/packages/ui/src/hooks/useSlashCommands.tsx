@@ -1,3 +1,4 @@
+import { useSlashCommandInput } from "./useSlashCommandInput"
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { useServerOnline } from "@/hooks/useServerOnline"
@@ -11,10 +12,10 @@ import {
 } from "@/hooks/chat/server-slash-commands"
 import type { SlashCommandItem } from "@/types/slash-command"
 
-const SLASH_MENU_REGEX = /^\s*\/([\w-]*)$/
 const SLASH_COMMAND_REGEX = /^\/+([^\s/]+)(?:\s+([\s\S]*))?$/
 
 export type { SlashCommandItem }
+export { useSlashCommandInput }
 
 interface UseSlashCommandsOptions {
   chatMode: string
@@ -26,14 +27,8 @@ interface UseSlashCommandsOptions {
   setInputValue?: (value: string) => void
 }
 
-interface UseSlashCommandsResult {
+interface UseSlashCommandsResult extends ReturnType<typeof useSlashCommandInput> {
   slashCommands: SlashCommandItem[]
-  filteredSlashCommands: SlashCommandItem[]
-  slashMatch: RegExpMatchArray | null
-  slashQuery: string
-  showSlashMenu: boolean
-  slashActiveIndex: number
-  setSlashActiveIndex: React.Dispatch<React.SetStateAction<number>>
   slashCommandLookup: Map<string, SlashCommandItem>
   applySlashCommand: (text: string) => { handled: boolean; message: string }
   handleSlashCommandSelect: (command: SlashCommandItem) => void
@@ -61,7 +56,6 @@ export const useSlashCommands = ({
     () => (imageBackendDefault || "").trim(),
     [imageBackendDefault]
   )
-  const [slashActiveIndex, setSlashActiveIndex] = React.useState(0)
   const serverPayload = useServerSlashCommandPayload(isOnline)
 
   const fallbackMeta = React.useMemo<Record<string, SlashCommandMeta>>(
@@ -162,37 +156,7 @@ export const useSlashCommands = ({
     [slashCommands]
   )
 
-  // Match incomplete slash commands for autocomplete (allows just "/").
-  const slashMatch = React.useMemo(
-    () => inputValue.match(SLASH_MENU_REGEX),
-    [inputValue]
-  )
-
-  const slashQuery = slashMatch?.[1] ?? ""
-  const showSlashMenu = Boolean(slashMatch)
-
-  const filteredSlashCommands = React.useMemo(() => {
-    if (!slashQuery) return slashCommands
-    const q = slashQuery.toLowerCase()
-    return slashCommands.filter((command) => {
-      if (command.command.startsWith(q)) return true
-      if (command.label.toLowerCase().includes(q)) return true
-      return (command.keywords || []).some((keyword) =>
-        keyword.toLowerCase().includes(q)
-      )
-    })
-  }, [slashCommands, slashQuery])
-
-  // Reset or clamp active index when menu state or filtered list changes.
-  React.useEffect(() => {
-    if (!showSlashMenu || filteredSlashCommands.length === 0) {
-      setSlashActiveIndex(0)
-      return
-    }
-    setSlashActiveIndex((prev) =>
-      Math.min(prev, filteredSlashCommands.length - 1)
-    )
-  }, [filteredSlashCommands.length, showSlashMenu])
+  const suggestions = useSlashCommandInput(inputValue, slashCommands)
 
   const parseSlashInput = React.useCallback((text: string) => {
     const trimmed = text.trimStart()
@@ -257,50 +221,9 @@ export const useSlashCommands = ({
 
   return {
     slashCommands,
-    filteredSlashCommands,
-    slashMatch,
-    slashQuery,
-    showSlashMenu,
-    slashActiveIndex,
-    setSlashActiveIndex,
+    ...suggestions,
     slashCommandLookup,
     applySlashCommand,
     handleSlashCommandSelect
-  }
-}
-
-/**
- * Helper hook to sync input value for slash command detection.
- * Use this in combination with useSlashCommands.
- */
-export const useSlashCommandInput = (
-  inputValue: string,
-  slashCommands: SlashCommandItem[]
-) => {
-  const slashMatch = React.useMemo(
-    () => inputValue.match(SLASH_MENU_REGEX),
-    [inputValue]
-  )
-
-  const slashQuery = slashMatch?.[1] ?? ""
-  const showSlashMenu = Boolean(slashMatch)
-
-  const filteredSlashCommands = React.useMemo(() => {
-    if (!slashQuery) return slashCommands
-    const q = slashQuery.toLowerCase()
-    return slashCommands.filter((command) => {
-      if (command.command.startsWith(q)) return true
-      if (command.label.toLowerCase().includes(q)) return true
-      return (command.keywords || []).some((keyword) =>
-        keyword.toLowerCase().includes(q)
-      )
-    })
-  }, [slashCommands, slashQuery])
-
-  return {
-    slashMatch,
-    slashQuery,
-    showSlashMenu,
-    filteredSlashCommands
   }
 }

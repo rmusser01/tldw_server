@@ -1653,6 +1653,8 @@ export const SidepanelForm = ({
   const {
     filteredSlashCommands,
     showSlashMenu,
+    handleSlashKeyDown,
+    openSlashMenu,
     slashActiveIndex,
     setSlashActiveIndex,
     applySlashCommand,
@@ -2459,13 +2461,7 @@ export const SidepanelForm = ({
       select: handleMentionSelect,
       dismiss: closeMentions
     })) return
-    if (showSlashMenu && handleSuggestionKey(e, {
-      items: filteredSlashCommands,
-      activeIndex: slashActiveIndex,
-      setActiveIndex: setSlashActiveIndex,
-      select: handleSlashCommandPick,
-      dismiss: () => form.setFieldValue("message", form.values.message.replace(/^\s*\//, ""))
-    })) return
+    if (showSlashMenu && handleSlashKeyDown(e, handleSlashCommandPick)) return
     if (!isConnectionReady) {
       if (handleChatInputKeyDown({ e, sendWhenEnter, typing, isSending: false })) e.preventDefault()
       return
@@ -4558,11 +4554,7 @@ export const SidepanelForm = ({
                           },
                         ]
                         const handleV5PaletteTrigger = () => {
-                          const current = form.values.message
-                          form.setFieldValue(
-                            "message",
-                            current.endsWith("/") ? current : `${current}/`
-                          )
+                          openSlashMenu(value => form.setFieldValue("message", value))
                           textareaRef.current?.focus()
                         }
                         const v5ComposerFacets = [

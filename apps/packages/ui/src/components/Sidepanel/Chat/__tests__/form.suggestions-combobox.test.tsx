@@ -66,9 +66,16 @@ it("keeps slash navigation out of composition and modified keystrokes", async ()
     expect(input).toHaveAttribute("aria-activedescendant", options[options.length - 1].id);
     fireEvent.keyDown(input, { key: "ArrowDown" });
     expect(input).toHaveAttribute("aria-activedescendant", options[0].id);
-    fireEvent.keyDown(input, { key: "Escape" });
+    expect(fireEvent.keyDown(input, { key: "Escape" })).toBe(false);
+    expect(input).toHaveValue("/");
+    expect(input).not.toHaveAttribute("aria-activedescendant");
     expect(input).not.toHaveAttribute("aria-controls");
     expect(input).toHaveFocus();
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.change(input, { target: { value: "/" } });
+    const reopened = await screen.findByRole("listbox", { name: "Commands" });
+    expect(input).toHaveAttribute("aria-controls", reopened.id);
+    expect(input).toHaveAttribute("aria-activedescendant", within(reopened).getAllByRole("option")[0].id);
   } finally {
     await fixture.cleanup();
   }
