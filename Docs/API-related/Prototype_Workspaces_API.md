@@ -65,7 +65,7 @@ Creates a new prototype workspace and its seed canonical snapshot.
 Request highlights:
 
 - `title`
-- `creation_source`
+- `creation_source` accepts `prompt`, `template`, or `existing_workspace`. The API ignores surrounding whitespace and case. The raw input must be at most 64 characters. Other values produce HTTP 422 before workspace or snapshot creation.
 - `description`
 - `prompt`
 - `preview_policy`
@@ -123,7 +123,7 @@ Response highlights:
 
 `POST /api/v1/prototype-promotions`
 
-Creates a promotion request for a candidate snapshot.
+Creates a promotion request for a candidate snapshot. A collaborator may include `request_reason` (up to 2,000 characters). The create response and the owner’s workspace detail return this text independently of `review_notes`, including after approval or rejection. Omitted and pre-migration reasons read as `null`.
 
 Server-side validation binds the request to:
 
@@ -136,7 +136,11 @@ Server-side validation binds the request to:
 
 `POST /api/v1/prototype-promotions/{promotion_request_id}/review`
 
-Owner-only approval or rejection flow.
+The owner or a designated promoter can approve or reject a request.
+
+The default API service has no publish validator. Approval then returns HTTP 200 with `status` set to `failed` and `failure_code` set to `publish_validation_unavailable`. If a configured validator raises an exception before returning a verdict, the API reports the same unavailable result. In either case the request remains pending, so the reviewer can retry after the validator recovers. The server leaves the existing canonical preview and last-known-good snapshot unchanged.
+
+The configured validator must return `true` or an object with `"ok": true`. Negative or malformed verdicts yield `publish_validation_failed` and reject the request without promoting the candidate.
 
 Approval path:
 
@@ -264,7 +268,7 @@ Support fields available without parsing messages:
 - workspace: `canonical_preview_status`, `publish_validation_status`
 - session: `runtime_status`, `preview_status`, `last_saved_snapshot_id`, `expires_at`, `revoked_at`
 - snapshot: `preview_health`
-- promotion request: `status`, `reviewed_by_user_id`, `review_notes`
+- promotion request: `status`, `request_reason`, `reviewed_by_user_id`, `review_notes`
 - job response/result: `job_id`, `job_type`, `status`, `idempotency_key`, `retryable`
 - structured error detail: `category`, `frontend_state`, `retryable`
 
@@ -430,7 +434,7 @@ Prototype collaboration requires stable secrets and runtime policy configuration
 
 Migration requirements:
 
-- Apply AuthNZ migration 086 for prototype workspace tables and migration 087 for the `prototype_workspace` share-token resource type before enabling the route set.
+- Apply AuthNZ migration 086 for prototype workspace tables, migration 087 for the `prototype_workspace` share-token resource type and migration 114 for the nullable promotion request reason before enabling the route set.
 - Confirm foreign-key enforcement and transaction behavior on the configured AuthNZ database backend before creating public links.
 - Deploy backend contract changes before Risk Gate 5/6 frontend consumption so clients can rely on `PrototypeErrorResponse` and the version 2 contract fixture.
 - Existing Risk Gate 1 draft fixture consumers must tolerate the structured `detail` object before switching routes to production data.

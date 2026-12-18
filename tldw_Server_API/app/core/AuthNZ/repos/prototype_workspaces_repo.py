@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, get_args
 
 import asyncpg
 from loguru import logger
@@ -19,8 +19,9 @@ from tldw_Server_API.app.core.AuthNZ.database import (
 )
 from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import is_missing_table, load_json, row_dict
+from tldw_Server_API.app.core.Prototype_Workspaces.models import PrototypeCreationSource
 
-_VALID_CREATION_SOURCES = {"prompt", "template", "existing_workspace"}
+_VALID_CREATION_SOURCES = get_args(PrototypeCreationSource)
 _VALID_ACTOR_TYPES = {"owner", "internal_collaborator", "external_collaborator"}
 _VALID_PROMOTION_STATUSES = {"pending", "approved", "rejected", "promoted", "stale"}
 _VALID_PREVIEW_SCOPES = {"canonical", "session"}
@@ -1017,6 +1018,7 @@ class PrototypeWorkspacesRepo:
         candidate_snapshot_id: str,
         requested_by_user_id: int | None = None,
         requested_by_shared_actor_id: str | None = None,
+        request_reason: str | None = None,
         status: str = "pending",
     ) -> dict[str, Any]:
         if (requested_by_user_id is None) == (requested_by_shared_actor_id is None):
@@ -1069,8 +1071,8 @@ class PrototypeWorkspacesRepo:
             """
             INSERT INTO prototype_promotion_requests (
                 id, prototype_workspace_id, prototype_session_id, candidate_snapshot_id,
-                requested_by_user_id, requested_by_shared_actor_id, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                requested_by_user_id, requested_by_shared_actor_id, request_reason, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 request_id,
@@ -1079,6 +1081,7 @@ class PrototypeWorkspacesRepo:
                 candidate_snapshot_id,
                 int(requested_by_user_id) if requested_by_user_id is not None else None,
                 requested_by_shared_actor_id,
+                request_reason,
                 status_value,
                 ts,
                 ts,
@@ -1091,7 +1094,7 @@ class PrototypeWorkspacesRepo:
         row = await self.db_pool.fetchone(
             """
             SELECT id, prototype_workspace_id, prototype_session_id, candidate_snapshot_id,
-                   requested_by_user_id, requested_by_shared_actor_id, status,
+                   requested_by_user_id, requested_by_shared_actor_id, request_reason, status,
                    reviewed_by_user_id, review_notes, created_at, updated_at
             FROM prototype_promotion_requests
             WHERE id = ?
@@ -1105,7 +1108,7 @@ class PrototypeWorkspacesRepo:
         rows = await self.db_pool.fetchall(
             """
             SELECT id, prototype_workspace_id, prototype_session_id, candidate_snapshot_id,
-                   requested_by_user_id, requested_by_shared_actor_id, status,
+                   requested_by_user_id, requested_by_shared_actor_id, request_reason, status,
                    reviewed_by_user_id, review_notes, created_at, updated_at
             FROM prototype_promotion_requests
             WHERE prototype_workspace_id = ?

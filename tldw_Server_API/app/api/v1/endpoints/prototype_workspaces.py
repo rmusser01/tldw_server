@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
+
 from ....core.AuthNZ.repos.prototype_workspaces_repo import InactivePrototypeSharedActorError
 from ..schemas.prototype_workspace_schemas import (
     PrototypeCollaboratorSessionCreateRequest,
@@ -582,6 +583,7 @@ async def create_promotion_request(
             prototype_session_id=body.prototype_session_id,
             candidate_snapshot_id=body.candidate_snapshot_id,
             requested_by_shared_actor_id=str(token_payload["shared_actor_id"]),
+            request_reason=body.request_reason,
         )
     except InactivePrototypeSharedActorError as exc:
         raise _inactive_prototype_session_error() from exc
