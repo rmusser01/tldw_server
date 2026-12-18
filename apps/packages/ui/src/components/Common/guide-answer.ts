@@ -84,7 +84,15 @@ export async function askGuide({
       stream: false,
       save_to_db: false,
       ...(llama
-        ? { extra_body: { grammar: guideGrammar(labels) }, temperature: 0 }
+        ? {
+            extra_body: {
+              grammar: guideGrammar(labels),
+              // Thinking templates can consume the constrained JSON as reasoning,
+              // leaving message.content empty. Only guide requests opt out.
+              chat_template_kwargs: { enable_thinking: false }
+            },
+            temperature: 0
+          }
         : {}),
       max_tokens: 350,
       messages: [

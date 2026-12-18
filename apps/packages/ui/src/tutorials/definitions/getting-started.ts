@@ -27,7 +27,7 @@ const gettingStarted: TutorialDefinition = {
   steps: [
     {
       disableBeacon: true,
-      target: '[data-testid="companion-home-action-chat"]',
+      target: '[data-testid="home-primary-new-chat"]',
       titleKey: "tutorials:gettingStarted.chat.title",
       titleFallback: "Chat with AI",
       guide: {
@@ -41,7 +41,7 @@ const gettingStarted: TutorialDefinition = {
     },
     {
       optional: true,
-      target: '[data-testid="companion-home-action-knowledge"]',
+      target: '[data-testid="workspace-hub-link-knowledge"]',
       titleKey: "tutorials:gettingStarted.knowledge.title",
       titleFallback: "Knowledge Base",
       guide: {
@@ -55,7 +55,7 @@ const gettingStarted: TutorialDefinition = {
     },
     {
       optional: true,
-      target: '[data-testid="companion-home-action-media-multi"]',
+      target: '[data-testid="workspace-hub-link-media-multi"]',
       titleKey: "tutorials:gettingStarted.analysis.title",
       titleFallback: "Media Analysis",
       guide: {

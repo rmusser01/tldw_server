@@ -138,7 +138,7 @@ describe.each(["Quick Chat", "Page Help"])("%s workspace tutorial lookup", (laun
     expect(dialog.queryByText(hidden, { exact: true })).not.toBeInTheDocument()
 
     if (search === workspaceSearch) {
-      const start = dialog.getByRole("button", { name: "Start", exact: true })
+      const start = dialog.getByRole("button", { name: "Start" })
       start.focus()
       fireEvent.click(start)
       const intent = useTutorialStore.getState().activeRun?.focusReturn
@@ -163,11 +163,11 @@ async function askForKnowledge(
   render(
     <MemoryRouter initialEntries={["/?note=private-key"]}>
       <div>
-        <button data-testid="companion-home-action-knowledge">
+        <button data-testid="workspace-hub-link-knowledge">
           Confidential document title
         </button>
       </div>
-      <button hidden data-testid="companion-home-action-chat">
+      <button hidden data-testid="home-primary-new-chat">
         hidden
       </button>
       <PageHelpModalHost />
@@ -206,6 +206,7 @@ it("lets the model point once using only visible authored context without consum
   expect(await screen.findByText("Try Knowledge.")).toBeVisible()
   const body = request.mock.calls[0][0]
   expect(body).toMatchObject({ save_to_db: false, stream: false })
+  expect(body).not.toHaveProperty("extra_body")
   expect(body).not.toHaveProperty("tools")
   expect(body).not.toHaveProperty("tool_choice")
   const prompt = JSON.stringify(body.messages)
@@ -291,12 +292,13 @@ it("constrains llama.cpp to offered labels without unsupported tool parameters",
   expect(body).not.toHaveProperty("tool_choice")
   expect(body).not.toHaveProperty("tools")
   expect(body.extra_body?.grammar).toContain("Knowledge Base")
+  expect(body.extra_body?.chat_template_kwargs).toEqual({ enable_thinking: false })
   expect(JSON.stringify(body)).not.toMatch(
     /Confidential|private-key|data-testid|Chat with AI/
   )
   expect(await screen.findByText("Try Knowledge.")).toBeVisible()
   expect(useTutorialStore.getState().activeRun?.point?.element).toBe(
-    screen.getByTestId("companion-home-action-knowledge")
+    screen.getByTestId("workspace-hub-link-knowledge")
   )
   fireEvent.click(document.querySelector('[data-action="primary"]')!)
   await waitFor(() => expect(useTutorialStore.getState().activeRun).toBeNull())
@@ -313,8 +315,8 @@ it("disambiguates duplicate translated titles and quotes them as grammar literal
   )
   render(
     <>
-      <button data-testid="companion-home-action-chat" />
-      <button data-testid="companion-home-action-knowledge" />
+      <button data-testid="home-primary-new-chat" />
+      <button data-testid="workspace-hub-link-knowledge" />
     </>
   )
   const { point } = await askGuide({
@@ -328,7 +330,7 @@ it("disambiguates duplicate translated titles and quotes them as grammar literal
   const grammar = request.mock.calls[0][0].extra_body?.grammar
   expect(grammar).toContain(JSON.stringify(JSON.stringify("t2 " + title)))
   expect(grammar).not.toContain("Find my documents")
-  expect(point?.element).toBe(screen.getByTestId("companion-home-action-knowledge"))
+  expect(point?.element).toBe(screen.getByTestId("workspace-hub-link-knowledge"))
 })
 
 it("rejects a selector returned in place of an offered ID", async () => {
@@ -445,7 +447,7 @@ it("refuses to point at a replacement element after the question was sent", asyn
   )
   await askForKnowledge()
   await waitFor(() => expect(request).toHaveBeenCalledOnce())
-  const target = screen.getByTestId("companion-home-action-knowledge")
+  const target = screen.getByTestId("workspace-hub-link-knowledge")
   target.replaceWith(target.cloneNode(true))
   await act(async () => resolve(answer("t1")))
   expect(await screen.findByRole("alert")).toBeVisible()

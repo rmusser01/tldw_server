@@ -5,8 +5,10 @@ import {
   BookOpen,
   BookText,
   CogIcon,
+  Columns2,
   FolderOpen,
   GitCompare,
+  Library,
   ListTodo,
   MessageSquare,
   Search,
@@ -15,6 +17,8 @@ import {
   UserCog
 } from "lucide-react"
 
+import { isHostedVisibleOptionPath } from "@/routes/option-route-visibility"
+import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import { requestQuickIngestOpen } from "@/utils/quick-ingest-open"
 
 type WorkspaceHubItem = {
@@ -26,7 +30,9 @@ type WorkspaceHubItem = {
 
 const WORKSPACE_HUB_ITEMS: WorkspaceHubItem[] = [
   { id: "chat", to: "/chat", label: "Chat", icon: MessageSquare },
+  { id: "knowledge", to: "/knowledge", label: "Knowledge", icon: Library },
   { id: "media", to: "/media", label: "Media", icon: BookText },
+  { id: "media-multi", to: "/media-multi", label: "Media Analysis", icon: Columns2 },
   { id: "research", to: "/research-workspace", label: "Research", icon: GitCompare },
   { id: "notes", to: "/notes", label: "Notes", icon: StickyNote },
   { id: "reading", to: "/collections", label: "Reading", icon: BookOpen },
@@ -41,6 +47,10 @@ type WorkspaceHubPanelProps = {
 }
 
 export function WorkspaceHubPanel({ ownerScope }: WorkspaceHubPanelProps) {
+  const items = isHostedTldwDeployment()
+    ? WORKSPACE_HUB_ITEMS.filter((item) => isHostedVisibleOptionPath(item.to))
+    : WORKSPACE_HUB_ITEMS
+
   const openCommandPalette = () => {
     if (typeof window === "undefined") return
     window.dispatchEvent(
@@ -83,7 +93,7 @@ export function WorkspaceHubPanel({ ownerScope }: WorkspaceHubPanelProps) {
       </div>
 
       <div className="grid grid-cols-2 gap-2" data-testid="workspace-hub-grid">
-        {WORKSPACE_HUB_ITEMS.map((item) => {
+        {items.map((item) => {
           const Icon = item.icon
           return (
             <Link

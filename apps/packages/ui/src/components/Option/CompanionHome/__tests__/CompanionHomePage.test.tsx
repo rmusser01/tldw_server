@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { MemoryRouter } from "react-router-dom"
+import * as deploymentMode from "@/services/tldw/deployment-mode"
+import { resolveGuideTarget, resolveTargetElement } from "@/components/Common/tutorial-target"
+import { gettingStartedTutorials } from "@/tutorials/definitions/getting-started"
 
 const mocks = vi.hoisted(() => ({
   fetchCompanionHomeSnapshot: vi.fn(),
@@ -488,6 +491,32 @@ describe("CompanionHomePage (WebUI Control Center + Sidepanel divergence)", () =
       "/chat?serverChatId=chat-1"
     )
     expect(screen.getByTestId("system-health-row-models")).toHaveTextContent("4 ready")
+  })
+
+  it.each([
+    { visible: true, hosted: false, paths: ["/chat", "/knowledge", "/media-multi"] },
+    { visible: true, hosted: true, paths: ["/chat", "/knowledge", null] },
+    { visible: false, hosted: false, paths: ["/chat", null, null] }
+  ])("resolves tour and guide links with hub visible=$visible, hosted=$hosted", async ({ visible, hosted, paths }) => {
+    vi.spyOn(deploymentMode, "isHostedTldwDeployment").mockReturnValue(hosted)
+    mocks.loadWebHomeLayout.mockResolvedValueOnce(
+      DEFAULT_WEB_HOME_LAYOUT.map((zone) =>
+        zone.id === "workspace-hub" ? { ...zone, visible } : zone
+      )
+    )
+    renderPage()
+    await screen.findByTestId("home-control-center-grid")
+    await waitFor(() => expect(Boolean(screen.queryByTestId("home-workspace-hub"))).toBe(visible))
+
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(10, 10, 120, 40)
+    )
+    const { steps } = gettingStartedTutorials[0]
+    const tour = steps.map((step) => resolveTargetElement(step.target))
+    expect(tour[0]).toBe(screen.getByTestId("home-primary-new-chat"))
+    expect(tour.map((link) => link?.getAttribute("href") ?? null)).toEqual(paths)
+    steps.forEach((step, index) => expect(resolveGuideTarget(step)).toBe(tour[index]))
+    expect(steps.slice(1).every((step) => step.optional)).toBe(true)
   })
 
   it("never gates Notifications, Automations, Reading, or Notes on Personalization opt-in (Decision #5)", async () => {
