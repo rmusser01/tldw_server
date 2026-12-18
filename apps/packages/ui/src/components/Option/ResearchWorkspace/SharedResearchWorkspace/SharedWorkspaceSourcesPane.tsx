@@ -60,18 +60,18 @@ export const SharedWorkspaceSourcesPane: React.FC<
     <section
       data-testid="shared-workspace-sources-pane"
       aria-labelledby="shared-workspace-sources-heading"
-      className="flex min-h-0 min-w-0 flex-col overflow-hidden border-r border-border bg-surface"
+      className="flex h-full min-h-0 min-w-0 flex-col overflow-y-auto border-r [overflow-wrap:anywhere] border-border bg-surface"
     >
       <div className="shrink-0 space-y-2 border-b border-border px-3 py-3">
-        <div className="flex min-w-0 items-center justify-between gap-2">
-          <div className="min-w-0">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 flex-1">
             <h2
               id="shared-workspace-sources-heading"
-              className="text-sm font-semibold"
+              className="text-body font-semibold"
             >
               {t("sharedWorkspace.sources", "Sources")}
             </h2>
-            <p className="text-xs text-text-muted">
+            <p className="text-caption text-text-muted">
               {t(
                 "sharedWorkspace.selectedCount",
                 "{{selected}} of {{total}} queryable sources selected",
@@ -79,7 +79,7 @@ export const SharedWorkspaceSourcesPane: React.FC<
               )}
             </p>
           </div>
-          <span className="inline-flex h-7 shrink-0 items-center rounded-full bg-surface2 px-2 text-xs text-text-muted">
+          <span className="inline-flex min-h-7 max-w-[45%] items-center rounded-full bg-surface2 px-2 text-caption text-text-muted">
             {summary?.processing
               ? t("sharedWorkspace.processingBadge", "{{count}} processing", {
                   count: summary.processing
@@ -89,7 +89,7 @@ export const SharedWorkspaceSourcesPane: React.FC<
         </div>
 
         {summary?.processing ? (
-          <p className="text-xs text-text-muted">
+          <p className="text-caption text-text-muted">
             {t(
               "sharedWorkspace.processing",
               "Shared sources are still processing. You can inspect available items while you wait."
@@ -98,7 +98,7 @@ export const SharedWorkspaceSourcesPane: React.FC<
         ) : null}
 
         {!canInspect && inspectReason ? (
-          <p role="status" className="text-xs text-warn">
+          <p role="status" className="text-caption text-warn">
             {inspectReason}
           </p>
         ) : null}
@@ -117,12 +117,12 @@ export const SharedWorkspaceSourcesPane: React.FC<
             value={state.sourceQuery.q ?? ""}
             disabled={!canInspect || selectionBusy}
             onChange={(event) => runQuery({ q: event.target.value, offset: 0 })}
-            className="h-9 w-full rounded-md border border-border bg-surface2 pl-8 pr-3 text-sm outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-focus"
+            className="h-10 w-full [@media(hover:none)]:min-h-11 rounded-lg border border-border bg-surface2 pl-8 pr-3 text-body outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-focus"
           />
         </label>
 
-        <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2">
-          <label className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="min-w-0 flex-[1_1_8rem]">
             <span className="sr-only">
               {t(
                 "sharedWorkspace.stateFilter",
@@ -139,7 +139,7 @@ export const SharedWorkspaceSourcesPane: React.FC<
               onChange={(event) =>
                 runQuery({ state: event.target.value || undefined, offset: 0 })
               }
-              className="h-9 w-full min-w-0 rounded-md border border-border bg-surface2 px-2 text-sm outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-focus"
+              className="h-10 w-full [@media(hover:none)]:min-h-11 min-w-0 rounded-lg border border-border bg-surface2 px-2 text-body outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-focus"
             >
               <option value="">{t("sharedWorkspace.allStates", "All states")}</option>
               <option value="ready">
@@ -155,7 +155,7 @@ export const SharedWorkspaceSourcesPane: React.FC<
             type="button"
             disabled={!canInspect || selectionBusy}
             onClick={controller.selectAllSources}
-            className="h-9 whitespace-nowrap rounded-md px-2 text-xs font-medium text-primary outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus"
+            className="min-h-10 min-w-10 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 rounded-lg px-2 text-caption font-medium text-primary outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus"
             aria-label={t(
               "sharedWorkspace.selectAll",
               "Select all queryable sources"
@@ -167,7 +167,7 @@ export const SharedWorkspaceSourcesPane: React.FC<
             type="button"
             disabled={!canInspect || selectionBusy}
             onClick={controller.clearSelectedSources}
-            className="h-9 whitespace-nowrap rounded-md px-2 text-xs font-medium text-text-muted outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus"
+            className="min-h-10 min-w-10 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 rounded-lg px-2 text-caption font-medium text-text-muted outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus"
             aria-label={t(
               "sharedWorkspace.clearSelected",
               "Clear selected sources"
@@ -178,7 +178,7 @@ export const SharedWorkspaceSourcesPane: React.FC<
         </div>
 
         {allScopeOverLimit ? (
-          <p className="text-xs text-warn">
+          <p className="text-caption text-warn">
             {t(
               "sharedWorkspace.scopeLimit",
               "Clear the selection, then choose up to 500 sources."
@@ -186,7 +186,7 @@ export const SharedWorkspaceSourcesPane: React.FC<
           </p>
         ) : null}
         {selectionBusy ? (
-          <p role="status" className="text-xs text-text-muted">
+          <p role="status" className="text-caption text-text-muted">
             {t(
               "sharedWorkspace.selectionPreparing",
               "Preparing complete source selection..."
@@ -194,7 +194,7 @@ export const SharedWorkspaceSourcesPane: React.FC<
           </p>
         ) : null}
         {state.errors.selection ? (
-          <p role="alert" className="text-xs text-danger">
+          <p role="alert" className="text-caption text-danger">
             {t(
               "sharedWorkspace.selectionUnavailable",
               "Couldn't load every queryable source. All queryable sources remain selected."
@@ -212,7 +212,7 @@ export const SharedWorkspaceSourcesPane: React.FC<
         ) : null}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-28 flex-1 overflow-y-auto [@media(max-height:520px)]:flex-none [@media(max-height:520px)]:overflow-visible">
         {page?.items.length ? (
           <ul
             className="divide-y divide-border"
@@ -226,9 +226,9 @@ export const SharedWorkspaceSourcesPane: React.FC<
               return (
                 <li
                   key={source.source_id}
-                  className="grid min-w-0 grid-cols-[2rem_minmax(0,1fr)] gap-1 px-2 py-2"
+                  className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-1 px-2 py-2"
                 >
-                  <label className="flex h-10 w-8 items-center justify-center">
+                  <label className="flex h-10 w-10 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 items-center justify-center">
                     <input
                       type="checkbox"
                       aria-label={t(
@@ -263,21 +263,21 @@ export const SharedWorkspaceSourcesPane: React.FC<
                     onClick={(event) =>
                       onPreview(source.source_id, undefined, event.currentTarget)
                     }
-                    className="flex min-h-10 min-w-0 items-start gap-2 rounded-md px-1.5 py-1 text-left outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
+                    className="flex min-h-10 min-w-0 [@media(hover:none)]:min-h-11 items-start gap-2 rounded-lg px-1.5 py-1 text-left outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <FileText
                       className="mt-0.5 h-4 w-4 shrink-0 text-text-subtle"
                       aria-hidden="true"
                     />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium">
+                      <span className="block truncate text-body font-medium">
                         {source.title ||
                           t("sharedWorkspace.untitled", "Untitled source")}
                       </span>
-                      <span className="flex min-w-0 items-center gap-1.5 text-xs text-text-muted">
+                      <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-caption text-text-muted">
                         <span className="truncate">{source.source_type}</span>
                         {!source.retrieval_ready ? (
-                          <span className="shrink-0 text-warn">
+                          <span className="min-w-0 text-warn">
                             {reasonLabel(source)}
                           </span>
                         ) : null}
@@ -289,7 +289,7 @@ export const SharedWorkspaceSourcesPane: React.FC<
             })}
           </ul>
         ) : (
-          <p className="p-4 text-sm text-text-muted">
+          <p className="p-4 text-body text-text-muted">
             {t(
               "sharedWorkspace.empty",
               "This workspace has no shared sources yet."
@@ -298,8 +298,8 @@ export const SharedWorkspaceSourcesPane: React.FC<
         )}
       </div>
 
-      <div className="flex h-11 shrink-0 items-center justify-between border-t border-border px-3">
-        <span className="text-xs text-text-muted">
+      <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between border-t border-border px-3">
+        <span className="text-caption text-text-muted">
           {page
             ? t("sharedWorkspace.sourceRange", "{{start}}-{{end}} of {{total}}", {
                 start: page.pagination.total ? page.pagination.offset + 1 : 0,
@@ -336,7 +336,7 @@ export const SharedWorkspaceSourcesPane: React.FC<
                   )
                 })
               }
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-40"
+              className="inline-flex h-10 w-10 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 items-center justify-center rounded-lg outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-40"
             >
               <ChevronLeft className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -358,7 +358,7 @@ export const SharedWorkspaceSourcesPane: React.FC<
                     (page?.pagination.limit ?? state.sourceQuery.limit)
                 })
               }
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-40"
+              className="inline-flex h-10 w-10 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 items-center justify-center rounded-lg outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-40"
             >
               <ChevronRight className="h-4 w-4" aria-hidden="true" />
             </button>

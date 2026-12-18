@@ -45,7 +45,7 @@ export const SharedWorkspaceHeader: React.FC<SharedWorkspaceHeaderProps> = ({
         <Link
           to="/shared"
           aria-label={t("sharedWorkspace.back", "Back to Shared with me")}
-          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-text-muted outline-none transition-colors hover:bg-surface2 hover:text-text focus-visible:ring-2 focus-visible:ring-focus sm:h-9 sm:w-9"
+          className="inline-flex h-10 w-10 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 shrink-0 items-center justify-center rounded-lg text-text-muted outline-none transition-colors hover:bg-surface2 hover:text-text focus-visible:ring-2 focus-visible:ring-focus"
         >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
         </Link>
@@ -54,11 +54,11 @@ export const SharedWorkspaceHeader: React.FC<SharedWorkspaceHeaderProps> = ({
         <h1
           ref={headingRef}
           tabIndex={-1}
-          className="truncate text-base font-semibold leading-5 outline-none focus-visible:ring-2 focus-visible:ring-focus sm:text-lg"
+          className="truncate text-base font-semibold leading-5 outline-none focus-visible:ring-2 focus-visible:ring-focus sm:text-xl"
         >
           {bootstrap.workspace.name}
         </h1>
-        <p className="truncate text-xs text-text-muted">
+        <p className="truncate text-caption text-text-muted">
           <span>
             {t("sharedWorkspace.sharedBy", "Shared by {{owner}}", {
               owner: bootstrap.share.owner_display_name
@@ -88,7 +88,7 @@ export const SharedWorkspaceHeader: React.FC<SharedWorkspaceHeaderProps> = ({
             "Access tier: {{tier}}",
             { tier: accessTier }
           )}
-          className="inline-flex h-8 max-w-32 shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface2 px-2.5 text-xs font-medium text-text-muted outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="inline-flex h-8 max-w-32 shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface2 px-2.5 text-caption font-medium text-text-muted outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
           <span className="truncate">{accessTier}</span>

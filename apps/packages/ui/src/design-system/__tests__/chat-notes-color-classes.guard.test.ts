@@ -26,6 +26,7 @@ const sharedRoots = [
   "components/Chat", "components/Timeline", "components/Notes", "components/Sidepanel/Chat",
   "components/Option/Playground", "components/Option/ChatWorkspace",
   "components/Option/ResearchWorkspace/ChatPane",
+  "components/Option/ResearchWorkspace/SharedResearchWorkspace",
   "components/Common/Playground", "components/Common/ChatSidebar",
   "components/Common/NotesDock", "components/Common/PromptAssist", "components/Common/RecipeCard",
   "components/Common/PersonaBuddy", "components/Layouts", "components/Sidepanel/Notes",
@@ -79,8 +80,6 @@ const sharedFiles = withCommonComponents([
   "packages/ui/src/components/Option/Sidebar.tsx",
   "packages/ui/src/components/ui/feedback/EmptyState.tsx",
   "packages/ui/src/components/Option/ResearchWorkspace/SourcesPane/WorkspaceSourcePreview.tsx",
-  "packages/ui/src/components/Option/ResearchWorkspace/SharedResearchWorkspace/SharedWorkspaceChatPane.tsx",
-  "packages/ui/src/components/Option/ResearchWorkspace/SharedResearchWorkspace/SharedWorkspaceSafeMarkdown.tsx",
   "packages/ui/src/entries/shared/AppShell.tsx",
   ...["option-notes", "option-chat", "option-chat-workspace", "option-quick-chat-popout", "sidepanel-chat"]
     .map(route => "packages/ui/src/routes/" + route + ".tsx")
