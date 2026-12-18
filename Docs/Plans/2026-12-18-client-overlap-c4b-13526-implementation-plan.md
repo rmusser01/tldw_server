@@ -32,13 +32,28 @@ then holds three names: `getCharacter`, `createChatCompletion`, `listChatMessage
 to before (69 lines); the services tree gives the same results as on the commit below, less the
 base variants of the image-artifact cases; both WebUI typechecks pass.
 **Tests**: the guard, the typecheck diff, `bunx vitest run src/services`, the WebUI typechecks.
-**Status**: Not Started.
+**Status**: Complete.
+
+- 32 members removed by parser: `TldwApiClient.ts` goes from 3,958 lines to 3,319. The inventory
+  holds three names.
+- Three test files follow. Besides the image-artifact suite named above, `TldwApiClient.request-scope.test.ts`
+  had two cases that ran through both classes (conversation lookup; streaming with a frozen
+  payload), and `tldw-api-client.rag-query-length.test.ts` called `ragSearchStream` on a base
+  instance. Each now goes through the one implementation.
+- The ownership guard with the three tests that switch on the base copy, and the two touched
+  client suites: 311 tests in 6 files.
+- Shared UI typecheck: 69 error lines before and after, sorted lists identical. A first run
+  showed one new error, the `ragSearchStream` case, before that file was changed.
+- `bunx vitest run src/services`: 356 files, 7,770 tests, 7,767 pass; before, 7,775 tests, 7,772
+  pass. The five missing are base variants: three in the image-artifact suite, two in
+  request-scope. The 3 failures are the same three on both runs.
+- WebUI typecheck and the strict typecheck: 0 errors each.
 
 ## Stage 2 — State what is left
 **Goal**: A note on the task: the three that stay and why, and that the overlap program is
 otherwise complete.
 **Success Criteria**: the note is on TASK-13526.
-**Status**: Not Started.
+**Status**: Complete. On TASK-13526, in the result note for this batch.
 
 ## Out of scope
 - Rewriting the three `adapter` tests and lifting the `createChatCompletion` carve-out. That

@@ -21,43 +21,10 @@ export const TRANSITIONAL_DOMAIN_OVERLAPS = {
     "getCharacter"
   ],
   "collections": [],
-  "media": [
-    "createImageArtifact",
-    "getMediaDetails",
-    "listMedia",
-    "listMediaIngestJobs",
-    "searchMedia",
-    "translate"
-  ],
+  "media": [],
   "chat-rag": [
-    "addChatMessage",
-    "appendRoleplayResumeInput",
-    "attachWorldBookToCharacter",
-    "completeCharacterChatTurn",
-    "createChat",
     "createChatCompletion",
-    "createConversationShareLink",
-    "deleteChat",
-    "dictionaryActivity",
-    "dictionaryVersions",
-    "getChat",
-    "getChatLorebookDiagnostics",
-    "getChatSettings",
-    "importChatbook",
-    "listChatMessages",
-    "listChats",
-    "listConversationShareLinks",
-    "listDictionaryEntries",
-    "ragSearchStream",
-    "reorderDictionaryEntries",
-    "restoreChat",
-    "revokeConversationShareLink",
-    "streamCharacterChatCompletion",
-    "streamChatCompletion",
-    "streamCompleteChat",
-    "updateChat",
-    "updateChatSettings",
-    "updateWorldBook"
+    "listChatMessages"
   ]
 } as const
 /**
