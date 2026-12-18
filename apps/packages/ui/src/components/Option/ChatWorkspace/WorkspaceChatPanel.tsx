@@ -1,6 +1,8 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { ChatReplyAnnouncerProvider } from "@/components/Common/Playground/ChatReplyAnnouncer"
+import { ScrollToLatestButton } from "@/components/Common/ScrollToLatestButton"
+import { useSmartScroll } from "@/hooks/useSmartScroll"
 import { useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
 import { ChatTranscriptLog } from "@/components/Common/ChatTranscriptLog"
 import { X } from "lucide-react"
@@ -312,6 +314,14 @@ export const WorkspaceChatPanel = ({
     serverChatLoadRecovery
   } = chat
   const transcriptId = useTranscriptSkipTarget(messages.length > 0)
+  const {
+    containerRef, pauseAutoScroll, autoScrollToBottom, isAutoScrollToBottom, hasUnseenMessages
+  } = useSmartScroll(messages, Boolean(streaming), 1, { pinOnContentResize: true })
+  const returnToLatest = () => {
+    // Move focus before the button disappears. Focusing the log pauses following.
+    containerRef.current?.querySelector<HTMLElement>(':scope > [role="log"]')?.focus({ preventScroll: true })
+    autoScrollToBottom()
+  }
   const checkpoint = useWorkspaceChatCheckpoint({
     workspaceId: normalizedWorkspaceId, workspaceReady, draft, setDraft: writeDraft, chat
   })
@@ -789,19 +799,31 @@ export const WorkspaceChatPanel = ({
       aria-label="Chat workspace panel"
       className="flex h-full min-h-0 flex-col bg-bg text-text"
     >
-      <div className="shrink-0 border-b border-border px-4 py-3">
-        <h2 className="text-sm font-semibold">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-3">
+        <h2 className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">
           {transcriptLabel}
         </h2>
+        {!isAutoScrollToBottom && messages.length > 0 && (
+          <ScrollToLatestButton
+            className="min-w-8"
+            onClick={returnToLatest}
+            replyInProgress={streaming}
+            hasUnseenMessages={hasUnseenMessages}
+          />
+        )}
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3 [&>*]:shrink-0">
+      <div
+        ref={containerRef}
+        onFocusCapture={pauseAutoScroll}
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3 [&>*]:shrink-0">
         {checkpoint.controller ? (
           <HistorySelectionReview selection={checkpoint.controller} onReprepareRecovery={reprepareRecovery} />
         ) : null}
         <ChatReplyAnnouncerProvider>
           <ChatTranscriptLog
             id={transcriptId}
+            preserveScroll
             label={transcriptLabel}
             messages={messages}
             isStreaming={Boolean(streaming)}

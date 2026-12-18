@@ -314,6 +314,53 @@ describe("WorkspaceChatPanel", () => {
     expect(skip).not.toBeInTheDocument()
   })
 
+  it("follows the outer viewport until keyboard reading, then resumes on explicit return", async () => {
+    const i18n = createInstance()
+    await i18n.init({ lng: "en", resources: {} })
+    const panel = () => (
+      <I18nextProvider i18n={i18n}>
+        <WorkspaceChatPanel workspaceId="workspace-1" stagedSources={[]}
+          backendAvailable onClearStagedSources={vi.fn()} />
+      </I18nextProvider>
+    )
+    const { rerender } = render(panel())
+    const log = screen.getByRole("log")
+    const viewport = log.closest<HTMLElement>(".overflow-y-auto")!
+    Object.defineProperties(viewport, {
+      scrollHeight: { value: 1500 },
+      clientHeight: { value: 400 }
+    })
+    viewport.scrollTo = vi.fn()
+    log.scrollTo = vi.fn()
+    chatHookState.value.messages = [
+      { id: "question", isBot: false, role: "user", message: "Question" },
+      { id: "answer", isBot: true, role: "assistant", message: "Partial" }
+    ] as UseMessageOptionState["messages"]
+    chatHookState.value.streaming = true
+    rerender(panel())
+    await waitFor(() => expect(viewport.scrollTo).toHaveBeenCalledWith({ top: 1500, behavior: "auto" }))
+    expect(log.scrollTo).not.toHaveBeenCalled()
+
+    act(() => log.focus())
+    fireEvent.keyDown(log, { key: "ArrowDown", altKey: true })
+    const first = screen.getAllByRole("article")[0]
+    expect(first).toHaveFocus()
+    expect(screen.getByRole("button", { name: /Reply in progress, scroll/ })).toBeVisible()
+    vi.mocked(viewport.scrollTo).mockClear()
+    chatHookState.value.messages = chatHookState.value.messages.map(message =>
+      message.id === "answer" ? { ...message, message: "Completed" } : message
+    )
+    chatHookState.value.streaming = false
+    rerender(panel())
+    const latest = screen.getByRole("button", { name: /New messages below, scroll/ })
+    expect(first).toHaveFocus()
+    expect(viewport.scrollTo).not.toHaveBeenCalled()
+    latest.focus()
+    fireEvent.click(latest)
+    expect(log).toHaveFocus()
+    expect(viewport.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 1500 }))
+  })
+
   it("forwards the active reply variant and heading offset to workspace transcript messages", () => {
     chatHookState.value.messages = [{
       id: "assistant-heading", isBot: true, role: "assistant", message: "# Model response", activeVariantIndex: 2
