@@ -32,6 +32,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_endpoint_sqlite impor
     test_lock_holds_when_mail_fails,
 )
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_enforcement_sqlite import (  # noqa: F401 - collected here
+    test_household_invite_answers_registration_refusals_as_register_does,
     test_impersonation_token_minted_before_a_take_back_completed_is_refused,
     test_registration_and_magic_link_refuse_an_address_another_account_just_released,
     test_virtual_key_minted_by_a_request_checked_before_a_take_back_is_refused,
