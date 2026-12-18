@@ -140,6 +140,7 @@ class VectorStoreFactory:
                 "user": pg_cfg.get("user", "postgres"),
                 "password": pg_cfg.get("password", ""),
                 "sslmode": pg_cfg.get("sslmode", "prefer"),
+                "hnsw_ef_search": pg_cfg.get("hnsw_ef_search", 64),
                 # Optional DSN override
                 "dsn": pg_cfg.get("dsn"),
             }
