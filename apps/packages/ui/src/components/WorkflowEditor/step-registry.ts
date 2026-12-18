@@ -100,9 +100,10 @@ export const BASE_STEP_REGISTRY: StepRegistry = {
 
   prompt: {
     type: "prompt",
-    label: "LLM Prompt",
-    description: "Generate text using a language model with templated prompts",
-    category: "ai",
+    label: "Prompt Template",
+    description:
+      "Fill in a text template from the inputs and earlier steps. It does not call a model.",
+    category: "text",
     icon: "MessageSquare",
     color: "bg-purple-500",
     inputs: [
@@ -113,41 +114,10 @@ export const BASE_STEP_REGISTRY: StepRegistry = {
     ],
     configSchema: [
       {
-        key: "model",
-        type: "model-picker",
-        label: "Model",
-        description: "Select the AI model to use",
-        required: true
-      },
-      {
-        key: "systemPrompt",
-        type: "textarea",
-        label: "System Prompt",
-        description: "Instructions for the AI model",
-        default: "You are a helpful assistant."
-      },
-      {
-        key: "userPromptTemplate",
+        key: "template",
         type: "template-editor",
-        label: "User Prompt Template",
-        description: "Template for the user message. Use {{variable}} for placeholders.",
+        label: "Template",
         required: true
-      },
-      {
-        key: "temperature",
-        type: "number",
-        label: "Temperature",
-        description: "Controls randomness (0-2)",
-        default: 0.7,
-        validation: { min: 0, max: 2 }
-      },
-      {
-        key: "maxTokens",
-        type: "number",
-        label: "Max Tokens",
-        description: "Maximum tokens to generate",
-        default: 1024,
-        validation: { min: 1, max: 128000 }
       }
     ]
   },
@@ -1141,7 +1111,7 @@ const CATEGORY_COLOR_CLASSES: Record<StepCategory, string> = {
 
 export const CATEGORY_OVERRIDES: Record<string, StepCategory> = {
   // AI & LLM (22 types)
-  prompt: "ai",
+  prompt: "text",
   llm: "ai",
   llm_with_tools: "ai",
   llm_compare: "ai",
@@ -1565,7 +1535,10 @@ export const getAllSteps = (
 ): StepTypeMetadata[] => Object.values(registry)
 
 /** Step types kept out of the palette though saved canvases may still use them. */
-export const PALETTE_HIDDEN_STEP_TYPES: ReadonlySet<string> = new Set<string>()
+export const PALETTE_HIDDEN_STEP_TYPES: ReadonlySet<string> = new Set<string>([
+  // duplicates wait_for_human; the engine runs both the same way
+  "wait_for_approval"
+])
 
 /** True when the canvas can wire the step between Start and End and save it. */
 export const isPaletteStep = (step: StepTypeMetadata): boolean =>

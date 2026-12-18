@@ -260,12 +260,7 @@ export interface BaseStepData {
 export interface PromptStepData extends BaseStepData {
   stepType: "prompt"
   config: {
-    model?: string
-    systemPrompt?: string
-    userPromptTemplate?: string
-    temperature?: number
-    maxTokens?: number
-    stopSequences?: string[]
+    template?: string
   }
 }
 

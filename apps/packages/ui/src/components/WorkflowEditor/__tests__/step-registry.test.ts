@@ -61,7 +61,6 @@ const BACKEND_STEP_TYPES = loadBackendStepTypes()
 // Expected frontend categorization map (must track backend registry)
 const ALL_STEP_TYPES: Record<StepCategory, string[]> = {
   ai: [
-    "prompt",
     "llm",
     "llm_with_tools",
     "llm_compare",
@@ -111,6 +110,7 @@ const ALL_STEP_TYPES: Record<StepCategory, string[]> = {
     "document_diff"
   ],
   text: [
+    "prompt",
     "json_transform",
     "json_validate",
     "csv_to_json",
@@ -506,8 +506,23 @@ describe("palette", () => {
     }
   })
 
+  it("wait_for_approval is not offered", () => {
+    expect(paletteSteps.map((s) => s.type)).not.toContain("wait_for_approval")
+    expect(getStepMetadata("wait_for_approval", registry)?.type).toBe("wait_for_approval")
+  })
+
   it("keeps hidden steps resolvable for saved canvases", () => {
     expect(getStepMetadata("branch", registry)?.label).toBe("Branch")
     expect(getStepMetadata("retry", registry)?.outputs.length).toBeGreaterThan(0)
+  })
+})
+
+describe("prompt step", () => {
+  it("prompt is a text template, not an LLM call", () => {
+    const built = buildStepRegistry([{ name: "prompt" }])
+    expect(BASE_STEP_REGISTRY.prompt.label).toBe("Prompt Template")
+    expect(BASE_STEP_REGISTRY.prompt.category).toBe("text")
+    expect(built.prompt.category).toBe("text")
+    expect(BASE_STEP_REGISTRY.prompt.configSchema.map((f) => f.key)).toEqual(["template"])
   })
 })

@@ -52,6 +52,7 @@ import type {
 import {
   BASE_STEP_REGISTRY,
   buildStepRegistry,
+  getStepMetadata,
   humanizeStepType,
   type StepRegistry
 } from "@/components/WorkflowEditor/step-registry"
@@ -314,26 +315,12 @@ const initialState = {
 const generateId = () =>
   `node-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
 
-const createDefaultStepData = (type: WorkflowStepType): WorkflowNodeData => {
-  const labels: Record<string, string> = {
-    prompt: "LLM Prompt",
-    rag_search: "RAG Search",
-    media_ingest: "Media Ingest",
-    branch: "Branch",
-    map: "Map",
-    wait_for_human: "Human Approval",
-    wait_for_approval: "Approval",
-    webhook: "Webhook",
-    tts: "Text to Speech",
-    stt_transcribe: "Transcribe",
-    delay: "Delay",
-    log: "Log",
-    start: "Start",
-    end: "End"
-  }
-
+const createDefaultStepData = (
+  type: WorkflowStepType,
+  registry: StepRegistry
+): WorkflowNodeData => {
   return {
-    label: labels[type] || humanizeStepType(String(type)),
+    label: getStepMetadata(type, registry)?.label ?? humanizeStepType(String(type)),
     stepType: type,
     config: {},
     isExpanded: false
@@ -435,7 +422,7 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
 
     addNode: ({ type, position, data }) => {
       const id = generateId()
-      const defaultData = createDefaultStepData(type)
+      const defaultData = createDefaultStepData(type, get().stepRegistry)
       const newNode: WorkflowNode = {
         id,
         type,
@@ -585,14 +572,14 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
         id: generateId(),
         type: "start",
         position: { x: 100, y: 200 },
-        data: createDefaultStepData("start")
+        data: createDefaultStepData("start", get().stepRegistry)
       }
 
       const endNode: WorkflowNode = {
         id: generateId(),
         type: "end",
         position: { x: 500, y: 200 },
-        data: createDefaultStepData("end")
+        data: createDefaultStepData("end", get().stepRegistry)
       }
 
       set({

@@ -18,6 +18,7 @@
  */
 import { beforeEach, describe, expect, it } from "vitest"
 import { useWorkflowEditorStore } from "../workflow-editor"
+import { getStepMetadata } from "@/components/WorkflowEditor/step-registry"
 import type { WorkflowEdge, WorkflowNode } from "@/types/workflow-editor"
 
 const makeNode = (overrides: Partial<WorkflowNode> = {}): WorkflowNode =>
@@ -135,5 +136,17 @@ describe("workflow-editor history cloning (structuredClone)", () => {
     // Symbol-keyed properties are skipped (not cloned), matching the old
     // JSON.stringify behavior; the DOM element under them is never visited.
     expect((entry.nodes[0] as Record<symbol, unknown>)[internals]).toBeUndefined()
+  })
+})
+
+describe("addNode labels", () => {
+  it("a new node takes its label from the step registry", () => {
+    for (const type of ["prompt", "tts", "wait_for_human"]) {
+      useWorkflowEditorStore.setState({ nodes: [], edges: [] })
+      const { stepRegistry, addNode } = useWorkflowEditorStore.getState()
+      const id = addNode({ type, position: { x: 0, y: 0 } })
+      const node = useWorkflowEditorStore.getState().nodes.find((n) => n.id === id)
+      expect(node?.data.label).toBe(getStepMetadata(type, stepRegistry)?.label)
+    }
   })
 })
