@@ -4,9 +4,11 @@ import io
 import sys
 import weakref
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier, Event
 from types import ModuleType, SimpleNamespace
 
+import pymupdf
 import pytest
 
 from tldw_Server_API.app.core.Ingestion_Media_Processing.VLM.backends.docling_vlm import DoclingVLMBackend
@@ -25,6 +27,16 @@ def _detector(name: str | None = HF) -> HFTableTransformerBackend:
     backend = get_backend(name)
     assert isinstance(backend, HFTableTransformerBackend)
     return backend
+
+
+def _document(tmp_path: Path, pages: int) -> str:
+    """Build a real PDF so page-limit checks run before the fake converter."""
+    path = tmp_path / f"{pages}.pdf"
+    with pymupdf.open() as document:
+        for _ in range(pages):
+            document.new_page()
+        document.save(path)
+    return str(path)
 
 
 def _converter() -> DoclingVLMBackend:
@@ -92,7 +104,9 @@ def providers(monkeypatch):
             state.converters.append(weakref.ref(self))
 
         def convert(self, path):
-            return SimpleNamespace(document=SimpleNamespace(tables=[SimpleNamespace(page=int(path))]))
+            with pymupdf.open(path) as document:
+                table = SimpleNamespace(page=len(document))
+            return SimpleNamespace(document=SimpleNamespace(tables=[table]))
 
     class Transformers(ModuleType):
         AutoImageProcessor = Processor
@@ -156,13 +170,17 @@ def test_concurrent_first_use_serializes_inference_and_preserves_page_context(pr
     assert len(providers.processors) == len(providers.models) == 1
 
 
-def test_docling_reuses_converter_but_keeps_documents_separate(providers):
+def test_docling_reuses_converter_but_keeps_documents_separate(providers, tmp_path):
     assert list_backends()["docling"]["available"]
     assert list_backends()[HF]["available"]
     assert not (providers.models or providers.processors or providers.converters)
     for page in (1, 2):
-        result = _converter().process_pdf(str(page))
+        result = _converter().process_pdf(_document(tmp_path, page))
         assert result.detections[0].metadata["page"] == page
+    limited = _converter().process_pdf(_document(tmp_path, 3), max_pages=1)
+    assert limited.detections[0].metadata["page"] == 1
+    assert limited.extra["pages_scanned"] == 1
+    assert limited.extra["complete"] is False
     assert len(providers.converters) == 1
 
 
@@ -177,6 +195,28 @@ def test_failure_releases_partial_load_and_same_adapter_can_retry(providers):
     _detector(None).process_image(providers.png)
     assert len(providers.processors) == 2
     assert len(providers.models) == 1
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_detector_passes_configured_revision_to_processor_and_model(monkeypatch, providers, fallback):
+    """The same operator-selected revision must reach either model and its processor."""
+    transformers = sys.modules["transformers"]
+    if fallback:
+        monkeypatch.delattr(type(transformers), "TableTransformerForObjectDetection")
+    processor = transformers.AutoImageProcessor
+    load = processor.from_pretrained
+    revisions = []
+
+    def record(name, *, revision):
+        revisions.append((name, revision))
+        return load(name, revision=revision)
+
+    monkeypatch.setattr(processor, "from_pretrained", staticmethod(record))
+    revision = "a" * 40
+    backend = HFTableTransformerBackend("test-model", revision=revision)
+    backend.process_image(providers.png)
+    assert revisions == [("test-model", revision)]
+    assert providers.calls == [(("test-model", revision), 0.9)]
 
 
 def test_effective_configuration_and_idle_lru_eviction(monkeypatch, providers):
@@ -221,13 +261,13 @@ def test_eviction_skips_model_in_use(monkeypatch, providers):
 
 
 @pytest.mark.asyncio
-async def test_shutdown_releases_loaded_resources_even_with_live_adapters(providers):
+async def test_shutdown_releases_loaded_resources_even_with_live_adapters(providers, tmp_path):
     from tldw_Server_API.app.services.shutdown_resource_cleanup import _shutdown_vlm_resources
 
     detector = _detector()
     converter = _converter()
     detector.process_image(providers.png)
-    converter.process_pdf("1")
+    converter.process_pdf(_document(tmp_path, 1))
     assert providers.models[0]() is not None and providers.converters[0]() is not None
     await _shutdown_vlm_resources(guard_exceptions=(RuntimeError,))
     assert providers.models[0]() is providers.processors[0]() is providers.converters[0]() is None

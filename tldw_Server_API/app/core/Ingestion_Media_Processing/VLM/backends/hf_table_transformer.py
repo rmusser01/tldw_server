@@ -70,17 +70,18 @@ class _Detector:
         self._id2label: dict[int, str] = {}
         from transformers import AutoImageProcessor
 
-        self._processor = AutoImageProcessor.from_pretrained(model_name, revision=revision)
+        # As before, the operator selects the revision for the processor and both model loaders.
+        self._processor = AutoImageProcessor.from_pretrained(model_name, revision=revision)  # nosec B615
 
         # Prefer the specific TableTransformerForObjectDetection class when available
         try:
             from transformers import TableTransformerForObjectDetection
 
-            self._model = TableTransformerForObjectDetection.from_pretrained(model_name, revision=revision)
+            self._model = TableTransformerForObjectDetection.from_pretrained(model_name, revision=revision)  # nosec B615
         except (ImportError, OSError, RuntimeError, TypeError, ValueError):
             from transformers import AutoModelForObjectDetection  # fallback
 
-            self._model = AutoModelForObjectDetection.from_pretrained(model_name, revision=revision)
+            self._model = AutoModelForObjectDetection.from_pretrained(model_name, revision=revision)  # nosec B615
 
         try:
             # Populate id2label mapping when present
