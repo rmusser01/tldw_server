@@ -1287,6 +1287,7 @@ class PersonaConnectionTestResponse(BaseModel):
     timeout_ms: int
     status_code: int | None = None
     body_preview: Any = None
+    body_preview_truncated: bool = Field(default=False, description="Response exceeded the 4096-byte preview limit")
     latency_ms: int | None = None
     error: str | None = None
 
