@@ -1,3 +1,4 @@
+import { untitledNoteLabel } from '../note-labels'
 import { isDefinitiveWriteRejection, isNotesProvenancePolicyUnavailable, NOTES_PROVENANCE_UNAVAILABLE_MESSAGE } from "@/services/tldw/api-error"
 import {
   type KnowledgeNoteHead,
@@ -944,7 +945,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     try {
       const d = await bgRequest<any>({ ...ownedRequest, path: noteResourcePath(id) as any, method: 'GET' as any })
       if (!isCurrent() || !hasOriginalDraft()) return false
-      const loadedTitle = String(d?.title || `Note ${id}`)
+      const loadedTitle = String(d?.title ?? "").trim() || untitledNoteLabel(t)
       const documentTitle = String(d?.title || '')
       const documentContent = stripKnowledgeNoteProvenance(String(d?.content || ''))
       const documentKeywords = extractKeywords(d)

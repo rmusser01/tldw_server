@@ -1,3 +1,4 @@
+import { noteLabelsById, untitledNoteLabel } from './note-labels'
 import React from "react"
 import { MetaText } from "@/components/Common/MetaText"
 import { Button, Input, Select, Spin, Typography } from "antd"
@@ -99,15 +100,15 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
     }
   }, [noteSearch])
 
+  const untitled = untitledNoteLabel(t)
   const targetNoteOptions = React.useMemo(() => {
-    const rows = searchedNotes ?? notes.map((n) => ({ id: String(n.id), title: n.title || `Note ${n.id}` }))
-    const options = rows.map((row) => ({ value: String(row.id), label: row.title || `Note ${row.id}` }))
-    if (newTaskNoteId && !options.some((option) => option.value === newTaskNoteId)) {
-      const known = notes.find((n) => String(n.id) === newTaskNoteId)
-      options.unshift({ value: newTaskNoteId, label: newTaskNoteLabel || known?.title || `Note ${newTaskNoteId}` })
+    const rows = [...(searchedNotes ?? notes)]
+    if (newTaskNoteId && !rows.some(row => String(row.id) === newTaskNoteId)) {
+      const known = notes.find(note => String(note.id) === newTaskNoteId)
+      rows.unshift({ id: newTaskNoteId, title: newTaskNoteLabel || known?.title || "" })
     }
-    return options
-  }, [newTaskNoteId, newTaskNoteLabel, notes, searchedNotes])
+    return Array.from(noteLabelsById(rows, untitled), ([value, label]) => ({ value, label }))
+  }, [newTaskNoteId, newTaskNoteLabel, notes, searchedNotes, untitled])
 
   const tasksQuery = useQuery({
     queryKey: ["notes-global-tasks", statusFilter, projectionFilter, taskLimit],
@@ -474,6 +475,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                   setNewTaskNoteLabel(String((option as { label?: unknown } | undefined)?.label ?? ""))
                   setNoteSearch("")
                 }}
+                virtual={false}
                 options={targetNoteOptions}
                 data-testid="notes-tasks-create-note-select"
               />
@@ -669,7 +671,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                               }}
                               className="inline-flex min-h-7 max-w-full items-center gap-1 text-start text-control text-primary hover:underline"
                             >
-                              <span className="min-w-0 break-words">{task.note?.title || `Note ${task.note_id}`}</span>
+                              <span className="min-w-0 break-words">{task.note?.title?.trim() || untitled}</span>
                               <ExternalLink className="h-3 w-3 shrink-0" />
                             </button>
                             {task.metadata?.due_date && (

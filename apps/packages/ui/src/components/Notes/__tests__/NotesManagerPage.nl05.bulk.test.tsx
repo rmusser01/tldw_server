@@ -347,6 +347,31 @@ describe("NotesManagerPage NL-05 bulk runs", () => {
     expect(mockConfirmDanger).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ["Beta", "Untitled note"],
+    ["  ", "Untitled note (1)"]
+  ])("keeps internal IDs out of the warning and retry list alongside %j", async (otherTitle, label) => {
+    mockPromptBulkAddTags.mockResolvedValue(["research"])
+    serve((_request, path, method) => {
+      if (path.startsWith("/api/v1/notes/?")) {
+        return { items: [{ ...ACTIVE_NOTES[0], title: "" }, { ...ACTIVE_NOTES[1], title: otherTitle }], pagination: { total: 2 } }
+      }
+      if (method !== "PUT") return undefined
+      if (noteIdOf(path) === "n1" && callsTo("PUT", "n1").length === 1) throw new Error("server unavailable")
+      return { id: noteIdOf(path), version: 2, keywords: ["research"] }
+    })
+    renderPage()
+    await selectRows("n1", "n2")
+    fireEvent.click(screen.getByTestId("notes-bulk-assign-keywords"))
+    const failures = await screen.findByTestId("notes-bulk-failures")
+    expect(within(failures).getByText(label)).toBeInTheDocument()
+    expect(mockMessageWarning).toHaveBeenCalledWith(expect.stringContaining('for "' + label + '"'))
+    fireEvent.click(within(failures).getByTestId("notes-bulk-retry"))
+    await waitFor(() => expect(screen.queryByTestId("notes-bulk-failures")).toBeNull())
+    expect(callsTo("PUT", "n1")).toHaveLength(2)
+    expect(callsTo("PUT", "n2")).toHaveLength(1)
+  })
+
   it("retries failed tag additions with the same tags, without asking again", async () => {
     mockPromptBulkAddTags.mockResolvedValue(["research"])
     let failAlpha = true

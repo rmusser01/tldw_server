@@ -18,6 +18,14 @@ describe('NotesSidebar Collection view (NL-13)', () => {
     localStorage.clear()
   })
   afterEach(cleanup)
+  it('names a blank collection card without exposing its ID', () => {
+    render(<NotesSidebar {...buildNotesSidebarProps({
+      listViewMode: 'moodboard', moodboards: [collection], selectedMoodboardId: 7,
+      selectedMoodboard: collection, total: 1, filteredCount: 1,
+      visibleNotes: [{ id: 'internal', title: '' }]
+    })} />)
+    expect(screen.getByTestId('notes-moodboard-card-internal')).toHaveAccessibleName('Untitled note')
+  })
   it('shows the whole cover initial without repeating it in the accessible name', () => {
     const title = '👩🏽‍💻 Research'
     render(<NotesSidebar {...buildNotesSidebarProps({

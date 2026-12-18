@@ -1,3 +1,4 @@
+import { noteLabelsById, untitledNoteLabel } from './note-labels'
 import React from 'react'
 import { Button, Spin } from 'antd'
 import { useTranslation } from 'react-i18next'
@@ -39,8 +40,6 @@ const fill = (text: string, values: Record<string, string | number>) =>
 // failures show there, not in Trash.
 const actionMode = (action: NotesBulkAction): 'active' | 'trash' => (action === 'restore' ? 'trash' : 'active')
 
-const noteLabel = (note: { id: string | number; title?: string | null }) => note.title || `Note ${note.id}`
-
 /**
  * The sticky bar under the notes list: the selection, its actions, a running
  * action's n/N progress, and the notes the last action could not change, with
@@ -62,6 +61,8 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
   const announce = useAnnounce()
   const progress = run?.progress ?? null
   const failures = run?.failures && actionMode(run.failures.action) === listMode ? run.failures : null
+  const untitled = untitledNoteLabel(t)
+  const failureLabels = React.useMemo(() => noteLabelsById(failures?.notes ?? [], untitled), [failures, untitled])
   const running = progress != null
   // Actions wait while "Select all matching" is still reading the matches.
   const actionsLocked = running || Boolean(selection?.selectingAllMatching)
@@ -280,7 +281,7 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
           <ul className="mt-0.5 flex flex-wrap gap-x-2 text-text-muted">
             {failures.notes.slice(0, MAX_LISTED_FAILURES).map((note) => (
               <li key={String(note.id)} className="max-w-full truncate">
-                {noteLabel(note)}
+                {failureLabels.get(String(note.id)) ?? untitled}
               </li>
             ))}
             {failures.notes.length > MAX_LISTED_FAILURES && (

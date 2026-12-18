@@ -1,3 +1,4 @@
+import { noteLabelsById, untitledNoteLabel } from './note-labels'
 import { WorkspaceFilterChips } from '@/components/Common/WorkspaceFilterChips'
 import React from 'react'
 import { stripKnowledgeNoteProvenance } from '@/utils/knowledge-note-provenance'
@@ -392,6 +393,13 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   onOpenHealth,
 }) => {
   const { t } = useTranslation(['option', 'common'])
+  const untitled = untitledNoteLabel(t)
+  const labels = React.useMemo(() => noteLabelsById(
+    listViewMode === 'timeline' ? timelineSections.flatMap(section => section.notes) :
+      listViewMode === 'moodboard' ? visibleNotes : [],
+    untitled
+  ), [listViewMode, timelineSections, visibleNotes, untitled])
+  const recentLabels = noteLabelsById(recentNotes, untitled)
   const controlsRef = React.useRef<HTMLDivElement>(null)
   const searchInput = useWorkspaceSearchInput(queryInput, setQueryInput)
   const { overflows: controlsOverflow, moreBelow: controlsHaveMoreBelow } = useHasContentBelow(controlsRef)
@@ -1101,7 +1109,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                             }}
                             data-testid={`notes-recent-item-${recent.id.replace(/[^a-z0-9_-]/gi, '_')}`}
                           >
-                            {recent.title}
+                            {recentLabels.get(String(recent.id)) ?? untitled}
                           </button>
                         ))}
                       </div>
@@ -1204,7 +1212,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                               >
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="truncate text-sm font-medium text-text">
-                                    {String(note.title || `Note ${noteId}`)}
+                                    {labels.get(noteId) ?? untitled}
                                   </span>
                                   {pinnedNoteIdSet.has(noteId) && (
                                     <span className="text-caption uppercase tracking-[0.08em] text-primary">
@@ -1366,7 +1374,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                               )}
                               <div className="space-y-2 p-3 pb-2">
                                 <div className="line-clamp-2 text-sm font-medium text-text">
-                                  {String(note.title || `Note ${noteId}`)}
+                                  {labels.get(noteId) ?? untitled}
                                 </div>
                                 {preview ? (
                                   <div className="line-clamp-4 text-caption text-text-muted [overflow-wrap:anywhere]">{preview}</div>
@@ -1394,7 +1402,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                                   data-testid={`notes-moodboard-remove-${noteId.replace(/[^a-z0-9_-]/gi, '_')}`}
                                   aria-label={t('option:notesSearch.moodboardRemoveNoteAria', {
                                     defaultValue: 'Remove {{title}} from collection',
-                                    title: String(note.title || `Note ${noteId}`)
+                                    title: labels.get(noteId) ?? untitled
                                   })}
                                   onClick={() => {
                                     void removeNoteFromMoodboard(note.id)

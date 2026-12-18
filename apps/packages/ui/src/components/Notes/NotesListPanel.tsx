@@ -1,3 +1,4 @@
+import { noteLabelsById, untitledNoteLabel } from './note-labels'
 import { useWorkspaceListDensity } from "@/components/Common/WorkspaceListDensity"
 import { stripKnowledgeNoteProvenance } from '@/utils/knowledge-note-provenance'
 import { toPlainPreview } from '@/utils/plain-text-preview'
@@ -201,6 +202,8 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
   const { t, i18n } = useTranslation(['option', 'settings', 'common'])
   // Dates read in the app's language, not the browser's (NL-04).
   const appLanguage = i18n?.language
+  const untitled = untitledNoteLabel(t)
+  const labels = React.useMemo(() => noteLabelsById(notes ?? [], untitled), [notes, untitled])
   const density = useWorkspaceListDensity()
   const isTrashView = listMode === 'trash'
   const hasNotes = Array.isArray(notes) && notes.length > 0
@@ -658,7 +661,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
             {notes.map((item, index) => (
               (() => {
                 const itemIdText = String(item.id)
-                const noteTitle = item.title || `Note ${item.id}`
+                const noteTitle = labels.get(itemIdText) ?? untitled
                 const isBulkSelected = bulkSelectedIdSet.has(itemIdText)
                 const isSelectedNote =
                   selectedId != null && String(selectedId) === itemIdText
@@ -706,7 +709,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         checked={isBulkSelected}
                         aria-label={t('option:notesSearch.bulkSelectAria', {
                           defaultValue: 'Select note {{title}} for bulk actions',
-                          title: item.title || `Note ${item.id}`
+                          title: noteTitle
                         })}
                         data-testid={`notes-select-checkbox-${itemIdText.replace(/[^a-z0-9_-]/gi, '_')}`}
                         tabIndex={-1}
@@ -723,11 +726,11 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         isPinned
                           ? t('option:notesSearch.unpinNoteAria', {
                               defaultValue: 'Unpin note {{title}}',
-                              title: item.title || `Note ${item.id}`
+                              title: noteTitle
                             })
                           : t('option:notesSearch.pinNoteAria', {
                               defaultValue: 'Pin note {{title}}',
-                              title: item.title || `Note ${item.id}`
+                              title: noteTitle
                             })
                       }
                       className={`${ROW_CONTROL_TARGET_CLASS} rounded-lg text-text-muted hover:bg-surface2 hover:text-text`}

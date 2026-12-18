@@ -1,3 +1,4 @@
+import { noteLabelsById, untitledNoteLabel } from './note-labels'
 import React from 'react'
 import { MetaText } from '@/components/Common/MetaText'
 import { WorkspaceFrame } from '@/components/Common/WorkspaceFrame'
@@ -231,9 +232,6 @@ const postNoteRestore = (noteId: string, expectedVersion: number, ownedRequest: 
 
 const bulkDeleteUndoKey = (notes: NoteListItem[]) =>
   'bulk-delete:' + notes.map((note) => String(note.id)).join(',')
-
-const toBulkNoteLabel = (note: { id: string | number; title?: string }) =>
-  String(note.title || '').trim() || `Note ${String(note.id)}`
 
 const formatBulkNoteLabels = (labels: readonly string[]) => {
   const shown = labels.slice(0, 3).map((label) => `"${label}"`).join(', ')
@@ -735,7 +733,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   const unavailableStateLabel =
     getDesignSystemState('unavailable')?.label ?? UNAVAILABLE_STATE_LABEL
 
-  const untitledNote = t('option:notesSearch.graphPreviewUntitled', { defaultValue: 'Untitled note' })
+  const untitledNote = untitledNoteLabel(t)
   const noteRelations = React.useMemo(() => {
     const selectedNormalized = normalizeGraphNoteId(ed.selectedId)
     const nodes = Array.isArray(noteNeighborsData?.nodes) ? noteNeighborsData.nodes : []
@@ -957,17 +955,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
 
   const manualLinkOptions = React.useMemo(() => {
     const selectedNormalized = normalizeGraphNoteId(ed.selectedId)
-    const seen = new Set<string>()
-    const options: Array<{ value: string; label: string }> = []
-    const append = (id: string, noteTitle: string) => {
+    const candidates = new Map<string, string>()
+    const append = (id: string, title: string) => {
       const normalized = normalizeGraphNoteId(id)
-      if (!normalized || normalized === selectedNormalized) return
-      if (seen.has(normalized)) return
-      seen.add(normalized)
-      options.push({
-        value: normalized,
-        label: noteTitle.trim() || untitledNote
-      })
+      if (!normalized || normalized === selectedNormalized || candidates.has(normalized)) return
+      candidates.set(normalized, title.trim() || untitledNote)
     }
     if (Array.isArray(serverManualLinkCandidates)) {
       for (const item of serverManualLinkCandidates) {
@@ -987,18 +979,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       if (item.unavailableReason != null) continue
       append(item.id, item.title)
     }
-    options.sort((a, b) => a.label.localeCompare(b.label) || a.value.localeCompare(b.value))
-    const counts = new Map<string, number>()
-    for (const { label } of options) counts.set(label, (counts.get(label) ?? 0) + 1)
-    // Reserve actual titles so a note named "Meeting (1)" keeps its own label.
-    const positions = new Map<string, number>()
-    return options.map(({ value, label }) => {
-      if (counts.get(label) === 1) return { value, label }
-      let position = (positions.get(label) ?? 0) + 1
-      while (counts.has(`${label} (${position})`)) position++
-      positions.set(label, position)
-      return { value, label: `${label} (${position})` }
-    })
+    const rows = Array.from(candidates, ([id, title]) => ({ id, title }))
+    rows.sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id))
+    return Array.from(noteLabelsById(rows, untitledNote), ([value, label]) => ({ value, label }))
   }, [list.data, noteRelations.backlinks, noteRelations.related, ed.selectedId, serverManualLinkCandidates, untitledNote])
 
   // ---- Wikilinks hook ----
@@ -1247,7 +1230,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
 
     if (list.listMode !== 'active') list.setListMode('active')
     if (isMobileViewport) setMobileSidebarOpen(false)
-    const baseTitle = ed.title.trim() || (ed.selectedId != null ? `Note ${ed.selectedId}` : 'Untitled note')
+    const baseTitle = ed.title.trim() || untitledNote
     const duplicateTitle = /\(copy\)$/i.test(baseTitle) ? baseTitle : `${baseTitle} (Copy)`
     const duplicateContent = ed.content
     const duplicateKeywords = [...kw.editorKeywords]
@@ -1264,7 +1247,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     }, 0)
   }, [
     ed.content,
-    ed.selectedId,
+    untitledNote,
     ed.setContent,
     ed.setIsDirty,
     ed.setSaveIndicator,
@@ -2069,6 +2052,8 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         return
       }
 
+      // Keep the original number when only one of several same-named notes needs Retry.
+      const labels = noteLabelsById(targets, untitledNote)
       const snapshots: BulkTagUndoSnapshot[] = []
       const alreadyTagged: string[] = []
       const conflicted: string[] = []
@@ -2080,7 +2065,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       for (const note of targets) {
         if (run.isCancelled()) break
         const noteId = String(note.id)
-        const label = toBulkNoteLabel(note)
+        const label = labels.get(noteId) ?? untitledNote
         try {
           operation.requireCurrent()
           // List rows can be stale (another tab may have changed the tags), so merge
@@ -2091,7 +2076,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
           if (version == null) {
             failed.push(label)
             tagErrors.push(undefined)
-            failedNotes.push(note)
+            failedNotes.push({ ...note, title: label })
             continue
           }
           const previousTags = normalizeTagList(extractKeywords(current))
@@ -2117,7 +2102,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
             failed.push(label)
             tagErrors.push(error)
           }
-          failedNotes.push(note)
+          failedNotes.push({ ...note, title: label })
         } finally {
           run.step()
         }
@@ -2166,7 +2151,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       operation.release()
       run.finish(failedNotes, additions)
     }
-  }, [beginNoteMutation, bulkRun, ed, kw, list, message, modal, refreshAfterBulkTagChange, reportNotesRequestError, showUndoNotification, t, undoBulkTagAdd])
+  }, [beginNoteMutation, bulkRun, ed, kw, list, message, modal, refreshAfterBulkTagChange, reportNotesRequestError, showUndoNotification, t, undoBulkTagAdd, untitledNote])
 
   const retryBulkFailures = () => {
     const failures = bulkRun.failures
