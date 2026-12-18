@@ -28,6 +28,7 @@ import { useStartTutorial } from "@/hooks/useStartTutorial"
 import { FEATURE_FLAGS, useFeatureFlag } from "@/hooks/useFeatureFlags"
 import { useHelpModal, useTutorialStore, type GuidePoint } from "@/store/tutorials"
 import { GuideQuestion } from "./GuideQuestion"
+import { selectRunSteps } from "./tutorial-target"
 import {
   getTutorialsForRoute,
   type TutorialDefinition
@@ -151,7 +152,7 @@ const TutorialList: React.FC<TutorialListProps> = ({
               </p>
               <div className="mt-2 flex items-center gap-2">
                 <span className="text-xs text-text-subtle">
-                  {t("tutorials:steps", { count: tutorial.steps.length })}
+                  {t("tutorials:steps", { count: selectRunSteps(tutorial.steps).length })}
                 </span>
                 {isLocked && (
                   <span className="text-xs text-text-subtle">

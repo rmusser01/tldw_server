@@ -5,6 +5,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { ConnectionPhase } from "@/types/connection"
 import type { FirstRunMetadata } from "@/types/setup-onboarding"
 import OptionIndex from "../option-index"
+import { getTutorialsForRoute } from "@/tutorials/registry"
 
 let hostedMode = false
 let hasCompletedFirstRun = false
@@ -120,10 +121,6 @@ vi.mock("@/components/Option/CompanionHome", () => ({
   )
 }))
 
-vi.mock("../option-hosted-home", () => ({
-  default: () => <div data-testid="hosted-home">Hosted home</div>
-}))
-
 describe("OptionIndex setup-flow routing", () => {
   beforeEach(() => {
     hostedMode = false
@@ -151,7 +148,10 @@ describe("OptionIndex setup-flow routing", () => {
 
     render(<OptionIndex />)
 
-    expect(await screen.findByTestId("hosted-home")).toBeInTheDocument()
+    expect(await screen.findByRole("link", { name: "Start trial" })).toHaveAttribute("href", "/signup")
+    expect(screen.queryByTestId("companion-home-shell")).not.toBeInTheDocument()
+    expect(getTutorialsForRoute("/", { includeLocked: true })).toEqual([])
+    expect(getTutorialsForRoute("/chat").some(({ id }) => id === "playground-basics")).toBe(true)
     expect(optionLayoutMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         hideHeader: true,
@@ -190,6 +190,7 @@ describe("OptionIndex setup-flow routing", () => {
     expect(banner).toBeInTheDocument()
     expect(screen.queryByTestId("unified-setup-wizard")).not.toBeInTheDocument()
     expect(await screen.findByTestId("companion-home-shell")).toBeInTheDocument()
+    expect(getTutorialsForRoute("/")[0]?.id).toBe("getting-started")
 
     fireEvent.click(screen.getByRole("button", { name: "Resume setup" }))
     expect(navigateMock).toHaveBeenCalledWith("/setup")

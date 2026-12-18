@@ -89,10 +89,10 @@ Never treat model output as a selector, command or markup. To make a control
 available, give it a regular tutorial step with a stable target and
 descriptive localized help.
 
-On WebUI Home, Getting Started begins at New Chat in the command strip.
-Knowledge and Media Analysis point to optional links in the Workspace Hub.
-Hiding the hub removes both choices. Hosted deployments omit Media Analysis
-because the hosted router excludes `/media-multi`.
+On self-hosted WebUI Home, Getting Started begins at New Chat in the command
+strip. Knowledge and Media Analysis point to optional links in the Workspace
+Hub. When the hub is hidden, Page Help, Quick Chat and the tour all show one
+step. Hosted Home displays the trial landing page and omits the dashboard tour.
 
 ## Architecture
 

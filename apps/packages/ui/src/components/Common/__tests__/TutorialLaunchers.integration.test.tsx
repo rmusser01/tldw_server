@@ -25,8 +25,13 @@ import { tldwClient } from "@/services/tldw/TldwApiClient"
 // geometry are declared doubles; H1/account boundary matrices live in focused tests.
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback: string | { defaultValue: string }) =>
-      typeof fallback === "string" ? fallback : fallback?.defaultValue ?? _key
+    t: (key: string, options?: string | { defaultValue?: string; count?: number }) => {
+      if (typeof options === "string") return options
+      if (key === "tutorials:steps") {
+        return options?.count === 1 ? "1 step" : `${options?.count} steps`
+      }
+      return options?.defaultValue ?? key
+    }
   })
 }))
 vi.mock("@plasmohq/storage/hook", () => ({
@@ -106,6 +111,14 @@ const retainedClick = (button: HTMLElement) => {
     .onClick
 }
 
+// The lazy modal can mount before its content becomes visible.
+const waitForLauncher = (text: string) =>
+  waitFor(() => {
+    const dialog = within(screen.getByRole("dialog"))
+    expect(dialog.getByText(text, { exact: true })).toBeVisible()
+    return dialog
+  }, { timeout: 10000 })
+
 describe.each(["Quick Chat", "Page Help"])("%s workspace tutorial lookup", (launcher) => {
   const workspaceSearch = "?mode=workspace&workspace=workspace-1"
   it.each([
@@ -133,8 +146,7 @@ describe.each(["Quick Chat", "Page Help"])("%s workspace tutorial lookup", (laun
       : screen.getByRole("button", { name: "Help opener" })
     opener.focus()
     fireEvent.click(opener)
-    const dialog = within(await screen.findByRole("dialog"))
-    await waitFor(() => expect(dialog.getByText(shown, { exact: true })).toBeVisible())
+    const dialog = await waitForLauncher(shown)
     expect(dialog.queryByText(hidden, { exact: true })).not.toBeInTheDocument()
 
     if (search === workspaceSearch) {
@@ -572,6 +584,37 @@ const geometry = (target: HTMLElement) =>
   vi
     .spyOn(target, "getBoundingClientRect")
     .mockReturnValue(new DOMRect(10, 10, 120, 44))
+
+describe.each(["Quick Chat", "Page Help"])("%s Home tour", (launcher) => {
+  it.each([true, false])("matches the running tour count with Workspace Hub visible=%s", async (visible) => {
+    render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <MemoryRouter initialEntries={["/"]}>
+          <button data-testid="home-primary-new-chat">New Chat</button>
+          <div hidden={!visible}>
+            <a href="/knowledge" data-testid="workspace-hub-link-knowledge">Knowledge</a>
+            <a href="/media-multi" data-testid="workspace-hub-link-media-multi">Media Analysis</a>
+          </div>
+          {launcher === "Quick Chat" ? <QuickChatHelperButton variant="inline" /> : <PageHelpModalHost />}
+          <TutorialRunner />
+        </MemoryRouter>
+      </ConfigProvider>
+    )
+    geometry(screen.getByTestId("home-primary-new-chat"))
+    geometry(screen.getByTestId("workspace-hub-link-knowledge"))
+    geometry(screen.getByTestId("workspace-hub-link-media-multi"))
+    if (launcher === "Quick Chat") {
+      fireEvent.click(screen.getByTestId("quick-chat-helper-open-button"))
+    } else {
+      act(() => useTutorialStore.getState().openHelpModal())
+    }
+    const dialog = await waitForLauncher(visible ? "3 steps" : "1 step")
+    fireEvent.click(dialog.getByRole("button", { name: "Start" }))
+    const tour = await screen.findByRole("alertdialog", { name: "Chat with AI" })
+    expect(tour).toHaveTextContent(visible ? /1 of 3/ : /Finish/)
+  })
+})
+
 const exitTour = async (opener: HTMLElement) => {
   const skip = screen.getByRole("button", { name: "Skip tour" })
   skip.focus()
@@ -598,7 +641,7 @@ it("warm actual Quick Helper transfers its original opener through removal and r
   const opener = screen.getByTestId("quick-chat-helper-open-button")
   opener.focus()
   fireEvent.click(opener)
-  const warm = await screen.findByRole("dialog")
+  const warm = await screen.findByRole("dialog", {}, { timeout: 10000 })
   fireEvent.click(
     within(warm).getByRole("button", { name: "Close" })
   )

@@ -5,6 +5,7 @@
 
 import type { Placement } from "react-joyride"
 import type { LucideIcon } from "lucide-react"
+import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Type Definitions
@@ -315,6 +316,11 @@ export function getTutorialsForRoute(
   options: GetTutorialsForRouteOptions = {}
 ): TutorialDefinition[] {
   if (!options.ignoreRuntimeSuppression && isTutorialRuntimeSuppressed()) {
+    return []
+  }
+
+  // Hosted Home renders the trial landing page without dashboard controls.
+  if (isHostedTldwDeployment() && normalizeTutorialRoute(pathname) === "/") {
     return []
   }
 

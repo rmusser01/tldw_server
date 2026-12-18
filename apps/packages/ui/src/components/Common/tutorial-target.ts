@@ -36,6 +36,13 @@ export const resolveTargetElement = (
   return null
 }
 
+// Launchers and Joyride skip the same unavailable optional targets. Required
+// targets stay in the run so the runner can retry while the page loads.
+export const selectRunSteps = (steps: TutorialStep[]): TutorialStep[] =>
+  steps.filter(
+    (step) => !step.optional || resolveTargetElement(step.target) !== null
+  )
+
 const isElementVisible = (element: HTMLElement): boolean => {
   const style = window.getComputedStyle(element)
   if (isHiddenBySelfOrAncestor(element) || Number(style.opacity || "1") === 0) {

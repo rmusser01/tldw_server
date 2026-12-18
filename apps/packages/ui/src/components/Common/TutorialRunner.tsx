@@ -17,28 +17,15 @@ import { focusComposer } from "@/hooks/useComposerFocus"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { useTranslation } from "react-i18next"
 import { useActiveTutorial, useTutorialStore } from "@/store/tutorials"
-import {
-  getTutorialById,
-  type TutorialDefinition,
-  type TutorialStep
-} from "@/tutorials"
+import { getTutorialById, type TutorialDefinition } from "@/tutorials"
 import { VIEWPORT_CONSTRAINED_PATHS } from "@/routes/route-paths"
 import { isHiddenBySelfOrAncestor } from "@/utils/focus-return"
-import { resolveGuideTarget, resolveTargetElement } from "./tutorial-target"
+import { resolveGuideTarget, resolveTargetElement, selectRunSteps } from "./tutorial-target"
 import { TutorialGuide, type GuideOrigin } from "./TutorialGuide"
 
 const TARGET_RETRY_DELAY_MS = 350
 const MAX_TARGET_RETRY_ATTEMPTS = 4
 const GuideSpeech = React.lazy(() => import("./GuideSpeech"))
-
-/**
- * The steps a run will show: optional steps whose target is missing when the
- * run starts are dropped, so Joyride's "Step x of N" stays truthful (NO-02).
- */
-const selectRunSteps = (steps: TutorialStep[]): TutorialStep[] =>
-  steps.filter(
-    (step) => !step.optional || resolveTargetElement(step.target) !== null
-  )
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Styles

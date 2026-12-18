@@ -3,7 +3,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { MemoryRouter } from "react-router-dom"
-import * as deploymentMode from "@/services/tldw/deployment-mode"
 import { resolveGuideTarget, resolveTargetElement } from "@/components/Common/tutorial-target"
 import { gettingStartedTutorials } from "@/tutorials/definitions/getting-started"
 
@@ -494,11 +493,9 @@ describe("CompanionHomePage (WebUI Control Center + Sidepanel divergence)", () =
   })
 
   it.each([
-    { visible: true, hosted: false, paths: ["/chat", "/knowledge", "/media-multi"] },
-    { visible: true, hosted: true, paths: ["/chat", "/knowledge", null] },
-    { visible: false, hosted: false, paths: ["/chat", null, null] }
-  ])("resolves tour and guide links with hub visible=$visible, hosted=$hosted", async ({ visible, hosted, paths }) => {
-    vi.spyOn(deploymentMode, "isHostedTldwDeployment").mockReturnValue(hosted)
+    { visible: true, paths: ["/chat", "/knowledge", "/media-multi"] },
+    { visible: false, paths: ["/chat", null, null] }
+  ])("resolves tour and guide links with hub visible=$visible", async ({ visible, paths }) => {
     mocks.loadWebHomeLayout.mockResolvedValueOnce(
       DEFAULT_WEB_HOME_LAYOUT.map((zone) =>
         zone.id === "workspace-hub" ? { ...zone, visible } : zone

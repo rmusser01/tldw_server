@@ -17,8 +17,6 @@ import {
   UserCog
 } from "lucide-react"
 
-import { isHostedVisibleOptionPath } from "@/routes/option-route-visibility"
-import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import { requestQuickIngestOpen } from "@/utils/quick-ingest-open"
 
 type WorkspaceHubItem = {
@@ -47,10 +45,6 @@ type WorkspaceHubPanelProps = {
 }
 
 export function WorkspaceHubPanel({ ownerScope }: WorkspaceHubPanelProps) {
-  const items = isHostedTldwDeployment()
-    ? WORKSPACE_HUB_ITEMS.filter((item) => isHostedVisibleOptionPath(item.to))
-    : WORKSPACE_HUB_ITEMS
-
   const openCommandPalette = () => {
     if (typeof window === "undefined") return
     window.dispatchEvent(
@@ -93,7 +87,7 @@ export function WorkspaceHubPanel({ ownerScope }: WorkspaceHubPanelProps) {
       </div>
 
       <div className="grid grid-cols-2 gap-2" data-testid="workspace-hub-grid">
-        {items.map((item) => {
+        {WORKSPACE_HUB_ITEMS.map((item) => {
           const Icon = item.icon
           return (
             <Link
