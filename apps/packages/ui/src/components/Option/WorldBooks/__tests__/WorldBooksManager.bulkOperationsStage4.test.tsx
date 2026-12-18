@@ -1,4 +1,5 @@
 import React from "react"
+import { ConfigProvider } from "antd"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -166,7 +167,7 @@ describe("WorldBooksManager bulk operations stage-4 format interop import", () =
 
   it("detects and converts SillyTavern imports with warning preview", async () => {
     const user = userEvent.setup()
-    render(<WorldBooksManager />)
+    render(<ConfigProvider theme={{ token: { motion: false } }}><WorldBooksManager /></ConfigProvider>)
 
     // Open Tools dropdown then click Import JSON
     await user.click(screen.getByRole("button", { name: "Tools" }))
@@ -184,12 +185,16 @@ describe("WorldBooksManager bulk operations stage-4 format interop import", () =
           name: "ST Lore",
           entries: [
             {
+              comment: "Night crossing",
               key: ["alpha"],
               keysecondary: ["beta"],
               content: "Imported Silly content",
               selective: true,
               order: 61
-            }
+            },
+            ...Array.from({ length: 7 }, (_, index) => ({
+              name: "Missing lore " + index, keys: [], content: "Empty"
+            }))
           ]
         }
       }
@@ -203,6 +208,12 @@ describe("WorldBooksManager bulk operations stage-4 format interop import", () =
     })
     expect(scoped.getByText("SillyTavern")).toBeInTheDocument()
     expect(scoped.getByText("Conversion warnings:")).toBeInTheDocument()
+    await waitFor(() => {
+      expect(scoped.getByText(/Night crossing.*secondary/i)).toBeVisible()
+      expect(scoped.getByText(/Skipped.*Missing lore 6/i)).toBeVisible()
+    })
+    expect(scoped.getByRole("button", { name: "Import" })).toBeDisabled()
+    await user.click(scoped.getByRole("checkbox", { name: /reviewed/i }))
     await user.click(scoped.getByRole("button", { name: "Import" }))
 
     await waitFor(() => {
@@ -211,7 +222,8 @@ describe("WorldBooksManager bulk operations stage-4 format interop import", () =
           world_book: expect.objectContaining({ name: "ST Lore" }),
           entries: [
             expect.objectContaining({
-              keywords: ["alpha", "beta"],
+              keywords: ["alpha"],
+              enabled: false,
               content: "Imported Silly content",
               priority: 61
             })

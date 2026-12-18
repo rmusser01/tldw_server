@@ -4893,9 +4893,11 @@ async def create_chat_session(
                 seed_first_message=seed_first_message,
                 greeting_strategy=greeting_strategy,
                 greeting_alternate_index=alternate_index,
-                **({"assistant_startup": AssistantStartup(
-                    source="fork" if validated_parent_id else "explicit",
-                )} if scope.scope_type == "workspace" else {}),
+                assistant_startup=(
+                    AssistantStartup(source="fork" if validated_parent_id else "explicit")
+                    if scope.scope_type == "workspace"
+                    else None
+                ),
                 create_request_fingerprint=create_fingerprint,
             )
             if seed_first_message:
@@ -5270,6 +5272,8 @@ async def import_chat_session(
                 "message_limit_exceeded", error.status_code, str(error.detail), limit=limits.max_messages_per_chat
             ) from None
         request_body = import_data.model_dump()
+        if import_data.roleplay_setup is not None:
+            request_body["roleplay_setup"] = import_data.roleplay_setup.model_dump(exclude_none=True)
         for source, message in zip(import_data.messages, request_body["messages"], strict=True):
             if source.document_chat_sources_v1 is None:
                 continue
@@ -5327,6 +5331,7 @@ async def import_chat_session(
                 prepared.messages,
                 owner_client_id=owner_id,
                 request_fingerprint=prepared.fingerprint,
+                **({"roleplay_setup": request_body["roleplay_setup"]} if import_data.roleplay_setup else {}),
             )
         except ConflictError as error:
             if getattr(error, "entity", None) == "messages":

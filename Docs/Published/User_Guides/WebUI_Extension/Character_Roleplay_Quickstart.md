@@ -2,6 +2,8 @@
 
 A fast onboarding guide for new users who want better character chat quality right away.
 
+Already have a character, World Info or chat history? See [Move a SillyTavern scene into the WebUI](SillyTavern_Migration.md).
+
 ## What this does
 
 This quickstart helps you avoid bland replies by setting up three things:

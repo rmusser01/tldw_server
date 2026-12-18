@@ -1,0 +1,4 @@
+{"user_name":"unused","character_name":"unused","create_date":"2024-06-09T10:00:00Z","chat_metadata":{"authors_note":"Keep the storm nearby"}}
+{"name":"Rowan","is_user":false,"is_system":false,"send_date":"2024-06-09T10:00:01Z","mes":"The beacon is dark.","extra":{}}
+{"name":"Kit","is_user":true,"is_system":false,"send_date":"2024-06-09T10:02:00Z","mes":"I lift the lamp."}
+{"name":"Rowan","is_user":false,"is_system":false,"send_date":"2024-06-09T10:03:00Z","mes":"  A bell rings.\nTwice.  ","swipe_id":0,"swipes":["  A bell rings.\nTwice.  ","Nothing stirs."],"swipe_info":[{"send_date":"2024-06-09T10:03:00Z"},{"send_date":"2024-06-09T10:04:00Z"}],"extra":{"image":"harbor.png"}}

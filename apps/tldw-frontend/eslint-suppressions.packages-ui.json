@@ -1136,7 +1136,7 @@
   },
   "packages/ui/src/components/Option/Characters/hooks/useCharacterImportQueue.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 5
+      "count": 3
     }
   },
   "packages/ui/src/components/Option/Characters/hooks/useCharacterInlineEdit.tsx": {
@@ -2891,7 +2891,7 @@
   },
   "packages/ui/src/components/Option/WorldBooks/worldBookInteropUtils.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 7
+      "count": 5
     }
   },
   "packages/ui/src/components/Option/WorldBooks/worldBookManagerUtils.ts": {

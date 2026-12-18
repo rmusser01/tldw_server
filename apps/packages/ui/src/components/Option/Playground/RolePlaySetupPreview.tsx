@@ -3,9 +3,27 @@ import { useTranslation } from "react-i18next"
 
 import type { RolePlayState } from "./role-play-state"
 
+/** What the current send path can do with the editable scene role. */
+export function playerRoleGuidance(options: {
+  savedCharacter: boolean
+  trackedCharacter: boolean
+  templateIgnoresScene: boolean
+  enabled: boolean
+  character: boolean
+}): string {
+  if (options.savedCharacter) return "This conversation uses its saved character prompt. Editing the scene draft here does not change its player name or next reply."
+  if (options.trackedCharacter) return "Turn off Scene to start this tracked character chat. Use a character prompt overlay in a regular chat to include your scene role."
+  if (!options.enabled) return "Scene is off. Your role stays in the scene draft."
+  if (options.templateIgnoresScene) return "An active template skips the scene role with your current settings."
+  if (options.character) return "A character prompt overlay can use this role. Tracked character chats use their saved character prompt."
+  return "This is your role in the scene draft. Compatible chats can use it when Scene is on."
+}
+
 type RolePlaySetupPreviewProps = {
   before: RolePlayState
   after: RolePlayState
+  playerRole?: string
+  playerRoleHint?: string
   onRevert?: () => void
 }
 
@@ -85,6 +103,8 @@ const PreviewRow = ({
 export const RolePlaySetupPreview: React.FC<RolePlaySetupPreviewProps> = ({
   before,
   after,
+  playerRole,
+  playerRoleHint,
   onRevert
 }) => {
   const { t } = useTranslation(["playground", "common"])
@@ -139,8 +159,15 @@ export const RolePlaySetupPreview: React.FC<RolePlaySetupPreviewProps> = ({
           </button>
         ) : null}
       </div>
+      <div className="grid gap-1 rounded-md border border-border bg-surface2 p-2 text-xs sm:grid-cols-[120px_1fr]">
+        <div className="font-medium text-text">{t("playground:composer.youPlay", "You play")}</div>
+        <div className="break-words text-text-muted">
+          <p>{playerRole?.trim() || t("playground:composer.noPlayerRoleDraft", "No player role in the scene draft")}</p>
+          {playerRoleHint && <p className="mt-1 text-xs">{playerRoleHint}</p>}
+        </div>
+      </div>
       <PreviewRow
-        label={t("playground:composer.context.character", "Character")}
+        label={t("playground:composer.aiPlays", "AI plays")}
         before={formatIdentity(before, copy)}
         after={formatIdentity(after, copy)}
       />

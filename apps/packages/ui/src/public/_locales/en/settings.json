@@ -389,6 +389,15 @@
   "chatAppearance_size_lg": {
     "message": "Large"
   },
+  "generalSettings_workspaceProfile_title": {
+    "message": "Workspace profile"
+  },
+  "generalSettings_workspaceProfile_description": {
+    "message": "This changes your navigation shortcuts. Choose the AI speaker and your player role in chat."
+  },
+  "generalSettings_workspaceProfile_changeError": {
+    "message": "Could not update the workspace profile"
+  },
   "generalSettings_title": {
     "message": "General Settings"
   },
@@ -1422,7 +1431,7 @@
     "message": "Delete character"
   },
   "manageCharacters_aria_chatWith": {
-    "message": "Chat as {{name}}"
+    "message": "Chat with {{name}}"
   },
   "manageCharacters_aria_chatWithInNewTab": {
     "message": "Chat with {{name}} in a new tab"
@@ -5961,19 +5970,19 @@
     "message": "Safe Markdown (default)"
   },
   "generalSettings_settings_chatRichTextMode_stCompat": {
-    "message": "SillyTavern-compatible"
+    "message": "SillyTavern-style message formatting"
   },
   "generalSettings_settings_chatRichTextMode_previewLabel": {
     "message": "Rendering preview"
   },
   "generalSettings_settings_chatRichTextMode_previewDescription": {
-    "message": "Same sample rendered in each mode."
+    "message": "Changes how messages look. Character prompts and generation settings stay the same."
   },
   "generalSettings_settings_chatRichTextMode_previewSafeTitle": {
     "message": "Safe Markdown"
   },
   "generalSettings_settings_chatRichTextMode_previewStCompatTitle": {
-    "message": "SillyTavern-compatible"
+    "message": "SillyTavern-style message formatting"
   },
   "generalSettings_settings_chatRichTextMode_previewSample": {
     "message": "Line one\nLine two with ||inline spoiler||\n\n[spoiler]Block spoiler content[/spoiler]"
