@@ -46,6 +46,46 @@ async function checkWorkspaceFit(panel: Page, surface: Surface) {
   }
 }
 
+test('side panel Compact rows preserves the current chat and search at phone width', async () => {
+  const server = await startHistoryServer()
+  try {
+    const { context, extensionId, openSidepanel } = await launchWithExtension(
+      path.resolve('build/chrome-mv3'),
+      { seedConfig: { ...historySeedConfig(server.url), ff_workspaceListDensity: true } }
+    )
+    try {
+      expect(await grantHostPermission(context, extensionId, server.url + '/*')).toBe(true)
+      const panel = await openSidepanel('/chat')
+      await panel.setViewportSize({ width: 320, height: 780 })
+      await expect(panel.getByTestId('chat-input')).toBeEditable()
+      await panel.getByRole('button', { name: /Open sidebar|Expand sidebar/i }).click()
+      const sidebar = panel.getByTestId('sidepanel-chat-sidebar')
+      const current = sidebar.locator('button[aria-current="true"]')
+      const label = await current.getAttribute('title')
+      expect(label).toBeTruthy()
+      const search = sidebar.getByTestId('sidepanel-sidebar-search')
+      await search.fill(label!)
+      const toggle = sidebar.getByRole('button', { name: 'Compact rows' })
+      await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+      const height = () => current.evaluate(el => el.parentElement!.getBoundingClientRect().height)
+      const initial = await height()
+      await toggle.press('Space')
+      await expect(toggle).toBeFocused()
+      await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+      await expect.poll(height).toBeLessThan(initial)
+      await expect(search).toHaveValue(label!)
+      await expect(current).toHaveAttribute('title', label!)
+      expect(await sidebar.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+      await toggle.press('Enter')
+      await expect.poll(height).toBe(initial)
+    } finally {
+      await context.close()
+    }
+  } finally {
+    await server.close()
+  }
+})
+
 for (const surface of ['side panel', 'full-page Chat'] as const) {
   for (const theme of ['dark', 'light'] as const) {
     test(`${surface} preserves the keyboard reading position across a long saved chat in ${theme} mode`, async () => {

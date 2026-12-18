@@ -2,6 +2,7 @@ import React from "react"
 import { message as staticMessage, Tooltip, Modal } from "antd"
 import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { useWorkspaceSearchInput } from "@/hooks/useWorkspaceSearchInput"
+import { useWorkspaceListDensity } from "@/components/Common/WorkspaceListDensity"
 import { useQueryClient } from "@tanstack/react-query"
 import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import {
@@ -838,7 +839,12 @@ export const SidepanelChatSidebar = ({
     [announce, message, owner, tabIsCurrent, tabs, t]
   )
   const isPro = uiMode === "pro"
-  const itemClass = isPro ? "px-2 py-1 text-caption" : "px-3 py-2 text-body"
+  const density = useWorkspaceListDensity()
+  const itemClass = classNames(
+    isPro ? "px-2 text-caption" : "px-3 text-body",
+    isPro ? (density.compact ? "py-0" : "py-1") : (density.compact ? "py-1" : "py-2"),
+    density.toggle && "[@media(pointer:coarse)]:[&_button]:min-h-11"
+  )
   const groupGap = isPro ? "gap-1" : "gap-2"
   const groupSpacing = isPro ? "mb-3" : "mb-4"
 
@@ -893,6 +899,7 @@ export const SidepanelChatSidebar = ({
           <button
             type="button"
             onClick={() => handleRowClick(tab.id)}
+            aria-current={tab.id === activeTabId ? "true" : undefined}
             className="flex-1 min-w-0 text-left"
             title={tab.label}
           >
@@ -1407,6 +1414,7 @@ export const SidepanelChatSidebar = ({
             ref={searchInputRef}
           />
         </label>
+        {density.toggle}
       </div>
 
       {selectionMode && (

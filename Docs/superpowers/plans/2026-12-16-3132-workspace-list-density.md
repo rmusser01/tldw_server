@@ -24,6 +24,19 @@ Open the Notes results or recent Chat history and activate **Compact rows**. Its
 
 The prototype stays off pending usability results. The automated checks cover layout and interactions. Participant results and decisions about persistence and rollout remain open.
 
+## Side panel Chat history (TASK-16772)
+
+In a disposable extension profile, set `ff_workspaceListDensity` to boolean true in extension storage and reload the side panel. Open Chat history, search for the current tab and press Space on Compact rows. Check that focus stays on the toggle, the query and active chat stay in place, and Enter restores the original spacing. Repeat with recent chats and local and server search results. Compact mode removes 4 px of padding from each vertical edge without changing the font. The setting lasts while the sidebar stays mounted.
+
+Run the packaged keyboard check from `apps/extension` at phone width.
+
+```sh
+bun run build:chrome:prod
+TLDW_E2E_EXTENSION_HEADLESS=1 TLDW_E2E_SKIP_EXTENSION_BUILD=1 ./node_modules/.bin/playwright test tests/e2e/sidepanel-chat-reading.spec.ts --grep 'Compact rows' --workers=1 --retries=0
+```
+
+Verify row actions on a touch device and listen for the current chat and toggle state with a native screen reader. Keep the trial off by default pending participant feedback.
+
 ## Companion trial for save details
 
 TASK-16551 · #3132 S6. This independent prototype reuses the save state each page supplies. It leaves the existing save, retry and announcement logic in place.
