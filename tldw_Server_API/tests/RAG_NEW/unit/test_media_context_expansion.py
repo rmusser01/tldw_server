@@ -647,3 +647,48 @@ async def test_table_locator_stops_before_new_header_and_preserves_search_score(
                              verify_locations=True, finish_pdf_sentences=True, query="Read Table 2")
     assert result[0].content == table
     assert result[0].score == first.score
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["recover", "unrelated", "ambiguous", "unmapped", "already", "page", "table", "plain"])
+async def test_missing_topic_requires_a_unique_related_paragraph_in_scoped_pdf_search(case):
+    intro = "Garden permits are reviewed annually."
+    paragraph = "The council may waive permit charges after frost damage to seedlings."
+    if case == "unrelated":
+        paragraph = "The nursery had seedlings on display."
+    if case == "table":
+        paragraph = "|Garden permits|seedlings|"
+    text = intro + "\n\nOffice locations.\n\n" + paragraph + "\n\n" + ("Another permit for seedlings." if case == "ambiguous" else "")
+    text += " " * 650
+    db = OwnedParentReader(text)
+    start = text.index(paragraph)
+    if case == "unmapped":
+        db.metadata["page_map_content_hash"] = "bad"
+    if case == "page":
+        db.metadata["page_map"][0]["end_char"] = start + 5
+        db.metadata["page_map"][1]["start_char"] = start + 5
+    docs = [seed(text, 0, len(intro), retrieval_method="vector"), seed(text, 0, len(intro))]
+    if case == "already":
+        docs[1] = seed(text, start, start + len(paragraph))
+    query = "Summarize the garden permit rules. Explain the exception for seedlings."
+    got, _ = await expand(docs, db, enable_parent_expansion=False, verify_locations=True,
+                          finish_pdf_sentences=case != "plain", query=query)
+    assert len(got) == 2 and got[0].content == intro
+    if case == "recover":
+        assert got[1].content == paragraph == text[got[1].start_char:got[1].end_char]
+        assert got[1].page_number == 1
+        assert got[1].metadata["media_id"] == "1" and got[1].chunk_index is None
+    else:
+        assert [doc.content for doc in got] == [doc.content for doc in docs]
+
+
+@pytest.mark.asyncio
+async def test_missing_topic_keeps_the_only_result_for_another_requested_detail():
+    intro = "Archived correspondence."
+    second = "The closing date is April 1."
+    text = intro + "\n\nUnrelated.\n\n" + second + "\n\nGarden permits cover seedlings.\n\n" + " " * 500
+    start = text.index(second)
+    docs = [seed(text, 0, len(intro), retrieval_method="vector"), seed(text, start, start + len(second))]
+    got, _ = await expand(docs, OwnedParentReader(text), enable_parent_expansion=False, verify_locations=True,
+                          finish_pdf_sentences=True, query="Summarize the garden rules for seedlings. Give the closing date.")
+    assert second in [doc.content for doc in got]

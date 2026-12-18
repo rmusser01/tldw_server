@@ -2868,3 +2868,33 @@ async def test_short_overview_keeps_first_draft_and_verifies_at_most_one_alterna
         assert calls == ["write", "verify"] and analysis["brief_review"]["status"] == "supported"
     else:
         assert not calls
+
+
+@pytest.mark.asyncio
+async def test_short_overview_checks_uncited_requested_detail_even_with_supported_draft(monkeypatch):
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+
+    draft = "The city funds eligible requests [E1.1.1]."
+    source = {"E1.1.1": {"text": "The city funds eligible requests."},
+              "E1.2.1": {"text": "The appeal deadline is Friday."},
+              "E1.3.1": {"text": "Unrelated committee proceedings."}}
+    report = {"coverage": {"complete": True}, "verdict": "supported", "findings": []}
+    analysis = {"synthesis": draft, "synthesis_verification": report, "sections": [{}]}
+    monkeypatch.setattr(mod, "verification_is_current", lambda *a, **k: True)
+    monkeypatch.setattr(mod, "overview_coverage", lambda *a, **k: {"complete": True})
+
+    async def complete(prompt, **kwargs):
+        assert "Friday" in prompt and "Unrelated" not in prompt
+        assert set(kwargs["supplied_parts"]) == {"E1.1.1", "E1.2.1"}
+        return draft + " Appeals are due Friday [E1.2.1]."
+
+    async def verify(target, key, text, evidence, stage):
+        assert "Friday" in text and stage == "brief_review"
+        target[key] = report
+
+    await mod._review_short_overview(
+        analysis, source, "Write a short summary. Include the appeal deadline.",
+        complete=complete, verify=verify, checkpoint=lambda: None, provider="test", model="test", system_chars=200,
+    )
+    assert analysis["brief_review"]["status"] == "supported"
+    assert analysis["synthesis"] == draft

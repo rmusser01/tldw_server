@@ -2,12 +2,17 @@
 import json
 
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.Research_Workspace.source_briefs import (
-    brief_requested, candidate_prompt, correction_prompt, evidence_plan, planning_prompt, repair_issues,
+    brief_requested,
+    candidate_prompt,
+    correction_prompt,
+    evidence_plan,
+    planning_prompt,
+    repair_issues,
 )
-
 
 pytestmark = pytest.mark.unit
 QUESTION = "Summarize the housing rules in 80–140 words for a general reader."
@@ -67,3 +72,65 @@ def test_noncontiguous_selection_does_not_offer_a_dropped_id_in_format_examples(
                    correction_prompt(QUESTION, "A draft [P7].", sources, [])):
         assert "P1" not in prompt
         assert '"source_span_ids":["P7"]' in prompt
+
+
+def test_rejects_spliced_subject_and_action_while_allowing_decimals():
+    sources = {"P3": "Owners may charge 5.5 percent. Tenants may request a hearing."}
+    good = dict(ROW, source="P3", actor="Owners", action="may charge 5.5 percent", condition="")
+    splice = dict(good, actor="Tenants")
+    assert evidence_plan(json.dumps({"claims": [good, splice]}), sources) == [good]
+
+
+def test_writer_preserves_scope_and_selects_a_requested_missing_topic():
+    from tldw_Server_API.app.core.Research_Workspace.source_briefs import writer_sources
+
+    question = "Write a short summary of grants. Include the appeal deadline."
+    sources = {**SOURCE, "P3": "The appeal deadline is Friday."}
+    selected = writer_sources(question, [ROW], sources)
+    assert list(selected) == ["P1", "P3"]
+    prompt = candidate_prompt(question, [ROW], selected)
+    assert sources["P3"] in prompt and sources["P2"] not in prompt
+    assert '"actor": "Tenants of new units"' in prompt
+    assert "exact subject" in prompt and "appeal deadline" in prompt
+
+
+def test_check_only_flags_observed_drift_and_missing_requirements():
+    from tldw_Server_API.app.core.Research_Workspace.source_briefs import brief_warnings
+
+    question = "Write a short summary of grants. Include the appeal deadline."
+    passages = {**SOURCE, "P3": "The appeal deadline is Friday."}
+    changed = "Tenants may ask for a grant [P1]."
+    issues = brief_warnings(question, changed, passages, [ROW])
+    assert {issue["kind"] for issue in issues} == {"actor", "condition", "coverage"}
+    correct = SOURCE["P1"][:-1] + " [P1]. Appeals are due Friday [P3]."
+    assert not brief_warnings(question, correct, passages, [ROW])
+    assert not brief_warnings(question, changed, SOURCE, [])
+    assert not brief_warnings(question, "The city may ask for a grant [P2].", SOURCE, [ROW])
+
+
+def test_missing_question_part_can_trigger_separate_review_after_positive_support():
+    metrics = {"integrity_valid": True, "all_claims_evaluated": True}
+    warning = {"kind": "coverage", "reason": "Check the missing deadline", "source": "P3"}
+    checks = {"brief_warnings": [warning]}
+    assert repair_issues(checks, metrics, {"findings": []}) == [warning]
+    assert not repair_issues(checks, {}, {"findings": []})
+
+
+def test_an_unrelated_condition_cannot_be_grafted_onto_a_later_action():
+    source = {"P1": "Tours must stop if the tide rises. Ferries may cross the channel."}
+    row = dict(ROW, actor="Ferries", action="may cross the channel", condition="if the tide rises")
+    assert evidence_plan(json.dumps({"claims": [row]}), source) == []
+
+
+def test_unique_requested_term_survives_selection_without_exact_bigrams():
+    from tldw_Server_API.app.core.Research_Workspace.source_briefs import writer_sources
+
+    question = "Give a short summary of garden rules. Explain the treatment of seedlings."
+    sources = {**SOURCE, "P9": "After a frost, seedlings qualify for garden grants."}
+    assert "P9" in writer_sources(question, [ROW], sources)
+
+
+def test_subject_can_contain_initials_without_splicing_new_sentences():
+    source = {"P1": "The U.S. Forest Service may issue permits."}
+    row = dict(ROW, actor="The U.S. Forest Service", action="may issue permits", condition="")
+    assert evidence_plan(json.dumps({"claims": [row]}), source) == [row]

@@ -151,15 +151,59 @@ def _named_table(query: str, content: str, pages: list[dict[str, Any]], budget: 
     return (start, row_ends[-1]) if len(row_ends) >= 3 else None
 
 
-def _prioritize_named_table(documents: list[Document], query: str, content: str, pages: list[dict[str, Any]],
-                            owner: dict[str, Any], budget: int) -> None:
-    """Reserve a single result for an exact table locator in a verified, single-source search."""
+def _missing_paragraph(
+    query: str, documents: list[Document], content: str, budget: int,
+) -> tuple[int, int] | None:
+    """Recover one omitted detail in a multi-part request without displacing the leading hit."""
+    if len(documents) < 2 or budget <= 0 or len(query) > 2000 or not re.search(r"[.?;]\s+\w", query):
+        return None
+    terms = _context_terms(query)
+    retained = _context_terms(" ".join(d.content for d in documents[:-1]))
+    last = _context_terms(documents[-1].content)
+    unique_last = (terms & last) - retained
+    missing = terms - retained - last
+    keys = {t for t in missing if len(t) >= 7 and t.isalpha()}
+    if not keys or len(keys) > 24:
+        return None
+    # Scan once. Ambiguous terms cannot identify a specific passage.
+    once: dict[str, int | None] = {}
+    for match in re.finditer(r"\b[^\W\d_]{7,}\b", content):
+        key = match[0].casefold()
+        if key in keys:
+            once[key] = None if key in once else match.start()
+    best = None
+    best_count = 1
+    limit = min(1400, budget)
+    for offset in once.values():
+        if offset is None:
+            continue
+        left = content.rfind("\n\n", max(0, offset - limit - 2), offset)
+        right = content.find("\n\n", offset, offset + limit + 2)
+        start = left + 2 if left >= 0 else 0
+        end = right if right >= 0 else len(content)
+        if end - start > limit:
+            continue
+        paragraph = content[start:end]
+        if "|" in paragraph or re.search(r"(?m)^\s*#", paragraph):
+            continue
+        hits = terms & _context_terms(paragraph)
+        if len(hits) > best_count and unique_last <= hits:
+            best_count = len(hits)
+            best = start, end
+    return best
+
+
+def _prioritize_pdf_detail(documents: list[Document], query: str, content: str, pages: list[dict[str, Any]],
+                           owner: dict[str, Any], budget: int) -> None:
+    """Use one slot for a unique numbered table or an otherwise absent query topic."""
     if not documents or owner["type"] != "pdf" or any(
         d.source != DataSource.MEDIA_DB or d.metadata.get("media_id") != owner["media_id"]
         or d.start_char is None or d.end_char is None or not d.metadata.get("page_spans") for d in documents
     ):
         return
-    target = _named_table(query, content, pages, budget)
+    table = bool(_TABLE_LABEL.search(query))
+    target = (_named_table(query, content, pages, budget) if table
+              else _missing_paragraph(query, documents, content, budget))
     if not target:
         return
     start, end = target
@@ -170,10 +214,14 @@ def _prioritize_named_table(documents: list[Document], query: str, content: str,
     if len(spans) != 1:
         return
     page = spans[0]["page_number"]
-    metadata = dict(owner, chunk_type="table", retrieval_method="pdf_table_locator",
+    kind, index = ("table", 0) if table else ("text", -1)
+    metadata = dict(owner, chunk_type=kind, retrieval_method=f"pdf_{kind}_locator",
                     start_char=start, end_char=end, page_number=page, page_spans=spans)
-    hit = Document(id=f"media:{owner['media_id']}:table:{start}:{end}", content=content[start:end],
-                   metadata=metadata, score=documents[0].score, start_char=start, end_char=end, page_number=page)
+    hit = Document(id=f"media:{owner['media_id']}:{kind}:{start}:{end}", content=content[start:end],
+                   metadata=metadata, score=documents[index].score, start_char=start, end_char=end, page_number=page)
+    if not table:
+        documents[-1] = hit
+        return
     # Keep the result count and all other relative ranks. Replace a redundant row first.
     redundant = next((i for i, d in enumerate(documents)
                       if d.start_char is not None and d.end_char is not None
@@ -325,7 +373,8 @@ async def expand_media_context(
     outdated excerpts remain unexpanded. Cancellation stops the worker before
     its next database read. Single-source search can complete sentences and
     table rows. An explicit table number can reserve one result for an exact
-    caption and its rows, preserving the relative order of the other results.
+    caption and its rows. A multi-part request may recover a unique topic in
+    the last slot if doing so retains the other matched terms.
     """
     stats = {
         "context_expanded_count": 0,
@@ -514,8 +563,8 @@ async def expand_media_context(
         if (finish_pdf_sentences and verify_locations and not enable_parent_expansion
                 and not include_sibling_chunks and len(parents) == 1 and not cancelled.is_set()):
             owned = next(iter(parents.values()))
-            if owned and owned[0] and _TABLE_LABEL.search(query):
-                _prioritize_named_table(output, query, owned[0], owned[1], owned[2], neighbor_budget)
+            if owned and owned[0] and query:
+                _prioritize_pdf_detail(output, query, owned[0], owned[1], owned[2], neighbor_budget)
         stats["siblings_added_count"] = len(incorporated)
         return output, stats
 

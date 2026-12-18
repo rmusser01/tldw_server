@@ -61,8 +61,10 @@ from tldw_Server_API.app.core.Research_Workspace.section_verification import (
 )
 from tldw_Server_API.app.core.Research_Workspace.source_briefs import (
     brief_requested,
+    brief_warnings,
     correction_prompt,
     repair_issues,
+    writer_sources,
     writing_rules,
 )
 
@@ -330,7 +332,14 @@ def build_section_extraction_prompt(
         length += plan
         draft = "Draft a complete answer at the requested length" if budget or plan else "Draft the answer"
         # An exhaustive actor-by-actor inventory crowds out explanations in a short brief.
-        coverage = FOCUSED_QA_COVERAGE + ANSWER_QUALIFICATIONS
+        coverage = FOCUSED_QA_COVERAGE + ANSWER_QUALIFICATIONS + (
+            "Before drafting, list each part of the question privately and find a passage for each. "
+            "For every view give its proposed action as well as its reasoning when available. "
+            "State requested units, time periods and estimate or forecast status for every series. "
+            "Keep the source's exact subject, qualifiers and alternatives with the action. "
+            "Omit unrequested assertions. Cite every necessary passage at the claim, including both "
+            "parts of a split condition. If a requested fact is absent, identify the gap precisely. "
+        )
         if is_plain_brief(instruction, budget):
             coverage = (
                 "Read all passages. Select the central ideas that directly answer the request. "
@@ -1223,10 +1232,14 @@ async def _review_short_overview(
     bounds = requested_word_range(question)
     count = len(re.sub(r"\[E\d+\.\d+\.\d+\]", "", draft).split())
     checks = {"summary_word_count": count, "summary_length_valid": not bounds or bounds[0] <= count <= bounds[1]}
+    cited = [key for key in extract_citation_ids(draft) if key in evidence]
+    if not cited or not metrics["all_claims_evaluated"]:
+        return
+    sources = writer_sources(question, [{"source": k} for k in cited], {k: v["text"] for k, v in evidence.items()})
+    checks["brief_warnings"] = brief_warnings(question, draft, sources, [])
     issues = repair_issues(checks, metrics, report)
     if not issues:
         return
-    sources = {k: evidence[k]["text"] for k in extract_citation_ids(draft) if k in evidence}
     if not sources or len(json.dumps(sources, ensure_ascii=False)) > BATCH_CHARS:
         return
     prompt = correction_prompt(question, draft, sources, issues, prose=True)
@@ -1254,7 +1267,8 @@ async def _review_short_overview(
         await verify(review, "verification", candidate, evidence, "brief_review")
         receipt = review["verification"]
         if verification_is_current(receipt, candidate, evidence, provider=provider, model=model):
-            review["status"] = "supported" if receipt.get("verdict") == "supported" else "needs_revision"
+            complete = not brief_warnings(question, candidate, sources, [])
+            review["status"] = "supported" if complete and receipt.get("verdict") == "supported" else "needs_revision"
     except _GENERATION_ERRORS as exc:
         review.update(status="failed", error_code=_generation_failure(exc)[0])
 

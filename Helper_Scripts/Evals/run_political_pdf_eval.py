@@ -333,7 +333,8 @@ def retrieval_checks(body: dict, case: dict, media_id: int, page_count: int) -> 
             "returned_page_ranges": ranges, "source_scope_valid": scoped, "pipeline_errors": errors, "overbroad_ranges": overbroad}
 
 
-def completion_checks(body: dict, passages: list[dict], question: str = "", *, strict: bool = False) -> dict:
+def completion_checks(body: dict, passages: list[dict], question: str = "", *, strict: bool = False,
+                      outline: list[dict] | None = None) -> dict:
     """Check the production extraction shape and IDs; never grade claim faithfulness."""
     choices = body.get("choices") or [] if isinstance(body, dict) else []
     choice = choices[0] if choices and isinstance(choices[0], dict) else {}
@@ -359,6 +360,11 @@ def completion_checks(body: dict, passages: list[dict], question: str = "", *, s
         from tldw_Server_API.app.core.Claims_Extraction.citation_support import local_citation_gaps
 
         prose_checks["citation_review"] = local_citation_gaps(parsed["summary"], allowed)
+        if outline is not None:
+            from tldw_Server_API.app.core.Research_Workspace.source_briefs import brief_warnings
+
+            sources = {row["id"]: row["text"] for row in passages}
+            prose_checks["brief_warnings"] = brief_warnings(question, parsed["summary"], sources, outline)
     finish = choice.get("finish_reason")
     return {**prose_checks, "structured_output_valid": bool(valid), "citation_ids_valid": bool(ids_valid), "output_nonempty": isinstance(content, str) and bool(content.strip()),
             "finish_reason": finish, "completion_not_truncated": finish == "stop", "usage_available": isinstance(body, dict) and isinstance(body.get("usage"), dict) and bool(body["usage"]),
@@ -863,7 +869,8 @@ class Runner:
             body={**submitted["body"], "messages": [{"role": "user", "content": prompt}]},
             metadata={key: answer[key] for key in ("case_id", "model_key", "context")},
             context_evidence=evidence,
-            checks=lambda payload: completion_checks(payload, passages, case["question"], strict=True))
+            checks=lambda payload: completion_checks(payload, passages, case["question"], strict=True,
+                                                     outline=evidence.get("outline")))
 
     def freeze_briefs(self) -> dict:
         """Plan each eligible question once, without submitting a writer or a verifier."""
@@ -936,7 +943,11 @@ class Runner:
         evidence = {"passages": passages, "pages": pages, "media_id": self.config["source"]["media_id"],
                     "context_origin": "canonical_media_version" if strict else "legacy_pdf_or_retrieval"}
         if strict and self.config["qa"].get("brief_pipeline"):
-            from tldw_Server_API.app.core.Research_Workspace.source_briefs import brief_requested, candidate_prompt
+            from tldw_Server_API.app.core.Research_Workspace.source_briefs import (
+                brief_requested,
+                candidate_prompt,
+                writer_sources,
+            )
 
             if brief_requested(case["question"]):
                 evidence["headings"] = headings
@@ -960,7 +971,8 @@ class Runner:
                     raise UnsafeResume("Planner returned no usable evidence. No outline frozen.")
                 metadata["brief_plan_used"] = bool(plan)
                 if plan:
-                    selected = {row["source"] for row in plan}
+                    evidence["outline"] = plan
+                    selected = writer_sources(case["question"], plan, {p["id"]: p["text"] for p in passages})
                     passages = [row for row in passages if row["id"] in selected]
                     if len(passages) != len(evidence["passages"]):
                         operation = "qa-brief-headings:{model_key}:{case_id}:{context}".format(**metadata)
@@ -981,7 +993,8 @@ class Runner:
             raise ValueError("Only strict retrieved short requests can be frozen")
         return self.request(f"qa:{model['key']}:{case['id']}:{context}", "qa", "POST", "/api/v1/chat/completions", body=body,
             metadata=metadata, context_evidence=evidence,
-            checks=lambda payload: completion_checks(payload, passages, case["question"], strict=strict))
+            checks=lambda payload: completion_checks(payload, passages, case["question"], strict=strict,
+                                                     outline=evidence.get("outline")))
 
     def summarize(self, model: dict) -> dict:
         """Poll a durable job; terminal failures retain portions and never trigger a new POST."""

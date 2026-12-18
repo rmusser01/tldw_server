@@ -693,7 +693,7 @@ def test_pdf_input_is_repeatable_without_bridge_text_or_duplicate_evidence(runne
 def test_repeated_qa_separates_input_changes_from_decision_changes_and_unfinished_checks():
     from Helper_Scripts.Evals.qa_stability import compare
 
-    first = {name: ("one", "request", True) for name in ("a", "b", "c", "d", "omitted")}
+    first = dict.fromkeys(("a", "b", "c", "d", "omitted"), ("one", "request", True))
     second = {"a": ("two", "request", False), "b": ("two", "different", False),
               "c": ("two", "request", None), "d": ("two", "request", True)}
     result = compare(first, second)
@@ -1176,6 +1176,7 @@ def test_focused_summary_prose_budget(runner_module, count):
 
 def test_recovery_journal_only_rechecks_incomplete_findings(runner_module, strict_config, tmp_path, monkeypatch):
     from argparse import Namespace
+
     from Helper_Scripts.Evals import recover_political_pdf_checks as recovery
 
     plan = runner_module.load_plan(strict_config)
@@ -1226,11 +1227,13 @@ def test_recovery_journal_only_rechecks_incomplete_findings(runner_module, stric
         recovery.rebind([quote], ["P1"], {**current, "content": "Something else"})
 
 
-@pytest.mark.parametrize("status", ["supported", "unsupported", "error"])
+@pytest.mark.parametrize("status", ["supported", "unsupported", "error", "missing_condition"])
 def test_brief_pipeline_limits_repairs_and_preserves_first_verification(
     runner_module, strict_config, tmp_path, monkeypatch, status,
 ):
     """The optional planning and repair calls have separate, resumable receipts."""
+    verdict = "supported" if status == "missing_condition" else status
+    needs_review = status in ("unsupported", "missing_condition")
     config = json.loads(strict_config.read_text())
     config["qa"].update(brief_pipeline=True, contexts=["reference_pages"])
     strict_config.write_text(json.dumps(config))
@@ -1256,7 +1259,7 @@ def test_brief_pipeline_limits_repairs_and_preserves_first_verification(
             ids = [p["id"] for p in body["evidence"]]
             return httpx.Response(200, json={"context": "Verified byline for " + ", ".join(ids)})
         if calls[-1].endswith("/verify"):
-            return httpx.Response(200, json=_strict_receipt(body["text"], body["evidence"], status))
+            return httpx.Response(200, json=_strict_receipt(body["text"], body["evidence"], verdict))
         prompt = body["messages"][0]["content"]
         assert "Do not put these expected facts" not in prompt
         assert "Verified byline" in prompt and source in prompt
@@ -1266,7 +1269,7 @@ def test_brief_pipeline_limits_repairs_and_preserves_first_verification(
             value = {"claims": [{"source": "P1", "actor": "The board", "action": "may retain offices",
                                  "condition": "only if funded", "role": "point"}]}
         else:
-            claim = "The board may retain offices only if funded" if "Keep supported" in prompt else "The board may retain offices"
+            claim = source[:-1] if status == "supported" or "Keep supported" in prompt else "The board may retain offices"
             value = {"summary": claim + " [P1].", "evidence": [{"claim": claim, "source_span_ids": ["P1"]}]}
         return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(value)}}]})
 
@@ -1274,13 +1277,14 @@ def test_brief_pipeline_limits_repairs_and_preserves_first_verification(
         with runner_module.Runner(plan, tmp_path / "run", fetch=server, resume=resume) as run:
             results = run.execute(["qa"])
             stages = {r["stage"]: r for r in results}
-            assert stages["qa_verification"]["outcome"] == ("completed" if status == "supported" else "failed")
-            assert "only if funded" not in run.body(stages["qa"])["choices"][0]["message"]["content"]
-            assert ("qa_repair_verification" in stages) == (status == "unsupported")
-            if status == "unsupported":
+            assert stages["qa_verification"]["outcome"] == ("completed" if verdict == "supported" else "failed")
+            assert ("only if funded" in run.body(stages["qa"])["choices"][0]["message"]["content"]) == (status == "supported")
+            assert ("qa_repair_verification" in stages) == needs_review
+            if needs_review:
+                assert stages["qa"]["checks"]["brief_warnings"][0]["kind"] == "condition"
                 assert "only if funded" in run.body(stages["qa_repair"])["choices"][0]["message"]["content"]
-                assert stages["qa_repair_verification"]["outcome"] == "failed"
-    assert len(calls) == (7 if status == "unsupported" else 4)
+                assert stages["qa_repair_verification"]["outcome"] == ("completed" if verdict == "supported" else "failed")
+    assert len(calls) == (7 if status == "unsupported" else 6 if needs_review else 4)
 
 
 @pytest.mark.parametrize("mutation", ["none", "unselected", "heading", "question", "claim", "writer"])
