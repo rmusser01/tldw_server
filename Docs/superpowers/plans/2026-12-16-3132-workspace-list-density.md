@@ -64,6 +64,16 @@ The test opens the extension’s full-page view in a disposable profile with a s
 
 Record participant feedback and native screen-reader results separately. Leave the trials off by default while those checks are pending.
 
+## Saved links and browser history
+
+For TASK-16781, run the following from `apps/tldw-frontend` with all five trials enabled by the test.
+
+```sh
+./node_modules/.bin/playwright test e2e/smoke/workspace-trials.spec.ts --project=chromium --workers=1 --retries=0 -g 'keeps saved item'
+```
+
+At 1440 px, open a saved note or server chat by link. Choose a second item from the list with Enter. Reload, go Back to the first item and go Forward to the second. Check the browser address, tab title and editor or transcript content at each step. The test uses sample notes and the local Chat history fixture. It does not cover live account switching, temporary chats or chats saved only on this device.
+
 ## Companion trial for editable titles
 
 TASK-16554 · #3132 S6. Run `localStorage.setItem("ff_workspaceTitle", "true")` in the disposable WebUI profile and reload. To restore the usual headings, run `localStorage.removeItem("ff_workspaceTitle")` and reload.
