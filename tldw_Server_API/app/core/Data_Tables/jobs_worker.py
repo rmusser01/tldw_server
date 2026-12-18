@@ -75,7 +75,8 @@ from tldw_Server_API.app.core.exceptions import (
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
-from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int, jobs_manager_from_env as _jobs_manager
+from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
+from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env as _jobs_manager
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import resolve_provider_model
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.LLM_Calls.gateway import (
@@ -87,7 +88,6 @@ from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provi
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
 from tldw_Server_API.app.core.LLM_Calls.provider_model_inventory import has_model_listing
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
-from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
     StructuredOutputNoPayloadError,
     StructuredOutputOptions,
@@ -100,6 +100,7 @@ from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import
     capture_provider_override_call_snapshot,
 )
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
+from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
 
 DATA_TABLES_DOMAIN = "data_tables"
 DATA_TABLES_JOB_TYPE = "data_table_generate"
@@ -1144,17 +1145,28 @@ async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
         try:
             reservation = reservation_for_job(job, payload, bind_attempt=True)
             existing_reservation = table_row.get("generation_job_json")
+            claim_version = None
             if existing_reservation is None and job.get("idempotency_key"):
                 raise ValueError("missing_generation_reservation")
             if existing_reservation is not None:
                 current = read_generation_reservation(existing_reservation)
+                if payload.get("regenerate"):
+                    if table_row["status"] == "ready":
+                        raise ValueError("generation_content_edited")
+                    # Fence edits before the first claim. Replacement leases are already
+                    # fenced by the attempt and may race their predecessor's error marker.
+                    if "uuid" not in current:
+                        claim_version = table_row["version"]
                 if any(reservation[key] != value for key, value in current.items() if key != "attempt"):
                     raise ValueError("generation_superseded")
         except (ValueError, TypeError, KeyError) as exc:
             raise DataTablesJobError("generation_superseded", retryable=False) from exc
         upgraded = {
-            **payload, PROTOCOL_KEY: 1, "table_uuid": table_row["uuid"],
-            "user_id": user_id, "generation_key": reservation["key"],
+            **payload,
+            PROTOCOL_KEY: 1,
+            "table_uuid": table_row["uuid"],
+            "user_id": user_id,
+            "generation_key": reservation["key"],
         }
         if not jm.replace_job_payload(
             job_id, payload=upgraded, expected_uuid=job["uuid"], expected_domain=DATA_TABLES_DOMAIN,
@@ -1209,6 +1221,7 @@ async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
             status="running",
             generation_job=reservation,
             expected_generation_job=existing_reservation,
+            expected_version=claim_version,
             last_error=None,
             generation_model=model or table_row.get("generation_model"),
             prompt=prompt,
@@ -1465,9 +1478,8 @@ async def run_data_tables_jobs_worker(stop_event: asyncio.Event | None = None) -
 
 async def main() -> None:
     """Load the provider-override store, then take jobs: every LLM call refuses until it is loaded (TASK-15581)."""
-    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
-
     from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
 
     await asyncio.to_thread(register_moderation_gateway_hooks, worker=True)
     async with standalone_llm_provider_overrides():
