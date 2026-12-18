@@ -1,5 +1,5 @@
 ---
-id: TASK-16534
+id: TASK-16537
 title: Restore Persona Guide Home targets and llama.cpp structured answers
 status: Done
 labels:
@@ -28,6 +28,7 @@ Regression checks reproduced missing llama.cpp template options and missing Home
 
 Narration investigation: the prior browser trace received two WAV segments in 69.77s and 32.62s. The player prefetches the next segment during playback (useTTS.tsx), leaving about 25.5s of silence after the first 7.10s clip. _project_tts_provider_overrides sets credentials_resolved, so _get_adapter uses create_adapter_with_overrides and closes a request-owned instance. In a separate local CPU probe with Kokoro ONNX af_heart, first load took 22.66s, with synthesis taking 14.05s and 10.59s for the two segments. Reloads took 2.97–3.45s. The same short segment synthesized in 7.03s on a fresh instance. Both runs exceeded its 1.94s audio duration. Combined text took 25.10s to synthesize, delaying first sound. High load limits comparisons. Profile initialization, inference and response finalization under steady load before considering scoped reuse. Do not share credentials across requests. No TTS behavior or caching changes.
 Draft follow-up PR https://github.com/rmusser01/tldw_server/pull/5854 against dev. Final local verification: 108 tests in 7 suites passed, ESLint zero warnings, no scoped TypeScript diagnostics and git diff --check clean. Updated Docs/Code_Documentation/Tutorial_System_Developer_Guide.md. Bandit was run from the project virtual environment but cannot parse TS/TSX. No Python changed.
+PR #5854 originally shared TASK-16534 with the unrelated logout test in #5853. Renumbering only the Persona Guide task preserves the earlier logout ID and all verified implementation files.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
