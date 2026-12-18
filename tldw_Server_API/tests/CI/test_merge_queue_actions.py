@@ -956,7 +956,7 @@ def test_line_is_read_across_pages_and_the_oldest_armed_pr_leads():
     assert gh.line_cursors == [None, "2"]
 
 
-@pytest.mark.parametrize("count", [1024, 2000, 2001])
+@pytest.mark.parametrize("count", [1024, 2000, 2001, 2027])
 def test_large_draft_backlog_does_not_hide_the_only_armed_pr(count):
     """An armed candidate can be on the final page behind thousands of drafts."""
     drafts = [_node(i, draft=True, armed=None) for i in range(1, count)]
