@@ -318,3 +318,14 @@ it("keeps a reopened workflow saved when the step schemas load", async () => {
   expect(result.current.error).toBeNull()
   expect(useWorkflowEditorStore.getState().runId).toBe("reopened-run")
 })
+
+it("remounting keeps an unsaved draft", async () => {
+  const ids = () => useWorkflowEditorStore.getState().nodes.map((node) => node.id)
+  const before = ids()
+  act(() => useWorkflowEditorStore.setState({ isDirty: true }))
+  renderHook(() => useWorkflowEditorApi()).unmount()
+  const second = renderHook(() => useWorkflowEditorApi())
+  await waitFor(() => expect(second.result.current.ready).toBe(true))
+  expect(ids()).toEqual(before)
+  expect(useWorkflowEditorStore.getState().isDirty).toBe(true)
+})

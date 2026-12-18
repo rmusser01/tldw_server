@@ -7,6 +7,7 @@
  * - Sidebar with palette, config, and execution panels
  */
 
+import { useConfirmDanger } from "@/components/Common/confirm-danger"
 import { useEffect, useCallback, useRef, useState, lazy, Suspense } from "react"
 import {
   Button,
@@ -122,6 +123,21 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
   const saveButton = useRef<HTMLButtonElement>(null)
   const nameChanged = isEditing && editName !== workflowName
   const hasUnsavedChanges = isDirty || nameChanged
+  const confirmDanger = useConfirmDanger()
+  const confirmDiscard = useCallback(
+    (title: string, okText: string) => confirmDanger({ title, content: "Your unsaved changes will be lost.", okText }),
+    [confirmDanger]
+  )
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) return
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ""
+    }
+    window.addEventListener("beforeunload", warn)
+    return () => window.removeEventListener("beforeunload", warn)
+  }, [hasUnsavedChanges])
   const [isMobilePanelsOpen, setIsMobilePanelsOpen] = useState(false)
   const [isOpenPickerVisible, setIsOpenPickerVisible] = useState(false)
   const [isIssueListOpen, setIsIssueListOpen] = useState(false)
@@ -182,7 +198,8 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
     message.success("Workflow exported")
   }, [saveWorkflow])
 
-  const handleImport = useCallback(() => {
+  const handleImport = useCallback(async () => {
+    if (hasUnsavedChanges && !(await confirmDiscard("Replace the current workflow?", "Replace"))) return
     const input = document.createElement("input")
     input.type = "file"
     input.accept = ".json"
@@ -202,7 +219,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
       }
     }
     input.click()
-  }, [])
+  }, [hasUnsavedChanges, confirmDiscard])
 
   const handleOpenRunPanel = useCallback(() => {
     setSidebarPanel("execution")
@@ -237,14 +254,8 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
       key: "new",
       icon: <Plus className="w-4 h-4" />,
       label: "New Workflow",
-      onClick: () => {
-        if (hasUnsavedChanges) {
-          if (confirm("You have unsaved changes. Create new workflow?")) {
-            newWorkflow()
-          }
-        } else {
-          newWorkflow()
-        }
+      onClick: async () => {
+        if (!hasUnsavedChanges || (await confirmDiscard("Start a new workflow?", "Discard changes"))) newWorkflow()
       }
     },
     { type: "divider" as const },
@@ -253,10 +264,8 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
       icon: <Trash2 className="w-4 h-4" />,
       label: "Clear Canvas",
       danger: true,
-      onClick: () => {
-        if (confirm("Clear all nodes from the canvas?")) {
-          clearCanvas()
-        }
+      onClick: async () => {
+        if (await confirmDiscard("Clear the canvas?", "Clear")) clearCanvas()
       }
     }
   ]
@@ -599,7 +608,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
         </div>
       )}
       <Modal title="Open saved workflow" open={isOpenPickerVisible} onCancel={() => setIsOpenPickerVisible(false)} okText="Open" confirmLoading={api.pending} okButtonProps={{ "aria-label": "Open selected workflow", disabled: selectedWorkflow === undefined || api.pending }} onOk={async () => {
-        if (selectedWorkflow === undefined || (hasUnsavedChanges && !confirm("Discard unsaved changes and open this saved workflow?"))) return
+        if (selectedWorkflow === undefined || (hasUnsavedChanges && !(await confirmDiscard("Discard unsaved changes?", "Discard and open")))) return
         if (await api.open(selectedWorkflow)) setIsOpenPickerVisible(false)
       }}>
         {api.error && <div role="alert">{api.error}</div>}

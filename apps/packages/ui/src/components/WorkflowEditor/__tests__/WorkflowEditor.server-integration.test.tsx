@@ -160,7 +160,6 @@ describe("workflow editor server integration", () => {
       if (path === "/api/v1/workflows/17") return { id: 17, name: "C12 text workflow", version: 1, is_active: true, definition }
       throw new Error(`Unexpected request: ${path}`)
     })
-    vi.spyOn(window, "confirm").mockReturnValue(true)
     render(<WorkflowEditor validateInputs={validateInputs} />)
     await waitFor(() => expect(screen.getByRole("button", { name: "Open saved workflow" })).toBeEnabled())
     fireEvent.click(screen.getByRole("button", { name: "Open saved workflow" }))
@@ -170,6 +169,7 @@ describe("workflow editor server integration", () => {
     const openButton = await screen.findByRole("button", { name: "Open selected workflow" })
     await waitFor(() => expect(openButton).toBeEnabled())
     fireEvent.click(openButton)
+    fireEvent.click(await screen.findByRole("button", { name: "Discard and open" }))
     await waitFor(() => expect(useWorkflowEditorStore.getState().workflowId).toBe("17"))
     expect(useWorkflowEditorStore.getState().nodes[0].data.config.inputSchema).toEqual(nodes[0].data.config.inputSchema)
     expect(useWorkflowEditorStore.getState().savedCanvasKey).toBe(workflowCanvasKey(useWorkflowEditorStore.getState().saveWorkflow()))
