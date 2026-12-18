@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react"
+import { useEffect } from "react"
 import { ConnectionPhase } from "@/types/connection"
 
 export const focusComposer = () => {
@@ -12,19 +12,11 @@ export const focusComposer = () => {
 export const useFocusComposerOnConnect = (
   phase: ConnectionPhase | null | undefined
 ) => {
-  const previousPhaseRef = useRef<ConnectionPhase | null>(null)
-
   useEffect(() => {
-    if (phase == null) return
-    if (
-      previousPhaseRef.current !== ConnectionPhase.CONNECTED &&
-      phase === ConnectionPhase.CONNECTED
-    ) {
-      setTimeout(() => {
-        focusComposer()
-      }, 0)
-    }
-    previousPhaseRef.current = phase
+    if (phase !== ConnectionPhase.CONNECTED) return
+    const timer = window.setTimeout(() => {
+      if (document.activeElement === document.body) focusComposer()
+    }, 0)
+    return () => window.clearTimeout(timer)
   }, [phase])
 }
-

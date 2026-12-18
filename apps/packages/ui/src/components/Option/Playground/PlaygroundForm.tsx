@@ -3650,7 +3650,7 @@ export const PlaygroundForm = ({
   }, [applyDiscussWatchlistPayload]);
 
   React.useEffect(() => {
-    textAreaFocus();
+    if (document.activeElement === document.body) textAreaFocus();
   }, [textAreaFocus]);
 
   const notifyImageAttachmentDisabled = React.useCallback(() => {
