@@ -3304,3 +3304,59 @@ async def test_prompt_preview_applies_custom_request_preset_override(monkeypatch
     finally:
         reset_settings()
         shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", [False, True])
+async def test_completion_identity_and_single_saved_turn(tmp_path, monkeypatch, bound):
+    """Preparation and persistence agree on the actual speaker, including plain chats."""
+    from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.main import app
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    calls = []
+    memory_ids = []
+    original_lookup = CharactersRAGDB.list_persona_memory_entries
+
+    def lookup(db, *args, **kwargs):
+        memory_ids.append(kwargs.get("persona_id"))
+        return original_lookup(db, *args, **kwargs)
+
+    monkeypatch.setattr(CharactersRAGDB, "list_persona_memory_entries", lookup)
+
+    def respond(**kwargs):
+        calls.append(kwargs)
+        return {"choices": [{"message": {"content": "A single reply"}}]}
+
+    monkeypatch.setattr(chat_service, "perform_chat_api_call", respond)
+    reset_settings()
+    try:
+        headers = {"X-API-KEY": get_settings().SINGLE_USER_API_KEY}
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers) as client:
+            character_id = None
+            if bound:
+                character_id = (await client.get("/api/v1/characters/")).json()[0]["id"]
+            created = await client.post("/api/v1/chats/", json={"character_id": character_id})
+            assert created.status_code == 201, created.text
+            url = f"/api/v1/chats/{created.json()['id']}"
+            question = await client.post(f"{url}/messages", json={"role": "user", "content": "Question"})
+            assert question.status_code == 201, question.text
+            prep = await client.post(f"{url}/completions", json={})
+            assert prep.status_code == 200, prep.text
+            assert prep.json()["character_id"] == character_id
+            answer = await client.post(
+                f"{url}/complete-v2", json={"provider": "openai", "model": "gpt-x", "save_to_db": True}
+            )
+            assert answer.status_code == 200, answer.text
+            result = answer.json()
+            assert result["character_id"] == result["speaker_character_id"] == character_id
+            assert result["saved"] and len(calls) == 1
+            assert set(memory_ids) == ({f"char:{character_id}"} if bound else set())
+            history = (await client.get(f"{url}/messages")).json()["messages"]
+            assert [m["id"] for m in history if m["content"] == "A single reply"] == [result["assistant_message_id"]]
+    finally:
+        reset_settings()

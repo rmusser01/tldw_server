@@ -3423,10 +3423,8 @@ def _resolve_chat_turn_context(
         )
 
     if not participants:
-        fallback_card = db.get_character_card_by_id(primary_character_id) or {}
-        fallback_id = _normalize_character_id(
-            fallback_card.get("id") or primary_character_id
-        ) or 0
+        fallback_card = (db.get_character_card_by_id(primary_character_id) or {}) if primary_character_id else {}
+        fallback_id = _normalize_character_id(fallback_card.get("id") or primary_character_id)
         fallback_name = str(fallback_card.get("name") or "Assistant").strip() or "Assistant"
         participants = [
             {"id": fallback_id, "character": fallback_card, "name": fallback_name}
@@ -3745,7 +3743,7 @@ def _inject_character_memory_from_db(
     messages: list[dict[str, Any]],
     db: Any,
     user_id: str,
-    character_id: str,
+    character_id: str | int | None,
     char_name: str,
     user_name: str,
     token_budget: int = _TOKEN_BUDGET_CHARACTER_MEMORY,
@@ -3758,7 +3756,9 @@ def _inject_character_memory_from_db(
     """
     from tldw_Server_API.app.api.v1.endpoints.character_memory import _persona_id_for_character
 
-    persona_id = _persona_id_for_character(character_id)
+    if character_id is None:
+        return messages
+    persona_id = _persona_id_for_character(str(character_id))
     try:
         rows = db.list_persona_memory_entries(
             user_id=user_id,
@@ -3802,12 +3802,12 @@ def _maybe_trigger_character_memory_extraction(
     chat_id: str,
     settings_row: Any,
     conversation: dict[str, Any],
-    character_id: str,
+    character_id: str | int | None,
     char_name: str,
     user_id: str,
 ) -> None:
     """Check extraction settings and trigger background extraction if threshold met."""
-    if background_tasks is None:
+    if background_tasks is None or character_id is None:
         return
 
     settings = {}
@@ -3847,7 +3847,7 @@ def _maybe_trigger_character_memory_extraction(
         )
 
         try:
-            persona_id = get_or_create_character_persona_profile(db, character_id, char_name, user_id)
+            persona_id = get_or_create_character_persona_profile(db, str(character_id), char_name, user_id)
             existing = db.list_persona_memory_entries(
                 user_id=user_id, persona_id=persona_id, include_archived=True, include_deleted=False, limit=1000,
             )
@@ -6004,7 +6004,7 @@ async def prepare_chat_completion(
             formatted,
             db=db,
             user_id=str(current_user.id),
-            character_id=str(turn_context.get("active_character_id") or conversation.get("character_id", "")),
+            character_id=turn_context.get("active_character_id") or conversation.get("character_id"),
             char_name=char_label,
             user_name=user_name,
         )
@@ -6577,7 +6577,7 @@ async def prompt_assembly_preview(
             formatted,
             db=db,
             user_id=str(current_user.id),
-            character_id=str(turn_context.get("active_character_id") or conversation.get("character_id", "")),
+            character_id=turn_context.get("active_character_id") or conversation.get("character_id"),
             char_name=char_name,
             user_name=user_name,
         )
@@ -7204,7 +7204,7 @@ async def character_chat_completion(
             formatted,
             db=db,
             user_id=str(current_user.id),
-            character_id=str(turn_context.get("active_character_id") or conversation.get("character_id", "")),
+            character_id=turn_context.get("active_character_id") or conversation.get("character_id"),
             char_name=char_label,
             user_name=user_name,
         )
@@ -8037,7 +8037,7 @@ async def character_chat_completion(
                 chat_id=chat_id,
                 settings_row=settings_row,
                 conversation=conversation,
-                character_id=str(active_character_id or conversation.get("character_id", "")),
+                character_id=active_character_id or conversation.get("character_id"),
                 char_name=char_label,
                 user_id=str(current_user.id),
             )
