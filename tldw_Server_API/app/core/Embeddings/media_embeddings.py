@@ -278,6 +278,7 @@ async def generate_embeddings_for_media(
     *,
     media_generation: int | None = None,
     replace_media: bool = True,
+    collection_item: bool = False,
 ) -> dict[str, Any]:
     """Generate embeddings for media content"""
     unimplemented = unimplemented_provider_message(embedding_provider, embedding_model)
@@ -298,11 +299,13 @@ async def generate_embeddings_for_media(
     except HTTPException as exc:
         return _policy_refusal_result(exc, 0)
     config = _user_embedding_config()
+    if collection_item and (replace_media or media_generation is not None):
+        raise ValueError("Collection items cannot publish a Media generation")
     if replace_media and media_generation is None:
         media_generation = reserve_media_generation(user_id, config)
     result = await _generate_media_vectors(
         media_id, media_content, embedding_model, embedding_provider, chunk_size, chunk_overlap,
-        user_id, config, media_generation)
+        user_id, config, media_generation, collection_item)
     if media_generation is not None and result.get("status") == "error":
         with media_status_current(user_id, config, media_id, media_generation) as superseded:
             if superseded is not None:
@@ -310,8 +313,33 @@ async def generate_embeddings_for_media(
     return result
 
 
+def _store_collection_item(
+    manager: ChromaDBManager, user_id: str, item_id: int, texts: list[str],
+    embeddings: list[list[float]], metadatas: list[dict[str, Any]], model: str,
+) -> None:
+    """Upsert only this item's chunks. A Media link is descriptive, never a write target."""
+    if not texts:
+        return
+    for metadata in metadatas:
+        metadata.pop("media_id")
+        metadata["item_id"] = str(item_id)
+        extra = metadata.get("extra", {})
+        for key in ("origin", "source", "url", "canonical_url", "linked_media_id"):
+            if extra.get(key) is not None:
+                metadata[key] = extra[key]
+    ids = [f"item_{item_id}_chunk_{i}" for i in range(len(texts))]
+    collection = manager.store_in_chroma(
+        f"user_{user_id}_collection_items", texts, embeddings, ids, metadatas, model
+    )
+    # Retire old tail chunks only after the replacement upsert succeeded.
+    previous = collection.get(where={"item_id": str(item_id)}, include=[])["ids"]
+    stale = set(previous).difference(ids)
+    if stale:
+        collection.delete(ids=list(stale))
+
+
 async def _generate_media_vectors(media_id, media_content, embedding_model, embedding_provider, chunk_size,
-                                  chunk_overlap, user_id, config, media_generation):
+                                  chunk_overlap, user_id, config, media_generation, collection_item=False):
     request_metadata = {"user_id": str(user_id)}
     try:
         from tldw_Server_API.app.core.Embeddings.provider_runtime import (
@@ -322,9 +350,11 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
         def publish(*, texts, embeddings, metadatas, model):
             manager = ChromaDBManager(user_id=str(user_id), user_embedding_config=config)
             try:
+                if collection_item:
+                    _store_collection_item(manager, user_id, media_id, texts, embeddings, metadatas, model)
+                    return
                 if media_generation is None:
-                    # Historical Collections jobs identify a ContentItem, not a Media row.
-                    # Keep their read key and ordinary upsert without retiring any rows.
+                    # Preserve legacy generic content jobs without a Collections identity.
                     if texts:
                         manager.store_in_chroma(f"user_{user_id}_media_embeddings", texts, embeddings,
                                                 [f"media_{media_id}_chunk_{i}" for i in range(len(texts))], metadatas, model)

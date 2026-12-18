@@ -39,6 +39,12 @@ All paths under `tldw_Server_API/` unless noted.
 - TTS job requests reject embedded credential fields outright.
 - Voice uploads are managed by the voice manager (type/size/path validation, quotas).
 
+## Audio preset credentials
+
+`POST /api/v1/audio/presets` and `PATCH /api/v1/audio/presets/{preset_id}` reject recognized credential keys in both `config` and `capability_assumptions` with HTTP 422. The check covers nested objects and arrays and ignores case and punctuation in keys such as `api_key` and `clientSecret`. It checks names only. Keep credential values out of free text and other fields as well.
+
+For older presets, API responses omit those keys while retaining ordinary settings. Listing, validating, or renaming a preset leaves the original JSON in the Media DB. To remove the credentials from the active record, rotate them with the provider, list the preset, review both filtered objects and send them together in a PATCH to that preset. Each supplied object replaces its stored value. Soft deletion leaves the stored JSON in place. Handle old backups under the deployment's retention policy.
+
 ## Failure behaviors (verified)
 
 | Case | Behavior |

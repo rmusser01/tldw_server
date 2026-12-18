@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.exceptions import DatabaseError
 
 
 @dataclass
@@ -79,8 +80,8 @@ class AuthnzQuotasRepo:
 
         Returns ``(allowed, new_count)``. When ``limit`` is ``None`` or
         ``jti`` is empty, this is treated as a no-op and ``(True, -1)``
-        is returned. On error, the caller is expected to fall back to
-        process-local counters and this method returns ``(True, -1)``.
+        is returned.
+        A failed charge raises DatabaseError for the quota service to handle.
         """
         if not jti or limit is None:
             return True, -1
@@ -129,15 +130,14 @@ class AuthnzQuotasRepo:
                         (jti, counter_key),
                     )
                     row = await cursor.fetchone()
-                    new_count = int(row[0]) if row else 0
+                    new_count = row[0] if row else None
 
-            return (int(new_count) <= int(limit)), int(new_count)
-        except Exception as exc:  # pragma: no cover - surfaced via callers
-            logger.debug(
-                f"AuthnzQuotasRepo.increment_and_check_jwt_quota failed; "
-                f"falling back to process-local counters: {exc}"
-            )
-            return True, -1
+                if not isinstance(new_count, int) or new_count <= 0:
+                    raise DatabaseError("Missing virtual-key quota count")
+            return new_count <= limit, new_count
+        except Exception as exc:
+            logger.bind(error_type=type(exc).__name__).debug("Persistent virtual-key charge failed")
+            raise DatabaseError("Virtual-key counter unavailable") from None
 
     async def increment_and_check_api_key_quota(
         self,
@@ -153,9 +153,8 @@ class AuthnzQuotasRepo:
 
         Returns ``(allowed, new_count)``. When ``limit`` is ``None`` or
         ``api_key_id`` is ``None``, this is treated as a no-op and
-        ``(True, -1)`` is returned. On error, the caller is expected to
-        fall back to process-local counters and this method returns
-        ``(True, -1)``.
+        ``(True, -1)`` is returned.
+        A failed charge raises DatabaseError for the quota service to handle.
         """
         if api_key_id is None or limit is None:
             return True, -1
@@ -205,12 +204,11 @@ class AuthnzQuotasRepo:
                         (key_int, counter_key),
                     )
                     row = await cursor.fetchone()
-                    new_count = int(row[0]) if row else 0
+                    new_count = row[0] if row else None
 
-            return (int(new_count) <= int(limit)), int(new_count)
-        except Exception as exc:  # pragma: no cover - surfaced via callers
-            logger.debug(
-                f"AuthnzQuotasRepo.increment_and_check_api_key_quota failed; "
-                f"falling back to process-local counters: {exc}"
-            )
-            return True, -1
+                if not isinstance(new_count, int) or new_count <= 0:
+                    raise DatabaseError("Missing virtual-key quota count")
+            return new_count <= limit, new_count
+        except Exception as exc:
+            logger.bind(error_type=type(exc).__name__).debug("Persistent virtual-key charge failed")
+            raise DatabaseError("Virtual-key counter unavailable") from None

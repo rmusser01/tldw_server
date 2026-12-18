@@ -480,8 +480,15 @@ async def _enforce_scoped_credential_limits(
         limit, bucket = _call_quota(metadata)
         if limit is None:
             return
+        from tldw_Server_API.app.core.DB_Management.virtual_key_lineage import virtual_key_counter_id
+
+        pool = await get_db_pool()
+        try:
+            counter_id = await virtual_key_counter_id(pool, info)
+        except Exception as exc:  # noqa: BLE001 - a fresh counter would bypass the quota
+            raise WebSocketException(code=1011, reason="auth_unavailable") from exc
         allowed, _count = await increment_and_check_api_key_quota(
-            db_pool=await get_db_pool(), api_key_id=int(info["id"]), counter_type="call", limit=limit, bucket=bucket
+            db_pool=pool, api_key_id=counter_id, counter_type="call", limit=limit, bucket=bucket
         )
     else:  # the single-user key or cookie: no per-credential limits
         return

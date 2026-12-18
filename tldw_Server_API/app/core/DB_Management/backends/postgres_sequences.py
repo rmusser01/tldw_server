@@ -29,10 +29,12 @@ def advance_postgres_serial(
     column_name: str,
     sequence_schema: str,
     sequence_name: str,
+    minimum_id: int = 0,
+    table_schema: str = "public",
 ) -> None:
     """Preserve high water and serialize allocation in the caller transaction.
 
-    The caller owns this public-schema serial and chooses its error policy.
+    The caller owns this serial and may reserve IDs retained by dependent rows.
     Rolling back only the lock savepoint releases the sequence lock; any
     forward setval survives without committing the caller's pending rows.
     """
@@ -47,7 +49,7 @@ def advance_postgres_serial(
         # ALTER SEQUENCE also blocks ordinary nextval/setval allocations.
         backend.execute(
             f"ALTER SEQUENCE {qualified_sequence} "  # nosec B608
-            f"OWNED BY {ident('public')}.{ident(table_name)}.{ident(column_name)}",
+            f"OWNED BY {ident(table_schema)}.{ident(table_name)}.{ident(column_name)}",
             connection=conn,
         )
         sequence_state = backend.execute(
@@ -69,6 +71,7 @@ def advance_postgres_serial(
         except (TypeError, ValueError):
             max_id = 0
 
+        max_id = max(max_id, minimum_id)
         last_value = int(sequence_state["last_value"])
         if max_id > last_value or (max_id == last_value and not sequence_state["is_called"]):
             backend.execute(

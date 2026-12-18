@@ -17,6 +17,7 @@ from uuid import uuid4
 from loguru import logger
 
 from tldw_Server_API.app.core.Embeddings import redis_pipeline
+from tldw_Server_API.app.core.Embeddings.content_payload import decode_content_payload
 from tldw_Server_API.app.core.Embeddings.services import jobs_worker
 from tldw_Server_API.app.core.Infrastructure.redis_factory import (
     InMemoryAsyncRedis,
@@ -219,7 +220,7 @@ async def _run_stage(stage: str, payload: dict[str, Any], job: dict[str, Any], r
 
 async def _decide(stage: str, message_id: str, fields: dict[str, Any],
                   streams: redis_pipeline.RedisEmbeddingsQueues) -> dict[str, Any]:
-    payload = _normalize_payload(fields)
+    payload = dict(fields)
     payload["current_stage"] = stage
     root = payload.get("root_job_uuid") or payload.get("job_id") or payload.get("root_job_id")
     job = {"uuid": message_id, "queue": streams.streams[stage], "job_type": _STAGE_JOB_TYPES[stage],
@@ -230,6 +231,9 @@ async def _decide(stage: str, message_id: str, fields: dict[str, Any],
         if not root:
             raise jobs_worker.EmbeddingsJobError("Missing root_job_uuid in embeddings payload")
         payload["root_job_uuid"] = str(root)
+        if stage == "content":
+            payload = decode_content_payload(payload)
+        payload = _normalize_payload(payload)
         media_id = jobs_worker._job_media_id(_STAGE_JOB_TYPES[stage], payload)
         user_id = jobs_worker._get_user_id(job, payload)
         action, result = await _run_stage(stage, payload, job, str(root), media_id, user_id)

@@ -10,7 +10,7 @@
 
 **Related task:** TASK-12464.16.9 and Chatbook TASK-1602.16.9
 
-**Related spec/plan:** [Studio files](../API/sync-v2.md#research-studio-files) and [editable presentations](163-editable-studio-presentations.md)
+**Related spec/plan:** [Studio files](https://github.com/rmusser01/tldw_server/blob/dev/Docs/API/sync-v2.md#research-studio-files) and [editable presentations](163-editable-studio-presentations.md)
 
 ## Decision
 
