@@ -12,6 +12,10 @@ from typing import Any
 
 from tldw_Server_API.app.core.DB_Management import content_backend
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_privacy import (
+    CONFLICTING_RECEIPTS_SQL,
+    AmbiguousChatOwnership,
+)
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
@@ -112,6 +116,8 @@ def _postgres_media(execute: Any, owner: str, *, erase: bool) -> int:
 
 
 def _postgres_chat(execute: Any, owner: str, *, erase: bool) -> int:
+    if execute(CONFLICTING_RECEIPTS_SQL, (owner,)).rows:
+        raise AmbiguousChatOwnership("Ambiguous chat ownership")
     # Sync can replace a writer label. Startup receipts retain the
     # authoritative owner even after a device changes that label.
     if execute(
