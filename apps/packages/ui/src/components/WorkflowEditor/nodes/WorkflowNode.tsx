@@ -6,7 +6,7 @@
  * execution status, and selection state.
  */
 
-import { memo, useMemo } from "react"
+import { Fragment, memo, useMemo } from "react"
 import { Handle, Position } from "@xyflow/react"
 import type { NodeProps } from "@xyflow/react"
 import {
@@ -242,22 +242,32 @@ export const WorkflowNode = memo(({ id, data, selected }: WorkflowNodeProps) => 
         />
       ))}
 
-      {/* Output Handles */}
-      {metadata?.outputs.map((output, idx) => (
-        <Handle
-          key={output.id}
-          type="source"
-          position={Position.Right}
-          id={output.id}
-          className={`
-            !w-3 !h-3 !border-2 !border-surface
-            ${PORT_COLORS[output.dataType] || PORT_COLORS.any}
-          `}
-          style={{
-            top: `${((idx + 1) / (metadata.outputs.length + 1)) * 100}%`
-          }}
-        />
-      ))}
+      {/* Output Handles, labelled when there is more than one to tell apart */}
+      {metadata?.outputs.map((output, idx) => {
+        const top = `${((idx + 1) / (metadata.outputs.length + 1)) * 100}%`
+        return (
+          <Fragment key={output.id}>
+            <Handle
+              type="source"
+              position={Position.Right}
+              id={output.id}
+              className={`
+                !w-3 !h-3 !border-2 !border-surface
+                ${PORT_COLORS[output.dataType] || PORT_COLORS.any}
+              `}
+              style={{ top }}
+            />
+            {metadata.outputs.length > 1 && (
+              <span
+                className="absolute left-full ml-2 -translate-y-full text-[11px] text-text-muted whitespace-nowrap pointer-events-none"
+                style={{ top }}
+              >
+                {output.label}
+              </span>
+            )}
+          </Fragment>
+        )
+      })}
     </div>
   )
 })

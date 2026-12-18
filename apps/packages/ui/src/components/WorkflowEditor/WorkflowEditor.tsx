@@ -348,6 +348,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
 
   return (
     <div className={`flex flex-col h-full bg-bg ${className}`}>
+      <h1 className="sr-only">Workflow Editor</h1>
       {/* Toolbar */}
       <div className="flex items-center gap-2 px-3 py-2 bg-surface border-b border-border">
         {/* Workflow name */}

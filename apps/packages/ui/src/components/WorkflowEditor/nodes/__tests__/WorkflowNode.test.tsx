@@ -85,3 +85,17 @@ describe("WorkflowNode errors", () => {
     expect(container.querySelector(".ring-danger")).toBeNull()
   })
 })
+
+describe("WorkflowNode output labels", () => {
+  it("shows a label on each output of a multi-output node", () => {
+    renderNode({ label: "Human Approval", stepType: "wait_for_human" })
+    expect(screen.getByText("Approved")).toBeInTheDocument()
+    expect(screen.getByText("Rejected")).toBeInTheDocument()
+  })
+
+  it("shows no output label on a single-output node", () => {
+    renderNode({ label: "Log", stepType: "log" })
+    expect(screen.queryByText("Output")).toBeNull()
+    expect(screen.queryByText("Approved")).toBeNull()
+  })
+})

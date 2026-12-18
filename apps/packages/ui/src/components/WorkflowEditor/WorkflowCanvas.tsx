@@ -28,12 +28,32 @@ import "@xyflow/react/dist/style.css"
 import { message } from "antd"
 
 import { getComputedTokens } from "@/themes/runtime-tokens"
-import type { WorkflowStepType, WorkflowNode, WorkflowNodeData } from "@/types/workflow-editor"
+import type { WorkflowStepType, WorkflowNode, WorkflowNodeData, WorkflowEdge } from "@/types/workflow-editor"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
 import { buildWorkflowNodeTypes } from "./nodes/WorkflowNode"
 import { getStepMetadata } from "./step-registry"
 import { refusedDragReason, validateWorkflowConnection } from "./connection-validation"
 import { isEditableTarget } from "@/utils/editable-target"
+
+/** Gives each edge a screen-reader name from its end nodes' labels. */
+export const labelEdges = (edges: WorkflowEdge[], nodes: WorkflowNode[]): WorkflowEdge[] => {
+  const labels = new Map(nodes.map((n) => [n.id, n.data?.label || n.id]))
+  return edges.map((e) => ({
+    ...e,
+    ariaLabel: `Connection from ${labels.get(e.source) ?? e.source} to ${labels.get(e.target) ?? e.target}`
+  }))
+}
+
+const CONTROLS_STYLE = {
+  "--xy-controls-button-background-color": "rgb(var(--color-surface))",
+  "--xy-controls-button-background-color-hover": "rgb(var(--color-surface-2))",
+  "--xy-controls-button-color": "rgb(var(--color-text))",
+  "--xy-controls-button-color-hover": "rgb(var(--color-text))",
+  "--xy-controls-button-border-color": "rgb(var(--color-border))"
+} as React.CSSProperties
+
+const FOCUS_CLASSES =
+  "[&_.react-flow__node:focus-visible]:!outline [&_.react-flow__node:focus-visible]:!outline-2 [&_.react-flow__node:focus-visible]:!outline-offset-2 [&_.react-flow__node:focus-visible]:!outline-primary [&_.react-flow__edge:focus-visible_.react-flow__edge-path]:!stroke-primary [&_.react-flow__edge:focus-visible_.react-flow__edge-path]:!stroke-[3px]"
 
 interface WorkflowCanvasProps {
   className?: string
@@ -59,6 +79,8 @@ const WorkflowCanvasInner = ({ className = "" }: WorkflowCanvasProps) => {
   const setSelectedEdges = useWorkflowEditorStore((s) => s.setSelectedEdges)
   const setZoom = useWorkflowEditorStore((s) => s.setZoom)
   const setPanPosition = useWorkflowEditorStore((s) => s.setPanPosition)
+
+  const labelledEdges = useMemo(() => labelEdges(edges, nodes), [edges, nodes])
 
   const tokens = useMemo(() => getComputedTokens(), [])
 
@@ -224,7 +246,7 @@ const WorkflowCanvasInner = ({ className = "" }: WorkflowCanvasProps) => {
     <div className={`h-full w-full ${className}`}>
       <ReactFlow
         nodes={nodes}
-        edges={edges}
+        edges={labelledEdges}
         onNodesChange={onNodesChange as OnNodesChange<WorkflowNode>}
         onEdgesChange={onEdgesChange as OnEdgesChange}
         onConnect={handleConnect}
@@ -263,7 +285,8 @@ const WorkflowCanvasInner = ({ className = "" }: WorkflowCanvasProps) => {
         proOptions={{
           hideAttribution: true
         }}
-        className="bg-bg"
+        style={CONTROLS_STYLE}
+        className={`bg-bg ${FOCUS_CLASSES}`}
       >
         {isGridVisible && (
           <Background
