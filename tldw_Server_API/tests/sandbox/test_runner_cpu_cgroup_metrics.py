@@ -46,7 +46,7 @@ def test_pre_kill_cpu_snapshot_preferred(monkeypatch: pytest.MonkeyPatch, tmp_pa
     monkeypatch.setattr(DockerRunner, "_get_mem_usage_mb", staticmethod(lambda _cid: 0))
 
     # check_output: docker create returns a CID; image inspect returns empty
-    def _check_output(args: List[str], text: bool = False, timeout: int | None = None):
+    def _check_output(args: list[str], text: bool = False, timeout: int | None = None, *, stderr: int | None = None):
         if args and args[0] == "docker" and args[1] not in ("image",):
             return "cid_test"
         return ""
@@ -93,7 +93,7 @@ def test_cgroup_v1_delta_on_timeout(monkeypatch: pytest.MonkeyPatch, tmp_path) -
     monkeypatch.setattr(DockerRunner, "_resolve_cgroup_cpu_file_by_cid", staticmethod(_resolve_file))
     monkeypatch.setattr(DockerRunner, "_get_mem_usage_mb", staticmethod(lambda _cid: 0))
 
-    def _check_output(args: List[str], text: bool = False, timeout: int | None = None):
+    def _check_output(args: list[str], text: bool = False, timeout: int | None = None, *, stderr: int | None = None):
         if args and args[0] == "docker" and args[1] not in ("image",):
             return "cid_v1"
         return ""
@@ -139,7 +139,7 @@ def test_fallback_when_cgroup_read_fails(monkeypatch: pytest.MonkeyPatch) -> Non
     # Fallback estimator
     monkeypatch.setattr(DockerRunner, "_get_cpu_time_sec", staticmethod(lambda _cid, _s, _f: 7))
 
-    def _check_output(args: List[str], text: bool = False, timeout: int | None = None):
+    def _check_output(args: list[str], text: bool = False, timeout: int | None = None, *, stderr: int | None = None):
         if args and args[0] == "docker" and args[1] not in ("image",):
             return "cid_fail"
         return ""
@@ -180,7 +180,7 @@ def test_cgroup_v2_delta_on_success(monkeypatch: pytest.MonkeyPatch, tmp_path) -
     monkeypatch.setattr(DockerRunner, "_resolve_cgroup_cpu_file_by_cid", staticmethod(_resolve_file))
     monkeypatch.setattr(DockerRunner, "_get_mem_usage_mb", staticmethod(lambda _cid: 0))
 
-    def _check_output(args: List[str], text: bool = False, timeout: int | None = None):
+    def _check_output(args: list[str], text: bool = False, timeout: int | None = None, *, stderr: int | None = None):
         if args and args[0] == "docker" and args[1] not in ("image",):
             return "cid_success"
         return ""
@@ -226,7 +226,7 @@ def test_baseline_file_but_prekill_read_fails_fallback_used(monkeypatch: pytest.
     monkeypatch.setattr(DockerRunner, "_get_mem_usage_mb", staticmethod(lambda _cid: 0))
 
     # CID resolution etc.
-    def _check_output(args: List[str], text: bool = False, timeout: int | None = None):
+    def _check_output(args: list[str], text: bool = False, timeout: int | None = None, *, stderr: int | None = None):
         if args and args[0] == "docker" and args[1] not in ("image",):
             return "cid_missing_after"
         return ""

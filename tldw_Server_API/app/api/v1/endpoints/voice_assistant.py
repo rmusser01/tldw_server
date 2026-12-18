@@ -189,6 +189,8 @@ async def _generate_tts_audio(
     model: Optional[str] = None,
     voice: Optional[str] = None,
     response_format: str = "mp3",
+    *,
+    user_id: Optional[int] = None,
 ) -> tuple[bytes, str]:
     """
     Generate TTS audio for response text.
@@ -221,6 +223,7 @@ async def _generate_tts_audio(
             request=request,
             provider=resolved.provider,
             fallback=True,
+            user_id=user_id,
         ):
             if chunk:
                 audio_chunks.append(chunk)
@@ -300,6 +303,7 @@ async def process_voice_command(
             model=request.tts_model,
             voice=request.tts_voice,
             response_format=request.tts_format,
+            user_id=current_user.id,
         )
         if audio_bytes:
             output_audio = base64.b64encode(audio_bytes).decode("ascii")
@@ -1465,6 +1469,7 @@ async def _process_text_command(
             websocket=websocket,
             text=result.response_text,
             config=config,
+            user_id=user_id,
         )
 
     # Return to idle
@@ -1477,6 +1482,8 @@ async def _stream_tts_response(
     websocket: WebSocket,
     text: str,
     config: dict[str, Any],
+    *,
+    user_id: Optional[int] = None,
 ) -> None:
     """Stream TTS audio to WebSocket."""
     try:
@@ -1506,6 +1513,7 @@ async def _stream_tts_response(
             request=request,
             provider=resolved.provider,
             fallback=True,
+            user_id=user_id,
         ):
             if chunk:
                 chunk_count += 1

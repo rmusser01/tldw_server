@@ -118,22 +118,22 @@ const AskUserCard: React.FC<{
     <div
       data-testid="agent-ask-user-card"
       data-request-id={ask.request_id}
-      className="rounded-lg border border-warn/50 bg-surface p-3 text-xs text-text shadow-sm"
+      className="min-w-0 rounded-lg border border-warn/50 bg-surface p-3 text-caption text-text shadow-sm"
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-1.5 font-semibold text-text">
-          <HelpCircle className="size-4 shrink-0 text-warn" aria-hidden="true" />
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 items-start gap-1.5 text-body font-semibold">
+          <HelpCircle className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
           <span>Agent needs your input</span>
         </div>
         {remainingSec !== null ? (
-          <span className="inline-flex items-center gap-1 text-[11px] text-text-muted tabular-nums">
-            <Clock className="size-3" aria-hidden="true" />
+          <span className="inline-flex shrink-0 items-center gap-1 tabular-nums text-text-muted">
+            <Clock className="size-3 shrink-0" aria-hidden="true" />
             {expired ? "Expired" : `${remainingSec}s`}
           </span>
         ) : null}
       </div>
 
-      <p className="mt-1.5 text-xs text-text">{ask.question}</p>
+      <p className="mt-1.5 break-words text-body">{ask.question}</p>
 
       {ask.options.length > 0 ? (
         <div className="mt-2 space-y-1.5" role={ask.multi_select ? "group" : "radiogroup"}>
@@ -143,7 +143,7 @@ const AskUserCard: React.FC<{
               <label
                 key={opt.id}
                 className={cn(
-                  "flex cursor-pointer items-start gap-2 rounded-md border border-border px-2.5 py-1.5 transition hover:bg-surface2",
+                  "flex min-h-8 cursor-pointer items-start gap-2 rounded-md border border-border px-2.5 py-1.5 transition-colors hover:bg-surface2",
                   checked && "border-primary bg-surface2",
                   blocked && "cursor-not-allowed opacity-60"
                 )}
@@ -155,12 +155,12 @@ const AskUserCard: React.FC<{
                   checked={checked}
                   disabled={blocked}
                   onChange={() => toggleOption(opt.id)}
-                  className="mt-0.5"
+                  className="mt-0.5 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 />
-                <span className="min-w-0 flex-1">
+                <span className="min-w-0 flex-1 break-words">
                   <span className="block font-medium text-text">{opt.label}</span>
                   {opt.description ? (
-                    <span className="block text-[11px] text-text-muted">
+                    <span className="block text-text-muted">
                       {opt.description}
                     </span>
                   ) : null}
@@ -179,12 +179,12 @@ const AskUserCard: React.FC<{
           onChange={(e) => setFreeText(e.target.value)}
           placeholder="Or type a custom response..."
           aria-label="Custom response"
-          className="mt-2 w-full rounded-md border border-border bg-surface2 px-2.5 py-1.5 text-xs text-text placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="mt-2 min-h-8 w-full rounded-md border border-border bg-surface2 px-2.5 py-1.5 text-caption text-text placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         />
       ) : null}
 
       {blocked ? (
-        <p className="mt-2 text-[11px] text-danger">
+        <p className="mt-2 text-danger">
           {expired
             ? "This question expired and can no longer be answered."
             : "This question belongs to a stale attempt and is disabled."}
@@ -204,7 +204,7 @@ const AskUserCard: React.FC<{
               generation: ask.generation,
             })
           }
-          className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:bg-primaryStrong disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="min-h-8 rounded-md bg-primary px-3 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           Submit response
         </button>
@@ -280,43 +280,47 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
             key={perm.request_id}
             data-testid="agent-approval-card"
             data-request-id={perm.request_id}
-            className="rounded-lg border border-warn/60 bg-surface p-3 text-xs text-text shadow-sm"
+            className="min-w-0 rounded-lg border border-warn/60 bg-surface p-3 text-caption text-text shadow-sm"
           >
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-1.5 font-semibold text-text">
-                <ShieldAlert className="size-4 shrink-0 text-warn" aria-hidden="true" />
-                <span>Approval required: {perm.tool_name}</span>
-                <span className="rounded bg-surface2 px-1.5 py-0.5 text-[10px] font-medium uppercase text-text-muted">
-                  {perm.tier}
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex min-w-0 items-start gap-1.5">
+                <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
+                <span className="min-w-0 break-words text-body font-semibold">
+                  Approval required: {perm.tool_name}
                 </span>
               </div>
-              {remainingSec !== null ? (
-                <span className="inline-flex items-center gap-1 text-[11px] text-text-muted tabular-nums">
-                  <Clock className="size-3" aria-hidden="true" />
-                  {expired ? "Expired" : `${remainingSec}s`}
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="rounded bg-surface2 px-1.5 py-0.5 font-medium uppercase text-text-muted">
+                  {perm.tier}
                 </span>
-              ) : null}
+                {remainingSec !== null ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 tabular-nums text-text-muted">
+                    <Clock className="size-3 shrink-0" aria-hidden="true" />
+                    {expired ? "Expired" : `${remainingSec}s`}
+                  </span>
+                ) : null}
+              </div>
             </div>
 
             {perm.policy_snapshot_fingerprint ? (
-              <div className="mt-1 text-[11px] text-text-muted">
+              <div className="mt-1 break-words text-text-muted">
                 Policy fingerprint:{" "}
                 <code className="font-mono">{perm.policy_snapshot_fingerprint}</code>
               </div>
             ) : null}
 
-            <pre className="mt-2 max-h-28 overflow-auto rounded-md border border-border bg-surface2 p-2 font-mono text-[11px] text-text">
+            <pre className="mt-2 max-h-28 overflow-auto rounded-md border border-border bg-surface2 p-2 font-mono leading-normal text-text">
               {JSON.stringify(perm.tool_arguments || {}, null, 2)}
             </pre>
 
             {hasActiveSteerDraft ? (
-              <p className="mt-1.5 text-[11px] text-warn">
+              <p className="mt-1.5 text-warn">
                 Steering messages cannot satisfy a pending tool approval; choose an explicit decision below.
               </p>
             ) : null}
 
             {disabled ? (
-              <p className="mt-1.5 text-[11px] text-danger">
+              <p className="mt-1.5 text-danger">
                 {expired
                   ? "Approval request expired; actions disabled."
                   : "Approval belongs to a stale attempt; actions disabled."}
@@ -328,15 +332,15 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
                 <button
                   type="button"
                   onClick={onRevokeSessionGrants}
-                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border px-2 py-1 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
-                  <ShieldOff className="size-3" aria-hidden="true" />
+                  <ShieldOff className="size-3 shrink-0" aria-hidden="true" />
                   Revoke session grants
                 </button>
               ) : (
                 <span />
               )}
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   disabled={disabled}
@@ -349,7 +353,7 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
                       generation: perm.generation,
                     })
                   }
-                  className="rounded-md border border-danger/40 px-2.5 py-1 text-xs font-medium text-danger hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="min-h-8 rounded-md border border-danger/40 px-2.5 py-1 font-medium text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Deny
                 </button>
@@ -365,7 +369,7 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
                       generation: perm.generation,
                     })
                   }
-                  className="rounded-md border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface disabled:cursor-not-allowed disabled:opacity-50"
+                  className="min-h-8 rounded-md border border-border bg-surface2 px-2.5 py-1 font-medium hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Approve exact for session
                 </button>
@@ -381,7 +385,7 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
                       generation: perm.generation,
                     })
                   }
-                  className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:bg-primaryStrong disabled:cursor-not-allowed disabled:opacity-50"
+                  className="min-h-8 rounded-md bg-primary px-3 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Approve once
                 </button>
@@ -407,20 +411,22 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
           key={lesson.proposal_id}
           data-testid="agent-lesson-review-card"
           data-proposal-id={lesson.proposal_id}
-          className="rounded-lg border border-border bg-surface p-3 text-xs text-text shadow-sm"
+          className="min-w-0 rounded-lg border border-border bg-surface p-3 text-caption text-text shadow-sm"
         >
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-1.5 font-semibold text-text">
-              <BookOpenCheck className="size-4 shrink-0 text-primary" aria-hidden="true" />
-              <span>Lesson proposal: {lesson.title}</span>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex min-w-0 items-start gap-1.5">
+              <BookOpenCheck className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+              <span className="min-w-0 break-words text-body font-semibold">
+                Lesson proposal: {lesson.title}
+              </span>
             </div>
             {lesson.actor_role === "subagent" ? (
-              <span className="rounded bg-surface2 px-1.5 py-0.5 text-[10px] text-text-muted">
+              <span className="min-w-0 break-words rounded bg-surface2 px-1.5 py-0.5 text-text-muted">
                 Subagent draft · owner review required
               </span>
             ) : null}
           </div>
-          <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap rounded border border-border bg-surface2 p-2 text-[11px] text-text">
+          <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap break-words rounded border border-border bg-surface2 p-2">
             {lesson.markdown}
           </p>
           <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5">
@@ -428,7 +434,7 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
               <button
                 type="button"
                 onClick={() => onDismissLesson(lesson.proposal_id)}
-                className="rounded-md border border-border px-2 py-1 text-xs text-text-muted hover:bg-surface2"
+                className="min-h-8 rounded-md border border-border px-2 py-1 text-text-muted hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 Dismiss
               </button>
@@ -438,14 +444,14 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
                 <button
                   type="button"
                   onClick={() => onPromoteLesson(lesson, "workspace_instructions", false)}
-                  className="rounded-md border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface"
+                  className="min-h-8 rounded-md border border-border bg-surface2 px-2.5 py-1 font-medium hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
                   Promote to AGENTS.md
                 </button>
                 <button
                   type="button"
                   onClick={() => onPromoteLesson(lesson, "managed_skill", false)}
-                  className="rounded-md border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface"
+                  className="min-h-8 rounded-md border border-border bg-surface2 px-2.5 py-1 font-medium hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
                   Promote to Skill (Untrusted)
                 </button>
@@ -455,7 +461,7 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
               <button
                 type="button"
                 onClick={() => onApplyLesson(lesson)}
-                className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:bg-primaryStrong"
+                className="min-h-8 rounded-md bg-primary px-3 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 Save to Note
               </button>

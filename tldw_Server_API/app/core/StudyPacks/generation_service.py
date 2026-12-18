@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import PROVIDER_CAPABILITIES
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.StudyPacks.jobs import build_study_pack_job_result
 from tldw_Server_API.app.core.StudyPacks.media_sections import (
     MAX_STUDY_PACK_PASSES,
     bounded_spans,
@@ -364,6 +365,48 @@ class StudyPackGenerationService:
         regenerate_from_pack_id: int | None = None,
         expected_regenerate_version: int | None = None,
     ) -> StudyPackCreationResult:
+        bundle, generated = await self._generate_request(request)
+        return self._persist_generated_cards(
+            bundle=bundle,
+            request=request,
+            generated=generated,
+            regenerate_from_pack_id=regenerate_from_pack_id,
+            expected_regenerate_version=expected_regenerate_version,
+        )
+
+    async def create_job_result(
+        self,
+        request: StudyPackCreateJobRequest,
+        *,
+        owner_id: str,
+        job_key: str,
+        regenerate_from_pack_id: int | None,
+        expected_regenerate_version: int | None,
+    ) -> dict[str, Any]:
+        """Generate outside the write transaction and publish one result per Jobs row."""
+        bundle, generated = await self._generate_request(request)
+
+        def persist() -> dict[str, Any]:
+            created = self._persist_generated_cards(
+                bundle=bundle,
+                request=request,
+                generated=generated,
+                regenerate_from_pack_id=regenerate_from_pack_id,
+                expected_regenerate_version=expected_regenerate_version,
+                inside_job_transaction=True,
+            )
+            return build_study_pack_job_result(
+                pack_id=created.pack_id,
+                deck_id=created.deck_id,
+                deck_name=created.deck_name,
+                regenerated_from_pack_id=created.regenerated_from_pack_id,
+            )
+
+        return self.note_db.flashcard_store.publish_study_pack_job(owner_id, job_key, persist)
+
+    async def _generate_request(
+        self, request: StudyPackCreateJobRequest,
+    ) -> tuple[StudySourceBundle, StudyPackGenerationResult]:
         resolved = await asyncio.to_thread(self.source_resolver.resolve, request.source_items)
         bundle, batches = await asyncio.to_thread(_plan_generation_bundles, resolved)
         pending = list(reversed(batches))
@@ -395,13 +438,7 @@ class StudyPackGenerationService:
             cards=[card for result in results for card in result.cards],
             repair_attempted=any(result.repair_attempted for result in results),
         )
-        return self._persist_generated_cards(
-            bundle=bundle,
-            request=request,
-            generated=generated,
-            regenerate_from_pack_id=regenerate_from_pack_id,
-            expected_regenerate_version=expected_regenerate_version,
-        )
+        return bundle, generated
 
     async def generate_validated_cards(
         self,
@@ -451,6 +488,7 @@ class StudyPackGenerationService:
         generated: StudyPackGenerationResult,
         regenerate_from_pack_id: int | None,
         expected_regenerate_version: int | None,
+        inside_job_transaction: bool = False,
     ) -> StudyPackCreationResult:
         expected_supersede_version = self._expected_supersede_version(
             regenerate_from_pack_id,
@@ -469,10 +507,12 @@ class StudyPackGenerationService:
             for card in generated.cards
         ]
 
+        # A deck-name collision rolls back one attempt while a job keeps its receipt claim.
+        transaction = self.note_db.savepoint_transaction if inside_job_transaction else self.note_db.transaction
         for _ in range(_MAX_DECK_NAME_ATTEMPTS):
             deck_name = self._next_destination_deck_name(request.title)
             try:
-                with self.note_db.transaction():
+                with transaction():
                     deck_id = self.note_db.flashcard_store.add_deck(
                         deck_name,
                         workspace_id=request.workspace_id,

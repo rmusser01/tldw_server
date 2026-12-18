@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
+from builtins import anext
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -11,6 +15,12 @@ from starlette.requests import Request
 
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.endpoints import mcp_hub_management
+from tldw_Server_API.app.core.Audit.unified_audit_service import (
+    AuditContext,
+    AuditEvent,
+    AuditEventType,
+    UnifiedAuditService,
+)
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.exceptions import BadRequestError, ResourceNotFoundError
 from tldw_Server_API.app.services import mcp_hub_service
@@ -26,6 +36,7 @@ def _make_principal(
     roles: list[str] | None = None,
     permissions: list[str] | None = None,
     team_ids: list[int] | None = None,
+    org_ids: list[int] | None = None,
 ) -> AuthPrincipal:
     return AuthPrincipal(
         kind="user",
@@ -37,7 +48,7 @@ def _make_principal(
         roles=roles or [],
         permissions=permissions or [],
         is_admin=False,
-        org_ids=[],
+        org_ids=org_ids or [],
         team_ids=team_ids or [],
     )
 
@@ -1066,50 +1077,25 @@ async def test_mcp_hub_events_stream_replays_governance_audit_events(tmp_path, m
 
 
 @pytest.mark.unit
-async def test_mcp_hub_event_stream_permission_replay_is_tenant_scoped(monkeypatch) -> None:
-    captured: dict[str, Any] = {}
+async def test_mcp_hub_event_stream_permission_replay_is_tenant_scoped(restarted_governance_store) -> None:
+    reader = await restarted_governance_store([("system-tenant", 2, "workspace.update", "global", None)])
 
-    async def _fake_replay(**kwargs: Any) -> list[dict[str, Any]]:
-        captured.update(kwargs)
-        return [
-            {
-                "event_id": "evt_scoped",
-                "event_type": "mcp_hub.external_server.created",
-                "action": "external_server.created",
-                "actor_id": 1,
-                "resource_type": "mcp_external_server",
-                "resource_id": "docs",
-                "metadata": {"owner_scope_type": "global", "owner_scope_id": None},
-            }
-        ]
+    class EndAfterReplay:
+        async def is_disconnected(self):
+            return True
 
-    async def _fake_bus() -> mcp_hub_service.McpHubEventBus:
-        return mcp_hub_service.McpHubEventBus(max_events=4)
-
-    monkeypatch.setattr("tldw_Server_API.app.services.mcp_hub_service.replay_mcp_hub_audit_events", _fake_replay)
-    monkeypatch.setattr("tldw_Server_API.app.services.mcp_hub_service.get_mcp_hub_event_bus", _fake_bus)
-
-    response = await mcp_hub_management.stream_mcp_hub_events(
-        request=_NeverDisconnectedRequest(),  # type: ignore[arg-type]
-        after_event_id=None,
-        event_type=None,
-        owner_scope_type=None,
-        owner_scope_id=None,
-        replay=True,
-        limit=1,
-        principal=_make_principal(permissions=["system.configure"]),
-    )
-    chunk = await asyncio.wait_for(anext(response.body_iterator), timeout=0.5)
-    text = chunk.decode() if isinstance(chunk, bytes) else str(chunk)
-
-    assert "evt_scoped" in text
-    assert captured["principal_user_id"] == 1
-    assert captured["user_id"] == "1"
-    assert captured["allow_cross_tenant"] is False
+    try:
+        response = await mcp_hub_management.stream_mcp_hub_events(
+            request=EndAfterReplay(), after_event_id=None, event_type=None, owner_scope_type=None,
+            owner_scope_id=None, replay=True, limit=1, principal=_make_principal(permissions=["system.configure"]),
+        )
+        assert [frame async for frame in response.body_iterator] == []
+    finally:
+        await reader.stop()
 
 
 @pytest.mark.unit
-async def test_mcp_hub_event_stream_subscribes_before_replay(monkeypatch) -> None:
+async def test_mcp_hub_event_stream_subscribes_before_replay(monkeypatch, restarted_governance_store) -> None:
     live_event = {
         "event_id": "evt_live_race",
         "event_type": "mcp_hub.external_server.updated",
@@ -1130,27 +1116,27 @@ async def test_mcp_hub_event_stream_subscribes_before_replay(monkeypatch) -> Non
     async def _fake_bus() -> _RaceBus:
         return race_bus
 
-    async def _fake_replay(**_kwargs: Any) -> list[dict[str, Any]]:
-        return []
+    reader = await restarted_governance_store([])
+    monkeypatch.setattr(mcp_hub_service, "get_mcp_hub_event_bus", _fake_bus)
 
-    monkeypatch.setattr("tldw_Server_API.app.services.mcp_hub_service.get_mcp_hub_event_bus", _fake_bus)
-    monkeypatch.setattr("tldw_Server_API.app.services.mcp_hub_service.replay_mcp_hub_audit_events", _fake_replay)
+    try:
+        response = await mcp_hub_management.stream_mcp_hub_events(
+            request=_NeverDisconnectedRequest(),  # type: ignore[arg-type]
+            after_event_id=None,
+            event_type=["mcp_hub.external_server.updated"],
+            owner_scope_type=None,
+            owner_scope_id=None,
+            replay=True,
+            limit=1,
+            principal=_make_principal(roles=["admin"], permissions=[]),
+        )
+        chunk = await asyncio.wait_for(anext(response.body_iterator), timeout=0.5)
+        text = chunk.decode() if isinstance(chunk, bytes) else str(chunk)
 
-    response = await mcp_hub_management.stream_mcp_hub_events(
-        request=_NeverDisconnectedRequest(),  # type: ignore[arg-type]
-        after_event_id=None,
-        event_type=["mcp_hub.external_server.updated"],
-        owner_scope_type=None,
-        owner_scope_id=None,
-        replay=True,
-        limit=1,
-        principal=_make_principal(roles=["admin"], permissions=[]),
-    )
-    chunk = await asyncio.wait_for(anext(response.body_iterator), timeout=0.5)
-    text = chunk.decode() if isinstance(chunk, bytes) else str(chunk)
-
-    assert "evt_live_race" in text
-    assert "docs-race" in text
+        assert "evt_live_race" in text
+        assert "docs-race" in text
+    finally:
+        await reader.stop()
 
 
 @pytest.mark.unit
@@ -1252,75 +1238,389 @@ async def test_mcp_hub_durable_audit_replay_survives_event_ring_eviction(tmp_pat
     assert replayed[0]["source"] == "mcp_hub.audit"
 
 
+@pytest.fixture
+async def restarted_governance_store(tmp_path, monkeypatch):
+    """Open a fresh reader after persisting tied events in reverse ID order."""
+    async def seed(rows, storage_mode="shared"):
+        path = str(tmp_path / "audit.db")
+        writer = UnifiedAuditService(db_path=path, storage_mode=storage_mode, inline_io=True)
+        await writer.initialize(start_background_tasks=False)
+        timestamp = datetime.now(timezone.utc)
+        events = [
+            AuditEvent(
+                event_id=event_id,
+                timestamp=timestamp,
+                event_type=AuditEventType.CONFIG_CHANGED,
+                context=AuditContext(user_id=str(actor), endpoint="/api/v1/mcp/hub"),
+                action=action,
+                resource_type="workspace",
+                resource_id=event_id,
+                metadata={"owner_scope_type": scope, "owner_scope_id": scope_id},
+            )
+            for event_id, actor, action, scope, scope_id in reversed(rows)
+        ]
+        (tmp_path / "audit_fallback_queue.jsonl").write_text(
+            "".join(json.dumps(event.to_dict()) + "\n" for event in events),
+            encoding="utf-8",
+        )
+        try:
+            assert await writer.replay_fallback_queue() == len(rows)
+        finally:
+            await writer.stop()
+
+        reader = UnifiedAuditService(db_path=path, storage_mode=storage_mode, inline_io=True)
+        await reader.initialize(start_background_tasks=False)
+
+        async def get_reader(_principal):
+            return reader
+
+        monkeypatch.setattr(mcp_hub_service, "get_or_create_audit_service_for_user_id_optional", get_reader)
+        monkeypatch.setattr(mcp_hub_service, "_mcp_hub_event_bus", mcp_hub_service.McpHubEventBus())
+        return reader
+
+    return seed
+
+
 @pytest.mark.unit
-async def test_mcp_hub_durable_replay_scopes_non_admin_queries(monkeypatch) -> None:
-    captured: dict[str, Any] = {}
-
-    class _AuditService:
-        async def query_events(self, **kwargs: Any) -> list[dict[str, Any]]:
-            captured.update(kwargs)
-            return [
-                {
-                    "event_id": "evt_user_1",
-                    "timestamp": "2026-04-30T00:00:00Z",
-                    "metadata": json.dumps(
-                        {
-                            "action": "external_server.updated",
-                            "actor_id": 1,
-                            "resource_type": "mcp_external_server",
-                            "resource_id": "docs",
-                            "owner_scope_type": "user",
-                            "owner_scope_id": 1,
-                        }
-                    ),
-                }
-            ]
-
-    async def _fake_audit_service(principal_user_id: int | None) -> _AuditService:
-        assert principal_user_id == 1
-        return _AuditService()
-
-    monkeypatch.setattr(
-        mcp_hub_service,
-        "get_or_create_audit_service_for_user_id_optional",
-        _fake_audit_service,
+@pytest.mark.parametrize("storage_mode", ["shared", "per_user"])
+async def test_resume_from_old_durable_cursor_in_equal_time_order(restarted_governance_store, storage_mode):
+    ids = [f"evt-{i:04d}" for i in range(1100)]
+    reader = await restarted_governance_store(
+        [(event_id, 1, "workspace.update", "user", 1) for event_id in ids], storage_mode,
     )
-
-    replayed = await mcp_hub_service.replay_mcp_hub_audit_events(principal_user_id=1, limit=10)
-
-    assert captured["user_id"] == "1"
-    assert captured["allow_cross_tenant"] is False
-    assert replayed[0]["resource_id"] == "docs"
+    try:
+        for limit, expected in [(1, ids[1:2]), (None, ids[1:])]:
+            replayed = await mcp_hub_service.replay_mcp_hub_audit_events(
+                principal_user_id=1, after_event_id=ids[0], limit=limit,
+                allow_cross_tenant=storage_mode == "shared",
+            )
+            assert [event["event_id"] for event in replayed] == expected
+    finally:
+        await reader.stop()
 
 
 @pytest.mark.unit
-async def test_mcp_hub_durable_replay_allows_admin_cross_tenant_queries(monkeypatch) -> None:
-    captured: dict[str, Any] = {}
+async def test_governance_replay_handoff_filters_before_limit(restarted_governance_store):
+    reader = await restarted_governance_store([
+        ("a", 1, "workspace.create", "org", 7),
+        ("b", 2, "workspace.update", "org", 7),
+        ("c", 1, "workspace.update", "user", 1),
+        ("d", 1, "workspace.create", "org", 7),
+        ("e", 1, "workspace.update", "org", 7),
+    ], storage_mode="per_user")
+    principal = _make_principal(org_ids=[7])
+    kwargs = {
+        "event_type": "mcp_hub.workspace.update",
+        "action": "workspace.update",
+        "actor_id": 1,
+        "resource_type": "workspace",
+        "metadata": {"owner_scope_type": "org", "owner_scope_id": 7},
+    }
+    try:
+        await mcp_hub_service.publish_mcp_hub_event(event_id="e", resource_id="e", **kwargs)
+        await mcp_hub_service.publish_mcp_hub_event(event_id="ring-only", resource_id="ring-only", **kwargs)
+        response = await mcp_hub_management.stream_mcp_hub_events(
+            request=_NeverDisconnectedRequest(), after_event_id="a", event_type=["mcp_hub.workspace.update"],
+            owner_scope_type="org", owner_scope_id=7, replay=True, limit=3, principal=principal,
+        )
+        stream = response.body_iterator
+        assert (await anext(stream)).splitlines()[0] == "id: e"
+        await mcp_hub_service.publish_mcp_hub_event(event_id="live", resource_id="live", **kwargs)
+        assert (await asyncio.wait_for(anext(stream), 2)).splitlines()[0] == "id: ring-only"
+        assert (await asyncio.wait_for(anext(stream), 2)).splitlines()[0] == "id: live"
+        with pytest.raises(StopAsyncIteration):
+            await anext(stream)
+    finally:
+        await reader.stop()
 
-    class _AuditService:
-        async def query_events(self, **kwargs: Any) -> list[dict[str, Any]]:
-            captured.update(kwargs)
-            return []
 
-    async def _fake_audit_service(principal_user_id: int | None) -> _AuditService:
-        assert principal_user_id == 1
-        return _AuditService()
+@pytest.mark.unit
+async def test_governance_replay_selective_limit_reads_bounded_pages(restarted_governance_store, monkeypatch):
+    rows = [(f"evt-{i:04d}", 1, "workspace.create", "user", 1) for i in range(1100)]
+    rows.append(("last", 1, "workspace.update", "user", 1))
+    reader = await restarted_governance_store(rows, storage_mode="per_user")
+    fetches = 0
+    original_snapshot = reader.event_query_snapshot
 
-    monkeypatch.setattr(
-        mcp_hub_service,
-        "get_or_create_audit_service_for_user_id_optional",
-        _fake_audit_service,
+    @asynccontextmanager
+    async def snapshot(**scope):
+        async with original_snapshot(**scope) as query:
+            async def count_queries(**kwargs):
+                nonlocal fetches
+                fetches += 1
+                return await query(**kwargs)
+
+            yield count_queries
+
+    monkeypatch.setattr(reader, "event_query_snapshot", snapshot)
+    try:
+        events = await mcp_hub_service.replay_mcp_hub_audit_events(
+            principal_user_id=1, after_event_id="evt-0000", event_types={"mcp_hub.workspace.update"}, limit=1,
+        )
+        assert [event["event_id"] for event in events] == ["last"]
+        assert 1 < fetches < 12
+    finally:
+        await reader.stop()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("cursor", ["absent", "hidden-durable", "hidden-ring"])
+async def test_missing_and_hidden_anchors_only_follow_new_visible_events(restarted_governance_store, cursor):
+    reader = await restarted_governance_store([
+        ("hidden-durable", 1, "workspace.update", "org", 8),
+        ("visible-durable", 1, "workspace.update", "org", 7),
+    ], storage_mode="per_user")
+    bus = await mcp_hub_service.get_mcp_hub_event_bus()
+    async def publish(event_id, org):
+        return await bus.publish({
+            "event_id": event_id, "event_type": "mcp_hub.workspace.update",
+            "metadata": {"owner_scope_type": "org", "owner_scope_id": org},
+        })
+
+    try:
+        await publish("hidden-ring", 8)
+        await publish("visible-ring", 7)
+
+        class RequestWithLiveEvent:
+            async def is_disconnected(self):
+                await publish("new-live", 7)
+                return False
+
+        response = await mcp_hub_management.stream_mcp_hub_events(
+            request=RequestWithLiveEvent(), after_event_id=cursor, event_type=None,
+            owner_scope_type="org", owner_scope_id=7, replay=True, limit=1, principal=_make_principal(org_ids=[7]),
+        )
+        assert [chunk.splitlines()[0] async for chunk in response.body_iterator] == ["id: new-live"]
+    finally:
+        await reader.stop()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("retention", [False, True])
+async def test_live_handoff_allows_late_commit_and_suppresses_queued_duplicate(
+    restarted_governance_store, tmp_path, retention,
+):
+    reader = await restarted_governance_store([
+        ("old", 1, "workspace.update", "user", 1),
+        ("a", 1, "workspace.update", "user", 1),
+        ("c", 1, "workspace.update", "user", 1),
+        ("e", 1, "workspace.update", "user", 1),
+    ], storage_mode="per_user")
+    bus = await mcp_hub_service.get_mcp_hub_event_bus()
+
+    async def publish(event_id):
+        await bus.publish({
+            "event_id": event_id, "event_type": "mcp_hub.workspace.update",
+            "metadata": {"owner_scope_type": "user", "owner_scope_id": 1},
+        })
+
+    try:
+        # This event was inserted last and has the highest physical rowid.
+        with sqlite3.connect(reader.db_path) as db:
+            db.execute("UPDATE audit_events SET timestamp = '2000-01-01' WHERE event_id = 'old'")
+            old_rowid = db.execute("SELECT rowid FROM audit_events WHERE event_id = 'old'").fetchone()[0]
+        response = await mcp_hub_management.stream_mcp_hub_events(
+            request=_NeverDisconnectedRequest(), after_event_id="a", event_type=None,
+            owner_scope_type=None, owner_scope_id=None, replay=True, limit=4, principal=_make_principal(),
+        )
+        stream = response.body_iterator
+        assert (await anext(stream)).splitlines()[0] == "id: c"
+
+        if retention:
+            await reader.cleanup_old_logs()
+        # Commit a new row inside the first page's timestamp/ID interval.
+        first = (await reader.query_events(user_id="1", limit=1))[0]
+        late = AuditEvent(
+            event_id="d", timestamp=datetime.fromisoformat(first["timestamp"]),
+            event_type=AuditEventType.CONFIG_CHANGED,
+            context=AuditContext(user_id="1", endpoint="/api/v1/mcp/hub"),
+            resource_type="workspace", resource_id="d", action="workspace.update",
+            metadata={"owner_scope_type": "user", "owner_scope_id": 1},
+        )
+        (tmp_path / "audit_fallback_queue.jsonl").write_text(json.dumps(late.to_dict()) + "\n", encoding="utf-8")
+        assert await reader.replay_fallback_queue() == 1
+        if retention:
+            with sqlite3.connect(reader.db_path) as db:
+                assert db.execute("SELECT rowid FROM audit_events WHERE event_id = 'd'").fetchone()[0] == old_rowid
+        await publish("c")
+        await publish("d")
+        await publish("d")
+        await publish("new")
+        await publish("sentinel")
+        assert [chunk.splitlines()[0] async for chunk in stream] == ["id: e", "id: d", "id: new"]
+    finally:
+        await reader.stop()
+
+
+@pytest.mark.unit
+async def test_queued_publications_at_or_before_cursor_are_excluded(restarted_governance_store):
+    reader = await restarted_governance_store([
+        ("a", 1, "workspace.update", "user", 1),
+        ("b", 1, "workspace.update", "user", 1),
+        ("c", 1, "workspace.update", "user", 1),
+    ], "per_user")
+    bus = await mcp_hub_service.get_mcp_hub_event_bus()
+    try:
+        response = await mcp_hub_management.stream_mcp_hub_events(
+            request=_NeverDisconnectedRequest(), after_event_id="b", event_type=None,
+            owner_scope_type=None, owner_scope_id=None, replay=True, limit=2, principal=_make_principal(),
+        )
+        frames = response.body_iterator
+        assert (await anext(frames)).splitlines()[0] == "id: c"
+        for event_id in ("a", "b", "next"):
+            await bus.publish({"event_id": event_id, "event_type": "mcp_hub.workspace.update"})
+        assert [frame.splitlines()[0] async for frame in frames] == ["id: next"]
+    finally:
+        await reader.stop()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("count", [3, 5])
+async def test_queue_overflow_recovers_ring_or_closes_for_reconnect(restarted_governance_store, monkeypatch, count):
+    reader = await restarted_governance_store([("anchor", 1, "workspace.create", "org", 7)], "per_user")
+    bus = mcp_hub_service.McpHubEventBus(max_events=4, max_queue_size=2)
+    monkeypatch.setattr(mcp_hub_service, "_mcp_hub_event_bus", bus)
+    try:
+        response = await mcp_hub_management.stream_mcp_hub_events(
+            request=_NeverDisconnectedRequest(), after_event_id=None, event_type=None,
+            owner_scope_type=None, owner_scope_id=None, replay=True, limit=count + 1, principal=_make_principal(org_ids=[7]),
+        )
+        frames = response.body_iterator
+        assert (await anext(frames)).splitlines()[0] == "id: anchor"
+        for i in range(count):
+            await bus.publish({"event_id": str(i), "event_type": "mcp_hub.workspace.update",
+                               "actor_id": 2, "metadata": {"owner_scope_type": "org", "owner_scope_id": 7}})
+        if count == 3:
+            for expected in ("id: 0", "id: 1", "id: 2"):
+                assert (await asyncio.wait_for(anext(frames), 2)).splitlines()[0] == expected
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(anext(frames), 2)
+    finally:
+        await reader.stop()
+
+
+@pytest.mark.unit
+async def test_live_queue_overflow_while_waiting_preserves_publication_order(monkeypatch):
+    bus = mcp_hub_service.McpHubEventBus(max_events=4, max_queue_size=2)
+    monkeypatch.setattr(mcp_hub_service, "_mcp_hub_event_bus", bus)
+
+    async def publish_burst():
+        for event_id in ("one", "two", "three"):
+            await bus.publish({"event_id": event_id, "event_type": "mcp_hub.workspace.update"})
+
+    class ScheduleBurst:
+        started = False
+
+        async def is_disconnected(self):
+            if not self.started:
+                self.started = True
+                asyncio.create_task(publish_burst())
+            return False
+
+    response = await mcp_hub_management.stream_mcp_hub_events(
+        request=ScheduleBurst(), after_event_id=None, event_type=None, owner_scope_type=None,
+        owner_scope_id=None, replay=False, limit=3, principal=_make_principal(),
     )
+    stream = response.body_iterator
+    for expected in ("id: one", "id: two", "id: three"):
+        assert (await asyncio.wait_for(anext(stream), 2)).splitlines()[0] == expected
+    await stream.aclose()
 
-    replayed = await mcp_hub_service.replay_mcp_hub_audit_events(
-        principal_user_id=1,
-        limit=10,
-        allow_cross_tenant=True,
-    )
 
-    assert replayed == []
-    assert captured["user_id"] is None
-    assert captured["allow_cross_tenant"] is True
+@pytest.mark.unit
+async def test_shared_org_live_visibility_preserves_durable_tenant_scope(restarted_governance_store):
+    reader = await restarted_governance_store([("durable-only", 2, "workspace.update", "org", 7)])
+    bus = await mcp_hub_service.get_mcp_hub_event_bus()
+
+    async def publish(event_id, scope_type, scope_id):
+        await bus.publish({"event_id": event_id, "event_type": "mcp_hub.workspace.update", "actor_id": 2,
+                           "metadata": {"owner_scope_type": scope_type, "owner_scope_id": scope_id}})
+
+    try:
+        await publish("private-ring", "user", 2)
+        await publish("org-ring", "org", 7)
+        response = await mcp_hub_management.stream_mcp_hub_events(
+            request=_NeverDisconnectedRequest(), after_event_id=None, event_type=None, owner_scope_type=None,
+            owner_scope_id=None, replay=True, limit=2, principal=_make_principal(org_ids=[7]),
+        )
+        frames = response.body_iterator
+        assert (await anext(frames)).splitlines()[0] == "id: org-ring"
+        await publish("private-queued", "user", 2)
+        await publish("other-org", "org", 8)
+        await publish("org-queued", "org", 7)
+        assert [frame.splitlines()[0] async for frame in frames] == ["id: org-queued"]
+    finally:
+        await reader.stop()
+
+
+@pytest.mark.unit
+async def test_persisted_mutation_still_publishing_at_live_handoff(restarted_governance_store, monkeypatch):
+    reader = await restarted_governance_store([("anchor", 1, "workspace.create", "user", 1)], "per_user")
+    stored = asyncio.Event()
+    resume = asyncio.Event()
+    publish = mcp_hub_service.publish_mcp_hub_event
+
+    async def pause_publication(**kwargs):
+        stored.set()
+        await resume.wait()
+        return await publish(**kwargs)
+
+    monkeypatch.setattr(mcp_hub_service, "publish_mcp_hub_event", pause_publication)
+    emitter = asyncio.create_task(mcp_hub_service.emit_mcp_hub_audit(
+        action="workspace.update", actor_id=1, resource_type="workspace", resource_id="new",
+        metadata={"owner_scope_type": "user", "owner_scope_id": 1},
+    ))
+    try:
+        await asyncio.wait_for(stored.wait(), 2)
+        first_live_check = True
+
+        class ResumePendingWriter:
+            async def is_disconnected(self):
+                nonlocal first_live_check
+                if first_live_check:
+                    first_live_check = False
+                    resume.set()
+                    await emitter
+                    await publish(event_id="next", event_type="mcp_hub.workspace.update", action="workspace.update",
+                                  actor_id=1, resource_type="workspace", resource_id="next")
+                return False
+
+        response = await mcp_hub_management.stream_mcp_hub_events(
+            request=ResumePendingWriter(), after_event_id="anchor", event_type=None, owner_scope_type=None,
+            owner_scope_id=None, replay=True, limit=2, principal=_make_principal(),
+        )
+        frames = [frame async for frame in response.body_iterator]
+        assert '"source": "mcp_hub.audit"' in frames[0]
+        assert frames[1].splitlines()[0] == "id: next"
+    finally:
+        resume.set()
+        await emitter
+        await reader.stop()
+
+
+@pytest.mark.unit
+async def test_mcp_hub_durable_replay_scopes_non_admin_queries(restarted_governance_store) -> None:
+    reader = await restarted_governance_store([
+        ("mine", 1, "workspace.update", "global", None),
+        ("other", 2, "workspace.update", "global", None),
+    ], "per_user")
+    try:
+        replayed = await mcp_hub_service.replay_mcp_hub_audit_events(principal_user_id=1, limit=10)
+        assert [event["event_id"] for event in replayed] == ["mine"]
+    finally:
+        await reader.stop()
+
+
+@pytest.mark.unit
+async def test_mcp_hub_durable_replay_allows_admin_cross_tenant_queries(restarted_governance_store) -> None:
+    reader = await restarted_governance_store([("other", 2, "workspace.update", "global", None)])
+    try:
+        replayed = await mcp_hub_service.replay_mcp_hub_audit_events(
+            principal_user_id=1, limit=10, allow_cross_tenant=True,
+        )
+        assert [event["event_id"] for event in replayed] == ["other"]
+    finally:
+        await reader.stop()
 
 
 @pytest.mark.unit

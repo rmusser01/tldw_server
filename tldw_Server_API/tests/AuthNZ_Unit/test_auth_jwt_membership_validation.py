@@ -78,7 +78,7 @@ async def test_verify_jwt_and_fetch_user_rejects_stale_memberships(monkeypatch):
         "tldw_Server_API.app.core.AuthNZ.repos.users_repo.AuthnzUsersRepo.from_pool",
         _fake_from_pool,
     )
-    monkeypatch.setattr(user_db, "list_memberships_for_user", _fake_list_memberships_for_user)
+    monkeypatch.setattr(user_db, "list_active_scope_memberships_for_user", _fake_list_memberships_for_user)
     monkeypatch.setattr(user_db, "_enrich_user_with_rbac", _fake_enrich)
 
     request = _make_request()
@@ -120,7 +120,7 @@ async def test_verify_jwt_and_fetch_user_accepts_valid_membership_claims(monkeyp
         "tldw_Server_API.app.core.AuthNZ.repos.users_repo.AuthnzUsersRepo.from_pool",
         _fake_from_pool,
     )
-    monkeypatch.setattr(user_db, "list_memberships_for_user", _fake_list_memberships_for_user)
+    monkeypatch.setattr(user_db, "list_active_scope_memberships_for_user", _fake_list_memberships_for_user)
     monkeypatch.setattr(user_db, "_enrich_user_with_rbac", _fake_enrich)
 
     request = _make_request()

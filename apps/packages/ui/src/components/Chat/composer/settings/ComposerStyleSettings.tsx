@@ -119,7 +119,7 @@ export const ComposerStyleSettings: React.FC = () => {
           </label>
           <span
             id="composer-enabled-hint"
-            className="text-[11px] text-text-subtle"
+            className="text-caption text-text-subtle"
           >
             Experimental · equivalent to{" "}
             <span className="font-mono text-primary">?nextgenComposer=1</span>
@@ -163,7 +163,7 @@ export const ComposerStyleSettings: React.FC = () => {
               <div className="flex items-baseline gap-2 mb-2">
                 <span
                   className={
-                    "font-mono text-[11px] tracking-wider " +
+                    "font-mono text-label tracking-wider " +
                     (selected ? "text-primary" : "text-text-subtle")
                   }
                 >
@@ -174,7 +174,7 @@ export const ComposerStyleSettings: React.FC = () => {
                 </span>
                 <span
                   className={
-                    "ml-auto font-mono text-[10px] uppercase tracking-wider " +
+                    "ml-auto font-mono text-label uppercase tracking-wider " +
                     (selected
                       ? "text-primary font-semibold"
                       : "text-text-subtle")
@@ -186,14 +186,14 @@ export const ComposerStyleSettings: React.FC = () => {
                   {selected ? "✓ Active" : opt.tag}
                 </span>
               </div>
-              <p className="text-xs text-text-muted leading-relaxed mb-2.5">
+              <p className="text-caption text-text-muted leading-relaxed mb-2.5">
                 {opt.description}
               </p>
               <ul className="flex flex-col gap-0.5">
                 {opt.highlights.map((h) => (
                   <li
                     key={h}
-                    className="font-mono text-[10px] text-text-subtle"
+                    className="font-mono text-caption text-text-subtle"
                   >
                     · {h}
                   </li>

@@ -28,6 +28,7 @@ from ..tts_exceptions import (
 )
 from ..tts_validation import validate_tts_request
 from ..utils import hold_tts_engine, parse_bool, tts_model_load_lock
+from ..waveform_streamer import stream_audio_chunks
 
 #
 # Local Imports
@@ -201,7 +202,7 @@ class LuxTTSAdapter(TTSAdapter):
             await self._register_managed_model(
                 resource_manager,
                 provider=self.PROVIDER_KEY,
-                model_instance=self._engine,
+                model_instance=engine,
                 cleanup_callback=self._model_slot_cleanup("_engine", self._release_evicted_model),
                 model_key=str(self.model_path),
             )
@@ -211,6 +212,8 @@ class LuxTTSAdapter(TTSAdapter):
                 _safe_exception_label(registration_error),
             )
         self._capabilities = await self.get_capabilities()
+        if self._engine is not engine:
+            return False
         self._status = ProviderStatus.AVAILABLE
         self._initialized = True
         logger.info(
@@ -243,7 +246,8 @@ class LuxTTSAdapter(TTSAdapter):
         )
 
     async def generate(self, request: TTSRequest) -> TTSResponse:
-        if not await self.ensure_initialized():
+        engine = self._engine if await self.ensure_initialized() else None
+        if engine is None:
             raise TTSProviderNotConfiguredError(
                 "LuxTTS adapter not initialized",
                 provider=self.PROVIDER_KEY,
@@ -293,13 +297,13 @@ class LuxTTSAdapter(TTSAdapter):
         try:
             async with hold_tts_engine(self._engine_lock) as run:
                 encode_dict = await run(
-                    self._engine.encode_prompt,  # type: ignore[union-attr]
+                    engine.encode_prompt,
                     voice_path,
                     duration=prompt_duration,
                     rms=prompt_rms,
                 )
                 wav = await run(
-                    self._engine.generate_speech,  # type: ignore[union-attr]
+                    engine.generate_speech,
                     request.text,
                     encode_dict,
                     num_steps=num_steps,
@@ -308,7 +312,7 @@ class LuxTTSAdapter(TTSAdapter):
                     speed=request.speed,
                     return_smooth=return_smooth,
                 )
-                native_rate = self._native_sample_rate(return_smooth)
+                native_rate = self._native_sample_rate(return_smooth, engine)
 
             audio_np = self._coerce_audio_array(wav)
             sample_rate = target_rate or native_rate
@@ -535,12 +539,11 @@ class LuxTTSAdapter(TTSAdapter):
 
         return resample_poly(audio, up=target, down=source)
 
-    def _native_sample_rate(self, return_smooth: bool) -> int:
+    def _native_sample_rate(self, return_smooth: bool, engine: Any = None) -> int:
         """Determine the waveform rate independently of the requested output."""
         if return_smooth:
             return self.DEFAULT_PROMPT_SAMPLE_RATE
-        engine = self._engine
-        vocos = getattr(engine, "vocos", None) if engine else None
+        vocos = getattr(engine if engine is not None else self._engine, "vocos", None)
         if vocos is not None:
             try:
                 return self.DEFAULT_SAMPLE_RATE if vocos.return_48k else self.DEFAULT_PROMPT_SAMPLE_RATE
@@ -570,11 +573,9 @@ class LuxTTSAdapter(TTSAdapter):
             try:
                 for start in range(0, len(audio_i16), chunk_samples):
                     chunk = audio_i16[start:start + chunk_samples]
-                    data = writer.write_chunk(chunk)
-                    if data:
+                    async for data in stream_audio_chunks(writer, chunk):
                         yield data
-                final_bytes = writer.write_chunk(finalize=True)
-                if final_bytes:
+                async for final_bytes in stream_audio_chunks(writer, finalize=True):
                     yield final_bytes
             except Exception as exc:
                 logger.error(

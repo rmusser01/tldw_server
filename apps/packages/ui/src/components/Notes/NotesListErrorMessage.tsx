@@ -29,7 +29,7 @@ const NotesListErrorMessage: React.FC<NotesListErrorMessageProps> = ({ message, 
           <summary className="cursor-pointer select-none">
             {t('option:notesSearch.loadErrorDetails', { defaultValue: 'Details' })}
           </summary>
-          <code className="mt-1 block break-all font-mono text-[11px]">{details ?? summary}</code>
+          <code className="mt-1 block break-all font-mono text-caption">{details ?? summary}</code>
         </details>
       )}
     </>

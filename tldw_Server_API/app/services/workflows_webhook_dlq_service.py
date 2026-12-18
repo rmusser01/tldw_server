@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
+import psycopg
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
@@ -42,6 +43,7 @@ _WORKFLOWS_DLQ_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     UnicodeDecodeError,
     ValueError,
+    psycopg.Error,  # the pool's PoolTimeout escapes get_connection() unwrapped
     sqlite3.Error,
 )
 

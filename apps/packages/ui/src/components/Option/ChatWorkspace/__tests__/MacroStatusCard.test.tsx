@@ -36,7 +36,8 @@ describe("MacroStatusCard", () => {
     )
 
     expect(screen.getByText("/wrapup")).toBeInTheDocument()
-    expect(screen.getByText("running")).toBeInTheDocument()
+    expect(screen.getByText("running")).toHaveClass("bg-bg")
+    expect(screen.getByText("Summary").closest("li")).toHaveClass("bg-bg")
     expect(screen.getByText("2 branches")).toBeInTheDocument()
     expect(screen.getByText("default")).toBeInTheDocument()
 

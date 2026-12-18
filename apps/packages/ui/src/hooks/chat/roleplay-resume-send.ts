@@ -1,3 +1,10 @@
+import {
+  beginCharacterVisualTurn,
+  retireCharacterVisualTurn,
+  type CharacterVisualTurn
+} from "@/services/character-visual-state"
+import { requireSettledRoleplay } from "./roleplay-resume-source"
+import { isSnapshotAddress, settleCharacterVisualTurn } from "./character-visual-settlement"
 import { useStoreMessageOption } from "@/store/option"
 import type { Dispatch, SetStateAction } from "react"
 import type { Message } from "@/store/option"
@@ -19,6 +26,7 @@ import {
 } from "@/services/chat-history-selection"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { getServerCapabilities } from "@/services/tldw/server-capabilities"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import {
   loadServicePromptSnapshot,
   type ServicePromptSnapshot
@@ -61,6 +69,10 @@ export type SavedRoleplaySendParams = {
 export const sendSavedRoleplay = async (
   params: SavedRoleplaySendParams
 ): Promise<boolean> => {
+  retireCharacterVisualTurn()
+  let visualTurn: CharacterVisualTurn | undefined
+  let characterId: string | undefined
+  let freshCompletion = false
   const current = params.controller.getCurrent()
   if (
     current.owner?.kind !== "native" ||
@@ -175,6 +187,21 @@ export const sendSavedRoleplay = async (
           "completed",
           { validate_lease: authCurrent }
         )
+        if (
+          visualTurn && freshCompletion && !loadedRecovery && response.tldw_roleplay_resume_v1.fence &&
+          !params.signal.aborted && authCurrent() &&
+          (characterId === String(response.character_id) || isSnapshotAddress(characterId, owner))
+        ) {
+          settleCharacterVisualTurn(
+            visualTurn, params.controller, owner, originView,
+            protocol!.append!.message_id, response.assistant_message_id!,
+            {
+              savedText: response.assistant_content,
+              historyVersion: response.tldw_roleplay_resume_v1.fence.history_version
+            }
+          )
+          visualTurn = undefined
+        }
         return
       }
     }
@@ -207,14 +234,7 @@ export const sendSavedRoleplay = async (
       if (!entry?.turn.roleplay_resume)
         throw new Error("roleplay_resume_recovery_changed")
     } else {
-      const unfinished = retained.filter(
-        (value) =>
-          value.turn.roleplay_resume &&
-          value.turn.state !== "refused" &&
-          value.turn.outcome !== "complete"
-      )
-      if (unfinished.length)
-        throw new Error("roleplay_resume_review_required")
+      requireSettledRoleplay(retained)
     }
     if (entry) {
       loadedRecovery = true
@@ -235,11 +255,12 @@ export const sendSavedRoleplay = async (
       requestScope: owner.request_scope
     })
     if (
+      snapshot.scopeInvalidatedSignal.aborted ||
       chatDraftOwnerKey(snapshot.requestScope) !==
-        chatDraftOwnerKey(owner.request_scope) ||
-      !nextTransportIsCurrent()
+        chatDraftOwnerKey(owner.request_scope)
     )
-      throw new Error("request_config_scope_changed")
+      throw createServicePromptScopeChangedError()
+    if (!nextTransportIsCurrent()) throw new Error("stale_selection")
     if (protocol?.completion?.saved) {
       await finishSaved()
       return true
@@ -263,13 +284,17 @@ export const sendSavedRoleplay = async (
         owner.conversation_id,
         detail
       )
+      const presentation = readSavedRoleplayPresentation(detail)
+      characterId = detail.character_id != null && isSnapshotAddress(presentation?.id, owner)
+        ? undefined
+        : presentation?.id
       if (
         samePresentation() &&
         useStoreMessageOption.getState().serverChatId === owner.conversation_id
       )
         useStoreMessageOption
           .getState()
-          .setServerChatRoleplaySetup(readSavedRoleplayPresentation(detail))
+          .setServerChatRoleplaySetup(presentation)
       const capture = await captureHistorySnapshot(
         owner,
         originView,
@@ -323,6 +348,15 @@ export const sendSavedRoleplay = async (
       await retain("dispatching")
       journalStarted = true
       if (!nextTransportIsCurrent()) throw new Error("stale_selection")
+      if (characterId) {
+        visualTurn = beginCharacterVisualTurn({
+          ownerKey: chatDraftOwnerKey(owner.request_scope),
+          conversationId: owner.conversation_id,
+          characterId,
+          attemptId: entry.turn.operation_id,
+          signal: params.signal
+        })
+      }
     }
     if (!protocol!.append) {
       const receipt = await tldwClient.appendRoleplayResumeInput(
@@ -367,6 +401,9 @@ export const sendSavedRoleplay = async (
       {
         requestScope: snapshot.requestScope,
         signal: snapshot.scopeSignal,
+        onFreshCompletion: () => {
+          freshCompletion = true
+        },
         onDispatch: () => {
           completionDispatched = true
         }
@@ -457,6 +494,7 @@ export const sendSavedRoleplay = async (
     }
     throw new NativeHistorySettingsReadError(error, preparingIsCurrent)
   } finally {
+    visualTurn?.cancel()
     snapshot?.release()
   }
 }

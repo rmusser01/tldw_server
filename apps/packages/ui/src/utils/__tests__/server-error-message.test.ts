@@ -1,9 +1,141 @@
 import { describe, expect, it } from "vitest"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import {
   buildServerLogHint,
+  describeChatHistoryLoadError,
+  describeChatMetadataRequestError,
+  describeChatOrganizationRequestErrors,
+  describeChatRestoreRequestErrors,
+  describeClipPlaybackError,
   extractServerCorrelationId,
+  formatServerRequestErrorToast,
   sanitizeServerErrorMessage
 } from "../server-error-message"
+
+describe("describeChatHistoryLoadError", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+
+  it.each([
+    [{ status: 401, message: "Internal request information" }, "Sign in again or check your API key in Settings."],
+    ["server_chat_not_found", "Check whether the chat is still in History."],
+    ["server_chat_access_denied", "Your account does not have permission for this action."],
+    ["request_config_scope_changed", "The active server or account changed. Reopen the page and try again."],
+    [createServicePromptScopeChangedError(), "The active server or account changed. Reopen the page and try again."],
+    [{ status: 503 }, "Reopen this chat and try again."]
+  ])("uses plain History recovery for %j", (error, description) => {
+    expect(describeChatHistoryLoadError(error, translate)).toEqual({ message: "Could not load this chat.", description })
+  })
+})
+
+describe("describeChatOrganizationRequestErrors", () => {
+  const translate = (_key: string, { defaultValue, saved, total }: { defaultValue: string; saved?: number; total?: number }) =>
+    defaultValue.replace("{{saved}}", String(saved)).replace("{{total}}", String(total))
+
+  it("keeps confirmed counts and asks the user to check the folders after mixed failures", () => {
+    const errors = [new AggregateError([{ status: 403 }, { status: 504 }])]
+    expect(describeChatOrganizationRequestErrors(errors, translate, "folders", { saved: 1, total: 3 })).toEqual({
+      copy: "Saved 1 of 3 folder changes. Check the selected chats' folders before trying again.",
+      checkList: true
+    })
+  })
+
+  it("prioritizes the account refusal when a tag batch also reports a timeout", () => {
+    const errors = [{ status: 504 }, createServicePromptScopeChangedError()]
+    expect(describeChatOrganizationRequestErrors(errors, translate, "tags", { saved: 0, total: 2 })).toEqual({
+      copy: "Could not confirm the tag updates. The active server or account changed. Reopen the page and try again.",
+      checkList: false
+    })
+  })
+})
+
+describe("describeChatMetadataRequestError", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+
+  it.each([
+    [{ status: 409 }, "This chat changed on the server. Refresh and try again."],
+    [{ status: 409, details: { detail: { error_code: "sync_server_frontend_client_private_disabled" } } }, "This chat cannot be edited with its current synchronization settings."],
+    [{ status: 503, details: { detail: { error_code: "sync_server_origin_materialization_failed" } } }, "The server accepted the chat change. Chat history could not be updated. Refresh Chat history and check the saved chat before trying again."],
+    [{ status: 409, details: { detail: { error_code: "sync_server_origin_idempotency_conflict" } } }, "Could not confirm the chat title change. Refresh Chat history and check the saved chat before trying again."],
+    [{ status: 401 }, "Could not confirm the chat title change. Sign in again or check your API key in Settings."]
+  ])("uses the recovery for a chat metadata response (%j)", (error, copy) => {
+    expect(describeChatMetadataRequestError(error, translate, "title")).toBe(copy)
+  })
+})
+
+describe("describeChatRestoreRequestErrors", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+
+  it("keeps the shared sign-in guidance when several restores were refused for the same reason", () => {
+    const errors = [{ status: 401, message: "first response" }, { status: 401, message: "second response" }]
+    expect(describeChatRestoreRequestErrors(errors, translate, { undo: true })).toBe(
+      "Could not confirm the undo. Sign in again or check your API key in Settings."
+    )
+  })
+
+  it("asks the user to check the outcome when the failures have different recovery steps", () => {
+    const errors = [{ status: 401 }, new TypeError("Failed to fetch")]
+    expect(describeChatRestoreRequestErrors(errors, translate, { undo: true })).toBe(
+      "Could not confirm the undo. Check what was restored before trying again."
+    )
+  })
+
+  it("uses Restore wording when mixed failures came from Trash", () => {
+    const errors = [{ status: 409, message: "private response" }, new TypeError("Failed to fetch")]
+    expect(describeChatRestoreRequestErrors(errors, translate)).toBe(
+      "Could not confirm the chat restore. Check what was restored before trying again."
+    )
+  })
+})
+
+describe("local audio recovery", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+
+  it("offers another player when the browser can't open a saved clip", () => {
+    const error = new DOMException("Private file path", "NotSupportedError")
+    expect(describeClipPlaybackError(error, translate)).toBe(
+      "Could not play this clip. Download it and open it in another audio player."
+    )
+  })
+})
+
+describe("formatServerRequestErrorToast", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+
+  it.each([
+    [401, "Sign in again or check your API key in Settings."],
+    [403, "Your account does not have permission for this action."],
+    [413, "Try again with less content."],
+    [429, "Wait a moment and try again."],
+    [503, "Try again."]
+  ])("provides plain recovery for HTTP %s without including the response message", (status, hint) => {
+    const error = Object.assign(new Error("Request failed (GET /api/v1/notes)"), { status })
+    expect(formatServerRequestErrorToast(error, "Could not load notes.", translate)).toBe(
+      `Could not load notes. ${hint}`
+    )
+  })
+
+  it("suggests checking the connection when the server cannot be reached", () => {
+    expect(formatServerRequestErrorToast(new TypeError("Failed to fetch"), "Could not load notes.", translate)).toBe(
+      "Could not load notes. Check the server connection and try again."
+    )
+  })
+
+  it("uses safe recovery text for unknown failures", () => {
+    expect(formatServerRequestErrorToast({ detail: "internal_failure" }, "Could not load notes.", translate)).toBe(
+      "Could not load notes. Try again."
+    )
+  })
+
+  it("maps a structured request scope change to clear recovery instructions", () => {
+    expect(formatServerRequestErrorToast(
+      createServicePromptScopeChangedError(),
+      "Could not load notes.",
+      translate
+    )).toBe(
+      "Could not load notes. The active server or account changed. Reopen the page and try again."
+    )
+  })
+})
 
 describe("sanitizeServerErrorMessage", () => {
   it("redacts API endpoints and filesystem paths", () => {

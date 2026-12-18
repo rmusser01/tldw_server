@@ -499,3 +499,32 @@ def test_search_web_4chan_board_level_all_failures(monkeypatch):
     assert result["total_results_found"] == 0
     assert len(result.get("warnings", [])) == 2
     assert result.get("error") == "4chan search failed for all requested boards."
+
+
+def test_parse_deepseek_results_maps_fields():
+    from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import (
+        parse_deepseek_results,
+    )
+
+    raw = {
+        "results": [
+            {
+                "title": "DeepSeek Search",
+                "url": "https://api-docs.deepseek.com/guides/search",
+                "snippet": "Short snippet",
+                "summary": "Detailed summary for RAG",
+                "content": "",
+                "rerank_score": 2.4,
+            }
+        ]
+    }
+    out = {"results": []}
+    parse_deepseek_results(raw, out)
+    assert out["total_results_found"] == 1
+    r = out["results"][0]
+    assert r["title"] == "DeepSeek Search"
+    assert r["url"] == "https://api-docs.deepseek.com/guides/search"
+    assert r["content"] == "Detailed summary for RAG"
+    assert r["metadata"]["snippet"] == "Short snippet"
+    assert r["metadata"]["relevance_score"] == 2.4
+    assert r["metadata"]["source"] == "api-docs.deepseek.com"

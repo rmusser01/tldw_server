@@ -11,7 +11,7 @@ from tldw_Server_API.app.core.DB_Management.backends.pg_rls_policies import (
     build_chacha_rls_sql,
     build_shared_workspace_chat_rls_sql,
 )
-from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema, schema_sql
+from tldw_Server_API.app.core.DB_Management.chacha import message_order_schema, postgres_schema, schema_sql
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import support as migration_support
 from tldw_Server_API.app.core.DB_Management.chacha.postgres_note_schema_contracts import (
     MOODBOARD_STUDIO_V61_INDEX_STATEMENTS,
@@ -2067,13 +2067,19 @@ def _migrate_from_v80_to_v81_postgres(ctx, conn: Any) -> None:
 
 
 def _migrate_from_v78_to_v79_postgres(ctx, conn: Any) -> None:
-    """Add PostgreSQL client-id create fingerprints in the caller's upgrade transaction."""
-    for statement in split_sql_statements(schema_sql._MIGRATION_SQL_V78_TO_V79_POSTGRES):
-        ctx.backend.execute(statement, connection=conn)
+    """Install ordering and fingerprints in the caller's upgrade transaction."""
+    # The prior native V78 installed ordering instead of startup receipts.
+    if not ctx.backend.table_exists("workspace_chat_startup_receipts", connection=conn):
+        _migrate_from_v77_to_v78_postgres(ctx, conn)
+    message_order_schema.ensure_message_order_postgres(
+        ctx.backend, conn, schema_sql._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_POSTGRES,
+    )
+    ctx.backend.execute(
+        "UPDATE db_schema_version SET version = %s WHERE schema_name = %s AND version = %s",
+        (79, ctx.schema_name, 78), connection=conn,
+    )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 79:
-        raise SchemaError(  # noqa: TRY003
-            "Conversation create fingerprint PostgreSQL migration V78->V79 failed version verification."
-        )
+        raise SchemaError("Message insertion-order PostgreSQL migration V78->V79 failed version verification.")  # noqa: TRY003
 
 
 def _migrate_from_v79_to_v80_postgres(ctx, conn: Any) -> None:
@@ -2343,51 +2349,157 @@ def _migrate_from_v64_to_v65_postgres(ctx, conn: Any) -> None:
         )
 
 
-def _install_document_chat_links_postgres(ctx, conn: Any) -> None:
-    for statement in (
-        *schema_sql.DOCUMENT_CHAT_LINK_SCHEMA,
-        "ALTER TABLE document_chat_links ENABLE ROW LEVEL SECURITY",
-        "ALTER TABLE document_chat_links FORCE ROW LEVEL SECURITY",
-        """CREATE POLICY document_chat_links_owner ON document_chat_links
-           USING (owner_id = current_setting('app.current_user_id', true))
-           WITH CHECK (owner_id = current_setting('app.current_user_id', true))""",
-    ):
-        ctx.backend.execute(statement, connection=conn)
-
-
 def _migrate_from_v91_to_v92_postgres(ctx, conn: Any) -> None:
-    """Add Document Workspace chat links and force owner-only row access."""
-    _install_document_chat_links_postgres(ctx, conn)
-    ctx.backend.execute(
-        "UPDATE db_schema_version SET version = 92 WHERE schema_name = %s AND version = 91",
-        (ctx.schema_name,), connection=conn,
+    message_order_schema.migrate_postgres_chat_catalog(
+        conn,
+        backend=ctx.backend,
+        fingerprint_sql=schema_sql._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_POSTGRES,
+        schema_name=ctx.schema_name,
+        get_version=lambda connection: postgres_schema._get_schema_version_postgres(ctx, connection),
     )
-    if postgres_schema._get_schema_version_postgres(ctx, conn) != 92:
-        raise SchemaError("Document chat links PostgreSQL migration failed version verification.")
 
 
-def _migrate_from_v92_to_v93_postgres(ctx, conn: Any) -> None:
-    """Converge the two v92 schemas and enforce owner RLS before the version bump."""
+_DOCUMENT_CHAT_OWNER = "owner_id = current_setting('app.current_user_id', true)"
+_MESSAGE_ORDER_OWNER = """EXISTS (
+    SELECT 1 FROM messages AS message
+    WHERE message.id = message_insertion_order.message_id
+      AND message.client_id = current_setting('app.current_user_id', true)
+)"""
+
+
+def _postgres_owner_policy_matches(ctx, conn: Any, *, table: str, policy_name: str, predicate: str) -> bool:
+    policies = ctx.backend.execute(
+        "SELECT policyname, permissive, roles::text, cmd, qual, with_check FROM pg_policies "
+        "WHERE schemaname = current_schema() AND tablename = %s",
+        (table,),
+        connection=conn,
+    ).rows
+    if len(policies) != 1:
+        return False
+    policy = policies[0]
+
+    def normalize(value: str | None) -> tuple[str, ...]:
+        # pg_policies deparses string literals with doubled single quotes.
+        parts = re.split(r"('(?:[^']|'')*')", value or "")
+        return tuple(
+            part if index % 2 else ctx.normalize_postgres_catalog_expression(part)
+            for index, part in enumerate(parts)
+        )
+
+    expected = normalize(predicate)
+    return (
+        policy["policyname"] == policy_name
+        and policy["permissive"] == "PERMISSIVE"
+        and policy["roles"] == "{public}"
+        and policy["cmd"] == "ALL"
+        and normalize(policy["qual"]) == expected
+        and normalize(policy["with_check"]) == expected
+    )
+
+
+def verify_postgres_v93_catalog(ctx, conn: Any) -> None:
+    """Validate link and order ownership and enabled triggers without runtime DDL."""
+    backend = ctx.backend
+    shape_ok = backend.execute(
+        """SELECT c.relrowsecurity AND c.relforcerowsecurity
+            AND (SELECT count(*) = 4 AND bool_and(
+                    attname IN ('conversation_id', 'source_incarnation_id', 'owner_id', 'media_uuid')
+                    AND atttypid = 'text'::regtype AND attnotnull)
+                 FROM pg_attribute WHERE attrelid = c.oid AND attnum > 0 AND NOT attisdropped)
+            AND EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid = c.oid AND convalidated AND NOT condeferrable
+                    AND contype = 'p' AND pg_get_constraintdef(oid) = 'PRIMARY KEY (conversation_id)')
+            AND EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid = c.oid AND convalidated AND NOT condeferrable
+                    AND contype = 'f' AND confrelid = 'conversations'::regclass
+                    AND pg_get_constraintdef(oid) = 'FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE')
+            AND EXISTS (
+                SELECT 1 FROM pg_index
+                WHERE indrelid = c.oid AND indexrelid = to_regclass('idx_document_chat_links_owner_media')
+                    AND indisvalid AND indisready AND NOT indisunique AND indpred IS NULL AND indnatts = 2
+                    AND pg_get_indexdef(indexrelid, 1, true) = 'owner_id'
+                    AND pg_get_indexdef(indexrelid, 2, true) = 'media_uuid')
+            FROM pg_class c
+            WHERE c.oid = to_regclass('document_chat_links') AND c.relnamespace = to_regnamespace(current_schema())""",
+        connection=conn,
+    ).scalar
+    if not shape_ok:
+        raise SchemaError("Document chat links PostgreSQL schema is missing or unsafe.")  # noqa: TRY003
+    if not _postgres_owner_policy_matches(
+        ctx, conn, table="document_chat_links", policy_name="document_chat_links_owner",
+        predicate=_DOCUMENT_CHAT_OWNER,
+    ):
+        raise SchemaError("Document chat links PostgreSQL ownership policy drifted.")  # noqa: TRY003
+    verify_postgres_order_catalog(ctx, conn)
+
+
+def verify_postgres_order_catalog(ctx, conn: Any) -> None:
+    """Verify tenant ownership even for Chat releases without Document Workspace."""
+    backend = ctx.backend
+    order_ok = backend.execute(
+        """SELECT c.relrowsecurity AND c.relforcerowsecurity AND (
+                SELECT count(*) = 3 FROM pg_trigger
+                WHERE NOT tgisinternal AND tgenabled IN ('O', 'A') AND (
+                    (tgrelid = to_regclass('messages')
+                        AND tgname IN ('messages_lock_insertion_order', 'messages_record_insertion_order'))
+                    OR (tgrelid = c.oid AND tgname = 'message_insertion_order_immutable')))
+            FROM pg_class c
+            WHERE c.oid = to_regclass('message_insertion_order') AND c.relnamespace = to_regnamespace(current_schema())""",
+        connection=conn,
+    ).scalar
+    if not order_ok:
+        raise SchemaError("Message insertion order PostgreSQL catalog is incomplete or unsafe.")  # noqa: TRY003
+    if not _postgres_owner_policy_matches(
+        ctx, conn, table="message_insertion_order", policy_name="message_insertion_order_tenant_isolation",
+        predicate=_MESSAGE_ORDER_OWNER,
+    ):
+        raise SchemaError("Message insertion order PostgreSQL ownership policy drifted.")  # noqa: TRY003
+
+
+def _ensure_postgres_workspace_catalogs(ctx, conn: Any) -> None:
+    """Complete both workspace lineages with their existing forced owner policies."""
     from tldw_Server_API.app.core.DB_Management.backends.pg_rls_policies import build_research_study_rls_sql
     from tldw_Server_API.app.core.DB_Management.chacha.research_study_schema import RESEARCH_STUDY_SCHEMA
 
+    message_order_schema.ensure_postgres_chat_catalog(
+        ctx.backend, conn, schema_sql._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_POSTGRES,
+    )
     if not ctx.backend.table_exists("document_chat_links", connection=conn):
-        _install_document_chat_links_postgres(ctx, conn)
+        for statement in (
+            *schema_sql.DOCUMENT_CHAT_LINK_SCHEMA,
+            "ALTER TABLE document_chat_links ENABLE ROW LEVEL SECURITY",
+            "ALTER TABLE document_chat_links FORCE ROW LEVEL SECURITY",
+            "CREATE POLICY document_chat_links_owner ON document_chat_links "
+            f"USING ({_DOCUMENT_CHAT_OWNER}) WITH CHECK ({_DOCUMENT_CHAT_OWNER})",
+        ):
+            ctx.backend.execute(statement, connection=conn)
     if not ctx.backend.table_exists("research_study_outputs", connection=conn):
         for statement in RESEARCH_STUDY_SCHEMA:
             ctx.backend.execute(statement, connection=conn)
     for statement in build_research_study_rls_sql():
         ctx.backend.execute(statement, connection=conn)
+    verify_postgres_v93_catalog(ctx, conn)
+
+
+def install_research_study(ctx, conn: Any) -> None:
+    """Install the complete Study and Chat catalog for a Sync checkpoint."""
+    _ensure_postgres_workspace_catalogs(ctx, conn)
+
+
+def _migrate_from_v92_to_v93_postgres(ctx, conn: Any) -> None:
+    """Converge both V92 catalogs and add Research Study publication storage."""
+    _ensure_postgres_workspace_catalogs(ctx, conn)
     ctx.backend.execute(
-        "UPDATE db_schema_version SET version = %s WHERE schema_name = %s AND version = 92",
-        (93, ctx.schema_name),
-        connection=conn,
+        "UPDATE db_schema_version SET version = 93 WHERE schema_name = %s AND version = 92",
+        (ctx.schema_name,), connection=conn,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 93:
-        raise SchemaError("Research Study publication migration V92->V93 failed version verification.")
+        raise SchemaError("Chat catalog convergence failed PostgreSQL version verification.")  # noqa: TRY003
 
 
-def _migrate_from_v93_to_v94_postgres(ctx, conn: Any) -> None:
+def install_persona_video(ctx, conn: Any) -> None:
     """Extend renderer and asset CHECK constraints while retaining row policies."""
     for statement in (
         """ALTER TABLE persona_visual_packs
@@ -2400,6 +2512,11 @@ def _migrate_from_v93_to_v94_postgres(ctx, conn: Any) -> None:
            CHECK (asset_role IN ('frame','still_pose','sprite_sheet','preview','generated_candidate','video_clip'))""",
     ):
         ctx.backend.execute(statement, connection=conn)
+
+
+def _migrate_from_v93_to_v94_postgres(ctx, conn: Any) -> None:
+    """Extend the Persona renderer catalog."""
+    install_persona_video(ctx, conn)
     ctx.backend.execute(
         "UPDATE db_schema_version SET version = 94 WHERE schema_name = %s AND version = 93",
         (ctx.schema_name,),
@@ -2409,7 +2526,7 @@ def _migrate_from_v93_to_v94_postgres(ctx, conn: Any) -> None:
         raise SchemaError("Persona video PostgreSQL migration failed version verification.")
 
 
-def _migrate_from_v94_to_v95_postgres(ctx, conn: Any) -> None:
+def install_persona_conversion(ctx, conn: Any) -> None:
     """Add private conversion staging and receipts with forced owner RLS."""
     from tldw_Server_API.app.core.DB_Management.PersonaVisualConversion_DB import PERSONA_VIDEO_CONVERSION_SCHEMA
 
@@ -2429,6 +2546,11 @@ def _migrate_from_v94_to_v95_postgres(ctx, conn: Any) -> None:
            WITH CHECK (user_id = current_setting('app.current_user_id', true))""",
     ):
         ctx.backend.execute(statement, connection=conn)
+
+
+def _migrate_from_v94_to_v95_postgres(ctx, conn: Any) -> None:
+    """Install owner-scoped Persona staging and publication."""
+    install_persona_conversion(ctx, conn)
     ctx.backend.execute(
         "UPDATE db_schema_version SET version = 95 WHERE schema_name = %s AND version = 94",
         (ctx.schema_name,), connection=conn,
@@ -2437,39 +2559,35 @@ def _migrate_from_v94_to_v95_postgres(ctx, conn: Any) -> None:
         raise SchemaError("Persona conversion PostgreSQL migration failed version verification.")
 
 
-def _migrate_from_v95_to_v96_postgres(ctx, conn: Any) -> None:
-    """Add the owned chat scope epoch without rewriting versions or relaxing RLS."""
-    ctx.backend.execute(
-        "ALTER TABLE conversations ADD COLUMN scope_epoch BIGINT NOT NULL DEFAULT 0 CHECK (scope_epoch >= 0)",
-        connection=conn,
-    )
-    ctx.backend.execute(
-        """CREATE FUNCTION advance_conversation_scope_epoch() RETURNS trigger LANGUAGE plpgsql AS $$
+POSTGRES_SCOPE_EPOCH_BODY = """
            BEGIN
                NEW.scope_epoch := OLD.scope_epoch + 1;
                RETURN NEW;
-           END; $$""",
-        connection=conn,
-    )
-    ctx.backend.execute(
-        """CREATE TRIGGER conversation_scope_epoch_advance
+           END; """
+POSTGRES_SCOPE_EPOCH_GUARD = """CREATE TRIGGER conversation_scope_epoch_advance
            BEFORE UPDATE OF scope_type, workspace_id, client_id, deleted ON conversations
            FOR EACH ROW
            WHEN (OLD.scope_type IS DISTINCT FROM NEW.scope_type OR OLD.workspace_id IS DISTINCT FROM NEW.workspace_id
                  OR OLD.client_id IS DISTINCT FROM NEW.client_id OR OLD.deleted IS DISTINCT FROM NEW.deleted)
-           EXECUTE FUNCTION advance_conversation_scope_epoch()""",
-        connection=conn,
-    )
-    ctx.backend.execute(
-        "UPDATE db_schema_version SET version = 96 WHERE schema_name = %s AND version = 95",
-        (ctx.schema_name,), connection=conn,
-    )
-    if postgres_schema._get_schema_version_postgres(ctx, conn) != 96:
-        raise SchemaError("Conversation scope epoch PostgreSQL migration failed version verification.")  # noqa: TRY003
+           EXECUTE FUNCTION advance_conversation_scope_epoch()"""
+POSTGRES_BINDING_GUARD = """CREATE TRIGGER workspaces_tool_binding_revision_guard
+           BEFORE INSERT OR UPDATE OF id, client_id, deleted, archived, native_chat_admission_closed,
+               system_operation_state, tool_policy_profile_id, tool_policy_profile_eligibility_epoch,
+               tool_policy_binding_revision ON workspaces
+           FOR EACH ROW EXECUTE FUNCTION advance_workspace_tool_binding_revision()"""
 
 
-def _migrate_from_v96_to_v97_postgres(ctx, conn: Any) -> None:
-    """Issue private Workspace binding revisions without permitting non-null bindings."""
+def install_conversation_scope_epoch(ctx, conn: Any) -> None:
+    for statement in (
+        "ALTER TABLE conversations ADD COLUMN scope_epoch BIGINT NOT NULL DEFAULT 0 CHECK (scope_epoch >= 0)",
+        "CREATE FUNCTION advance_conversation_scope_epoch() RETURNS trigger LANGUAGE plpgsql "
+        f"AS $${POSTGRES_SCOPE_EPOCH_BODY}$$",
+        POSTGRES_SCOPE_EPOCH_GUARD,
+    ):
+        ctx.backend.execute(statement, connection=conn)
+
+
+def install_workspace_tool_binding_revision(ctx, conn: Any) -> None:
     from tldw_Server_API.app.core.DB_Management.chacha.workspace_tool_binding_schema import (
         POSTGRES_V97_TOOL_BINDING_GUARD_BODY,
     )
@@ -2482,13 +2600,25 @@ def _migrate_from_v96_to_v97_postgres(ctx, conn: Any) -> None:
                DEFAULT replace(gen_random_uuid()::text, '-', '')""",
         "CREATE FUNCTION advance_workspace_tool_binding_revision() RETURNS trigger LANGUAGE plpgsql "
         f"AS $${POSTGRES_V97_TOOL_BINDING_GUARD_BODY}$$",
-        """CREATE TRIGGER workspaces_tool_binding_revision_guard
-           BEFORE INSERT OR UPDATE OF id, client_id, deleted, archived, native_chat_admission_closed,
-               system_operation_state, tool_policy_profile_id, tool_policy_profile_eligibility_epoch,
-               tool_policy_binding_revision ON workspaces
-           FOR EACH ROW EXECUTE FUNCTION advance_workspace_tool_binding_revision()""",
+        POSTGRES_BINDING_GUARD,
     ):
         ctx.backend.execute(statement, connection=conn)
+
+
+def _migrate_from_v95_to_v96_postgres(ctx, conn: Any) -> None:
+    """Add the owned chat scope epoch without rewriting versions or relaxing RLS."""
+    install_conversation_scope_epoch(ctx, conn)
+    ctx.backend.execute(
+        "UPDATE db_schema_version SET version = 96 WHERE schema_name = %s AND version = 95",
+        (ctx.schema_name,), connection=conn,
+    )
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 96:
+        raise SchemaError("Conversation scope epoch PostgreSQL migration failed version verification.")  # noqa: TRY003
+
+
+def _migrate_from_v96_to_v97_postgres(ctx, conn: Any) -> None:
+    """Issue private Workspace binding revisions without permitting non-null bindings."""
+    install_workspace_tool_binding_revision(ctx, conn)
     ctx.backend.execute(
         "UPDATE db_schema_version SET version = 97 WHERE schema_name = %s AND version = 96",
         (ctx.schema_name,), connection=conn,
@@ -2497,23 +2627,169 @@ def _migrate_from_v96_to_v97_postgres(ctx, conn: Any) -> None:
         raise SchemaError("Workspace tool binding PostgreSQL migration failed version verification.")  # noqa: TRY003
 
 
+def install_note_and_conversation_pins(ctx, conn: Any) -> None:
+    """Add the two nullable, server-local pin timestamps."""
+    for statement in (
+        "ALTER TABLE notes ADD COLUMN pinned_at TIMESTAMPTZ",
+        "ALTER TABLE conversations ADD COLUMN pinned_at TIMESTAMPTZ",
+    ):
+        ctx.backend.execute(statement, connection=conn)
+
+
 def _migrate_from_v97_to_v98_postgres(ctx, conn: Any) -> None:
     """Add server-side pins to notes and conversations (NL-10, decisions 13 and 29).
 
     ``pinned_at`` is NULL when unpinned. It is not part of the Sync object, so
     setting it leaves ``version`` and ``last_modified`` alone.
     """
-    for statement in (
-        "ALTER TABLE notes ADD COLUMN pinned_at TIMESTAMPTZ",
-        "ALTER TABLE conversations ADD COLUMN pinned_at TIMESTAMPTZ",
-    ):
-        ctx.backend.execute(statement, connection=conn)
+    _ensure_postgres_workspace_catalogs(ctx, conn)
+    # Published V93 passed the older scheduler bootstrap without these columns.
+    ctx.backend.execute(
+        "ALTER TABLE flashcard_reviews "
+        "ADD COLUMN IF NOT EXISTS pre_review_state_json TEXT, "
+        "ADD COLUMN IF NOT EXISTS deleted BOOLEAN NOT NULL DEFAULT FALSE",
+        connection=conn,
+    )
+    install_note_and_conversation_pins(ctx, conn)
     ctx.backend.execute(
         "UPDATE db_schema_version SET version = 98 WHERE schema_name = %s AND version = 97",
         (ctx.schema_name,), connection=conn,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 98:
         raise SchemaError("Pins PostgreSQL migration failed version verification.")  # noqa: TRY003
+
+
+def _migrate_from_v98_to_v99_postgres(ctx, conn: Any) -> None:
+    """Converge the two released catalogs that both used version 98."""
+    from .postgres_sync_history import upgrade_postgres
+
+    upgrade_postgres(ctx, conn, 98)
+
+
+def _migrate_from_v99_to_v100_postgres(ctx, conn: Any) -> None:
+    """Install the tenant-scoped named workspace exchange in its owner's schema."""
+    from ..owned_workspace_schema import statements
+
+    for sql in statements(True):
+        ctx.backend.execute(sql, connection=conn)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 100)
+
+
+def _migrate_from_v100_to_v101_postgres(ctx, conn: Any) -> None:
+    """Install ordered Research source exchange and native selection tracking."""
+    from ..research_source_schema import statements
+
+    # This migration also translates preexisting selections for other owners.
+    # Hold the catalog locks through commit and restore each original FORCE flag.
+    ctx.backend.execute("LOCK TABLE workspaces, workspace_sources IN ACCESS EXCLUSIVE MODE", connection=conn)
+    flags = ctx.backend.execute(
+        """SELECT relname,relforcerowsecurity FROM pg_class
+           WHERE oid IN ('workspaces'::regclass,'workspace_sources'::regclass)""",
+        connection=conn,
+    ).rows
+    forced = {row["relname"] for row in flags if row["relforcerowsecurity"]}
+    for table in ("workspaces", "workspace_sources"):
+        if table in forced:
+            ctx.backend.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY", connection=conn)
+    for sql in statements(True):
+        ctx.backend.execute(sql, connection=conn)
+    for table in ("workspaces", "workspace_sources"):
+        if table in forced:
+            ctx.backend.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY", connection=conn)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 101)
+
+
+def _migrate_from_v101_to_v102_postgres(ctx, conn) -> None:
+    from ..research_quick_note_schema import statements
+
+    for sql in statements(True):
+        ctx.backend.execute(sql, connection=conn)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 102)
+
+
+def _migrate_from_v102_to_v103_postgres(ctx, conn) -> None:
+    from ..research_chat_schema import statements
+
+    for sql in statements(True):
+        ctx.backend.execute(sql, connection=conn)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 103)
+
+
+def _migrate_from_v103_to_v104_postgres(ctx, conn) -> None:
+    from ..research_chat_details_schema import statements
+
+    for sql in statements(True):
+        ctx.backend.execute(sql, connection=conn)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 104)
+
+
+def _migrate_from_v104_to_v105_postgres(ctx, conn) -> None:
+    from ..research_studio_schema import statements
+
+    for sql in statements(True):
+        ctx.backend.execute(sql, connection=conn)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 105)
+
+
+def _migrate_from_v105_to_v106_postgres(ctx, conn) -> None:
+    from ..research_studio_schema import file_statements
+
+    for sql in file_statements(True):
+        ctx.backend.execute(sql, connection=conn)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 106)
+
+
+def _migrate_from_v106_to_v107_postgres(ctx, conn) -> None:
+    from ..research_studio_schema import history_statements
+
+    for sql in history_statements(True):
+        ctx.backend.execute(sql, connection=conn)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 107)
+
+
+POSTGRES_OUTBOX = (
+    """CREATE TABLE sync_outbox (
+            seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            owner_id TEXT NOT NULL CHECK (length(owner_id) > 0),
+            object_domain TEXT NOT NULL
+                CHECK (object_domain IN ('chat.conversation', 'chat.message', 'notes.note')),
+            object_id TEXT NOT NULL CHECK (length(object_id) > 0),
+            conversation_id TEXT,
+            kind TEXT NOT NULL CHECK (kind IN ('create', 'tombstone')),
+            tombstone_payload_json TEXT,
+            state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'failed')),
+            attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+            last_attempt_at TEXT,
+            last_error_code TEXT,
+            error_since TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE (owner_id, object_domain, object_id),
+            CHECK ((kind = 'tombstone') = (tombstone_payload_json IS NOT NULL))
+        )""",
+    """CREATE INDEX idx_sync_outbox_owner_state_seq ON sync_outbox (owner_id, state, seq)""",
+    """ALTER TABLE sync_outbox ENABLE ROW LEVEL SECURITY""",
+    """ALTER TABLE sync_outbox FORCE ROW LEVEL SECURITY""",
+    """CREATE POLICY sync_outbox_owner ON sync_outbox
+           USING (owner_id = current_setting('app.current_user_id', true))
+           WITH CHECK (owner_id = current_setting('app.current_user_id', true))""",
+)
+
+
+def _migrate_from_v107_to_v108_postgres(ctx, conn: Any) -> None:
+    """Only install an outbox on histories that did not already ship one."""
+    from .postgres_sync_history import postgres_history
+
+    if not ctx.backend.table_exists("sync_outbox", connection=conn):
+        for statement in POSTGRES_OUTBOX:
+            ctx.backend.execute(statement, connection=conn)
+    postgres_history(ctx, conn, 99, require_outbox=True)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 108)
+
+
+def _migrate_from_v108_to_v109_postgres(ctx, conn: Any) -> None:
+    """Install Chat catalogs with owner policies before advancing the schema."""
+    _ensure_postgres_workspace_catalogs(ctx, conn)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 109)
 
 
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
@@ -2547,4 +2823,15 @@ POSTGRES_STEPS: dict[int, str] = {
     95: "_migrate_from_v95_to_v96_postgres",
     96: "_migrate_from_v96_to_v97_postgres",
     97: "_migrate_from_v97_to_v98_postgres",
+    98: "_migrate_from_v98_to_v99_postgres",
+    99: "_migrate_from_v99_to_v100_postgres",
+    100: "_migrate_from_v100_to_v101_postgres",
+    101: "_migrate_from_v101_to_v102_postgres",
+    102: "_migrate_from_v102_to_v103_postgres",
+    103: "_migrate_from_v103_to_v104_postgres",
+    104: "_migrate_from_v104_to_v105_postgres",
+    105: "_migrate_from_v105_to_v106_postgres",
+    106: "_migrate_from_v106_to_v107_postgres",
+    107: "_migrate_from_v107_to_v108_postgres",
+    108: "_migrate_from_v108_to_v109_postgres",
 }
