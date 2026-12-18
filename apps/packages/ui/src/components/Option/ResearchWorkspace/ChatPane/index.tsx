@@ -425,7 +425,7 @@ const ChatContextIndicator: React.FC<{
   return (
     <div className="min-w-0">
       <div className="flex items-center gap-2">
-        <span className="shrink-0 text-xs font-medium text-text-muted">
+        <span className="shrink-0 text-caption font-medium text-text-muted">
           <FileText className="mr-1 inline h-3 w-3" />
           {t("playground:chat.usingSourcesLabel", "Sources:")}
         </span>
@@ -450,7 +450,7 @@ const ChatContextIndicator: React.FC<{
             <button
               type="button"
               onClick={() => setShowAllSources(true)}
-              className="shrink-0 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary transition hover:bg-primary/15"
+              className="min-h-7 shrink-0 rounded-lg border border-primary/40 bg-primary/10 px-2 py-0.5 text-caption font-medium text-primary transition hover:bg-primary/15"
               aria-label={t("playground:chat.showMoreSources", "Show more sources")}
             >
               +{hiddenSourceCount}{" "}
@@ -461,7 +461,7 @@ const ChatContextIndicator: React.FC<{
             <button
               type="button"
               onClick={() => setShowAllSources(false)}
-              className="shrink-0 rounded-full border border-border bg-surface2 px-2 py-0.5 text-xs font-medium text-text-muted transition hover:bg-surface"
+              className="min-h-7 shrink-0 rounded-lg border border-border bg-surface2 px-2 py-0.5 text-caption font-medium text-text-muted transition hover:bg-surface"
               aria-label={t("playground:chat.showFewerSources", "Show fewer sources")}
             >
               {t("playground:chat.showLess", "Show less")}
@@ -488,7 +488,7 @@ const RetrievalDiagnosticsPanel: React.FC<{
       : displayLevel === "medium"
         ? "text-warn"
         : displayLevel === "low"
-          ? "text-error"
+          ? "text-danger"
           : "text-text-muted"
   const confidenceText =
     displayLevel === "high"
@@ -517,7 +517,7 @@ const RetrievalDiagnosticsPanel: React.FC<{
 
   return (
     <details
-      className="rounded-md border border-border bg-surface2/40 px-3 py-2 text-xs text-text-muted"
+      className="rounded-lg border border-border bg-surface2/40 px-3 py-2 text-caption text-text-muted [overflow-wrap:anywhere]"
       onToggle={(event) => {
         void trackResearchWorkspaceTelemetry({
           type: "diagnostics_toggled",
@@ -715,7 +715,7 @@ const WorkspaceChatEmpty: React.FC<{
       type="button"
       data-testid={`workspace-chat-empty-prompt-chip-${index}`}
       onClick={() => onExamplePromptSelect(example)}
-      className="block rounded-md bg-surface2 px-3 py-2 text-left text-xs font-medium text-text hover:bg-primary/10 hover:text-primary"
+      className="block min-h-8 max-w-full rounded-lg bg-surface2 px-3 py-2 text-left [overflow-wrap:anywhere] text-caption font-medium text-text hover:bg-primary/10 hover:text-primary"
     >
       {example}
     </button>
@@ -745,14 +745,14 @@ const WorkspaceChatEmpty: React.FC<{
           type="button"
           data-testid="workspace-chat-add-source-button"
           onClick={onAddSource}
-          className="inline-flex items-center gap-1.5 rounded-md bg-primary/10 px-3 py-2 text-sm font-medium text-primary hover:bg-primary/20"
+          className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-primary/10 px-3 py-2 text-body font-medium text-primary hover:bg-primary/20"
         >
           <Plus className="h-4 w-4" />
           {t("playground:chat.addFirstSource", "Add your first source")}
         </button>
       ) : promptButton(examples[0], 0)}
-      <details className="text-xs text-text-muted" data-testid="workspace-chat-empty-guidance">
-        <summary className="w-fit cursor-pointer rounded py-1">
+      <details className="text-caption text-text-muted" data-testid="workspace-chat-empty-guidance">
+        <summary className="min-h-7 w-fit max-w-full cursor-pointer rounded-lg py-1">
           {t("playground:chat.moreWaysToStart", "More ways to start")}
         </summary>
         <div className="mt-2 space-y-2">
@@ -774,7 +774,7 @@ const WorkspaceChatEmpty: React.FC<{
                       type="button"
                       data-testid={`workspace-template-card-${template.id}`}
                       onClick={() => onCreateFromTemplate(template)}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1.5 text-text hover:bg-surface2"
+                      className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-border px-2 py-1 text-text hover:bg-surface2"
                     >
                       <Icon className="h-3.5 w-3.5" />
                       {template.label}
@@ -784,7 +784,7 @@ const WorkspaceChatEmpty: React.FC<{
               </div>
             </>
           )}
-          <Link to="/knowledge" className="inline-block rounded py-1 text-primary hover:underline">
+          <Link to="/knowledge" className="inline-block min-h-7 rounded-lg py-1 text-primary hover:underline">
             {t("playground:chat.knowledgeHintLink", "Try Knowledge QA →")}
           </Link>
         </div>
@@ -945,9 +945,9 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
   }
 
   return (
-    <div className="rounded-xl border border-border bg-surface p-2 focus-within:border-primary">
+    <div className="rounded-lg border border-border bg-surface p-2 focus-within:border-primary">
       {isChatUnavailable && (
-        <div className="px-3 py-2 text-xs text-warning bg-warning/10 border-b border-warning/20 flex flex-wrap items-center gap-2 rounded-t-md">
+        <div className="px-3 py-2 text-caption text-warn bg-warn/10 border-b border-warn/20 flex flex-wrap items-center gap-2 rounded-t-lg">
           <WifiOff className="h-3.5 w-3.5 shrink-0" />
           <span>
             {chatUnavailableMessage ||
@@ -960,7 +960,7 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
         </div>
       )}
       {!isChatUnavailable && isSendBlocked && sendBlockedMessage && (
-        <div className="px-3 py-2 text-xs text-warning bg-warning/10 border-b border-warning/20 flex flex-wrap items-center gap-2 rounded-t-md">
+        <div className="px-3 py-2 text-caption text-warn bg-warn/10 border-b border-warn/20 flex flex-wrap items-center gap-2 rounded-t-lg">
           <AlertCircle className="h-3.5 w-3.5 shrink-0" />
           <span>{sendBlockedMessage}</span>
           {modelRecovery}
@@ -1002,7 +1002,7 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
             autoSize={{ minRows: 1, maxRows: 6 }}
             disabled={isLoading || isPreparingContext || isChatUnavailable}
             variant="borderless"
-            className="text-sm !text-text placeholder:!text-text-muted"
+            className="text-body !text-text placeholder:!text-text-muted"
           />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1011,7 +1011,7 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
             <button
               type="button"
               onClick={onStop}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 bg-error text-white transition hover:bg-error/90"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 bg-danger text-white transition hover:bg-danger/90"
               aria-label={t("common:stop", "Stop")}
               title={t("common:stop", "Stop") as string}
             >
@@ -1026,7 +1026,7 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
                 isChatUnavailable ||
                 isSendBlocked
               }
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 bg-primary text-white transition hover:bg-primaryStrong disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 bg-primary text-white transition hover:bg-primaryStrong disabled:cursor-not-allowed disabled:opacity-50"
               aria-label={
                 isChatUnavailable
                   ? isChatUnavailableReason === "capability"
@@ -3419,65 +3419,32 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const contentMaxWidthClass = "max-w-none"
 
   return (
-    <div className="relative flex h-full w-full min-h-0 flex-1 flex-col">
+    <div className="relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col">
       <ChatTranscriptNavigation onSkip={pauseAutoScroll}>
       {messageContextHolder}
 
-      <header className="flex min-h-12 shrink-0 items-center gap-1.5 border-b border-border bg-surface px-4 py-1.5">
-        <h2 className="mr-auto text-sm font-semibold text-text">{t("playground:chat.title", "Chat")}</h2>
-              {hasQueryableSelectedSources && (
-                <div
-                  role="group"
-                  aria-label={t("playground:chat.groundingModeAria", "Verification strictness")}
-                  data-testid="workspace-grounding-mode-toggle"
-                  className="inline-flex items-center rounded-full border border-border/70 bg-surface/80 p-0.5"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={groundingMode === "fast"}
-                    onClick={() => setGroundingMode("fast")}
-                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition ${
-                      groundingMode === "fast"
-                        ? "bg-surface2 text-text"
-                        : "text-text-muted hover:text-text"
-                    }`}
-                  >
-                    {t("playground:chat.groundingFast", "Fast grounded")}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={groundingMode === "strict"}
-                    onClick={() => setGroundingMode("strict")}
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition ${
-                      groundingMode === "strict"
-                        ? "bg-primary/15 text-primary"
-                        : "text-text-muted hover:text-text"
-                    }`}
-                  >
-                    <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                    {t("playground:chat.groundingStrict", "Strict (claim-checked)")}
-                  </button>
-                </div>
-              )}
-              {workspaceId && (
-                <Tooltip
-                  title={t(
-                    "playground:chat.launchDeepResearchTooltip",
-                    "Launch a phased Deep Research run linked to this workspace"
-                  )}
-                >
-                  <Link
-                    to={`/research?from=research-workspace&source_workspace_id=${encodeURIComponent(workspaceId)}`}
-                    data-testid="chat-launch-deep-research"
-                    className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-surface/80 px-2 py-1 text-xs text-text-muted transition hover:bg-surface2 hover:text-primary"
-                  >
-                    <Microscope className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span className="hidden xl:inline">
-                      {t("playground:chat.deepResearchShort", "Deep Research")}
-                    </span>
-                  </Link>
-                </Tooltip>
-              )}
+      <header className="flex min-h-12 min-w-0 shrink-0 flex-wrap items-center gap-1.5 border-b border-border bg-surface px-4 py-1.5">
+        <h2 className="mr-auto min-w-0 text-body font-semibold text-text [overflow-wrap:anywhere]">{t("playground:chat.title", "Chat")}</h2>
+        {workspaceId && (
+          <Tooltip
+            title={t(
+              "playground:chat.launchDeepResearchTooltip",
+              "Launch a phased Deep Research run linked to this workspace"
+            )}
+          >
+            <Link
+              to={`/research?from=research-workspace&source_workspace_id=${encodeURIComponent(workspaceId)}`}
+              data-testid="chat-launch-deep-research"
+              aria-label={t("playground:chat.deepResearchShort", "Deep Research")}
+              className="inline-flex min-h-8 min-w-8 items-center justify-center gap-1 rounded-lg border border-border/70 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 bg-surface/80 px-2 py-1 text-caption text-text-muted transition hover:bg-surface2 hover:text-primary"
+            >
+              <Microscope className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden xl:inline">
+                {t("playground:chat.deepResearchShort", "Deep Research")}
+              </span>
+            </Link>
+          </Tooltip>
+        )}
         {onStartWorkspaceTask && (
           <Tooltip
             title={t(
@@ -3488,7 +3455,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             <button
               type="button"
               onClick={handleStartWorkspaceTask}
-              className="inline-flex items-center justify-center rounded p-1.5 text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 transition hover:bg-surface2 hover:text-text"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg p-1.5 text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 transition hover:bg-surface2 hover:text-text"
               aria-label={t(
                 "playground:chat.startWorkspaceTask",
                 "Start workspace task"
@@ -3512,7 +3479,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               onClick={handleShareConversation}
               aria-disabled={sharingConversation}
               aria-busy={sharingConversation || undefined}
-              className="inline-flex items-center justify-center rounded p-1.5 text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 transition hover:bg-surface2 hover:text-text disabled:opacity-50"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg p-1.5 text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 transition hover:bg-surface2 hover:text-text disabled:opacity-50"
               aria-label={t("playground:header.shareConversation", "Share chat")}
             >
               {sharingConversation ? (
@@ -3527,17 +3494,51 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           <button
             type="button"
             onClick={handleClearChat}
-            className="inline-flex items-center justify-center rounded p-1.5 text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 transition hover:bg-surface2 hover:text-text"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg p-1.5 text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 transition hover:bg-surface2 hover:text-text"
             aria-label={t("playground:chat.clearChat", "Clear chat")}
             title={t("playground:chat.clearChat", "Clear chat") as string}
           >
             <Trash2 className="h-4 w-4" />
           </button>
         )}
+        {hasQueryableSelectedSources && (
+          <div
+            role="group"
+            aria-label={t("playground:chat.groundingModeAria", "Verification strictness")}
+            data-testid="workspace-grounding-mode-toggle"
+            className="inline-flex min-w-0 max-w-full items-stretch rounded-lg border border-border/70 bg-surface/80 p-0.5"
+          >
+            <button
+              type="button"
+              aria-pressed={groundingMode === "fast"}
+              onClick={() => setGroundingMode("fast")}
+              className={`min-h-7 min-w-0 rounded-lg px-2 py-0.5 text-caption font-medium [overflow-wrap:anywhere] transition ${
+                groundingMode === "fast"
+                  ? "bg-surface2 text-text"
+                  : "text-text-muted hover:text-text"
+              }`}
+            >
+              {t("playground:chat.groundingFast", "Fast grounded")}
+            </button>
+            <button
+              type="button"
+              aria-pressed={groundingMode === "strict"}
+              onClick={() => setGroundingMode("strict")}
+              className={`inline-flex min-h-7 min-w-0 items-center justify-center gap-1 rounded-lg px-2 py-0.5 text-caption font-medium [overflow-wrap:anywhere] transition ${
+                groundingMode === "strict"
+                  ? "bg-primary/15 text-primary"
+                  : "text-text-muted hover:text-text"
+              }`}
+            >
+              <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+              {t("playground:chat.groundingStrict", "Strict (claim-checked)")}
+            </button>
+          </div>
+        )}
       </header>
 
       {manualShare?.isCurrent() && (
-        <div className="flex flex-wrap items-end gap-2 px-4 py-2 text-sm">
+        <div className="flex flex-wrap items-end gap-2 px-4 py-2 text-body">
           <label className="min-w-0 flex-1">
             {t("common:requestError.chatShareManualCopyLabel", "Share link to copy")}
             <Input readOnly value={manualShare.url} onFocus={event => event.target.select()} />
@@ -3552,9 +3553,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       )}
 
       {showConnectionBanner && (
-        <div className="border-b border-error/30 bg-error/5 px-4 py-2">
+        <div className="border-b border-danger/30 bg-danger/5 px-4 py-2">
           <div className={`mx-auto flex w-full ${contentMaxWidthClass} items-center justify-between gap-3`}>
-            <div className="flex min-w-0 items-center gap-2 text-sm text-error">
+            <div className="flex min-w-0 items-center gap-2 text-body text-danger">
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span role="alert" className="min-w-0 [overflow-wrap:anywhere]">
                 {submitError === "Snapshot changed outside refresh"
@@ -3567,7 +3568,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               onClick={() => {
                 void handleRetryConnection()
               }}
-              className="shrink-0 rounded border border-error/40 bg-surface px-2 py-1 text-xs font-medium text-error transition hover:bg-error/10"
+              className="min-h-7 shrink-0 rounded-lg border border-danger/40 bg-surface px-2 py-1 text-caption font-medium text-danger transition hover:bg-danger/10"
             >
               <RotateCcw className="mr-1 inline h-3.5 w-3.5" />
               {t("common:retry", "Retry")}
@@ -3624,7 +3625,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         ref={(element) => {
                           chatMessageItemRefs.current[chatSearchMessageId] = element
                         }}
-                        className={`space-y-2 rounded-md transition ${
+                        className={`space-y-2 rounded-lg transition ${
                           isHighlighted ? "ring-2 ring-primary/40 bg-primary/5 p-1.5" : ""
                         }`}
                       >
@@ -3724,8 +3725,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         temporaryChat={false}
                       />
                       {msg.isBot && provenanceEnabled && (
-                        <div className="space-y-1.5 px-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0 space-y-1.5 px-2 [overflow-wrap:anywhere]">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
                             <div className="flex flex-wrap items-center gap-1.5">
                               {(() => {
                                 const check = inlineClaimChecks[chatSearchMessageId]
@@ -3733,7 +3734,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                                   return (
                                     <span
                                       data-testid={`chat-claim-verified-badge-${idx}`}
-                                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                      className={`inline-flex items-center gap-1 rounded-pill px-2 py-0.5 text-caption font-medium ${
                                         check.refuted > 0
                                           ? "bg-danger/10 text-danger"
                                           : check.supported > 0
@@ -3754,14 +3755,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                                 }
                                 if (diagnostics?.claimsVerified === true) {
                                   return (
-                                    <span className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
+                                    <span className="inline-flex items-center gap-1 rounded-pill bg-success/10 px-2 py-0.5 text-caption font-medium text-success">
                                       <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                                       {t("playground:chat.claimCheckedStatus", "Claim-checked")}
                                     </span>
                                   )
                                 }
                                 return (
-                                  <span className="rounded-full bg-surface2 px-2 py-0.5 text-[11px] text-text-muted">
+                                  <span className="rounded-pill bg-surface2 px-2 py-0.5 text-caption text-text-muted">
                                     {groundingMode === "strict"
                                       ? t("playground:chat.strictGroundingDraft", "Strict mode · awaiting claim check")
                                       : t("playground:chat.fastGroundedLabel", "Fast grounded (unverified)")}
@@ -3782,7 +3783,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                                     prevUserMsg
                                   )
                                 }}
-                                className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface2 disabled:opacity-50"
+                                className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text hover:bg-surface2 disabled:opacity-50"
                               >
                                 <ShieldCheck className="h-3 w-3 text-primary" aria-hidden="true" />
                                 {inlineClaimChecks[chatSearchMessageId]?.status === "verifying"
@@ -3792,13 +3793,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                             )}
                           </div>
                           {inlineClaimChecks[chatSearchMessageId]?.status === "error" && (
-                            <p role="alert" className="text-caption text-error [overflow-wrap:anywhere]">
+                            <p role="alert" className="text-caption text-danger [overflow-wrap:anywhere]">
                               {inlineClaimChecks[chatSearchMessageId]?.error}
                             </p>
                           )}
                           {inlineClaimChecks[chatSearchMessageId]?.status === "done" &&
                             inlineClaimChecks[chatSearchMessageId].claims.length > 0 && (
-                              <details className="rounded border border-border bg-surface2/40 px-2.5 py-1.5 text-xs">
+                              <details className="rounded-lg border border-border bg-surface2/40 px-2.5 py-1.5 text-caption">
                                 <summary className="cursor-pointer font-medium text-text-muted">
                                   {t("playground:chat.inspectVerifiedClaims", "Inspect {{count}} checked claims", {
                                     count: inlineClaimChecks[chatSearchMessageId].claims.length
@@ -3808,10 +3809,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                                   {inlineClaimChecks[chatSearchMessageId].claims.map((claimRow, cIdx) => (
                                     <li
                                       key={`${claimRow.text.slice(0, 24)}-${cIdx}`}
-                                      className="flex items-start justify-between gap-2 rounded bg-surface px-2 py-1"
+                                      className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-surface px-2 py-1"
                                     >
-                                      <span className="text-text">{claimRow.text}</span>
-                                      <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-text-muted">
+                                      <span className="min-w-0 flex-1 basis-40 text-text">{claimRow.text}</span>
+                                      <span className="max-w-full rounded-lg bg-surface2 px-1.5 py-0.5 text-caption font-semibold uppercase text-text-muted">
                                         {claimRow.status}
                                       </span>
                                     </li>
@@ -3870,7 +3871,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       >
         <div className="mx-auto w-full px-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-2 sm:px-4">
           {dropZoneActive && (
-            <div className="mb-2 rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-xs text-primary">
+            <div className="mb-2 rounded-lg border border-primary/40 bg-primary/10 px-3 py-2 text-caption text-primary">
               {t(
                 "playground:chat.dropZoneHint",
                 "Drop source to scope chat and start a source-specific question."
@@ -3878,7 +3879,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </div>
           )}
           {temporarySourceScope && (
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere] rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-caption">
               <p className="text-text">
                 {t(
                   "playground:chat.dragScopedTemporary",
@@ -3889,7 +3890,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               <button
                 type="button"
                 onClick={() => restoreTemporaryScope("manual")}
-                className="rounded border border-border bg-surface px-2 py-1 text-text-muted transition hover:text-text"
+                className="min-h-7 rounded-lg border border-border bg-surface px-2 py-1 text-text-muted transition hover:text-text"
               >
                 {t(
                   "playground:chat.restorePreviousSelection",
@@ -3899,12 +3900,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </div>
           )}
           {sourceQueryabilityMessage && (
-            <p className="mb-2 text-xs text-text-muted">
+            <p className="mb-2 text-caption text-text-muted">
               {sourceQueryabilityMessage}
             </p>
           )}
           {hasQueryableSelectedSources && effectiveChatMode === "normal" && (
-            <p className="mb-2 text-xs text-warn">
+            <p className="mb-2 text-caption text-warn">
               {includeFullSourceContents
                 ? t("playground:chat.generalModeWithFullSourcesHint", "Full source text is included. Retrieval is off.")
                 : t(
@@ -3914,7 +3915,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </p>
           )}
           {preparingSourceContext && (
-            <p className="mb-2 flex items-center gap-1.5 text-xs text-text-muted">
+            <p className="mb-2 flex items-center gap-1.5 text-caption text-text-muted">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               {t(
                 "playground:chat.preparingSourceContext",
@@ -3925,7 +3926,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           {isChatCapabilityWarn && chatCapabilityMessage && (
             <div
               data-testid="workspace-chat-capability-status"
-              className="mb-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning"
+              className="mb-2 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-caption text-warn"
             >
               {chatCapabilityMessage}
             </div>
@@ -3941,7 +3942,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             getSubmitLease={checkpoint.fence}
             composerTools={
               <>
-                <span aria-live="polite" className="mr-auto inline-flex min-w-0 items-center gap-1.5 px-2 text-xs text-text-muted">
+                <span aria-live="polite" className="mr-auto inline-flex min-w-0 items-center gap-1.5 px-2 text-caption text-text-muted [overflow-wrap:anywhere]">
                   <Layers aria-hidden className="h-3.5 w-3.5 shrink-0" />
                   <span>{scopeLabel}</span>
                 </span>
@@ -3951,7 +3952,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   title={responseSettingsLabel}
                   aria-haspopup="dialog"
                   onClick={() => setResponseSettingsOpen(true)}
-                  className="flex h-9 w-9 items-center justify-center rounded-lg text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 hover:bg-surface2 hover:text-text"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 hover:bg-surface2 hover:text-text"
                 >
                   <SlidersHorizontal className="h-4 w-4" />
                 </button>
@@ -4023,7 +4024,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             <button
               type="button"
               onClick={() => setPreferredChatMode("normal")}
-              className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
+              className={`min-h-8 rounded-lg px-2.5 py-1 text-caption font-medium transition ${
                 effectiveChatMode === "normal"
                   ? "bg-primary text-white"
                   : "text-text-muted hover:text-text"
@@ -4039,7 +4040,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 type="button"
                 disabled={Boolean(ragModeDisabledMessage)}
                 onClick={() => setPreferredChatMode("rag")}
-                className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
+                className={`min-h-8 rounded-lg px-2.5 py-1 text-caption font-medium transition ${
                   effectiveChatMode === "rag"
                     ? "bg-primary text-white"
                     : "text-text-muted hover:text-text"
@@ -4053,13 +4054,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               <button
                 type="button"
                 onClick={() => setPreferredChatMode(null)}
-                className="text-xs text-text-muted transition hover:text-text hover:underline"
+                className="min-h-8 rounded-lg px-2 text-caption text-text-muted transition hover:text-text hover:underline"
               >
                 {t("playground:chat.modeAuto", "Auto")}
               </button>
             )}
           </div>
-          <label className="flex items-center justify-between gap-2 text-sm text-text">
+          <label className="flex items-center justify-between gap-2 text-body text-text">
             <span>{t("playground:chat.responseStyleCompactLabel", "Style")}</span>
             <select
               aria-label={t("playground:chat.responseStyleAria", "Response style")}
@@ -4067,7 +4068,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               onChange={(event) =>
                 setResponseStyle(event.target.value as ChatResponseStyle)
               }
-              className="rounded border border-border bg-surface px-2 py-1.5 text-sm text-text"
+              className="min-h-8 min-w-0 rounded-lg border border-border bg-surface px-2 py-1 text-body text-text"
             >
               {CHAT_RESPONSE_STYLE_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
@@ -4076,7 +4077,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               ))}
             </select>
           </label>
-          <label className="flex items-center justify-between gap-2 text-sm text-text">
+          <label className="flex items-center justify-between gap-2 text-body text-text">
             <span>{t("playground:chat.responseLengthCompactLabel", "Length")}</span>
             <select
               aria-label={t("playground:chat.responseLengthAria", "Answer length")}
@@ -4084,7 +4085,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               onChange={(event) =>
                 setResponseLength(event.target.value as ChatResponseLength)
               }
-              className="rounded border border-border bg-surface px-2 py-1.5 text-sm text-text"
+              className="min-h-8 min-w-0 rounded-lg border border-border bg-surface px-2 py-1 text-body text-text"
             >
               {CHAT_RESPONSE_LENGTH_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
@@ -4095,7 +4096,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </label>
           {hasQueryableSelectedSources && (
             <label
-              className="flex items-center justify-between gap-2 text-sm text-text"
+              className="flex items-center justify-between gap-2 text-body text-text"
               title={
                 t(
                   "playground:chat.includeFullSourcesHint",
@@ -4126,7 +4127,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               onClick={() =>
                 setShowAdvancedRagSettings((current) => !current)
               }
-              className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-surface/80 px-2 py-1 text-xs text-text-muted transition hover:bg-surface2 hover:text-text"
+              className="inline-flex min-h-8 items-center justify-center gap-1 rounded-lg border border-border/70 bg-surface/80 px-2 py-1 text-caption text-text-muted transition hover:bg-surface2 hover:text-text"
               aria-expanded={showAdvancedRagSettings}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -4144,7 +4145,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             <div className="mb-2 rounded-lg border border-border/70 bg-surface2/40 p-3">
               <div className="space-y-3">
                 <div>
-                  <div className="mb-1 flex items-center justify-between text-xs text-text-muted">
+                  <div className="mb-1 flex items-center justify-between text-caption text-text-muted">
                     <span>{t("playground:chat.ragTopK", "Top K")}</span>
                     <span className="font-medium text-text">{resolvedTopK}</span>
                   </div>
@@ -4158,7 +4159,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   />
                 </div>
                 <div>
-                  <div className="mb-1 flex items-center justify-between text-xs text-text-muted">
+                  <div className="mb-1 flex items-center justify-between text-caption text-text-muted">
                     <span>
                       {t(
                         "playground:chat.ragSimilarityThreshold",
@@ -4182,7 +4183,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   />
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-xs text-text-muted">
+                  <span className="text-caption text-text-muted">
                     {t("playground:chat.ragReranking", "Enable reranking")}
                   </span>
                   <Switch
@@ -4195,7 +4196,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               </div>
             </div>
           )}
-          <p className="text-xs text-text-muted">
+          <p className="text-caption text-text-muted">
             {t("playground:chat.inputKeyboardHint", "Enter or Cmd/Ctrl+Enter to send, Shift+Enter for new line")}
           </p>
         </div>

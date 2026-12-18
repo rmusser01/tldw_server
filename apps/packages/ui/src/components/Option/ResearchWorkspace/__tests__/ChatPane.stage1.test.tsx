@@ -1434,6 +1434,26 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     workspaceStoreState.getSelectedSources = () => workspaceStoreState.sources
   }
 
+  it("names the compact research link and keeps long claims and their status readable", async () => {
+    prepareClaim()
+    const longClaim = "unbroken".repeat(50)
+    verifyClaims.mockResolvedValueOnce({ claims: [{ text: longClaim, status: "supported" }] })
+    renderChatPane()
+    const link = screen.getByRole("link", { name: "Deep Research" })
+    expect(link).toHaveAttribute("href", "/research?from=research-workspace&source_workspace_id=workspace-a")
+    expect(link.closest("header")).toHaveClass("flex-wrap")
+    const strict = screen.getByRole("button", { name: "Strict (claim-checked)" })
+    fireEvent.click(strict)
+    expect(strict).toHaveAttribute("aria-pressed", "true")
+    fireEvent.click(screen.getByRole("button", { name: "Verify claims" }))
+    const claim = await screen.findByText(longClaim)
+    const details = claim.closest("details")!
+    fireEvent.click(details.querySelector("summary")!)
+    expect(claim).toBeVisible()
+    expect(claim.closest("li")).toHaveClass("flex-wrap")
+    expect(screen.getByText("supported")).toHaveClass("text-caption")
+  })
+
   it("ignores a late claim failure when another chat reuses the message ID", async () => {
     prepareClaim()
     let reject!: (reason: Error) => void

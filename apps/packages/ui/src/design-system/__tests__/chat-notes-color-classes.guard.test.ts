@@ -25,6 +25,7 @@ const appsRoot = path.resolve(srcRoot, "../../..")
 const sharedRoots = [
   "components/Chat", "components/Timeline", "components/Notes", "components/Sidepanel/Chat",
   "components/Option/Playground", "components/Option/ChatWorkspace",
+  "components/Option/ResearchWorkspace/ChatPane",
   "components/Common/Playground", "components/Common/ChatSidebar",
   "components/Common/NotesDock", "components/Common/PromptAssist", "components/Common/RecipeCard",
   "components/Common/PersonaBuddy", "components/Layouts", "components/Sidepanel/Notes",
