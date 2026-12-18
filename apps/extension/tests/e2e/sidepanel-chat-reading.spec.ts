@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 import path from 'node:path'
 import { launchWithExtension } from './utils/extension'
 import { grantHostPermission } from './utils/permissions'
-import { startHistoryServer, historySeedConfig, readStore, seedHistory } from './utils/history-selection'
+import { startHistoryServer, historySeedConfig, historyUrl, readStore, seedHistory } from './utils/history-selection'
 
 async function checkAccessibility(panel: Page) {
   const { violations } = await new AxeBuilder({ page: panel })
@@ -157,11 +157,30 @@ async function checkSavedChat(surface: Surface, theme: 'dark' | 'light') {
           }
         }
       })
-      await context.addInitScript(value => localStorage.setItem('theme', value), theme)
+      // History can render before the composer is editable. Capture even transient
+      // completion announcements during startup and across live region remounts.
+      await context.addInitScript(value => {
+        localStorage.setItem('theme', value)
+        const selector = '[data-testid="live-announcer-polite"], [data-testid="chat-reply-announcer"]'
+        const messages: string[] = []
+        const observer = new MutationObserver(records => {
+          for (const record of records) {
+            for (const node of record.addedNodes) {
+              if (record.target instanceof Element && record.target.closest(selector)) messages.push(node.textContent ?? '')
+              else if (node instanceof Element) {
+                if (node.matches(selector)) messages.push(node.textContent ?? '')
+                for (const region of node.querySelectorAll(selector)) messages.push(region.textContent ?? '')
+              }
+            }
+          }
+        })
+        observer.observe(document, { childList: true, subtree: true })
+        Object.assign(window, { savedChatAnnouncements: { messages, observer } })
+      }, theme)
       const phone = { width: 390, height: 780 }
       if (surface === 'full-page Chat') {
-        // Load into the mobile layout before dispatching the one-shot history event.
         await page.setViewportSize(phone)
+        await page.goto(historyUrl(optionsUrl + '#/chat', historyId))
         await page.reload()
         await expect(page.getByRole('button', { name: 'Expand sidebar', exact: true })).toBeVisible()
       }
@@ -170,10 +189,17 @@ async function checkSavedChat(surface: Surface, theme: 'dark' | 'light') {
       await panel.emulateMedia({ reducedMotion: 'reduce' })
       await expect(panel.getByTestId('chat-input')).toBeEditable()
       await expect(panel.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
-      const announcements = await observeAnnouncements(panel)
-      await panel.evaluate(id => {
-        window.dispatchEvent(new CustomEvent('tldw:open-history', { detail: { historyId: id } }))
-      }, historyId)
+      await expect(panel.getByTestId('live-announcer-polite')).toBeAttached()
+      const cues = await panel.evaluateHandle(() => {
+        const state = (window as Window & { savedChatAnnouncements?: { messages: string[], observer: MutationObserver } }).savedChatAnnouncements
+        if (!state) throw new Error('Missing saved Chat announcement observer')
+        return state
+      })
+      if (surface === 'side panel') {
+        await panel.evaluate(id => {
+          window.dispatchEvent(new CustomEvent('tldw:open-history', { detail: { historyId: id } }))
+        }, historyId)
+      }
 
       const skip = panel.getByRole('link', { name: 'Skip to messages' })
       const log = panel.getByRole('log', { name: 'Chat messages' })
@@ -219,10 +245,7 @@ async function checkSavedChat(surface: Surface, theme: 'dark' | 'light') {
       await expect(last.getByRole('heading', { level: 3, name: 'Answer 119' })).toBeVisible()
       await checkWorkspaceFit(panel, surface)
       await checkAccessibility(panel)
-      expect(await announcements.evaluate(({ messages, observer }) => {
-        observer.disconnect()
-        return messages.join(' ')
-      })).not.toContain('Response complete')
+      expect(await cues.evaluate(({ messages }) => messages.join(' '))).not.toContain('Response complete')
       const composer = panel.getByTestId('chat-input')
       await composer.fill('  /we')
       await expect(composer).toHaveAttribute('aria-activedescendant', /-option-0$/)
@@ -249,7 +272,6 @@ async function checkSavedChat(surface: Surface, theme: 'dark' | 'light') {
       await expect(composer).toBeFocused()
       await expect(composer).toHaveValue('Keep this draft')
 
-      const cues = await observeAnnouncements(panel)
       const completions = () => cues.evaluate(({ messages }) =>
         messages.filter(text => text.trim() === 'Response complete').length
       )
