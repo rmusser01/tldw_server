@@ -1,23 +1,37 @@
-# Inspect claims in a Studio data table
+# Inspect and review claims in a Studio data table
 
-Open your Research Workspace, choose **Studio → Saved outputs**, and select **View** on a generated data table. Expand **Claims verification, review state & provenance** to see the **Claim Ledger**.
+Open **Research Workspace → Studio → Saved outputs**, choose **View** on a data table, and expand **Claims verification, review state & provenance**. On a phone, select the **Studio** tab first.
 
-1. Check the number of rows checked against the total. Each row is one verification unit, even if it contains multiple numbers. A checked row may still be contradicted. The ledger shows the original verdict separately.
-2. Search the checked wording or filter by result, issue or source. The coverage total stays fixed. Two occurrences of the same wording keep their own row numbers.
-3. Select **Row** to reset the table filter and sort and focus that original row. If the Markdown is ambiguous or the text has changed, the ledger withholds the link. An unchecked row may still have a link to its displayed content.
-4. Select a source to request the current workspace preview. When the excerpt matches, the drawer shows the passage and context. Close the drawer to return to the source button. A missing passage or denied preview does not establish that the claim is false.
+## Read the Claim Ledger
 
-The ledger is read-only. The existing artifact review controls apply to the entire output. They do not approve individual claims. Review dates describe a saved check and do not guarantee current sources. Generation failures can show diagnostic rows. Review the source selection and retry generation. Failed checks do not create a completed table.
+- Compare the number of rows checked with the total. One row is one assertion, even if it contains several numbers. A checked row may still be contradicted. The original verdict describes generation. A later check and your review are shown separately.
+- Search the wording or filter by result, issue or source. Filtering keeps the original row numbers and coverage totals. Choose **Row** to clear the table filter and sort and focus the original row. Ambiguous matches have no link.
+- In the original report, choose a source to request a workspace preview. The drawer shows the checked passage when the current preview matches. A missing passage does not establish that the claim is false.
+
+## Review a saved table
+
+The native owner of a saved Studio table with Media read access can use **Owner review**. Opening the table reads the ledger without creating a job. An older report, a restored version or a new save needs a fresh check. Select the sources you want to check against before opening the output.
+
+1. Choose **Recheck table**, then **Start recheck**. This may use a paid provider. The server checks the saved rows against all selected sources. Wait for installation before reviewing the results.
+2. Compare the latest machine result with the passages under each row. **Approve** requires a supported row and a current, uniquely located passage. **Reject** and **Flag** are also available for unsupported rows. Flagging requires a reason. Reasons are private to the owner.
+3. Use **Review history** to see recorded actions. Choose **Reopen** before replacing a decision. Row reviews leave the whole-output review state unchanged and grant no publication rights.
+4. To check one row again, choose **Recheck row** and confirm. A successful check resets that row. Unchanged rows on the same saved version can keep earlier decisions with an **Earlier history** link. A full recheck resets every current decision.
+
+**When something changes.** Choose **Refresh ledger** to check freshness. Studio also checks when the window regains focus or workspace sources change. If evidence is stale or unavailable, Studio hides passages and decisions. Check source access and run a full recheck. If another tab changed the ledger, read the latest result before deciding again. Reopen a changed saved version or switch back to the owner account if needed.
+
+**If a request is interrupted.** Use **Retry request** in the open ledger to reuse the same operation. After admission, Studio checks the existing job. Closing the viewer stops local polling. The worker can still finish. Reopen the saved table to see installed results. A failed, cancelled or superseded recheck cannot replace the current run.
 
 ## Availability
 
-The ledger is for the owner's standard Studio table path. Literature templates, the separate Data Tables product and shared recipient pages have different evidence contracts. Saved native report details can be reopened. Older outputs or restored versions may lack details. Sync history does not carry private verification reports.
+Local tables and generation diagnostics remain read-only. Literature templates, the separate Data Tables product and shared recipient views have different evidence contracts. Studio does not save private ledger responses in the workspace cache or portable history. The server keeps the review history.
 
-The Studio host can pass `claimLedgerEnabled={false}` to `StudioPane` to use the previous detail layout and disable the diagnostic ledger. This changes no stored data or verifier settings.
+The Studio host can pass `claimLedgerEnabled={false}` to `StudioPane` to return to the previous detail layout. This changes no stored data or verifier settings. See [backend configuration and limits](../Design/research-workspace-claim-review.md#operating-the-phase-2b-backend) for the required Jobs worker.
 
 ## Maintainer verification
 
-See TASK-16535 and the Phase 1 plan in TASK-16534 at commit `af3b9e67d06`. The UI consumes `claim_verification.report.claims` and joins `claim_id` to `unitResults[].claim_ids`. It also reads flat legacy reports. The workspace source preview is the only source-content request the ledger makes. There is no global Media fallback.
+TASK-16535 covers the original report viewer. TASK-16545 connects the owner controls to the API from TASK-16544 under the Phase 2 plan in TASK-16534.
+
+The [Studio ledger](../../apps/packages/ui/src/components/Option/ResearchWorkspace/StudioPane/ClaimLedger.tsx) reads original reports from `claim_verification.report.claims` and joins `claim_id` to `unitResults[].claim_ids`. It also reads flat legacy reports. The [owner client](../../apps/packages/ui/src/services/workspace-claim-ledger.ts) independently checks the native version, coverage and occurrence mapping. It uses the server's authorized evidence and never falls back to global Media.
 
 ### Run the desktop and mobile browser checks
 
@@ -32,8 +46,8 @@ TLDW_WEB_CMD='bun run dev -- -H 127.0.0.1 -p 18139' \
 bun run e2e:research-workspace:ledger
 ```
 
-This command sets `TLDW_WEB_READY_CHECK=research-workspace`. Playwright requests `/research-workspace` during server startup, giving Next.js up to six minutes to compile it before either browser test starts. Each test retains its three-minute limit. Other suites keep the default two-minute startup check on the home page.
+This command sets `TLDW_WEB_READY_CHECK=research-workspace`. Playwright requests `/research-workspace` during server startup, giving Next.js up to six minutes to compile it before the first browser test starts. Each test retains its three-minute limit. Other suites keep the default two-minute startup check on the home page.
 
-Both tests open `/research-workspace` at their initial viewport size (1440 × 900 and 360 × 800). The mobile case selects the Studio tab. Each test seeds a saved table in the workspace store, checks that the ledger fits, filters the table and ledger separately, and verifies that Enter reveals and focuses row 12 on the second page. These tests exercise the UI with fixture data. They do not call a model or test server persistence.
+Each viewport (1440 × 900 and 360 × 800) runs two cases. The read-only case seeds a local table, filters both views and focuses row 12 on page two. The owner case opens `/research-workspace?workspace=ledger-e2e` through native workspace activation, confirms a full recheck, waits for installation, approves a row, reads history and verifies that stale evidence hides both the passage and history. Playwright uses the real Next.js route and intercepted API responses. Server persistence and provider execution are outside these browser tests.
 
-ADR check — ADR required: no. [ADR-145](../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md), [ADR-165](../ADR/165-studio-artifact-history.md) and [ADR-166](../ADR/166-studio-text-history.md) govern the existing shell, verification integrity and portable history. This view adds no review authority, server API or storage contract.
+ADR check — ADR required: no new ADR. [ADR-348](../ADR/348-workspace-claim-review-authority.md) governs private review authority. [ADR-145](../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md), [ADR-165](../ADR/165-studio-artifact-history.md) and [ADR-166](../ADR/166-studio-text-history.md) govern workspace state and portable history.

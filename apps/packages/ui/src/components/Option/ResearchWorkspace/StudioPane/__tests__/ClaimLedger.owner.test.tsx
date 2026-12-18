@@ -1,0 +1,323 @@
+import React from "react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { beforeEach, expect, it, vi } from "vitest"
+import { isServicePromptRequestPath } from "@/services/tldw/service-prompt-scope-error"
+import { useWorkspaceStore } from "@/store/workspace"
+import { bindWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec"
+import type { GeneratedArtifact, WorkspaceSource } from "@/types/workspace"
+import { ClaimLedger } from "../ClaimLedger"
+
+const io = vi.hoisted(() => ({ request: vi.fn(), scope: vi.fn() }))
+vi.mock("@/services/background-proxy", () => ({
+  bgRequest: io.request,
+  sanitizeResponseData: (data: unknown) => data
+}))
+vi.mock("@/services/service-prompts", () => ({ loadServicePromptSnapshot: io.scope }))
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: (_key: string, fallback: string, params?: Record<string, unknown>) =>
+      fallback.replace(/{{(\w+)}}/g, (_, key) => String(params?.[key]))
+  })
+}))
+
+const path = "/api/v1/workspaces/w/artifacts/saved/ledger"
+const version = "saved:v2"
+const id = (i: number) => "11111111-1111-4111-8111-11111111111" + i
+const head = { artifact_version_id: version, ledger_id: id(1), run_id: id(2), revision: 5 }
+const time = "2026-12-17T10:00:00Z"
+const rows = [1, 2].map((n) => ({
+  occurrence_id: id(n + 2),
+  unit_key: "data_table:row:" + n,
+  unit_ordinal: n,
+  action: "pending",
+  review_version: 0,
+  checked_at: time,
+  machine_status: "verified",
+  issues: [],
+  evidence: n === 1 ? [{ source_id: "src", start: 3, end: 17, snippet: "Live statement" }] : []
+}))
+const current = { ...head, state: "current", expected_units: 2, checked_units: 2, occurrences: rows }
+const stale = { ...head, state: "stale", occurrences: [] }
+const sources: WorkspaceSource[] = [
+  { id: "src", title: "Notebook", type: "document", mediaId: 7, addedAt: new Date() }
+]
+const table: GeneratedArtifact = {
+  id: "local",
+  status: "completed",
+  title: "Output",
+  type: "data_table",
+  createdAt: new Date(),
+  content: "| Rate |\n| --- |\n| 13% |\n| 13% |",
+  workspaceArtifactId: "saved",
+  workspaceArtifactVersion: 2,
+  artifactVersionId: version,
+  ownerId: "101",
+  ownerScope: "user"
+}
+function open(changes: Partial<GeneratedArtifact> = {}) {
+  const artifact = bindWorkspaceArtifactOrigin({ ...table, ...changes }, "scope", "w")
+  useWorkspaceStore.setState({
+    workspaceId: "w",
+    generatedArtifacts: [artifact],
+    sources,
+    selectedSourceIds: ["src"]
+  })
+  return render(<ClaimLedger workspaceId="w" scopeKey="scope" artifact={artifact} sources={sources} />)
+}
+const row = (n: number) => within(screen.getAllByRole("listitem")[n - 1])
+const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }))
+const sent = () => io.request.mock.calls.map(([request]) => request).filter((r) => r.method === "POST")
+
+beforeEach(() => {
+  const signal = new AbortController().signal
+  io.scope.mockReset().mockResolvedValue({
+    scopeKey: "scope",
+    requestScope: { config: { serverUrl: "https://owner.test" }, userId: "101" },
+    scopeSignal: signal,
+    scopeInvalidatedSignal: signal,
+    release: vi.fn()
+  })
+  io.request.mockReset().mockResolvedValue(current)
+})
+
+it("admits only the scoped ledger routes with their correct methods and preconditions", () => {
+  const get = path + "?artifact_version_id=saved%3Av2"
+  const history =
+    path +
+    "/" +
+    id(3) +
+    "/history?ledger_id=" +
+    id(1) +
+    "&run_id=" +
+    id(2) +
+    "&artifact_version_id=saved%3Av2&after=0"
+  const poll = path + "/rechecks/" + id(5) + "?ledger_id=" + id(1)
+  for (const url of [get, history, poll]) {
+    expect(isServicePromptRequestPath(url, "GET")).toBe(true)
+    expect(isServicePromptRequestPath(url, "POST")).toBe(false)
+    expect(isServicePromptRequestPath(url + "&ledger_id=" + id(1), "GET")).toBe(false)
+  }
+  for (const url of [path, path + "/rechecks", path + "/" + id(3) + "/decisions"]) {
+    expect(isServicePromptRequestPath(url, "POST")).toBe(true)
+    expect(isServicePromptRequestPath(url, "GET")).toBe(false)
+  }
+  expect(isServicePromptRequestPath(get + "#fragment", "GET")).toBe(false)
+  expect(isServicePromptRequestPath(path + "/bad/decisions", "POST")).toBe(false)
+  expect(isServicePromptRequestPath(history.replace("after=0", "after=-1"), "GET")).toBe(false)
+})
+
+it("binds decisions to a checked occurrence even with duplicate wording and keeps machine findings", async () => {
+  io.request
+    .mockResolvedValueOnce(current)
+    .mockResolvedValueOnce({ ...head, revision: 6, event_id: id(6) })
+    .mockResolvedValue({
+      ...current,
+      revision: 6,
+      occurrences: [{ ...rows[0], action: "approve", review_version: 1 }, rows[1]]
+    })
+  open()
+  expect(await screen.findByText("Live statement")).toBeVisible()
+  expect(io.request.mock.calls[0][0]).toMatchObject({
+    path: path + "?artifact_version_id=saved%3Av2",
+    method: "GET",
+    headers: { "X-TLDW-Expected-User-ID": "101" }
+  })
+  expect(row(2).getByRole("button", { name: "Approve" })).toBeDisabled()
+  fireEvent.click(row(1).getByRole("button", { name: "Approve" }))
+  expect(await screen.findByText("Approved")).toBeVisible()
+  expect(row(1).getByText("Supported")).toBeVisible()
+  expect(sent()).toHaveLength(1)
+  expect(sent()[0].path).toBe(path + "/" + id(3) + "/decisions")
+  expect(sent()[0].body).toEqual({
+    ledger_id: id(1),
+    run_id: id(2),
+    artifact_version_id: version,
+    operation_id: expect.stringMatching(/^[a-f0-9-]{36}$/),
+    expected_ledger_revision: 5,
+    expected_review_version: 0,
+    action: "approve"
+  })
+  expect(useWorkspaceStore.getState().generatedArtifacts[0].data).toBeUndefined()
+})
+
+it("refetches after a stale decision without replaying it or retaining evidence and reasons", async () => {
+  io.request.mockResolvedValueOnce(current).mockRejectedValueOnce({ status: 409 }).mockResolvedValue(stale)
+  open()
+  await screen.findByText("Live statement")
+  const reason = row(1).getByLabelText("Review reason")
+  expect(row(1).getByRole("button", { name: "Flag" })).toBeDisabled()
+  fireEvent.change(reason, { target: { value: "Please check" } })
+  fireEvent.click(row(1).getByRole("button", { name: "Flag" }))
+  expect(await screen.findByText(/Evidence changed or is unavailable/)).toBeVisible()
+  expect(screen.queryByText("Live statement")).toBeNull()
+  expect(screen.queryByDisplayValue("Please check")).toBeNull()
+  expect(screen.queryByRole("button", { name: "Approve" })).toBeNull()
+  expect(sent().map((r) => r.body.action)).toEqual(["flag"])
+  expect(sent()[0].body.reason).toBe("Please check")
+  expect(screen.getByRole("button", { name: "Recheck table" })).toBeEnabled()
+})
+
+it("hides stale approvals and rechecks all rows with the current head only after confirmation", async () => {
+  io.request.mockResolvedValueOnce(stale).mockResolvedValueOnce({ state: "failed", run_id: null })
+  open()
+  expect(await screen.findByText(/Evidence changed or is unavailable/)).toBeVisible()
+  click("Recheck table")
+  expect(sent()).toHaveLength(0)
+  click("Start recheck")
+  await waitFor(() => expect(sent()).toHaveLength(1))
+  expect(sent()[0].body).toMatchObject({ scope: "full", expected_ledger_revision: 5, run_id: id(2) })
+})
+
+it("targets only the selected occurrence and reuses the operation on an ambiguous submission failure", async () => {
+  io.request
+    .mockResolvedValueOnce(current)
+    .mockRejectedValueOnce(new TypeError("offline"))
+    .mockImplementationOnce(async (request) => ({
+      state: "superseded",
+      operation_id: request.body.operation_id,
+      job_uuid: id(5),
+      run_id: null
+    }))
+  open()
+  await screen.findByText("Live statement")
+  fireEvent.click(row(2).getByRole("button", { name: "Recheck row" }))
+  click("Start recheck")
+  fireEvent.click(await screen.findByRole("button", { name: "Retry request" }))
+  expect(await screen.findByText(/superseded/i)).toBeVisible()
+  expect(sent()).toHaveLength(2)
+  expect(sent()[0].body).toMatchObject({ scope: "targeted", occurrence_ids: [id(4)] })
+  expect(sent()[1].body).toEqual(sent()[0].body)
+})
+
+it("only shows inherited approvals with provenance and reads the original decision history", async () => {
+  io.request
+    .mockResolvedValueOnce({
+      ...current,
+      occurrences: [
+        { ...rows[0], action: "approve", origin_run_id: id(7), origin_occurrence_id: id(8) },
+        rows[1]
+      ]
+    })
+    .mockResolvedValueOnce({
+      events: [
+        {
+          event_id: id(9),
+          action: "approve",
+          reason: "Verified in notes",
+          actor: "101",
+          review_version: 1,
+          decided_at: time
+        }
+      ]
+    })
+  open()
+  await screen.findByText("Approved")
+  fireEvent.click(screen.getByRole("button", { name: "Earlier history" }))
+  expect(await screen.findByText("Verified in notes")).toBeVisible()
+  expect(io.request.mock.calls[1][0].path).toBe(
+    path +
+      "/" +
+      id(8) +
+      "/history?ledger_id=" +
+      id(1) +
+      "&run_id=" +
+      id(7) +
+      "&artifact_version_id=saved%3Av2&after=0"
+  )
+  expect(row(1).getByRole("button", { name: "Reopen" })).toBeEnabled()
+})
+
+it("clears private passages on permission loss when the window regains focus", async () => {
+  io.request.mockResolvedValueOnce(current).mockRejectedValueOnce({ status: 403 })
+  open()
+  await screen.findByText("Live statement")
+  fireEvent.focus(window)
+  await waitFor(() => expect(screen.queryByText("Live statement")).toBeNull())
+  expect(await screen.findByText(/Owner review unavailable/)).toBeVisible()
+  expect(screen.queryByRole("button", { name: "Recheck table" })).toBeNull()
+})
+
+it("ignores late responses after the visible native table is replaced", async () => {
+  let finish!: (result: unknown) => void
+  io.request.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      })
+  )
+  open()
+  await waitFor(() => expect(io.request).toHaveBeenCalledTimes(1))
+  await act(async () => {
+    useWorkspaceStore.setState({ generatedArtifacts: [] })
+    finish(current)
+  })
+  expect(screen.queryByText("Live statement")).toBeNull()
+  expect(screen.queryByRole("button", { name: "Approve" })).toBeNull()
+})
+
+it.each([
+  { ...current, artifact_version_id: "saved:v1" },
+  { ...current, occurrences: [rows[0], rows[0]] },
+  { ...current, occurrences: [{ ...rows[0], action: "approve" }, rows[1]] },
+  { ...current, expected_units: 3 }
+])("refuses a mismatched snapshot without showing its evidence", async (payload) => {
+  io.request.mockResolvedValue(payload)
+  open()
+  expect(await screen.findByText(/Owner review unavailable/)).toBeVisible()
+  expect(screen.queryByText("Live statement")).toBeNull()
+  expect(screen.queryByRole("button", { name: "Approve" })).toBeNull()
+})
+
+it("keeps row review independent of whole-output review and requires reopening a rejected claim", async () => {
+  const rejected = { ...rows[0], review_version: 1, action: "reject", machine_status: "refuted" }
+  const prior = { ...current, occurrences: [rejected, rows[1]] }
+  io.request
+    .mockResolvedValueOnce(prior)
+    .mockResolvedValueOnce({ ...head, revision: 6, event_id: id(8) })
+    .mockResolvedValueOnce({
+      ...prior,
+      revision: 6,
+      occurrences: [{ ...rejected, action: "pending", review_version: 2 }, rows[1]]
+    })
+    .mockResolvedValueOnce({ ...head, revision: 7, event_id: id(9) })
+    .mockResolvedValue({ ...prior, revision: 7 })
+  open({ reviewStatus: "accepted" })
+  await screen.findByText("Rejected")
+  expect(row(1).queryByRole("button", { name: "Approve" })).toBeNull()
+  click("Reopen")
+  await waitFor(() => expect(row(1).getByRole("button", { name: "Reject" })).toBeEnabled())
+  expect(row(1).getByRole("button", { name: "Approve" })).toBeDisabled()
+  fireEvent.click(row(1).getByRole("button", { name: "Reject" }))
+  await screen.findByText("Rejected")
+  expect(
+    sent().map(({ body }) => [body.action, body.expected_ledger_revision, body.expected_review_version])
+  ).toEqual([
+    ["reopen", 5, 1],
+    ["reject", 6, 2]
+  ])
+  expect(useWorkspaceStore.getState().generatedArtifacts[0].reviewStatus).toBe("accepted")
+})
+
+it("discards decisions and evidence immediately on an account switch", async () => {
+  open()
+  await screen.findByText("Live statement")
+  fireEvent(window, new Event("tldw:auth-principal-changed"))
+  expect(screen.queryByText("Live statement")).toBeNull()
+  expect(screen.queryByRole("button", { name: "Approve" })).toBeNull()
+  expect(screen.queryByRole("button", { name: "Refresh ledger" })).toBeNull()
+  expect(await screen.findByText(/Reopen this table in the current workspace/)).toBeVisible()
+  expect(io.request).toHaveBeenCalledTimes(1)
+})
+
+it("withdraws open evidence when a source is removed without waiting for a tab switch", async () => {
+  // The server can still report the previous selection until workspace sync completes.
+  io.request.mockResolvedValue(current)
+  open()
+  await screen.findByText("Live statement")
+  await act(async () => {
+    useWorkspaceStore.setState({ sources: [], selectedSourceIds: [] })
+  })
+  expect(screen.queryByText("Live statement")).toBeNull()
+  expect(await screen.findByText(/Evidence changed or is unavailable/)).toBeVisible()
+  expect(sent()).toHaveLength(0)
+})

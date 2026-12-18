@@ -254,14 +254,21 @@ export const getStoredWorkspaceFileRef = (artifact: GeneratedArtifact) => {
 }
 
 /** History is for saved owner drafts. Structured decks use their own editor. */
-export const canViewStudioHistory = (artifact: GeneratedArtifact): boolean => {
-  const { workspaceArtifactVersion: version, type, exportRefs } = artifact
+/** Native owner identity shared by Studio history and the independent Claim Ledger. */
+export const isSavedStudioArtifact = (artifact: GeneratedArtifact): boolean => {
+  const version = artifact.workspaceArtifactVersion
   if (!artifact.workspaceArtifactId || !version || !Number.isSafeInteger(version) || version < 1 ||
       artifact.status !== "completed" || artifact.errorMessage || artifact.removedFromStudio ||
-      (artifact.reviewStatus ?? "draft") !== "draft" || (artifact.ownerScope ?? "user") !== "user" ||
+      (artifact.ownerScope ?? "user") !== "user" ||
       (artifact.schemaVersion ?? 1) !== 1 || artifact.projectId || artifact.taskId || artifact.sourceCollectionId ||
       artifact.redaction?.redacted || artifact.redaction?.redactedFields?.length ||
       !hasWorkspaceArtifactOriginEvidence(artifact)) return false
+  return true
+}
+
+export const canViewStudioHistory = (artifact: GeneratedArtifact): boolean => {
+  if (!isSavedStudioArtifact(artifact) || (artifact.reviewStatus ?? "draft") !== "draft") return false
+  const { type, exportRefs } = artifact
   if (artifact.versionMetadata?.studioFile !== undefined) {
     try {
       return getStoredWorkspaceFileRef(artifact).format !== "json"

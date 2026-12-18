@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { GeneratedArtifact, WorkspaceSource } from "@/types/workspace"
+import { reviewableTable } from "@/services/workspace-claim-ledger"
+import { ReviewToolbar, RowReview } from "./ClaimReview"
+import { type ClaimReview, useClaimReview } from "./hooks/useClaimReview"
 import EvidenceDrawer from "../EvidenceDrawer"
 import { claimLabels, issueLabels, normalizeClaimReport, tableClaimUnits } from "./claim-report"
 import type { ClaimView } from "./claim-report"
@@ -8,7 +11,7 @@ import type { ClaimView } from "./claim-report"
 type Table = Pick<GeneratedArtifact, "content" | "data" | "sourceLineage">
 
 type Props = {
-  artifact: Table
+  artifact: GeneratedArtifact | Table
   workspaceId: string
   scopeKey?: string
   sources: WorkspaceSource[]
@@ -48,9 +51,38 @@ export function tableCoverageComplete(artifact: Table) {
   return view.complete && checked === total
 }
 
-export function ClaimLedger({ artifact, workspaceId, scopeKey, sources, onJump }: Props) {
+export function ClaimLedger(props: Props) {
+  const { artifact, workspaceId, scopeKey } = props
+  const units = useMemo(() => tableClaimUnits(artifact.content ?? ""), [artifact.content])
+  if (units && scopeKey && "type" in artifact && reviewableTable(artifact, workspaceId, scopeKey)) {
+    return <OwnerLedger key={JSON.stringify([scopeKey, workspaceId, artifact.workspaceArtifactId, artifact.artifactVersionId])}
+      {...props} artifact={artifact} scopeKey={scopeKey} units={units} />
+  }
+  return <LedgerView {...props} />
+}
+
+type Units = NonNullable<ReturnType<typeof tableClaimUnits>>
+
+function OwnerLedger(props: Props & { artifact: GeneratedArtifact; scopeKey: string; units: Units }) {
+  const review = useClaimReview(props.artifact, props.workspaceId, props.scopeKey, props.units)
+  return <LedgerView {...props} review={review} />
+}
+
+function LedgerView({ artifact, workspaceId, scopeKey, sources, onJump, review, units }: Props & {
+  review?: ClaimReview; units?: Units
+}) {
   const { t } = useTranslation(["playground"])
-  const { view, rows, checked, total } = useMemo(() => ledgerRows(artifact), [artifact])
+  const original = useMemo(() => ledgerRows(artifact), [artifact])
+  const { view, total } = original
+  const snapshot = review?.snapshot
+  const live = snapshot?.state === "current" ? snapshot : undefined
+  const checked = live?.checked_units ?? original.checked
+  // Never merge a client report with an owner occurrence, even if the text matches.
+  const rows = live && units ? live.occurrences.map((item, i) => ({
+    row: item.unit_ordinal, text: units[i].text, status: item.machine_status,
+    issues: item.issues.length ? ["incomplete" as const] : [], rationale: null,
+    evidence: item.evidence.map(p => ({ docId: p.source_id, snippet: p.snippet }))
+  })) : original.rows
   const [query, setQuery] = useState("")
   const [status, setStatus] = useState("")
   const [issue, setIssue] = useState("")
@@ -60,6 +92,13 @@ export function ClaimLedger({ artifact, workspaceId, scopeKey, sources, onJump }
   const allowed = useMemo(() => {
     const ids = artifact.data?.sourceMediaIds
     const map = new Map<string, WorkspaceSource>()
+    if (live) {
+      for (const source of sources) {
+        if (live.occurrences.some(row => row.evidence.some(p => p.source_id === source.id)))
+          map.set(source.id, source)
+      }
+      return map
+    }
     const seen = new Set<number>()
     for (const source of sources) {
       if (!source.id || !Number.isSafeInteger(source.mediaId) || source.mediaId <= 0) continue
@@ -76,7 +115,7 @@ export function ClaimLedger({ artifact, workspaceId, scopeKey, sources, onJump }
       }
     }
     return map
-  }, [artifact, sources])
+  }, [artifact, sources, live])
   const needle = query.trim().toLowerCase()
   const filtered = rows.filter(row =>
     (!status || row.status === status) &&
@@ -84,7 +123,7 @@ export function ClaimLedger({ artifact, workspaceId, scopeKey, sources, onJump }
     (!sourceId || row.evidence.some(e => e.docId === sourceId)) &&
     (!needle || row.text.toLowerCase().includes(needle)))
   const field = "min-w-0 rounded border border-border bg-surface p-2 text-xs text-text"
-  const selectedSource = selection && allowed.get(selection.evidence.docId ?? "")
+  const selectedSource = !live && selection && allowed.get(selection.evidence.docId ?? "")
   const target = useMemo(() => selectedSource && selection ? {
     title: selectedSource.title, sourceId: selectedSource.id, excerpt: selection.evidence.snippet
   } : null, [selectedSource, selection])
@@ -95,23 +134,25 @@ export function ClaimLedger({ artifact, workspaceId, scopeKey, sources, onJump }
     <section aria-label={t("playground:ledger.title", "Claim Ledger")} className="min-w-0 space-y-2 text-xs">
       <h4 className="font-semibold">{t("playground:ledger.title", "Claim Ledger")}</h4>
       {view.verdict && <p>{t("playground:ledger.verdict", "Original verdict")} · {view.verdict}</p>}
+      {review && <ReviewToolbar review={review} />}
+      {(!review || (snapshot && snapshot.state !== "stale")) && <>
       <p>
         {total ? t("playground:ledger.coverage", "{{checked}} of {{total}} rows checked", { checked, total })
           : t("playground:ledger.unknown", "Row coverage unknown")}
-        {" · "}{t("playground:ledger.noReview", "Human review unavailable")}
+        {!review && <>{" · "}{t("playground:ledger.noReview", "Human review unavailable")}</>}
       </p>
-      <p className="text-text-muted">
+      {live ? <p className="text-text-muted">{t("playground:ledger.latest", "Latest check · Whole rows against selected sources")}</p> : <p className="text-text-muted">
         {view.generatedAt && <time dateTime={view.generatedAt}>{new Date(view.generatedAt).toLocaleString()} · </time>}
         {t("playground:ledger.scope", "Checks apply to whole rows. Source freshness unknown.")}
-      </p>
-      {(!view.complete || checked !== total) && (
+      </p>}
+      {!live && (!view.complete || checked !== total) && (
         <p className="text-warn">{view.capped
           ? t("playground:ledger.capped", "Verification limit reached. Coverage is incomplete.")
           : !view.rows.length
             ? t("playground:ledger.unavailable", "Claim details unavailable for this version.")
             : t("playground:ledger.incompleteNotice", "Some checks are incomplete or could not be matched to a row.")}</p>
       )}
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+      <fieldset disabled={!!review?.confirm} className="grid min-w-0 gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <input type="search" className={field} value={query}
           aria-label={t("playground:ledger.search", "Search claims")}
           placeholder={t("playground:ledger.search", "Search claims")}
@@ -133,13 +174,13 @@ export function ClaimLedger({ artifact, workspaceId, scopeKey, sources, onJump }
           <option value="">{t("playground:ledger.sources", "All sources")}</option>
           {Array.from(allowed, ([key, source]) => <option key={key} value={key}>{source.title}</option>)}
         </select>
-      </div>
+      </fieldset>
       <p role="status">{t("playground:ledger.shown", "{{shown}} of {{total}} entries", {
         shown: filtered.length, total: rows.length
       })}</p>
       <ul className="max-h-80 space-y-2 overflow-auto" data-testid="artifact-claim-verification-list">
         {filtered.map((row, index) => (
-          <li key={index} className="space-y-1 rounded border border-border bg-surface p-2 [overflow-wrap:anywhere]">
+          <li key={live && row.row ? live.occurrences[row.row - 1].occurrence_id : index} className="space-y-1 rounded border border-border bg-surface p-2 [overflow-wrap:anywhere]">
             <div className="flex flex-wrap items-center gap-2">
               {row.row && onJump
                 ? <button type="button" className="font-medium text-primary underline" onClick={() => { if (row.row) onJump(row.row) }}>
@@ -152,7 +193,9 @@ export function ClaimLedger({ artifact, workspaceId, scopeKey, sources, onJump }
             </div>
             <p>{row.text}</p>
             {row.rationale && <p className="text-text-muted">{row.rationale}</p>}
-            {row.evidence.map((evidence, i) => {
+            {live && review && row.row ?
+              <RowReview review={review} row={live.occurrences[row.row - 1]} sources={sources} />
+              : row.evidence.map((evidence, i) => {
               const source = allowed.get(evidence.docId ?? "")
               return source ? (
                 <button key={i} type="button" className="mr-2 text-primary underline"
@@ -171,6 +214,7 @@ export function ClaimLedger({ artifact, workspaceId, scopeKey, sources, onJump }
           target={target}
           onClose={() => { setSelection(null); trigger.current?.focus() }} />
       )}
+      </>}
     </section>
   )
 }

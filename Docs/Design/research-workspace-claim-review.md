@@ -4,7 +4,7 @@
 
 **ADR check.** ADR required: yes. ADR path: [Docs/ADR/348-workspace-claim-review-authority.md](../ADR/348-workspace-claim-review-authority.md). Deciding which records can establish owner approval creates a durable persistence and access rule. The owner accepted ADR-348 for TASK-16538. No additional ADR is required for implementing this rule.
 
-**Recommendation.** Keep private verification runs and review history beside the native Studio card in ChaCha. Recheck the saved version on the server before enabling decisions. Preserve the existing [read-only ledger](../Guides/Research_Workspace_Claim_Ledger.md) when there is no trusted run. TASK-16538 implements the storage boundary. TASK-16544 connects the owner API, live Media and Jobs. Studio review controls remain follow-up work.
+**Recommendation.** Keep private verification runs and review history beside the native Studio card in ChaCha. Recheck the saved version on the server before enabling decisions. Preserve the existing [read-only ledger](../Guides/Research_Workspace_Claim_Ledger.md) when there is no trusted run. TASK-16538 implements the storage boundary. TASK-16544 connects the owner API, live Media and Jobs. TASK-16545 connects these routes to the saved Studio table viewer.
 
 **Scope.** Standard owner-created Studio `data_table` outputs first. Exclude literature templates, the separate Data Tables product, unsaved drafts and recipient views. Sharing a workspace does not transfer owner rights. Disagreement Explorer, briefs and publication remain later phases. Requirements L4–L7 and the Phase 2 plan are in TASK-16534, local planning commit `af3b9e67d06`. The planning files are `Docs/Product/Research_Workspace_Evidence_and_Interactive_Briefs_PRD.md` and `Docs/superpowers/plans/2026-12-17-research-workspace-evidence-and-interactive-briefs.md` in that commit.
 
@@ -39,7 +39,7 @@ The owner accepted these defaults for schema implementation. In particular, reta
 
 ### Operating the Phase 2B backend
 
-The [owner routes](../../tldw_Server_API/app/api/v1/endpoints/workspace_claim_ledger.py) use the workspace user and database dependencies, the optional `X-TLDW-Expected-User-ID` guard and `media.read`. The [command schemas](../../tldw_Server_API/app/api/v1/schemas/workspace_claim_ledger.py) reject extra fields, including actor, model, verdict and evidence. The Studio UI remains read-only. No client report is promoted on enrollment.
+The [owner routes](../../tldw_Server_API/app/api/v1/endpoints/workspace_claim_ledger.py) use the workspace user and database dependencies, the optional `X-TLDW-Expected-User-ID` guard and `media.read`. The [command schemas](../../tldw_Server_API/app/api/v1/schemas/workspace_claim_ledger.py) reject extra fields, including actor, model, verdict and evidence. Local reports remain read-only. No client report is promoted on enrollment.
 
 1. Read or enroll the exact saved `artifact_version_id`. Take `ledger_id`, `run_id` and `revision` from the server. The first check requires `scope` set to `full` and a null `run_id`.
 2. For a recheck or decision, send those identifiers, the version, `expected_ledger_revision` equal to the returned revision, and a fresh lowercase canonical UUID in `operation_id`. Use the identical body to recover a lost response. A targeted recheck requires `scope` set to `targeted` and a nonempty list of distinct current `occurrence_ids`. Only untouched findings on the same version can retain a decision. Use the origin IDs on an inherited row to retrieve the original history.
@@ -52,6 +52,20 @@ The [owner routes](../../tldw_Server_API/app/api/v1/endpoints/workspace_claim_le
 The [worker](../../tldw_Server_API/app/services/workspace_claim_recheck_worker.py) checks account activity, security lock and Media permission before verification and installation. Recovery scans a page of up to 25 completed jobs per minute in the recent 24-hour window. An identical POST can also repair a missed callback. The [private store](../../tldw_Server_API/app/core/DB_Management/chacha/workspace_claim_rechecks.py) rejects installation 24 hours after reservation. Jobs admission receipts last another 30 days. Installation or supersession removes staged findings. The next staging write for that owner clears expired candidates. Hard deletion still cascades.
 
 [Route and worker tests](../../tldw_Server_API/tests/Research_Workspace/test_claim_ledger_api.py) exercise the Jobs lifecycle against real SQLite Jobs and both SQLite and PostgreSQL owner stores. A real SQLite Media test moves an installed source to trash and verifies that its passages disappear. The Claims report test uses the actual serializer and stubs the judge. No test calls an external model.
+
+### Studio owner controls · TASK-16545
+
+ADR check. ADR required: no new ADR. [ADR-348](../ADR/348-workspace-claim-review-authority.md) governs native owner authority. ADR-145, ADR-165 and ADR-166 govern the connected workspace and saved versions. Keep owner results in memory only.
+
+| Stage | Goal and exit test | Status |
+| --- | --- | --- |
+| 1 | Reproduce missing controls on a native saved table. Test scope, stale evidence, decisions, history and rechecks before implementation. | Complete |
+| 2 | Reuse the Studio account guard and existing ledger. Require a fresh, mapped run for decisions and preserve local read-only behavior. | Complete |
+| 3 | Exercise the full route on desktop and mobile, run regressions and document owner actions and limitations. | Complete |
+
+[Studio](../Guides/Research_Workspace_Claim_Ledger.md) loads the owner projection through the [scoped client](../../apps/packages/ui/src/services/workspace-claim-ledger.ts) only for a native personal table. The saved artifact and authenticated scope must still match after every response. The [review hook](../../apps/packages/ui/src/components/Option/ResearchWorkspace/StudioPane/hooks/useClaimReview.ts) keeps responses and retries in the open viewer. It clears private evidence and history on a stale response, account change or loss of access. Source changes and window focus trigger a new read. An excerpt that refers to a locally removed or deselected source stays hidden even while server selection updates are pending.
+
+The UI offers full-table and single-row rechecks. Confirmation precedes enrollment or submission. Polling distinguishes execution from installation and stops when the viewer closes. Retrying a lost write uses the original operation ID. A conflict requests a new snapshot and requires another explicit decision. Whole-output review, editing, sharing and publication are independent. See the [component tests](../../apps/packages/ui/src/components/Option/ResearchWorkspace/StudioPane/__tests__/ClaimLedger.owner.test.tsx) and [desktop and mobile workflows](../../apps/tldw-frontend/e2e/workflows/research-workspace.spec.ts).
 
 ## Phase 2A implementation
 
@@ -172,7 +186,7 @@ The staging window is 24 hours after reservation, bounded by authoritative Jobs 
 
 ## Proposed API and UI contract
 
-All routes are relative to `/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}`. Use dedicated Pydantic schemas, owner dependencies, the expected-user guard, read/write rate limits, Media authorization and [route policy registration](../ADR/018-resource-governance-endpoint-policy-and-route-map.md). TASK-16544 implements the first six routes. The worksheet and interactive Studio controls remain planned.
+All routes are relative to `/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}`. Use dedicated Pydantic schemas, owner dependencies, the expected-user guard, read/write rate limits, Media authorization and [route policy registration](../ADR/018-resource-governance-endpoint-policy-and-route-map.md). TASK-16544 implements the first six routes. TASK-16545 integrates the first six in Studio. The worksheet remains planned.
 
 | Method and path | Inputs and result |
 | --- | --- |
@@ -207,7 +221,7 @@ Use per-owner SQLite with foreign keys enforced. On PostgreSQL enable and force 
 
 ## Implementation and verification gates
 
-Implementation plan for TASK-16538 under TASK-16534. Stages 2A.1 and 2A.2 are complete for the storage layer. TASK-16544 implements the Phase 2B backend. The Studio controls and Phase 2C remain separate. The initial verification included 17 storage cases, 8 rule tests and 73 regression tests. The storage suite covered 94% of statements in the three new production modules. Exchange, clone and worksheet restrictions must be retested as those integrations are wired.
+Implementation plan for TASK-16538 under TASK-16534. Stages 2A.1 and 2A.2 are complete for the storage layer. TASK-16544 implements the Phase 2B backend. TASK-16545 implements the Studio controls. Phase 2C remains separate. The initial verification included 17 storage cases, 8 rule tests and 73 regression tests. The storage suite covered 94% of statements in the three new production modules. Exchange, clone and worksheet restrictions must be retested as those integrations are wired.
 
 | Stage | Deliverable and tests to write first | Exit gate |
 | --- | --- | --- |
