@@ -351,10 +351,12 @@
       "editInInstructions": "Edit in Instructions"
     },
     "scopePillConversation": "This chat",
+    "scopePillModelDefault": "Model default",
+    "scopePillDevice": "Device preference",
     "discardHelp": "Staged settings will be discarded. Model choices and chat changes already applied remain in effect.",
     "conversationPendingHelp": "Apply or cancel chat changes before saving model settings.",
-    "scopeHelp": "Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately. Chat controls save separately to this chat.",
-    "scopeHelpChat": "Temperature, top-p, top-k and penalties are saved with this chat. Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately. Chat controls save separately to this chat."
+    "scopeHelp": "Model and Advanced parameters are defaults for the selected model. Select Save to use the new defaults and scene edits for future replies. API and model choices take effect immediately. Chat controls are saved separately for this chat.",
+    "scopeHelpChat": "Temperature, top-p, top-k and penalties are saved with this chat. Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Select Save to use the new defaults and scene edits for future replies. API and model choices take effect immediately. Chat controls are saved separately for this chat."
   },
   "copilot": {
     "summary": "Summarize",

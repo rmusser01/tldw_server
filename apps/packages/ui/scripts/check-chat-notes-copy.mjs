@@ -45,7 +45,7 @@ const chatAndNotesSections = {
 const supportCopy =
   /^(?:tooltip|tooltips|help|details|technicalDetails|learnMore|debug)$|(?:Tooltip|Help|TechnicalDetails|LearnMore)$/
 const terminology = [
-  [/\b(?:(?:per|next|latest|current|previous|earlier|recent|original|your|voice|agent|assistant|undo|the|no) turns?|multi-turn|turn (?:running|completed|changes|attempt))\b/i,
+  [/\b(?:(?:per|next|future|latest|current|previous|earlier|recent|original|your|voice|agent|assistant|undo|the|no) turns?|multi-turn|turn (?:running|completed|changes|attempt))\b/i,
     "Name the message, reply or action instead of a turn."],
   [/^(?:(?:archive|clear|copy|delete|duplicate|export|find|load|move|new|open|recent|rename|restore|save|search|share|start|switch) (?:(?:a|all|another|character|for|in|more|new|the|this|to|your) )*)?(?:conversations?|sessions?|threads?)(?: insights| timeline)?$/i,
     "Use “chat” when naming a chat."],
@@ -67,10 +67,14 @@ const chatNames = new Map([
 ])
 const noteTagLabel = /^(?:(?:add|assign|browse|filter by|manage|remove|search|comma-separated) )?keywords?(?: filter)?$/i
 const technicalValues = [
-  /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/i,
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-/i,
   /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/i,
   /\bHTTP\s+(?:status\s+)?[1-5]\d{2}\b|\bhttps?:\/\/|\/api\/v\d+\//i,
-  /\b(?:tldw|ollama|openai|anthropic|openrouter):[a-z0-9]/i
+  // Restrict prefixes so search examples such as tag:work remain valid.
+  /\b(?:provider|tldw|ollama|openai|anthropic|openrouter|custom(?:-openai-api(?:-?\d+)?)?|local(?:-?llm)?|llama(?:[.-]?cpp)?|tabby|vllm|mlx):[a-z0-9/]/i,
+  /\b(?:cohere|groq|deepseek|google|gemini|huggingface|moonshot|zai|kobold|ooba|tabbyapi|aphrodite|poe|minimax|together|xai|siliconflow|volcengine|tencentcloud|alibabacloud|fireworks|novita|chutes|bedrock):[a-z0-9/]/i,
+  // These provider names also identify local model families, e.g. qwen:7b.
+  /\b(?:qwen|mistral):(?!(?:latest|instruct|text)\b|v\d)[a-z]/i
 ]
 
 function* changedStrings(current, previous, path = []) {

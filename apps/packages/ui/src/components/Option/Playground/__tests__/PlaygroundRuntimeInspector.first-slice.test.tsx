@@ -244,6 +244,12 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
     expect(props.onOpenModelSettings).toHaveBeenCalledOnce();
   });
 
+  it("explains model defaults without showing the internal settings key", () => {
+    renderInspector();
+    expect(screen.getByText("Using default settings for this model.")).toBeVisible();
+    expect(screen.queryByText(/provider:model/i)).not.toBeInTheDocument();
+  });
+
   it("distinguishes inherited defaults from provider:model overrides", () => {
     renderInspector({
       settingSummaries: [

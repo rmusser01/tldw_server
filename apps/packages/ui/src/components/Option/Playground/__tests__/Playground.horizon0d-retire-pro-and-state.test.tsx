@@ -200,7 +200,7 @@ describe("Horizon 0D: Retire Casual/Pro on /chat (preserving Extension Sidepanel
     const settingsSource = readSource("../../../Common/Settings/CurrentChatModelSettings.tsx")
 
     expect(settingsSource).toContain('t("modelSettings.scopePillConversation", "This chat")')
-    expect(settingsSource).toContain("Provider:model default")
+    expect(settingsSource).toContain('t("modelSettings.scopePillModelDefault", "Model default")')
   })
 })
 
@@ -332,7 +332,7 @@ describe("Horizon 0D: State honesty in Session Summary, Context Rail & Runtime I
     expect(noTurnEl).toHaveClass("sr-only")
 
     expect(
-      screen.queryByText("Default settings for this provider:model.")
+      screen.queryByText("Using default settings for this model.")
     ).not.toBeInTheDocument()
     expect(
       screen.getByText("Select a model to view or customize generation settings.")

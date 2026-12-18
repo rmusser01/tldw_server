@@ -1158,7 +1158,7 @@ export const CurrentChatModelSettings = ({
                 {t("modelSettings.scopePillConversation", "This chat")}
               </span>
               <span className="rounded border border-border bg-surface2 px-2 py-0.5 font-medium text-text">
-                {t("modelSettings.scopePillModelDefault", "Provider:model default")}
+                {t("modelSettings.scopePillModelDefault", "Model default")}
               </span>
               <span className="rounded border border-border bg-surface2 px-2 py-0.5 font-medium text-text">
                 {t("modelSettings.scopePillDevice", "Device preference")}
@@ -1166,7 +1166,7 @@ export const CurrentChatModelSettings = ({
             </div>
           ) : null}
           <p className="text-xs text-text-subtle">
-            {sceneOnly ? t("modelSettings.localSceneHelp", "This scene is saved on this device. Verify your server account to edit model defaults.") : chatLevelSampling ? t("modelSettings.scopeHelpChat", "Temperature, top-p, top-k and penalties are saved with this chat. Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately. Chat controls save separately to this chat.") : t("modelSettings.scopeHelp", "Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately. Chat controls save separately to this chat.")}
+            {sceneOnly ? t("modelSettings.localSceneHelp", "This scene is saved on this device. Verify your server account to edit model defaults.") : chatLevelSampling ? t("modelSettings.scopeHelpChat", "Temperature, top-p, top-k and penalties are saved with this chat. Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Select Save to use the new defaults and scene edits for future replies. API and model choices take effect immediately. Chat controls are saved separately for this chat.") : t("modelSettings.scopeHelp", "Model and Advanced parameters are defaults for the selected model. Select Save to use the new defaults and scene edits for future replies. API and model choices take effect immediately. Chat controls are saved separately for this chat.")}
           </p>
         </div>
         {profileUnavailable && !sceneUnavailable ? (

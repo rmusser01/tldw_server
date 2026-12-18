@@ -427,7 +427,7 @@ export const PlaygroundRuntimeInspector = ({
               {hasSelectedModel
                 ? t(
                     "cockpit.settingsDefault",
-                    "Default settings for this provider:model.",
+                    "Using default settings for this model.",
                   )
                 : t(
                     "cockpit.settingsSelectModelFirst",

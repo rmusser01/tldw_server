@@ -93,6 +93,36 @@ test("reports changed and newly added English copy at the source key", (t) => {
   ]) assert.match(result.stderr, finding)
 })
 
+test("rejects shortened UUIDs and provider IDs without matching times or ordinary labels", (t) => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("option", {
+    notesDock: {
+      missing: "Note A1B2C3D4-1234-… was not found",
+      partial: "Open 64f3176b-d97b-4389",
+      reminder: "Due at 12:30",
+      example: "Try tag:work",
+      details: { id: "Note A1B2C3D4-1234-…" }
+    }
+  })
+  writeCatalog("common", { modelSettings: {
+    label: "Provider:model default",
+    custom: "custom-openai-api-3:my-model",
+    model: "gemini:gemini-2.5-flash",
+    localRoute: "llamacpp:/models/gemma.gguf",
+    info: "Model: {{model_name}}",
+    localModel: "qwen:7b or mistral:latest",
+    modelTooltip: "gemini:gemini-2.5-flash"
+  } })
+  writeCatalog("playground", { cockpit: { settingsDefault: "Applies to future turns." } })
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  for (const key of ["notesDock.missing", "notesDock.partial", "modelSettings.label", "modelSettings.custom", "modelSettings.model", "modelSettings.localRoute"]) {
+    assert.ok(result.stderr.includes(":" + key + " — Use plain copy."), result.stderr)
+  }
+  assert.match(result.stderr, /cockpit\.settingsDefault .*Name the message/)
+  assert.doesNotMatch(result.stderr, /reminder|example|details\.id|modelSettings\.(info|localModel|modelTooltip)/)
+})
+
 test("keeps history selection instructions free of internal model terms", (t) => {
   const { writeCatalog, lint } = setup(t)
   writeCatalog("playground", {

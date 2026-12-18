@@ -3519,7 +3519,7 @@
     "message": "Stop"
   },
   "cockpit_settingsDefault": {
-    "message": "Default settings for this provider:model."
+    "message": "Using default settings for this model."
   },
   "cockpit_settingInherited": {
     "message": "Inherited"
@@ -3609,7 +3609,7 @@
     "message": "No persona or character will shape replies."
   },
   "cockpit_providerModelSettings": {
-    "message": "Provider:model settings"
+    "message": "Model settings"
   },
   "cockpit_chatToolAccess": {
     "message": "Chat tool access"
