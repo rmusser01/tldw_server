@@ -1,5 +1,5 @@
 ---
-id: TASK-16548
+id: TASK-16779
 title: Enforce compact native control heights in the Chat and Notes guard (#3132)
 status: Done
 labels:
@@ -23,6 +23,7 @@ The shared Chat and Notes scan still finds 24px and 36px actions in the Buddy co
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Reuses existing native control findings in the scoped Chat and Notes guard, keeping the repo-wide ADR-098 report advisory. bunx vitest run --maxWorkers=2 drift-rules drift-cli drift-report BuddyManagementModal BuddyShellDock BuddyShellHost settings-layout- WorkspaceChatPanel Sidebar.server-only-history antd-theme.accessibility chat-notes-color-classes.guard.test.ts passed 579 tests after the new guard identified four controls. Playwright Chrome on the dock and isolated button JSX from the three other components at 320/375/768/1024/1920 with and without touch verified heights, both edges of the dock action, keyboard callbacks and no overflow. Shared UI lint, strict and scoped TypeScript, strict ratchet, copy lint and 5 tests, diff checks passed. No Python or documentation changes needed.
+Formerly task-16548 on the #3132 branch. Renumbered by TASK-16775 to preserve the unrelated dev record.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

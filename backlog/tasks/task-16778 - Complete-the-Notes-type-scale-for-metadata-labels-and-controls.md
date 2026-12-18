@@ -1,5 +1,5 @@
 ---
-id: TASK-16476
+id: TASK-16778
 title: Complete the Notes type scale for metadata, labels and controls
 status: Done
 labels:
@@ -24,6 +24,7 @@ Resolve remaining #3132 N25 fixed pixel typography in Notes, including shared hi
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Follow ADR-142 Notes workspace conventions and existing type roles. Keep the ADR-098 drift report advisory. Verify role usage, narrow layouts and interactive states.
 Vitest 204 passed across 29 suites. Shared UI lint, strict project, strict ratchet, scoped TypeScript and diff checks passed. Chrome with generated Tailwind at 320, 390 and 1280 px verified type sizes, keyboard tabs, long attachment metadata, conflict titles and URLs. Bandit found no Python files in these UI paths.
+Formerly task-16476 on the #3132 branch. Renumbered by TASK-16775 to preserve the unrelated dev record.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

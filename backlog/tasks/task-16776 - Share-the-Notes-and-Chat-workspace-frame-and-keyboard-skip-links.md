@@ -1,5 +1,5 @@
 ---
-id: TASK-16471
+id: TASK-16776
 title: Share the Notes and Chat workspace frame and keyboard skip links
 status: Done
 labels:
@@ -24,6 +24,7 @@ Implement #3132 S6 shared workspace layout and keyboard access to content across
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Reuse existing responsive layout, rail and focus conventions without changing shell ownership. Verify keyboard focus, overlay dismissal and retained layout preferences.
 Two new Chat tests failed before implementation. 138 Vitest checks passed across 11 suites. Scoped ESLint, strict TypeScript on the shared frame and Chat shell, copy lint and diff checks passed. Chrome verified Tab, Enter, focus and URL at 320, 1024 and 1440px using the bundled shell with test content. Scoped Bandit found zero Python lines. No user documentation change needed.
+Formerly task-16471 on the #3132 branch. Renumbered by TASK-16775 to preserve the unrelated dev record.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

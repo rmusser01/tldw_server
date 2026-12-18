@@ -1,5 +1,5 @@
 ---
-id: TASK-16474
+id: TASK-16777
 title: Share keyboard focus for Chat context and runtime popovers
 status: Done
 labels:
@@ -23,6 +23,7 @@ labels:
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Adopt the shared nonmodal dialog hook and preserve first-control entry for Runtime. Reproduced two failures before implementation. vitest run ConversationContextPopover sidepanel-composer-share ControlRow PlaygroundToolsPopover.voice-availability passed 63 tests. Chrome fixture at 375px with stubbed panel children verified entry, Escape and outside-click focus on both popovers. Rechecked full-page Tools with a real nested Select in Chrome. Scoped ESLint and TypeScript passed. Scoped Bandit found no Python lines. No documentation change needed.
+Formerly task-16474 on the #3132 branch. Renumbered by TASK-16775 to preserve the unrelated dev record.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
