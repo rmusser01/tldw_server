@@ -3609,19 +3609,25 @@
     "message": "Loading selected history"
   },
   "historySelection_pending": {
-    "message": "History confirmation pending"
+    "message": "Saving your message selection"
   },
   "historySelection_pendingMessage": {
-    "message": "The original choices are retained. Check the same confirmation before creating another interpretation."
+    "message": "Wait for the save to finish before changing which messages the AI can see."
+  },
+  "historySelection_unconfirmed": {
+    "message": "Check your message selection"
+  },
+  "historySelection_unconfirmedMessage": {
+    "message": "We couldn't confirm whether your selection was saved. Check your original choices before selecting other messages."
   },
   "historySelection_checkConfirmation": {
-    "message": "Check original confirmation"
+    "message": "Check selection"
   },
   "historySelection_changed": {
     "message": "Chat history changed"
   },
   "historySelection_changedMessage": {
-    "message": "Your choices are retained. Refresh the source, then review missing messages or choose a new boundary."
+    "message": "Your choices are still here. Refresh history to review missing messages and choose where to continue."
   },
   "historySelection_reason": {
     "message": "Reason"

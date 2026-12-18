@@ -93,6 +93,23 @@ test("reports changed and newly added English copy at the source key", (t) => {
   ]) assert.match(result.stderr, finding)
 })
 
+test("keeps history selection instructions free of internal model terms", (t) => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("playground", {
+    historySelection: {
+      pendingMessage: "Check before creating another interpretation.",
+      changedMessage: "Choose a new boundary.",
+      details: "The original interpretation is preserved."
+    },
+    composer: { suggestion: "Offer a different interpretation of the poem." }
+  })
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /historySelection\.pendingMessage/)
+  assert.match(result.stderr, /historySelection\.changedMessage/)
+  assert.doesNotMatch(result.stderr, /historySelection\.details|composer\.suggestion/)
+})
+
 test("flags internal turns in Chat labels and recovery but keeps ordinary verbs", (t) => {
   const { writeCatalog, lint } = setup(t)
   writeCatalog("playground", {

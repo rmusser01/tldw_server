@@ -93,6 +93,9 @@ function copyHint(value, namespace, section) {
     return "Use plain copy. Put technical identifiers, codes and URLs in Details."
   }
   const label = text.replace(/[.!…]+$/, "")
+  if (namespace === "playground" && section === "historySelection" && /\b(?:interpretations?|boundar(?:y|ies))\b/i.test(label)) {
+    return "Name the selected messages or where to continue the chat."
+  }
   const hint = terminology.find(([pattern]) => pattern.test(label))?.[1]
   if (hint) return hint
   // Voice conversation describes an activity. Check the rest of the same string for chat names.

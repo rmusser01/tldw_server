@@ -1168,25 +1168,30 @@ export function HistorySelectionReview({
           aria-live="polite"
         />
       )}
-      {pending && (
+      {selection.status === "pending" && (
         <StatePanel
           state="loading"
-          title={text("pending", "History confirmation pending")}
+          role="status"
+          title={text("pending", "Saving your message selection")}
           message={text(
             "pendingMessage",
-            "The original choices are retained. Check the same confirmation before creating another interpretation."
+            "Wait for the save to finish before changing which messages the AI can see."
           )}
-          primaryAction={
-            selection.status === "pending_unknown"
-              ? {
-                  label: text(
-                    "checkConfirmation",
-                    "Check original confirmation"
-                  ),
-                  onClick: () => void selection.confirm([], { kind: "empty" })
-                }
-              : undefined
-          }
+        />
+      )}
+      {selection.status === "pending_unknown" && (
+        <RecoveryCallout
+          state="blocked"
+          role="alert"
+          title={text("unconfirmed", "Check your message selection")}
+          message={text(
+            "unconfirmedMessage",
+            "We couldn't confirm whether your selection was saved. Check your original choices before selecting other messages."
+          )}
+          primaryAction={{
+            label: text("checkConfirmation", "Check selection"),
+            onClick: () => void selection.confirm([], { kind: "empty" })
+          }}
         />
       )}
       {selection.branchPending && (
@@ -1251,7 +1256,7 @@ export function HistorySelectionReview({
               role="alert"
               message={text(
                 "changedMessage",
-                "Your choices are retained. Refresh the source, then review missing messages or choose a new boundary."
+                "Your choices are still here. Refresh history to review missing messages and choose where to continue."
               )}
               diagnostics={
                 selection.error

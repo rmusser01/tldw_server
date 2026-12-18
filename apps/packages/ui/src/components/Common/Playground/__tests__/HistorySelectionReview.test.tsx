@@ -86,6 +86,20 @@ beforeEach(() => {
 })
 
 describe("history review", () => {
+  it("only offers to check a selection when the save result is unknown", () => {
+    const selection = controller()
+    const { rerender } = render(
+      <HistorySelectionReview selection={{ ...selection, status: "pending" }} />
+    )
+    expect(screen.getByRole("status")).toHaveTextContent("Saving your message selection")
+    expect(screen.queryByRole("button", { name: "Check selection" })).toBeNull()
+    rerender(<HistorySelectionReview selection={{ ...selection, status: "pending_unknown" }} />)
+    const alert = screen.getByRole("alert")
+    expect(alert).toHaveTextContent("We couldn't confirm whether your selection was saved.")
+    fireEvent.click(within(alert).getByRole("button", { name: "Check selection" }))
+    expect(selection.confirm).toHaveBeenCalledWith([], { kind: "empty" })
+  })
+
   it("keeps omitted alternatives in the complete source and confirms the complete proposed order", () => {
     const selection = controller()
     render(<HistorySelectionReview selection={selection} />)
@@ -134,6 +148,7 @@ describe("history review", () => {
     expect(screen.getByRole("alert").textContent).toContain(
       "Chat history changed"
     )
+    expect(screen.getByRole("alert")).toHaveTextContent("choose where to continue")
     expect(
       screen.getByRole("checkbox", { name: /Include.*Message 0/ })
     ).not.toBeChecked()
