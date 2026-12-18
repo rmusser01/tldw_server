@@ -136,7 +136,7 @@ class CharacterRateLimiter:
             self.policy_id,
         )
 
-    async def check_rate_limit(self, user_id: int, operation: str = "character_op") -> tuple[bool, int]:
+    async def check_rate_limit(self, user_id: int | str, operation: str = "character_op") -> tuple[bool, int]:
         """
         Check if user has exceeded rate limit using ResourceGovernor.
 
@@ -184,7 +184,7 @@ class CharacterRateLimiter:
     async def check_chat_completion_rate(self, user_id: int) -> tuple[bool, int]:
         return await self.check_rate_limit(user_id=user_id, operation="chat_completion")
 
-    async def check_message_send_rate(self, user_id: int) -> tuple[bool, int]:
+    async def check_message_send_rate(self, user_id: int | str) -> tuple[bool, int]:
         return await self.check_rate_limit(user_id=user_id, operation="message_send")
 
     async def check_rate_limit_by_type(self, user_id: int, operation_type: str) -> tuple[bool, int]:
@@ -359,7 +359,7 @@ async def _get_character_rg_governor():
 
 async def _maybe_enforce_with_rg_character(
     *,
-    user_id: int,
+    user_id: int | str,
     operation: str,
     policy_id: str,
 ) -> dict[str, object] | None:

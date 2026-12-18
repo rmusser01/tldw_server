@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any, Literal, Optional, Union
 from urllib.parse import quote
 
-from pydantic import AnyHttpUrl, BaseModel, Field, StrictBool, field_validator, model_serializer, model_validator
+from pydantic import UUID4, AnyHttpUrl, BaseModel, Field, StrictBool, field_validator, model_serializer, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.document_chat_schemas import DocumentChatCitations
 from tldw_Server_API.app.api.v1.schemas.history_selection_schemas import (
@@ -356,6 +356,30 @@ class SavedFileMetadata(BaseModel):
     mime_type: str
     size_bytes: int
     sha256: str
+
+
+class CharacterAlternativeCreate(BaseModel):
+    """A reviewed replacement text and the exact path used for its preview."""
+
+    model_config = {"extra": "forbid"}
+    id: UUID4
+    content: str = Field(min_length=1, max_length=32000)
+    selection: HistorySelectionV1
+
+    @field_validator("content")
+    @classmethod
+    def check_content(cls, value: str) -> str:
+        """Reject empty or nonportable alternatives without changing the player's formatting."""
+        if not value.strip() or "\x00" in value:
+            raise ValueError("Provide non-empty text without null characters.")
+        return value
+
+
+class CharacterAlternativeReceipt(BaseModel):
+    """Confirmed sibling identity for the owner's history selection."""
+
+    id: str
+    parent_message_id: str | None
 
 
 class MessageCreate(BaseModel):

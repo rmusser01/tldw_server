@@ -43,6 +43,8 @@ from tldw_Server_API.app.api.v1.schemas.chat_conversation_schemas import (
     ConversationScopeParams,
 )
 from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import (
+    CharacterAlternativeCreate,
+    CharacterAlternativeReceipt,
     MessageCreate,
     MessageListResponse,
     MessageResponse,
@@ -281,7 +283,7 @@ def _publish_history_messages(
 def _verify_conversation_access(
     db: CharactersRAGDB,
     conversation_id: str,
-    user_id: int,
+    user_id: int | str,
     scope: ConversationScopeParams | None = None,
 ) -> dict[str, Any]:
     """
@@ -536,6 +538,46 @@ def _decode_files(items) -> list[dict]:
     except (ValueError, binascii.Error) as exc:
         raise HTTPException(422, detail="Invalid Chat attachment") from exc
     return files
+
+
+@router.post(
+    "/chats/{chat_id}/messages/{message_id}/alternatives",
+    response_model=CharacterAlternativeReceipt,
+    summary="Save a reviewed alternative to a character greeting or reply",
+    tags=["Messages"],
+)
+async def save_character_alternative(
+    chat_id: str,
+    message_id: str,
+    body: CharacterAlternativeCreate,
+    request: Request,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    chat_request: DocumentChatRequest = Depends(get_document_chat_request),
+) -> dict[str, Any]:
+    """Accept text only. Resolve the parent from the selected source under the owner's lock."""
+    from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
+    from tldw_Server_API.app.core.Chat.persistence_service import native_history_owner_key
+
+    user = chat_request.user
+    limiter = get_character_rate_limiter()
+    await limiter.check_message_send_rate(user.id)
+    scope = ConversationScopeParams()
+    _verify_conversation_access(db, chat_id, user.id, scope)
+    if chat_request.document or _active_message_sync_service(user, scope) is not None:
+        raise HTTPException(409, detail="Alternatives require a personal character chat without Sync v2.")
+    try:
+        receipt: dict[str, Any] = await run_in_threadpool(
+            db.message_store.add_character_alternative,
+            chat_id, message_id, body.selection.model_dump(mode="json"),
+            owner_client_id=str(user.id), owner_key=native_history_owner_key(request, user.id),
+            message_id=str(body.id), content=body.content,
+            validate_limit=lambda count: limiter.validate_message_limit(chat_id, count),
+        )
+        return receipt
+    except HistorySelectionError as exc:
+        raise HTTPException(409, detail={"code": exc.code}) from exc
+    except (NotFoundError, InputError, ConflictError, CharactersRAGDBError) as exc:
+        raise map_db_error_to_http(exc, default_detail="Unable to save the character alternative.") from exc
 
 
 @router.post("/chats/{chat_id}/messages", response_model=MessageResponse,

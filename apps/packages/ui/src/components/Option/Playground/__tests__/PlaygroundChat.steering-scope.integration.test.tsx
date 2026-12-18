@@ -131,6 +131,7 @@ vi.mock("@/components/Common/Playground/Message", () => ({
     onMessageSteeringModeChange?: unknown
     onMessageSteeringForceNarrateChange?: unknown
     onClearMessageSteering?: unknown
+    onGuidedRewrite?: () => void
   }) => (
     <div
       data-testid="playground-message-mock"
@@ -145,6 +146,7 @@ vi.mock("@/components/Common/Playground/Message", () => ({
         )
       )}>
       {props.message}
+      {props.onGuidedRewrite && <button onClick={props.onGuidedRewrite}>Rewrite</button>}
     </div>
   )
 }))
@@ -171,6 +173,7 @@ describe("PlaygroundChat role-play steering scope", () => {
     useStoreMessageOption.getState().clearMessageSteering()
     Object.assign(useMessageOptionState.value, {
       selectedAssistant: CHARACTER,
+      selectedModel: "openai:gpt-4o",
       serverChatId: null,
       serverChatCharacterId: null,
       compareMode: false,
@@ -273,6 +276,38 @@ describe("PlaygroundChat role-play steering scope", () => {
     render(<PlaygroundChat />)
 
     expect(lastReply()).toHaveAttribute("data-steering-offered", "false")
+  })
+
+  it("opens a reviewed saved reply and drops the preview when the chat changes", async () => {
+    const chat = { serverChatId: "chat-robot", serverChatCharacterId: "5" }
+    Object.assign(useMessageOptionState.value, chat)
+    useStoreMessageOption.setState({ ...chat, serverChatAssistantKind: "character", temporaryChat: false })
+    const origin = { conversation_id: "chat-robot", interpretation: { kind: "parent_graph_v1" } }
+    const history = {
+      status: "ready",
+      settingsQualified: true,
+      owner: { kind: "native", conversation_id: "chat-robot", validate_lease: () => true },
+      view: origin,
+      capture: {
+        status: "captured", purpose: "send", view: origin, snapshot: { nodes: [] },
+        rows: [{ id: "a1", revision: "1", parent_id: "u1", role: "assistant", settled: true }],
+        selected_content: [{ id: "a1", revision: "1", message: "Beep, hello.", images: [] }]
+      }
+    }
+    useMessageOptionState.value.messages[1] = {
+      ...useMessageOptionState.value.messages[1], id: "local-copy", serverMessageId: "a1"
+    }
+    let live = history
+    savedHistory.current = { ...history, getCurrent: () => live, fence: () => () => true }
+    const view = render(<PlaygroundChat />)
+    fireEvent.click(screen.getByRole("button", { name: "Rewrite" }))
+    expect(await screen.findByRole("dialog")).toHaveTextContent("Beep, hello.")
+    expect(screen.getByRole("dialog")).toHaveTextContent("gpt-4o (openai)")
+    live = { ...history, owner: { ...history.owner, conversation_id: "another" } }
+    savedHistory.current = null
+    view.rerender(<PlaygroundChat />)
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(screen.queryByRole("button", { name: "Rewrite" })).toBeNull()
   })
 
   it("drops steering armed in a character chat when a plain chat opens", () => {
