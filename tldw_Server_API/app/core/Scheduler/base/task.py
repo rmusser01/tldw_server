@@ -85,6 +85,12 @@ class Task:
     payload_ref: Optional[str] = None
     result_ref: Optional[str] = None
 
+    @property
+    def idempotency_owner(self) -> str:
+        """Owner namespace used for keyed admissions, including unowned legacy rows."""
+        owner = (self.metadata or {}).get("user_id")
+        return "" if owner is None else str(owner)
+
     def to_dict(self) -> dict[str, Any]:
         """Convert task to dictionary for serialization"""
         return {

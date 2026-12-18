@@ -176,7 +176,9 @@
     },
     "boundaries": {
       "alerts": "Advarsler om indholdsmatch kommer senere. Denne opsætning definerer overvågningslisten og dens første indsamlingsomfang."
-    }
+    },
+    "dailyName": "Dagligt overblik",
+    "startDaily": "Opret et dagligt overblik"
   },
   "orientation": {
     "showTabGuidance": "Vis vejledning til fanerne",
@@ -516,7 +518,8 @@
       "briefing": {
         "question": "Hvad vil du oprette?",
         "help": "Vælg den redaktionelle form. Alle muligheder bygger på dine valgte feeds.",
-        "advanced": "Avancerede briefingindstillinger"
+        "advanced": "Avancerede briefingindstillinger",
+        "relevance": "Valgene ændrer teksten. Afgræns emner under Overvågninger → Filtre i avanceret tilstand."
       },
       "formats": {
         "concise_briefing": "Kort briefing",
@@ -644,11 +647,14 @@
           "skipped": "Sprunget over",
           "cancelled": "Annulleret"
         },
-        "turnOffAudio": "Slå lyd fra"
+        "turnOffAudio": "Slå lyd fra",
+        "manualReady": "Test fuldført. Gem til manuel brug og vælg Kør nu under Overvågninger.",
+        "manualReview": "Ingen automatiske tjek ved lagring. Kør nu under Overvågninger opretter rapporten med den valgte levering."
       },
       "activate": {
         "ready": "Tidsplan aktiveret.",
-        "failed": "Tidsplanen kunne ikke aktiveres. Din kladde er gemt. {{message}}"
+        "failed": "Tidsplanen kunne ikke aktiveres. Din kladde er gemt. {{message}}",
+        "saveFailed": "Kunne ikke gemme overvågningen. {{message}}"
       },
       "validation": {
         "sourcesRequired": "Vælg mindst ét feed, før du fortsætter.",
@@ -668,7 +674,18 @@
         "audioMinutesInvalid": "Indtast en varighed fra 1 til 60 minutter.",
         "emailInvalid": "Indtast mindst én gyldig e-mailadresse."
       },
-      "validationError": "Gennemgå de fremhævede felter, før du fortsætter."
+      "validationError": "Gennemgå de fremhævede felter, før du fortsætter.",
+      "manualSaved": "Gemt til manuel brug. Vælg Kør nu under Overvågninger.",
+      "feedSearch": "Søg efter navn eller URL",
+      "feedCount": "{{visible}} / {{total}} vist · {{count}} valgt",
+      "processing": {
+        "text": "Skabelonen {{template}} hentes efter navn. Ændringer kan påvirke fremtidige rapporter. En sprogmodel er muligvis overflødig.",
+        "audio": "Taletjeneste {{provider}} · Model {{model}} · Prøve op til 60 s. Slå lyd fra for kun at få tekst.",
+        "default": "Serverens standard",
+        "noSpeech": "Teksttest bruger ikke talesyntese.",
+        "unknown": "Pris og hukommelse ukendt. Tilgængelighed og lokal behandling er ikke bekræftet. Eksterne tjenester kan modtage kildetekst."
+      },
+      "manualSave": "Gem til manuel brug"
     },
     "setupComplete": {
       "title": "Opsætningen er fuldført",
@@ -880,7 +897,13 @@
       "monitorsActive": "{{active}} af {{total}} aktive",
       "unread": "{{count}} ulæste",
       "running": "{{count}} kører"
-    }
+    },
+    "manualSaved": "Gemt til manuel brug uden automatiske tjek. Vælg Kør nu i Overvågninger for at oprette en rapport.",
+    "scheduledNext": "Briefingen er planlagt. Næste tjek i lokal tid er {{date}}. Find udgaverne i Rapporter.",
+    "scheduledSaved": "Briefingen er planlagt. Se næste kørsel i Overvågninger og udgaverne i Rapporter.",
+    "editFuture": "Rediger kommende briefinger",
+    "openMonitors": "Åbn Overvågninger",
+    "dismissReceipt": "Luk"
   },
   "guide": {
     "title": "Guidet rundvisning i overvågningslister",
@@ -1214,7 +1237,47 @@
     "selectRuleAria": "Select rule {{name}}",
     "toggleRuleAria": "Toggle rule {{name}}",
     "editRuleAria": "Edit rule {{name}}",
-    "deleteRuleAria": "Delete rule {{name}}"
+    "deleteRuleAria": "Delete rule {{name}}",
+    "trial": {
+      "action": "Test på seneste elementer",
+      "limit": "Tester op til 50 nyligt indsamlede elementer. Der oprettes ingen regel, post i indbakken eller notifikation.",
+      "error": "Testen kunne ikke køres. Tjek mønsteret, forenkl eventuelle regulære udtryk, og prøv igen.",
+      "counts": "{{checked}} tjekket · {{eligible}} omfattet · {{matched}} match",
+      "empty": "Ingen nye data. Se overvågningskørsler i Aktivitet.",
+      "scope": "Ingen feeds i stikprøven opfylder kravene. Tjek tags og feed-id'er.",
+      "quiet": "Ingen match i stikprøven. Prøv en kortere frase eller Indeholder."
+    },
+    "feedIds": "Feed-id'er",
+    "feedTypes": "Feedtyper",
+    "urlContains": "Feedets webadresse indeholder",
+    "fixedScope": "Feedbegrænsninger (skrivebeskyttet)",
+    "monitoringDescription": "Regler tjekker nye elementer, når de indsamles. Alvorlighed angiver vigtighed og ændrer ikke tidsplanen. Et match i indbakken bekræfter ikke levering. En pause stopper nye match, indtil du aktiverer reglen igen.",
+    "checkMonitors": "Tjek tidsplaner for overvågninger",
+    "checkActivity": "Gennemgå Aktivitet",
+    "matchHelp": "Entitet og Klassifikation er tekstetiketter. Regex i et af felterne aktiverer regulære udtryk. Indeholder og Regex skelner som standard ikke mellem store og små bogstaver. Matchning samler titel, resumé, indhold, webadresse og tags med linjeskift. Adskil feedtags med kommaer for at tillade match på mindst ét af dem.",
+    "resume": "Genoptag notifikationer",
+    "snooze": "Slå fra i 24 timer",
+    "until": "Notifikationer slået fra indtil {{time}}",
+    "muteHint": "Gem for at anvende. Match vises stadig i indbakken under pausen.",
+    "history": "Matchhistorik",
+    "ruleSaved": "Regel gemt · {{name}}",
+    "expired": "Udløbet · {{time}}",
+    "expires": "Udløber · {{time}}",
+    "stopMatching": "Stop matchning (UTC)",
+    "stopHint": "Lad feltet stå tomt, hvis der ikke er en slutdato. Når reglen udløber, stopper både nye match i indbakken og notifikationer.",
+    "notifier": {
+      "logged": "Logget lokalt",
+      "failed": "Lokal logning mislykkedes",
+      "skipped": "Sprunget over på grund af grænsen for alvorlighed",
+      "batched": "I kø til oversigten",
+      "error": "Fejl i notifikationstjenesten",
+      "snoozed": "Notifikationer var sat på pause ved match",
+      "unknown": "Ukendt resultat",
+      "label": "Notifikation"
+    },
+    "invalidExpiry": "Vælg et fremtidigt tidspunkt i UTC, eller fjern slutdatoen.",
+    "exactHint": "Hele den samlede tekst, med forskel på store og små bogstaver",
+    "caseHint": "Skelner som standard ikke mellem store og små bogstaver."
   },
   "healthBar": {
     "toggleLabel": "Vis/skjul statuslinjen",
@@ -1861,7 +1924,8 @@
         "legacy": "Ældre skabelon til overvågningslister",
         "outputs": "Rapportskabelon"
       },
-      "updateOutputPreset": "Opdater valgte"
+      "updateOutputPreset": "Opdater valgte",
+      "templateResolution": "Planlagte rapporter henter skabelonen efter navn. Ændringer i skabelonen påvirker kommende rapporter, selv hvis en version tidligere er gemt."
     },
     "noFeeds": "Ingen feeds valgt",
     "scope": {
@@ -1881,7 +1945,8 @@
         "groupCount_other": "{{count}} grupper",
         "tagCount_one": "{{count}} tag",
         "tagCount_other": "{{count}} tags"
-      }
+      },
+      "incomplete": "Nogle feeds kunne ikke indlæses. Listen kan være ufuldstændig."
     },
     "preview": {
       "button": "Forhåndsvis",
@@ -1931,7 +1996,8 @@
         "regex": "regex"
       }
     },
-    "tableAria": "Tabel over overvågninger"
+    "tableAria": "Tabel over overvågninger",
+    "cloneReview": "Kopi oprettet på pause med samme omfang, filtre, tidsplan og output. Mailmodtagerne er fjernet, og levering via mail og Chatbook er slået fra. Gennemgå kopien før aktivering."
   },
   "filters": {
     "noFilters": "Ingen filtre konfigureret. Alle elementer medtages.",
@@ -1989,7 +2055,16 @@
     "moveUp": "Flyt op",
     "presets": "Forudindstillinger",
     "priority": "Prioritet",
-    "selectPreset": "Vælg en forudindstilling"
+    "selectPreset": "Vælg en forudindstilling",
+    "conditionalSummary": "{{ingestable}} til indsamling, {{filtered}} filtreret fra, {{count}} afhænger af den nedarvede medtagelsespolitik.",
+    "noMatch": "Ingen matchende regel",
+    "dependent": "{{count}} eksempler afhænger af den nedarvede medtagelsespolitik. Vælg en politik i Filtre for at afklare dem.",
+    "includePolicy": "Når der findes regler for medtagelse",
+    "inherit": "Brug organisationens eller serverens politik",
+    "require": "Kræv match med en regel for medtagelse",
+    "optional": "Tillad elementer uden match",
+    "policyHelp": "Første match i prioritetsrækkefølge gælder. Et flag tæller ikke som medtagelse. Også deaktiverede regler for medtagelse udløser politikken. Det lokale estimat bruger kun felter i stikprøven. Serverens matchning af regulære udtryk og datoer kan afvige.",
+    "policyUnknown": "Depends on inherited policy"
   },
   "schedule": {
     "presets": "Forudindstillede tidsplaner",
@@ -2421,7 +2496,11 @@
       "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
-      "queueSelected": "Queue for briefing"
+      "queueSelected": "Queue for briefing",
+      "report": "Rapport fra {{count}}",
+      "pageOnly": "Skift af side eller filtre fjerner markeringerne. Rapportkøen forbliver gemt.",
+      "singleRun": "Vælg opdateringer fra én kørsel for at oprette en rapport.",
+      "chooseScope": "Vælg en overvågningsliste, før du kombinerer opdateringer fra flere kørsler."
     },
     "savedViews": {
       "label": "Gemte visninger",
@@ -2535,7 +2614,15 @@
     "showPipelineFilters": "Show pipeline filters",
     "bulkToolsToggle": "Bulk actions",
     "previousUpdate": "Previous update",
-    "nextUpdate": "Next update"
+    "nextUpdate": "Next update",
+    "reportIncluded": "Føjet til rapportkøen.",
+    "reportRemoved": "Fjernet fra rapportkøen.",
+    "reportQueueError": "Rapportkøen kunne ikke opdateres.",
+    "reportQueue": "Rapportkø",
+    "removeFromReportQueue": "Fjern fra rapportkø",
+    "addToReportQueue": "Føj til rapportkø",
+    "seedAlert": "Opret advarsel fra artikel",
+    "descriptionRows": "Beskrivelseslinjer"
   },
   "reports": {
     "builder": {
@@ -2576,7 +2663,10 @@
       "allowWeakEvidence": "Allow weak evidence",
       "queueErrorTitle": "Failed to load queued updates",
       "selectedOfTotal": "{{selected}} of {{total}} selected",
-      "queueUnavailable": "Queued updates unavailable"
+      "queueUnavailable": "Queued updates unavailable",
+      "queuedCount": "{{count}} opdateringer i kø",
+      "sourceCount": "{{count}} kilder",
+      "excludedCount": "{{count}} opdateringer uden for køen"
     },
     "presets": {
       "cti": "CTI / OSINT",
@@ -2626,8 +2716,28 @@
         "link": "Link"
       },
       "errorFallback": "Evidence snapshot could not be loaded.",
-      "openInUpdates": "Open in Updates"
-    }
+      "openInUpdates": "Open in Updates",
+      "origin": "{{source}} · Kørsel nr. {{run}} · Overvågning nr. {{job}}"
+    },
+    "only": "Gem kun i Rapporter. E-mail, Chatbook og lyd er slået fra.",
+    "templateMissing": "Skabelonen er ikke tilgængelig. Vælg en anden, eller gendan den valgte version.",
+    "uncertain": "Oprettelsen kunne ikke bekræftes. Tjek Rapporter, før du prøver igen.",
+    "changed": "Rapportgrundlaget er ændret eller kunne ikke indlæses. Gennemgå hele valget, før du opretter rapporten.",
+    "refreshInputs": "Genindlæs opdateringer",
+    "sample": "Viser {{shown}} af {{total}}",
+    "less": "Vis de første otte",
+    "all": "Vis alle opdateringer",
+    "fixedCount": "{{count}} valgte opdateringer",
+    "coverage": "Artikeltekst tilgængelig {{text}} · Kun resumé {{summaries}} · Ingen tekst {{missing}} · Manglende webadresse {{origin}}",
+    "unverified": "Tjek det gemte kildegrundlag efter oprettelsen. Påstandene er ikke verificeret.",
+    "basicChecks": "Grundlæggende tjek bestået",
+    "otherUpdates": "{{count}} uden for valget",
+    "reviewSelection": "Gennemgå valget i Opdateringer",
+    "combined": "{{count}} kørsler ({{runs}}). Gemmes under kørsel nr. {{primary}}. Kun markerede artikler medtages.",
+    "itemRun": "Kørsel nr. {{id}}",
+    "combined_one": "{{count}} kørsel ({{runs}}). Gemmes under kørsel nr. {{primary}}. Kun markerede artikler medtages.",
+    "sourceChoice": "Hvilke opdateringer skal rapporten indeholde?",
+    "fixedCount_one": "{{count}} valgt opdatering"
   },
   "outputs": {
     "title": "Rapporter",
@@ -2759,7 +2869,14 @@
     "retryDeliveryAdapter": "Retry {{adapter}} delivery",
     "pageIndicator": "Page {{page}} of {{total}}",
     "deliveryIssuesShowIssues": "Show issues",
-    "deliveryIssuesOpenActivity": "Open Activity"
+    "deliveryIssuesOpenActivity": "Open Activity",
+    "audioRetry": "Åbn Aktivitet for at se det oprindelige lydtrin og prøve igen, når det er muligt.",
+    "openActivity": "Åbn Aktivitet",
+    "loadingOriginals": "Tjekker det oprindelige grundlag…",
+    "missingOriginals": "Det oprindelige grundlag er ikke tilgængeligt. Vælg opdateringer igen for at oprette en ny rapport.",
+    "reselect": "Vælg opdateringer",
+    "sameInputs": "{{count}} oprindelige opdateringer · Intet tilføjet eller fjernet · {{format}} · Skabelonversion {{version}}",
+    "latest": "seneste/standard"
   },
   "templates": {
     "title": "Skabeloner",
@@ -3215,5 +3332,39 @@
     "appliedSummaryWithExisting_one": "Tilføjede {{count}} nyt feed ({{existing}} allerede sporet) til {{name}}.",
     "appliedSummaryWithExisting_other": "Tilføjede {{count}} nye feeds ({{existing}} allerede sporet) til {{name}}.",
     "discoverMoreWithAi": "Opdag mere med AI"
+  },
+  "setup": {
+    "scheduledSuccess": "Briefingen er planlagt. Rediger feeds, filtre eller levering i Overvågninger.",
+    "savedSuccess": "Overvågning gemt. Kør eller rediger den i Overvågninger."
+  },
+  "assist": {
+    "loading": "Tjekker konfigurerede modeller…",
+    "unavailable": "Ingen konfigureret model er tilgængelig. Indtast selv en frase, eller tjek modelindstillingerne.",
+    "retry": "Prøv igen",
+    "privacy": "Kun spørgsmålet nedenfor sendes til den valgte model. Udbyderen kan være ekstern og tage betaling for brugen. Undlad private oplysninger.",
+    "model": "Udbyder og model",
+    "choose": "Vælg en model",
+    "question": "Hvad vil du følge?",
+    "send": "Send spørgsmål",
+    "failed": "Intet brugbart forslag. Prøv et enklere spørgsmål, eller skriv selv en frase.",
+    "review": "Vælg én frase for at erstatte mønsteret med Nøgleord og Indeholder. Undtagelser, tidsstyring og kombinerede betingelser understøttes ikke. Test, før du gemmer.",
+    "phrase": "Foreslået frase {{number}}",
+    "use": "Brug frase",
+    "remove": "Fjern",
+    "close": "Luk forslag",
+    "open": "Få AI til at foreslå en frase"
+  },
+  "draft": {
+    "unavailable": "Kladder kan ikke gemmes. Hold editoren åben for at beholde ændringerne.",
+    "unsafe": "Fjern loginoplysninger og private links, før du gemmer en kladde.",
+    "invalid": "Kladden er udløbet eller ikke længere gyldig.",
+    "restored": "Kladden er gendannet. Gennemgå dine ændringer, før du sender.",
+    "notice": "Gemte kladder bliver i denne browserfane i op til 24 timer. Undlad fortrolige oplysninger.",
+    "save": "Gem kladde i denne fane",
+    "resume": "Fortsæt med kladde",
+    "discard": "Kassér kladde",
+    "saved": "Kladde gemt {{date}}.",
+    "reportFields": "Gemmer titel og rapportindstillinger. Åbn kørslen igen, eller markér de samme artikler for at fortsætte. Gennemgå det aktuelle grundlag, før du opretter rapporten.",
+    "briefingFields": "Gem valgte feeds, tidsplan og skriveindstillinger. Gennemgå feeds efter gendannelse. Webadresser, levering, stemmer, udbydere og testresultater udelades. Se efter tidligere testede kladder i Overvågninger, før du opretter en ny."
   }
 }

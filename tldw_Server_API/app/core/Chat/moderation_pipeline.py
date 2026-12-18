@@ -761,6 +761,34 @@ async def _out_transform_scoped(cst: "StreamCall", s: str) -> str:
     return _streaming_pipeline._emit_with_holdback(cst, combined)
 
 
+def _schedule_final_stream_output_audit(cst: StreamCall, action: str, sample: str | None) -> None:
+    result = "failure" if action == "block" else "success"
+    metadata = {"phase": "output", "streaming": True, "action": action, "pattern": sample}
+    if cst.native_persistence == "selected_durable_text":
+        task = asyncio.create_task(write_mandatory_moderation_audit(
+            audit_service=cst.audit_service,
+            audit_context=cst.audit_context,
+            audit_event_type=_unified_audit_service.AuditEventType.SECURITY_VIOLATION,
+            action="moderation.output",
+            result=result,
+            metadata=metadata,
+        ))
+        cst.mandatory_moderation_audit_tasks.append(task)
+    elif cst.audit_service and cst.audit_context:
+        from tldw_Server_API.app.core.Chat.chat_service import _schedule_background_task
+
+        _schedule_background_task(
+            cst.audit_service.log_event(
+                event_type=_unified_audit_service.AuditEventType.SECURITY_VIOLATION,
+                context=cst.audit_context,
+                action="moderation.output",
+                result=result,
+                metadata=metadata,
+            ),
+            task_name=f"chat.stream.save.output.{action}.audit",
+        )
+
+
 async def _apply_stream_output_policies(
     cst: "StreamCall",
     full_reply: str, *, enforce_resolved_action: bool = False,
@@ -789,7 +817,6 @@ async def _apply_stream_output_policies_scoped(
     from tldw_Server_API.app.core.Chat.chat_service import (
         _CHAT_NONCRITICAL_EXCEPTIONS,
         _capture_moderation_review_item_safely_async,
-        _schedule_background_task,
     )
 
     full_reply_to_save: str | None = full_reply
@@ -897,22 +924,7 @@ async def _apply_stream_output_policies_scoped(
                                 category=(category or "default"),
                             )
                         try:
-                            if cst.audit_service and cst.audit_context:
-                                _schedule_background_task(
-                                    cst.audit_service.log_event(
-                                        event_type=_unified_audit_service.AuditEventType.SECURITY_VIOLATION,
-                                        context=cst.audit_context,
-                                        action="moderation.output",
-                                        result="failure",
-                                        metadata={
-                                            "phase": "output",
-                                            "streaming": True,
-                                            "action": "block",
-                                            "pattern": sample,
-                                        },
-                                    ),
-                                    task_name="chat.stream.save.output.block.audit",
-                                )
+                            _schedule_final_stream_output_audit(cst, "block", sample)
                         except _CHAT_NONCRITICAL_EXCEPTIONS:
                             pass
                         cst.stream_mod_state["block_logged"] = True
@@ -940,22 +952,7 @@ async def _apply_stream_output_policies_scoped(
                                 category=(category or "default"),
                             )
                         try:
-                            if cst.audit_service and cst.audit_context:
-                                _schedule_background_task(
-                                    cst.audit_service.log_event(
-                                        event_type=_unified_audit_service.AuditEventType.SECURITY_VIOLATION,
-                                        context=cst.audit_context,
-                                        action="moderation.output",
-                                        result="success",
-                                        metadata={
-                                            "phase": "output",
-                                            "streaming": True,
-                                            "action": "redact",
-                                            "pattern": sample,
-                                        },
-                                    ),
-                                    task_name="chat.stream.save.output.redact.audit",
-                                )
+                            _schedule_final_stream_output_audit(cst, "redact", sample)
                         except _CHAT_NONCRITICAL_EXCEPTIONS:
                             pass
                         cst.stream_mod_state["redact_logged"] = True

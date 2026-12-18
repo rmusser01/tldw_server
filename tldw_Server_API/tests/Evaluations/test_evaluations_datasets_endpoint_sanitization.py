@@ -1,7 +1,10 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import pytest
 from fastapi import HTTPException, Response
 
-from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_datasets
+from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_creation, evaluations_datasets
 from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
     CreateDatasetRequest,
     DatasetSample,
@@ -62,81 +65,6 @@ class _ExplodingDatasetService:
 
     async def delete_dataset(self, *_args: object, **_kwargs: object) -> None:
         raise RuntimeError("dataset backend leaked /private/evals-datasets.db")
-
-
-class _IdempotencyRecordWarningDB:
-    def lookup_idempotency(self, *_args: object, **_kwargs: object) -> None:
-        return None
-
-    def record_idempotency(self, *_args: object, **_kwargs: object) -> None:
-        raise RuntimeError("idempotency record leaked /private/evals-datasets.db")
-
-
-class _IdempotencyRecordWarningService:
-    def __init__(self):
-        self.db = _IdempotencyRecordWarningDB()
-
-    async def create_dataset(self, **_kwargs: object) -> str:
-        return "sensitive-dataset-id"
-
-    async def get_dataset(self, dataset_id: str, **_kwargs: object) -> dict[str, object]:
-        return {
-            "id": dataset_id,
-            "name": "dataset",
-            "description": "",
-            "sample_count": 1,
-            "samples": [{"input": {"question": "What changed?"}, "expected": "sanitized", "metadata": {}}],
-            "created_by": "tenant-user",
-            "metadata": {},
-        }
-
-
-class _IdempotencyLookupDebugDB:
-    def lookup_idempotency(self, *_args: object, **_kwargs: object) -> None:
-        raise RuntimeError("idempotency lookup leaked /private/evals-datasets.db")
-
-    def record_idempotency(self, *_args: object, **_kwargs: object) -> None:
-        return None
-
-
-class _IdempotencyLookupDebugService:
-    def __init__(self):
-        self.db = _IdempotencyLookupDebugDB()
-
-    async def create_dataset(self, **_kwargs: object) -> str:
-        return "sensitive-dataset-id"
-
-    async def get_dataset(self, dataset_id: str, **_kwargs: object) -> dict[str, object]:
-        return {
-            "id": dataset_id,
-            "name": "dataset",
-            "description": "",
-            "sample_count": 1,
-            "samples": [{"input": {"question": "What changed?"}, "expected": "sanitized", "metadata": {}}],
-            "created_by": "tenant-user",
-            "metadata": {},
-        }
-
-
-class _IdempotencyReplayDebugDB:
-    def lookup_idempotency(self, *_args: object, **_kwargs: object) -> str:
-        return "existing-dataset-secret"
-
-
-class _IdempotencyReplayDebugService:
-    def __init__(self):
-        self.db = _IdempotencyReplayDebugDB()
-
-    async def get_dataset(self, dataset_id: str, **_kwargs: object) -> dict[str, object]:
-        return {
-            "id": dataset_id,
-            "name": "dataset",
-            "description": "",
-            "sample_count": 1,
-            "samples": [{"input": {"question": "What changed?"}, "expected": "sanitized", "metadata": {}}],
-            "created_by": "tenant-user",
-            "metadata": {},
-        }
 
 
 class _RaisingHeaders:
@@ -216,75 +144,31 @@ async def test_create_dataset_sanitizes_backend_fallback_log(monkeypatch: pytest
     _assert_sanitized_log(logger_stub, "Failed to create dataset")
 
 
-async def test_create_dataset_sanitizes_idempotency_record_warning(monkeypatch: pytest.MonkeyPatch) -> None:
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(evaluations_datasets, "logger", logger_stub)
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user",
-        lambda _user_id: _IdempotencyRecordWarningService(),
-    )
+@pytest.mark.parametrize("operation", ["lookup", "record"])
+async def test_create_dataset_fails_closed_on_keyed_storage_error(monkeypatch, operation):
+    logger_stub = _patch_failing_service(monkeypatch)
+    error = RuntimeError(f"{operation} leaked /private/evals-datasets.db")
+    monkeypatch.setattr(evaluations_creation, "create_resource", AsyncMock(side_effect=error))
+    with pytest.raises(HTTPException) as exc_info:
+        await evaluations_datasets.create_dataset(
+            dataset_request=_dataset_request(),
+            user_id=object(), current_user=_user(), idempotency_key="idem-key-secret", response=Response(),
+        )
+    _assert_sanitized_detail(exc_info, "Failed to create dataset: An error occurred during creating dataset")
+    _assert_sanitized_log(logger_stub, "Failed to create dataset")
 
-    response = await evaluations_datasets.create_dataset(
+
+async def test_create_dataset_sanitizes_replay_header_failure(monkeypatch):
+    logger_stub = _patch_failing_service(monkeypatch)
+    monkeypatch.setattr(evaluations_creation, "logger", logger_stub)
+    row = {"id": "existing-dataset-secret", "name": "dataset", "sample_count": 0, "created_by": "tenant-user"}
+    monkeypatch.setattr(evaluations_creation, "create_resource", AsyncMock(return_value=SimpleNamespace(row=row, replay=True)))
+    reply = await evaluations_datasets.create_dataset(
         dataset_request=_dataset_request(),
-        user_id=object(),
-        current_user=_user(),
-        idempotency_key="idem-key",
-        response=Response(),
+        user_id=object(), current_user=_user(), idempotency_key="idem-key-secret", response=_ResponseWithRaisingHeaders(),
     )
-
-    assert response.id == "sensitive-dataset-id"
-    assert logger_stub.warnings == [("Failed to record dataset idempotency key", (), {})]
-    rendered = repr(logger_stub.warnings)
-    for marker in _DATASET_SENSITIVE_MARKERS:
-        assert marker not in rendered
-
-
-async def test_create_dataset_sanitizes_idempotency_lookup_debug(monkeypatch: pytest.MonkeyPatch) -> None:
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(evaluations_datasets, "logger", logger_stub)
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user",
-        lambda _user_id: _IdempotencyLookupDebugService(),
-    )
-
-    response = await evaluations_datasets.create_dataset(
-        dataset_request=_dataset_request(),
-        user_id=object(),
-        current_user=_user(),
-        idempotency_key="idem-key-secret",
-        response=Response(),
-    )
-
-    assert response.id == "sensitive-dataset-id"
-    assert logger_stub.debugs == [("Dataset idempotency lookup failed", (), {})]
-    rendered = repr(logger_stub.debugs)
-    for marker in _DATASET_SENSITIVE_MARKERS:
-        assert marker not in rendered
-
-
-async def test_create_dataset_sanitizes_idempotent_replay_header_debug(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(evaluations_datasets, "logger", logger_stub)
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user",
-        lambda _user_id: _IdempotencyReplayDebugService(),
-    )
-
-    response = await evaluations_datasets.create_dataset(
-        dataset_request=_dataset_request(),
-        user_id=object(),
-        current_user=_user(),
-        idempotency_key="idem-key-secret",
-        response=_ResponseWithRaisingHeaders(),
-    )
-
-    assert response.id == "existing-dataset-secret"
-    assert logger_stub.debugs == [("Failed to set dataset idempotency replay headers", (), {})]
-    rendered = repr(logger_stub.debugs)
-    for marker in _DATASET_SENSITIVE_MARKERS:
-        assert marker not in rendered
+    assert reply.id == row["id"]
+    assert logger_stub.debugs == [("Failed to set evaluation creation replay headers", (), {})]
 
 
 async def test_list_datasets_sanitizes_backend_fallback_log(monkeypatch: pytest.MonkeyPatch) -> None:

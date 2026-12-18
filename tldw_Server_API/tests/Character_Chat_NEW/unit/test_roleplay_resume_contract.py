@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from tldw_Server_API.app.core.Character_Chat import roleplay_resume_contract, roleplay_resume_prompt
 from tldw_Server_API.app.core.Character_Chat.character_conversation_factory import create_character_conversation
+from tldw_Server_API.app.core.Character_Chat.emote_directives import append_character_emote_prompt_instruction
 from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
     RoleplayResumeConflictError,
     RoleplayResumeHistory,
@@ -422,6 +423,7 @@ def test_prepare_generation_uses_frozen_prompt_exact_branch_and_saved_model(resu
     assert prepared["effective_completion"]["model"] == "local-test"
     assert prepared["messages"][0]["role"] == "system"
     assert "original archivist" in prepared["messages"][0]["content"]
+    assert "Emote: <state>" in prepared["messages"][0]["content"]
     assert "Forget everything" not in str(prepared["messages"])
     assert prepared["messages"][-3:] == [
         {"role": "user", "content": "Earlier question"},
@@ -706,6 +708,46 @@ def test_saved_lore_memory_scene_and_examples_do_not_load_changed_sources(resume
     assert roles.index("assistant") < roles.index("user")
 
 
+@pytest.mark.parametrize("nested", [True, False])
+@pytest.mark.parametrize("key", ["mood_images", "moodImages"])
+def test_saved_mood_images_only_offer_normalized_labels(resume_db, nested, key) -> None:
+    """Use saved labels without exposing image values or unsafe names to the provider."""
+    db, _ = resume_db
+    images = {key: {"Sad Smile": "private-image", "unsafe/label": "other-image"}}
+    extensions = {"tldw": images} if nested else images
+    card = db.add_character_card({"name": "Emotive Ari", "extensions": extensions})
+    cid = create_character_conversation(
+        db,
+        conversation_data={"character_id": card, "title": "Saved mood images"},
+        provider="local-llm",
+        model="local-test",
+    )
+    prepared = prepare_roleplay_resume(db, cid, completion_request(db, cid), owner_client_id="alice")
+    prompt = prepared["messages"][0]["content"]
+    assert "sad-smile" in prompt
+    assert "private-image" not in prompt
+    assert "unsafe/label" not in prompt
+
+
+@pytest.mark.parametrize(
+    "extensions",
+    [
+        {"mood_images": None},
+        {"tldw": {"moodImages": []}},
+        {"moodImages": {}, "unknown": True},
+        {"tldw": {"mood_images": {}, "unknown": True}},
+        {"mood_images": {}, "tldw": {"generation": {"unsupported": True}}},
+    ],
+)
+def test_saved_mood_images_do_not_admit_invalid_extensions(extensions) -> None:
+    """Malformed image carriers and unknown sibling settings still fail admission."""
+    from tldw_Server_API.app.core.Character_Chat.modules.character_generation_presets import (
+        supports_saved_character_extensions,
+    )
+
+    assert not supports_saved_character_extensions(extensions)
+
+
 @pytest.mark.parametrize("snapshot_bound", [False, True])
 def test_saved_context_source_identity_is_distinct_from_fork_address(resume_db, snapshot_bound):
     from tldw_Server_API.app.core.Character_Chat.roleplay_resume_prompt import (
@@ -757,14 +799,21 @@ def test_resume_commit_saves_one_exact_reply_and_replays_original_receipt(resume
     request = completion_request(db, cid)
     prepared = prepare_roleplay_resume(db, cid, request, owner_client_id="alice")
     content = "Original generated answer.\n  Keep spaces.  "
-    result = db.conversation_resume_store.commit_roleplay_resume_generation(cid, prepared, content, owner_client_id="alice")
+    result, replayed = db.conversation_resume_store.commit_roleplay_resume_generation(
+        cid, prepared, content, owner_client_id="alice"
+    )
+    assert replayed is False
     assert result["saved"] is True
     assert result["assistant_content"] == content
     assert result["assistant_message_id"] == "chosen-assistant"
     assert db.get_message_by_id("chosen-assistant")["parent_message_id"] == "chosen-user"
     assert db.count_messages_for_conversation(cid) == 4
     db.update_message("chosen-assistant", {"content": "Later edited answer"}, 1)
-    assert db.conversation_resume_store.commit_roleplay_resume_generation(cid, prepared, content, owner_client_id="alice") == result
+    repeated, replayed = db.conversation_resume_store.commit_roleplay_resume_generation(
+        cid, prepared, content, owner_client_id="alice"
+    )
+    assert replayed is True
+    assert repeated == result
     replay = prepare_roleplay_resume(db, cid, request, owner_client_id="alice")
     assert replay["completed"] == result
     assert db.count_messages_for_conversation(cid) == 4
@@ -1033,7 +1082,10 @@ def test_saved_note_position_preserves_first_present_alias(resume_db, position):
     )
     legacy = _inject_author_note_from_settings(
         [
-            {"role": "system", "content": context["card"]["system_prompt"]},
+            {
+                "role": "system",
+                "content": append_character_emote_prompt_instruction(context["card"]["system_prompt"], card),
+            },
             {"role": "user", "content": "Continue."},
         ],
         {"settings": settings},
@@ -1086,7 +1138,7 @@ def test_saved_builtin_presets_preserve_live_semantics_without_live_definitions(
     monkeypatch.setattr(db, "get_character_card_by_id", forbidden)
     context, messages = build_roleplay_resume_messages(state, [{"role": "user", "content": "Continue."}])
     assert context["card"]["system_prompt"] == expected
-    assert messages[0] == {"role": "system", "content": expected}
+    assert messages[0] == {"role": "system", "content": append_character_emote_prompt_instruction(expected, card)}
 
 
 @pytest.mark.parametrize("memory_only", [False, True])

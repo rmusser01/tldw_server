@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { render, screen } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ConnectionPhase } from "@/types/connection"
@@ -192,7 +192,7 @@ const renderChatPane = () =>
     </MemoryRouter>
   )
 
-describe("ChatPane Stage 4 lorebook activity", () => {
+describe("ChatPane Stage 4 lorebook activity exclusion (ADR-145)", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     connectionStoreState.state.phase = ConnectionPhase.CONNECTED
@@ -225,105 +225,13 @@ describe("ChatPane Stage 4 lorebook activity", () => {
     mockGetWorkspaceChatSession.mockReturnValue(null)
   })
 
-  it("renders turn-level lorebook activity from diagnostics data", async () => {
-    tldwClientMock.getChatLorebookDiagnostics.mockResolvedValueOnce({
-      chat_id: "server-chat-a",
-      total_turns_with_diagnostics: 5,
-      turns: [
-        {
-          turn_number: 12,
-          message_preview: "Assistant summary for turn 12",
-          diagnostics: [{ entry_id: 1 }, { entry_id: 2 }]
-        },
-        {
-          turn_number: 11,
-          message_preview: "Assistant summary for turn 11",
-          diagnostics: [{ entry_id: 3 }]
-        }
-      ],
-      page: 1,
-      size: 8
-    })
-
+  it("does not poll or render roleplay Lorebook Activity in Research Chat", () => {
     renderChatPane()
 
-    const disclosure = screen.getByRole("button", { name: "Lorebook Activity" })
-    expect(disclosure).toHaveAttribute("aria-expanded", "false")
-    expect(screen.queryByRole("link", { name: "Open full lorebook diagnostics" })).toBeNull()
-    fireEvent.click(disclosure)
-    expect(await screen.findByText("Turn 12: 2 entries fired")).toBeInTheDocument()
-    expect(screen.getByText("Assistant summary for turn 12")).toBeInTheDocument()
+    expect(screen.queryByText("Lorebook Activity")).not.toBeInTheDocument()
     expect(
-      screen.getByText("Showing 2 of 5 turns with diagnostics.")
-    ).toBeInTheDocument()
-  })
-
-  it("keeps the reopened diagnostics when an earlier load returns late", async () => {
-    const first = createDeferred<{ turns: [] }>()
-    tldwClientMock.getChatLorebookDiagnostics
-      .mockReturnValueOnce(first.promise)
-      .mockResolvedValueOnce({
-        turns: [{ turn_number: 2, diagnostics: [{ entry_id: 2 }] }]
-      })
-    renderChatPane()
-    const disclosure = screen.getByRole("button", { name: "Lorebook Activity" })
-    fireEvent.click(disclosure)
-    fireEvent.click(disclosure)
-    fireEvent.click(disclosure)
-    expect(await screen.findByText("Turn 2: 1 entries fired")).toBeVisible()
-    await act(async () => first.resolve({ turns: [] }))
-    expect(screen.getByText("Turn 2: 1 entries fired")).toBeVisible()
-    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled()
-    expect(screen.getByRole("button", { name: "Export" })).toBeEnabled()
-  })
-
-  it("hides detailed diagnostics when diagnostics API is forbidden", async () => {
-    tldwClientMock.getChatLorebookDiagnostics.mockRejectedValueOnce(
-      new Error("403 forbidden")
-    )
-
-    renderChatPane()
-    fireEvent.click(screen.getByRole("button", { name: "Lorebook Activity" }))
-
-    expect(
-      await screen.findByText("Lorebook activity is unavailable for this account.")
-    ).toBeInTheDocument()
-  })
-
-  it("caps rendered turn cards for long diagnostic responses", async () => {
-    const diagnosticsResponse = {
-      chat_id: "server-chat-a",
-      total_turns_with_diagnostics: 120,
-      turns: Array.from({ length: 120 }, (_, index) => ({
-        turn_number: index + 1,
-        message_preview: `Preview ${index + 1}`,
-        diagnostics: [{ entry_id: index + 1 }]
-      })),
-      page: 1,
-      size: 8
-    }
-    const diagnosticsDeferred = createDeferred<typeof diagnosticsResponse>()
-    tldwClientMock.getChatLorebookDiagnostics.mockReturnValueOnce(
-      diagnosticsDeferred.promise
-    )
-
-    renderChatPane()
-    fireEvent.click(screen.getByRole("button", { name: "Lorebook Activity" }))
-
-    expect(
-      await screen.findByText("Loading lorebook activity…")
-    ).toBeInTheDocument()
-    expect(screen.queryAllByText(/entries fired/)).toHaveLength(0)
-
-    diagnosticsDeferred.resolve(diagnosticsResponse)
-
-    const turnCards = await screen.findAllByText(/entries fired/)
-    expect(turnCards).toHaveLength(8)
-    expect(
-      screen.queryByText("Loading lorebook activity…")
+      screen.queryByRole("link", { name: "Open full lorebook diagnostics" })
     ).not.toBeInTheDocument()
-    expect(
-      screen.getByText("Showing 8 of 120 turns with diagnostics.")
-    ).toBeInTheDocument()
+    expect(tldwClientMock.getChatLorebookDiagnostics).not.toHaveBeenCalled()
   })
 })

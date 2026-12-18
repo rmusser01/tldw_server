@@ -772,6 +772,7 @@ async def test_real_sdk_completes_all_phases_at_one_job_capacity(tmp_path, monke
     )
     stop = asyncio.Event()
     deliveries, synth_calls, approvals = [], [], []
+    accepted_decisions = []
 
     class LocalProvider:
         async def search(self, **kwargs):
@@ -827,13 +828,21 @@ async def test_real_sdk_completes_all_phases_at_one_job_capacity(tmp_path, monke
             current = db.get_session(session.id)
             if current.status == "waiting_human":
                 checkpoint = db.get_checkpoint(current.latest_checkpoint_id)
+                if accepted_decisions:
+                    with pytest.raises(ValueError, match="checkpoint_approval_not_allowed"):
+                        service.approve_checkpoint(**accepted_decisions[-1])
                 patch = None
                 if checkpoint.checkpoint_type == "outline_review":
                     section = dict(checkpoint.proposed_payload["outline"]["sections"][0])
                     patch = {"sections": [{"title": "Reviewed evidence", "focus_area": section["focus_area"]}]}
-                service.approve_checkpoint(
-                    owner_user_id="1", session_id=session.id, checkpoint_id=checkpoint.id, patch_payload=patch
-                )
+                decision = {
+                    "owner_user_id": "1",
+                    "session_id": session.id,
+                    "checkpoint_id": checkpoint.id,
+                    "patch_payload": patch,
+                }
+                service.approve_checkpoint(**decision)
+                accepted_decisions.append(decision)
                 approvals.append(checkpoint.checkpoint_type)
             elif current.status in {"failed", "cancelled"}:
                 raise AssertionError(
@@ -871,6 +880,11 @@ async def test_real_sdk_completes_all_phases_at_one_job_capacity(tmp_path, monke
     )  # nosec B101 -- Each authorized phase runs once, with only the legitimate edited-outline synthesis repeated.
     assert approvals == ([] if autonomy == "autonomous" else ["plan_review", "sources_review", "outline_review"])  # nosec B101 -- Checkpointed progression retains all three human decisions.
     if autonomy == "checkpointed":
+        completed = db.get_session(session.id)
+        for decision in accepted_decisions:
+            with pytest.raises(ValueError, match="checkpoint_approval_not_allowed"):
+                service.approve_checkpoint(**decision)
+        assert db.get_session(session.id) == completed
         assert (
             deliveries[-2] == ("synthesizing", True)
             and bundle["outline"]["sections"][0]["title"] == "Reviewed evidence"

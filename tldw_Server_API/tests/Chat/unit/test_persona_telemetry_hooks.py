@@ -4,19 +4,18 @@ from __future__ import annotations
 
 import pytest
 
-from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint_module
-
+from tldw_Server_API.app.core.Chat import completion_persona
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(autouse=True)
 def _reset_persona_ioo_windows():
-    with chat_endpoint_module._persona_alert_guard:
-        chat_endpoint_module._persona_ioo_windows.clear()
+    with completion_persona._persona_alert_guard:
+        completion_persona._persona_ioo_windows.clear()
     yield
-    with chat_endpoint_module._persona_alert_guard:
-        chat_endpoint_module._persona_ioo_windows.clear()
+    with completion_persona._persona_alert_guard:
+        completion_persona._persona_ioo_windows.clear()
 
 
 def test_character_telemetry_keeps_legacy_label_shape(monkeypatch):
@@ -28,7 +27,7 @@ def test_character_telemetry_keeps_legacy_label_shape(monkeypatch):
     monkeypatch.setattr("tldw_Server_API.app.core.Metrics.metrics_logger.log_histogram", _record_histogram)
     monkeypatch.setattr("tldw_Server_API.app.core.Metrics.metrics_logger.log_counter", lambda *args, **kwargs: None)
 
-    chat_endpoint_module._record_persona_telemetry_hooks(
+    completion_persona._record_persona_telemetry_hooks(
         telemetry={"ioo": 0.1, "ior": 0.2, "lcs": 0.05, "safety_flags": []},
         provider="openai",
         model="gpt-4o-mini",
@@ -52,8 +51,8 @@ def test_character_sustained_ioo_reader_matches_writer_key(monkeypatch):
     monkeypatch.setattr("tldw_Server_API.app.core.Metrics.metrics_logger.log_histogram", lambda *args, **kwargs: None)
     monkeypatch.setattr("tldw_Server_API.app.core.Metrics.metrics_logger.log_counter", lambda *args, **kwargs: None)
 
-    for _ in range(chat_endpoint_module._PERSONA_IOO_SUSTAIN_WINDOW):
-        chat_endpoint_module._record_persona_telemetry_hooks(
+    for _ in range(completion_persona._PERSONA_IOO_SUSTAIN_WINDOW):
+        completion_persona._record_persona_telemetry_hooks(
             telemetry={"ioo": 1.0, "ior": 0.2, "lcs": 0.05, "safety_flags": []},
             provider="openai",
             model="gpt-4o-mini",
@@ -64,7 +63,7 @@ def test_character_sustained_ioo_reader_matches_writer_key(monkeypatch):
             debug_id=None,
         )
 
-    assert chat_endpoint_module._has_sustained_persona_ioo_alerts("1", 42) is True
+    assert completion_persona._has_sustained_persona_ioo_alerts("1", 42) is True
 
 
 def test_persona_telemetry_sanitizes_assistant_id_and_caps_alert_windows(monkeypatch):
@@ -75,14 +74,14 @@ def test_persona_telemetry_sanitizes_assistant_id_and_caps_alert_windows(monkeyp
 
     monkeypatch.setattr("tldw_Server_API.app.core.Metrics.metrics_logger.log_histogram", _record_histogram)
     monkeypatch.setattr("tldw_Server_API.app.core.Metrics.metrics_logger.log_counter", lambda *args, **kwargs: None)
-    monkeypatch.setattr(chat_endpoint_module, "_PERSONA_IOO_WINDOW_MAX_KEYS", 2)
+    monkeypatch.setattr(completion_persona, "_PERSONA_IOO_WINDOW_MAX_KEYS", 2)
 
     for assistant_id in (
         "safe-persona",
         "unsafe/persona@example.com",
         "third-persona",
     ):
-        chat_endpoint_module._record_persona_telemetry_hooks(
+        completion_persona._record_persona_telemetry_hooks(
             telemetry={"ioo": 0.1, "ior": 0.2, "lcs": 0.05, "safety_flags": []},
             provider="openai",
             model="gpt-4o-mini",
@@ -96,5 +95,5 @@ def test_persona_telemetry_sanitizes_assistant_id_and_caps_alert_windows(monkeyp
     unsafe_label = recorded[3]["assistant_id"]
     assert unsafe_label.startswith("hash:")
     assert "unsafe/persona@example.com" not in unsafe_label
-    with chat_endpoint_module._persona_alert_guard:
-        assert len(chat_endpoint_module._persona_ioo_windows) == 2
+    with completion_persona._persona_alert_guard:
+        assert len(completion_persona._persona_ioo_windows) == 2

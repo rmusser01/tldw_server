@@ -82,9 +82,17 @@ from tldw_Server_API.app.core.Web_Scraping.extraction import (
 )
 from tldw_Server_API.app.core.Web_Scraping.extraction_async import run_extraction_in_thread
 from tldw_Server_API.app.core.Web_Scraping.filters import (
-    ContentTypeFilter,
-    FilterChain,
-    URLPatternFilter,
+    ContentTypeFilter as ContentTypeFilter,
+)
+from tldw_Server_API.app.core.Web_Scraping.filters import (
+    FilterChain as FilterChain,
+)
+from tldw_Server_API.app.core.Web_Scraping.filters import (
+    URLPatternFilter as URLPatternFilter,
+)
+from tldw_Server_API.app.core.Web_Scraping.filters import is_content_page
+from tldw_Server_API.app.core.Web_Scraping.filters import (
+    should_scrape_url as should_scrape_url,
 )
 from tldw_Server_API.app.core.Web_Scraping.orchestration.article_browser import (
     GuardedArticleBrowser,
@@ -602,42 +610,6 @@ def scrape_from_filtered_sitemap(sitemap_file: str, filter_function) -> list:
     except (xET.ParseError, DefusedXmlException) as e:
         logging.error(f"Error parsing sitemap: {e}")
         return []
-
-
-def is_content_page(url: str) -> bool:
-    """
-    Determine if a URL is likely to be a content page.
-    This is a basic implementation and may need to be adjusted based on the specific website structure.
-
-    :param url: The URL to check
-    :return: True if the URL is likely a content page, False otherwise
-    """
-    # Exclude common non-content pages
-    exclude_patterns = [
-        "/tag/",
-        "/category/",
-        "/author/",
-        "/search/",
-        "/page/",
-        "wp-content",
-        "wp-includes",
-        "wp-json",
-        "wp-admin",
-        "login",
-        "register",
-        "cart",
-        "checkout",
-        "account",
-        ".jpg",
-        ".png",
-        ".gif",
-        ".pdf",
-        ".zip",
-    ]
-    chain = FilterChain(
-        [ContentTypeFilter(), URLPatternFilter(include_patterns=None, exclude_patterns=exclude_patterns)]
-    )
-    return chain.apply(url)
 
 
 def scrape_and_convert_with_filter(source: str, output_file: str, filter_function=is_content_page, level: int = None):
@@ -1421,40 +1393,6 @@ async def scrape_article_async(
     except _ARTICLE_EXTRACTOR_NONCRITICAL_EXCEPTIONS as e:
         logging.error(f"Error scraping article {url}: {str(e)}")
         return {"url": url, "extraction_successful": False, "error": str(e)}
-
-
-def should_scrape_url(url: str) -> bool:
-    """Deprecated: use FilterChain externally where possible.
-
-    Kept for backward compatibility and implemented via FilterChain
-    using include/exclude substring patterns and content type check.
-    """
-    exclude_patterns = [
-        "/tag/",
-        "/category/",
-        "/author/",
-        "/search/",
-        "/page/",
-        "wp-content",
-        "wp-includes",
-        "wp-json",
-        "wp-admin",
-        "login",
-        "register",
-        "cart",
-        "checkout",
-        "account",
-        ".jpg",
-        ".png",
-        ".gif",
-        ".pdf",
-        ".zip",
-    ]
-    include_patterns = ["/article/", "/post/", "/blog/"]
-    chain = FilterChain(
-        [ContentTypeFilter(), URLPatternFilter(include_patterns=include_patterns, exclude_patterns=exclude_patterns)]
-    )
-    return chain.apply(url)
 
 
 async def scrape_with_retry(url: str, max_retries: int = 3, retry_delay: float = 5.0):
