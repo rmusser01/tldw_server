@@ -30,6 +30,7 @@ from apscheduler.schedulers.base import STATE_PAUSED, STATE_RUNNING
 from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
 
+from tldw_Server_API.app.core.Agent_Client_Protocol.run_controls import RunControlError, sandbox_required
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
 from tldw_Server_API.app.core.AuthNZ.exceptions import SessionError
@@ -807,16 +808,16 @@ class _WFRecurringScheduler:
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: failed to set pending status for ACP schedule {schedule_id}: {e}")
 
-        # Parse ACP config
         try:
-            acp_config = _json.loads(s.acp_config_json) if isinstance(s.acp_config_json, str) else (s.acp_config_json or {})
-        except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(
-                "Workflows scheduler: malformed acp_config_json for ACP schedule {}: {}",
-                s.id,
-                exc,
-            )
-            acp_config = {}
+            raw = s.acp_config_json
+            acp_config = _json.loads(raw) if isinstance(raw, str) else raw
+            if not isinstance(acp_config, dict):
+                raise RunControlError("invalid_acp_config")
+            sandbox = sandbox_required(acp_config)
+        except (ValueError, TypeError) as exc:
+            reason = str(exc) if isinstance(exc, RunControlError) else "invalid_acp_config"
+            db.set_history(schedule_id, last_status=f"rejected_{reason}", next_run_at=_next_run_iso(s))
+            return None
 
         payload = {
             "user_id": user_id,
@@ -824,11 +825,9 @@ class _WFRecurringScheduler:
             "prompt": acp_config.get("prompt", ""),
             "cwd": acp_config.get("cwd", "."),
             "agent_type": acp_config.get("agent_type"),
-            "model": acp_config.get("model"),
-            "token_budget": acp_config.get("token_budget"),
             "persona_id": acp_config.get("persona_id"),
             "workspace_id": acp_config.get("workspace_id"),
-            "sandbox_enabled": acp_config.get("sandbox_enabled", False),
+            "sandbox_enabled": sandbox,
         }
 
         try:

@@ -1219,9 +1219,9 @@ class ACPAsyncPromptRequest(BaseModel):
     agent_type: str | None = Field(
         default=None, description="Agent type identifier"
     )
-    model: str | None = Field(default=None, description="Model override")
+    model: str | None = Field(default=None, description="Per-run override unsupported. Omit or pass null.")
     token_budget: int | None = Field(
-        default=None, description="Maximum token budget"
+        default=None, description="Per-run override unsupported. Omit or pass null."
     )
     persona_id: str | None = Field(
         default=None, description="Persona context for session creation"
@@ -1230,7 +1230,7 @@ class ACPAsyncPromptRequest(BaseModel):
         default=None, description="Workspace context for session creation"
     )
     sandbox_enabled: bool = Field(
-        default=False, description="Whether to enable sandbox mode"
+        default=False, description="Require sandbox execution. False preserves deployment policy."
     )
 
 
