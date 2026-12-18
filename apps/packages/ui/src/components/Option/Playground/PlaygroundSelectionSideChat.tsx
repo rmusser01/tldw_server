@@ -442,7 +442,7 @@ export const PlaygroundSelectionSideChat: React.FC<
               "playground:sideChat.inputPlaceholder",
               "Ask about this selection…"
             )}
-            className="min-h-[44px] min-w-0 flex-1 resize-none rounded-md border border-border bg-surface2/50 px-2.5 py-2 text-caption text-text placeholder:text-text-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="min-h-[44px] min-w-0 flex-1 resize-none rounded-lg border border-border bg-surface2/50 px-2.5 py-2 text-caption text-text placeholder:text-text-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           />
           {isStreaming ? (
             <button

@@ -760,7 +760,7 @@ export function SingleFieldRecipeEditor({
             aria-label="Compiled prompt preview"
             value={preview.renderedText ?? ""}
             rows={12}
-            className="w-full min-w-0 resize-y rounded-md border border-border bg-bg p-3 font-mono text-sm leading-6 text-text"
+            className="w-full min-w-0 resize-y rounded-lg border border-border bg-bg p-3 font-mono text-sm leading-6 text-text"
           />
           {preview.error && !currentSectionKeyError ? (
             <p role="alert" className="mt-2 text-sm text-danger">

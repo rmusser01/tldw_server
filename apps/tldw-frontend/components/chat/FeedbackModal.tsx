@@ -202,7 +202,7 @@ export function FeedbackModal({
           </label>
           <textarea
             id="feedback-notes"
-            className="mt-2 w-full rounded border border-border p-2 text-sm focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+            className="mt-2 w-full rounded-lg border border-border p-2 text-sm focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
             rows={4}
             value={notes}
             onChange={(event) => onNotesChange(event.target.value)}

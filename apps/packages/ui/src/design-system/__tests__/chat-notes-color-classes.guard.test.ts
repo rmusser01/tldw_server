@@ -599,3 +599,23 @@ it("keeps fixed corner styles from overriding the theme on workspace controls", 
     file + ":2 8px", file + ":3 0px", file + ":7 .375rem", file + ":8 sm:![border-radius:0_4px_4px_0]"
   ])
 })
+
+it("checks multiline control corners while allowing flexible heights", () => {
+  const source = [
+    'import { Input as Field } from "antd"',
+    'import * as Ant from "antd"',
+    'const view = <>',
+    '<textarea className="rounded-md min-h-[26px]" />',
+    '<Field.TextArea style={{ borderRadius: 6, height: 36 }} />',
+    '<Ant.Input.TextArea className="h-9 rounded-full" />',
+    '<TextArea className="rounded-sm" />',
+    '</>',
+    'const custom = Field => <Field.TextArea className="rounded-md" />'
+  ].join("\n")
+  const file = "packages/ui/src/fixture.tsx"
+  expect(collectCandidates(source, file).scaleViolations.sort()).toEqual([
+    file + ":4 rounded-md", file + ":5 6px", file + ":6 rounded-full"
+  ])
+  const html = '<textarea class="rounded-sm h-6"></textarea>'
+  expect(collectCandidates(html, "fixture.html").scaleViolations).toEqual(["fixture.html:1 rounded-sm"])
+})

@@ -460,7 +460,7 @@ export function CompactMessage({
                     setSaveError(null)
                   }
                 }}
-                className="w-full rounded border border-border bg-surface p-2 text-sm text-text focus:outline-none focus:ring-2 focus:ring-focus"
+                className="w-full rounded-lg border border-border bg-surface p-2 text-sm text-text focus:outline-none focus:ring-2 focus:ring-focus"
                 rows={3}
                 autoFocus
               />

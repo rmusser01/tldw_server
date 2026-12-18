@@ -644,7 +644,7 @@ export const BuddyInteraction = ({
               id="buddy-reply"
               rows={3}
               maxLength={12000}
-              className="block w-full resize-y rounded-md border border-border bg-surface p-3 text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+              className="block w-full resize-y rounded-lg border border-border bg-surface p-3 text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
               value={draft}
               onChange={(e) => {
                 const value = e.target.value

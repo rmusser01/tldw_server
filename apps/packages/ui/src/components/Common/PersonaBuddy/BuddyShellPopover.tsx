@@ -330,7 +330,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
               value={draft}
               onChange={handleDraftChange}
               rows={3}
-              className="w-full resize-none rounded-md border border-border bg-surface px-2 py-1.5 text-xs text-text"
+              className="w-full resize-none rounded-lg border border-border bg-surface px-2 py-1.5 text-xs text-text"
               placeholder="Message your avatar"
             />
           </label>

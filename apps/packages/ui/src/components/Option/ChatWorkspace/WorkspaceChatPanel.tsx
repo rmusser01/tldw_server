@@ -1057,7 +1057,7 @@ export const WorkspaceChatPanel = ({
             ref={composerRef}
             aria-label="Chat workspace message"
             aria-describedby={historyHint || sendError ? composerHintId : undefined}
-            className="h-[88px] min-h-[64px] max-h-[25dvh] resize-y rounded-md border border-border bg-bg px-3 py-2 text-sm text-text outline-none transition-colors placeholder:text-text-muted focus:border-primary focus:ring-2 focus:ring-focus"
+            className="h-[88px] min-h-[64px] max-h-[25dvh] resize-y rounded-lg border border-border bg-bg px-3 py-2 text-sm text-text outline-none transition-colors placeholder:text-text-muted focus:border-primary focus:ring-2 focus:ring-focus"
             value={draft}
             onChange={(event) => {
               pendingReprepareUUID.current = null

@@ -43,13 +43,16 @@ const fixedLength = /^((?:\d*\.)?\d+)(px|rem)$/i
 // Default controls are 28/32/40px. Preserve the 44px touch target (AX-16).
 const controlHeights = new Set([28, 32, 40, 44])
 const controlsByModule = new Map([
-  ["antd", new Set(["Button", "Input", "Input.Password", "Input.Search", "InputNumber", "Radio.Button", "Segmented", "Select"])],
+  ["antd", new Set(["Button", "Input", "Input.Password", "Input.Search", "Input.TextArea", "InputNumber", "Radio.Button", "Segmented", "Select"])],
   ["react-router-dom", new Set(["Link", "NavLink"])]
 ])
 const inputTypes = new Set(["text", "search", "email", "password", "tel", "url", "number", "submit", "reset", "button"])
-const isControl = (tag, type) =>
-  tag === "button" || tag === "select" || tag === "a" || tag === "summary" ||
-  (tag === "input" && inputTypes.has(type?.toLowerCase()))
+function nativeControlKind(tag, type) {
+  if (tag === "textarea") return "multiline"
+  const single = tag === "button" || tag === "select" || tag === "a" || tag === "summary" ||
+    (tag === "input" && inputTypes.has(type?.toLowerCase()))
+  return single ? "single" : null
+}
 const findingReasons = {
   "control-radius": "Use the theme radius (rounded-lg) on controls. Flatten only joined edges.",
   "control-height": "Review against the 28, 32 and 40px control scale. Preserve larger touch targets.",
@@ -280,7 +283,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
     }
   }
 
-  function declaration(property, value, offset, owner, utility, control = controlContext) {
+  function declaration(property, value, offset, owner, utility, control = Boolean(controlContext)) {
     if (!property.startsWith("--")) property = property.toLowerCase()
     if (property.startsWith("--")) colorsIn(value, offset, owner, utility, false)
     else if (colorProperty.test(property)) colorsIn(value, offset, owner, utility)
@@ -292,7 +295,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       finding("arbitrary-font-size", utility ?? value.trim(), positionAt(offset)(start), owner)
     }
     else if (layoutProperty.test(property)) {
-      if (controlContext && !utility && (property === "height" || property === "min-height")) {
+      if (controlContext === "single" && !utility && (property === "height" || property === "min-height")) {
         const length = value.trim()
         checkControlHeight(fixedLengthPx(length), length, positionAt(offset)(value.length - value.trimStart().length), owner)
       }
@@ -302,7 +305,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
   }
 
   // Class expressions can resolve to declarations outside the consuming JSX element.
-  let controlContext = false
+  let controlContext = null
   function checkControlHeight(height, value, offset, owner) {
     if (height && !controlHeights.has(height)) finding("control-height", value, offset, owner)
   }
@@ -314,10 +317,10 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       const offset = offsetAt(part.start)
       const variants = split(raw, /:/)
       const base = variants.at(-1)?.value.replace(/^!|!$/g, "") ?? ""
-      const control = controlContext &&
+      const control = Boolean(controlContext) &&
         !variants.slice(0, -1).some(part => /^(?:\[|\*|before$|after$|file$)/.test(part.value))
       onUtility?.(base, location(offset).line, control, parts, raw.slice(0, variants.at(-1)?.start ?? 0))
-      if (control) checkControlHeight(utilityHeightPx(base), raw, offset, owner)
+      if (control && controlContext === "single") checkControlHeight(utilityHeightPx(base), raw, offset, owner)
       if (layoutUtility.test(base)) {
         const value = base.slice(base.indexOf("[") + 1, base.lastIndexOf("]")).replace(/_/g, " ")
         variables(value, () => offset)
@@ -376,7 +379,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       if (!attr) continue
       const value = element.getAttribute("class")
       const index = source.slice(attr.startOffset, attr.endOffset).indexOf(value)
-      controlContext = isControl(element.localName, element.getAttribute("type") ?? "text")
+      controlContext = nativeControlKind(element.localName, element.getAttribute("type") ?? "text")
       classes(value, i => index < 0 ? attr.startOffset : attr.startOffset + index + i, element.localName)
     }
     dom.window.close()
@@ -750,7 +753,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       return resolved && ts.isStringLiteralLike(resolved) ? resolved.text : undefined
     }
     // Map each local import to its allowed member paths. An empty path means
-    // the binding itself is a control. Input.Password qualifies, Input.TextArea does not.
+    // the binding itself is a control.
     const controlImports = new Map()
     for (const statement of ast.statements) {
       if (!ts.isImportDeclaration(statement)) continue
@@ -784,8 +787,9 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
         members.unshift(tag.name.text)
         tag = tag.expression
       }
-      return ts.isIdentifier(tag) && controlImports.get(tag.text)?.has(members.join(".")) &&
-        lookup(tag, false) === false
+      if (!ts.isIdentifier(tag) || !controlImports.get(tag.text)?.has(members.join(".")) ||
+          lookup(tag, false) !== false) return null
+      return members.at(-1) === "TextArea" ? "multiline" : "single"
     }
     function jsxAttributes(node) {
       const tag = node.parent.tagName.getText(ast)
@@ -817,11 +821,13 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
         } else if (ts.isPropertyAssignment(prop)) value = prop.initializer
         else if (ts.isShorthandPropertyAssignment(prop)) value = prop.name
         else { unresolved(prop, "JSX prop"); continue }
-        controlContext = (name === "style" || name === "className" || name === "class") && (isControl(tag, type) || importedControl(node.parent.tagName))
+        controlContext = name === "style" || name === "className" || name === "class"
+          ? nativeControlKind(tag, type) || importedControl(node.parent.tagName)
+          : null
         if (name === "style") styleExpression(value)
         else if (name === "classNames") classExpression(value, new Set(), "slots")
         else classExpression(value)
-        controlContext = false
+        controlContext = null
       }
     }
     const compositionCalls = []

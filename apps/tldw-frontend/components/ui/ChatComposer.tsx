@@ -42,7 +42,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(
       <div className="flex items-end gap-2 border-t bg-surface p-3">
         <textarea
           ref={textareaRef}
-          className="flex-1 resize-none rounded-md border border-border px-3 py-2 text-sm focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary disabled:bg-surface"
+          className="flex-1 resize-none rounded-lg border border-border px-3 py-2 text-sm focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary disabled:bg-surface"
           placeholder={placeholder}
           aria-label={placeholder || 'Chat message'}
           value={text}

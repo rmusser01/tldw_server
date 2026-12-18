@@ -3650,7 +3650,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           <label className="flex flex-col gap-1">
             {t("flashcardQuestion", "Question")}
             <textarea
-              className="rounded border border-border bg-surface p-2 text-text"
+              className="rounded-lg border border-border bg-surface p-2 text-text"
               value={flashcardDraft?.front ?? ""}
               onChange={(event) => setFlashcardDraft((draft) => draft && ({ ...draft, front: event.target.value }))}
               rows={3}
@@ -3659,7 +3659,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           <label className="flex flex-col gap-1">
             {t("flashcardAnswer", "Answer")}
             <textarea
-              className="rounded border border-border bg-surface p-2 text-text"
+              className="rounded-lg border border-border bg-surface p-2 text-text"
               value={flashcardDraft?.back ?? ""}
               onChange={(event) => setFlashcardDraft((draft) => draft && ({ ...draft, back: event.target.value }))}
               rows={5}

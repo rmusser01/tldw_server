@@ -137,7 +137,7 @@ export const ReviewAnnotationDrawer: React.FC<ReviewAnnotationDrawerProps> = ({
                 "playground:annotations.commentPlaceholder",
                 "Add a review note anchored to this passage…"
               )}
-              className="w-full rounded-md border border-border bg-surface p-2 text-caption text-text placeholder:text-text-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="w-full rounded-lg border border-border bg-surface p-2 text-caption text-text placeholder:text-text-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             />
             <div className="flex justify-end">
               <button

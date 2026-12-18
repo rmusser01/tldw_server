@@ -242,7 +242,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
               rows={5}
               value={summaryText}
               onChange={(event) => setSummaryText(event.target.value)}
-              className="w-full rounded-md border border-border bg-surface2 p-2.5 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="w-full rounded-lg border border-border bg-surface2 p-2.5 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             />
           </label>
         </div>
