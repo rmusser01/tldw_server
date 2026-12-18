@@ -1,5 +1,6 @@
 """Window validation, source preservation and preflight limits for code chunking."""
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -111,3 +112,27 @@ def test_domain_structure_failure_is_a_bounded_line_fallback(monkeypatch):
     chunks, warning = code_utils.chunk_code(text, "code", 2, 1, "example")
     assert chunks == code_utils.chunk_code_lines(text, 2, 1, "example")
     assert "fell back to line chunking" in warning
+
+
+@pytest.mark.parametrize("limit", ["MAX_CODE_CHUNKS", "MAX_CODE_CHUNK_BYTES"])
+def test_whitespace_only_structural_input_has_no_output_to_charge(monkeypatch, limit):
+    from tldw_Server_API.app.core.Chunking import Chunker
+
+    text = "  \n\t" * 10
+    expected = Chunker().chunk_text_with_metadata(text, method="code", max_size=4, overlap=1)
+    assert expected == []
+    monkeypatch.setattr(code_utils, limit, 1)
+    assert code_utils.chunk_code(text, "code", 4, 1, "python") == (expected, None)
+
+
+def test_unavailable_structural_package_uses_bounded_line_fallback(monkeypatch):
+    source = "one\ntwo\nthree"
+    expected = code_utils.chunk_code_lines(source, 2, 1, "python")
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, "tldw_Server_API.app.core.Chunking", None)
+        chunks, warning = code_utils.chunk_code(source, "code", 2, 1, "python")
+        assert chunks == expected
+        assert "fell back to line chunking" in warning
+        patch.setattr(code_utils, "MAX_CODE_CHUNKS", 1)
+        with pytest.raises(code_utils.CodeChunkLimitError):
+            code_utils.chunk_code(source, "code", 2, 1, "python")
