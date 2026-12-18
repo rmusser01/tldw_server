@@ -1541,7 +1541,7 @@ class SandboxService:
         helper_status = probe_helper()
         report = collect_vz_reconciliation(
             self._orch,
-            active_session_checker=lambda sid: self._active_session_run_count(sid) > 0,
+            include_active_runs=True,
         )
         reasons = [str(reason) for reason in list(report.get("reasons") or [])]
         blocking_reasons = {
@@ -1675,28 +1675,18 @@ class SandboxService:
             if not should_delete or not session_id:
                 continue
 
-            if self._active_session_run_count(session_id) > 0:
-                summary["skipped_active_sessions"] += 1
-                action = {
-                    "type": "delete_session_control",
-                    "session_id": session_id,
-                    "vm_id": vm_id or None,
-                    "status": "skipped",
-                    "reason": "active_session",
-                    **_action_context(item),
-                }
-                logger.info("Skipping VZ reconciliation repair action: {}", action)
-                actions.append(action)
-                continue
-
             action_status = "planned"
             if not dry_run:
                 try:
-                    deleted = bool(self._orch.delete_vz_session_control(session_id))
+                    deleted = self._orch.delete_idle_vz_session_control(session_id, vm_id)
                 except Exception as exc:
                     logger.exception("VZ reconciliation repair delete failed for session_id={}", session_id)
                     raise SandboxReconciliationRepairError("vz_session_control_delete_failed", 503) from exc
-                if deleted:
+                if deleted is None:
+                    summary["skipped_active_sessions"] += 1
+                    action_status = "skipped"
+                    reason = "active_session"
+                elif deleted:
                     summary["deleted_session_controls"] += 1
                     action_status = "deleted"
                 else:

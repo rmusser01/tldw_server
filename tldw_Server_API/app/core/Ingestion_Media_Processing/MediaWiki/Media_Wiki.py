@@ -28,6 +28,7 @@ from fastapi import HTTPException
 # 3rd-Party Imports
 from loguru import logger as _base_logger
 
+from tldw_Server_API.app.core.Chunking.strategies.fixed_size import FixedSizeChunkingStrategy
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository, managed_media_database
 
@@ -461,6 +462,7 @@ def parse_mediawiki_dump(
                 item = {
                     "title": page.title,
                     "content": plain_text,
+                    "_sections": _section_bodies(wikicode, plain_text),
                     "namespace": page.namespace,
                     "page_id": page.id,
                     "revision_id": revision.id,
@@ -472,70 +474,36 @@ def parse_mediawiki_dump(
             logging.debug(f"Yielded page: {page.title}")
 
 
-def optimized_chunking(text: str, chunk_options: dict[str, Any]) -> list[dict[str, Any]]:
-    # Using simple newline splitting for sections as an example.
-    # Your original implementation used re.split(r'\n==\s*(.*?)\s*==\n', text)
-    # which is good for MediaWiki section syntax.
-    # This function should produce a list of dictionaries, e.g.,
-    # [{"text": "chunk text 1", "metadata": {"section_title": "Introduction", ...}}, ...]
+def _section_bodies(wikicode: mwparserfromhell.wikicode.Wikicode, plain_text: str) -> list[tuple[str, str]]:
+    """Pair each top-level heading node with its own body, excluding nested sections."""
+    headings = wikicode.filter_headings(recursive=False)
+    if not headings:
+        return [("Introduction", plain_text)]
 
-    cfg = get_mediawiki_import_config()
-    max_size = chunk_options.get('max_size', cfg.get('chunking', {}).get('default_size', 1000))
-    # Fallback to simple splitting if no section-based logic is defined or needed
-    # For this example, we'll just split by paragraphs if no section logic from original needed.
-    # Your original `optimized_chunking` was section-aware. Let's keep that spirit.
-    # If `text` is None or empty, handle gracefully
+    labels = ["Introduction", *(heading.title.strip_code().strip() for heading in headings)]
+    bodies = wikicode.get_sections(flat=True, include_lead=True, include_headings=False)
+    return [(label, body.strip_code()) for label, body in zip(labels, bodies, strict=True)]
+
+
+def optimized_chunking(
+    text: str | list[tuple[str, str]], chunk_options: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Split parsed sections or legacy wikitext into non-overlapping windows of at most max_size characters."""
     if not text:
         return []
+    cfg = get_mediawiki_import_config()
+    max_size = chunk_options.get("max_size", cfg.get("chunking", {}).get("default_size", 1000))
+    if max_size <= 0:
+        raise ValueError("MediaWiki chunk size must be positive")
 
-    sections = re.split(r'(\n==\s*[^=]+?\s*==\n)', text)  # Keep delimiters
-    chunks = []
-    current_chunk_text = ""
-    current_section_title = "Introduction"  # Default for content before first heading
-
-    # If the text doesn't start with a section, the first part is 'Introduction'
-    if sections and not sections[0].startswith("\n=="):
-        first_content = sections.pop(0).strip()
-        if first_content:
-            # If current_chunk_text + first_content is too large, start a new chunk
-            if len(current_chunk_text) + len(first_content) > max_size and current_chunk_text:
-                chunks.append({"text": current_chunk_text.strip(), "metadata": {"section": current_section_title}})
-                current_chunk_text = first_content
-            else:
-                current_chunk_text += ("\n" if current_chunk_text else "") + first_content
-    else:  # Text might start with a delimiter or be empty
-        if sections and sections[0].strip() == "":  # Handle empty first element from split
-            sections.pop(0)
-
-    for i in range(0, len(sections), 2):
-        header_part = sections[i].strip() if i < len(sections) else ""
-        content_part = sections[i + 1].strip() if i + 1 < len(sections) else ""
-
-        if header_part.startswith("==") and header_part.endswith("=="):
-            new_section_title = header_part.strip("= \n")
-            if current_chunk_text.strip():  # If there's content for the previous section, store it
-                chunks.append({"text": current_chunk_text.strip(), "metadata": {"section": current_section_title}})
-            current_chunk_text = ""  # Reset for new section
-            current_section_title = new_section_title
-
-        if content_part:  # Add content to current section's chunk
-            # Further split content_part if it alone exceeds max_size (simplified here)
-            if len(current_chunk_text) + len(content_part) > max_size and current_chunk_text.strip():
-                chunks.append({"text": current_chunk_text.strip(), "metadata": {"section": current_section_title}})
-                current_chunk_text = content_part
-            else:
-                current_chunk_text += ("\n" if current_chunk_text else "") + content_part
-
-    # Add any remaining text
-    if current_chunk_text.strip():
-        chunks.append({"text": current_chunk_text.strip(), "metadata": {"section": current_section_title}})
-
-    # If no chunks were created (e.g. empty input text), return empty list
-    if not chunks and text.strip():  # If text was not empty but no chunks (edge case)
-        chunks.append({"text": text.strip(), "metadata": {"section": "Full Text"}})
-
-    logging.debug(f"optimized_chunking: Created {len(chunks)} chunks.")
-    return chunks
+    sections = _section_bodies(mwparserfromhell.parse(text), text) if isinstance(text, str) else text
+    splitter = FixedSizeChunkingStrategy()
+    # Trim only the section edges. Spaces at internal window boundaries belong to the body.
+    return [
+        {"text": window, "metadata": {"section": label}}
+        for label, body in sections
+        for window in splitter.chunk(body.strip(), max_size=max_size)
+    ]
 
 
 def _normalize_embedding_provider(provider: str) -> str:
@@ -803,7 +771,7 @@ def process_single_item(
             "status": "Pending"
         }
 
-        chunks = optimized_chunking(content, chunk_options)
+        chunks = optimized_chunking(item.get("_sections", content), chunk_options)
         processed_data["chunks"] = chunks
 
         if stop_requested and stop_requested():

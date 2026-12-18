@@ -45,6 +45,7 @@ vi.mock("@/hooks/keyboard/useKeyboardShortcuts", () => ({
   useChatShortcuts: () => undefined,
   useSidebarShortcuts: () => undefined,
   useQuickChatShortcuts: () => undefined,
+  useWebSearchShortcuts: () => undefined,
   useModeNavigationShortcuts: () => undefined
 }))
 vi.mock("@/hooks/useMessageOption", () => ({ useMessageOption: () => messageState }))
@@ -264,11 +265,11 @@ for (const { name, Layout } of layouts) {
   })
 }
 
-it("keeps the shared layout's current prompt commands after nested header changes", async () => {
+it.each(layouts)("$name keeps one current prompt command after nested header changes", async ({ Layout }) => {
   const previousAction = vi.fn()
   const currentAction = vi.fn()
   promptState.commands = [{ id: "prompt-current", label: "Current prompt", icon: null, action: previousAction, category: "prompt" }]
-  const tree = (hidden: boolean) => <MemoryRouter><SharedLayout><SharedLayout hideHeader={hidden}><div>Route</div></SharedLayout></SharedLayout></MemoryRouter>
+  const tree = (hidden: boolean) => <MemoryRouter><Layout><Layout hideHeader={hidden}><div>Route</div></Layout></Layout></MemoryRouter>
   const view = render(tree(false))
   act(() => window.dispatchEvent(new CustomEvent("tldw:open-command-palette")))
   const input = await screen.findByRole("textbox", { name: "Search commands" })

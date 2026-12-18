@@ -5,8 +5,9 @@ Groups text based on semantic similarity using TF-IDF vectors and cosine similar
 """
 
 import importlib
+import re
 import threading
-from collections.abc import Generator
+from collections.abc import Callable, Generator, Iterator
 
 from loguru import logger
 
@@ -98,16 +99,6 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
         Returns:
             List of text chunks grouped by semantic similarity
         """
-        if not self.validate_parameters(text, max_size, overlap):
-            return []
-
-        # Check dependencies
-        if not self._sklearn_available:
-            raise ChunkingError(
-                "scikit-learn not installed. Cannot use semantic chunking. "
-                "Install with: pip install scikit-learn"
-            )
-
         chunk_spans = self._chunk_text_with_spans(text, max_size, overlap, **options)
         return [chunk for chunk, _start, _end in chunk_spans]
 
@@ -133,113 +124,149 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
         from sklearn.feature_extraction.text import TfidfVectorizer
         from sklearn.metrics.pairwise import cosine_similarity
 
-        # Get options
         unit = options.get('unit', 'words')
+        if unit not in ('words', 'characters', 'tokens'):
+            logger.warning("Unknown unit type '{}'. Using word count.", unit)
+            unit = 'words'
         tokenizer_name = options.get('tokenizer_name') or options.get('tokenizer_name_or_path') or 'gpt2'
         similarity_threshold = options.get('similarity_threshold', self.similarity_threshold)
         min_chunk_size = options.get('min_chunk_size', max_size // 2)
+        overlap = min(overlap, max_size - 1)
 
-        # Split into sentences with source spans
-        sentences_with_spans = self._split_sentences_with_spans(text)
-        if not sentences_with_spans:
+        sentences = self._split_sentences_with_spans(text)
+        if not sentences:
             return []
 
-        # Filter out empty sentences while preserving spans
-        valid = [(s, start, end) for s, start, end in sentences_with_spans if s and s.strip()]
-        if not valid:
-            return []
+        sentence_vectors = None
+        if len(sentences) > 1:
+            try:
+                sentence_vectors = TfidfVectorizer().fit_transform(
+                    [sentence for sentence, _, _ in sentences]
+                )
+            except ValueError as exc:
+                logger.warning("TF-IDF vectorization failed, using size limits alone: {}", exc)
 
-        # Single sentence edge case
-        if len(valid) == 1:
-            s, start, end = valid[0]
-            return [(text[start:end], start, end)]
+        def size_of(start: int, end: int) -> int:
+            if unit == 'characters':
+                return end - start
+            return self._count_units(text[start:end], unit, tokenizer_name)
 
-        # Vectorize sentences
-        try:
-            vectorizer = TfidfVectorizer()
-            valid_sentences = [s for s, _start, _end in valid]
-            sentence_vectors = vectorizer.fit_transform(valid_sentences)
-        except ValueError as e:
-            # Can happen if all words are stop words or text is too short
-            logger.warning(
-                f"TF-IDF vectorization failed (possibly all stop words): {e}. "
-                "Returning single chunk."
-            )
-            chunk_text = text.strip()
-            if not chunk_text:
-                return []
-            start = text.find(chunk_text)
-            if start == -1:
-                start = 0
-            end = start + len(chunk_text)
-            return [(chunk_text, start, end)]
-
-        # Build chunks based on semantic similarity with exact offsets
         chunks: list[tuple[str, int, int]] = []
-        current_chunk: list[tuple[str, int, int]] = []
-        current_size = 0
+        pending: list[tuple[int, int]] = []
+        topic_break = False
 
-        def _emit_chunk(block: list[tuple[str, int, int]]) -> None:
-            if not block:
-                return
-            start = block[0][1]
-            end = block[-1][2]
-            if end < start:
-                end = start
-            chunk_text = text[start:end]
-            chunks.append((chunk_text, start, end))
+        def emit(start: int, end: int) -> None:
+            part = text[start:end]
+            if part.strip():
+                chunks.append((part, start, end))
 
-        for i, (sentence, start, end) in enumerate(valid):
-            sentence_size = self._count_units(sentence, unit, tokenizer_name)
+        for index, (_, start, end) in enumerate(sentences):
+            sentence_size = size_of(start, end)
+            if sentence_size > max_size:
+                if pending:
+                    emit(pending[0][0], pending[-1][1])
+                    pending.clear()
+                for part_start, part_end in self._split_oversized_span(
+                    text, start, end, max_size, unit, size_of, options
+                ):
+                    emit(part_start, part_end)
+                topic_break = False
+                continue
 
-            # Check if adding sentence exceeds max size
-            if current_size + sentence_size > max_size and current_chunk:
-                _emit_chunk(current_chunk)
+            # Measure the original slice, including separators between sentences.
+            size = size_of(pending[0][0], end) if pending else sentence_size
+            if pending and (topic_break or size > max_size):
+                emit(pending[0][0], pending[-1][1])
+                first = max(1, len(pending) - overlap)
+                size = sentence_size
+                while first < len(pending):
+                    candidate_size = size_of(pending[first][0], end)
+                    if candidate_size <= max_size:
+                        size = candidate_size
+                        break
+                    first += 1
+                pending = pending[first:]
+            pending.append((start, end))
 
-                # Handle overlap
-                if overlap > 0 and len(current_chunk) > overlap:
-                    current_chunk = current_chunk[-overlap:]
-                    current_size = sum(self._count_units(s, unit, tokenizer_name) for s, _s0, _e0 in current_chunk)
-                else:
-                    current_chunk = []
-                    current_size = 0
-
-            # Add sentence to current chunk
-            current_chunk.append((sentence, start, end))
-            current_size += sentence_size
-
-            # Check semantic similarity with next sentence
-            if i + 1 < len(valid):
-                # Calculate cosine similarity
-                current_vector = sentence_vectors[i:i + 1]
-                next_vector = sentence_vectors[i + 1:i + 2]
-
+            topic_break = False
+            if sentence_vectors is not None and size >= min_chunk_size and index + 1 < len(sentences):
                 try:
-                    similarity = cosine_similarity(current_vector, next_vector)[0, 0]
-                except (IndexError, ValueError) as e:
-                    logger.warning(f"Could not compute similarity at index {i}: {e}")
-                    similarity = 1.0  # Assume high similarity on error
+                    similarity = cosine_similarity(
+                        sentence_vectors[index:index + 1], sentence_vectors[index + 1:index + 2]
+                    )[0, 0]
+                    topic_break = similarity < similarity_threshold
+                except (IndexError, ValueError) as exc:
+                    logger.warning("Could not compute similarity at index {}: {}", index, exc)
 
-                # Break if similarity is low and chunk is large enough
-                if (similarity < similarity_threshold and
-                        current_size >= min_chunk_size and
-                        current_chunk):
-
-                    _emit_chunk(current_chunk)
-
-                    # Handle overlap
-                    if overlap > 0 and len(current_chunk) > overlap:
-                        current_chunk = current_chunk[-overlap:]
-                        current_size = sum(self._count_units(s, unit, tokenizer_name) for s, _s0, _e0 in current_chunk)
-                    else:
-                        current_chunk = []
-                        current_size = 0
-
-        # Add remaining sentences
-        if current_chunk:
-            _emit_chunk(current_chunk)
-
+        if pending:
+            emit(pending[0][0], pending[-1][1])
         return chunks
+
+    def _split_oversized_span(
+        self,
+        text: str,
+        start: int,
+        stop: int,
+        max_size: int,
+        unit: str,
+        size_of: Callable[[int, int], int],
+        options: dict,
+    ) -> Iterator[tuple[int, int]]:
+        """Split an oversized sentence at original word or character offsets."""
+        if unit == 'words':
+            part_end = start
+            for index, match in enumerate(re.compile(r"\S+").finditer(text, start, stop)):
+                if index % max_size == 0:
+                    if part_end > start:
+                        yield start, part_end
+                    start = match.start()
+                part_end = match.end()
+            if part_end > start:
+                yield start, part_end
+            return
+
+        ascii_span = text[start:stop].isascii()
+        strict_graphemes = not ascii_span and self._strict_grapheme_mode(options)
+        grapheme_options = {'strict_grapheme_end_expansion': strict_graphemes}
+        expanded_from = expanded_to = start
+
+        def boundary(end: int) -> int:
+            nonlocal expanded_from, expanded_to
+            if ascii_span or end == stop:
+                return end
+            if expanded_from <= end < expanded_to:
+                return expanded_to
+            # A checked prefix can end immediately after a joiner.
+            probe = end - 1 if strict_graphemes and text[end - 1] == '\u200d' else end
+            expanded = min(stop, self._expand_end_to_grapheme_boundary(text, probe, options=grapheme_options))
+            if expanded > probe:
+                expanded_from, expanded_to = probe, expanded
+            return expanded
+
+        while start < stop:
+            width = min(max_size, stop - start)
+            end = boundary(start + width)
+            size = size_of(start, end)
+            # A token count depends on the exact substring, so check each candidate.
+            while size > max_size and width > 1:
+                width //= 2
+                end = boundary(start + width)
+                size = size_of(start, end)
+            if size > max_size:
+                # The leading grapheme exceeds the budget. Try one source character.
+                end = start + 1
+                size = size_of(start, end)
+                if size > max_size:
+                    raise ChunkingError(f"Cannot split source at character {start} within max_size={max_size} tokens")
+
+            while unit == 'tokens' and size < max_size and end < stop:
+                candidate = boundary(min(stop, start + 2 * (end - start)))
+                candidate_size = size_of(start, candidate)
+                if candidate_size > max_size:
+                    break
+                end, size = candidate, candidate_size
+            yield start, end
+            start = end
 
     def _split_sentences(self, text: str) -> list[str]:
         """
@@ -301,8 +328,6 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
                 logger.error(f"NLTK sentence tokenization failed: {e}")
 
         # Fallback: regex-based sentence splitting with spans
-        import re
-
         sentence_pattern = r'(?<=[.!?])\s+(?=[A-Z])'
         spans: list[tuple[str, int, int]] = []
         pos = 0

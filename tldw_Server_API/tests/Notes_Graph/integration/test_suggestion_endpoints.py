@@ -245,12 +245,18 @@ def test_public_request_schemas_are_bounded_and_forbid_provider_authority_fields
 
 
 @pytest.mark.asyncio
-async def test_sync_facade_releases_database_connection_on_its_worker_thread(
+async def test_sync_facade_runs_on_a_worker_and_leaves_the_request_connection_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The call runs off the event loop. The worker releases only a PostgreSQL checkout it
+    took for itself outside an operation (test_suggestion_worker_checkout.py), so here,
+    with no PostgreSQL backend, nothing is released (W7-2 review)."""
     call_threads: list[int] = []
     close_threads: list[int] = []
-    db = SimpleNamespace(release_context_connection=lambda: close_threads.append(get_ident()))
+    db = SimpleNamespace(
+        release_context_connection=lambda: close_threads.append(get_ident()),
+        close_connection=lambda: close_threads.append(get_ident()),
+    )
 
     class API:
         @staticmethod
@@ -272,8 +278,8 @@ async def test_sync_facade_releases_database_connection_on_its_worker_thread(
     )
 
     assert result == "ok"
-    assert call_threads == close_threads
-    assert call_threads != [get_ident()]
+    assert close_threads == []
+    assert len(call_threads) == 1 and call_threads != [get_ident()]
 
 
 def test_suggestion_list_serializes_the_server_authoritative_target_title() -> None:

@@ -808,7 +808,8 @@ it.each(["remote scope changed", "shared session expired"])(
     expect(mocks.recent).not.toHaveBeenCalled()
     expect(useStoreMessageOption.getState().queuedMessages).toEqual([])
     expect(useStoreMessageOption.getState().serverChatAssistantId).toBeNull()
-    expect(mocks.setPrompt).toHaveBeenLastCalledWith("A prompt")
+    // Chat A's own instructions come from useChatToolState; the restore writes no prompt.
+    expect(mocks.setPrompt).not.toHaveBeenCalled()
   }
 )
 it("validates a matching native bookmark even when the shared remote scope changed, with no recent fallback", async () => {

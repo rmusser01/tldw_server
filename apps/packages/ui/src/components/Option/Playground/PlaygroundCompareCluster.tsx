@@ -528,12 +528,12 @@ export const PlaygroundCompareCluster = ({
         onClearMessageSteering={messageSteeringEnabled ? clearMessageSteering : undefined}
       />
       <div className="ml-0 space-y-2 border-l border-dashed border-border pl-2 sm:ml-10 sm:pl-4">
-        <div className="mb-1 flex items-center justify-between text-[11px] text-text-muted">
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-caption text-text-muted">
           <div className="flex items-center gap-2">
-            <span className="inline-flex items-center rounded-full bg-surface2 px-2 py-0.5 text-[10px] font-medium text-text">
+            <span className="inline-flex items-center rounded-full bg-surface2 px-2 py-0.5 font-medium text-text">
               {t("playground:composer.compareClusterLabel", "Multi-model answers")}
             </span>
-            <span className="text-[10px] text-text-subtle">
+            <span className="text-text-subtle">
               {t("playground:composer.compareClusterCount", "{{count}} models", {
                 count: replyItems.length
               })}
@@ -554,7 +554,7 @@ export const PlaygroundCompareCluster = ({
                       "Collapse all alternatives"
                     ) as string)
               }
-              className="text-[10px] font-medium text-primary hover:underline">
+              className="font-medium text-primary hover:underline">
               {collapsed
                 ? t(
                     "common:timeline.expandAllAlternatives",
@@ -569,11 +569,11 @@ export const PlaygroundCompareCluster = ({
           ) : null}
         </div>
         {clusterModelKeys.length > 1 ? (
-          <div className="mb-2 flex flex-wrap items-center gap-2 text-[10px] text-text-muted">
-            <span className="text-[10px] font-semibold uppercase tracking-wide">
+          <div className="mb-2 flex flex-wrap items-center gap-2 text-caption text-text-muted">
+            <span className="text-label font-semibold uppercase">
               {t("playground:composer.compareFilterLabel", "Filter models")}
             </span>
-            <div className="flex flex-wrap gap-1">
+            <div className="flex min-w-0 max-w-full flex-wrap gap-1">
               {clusterModelKeys.map((modelKey) => {
                 const isHidden = hiddenModels.includes(modelKey)
                 const providerKey = getModelProvider(modelKey)
@@ -583,12 +583,12 @@ export const PlaygroundCompareCluster = ({
                     type="button"
                     onClick={() => toggleModelFilter(modelKey)}
                     title={getModelLabel(modelKey)}
-                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
+                    className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 font-medium transition ${
                       isHidden
                         ? "border-border bg-surface text-text-subtle"
                         : "border-primary bg-surface2 text-primaryStrong"
                     }`}>
-                    <ProviderIcons provider={providerKey} className="h-3 w-3" />
+                    <ProviderIcons provider={providerKey} className="h-3 w-3 shrink-0" />
                     <span className="max-w-[120px] truncate">
                       {getModelLabel(modelKey)}
                     </span>
@@ -606,11 +606,11 @@ export const PlaygroundCompareCluster = ({
                     "Show all"
                   ) as string
                 }
-                className="text-[10px] font-medium text-primary hover:underline">
+                className="font-medium text-primary hover:underline">
                 {t("playground:composer.compareFilterClear", "Show all")}
               </button>
             ) : null}
-            <span className="text-[10px] text-text-subtle">
+            <span className="text-text-subtle">
               {t("playground:composer.compareFilterCount", "Showing {{visible}} / {{total}}", {
                 visible: filteredReplyItems.length,
                 total: replyItems.length
@@ -630,7 +630,7 @@ export const PlaygroundCompareCluster = ({
                       "Switch to normalized previews"
                     ) as string)
               }
-              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
+              className={`rounded-full border px-2 py-0.5 font-medium transition ${
                 normalizedPreviewEnabled
                   ? "border-primary bg-primary/10 text-primaryStrong"
                   : "border-border bg-surface text-text-muted hover:bg-surface2 hover:text-text"
@@ -657,7 +657,7 @@ export const PlaygroundCompareCluster = ({
                       "Show response differences"
                     ) as string)
               }
-              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
+              className={`rounded-full border px-2 py-0.5 font-medium transition ${
                 diffPreviewEnabled
                   ? "border-primary bg-primary/10 text-primaryStrong"
                   : "border-border bg-surface text-text-muted hover:bg-surface2 hover:text-text"
@@ -669,7 +669,7 @@ export const PlaygroundCompareCluster = ({
           </div>
         ) : null}
         {compareFeatureEnabled && clusterSelection.length > 1 ? (
-          <div className="mb-2 flex items-center justify-between text-[11px] text-text-muted">
+          <div className="mb-2 flex items-center justify-between text-caption text-text-muted">
             <span>
               {t("playground:composer.compareBulkSplitHint", "Selected models: {{count}}", {
                 count: clusterSelection.length
@@ -687,7 +687,7 @@ export const PlaygroundCompareCluster = ({
                   "Open each selected answer as its own chat"
                 ) as string
               }
-              className={`rounded border border-border bg-surface px-2 py-0.5 text-[10px] font-medium text-text hover:bg-surface2 ${
+              className={`rounded border border-border bg-surface px-2 py-0.5 font-medium text-text hover:bg-surface2 ${
                 !compareFeatureEnabled ? "cursor-not-allowed opacity-50" : ""
               }`}>
               {t(

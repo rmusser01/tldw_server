@@ -36,6 +36,7 @@ from .base import (
     DatabaseConfig,
     DatabaseError,
     FTSQuery,
+    NoteIdentityUniqueConstraintError,
     QueryResult,
     SavedViewNameUniqueConstraintError,
     TransientContentionError,
@@ -930,6 +931,7 @@ class PostgreSQLBackend(DatabaseBackend):
         query, params = self._prepare_query(query, params)
         unique_failure = False
         saved_view_name_failure = False
+        note_identity_failure = False
         constraint_failure = False
         contention_failure = False
         authorization_failure = False
@@ -1001,9 +1003,12 @@ class PostgreSQLBackend(DatabaseBackend):
                 else None
             )
             unique_failure = _sqlstate == "23505"
-            saved_view_name_failure = unique_failure and (
-                getattr(getattr(e, "diag", None), "constraint_name", None)
-                == "uq_workspace_source_saved_views_owner_name"
+            diagnostics = getattr(e, "diag", None)
+            constraint_name = getattr(diagnostics, "constraint_name", None)
+            saved_view_name_failure = unique_failure and constraint_name == "uq_workspace_source_saved_views_owner_name"
+            note_identity_failure = (
+                unique_failure and constraint_name == "uq_notes_owner_id"
+                and getattr(diagnostics, "table_name", None) == "notes"
             )
             # SQLSTATE class 23 is integrity_constraint_violation: NOT NULL (23502),
             # FOREIGN KEY (23503), UNIQUE (23505), CHECK (23514) and friends. The CLASS
@@ -1033,6 +1038,8 @@ class PostgreSQLBackend(DatabaseBackend):
             if pool is not None:
                 pool.return_connection(conn)
 
+        if note_identity_failure:
+            raise NoteIdentityUniqueConstraintError("PostgreSQL query execution failed")
         if saved_view_name_failure:
             raise SavedViewNameUniqueConstraintError("PostgreSQL query execution failed")
         if unique_failure:

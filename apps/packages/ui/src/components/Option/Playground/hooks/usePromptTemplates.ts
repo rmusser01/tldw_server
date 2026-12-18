@@ -14,7 +14,6 @@ import {
   type StartupTemplateRolePlayMetadata,
 } from "../startup-template-bundles";
 import { detectCurrentPreset, getPresetByKey } from "../ParameterPresets";
-import type { PromptTemplate } from "../SystemPromptTemplates";
 import type { Prompt } from "@/db/dexie/types";
 import {
   useStoreChatModelSettings,
@@ -70,7 +69,6 @@ export interface UsePromptTemplatesDeps {
   setSelectedModel: (model: string) => Promise<boolean | void> | boolean | void
   beginSelectedModelSave?: (model: string) => SelectedModelSaveOperation
   setSelectedSystemPrompt: (id: string | undefined) => void
-  setSelectedQuickPrompt: (prompt: string | null) => void
   setSystemPrompt: (prompt: string) => void
   /** Explicit identity action: detach a different saved target before persistence. */
   applyAssistantSelection: (
@@ -136,7 +134,6 @@ export function usePromptTemplates(deps: UsePromptTemplatesDeps) {
     setSelectedModel,
     beginSelectedModelSave,
     setSelectedSystemPrompt,
-    setSelectedQuickPrompt,
     setSystemPrompt,
     applyAssistantSelection,
     setRagPinnedResults,
@@ -386,8 +383,8 @@ export function usePromptTemplates(deps: UsePromptTemplatesDeps) {
       setStartupTemplateDraftName(templateName);
       setModeAnnouncement(
         t(
-          "playground:composer.rolePlaySetupSavedNotice",
-          "Role-play setup saved."
+          "playground:composer.setupSavedNotice",
+          "Setup saved."
         )
       )
     },
@@ -654,8 +651,8 @@ export function usePromptTemplates(deps: UsePromptTemplatesDeps) {
   const handleSavedRolePlaySetupApplied = React.useCallback(() => {
     setModeAnnouncement(
       t(
-        "playground:composer.rolePlaySetupAppliedNotice",
-        "Role-play setup applied."
+        "playground:composer.setupAppliedNotice",
+        "Setup applied."
       )
     )
   }, [setModeAnnouncement, t])
@@ -724,38 +721,6 @@ export function usePromptTemplates(deps: UsePromptTemplatesDeps) {
     ],
   );
 
-  const handleTemplateSelect = React.useCallback(
-    (
-      template: Pick<PromptTemplate, "id" | "content">,
-      isCurrent: () => boolean = () => true,
-      settingsOperation?: ModelSettingsOperation
-    ) => {
-      for (const apply of [
-        () => setSystemPrompt(template.content),
-        () => updateChatModelSettings({ systemPromptTemplateId: template.id })
-      ]) {
-        if (!isCurrent()) return false
-        if (settingsOperation) {
-          if (!settingsOperation.write(apply)) return false
-        } else apply()
-      }
-      for (const apply of [
-        () => setSelectedSystemPrompt(undefined),
-        () => setSelectedQuickPrompt(null)
-      ]) {
-        if (!isCurrent()) return false
-        apply()
-      }
-      return isCurrent()
-    },
-    [
-      setSystemPrompt,
-      setSelectedSystemPrompt,
-      setSelectedQuickPrompt,
-      updateChatModelSettings
-    ]
-  )
-
   // Prompt summary label
   const promptSummaryLabel = React.useMemo(() => {
     if (selectedSystemPrompt) {
@@ -790,7 +755,6 @@ export function usePromptTemplates(deps: UsePromptTemplatesDeps) {
     handleSavedRolePlaySetupApplied,
     handleDeleteStartupTemplate,
     handleRenameStartupTemplate,
-    handleTemplateSelect,
     // Labels
     promptSummaryLabel,
   };

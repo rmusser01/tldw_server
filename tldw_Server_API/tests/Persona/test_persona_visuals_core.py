@@ -442,7 +442,8 @@ def test_manifest_rejects_excessive_authored_triggers() -> None:
         )
 
 
-def test_manifest_rejects_fallback_depth_over_eight() -> None:
+@pytest.mark.parametrize("reverse_order", [False, True], ids=["root-first", "leaf-first"])
+def test_manifest_rejects_fallback_depth_over_eight(reverse_order: bool) -> None:
     manifest = _activatable_manifest()
     manifest["fallbacks"] = {
         "idle": ["wake_armed"],
@@ -455,6 +456,8 @@ def test_manifest_rejects_fallback_depth_over_eight() -> None:
         "error": ["offline"],
         "offline": [],
     }
+    if reverse_order:
+        manifest["fallbacks"] = dict(reversed(manifest["fallbacks"].items()))
 
     with pytest.raises(PersonaVisualManifestError, match="depth"):
         validate_visual_manifest(
@@ -468,6 +471,21 @@ def test_manifest_rejects_fallback_depth_over_eight() -> None:
             },
             require_activatable=True,
         )
+
+
+def test_manifest_accepts_shared_fallback_depth_of_eight() -> None:
+    manifest = _all_state_static_manifest()
+    manifest["fallbacks"] = {
+        "idle": ["speaking", "wake_armed"],
+        "wake_armed": ["listening"],
+        "listening": ["thinking"],
+        "thinking": ["speaking"],
+        "speaking": ["tool_running"],
+        "tool_running": ["approval_needed"],
+        "approval_needed": ["error"],
+    }
+
+    validate_visual_manifest(manifest, available_asset_ids={"asset-still"}, require_activatable=True)
 
 
 def test_manifest_rejects_custom_fallback_cycles() -> None:

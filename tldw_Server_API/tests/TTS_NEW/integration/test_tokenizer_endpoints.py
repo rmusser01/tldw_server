@@ -144,9 +144,10 @@ def test_tokenizer_encode_enforces_max_tokens(client, monkeypatch):
     r = client.post(
         "/api/v1/audio/tokenizer/encode",
         json=payload,
-        headers={"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]},
+        headers=_headers(),
     )
     assert r.status_code == 413, r.text
+    assert r.json()["detail"]["request_id"] == "tokenizer-test"
 
 
 def test_tokenizer_encode_enforces_max_payload(client, monkeypatch):
@@ -167,9 +168,10 @@ def test_tokenizer_encode_enforces_max_payload(client, monkeypatch):
     r = client.post(
         "/api/v1/audio/tokenizer/encode",
         json=payload,
-        headers={"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]},
+        headers=_headers(),
     )
     assert r.status_code == 413, r.text
+    assert r.json()["detail"]["request_id"] == "tokenizer-test"
 
 
 def test_tokenizer_encode_enforces_max_audio_seconds(client, monkeypatch):
@@ -189,9 +191,10 @@ def test_tokenizer_encode_enforces_max_audio_seconds(client, monkeypatch):
     r = client.post(
         "/api/v1/audio/tokenizer/encode",
         json=payload,
-        headers={"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]},
+        headers=_headers(),
     )
     assert r.status_code == 413, r.text
+    assert r.json()["detail"]["request_id"] == "tokenizer-test"
 
 
 _BASE64_FORMAT = "base64"
@@ -402,3 +405,113 @@ def test_missing_package_from_worker_keeps_existing_http_error(client, monkeypat
     result = _decode(client, "missing-package")
     assert result.status_code == 501
     assert result.json() == {"detail": "qwen-tts package not available"}
+
+
+def _no_model(model_id, local_files_only):
+    raise AssertionError(f"Unexpected tokenizer construction for {model_id}")
+
+
+@pytest.mark.parametrize(
+    ("operation", "payload"),
+    [
+        ("decode", {"tokens": "not base64!"}),
+        ("decode", {"tokens": {"ids": [1]}}),
+        ("decode", {"tokens": "data:audio/wav,AQAAAA=="}),
+        ("decode", {"tokens": "bogus,AQAAAA=="}),
+        ("decode", {"tokens": "data:application/octet-stream;base64,AQID"}),
+        ("decode", {"tokens": [1, "private-value"]}),
+        ("decode", {"tokens": [None]}),
+        ("decode", {"tokens": [[1]]}),
+        ("decode", {"tokens": [True]}),
+        ("decode", {"tokens": [2.5]}),
+        ("decode", {"tokens": [2**31]}),
+        ("encode", {"audio_base64": "not base64!"}),
+        ("encode", {"audio_base64": "bogus,AAA=", "sample_rate": 8000}),
+        ("encode", {"audio_base64": "AA==", "sample_rate": 8000}),
+        ("encode", {"audio_base64": "AAA=", "sample_rate": 0}),
+        ("encode", {"audio_base64": "AAA=", "sample_rate": -1}),
+        ("encode", {"audio_base64": "AAA=", "sample_rate": True}),
+        ("encode", {"audio_base64": "AAA=", "sample_rate": 10**350}),
+    ],
+)
+def test_invalid_input_is_a_correlated_client_error_before_model_load(client, monkeypatch, operation, payload):
+    _install_backend(monkeypatch, _no_model)
+    response = client.post(f"/api/v1/audio/tokenizer/{operation}", json=payload, headers=_headers())
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"]["request_id"] == "tokenizer-test"
+    assert "private-value" not in response.text
+
+
+def test_raw_pcm_keeps_actionable_sample_rate_hint(client, monkeypatch):
+    _install_backend(monkeypatch, _no_model)
+    response = client.post("/api/v1/audio/tokenizer/encode", json={"audio_base64": "AAA="}, headers=_headers())
+    assert response.status_code == 400
+    assert response.json()["detail"]["request_id"] == "tokenizer-test"
+    assert "provide sample_rate for raw PCM" in response.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("binary", [True, False])
+def test_oversized_decode_rejects_before_converting_tokens(client, monkeypatch, binary):
+    _install_backend(monkeypatch, _no_model)
+    settings = {**tokenizer_service._get_qwen3_tokenizer_settings(), "tokenizer_max_tokens": 2}
+    monkeypatch.setattr(tokenizer_service, "_get_qwen3_tokenizer_settings", lambda: settings)
+    raw = np.array([1, 2, 3], dtype=np.int32).tobytes()
+    original = np.frombuffer
+
+    def guarded_buffer(data, *args, **kwargs):
+        if isinstance(data, bytes) and data == raw:
+            raise AssertionError("Out-of-budget token bytes reached NumPy")
+        return original(data, *args, **kwargs)
+
+    monkeypatch.setattr(np, "frombuffer", guarded_buffer)
+    # The count check must also precede int() on the first list element.
+    tokens = base64.b64encode(raw).decode("ascii") if binary else ["non-numeric", 2, 3]
+    response = _decode(client, "no-load", tokens)
+    assert response.status_code == 413
+    assert response.json()["detail"]["request_id"] == "tokenizer-test"
+
+
+@pytest.mark.parametrize("limit", [2, 0, -1])
+@pytest.mark.parametrize("binary", [True, False])
+def test_decode_accepts_boundary_and_disabled_limits(client, monkeypatch, limit, binary):
+    settings = {
+        **tokenizer_service._get_qwen3_tokenizer_settings(),
+        "tokenizer_max_tokens": limit,
+        "tokenizer_max_payload_mb": limit,
+    }
+    monkeypatch.setattr(tokenizer_service, "_get_qwen3_tokenizer_settings", lambda: settings)
+    expected = [-2**31, 2**31 - 1]
+    seen = []
+
+    class RecordingTokenizer(_FakeTokenizer):
+        def decode(self, tokens):
+            seen.append(tokens)
+            return super().decode(tokens)
+
+    _install_backend(monkeypatch, lambda model_id, local_files_only: RecordingTokenizer())
+    raw = np.asarray(expected, dtype=np.int32).tobytes()
+    uri = "data:application/octet-stream;base64," + base64.b64encode(raw).decode("ascii")
+    response = _decode(client, "boundary", uri if binary else [str(expected[0]), expected[1]])
+    assert response.status_code == 200
+    assert seen == [expected]
+
+
+@pytest.mark.parametrize("multipart", [True, False])
+def test_raw_pcm_valid_hint_reaches_adapter(client, monkeypatch, multipart):
+    seen = []
+
+    class RecordingTokenizer(_FakeTokenizer):
+        def encode(self, audio, sample_rate=None):
+            seen.append((audio.tolist(), sample_rate))
+            return super().encode(audio, sample_rate)
+
+    _install_backend(monkeypatch, lambda model_id, local_files_only: RecordingTokenizer())
+    raw = np.array([0, -16384], dtype=np.int16).tobytes()
+    uri = "data:audio/pcm;base64," + base64.b64encode(raw).decode("ascii")
+    if multipart:
+        body = {"files": {"audio": ("samples.pcm", raw)}, "data": {"sample_rate": "8000"}}
+    else:
+        body = {"json": {"audio_base64": uri, "sample_rate": 8000}}
+    response = client.post("/api/v1/audio/tokenizer/encode", headers=_headers(), **body)
+    assert response.status_code == 200
+    assert seen == [([0.0, -0.5], 8000)]

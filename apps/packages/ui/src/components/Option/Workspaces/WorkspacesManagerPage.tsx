@@ -4,10 +4,13 @@ import { useNavigate } from "react-router-dom"
 import { Button } from "@/components/Common/Button"
 import { Alert } from "@/components/ui/primitives"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
+import { buildResearchWorkspacePath, buildResearchWorkspaceReturnPath } from "@/routes/route-paths"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
-import { buildResearchWorkspaceReturnPath } from "@/routes/route-paths"
+import { resolveServicePromptScope } from "@/services/service-prompts"
+import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import type {
   WorkspaceApiResponse,
+  WorkspacePatchRequest,
   WorkspaceProfile
 } from "@/services/tldw/domains/workspace-api"
 import { WorkspaceCreateDialog } from "./WorkspaceCreateDialog"
@@ -23,7 +26,8 @@ import {
 
 type ProfileFilter = "all" | WorkspaceProfile
 type AttentionFilter = "all" | "needs_attention"
-type DialogProfile = WorkspaceProfile | null
+type CreateDialog = { id: string; profile: WorkspaceProfile }
+type MetadataEditor = { item: WorkspaceManagerItem; descriptionDraft?: string }
 
 const createWorkspaceId = (): string => {
   const cryptoApi = globalThis.crypto
@@ -55,8 +59,14 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
   const api = useTldwApiClient()
   const navigate = useNavigate()
   const [workspaces, setWorkspaces] = React.useState<WorkspaceApiResponse[]>([])
+  const accountRequest = React.useRef<AbortController | null>(null)
   const request = React.useRef<AbortController | null>(null)
-  const [directory, setDirectory] = React.useState<AbortSignal | null>(null)
+  const [directoryScope, setDirectoryScope] = React.useState<{
+    account: AbortSignal
+    read: AbortSignal
+    requestScope: ServicePromptRequestScope
+  } | null>(null)
+  const directory = directoryScope?.read ?? null
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [searchQuery, setSearchQuery] = React.useState("")
@@ -64,26 +74,31 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
   const [attentionFilter, setAttentionFilter] =
     React.useState<AttentionFilter>("all")
   const [showArchived, setShowArchived] = React.useState(false)
-  const [createProfile, setCreateProfile] = React.useState<DialogProfile>(null)
-  const [editingItem, setEditingItem] = React.useState<WorkspaceManagerItem | null>(
-    null
-  )
+  const [creating, setCreating] = React.useState<CreateDialog | null>(null)
+  const [editing, setEditing] = React.useState<MetadataEditor | null>(null)
   const [selectedItemId, setSelectedItemId] = React.useState<string | null>(null)
   const [mutationError, setMutationError] = React.useState<string | null>(null)
   const [mutating, setMutating] = React.useState(false)
 
   const loadWorkspaces = React.useCallback(async () => {
+    const account = accountRequest.current?.signal
+    if (!account || account.aborted) return
     request.current?.abort()
     const controller = new AbortController()
     request.current = controller
-    setDirectory(null)
+    setDirectoryScope(null)
     setLoading(true)
     setError(null)
     try {
-      const response = await api.listWorkspaces({ signal: controller.signal })
+      const requestScope = await resolveServicePromptScope({
+        signal: controller.signal,
+        verifyBrowserPrincipal: true
+      })
+      if (controller.signal.aborted) return
+      const response = await api.listWorkspaces({ signal: controller.signal, requestScope })
       if (controller.signal.aborted) return
       setWorkspaces(Array.isArray(response.items) ? response.items : [])
-      setDirectory(controller.signal)
+      setDirectoryScope({ account, read: controller.signal, requestScope })
     } catch (caught) {
       if (controller.signal.aborted) return
       setError(errorText(caught))
@@ -95,14 +110,20 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
   }, [api])
 
   React.useEffect(() => {
+    const account = new AbortController()
+    accountRequest.current = account
+    const retire = () => {
+      account.abort()
+      request.current?.abort()
+    }
     const unsubscribe = watchChatAccountChanges(changed => {
       if (!changed) return
-      request.current?.abort()
+      retire()
       onAccountChange()
     })
     void loadWorkspaces()
     return () => {
-      request.current?.abort()
+      retire()
       unsubscribe()
     }
   }, [loadWorkspaces, onAccountChange])
@@ -122,7 +143,7 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
     const selected = candidates.find(row => row.id === selectedItemId) ?? candidates[0]
     return selected ? [selected] : []
   }, [candidates, selectedItemId, attentionFilter])
-  const { details, retry } = useWorkspaceDirectoryDetails(wanted, directory)
+  const { details, retry } = useWorkspaceDirectoryDetails(wanted, directory, directoryScope?.requestScope)
   const detailFor = (row: { id: string; version: number }) => {
     const entry = details.get(row.id)
     return entry && entry.directory === directory && entry.version === row.version ? entry : undefined
@@ -143,28 +164,65 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
   const selectedDetail = selectedItem && detailFor(selectedItem)
 
   const acceptWorkspace = (workspace: WorkspaceApiResponse) => {
-    if (!directory || directory.aborted) return
-    setWorkspaces(current => current.some(row => row.id === workspace.id)
-      ? current.map(row => row.id === workspace.id ? workspace : row)
-      : [workspace, ...current])
+    if (!directoryScope || directoryScope.account.aborted) return
     setSelectedItemId(workspace.id)
+    if (directoryScope.read.aborted) {
+      // A same-account refresh may have read the list before this write settled.
+      void loadWorkspaces()
+      return
+    }
+    setWorkspaces(current => current.some(row => row.id === workspace.id)
+      ? current.map(row => row.id === workspace.id
+        ? { description: row.description, ...workspace }
+        : row)
+      : [workspace, ...current])
   }
 
-  const createWorkspace = async (
-    name: string,
-    profile: WorkspaceProfile
-  ): Promise<void> => {
+  const refreshFromDirectory = () => {
+    if (directoryScope && !directoryScope.account.aborted) void loadWorkspaces()
+  }
+
+  const openCreateDialog = (profile: WorkspaceProfile) => {
+    setMutationError(null)
+    setCreating({ id: createWorkspaceId(), profile })
+  }
+
+  const finishMetadataSave = (
+    workspace: WorkspaceApiResponse,
+    submittedDescription?: string | null,
+    previous?: WorkspaceManagerItem
+  ) => {
     if (!directory || directory.aborted) return
+    acceptWorkspace(workspace)
+    setCreating(null)
+    if (
+      typeof submittedDescription === "string" &&
+      (workspace.description === undefined || (workspace.description ?? "") !== submittedDescription)
+    ) {
+      setEditing({
+        item: normalizeWorkspaceManagerItem({ description: previous?.description, ...workspace }),
+        descriptionDraft: submittedDescription
+      })
+      setMutationError(previous
+        ? "The server did not save the description. Your draft is still here."
+        : "Workspace created. The server did not save the description. Your draft is still here.")
+      return
+    }
+    setEditing(null)
+  }
+
+  const createWorkspace = async (name: string, description: string): Promise<void> => {
+    if (!directory || directory.aborted || !creating) return
     setMutating(true)
     setMutationError(null)
     try {
-      const workspace = await api.upsertWorkspace(createWorkspaceId(), {
+      const workspace = await api.upsertWorkspace(creating.id, {
         name,
+        ...(description && { description }),
         study_materials_policy: "workspace",
-        workspace_profile: profile
+        workspace_profile: creating.profile
       })
-      acceptWorkspace(workspace)
-      setCreateProfile(null)
+      finishMetadataSave(workspace, description || undefined)
     } catch (caught) {
       setMutationError(errorText(caught))
     } finally {
@@ -172,20 +230,19 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
     }
   }
 
-  const updateWorkspaceName = async (
+  const updateWorkspaceMetadata = async (
     item: WorkspaceManagerItem,
-    name: string
+    changes: Pick<WorkspacePatchRequest, "name" | "description">
   ): Promise<void> => {
     if (!directory || directory.aborted) return
     setMutating(true)
     setMutationError(null)
     try {
       const workspace = await api.patchWorkspace(item.id, {
-        name,
+        ...changes,
         version: item.version
       })
-      acceptWorkspace(workspace)
-      setEditingItem(null)
+      finishMetadataSave(workspace, changes.description, item)
     } catch (caught) {
       setMutationError(errorText(caught))
     } finally {
@@ -228,7 +285,7 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
               variant="secondary"
               disabled={!directory || mutating}
               icon={<Plus className="h-4 w-4" />}
-              onClick={() => setCreateProfile("research")}
+              onClick={() => openCreateDialog("research")}
             >
               New Research Workspace
             </Button>
@@ -236,7 +293,7 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
               variant="primary"
               disabled={!directory || mutating}
               icon={<Plus className="h-4 w-4" />}
-              onClick={() => setCreateProfile("project")}
+              onClick={() => openCreateDialog("project")}
             >
               New Project Workspace
             </Button>
@@ -345,12 +402,12 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
                   research sources, notes, project files, and future agent sessions.
                 </p>
                 <div className="mt-4 flex flex-wrap gap-2">
-                  <Button onClick={() => setCreateProfile("research")}>
+                  <Button onClick={() => openCreateDialog("research")}>
                     Create Research Workspace
                   </Button>
                   <Button
                     variant="primary"
-                    onClick={() => setCreateProfile("project")}
+                    onClick={() => openCreateDialog("project")}
                   >
                     Create Project Workspace
                   </Button>
@@ -387,12 +444,15 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
                   onSelect={(item) => setSelectedItemId(item.id)}
                   onOpen={(item) =>
                     navigate(
-                      buildResearchWorkspaceReturnPath({
+                      item.profile === "research" ? buildResearchWorkspacePath(item.id) : buildResearchWorkspaceReturnPath({
                         sourceWorkspaceId: item.id
                       })
                     )
                   }
-                  onEdit={setEditingItem}
+                  onEdit={(item) => {
+                    setMutationError(null)
+                    setEditing({ item })
+                  }}
                   onArchive={(item) => void updateArchived(item, true)}
                   onUnarchive={(item) => void updateArchived(item, false)}
                 />
@@ -401,8 +461,8 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
                     key={selectedItem.id}
                     item={selectedItem}
                     onWorkspaceUpdated={acceptWorkspace}
-                    onRootsUpdated={() => { if (directory && !directory.aborted) void loadWorkspaces() }}
-                    onRefreshContext={() => { if (directory && !directory.aborted) void loadWorkspaces() }}
+                    onRootsUpdated={refreshFromDirectory}
+                    onRefreshContext={refreshFromDirectory}
                   />
                 ) : selectedDetail ? (
                   <Alert variant="warning" title={`Could not load details for ${selectedItem.name}`}
@@ -414,32 +474,33 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
         )}
       </div>
 
-      {mutationError && !createProfile && !editingItem && (
+      {mutationError && !creating && !editing && (
         <div className="border-t border-border p-3">
           <Alert variant="error" title={mutationError} />
         </div>
       )}
 
       <WorkspaceCreateDialog
-        open={createProfile != null}
-        profile={createProfile ?? "research"}
+        open={creating != null}
+        profile={creating?.profile ?? "research"}
         submitting={mutating}
         error={mutationError}
         onClose={() => {
-          setCreateProfile(null)
+          setCreating(null)
           setMutationError(null)
         }}
         onSubmit={createWorkspace}
       />
       <WorkspaceMetadataDialog
-        item={editingItem}
+        item={editing?.item ?? null}
+        descriptionDraft={editing?.descriptionDraft}
         submitting={mutating}
         error={mutationError}
         onClose={() => {
-          setEditingItem(null)
+          setEditing(null)
           setMutationError(null)
         }}
-        onSubmit={updateWorkspaceName}
+        onSubmit={updateWorkspaceMetadata}
       />
     </section>
   )

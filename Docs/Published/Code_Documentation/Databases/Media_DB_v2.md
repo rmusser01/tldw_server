@@ -689,4 +689,4 @@ finally:
 - Migrate SQLite → PostgreSQL
   - Recommended: re-ingest via the library (mutators handle sync/versioning/metadata) into a Postgres-backed `MediaDatabase`.
   - Programmatic: read from SQLite and call `add_media_with_keywords`, `create_document_version`, `process_unvectorized_chunks`, `upsert_claims` on the PG instance.
-  - Note: FTS virtual tables are SQLite-specific; Postgres backend uses LIKE/ILIKE fallbacks in search.
+  - The migration CLI skips SQLite virtual tables and their shadow storage when the source catalog identifies them. PostgreSQL uses its own search implementation.

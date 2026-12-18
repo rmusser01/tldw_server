@@ -1166,6 +1166,10 @@ async def websocket_transcribe(
     ):
         return
 
+    # One server-owned identity per connection. Client correlation IDs can repeat.
+    billing_stream_id = uuid4().hex
+    billing_flush_number = 0
+    _billing_minutes_accumulator = 0.0
     # Billing: check transcription minutes quota before streaming begins
     _ws_billing_org_id: int | None = None
     context = await _stream_stt_context(websocket, jwt_user_id, _outer_stream, request_id)
@@ -1459,7 +1463,6 @@ async def websocket_transcribe(
         # Resource Governor: acquire a 'streams' concurrency lease (policy resolved via route_map)
         # Track and enforce minutes chunk-by-chunk
         used_minutes = 0.0
-        _billing_minutes_accumulator = 0.0  # fractional minutes pending billing flush
         # Bounded fail-open budget in minutes if DB is unavailable while streaming
         FAIL_OPEN_CAP_MINUTES = _quota_helpers._get_failopen_cap_minutes()
         failopen_remaining = FAIL_OPEN_CAP_MINUTES
@@ -1525,12 +1528,13 @@ async def websocket_transcribe(
                 raise _QuotaExceeded(await _minutes_quota_name(user_id_for_usage, minutes_chunk))
             used_minutes += minutes_chunk
             # Billing: accumulate fractional minutes; flush to cache when >= 1
-            nonlocal _billing_minutes_accumulator
+            nonlocal _billing_minutes_accumulator, billing_flush_number
             if _ws_billing_org_id is not None:
                 _billing_minutes_accumulator += minutes_chunk
                 if _billing_minutes_accumulator >= 1.0:
                     _flush = int(_billing_minutes_accumulator)
                     _billing_minutes_accumulator -= _flush
+                    billing_flush_number += 1
                     try:
                         get_billing_enforcer().apply_usage_delta(
                             _ws_billing_org_id,
@@ -1545,6 +1549,7 @@ async def websocket_transcribe(
                             entity_scope="org",
                             entity_value=str(_ws_billing_org_id),
                             minutes=float(_flush),
+                            op_id=f"audio-stream:{billing_stream_id}:{billing_flush_number}",
                         )
                     except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS:
                         pass  # fail-open
@@ -1718,6 +1723,7 @@ async def websocket_transcribe(
                     entity_scope="org",
                     entity_value=str(_ws_billing_org_id),
                     minutes=float(_final_flush),
+                    op_id=f"audio-stream:{billing_stream_id}:final",
                 )
             except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS:
                 pass
