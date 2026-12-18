@@ -25,7 +25,6 @@ from typing import Any, Protocol
 from loguru import logger
 
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
-
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
     StructuredOutputParseError,
     parse_first_json_container,

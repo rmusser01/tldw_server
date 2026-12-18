@@ -1423,7 +1423,7 @@ async def build_context_and_messages(
 
 
 # Import the helpers after defining the history entrypoint the public facade re-exports.
-from tldw_Server_API.app.core.Chat.chat_service import (  # noqa: E402
+from tldw_Server_API.app.core.Chat.chat_service import (
     _CHAT_NONCRITICAL_EXCEPTIONS,
     _DEFAULT_ASSISTANT_SYSTEM_PROMPT,
     _MAX_HISTORY_MESSAGES,

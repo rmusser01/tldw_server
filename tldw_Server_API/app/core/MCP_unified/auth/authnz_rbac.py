@@ -18,7 +18,6 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 
 from .rbac import Action, Resource
 
-
 _TOOL_EXECUTE_WILDCARD = "tools.execute:*"
 
 

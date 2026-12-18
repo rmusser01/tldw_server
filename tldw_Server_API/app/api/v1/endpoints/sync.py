@@ -155,11 +155,11 @@ from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 
 from .owned_workspace_sync import install as install_owned_workspaces
-from .research_quick_note_sync import install as install_quick_notes
-from .research_source_sync import install as install_research_sources
 from .personal_collections import install_exchange as install_personal_collections
 from .prompt_artifact_sync import install as install_prompt_artifacts
 from .reading_bookmark_sync import install as install_reading_bookmarks
+from .research_quick_note_sync import install as install_quick_notes
+from .research_source_sync import install as install_research_sources
 
 router = APIRouter(route_class=NotesPublicationRoute)
 

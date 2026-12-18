@@ -1,0 +1,43 @@
+---
+id: TASK-16562
+title: Resolve backend regressions in the dev to main 0.1.48 comparison
+status: In Progress
+labels:
+- ci
+- backend
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Land the shared Python repairs from the release investigation on dev and fix inherited static failures before refreshing PR #5884.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Preserve behavior with regression tests for confirmed runtime defects.
+- [ ] #2 Check the backend static comparison against both main and dev without weakening gates.
+- [ ] #3 Verify affected tests and document checks before merging into dev.
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+No new ADR. Apply ADR-324 and keep release evidence and version changes on the promotion branch. The comparison at 63567b25bdc found 936 mypy groups and 183 Ruff groups across 642 files, all unchanged from the dev cutoff.
+First cleanup batch brings the ACP, workspace, Drive, LSP and study repairs to dev with their tests, cleans obsolete suppressions and sorts imports. Version and release records stay on #5884. The Watchlists log-path regression reproduced separately, then all 48 Watchlists API tests passed. LSP tests passed 135 with 5 skips. Two architecture tests exceed inherited database ceilings. An independent measurement against origin/dev found identical counts.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Acceptance criteria completed
+- [ ] #2 Tests or verification recorded
+- [ ] #3 Documentation updated when relevant
+- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [ ] #5 Final summary added
+- [ ] #6 Known skips or blockers documented
+<!-- DOD:END -->

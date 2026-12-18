@@ -117,14 +117,15 @@ if TYPE_CHECKING:
     from tldw_Server_API.app.core.Sharing.shared_workspace_access_service import (
         SharedWorkspaceAccessContext,
     )
+import tldw_Server_API.app.core.Chat.chat_target_resolution as _chat_target_resolution
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
+import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
+
 from ..utils.prototype_error_contract import (
     PROTOTYPE_LINK_ERROR_RESPONSES,
     prototype_http_error,
 )
-import tldw_Server_API.app.core.Chat.chat_target_resolution as _chat_target_resolution
-import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
-import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
-import tldw_Server_API.app.core.config as _config
 
 router = APIRouter(prefix="/sharing", tags=["sharing"])
 recipient_router = APIRouter(

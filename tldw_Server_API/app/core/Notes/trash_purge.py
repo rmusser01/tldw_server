@@ -751,7 +751,7 @@ def _purge_unpublished(
 
 
 def _changed_during_purge(note_id: str) -> ConflictError:
-    return ConflictError(  # noqa: TRY003
+    return ConflictError(
         "The note changed on a synced device while it was being deleted permanently; it was not deleted.",
         entity="notes",
         entity_id=note_id,
@@ -761,14 +761,14 @@ def _changed_during_purge(note_id: str) -> ConflictError:
 def _require_purgeable(row: dict[str, Any], *, note_id: str, expected_version: int) -> None:
     """Refuse, before anything reaches Sync, a note the guarded purge would refuse."""
     if not bool(row.get("deleted")):
-        raise ConflictError(  # noqa: TRY003
+        raise ConflictError(
             "Move the note to Trash before permanently deleting it.",
             entity="notes",
             entity_id=note_id,
         )
     current_version = int(row.get("version") or 0)
     if current_version != int(expected_version):
-        raise ConflictError(  # noqa: TRY003
+        raise ConflictError(
             f"Permanent delete for Note ID {note_id} failed: version mismatch "
             f"(db has {current_version}, client expected {expected_version}).",
             entity="notes",

@@ -276,7 +276,7 @@ class MediaLookupRepository:
         if owner_user_id is not None and (not isinstance(owner_user_id, str) or not owner_user_id.strip()):
             raise InputError("owner_user_id must be a non-empty string.")  # noqa: TRY003
         if for_update and not current_content_only:
-            raise InputError("Only current media content can be locked by the source projection.")  # noqa: TRY003
+            raise InputError("Only current media content can be locked by the source projection.")
 
         prefix_chars = max_chars + 1
         backend_name = getattr(getattr(self.session, "backend_type", None), "name", None)

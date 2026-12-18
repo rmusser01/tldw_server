@@ -1109,7 +1109,7 @@ async def _process_file_sync_changes(
                     if skip_reason:
                         if binding:
                             terminal_policy = True
-                            raise ValueError(f"File sync change blocked by policy: {skip_reason}")  # noqa: TRY003
+                            raise ValueError(f"File sync change blocked by policy: {skip_reason}")
                         logger.info(
                             "Skipping file sync change for provider={} source_id={} remote_id={} reason={}",
                             provider,
@@ -2132,7 +2132,7 @@ async def _import_connector_source(
             ),
         )
         if not renewed or not renewed.subscription_id:
-            raise ValueError(f"Webhook renewal failed for provider={provider} source_id={source_id}")  # noqa: TRY003
+            raise ValueError(f"Webhook renewal failed for provider={provider} source_id={source_id}")
 
         async with pool.transaction() as db:
             await upsert_source_sync_state(

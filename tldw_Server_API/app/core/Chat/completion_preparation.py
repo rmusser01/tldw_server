@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings as _persona_exemplar_embeddings
 import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.config_llm_providers as _config_llm_providers
 import tldw_Server_API.app.core.Skills.context_integration as _context_integration
 import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.core.Character_Chat.emote_directives import append_character_emote_prompt_instruction
@@ -24,7 +25,6 @@ from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector i
     PersonaExemplarSelectorConfig,
     select_character_exemplars,
 )
-import tldw_Server_API.app.core.config_llm_providers as _config_llm_providers
 from tldw_Server_API.app.core.Chat import completion_settings
 from tldw_Server_API.app.core.Chat.call_state import ChatCompletionCall
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatBadRequestError, ChatConfigurationError

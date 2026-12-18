@@ -15,15 +15,14 @@ from typing import Any, Protocol
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from loguru import logger
 
+import tldw_Server_API.app.api.v1.utils.cache as _cache
+import tldw_Server_API.app.core.Storage as _Storage
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints.media.document_outline import (
     MAX_OUTLINE_FILE_SIZE,
     _check_pymupdf_available,
     _extract_pdf_outline,
-)
-from tldw_Server_API.app.api.v1.utils.media_navigation_policy import (
-    MEDIA_NAVIGATION_ROUTE_POLICY,
 )
 from tldw_Server_API.app.api.v1.schemas.media_navigation_schemas import (
     MediaNavigationContentQueryParams,
@@ -34,10 +33,13 @@ from tldw_Server_API.app.api.v1.schemas.media_navigation_schemas import (
     MediaNavigationStats,
     MediaNavigationTarget,
 )
+from tldw_Server_API.app.api.v1.utils.media_navigation_policy import (
+    MEDIA_NAVIGATION_ROUTE_POLICY,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_document_version,
-    get_latest_transcription,
     get_latest_transcript_row,
+    get_latest_transcription,
     get_navigation_source_revision,
     list_chunk_metadata,
     list_document_structure_headings,
@@ -46,11 +48,11 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.section_paths import (
     chunk_section_path,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.section_paths import (
     normalize_section_path as _normalize_section_path,
 )
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
-import tldw_Server_API.app.api.v1.utils.cache as _cache
-import tldw_Server_API.app.core.Storage as _Storage
 
 router = APIRouter(tags=["Document Workspace"])
 

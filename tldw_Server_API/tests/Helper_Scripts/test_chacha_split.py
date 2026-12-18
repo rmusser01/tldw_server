@@ -272,10 +272,10 @@ def test_rewire_fails_closed_on_an_unmapped_private(tmp_path: Path, capsys: pyte
 
 # --- store mode, verify, diffpairs, check, tests (TASK-13950.22 PR C2) ----------------------------
 
-import ast  # noqa: E402
+import ast
 import subprocess  # noqa: E402  # nosec B404  # seeded tmp git repos, fixed argv
 
-from Helper_Scripts.chacha_split import diffpairs  # noqa: E402
+from Helper_Scripts.chacha_split import diffpairs
 
 MANIFEST_PATH = "Helper_Scripts/chacha_split/manifests/t99_s.py"
 S_STORE = "tldw_Server_API/app/core/DB_Management/chacha/s_store.py"

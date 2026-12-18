@@ -550,7 +550,7 @@ class NotesStudioService:
                 "Studio legacy data needs repair before generation.",
                 entity="note_studio_documents",
                 entity_id=note_id,
-            )  # noqa: TRY003
+            )
         return studio_document
 
     def _validate_excerpt(self, *, source_note: dict[str, Any], excerpt_text: str) -> str:

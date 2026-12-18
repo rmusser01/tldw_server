@@ -24,10 +24,10 @@ from pathlib import Path
 from typing import Any, Iterator, Literal
 
 from tldw_Server_API.app.core.Chat.retained_thinking import strip_run_bound_continuation
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_store import (
     _sync_cannot_carry_conversation,
 )
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 SyncH4Operation = Literal["upsert", "append", "edit", "tombstone", "restore"]
 SyncH4Domain = Literal["chat.conversation", "chat.message"]

@@ -20,7 +20,12 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import AnyHttpUrl, BaseModel, Field, model_validator
 
-from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.Setup.audio_bundle_catalog as _audio_bundle_catalog
+import tldw_Server_API.app.core.Setup.first_chat_verifier as _first_chat_verifier
+import tldw_Server_API.app.core.Setup.provider_validation as _provider_validation
+import tldw_Server_API.app.core.Utils.egress as _egress
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     RequireRole,
@@ -82,6 +87,7 @@ from tldw_Server_API.app.api.v1.schemas.setup_schemas import (
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config
 from tldw_Server_API.app.core.exceptions import BadRequestError, FirstRunStateReadError, InvalidFirstRunTransition
 from tldw_Server_API.app.core.Setup import (
     audio_pack_service,
@@ -126,12 +132,6 @@ from tldw_Server_API.app.services.setup_mcp_tools_service import (
     McpToolsValidationResult,
     SetupMcpToolsService,
 )
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.core.Setup.audio_bundle_catalog as _audio_bundle_catalog
-import tldw_Server_API.app.core.Setup.first_chat_verifier as _first_chat_verifier
-import tldw_Server_API.app.core.Setup.provider_validation as _provider_validation
-import tldw_Server_API.app.core.Utils.egress as _egress
-import tldw_Server_API.app.core.config as _config
 
 router = APIRouter(prefix="/setup", tags=["setup"], include_in_schema=True)
 

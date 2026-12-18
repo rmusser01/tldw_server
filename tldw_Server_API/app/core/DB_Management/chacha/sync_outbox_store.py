@@ -169,18 +169,18 @@ def _attempt_params(error_code: str | None, now: str) -> tuple[Any, ...]:
 
 def _require_text(name: str, value: object) -> str:
     if not isinstance(value, str) or not value:
-        raise InputError(f"Sync outbox {name} must be a non-empty string.")  # noqa: TRY003
+        raise InputError(f"Sync outbox {name} must be a non-empty string.")
     return value
 
 
 def _require_kind(kind: str | None) -> None:
     if kind is not None and kind not in _KINDS:
-        raise InputError(f"Sync outbox kind must be one of {_KINDS}.")  # noqa: TRY003
+        raise InputError(f"Sync outbox kind must be one of {_KINDS}.")
 
 
 def _require_seq(seq: object) -> int:
     if isinstance(seq, bool) or not isinstance(seq, int):
-        raise InputError("Sync outbox seq must be an integer.")  # noqa: TRY003
+        raise InputError("Sync outbox seq must be an integer.")
     return seq
 
 
@@ -190,7 +190,7 @@ def _driver_errors(action: str) -> Iterator[None]:
     try:
         yield
     except (sqlite3.Error, BackendDatabaseError) as exc:
-        raise CharactersRAGDBError(f"Sync outbox {action} failed: {exc}") from exc  # noqa: TRY003
+        raise CharactersRAGDBError(f"Sync outbox {action} failed: {exc}") from exc
 
 
 def _decode_payload(payload_json: str | None) -> dict[str, Any] | None:
@@ -199,7 +199,7 @@ def _decode_payload(payload_json: str | None) -> dict[str, Any] | None:
         return None
     payload = json.loads(payload_json)
     if not isinstance(payload, dict):
-        raise ValueError("Sync outbox tombstone payload is not a JSON object.")  # noqa: TRY003, TRY004
+        raise ValueError("Sync outbox tombstone payload is not a JSON object.")
     return payload
 
 
@@ -246,17 +246,17 @@ class SyncOutboxStore:
         before any SQL runs, so a refusal leaves the caller's transaction usable.
         """
         if conn is None:
-            raise InputError("Sync outbox enqueue needs the caller's transaction connection.")  # noqa: TRY003
+            raise InputError("Sync outbox enqueue needs the caller's transaction connection.")
         _require_text("owner_id", owner_id)
         _require_text("object_id", object_id)
         if domain not in SYNC_OUTBOX_DOMAINS:
-            raise InputError(f"Sync outbox domain must be one of {SYNC_OUTBOX_DOMAINS}.")  # noqa: TRY003
+            raise InputError(f"Sync outbox domain must be one of {SYNC_OUTBOX_DOMAINS}.")
         if conversation_id is not None:
             _require_text("conversation_id", conversation_id)
         elif domain == "chat.message":
-            raise InputError("A chat.message outbox row needs its conversation_id.")  # noqa: TRY003
+            raise InputError("A chat.message outbox row needs its conversation_id.")
         if tombstone_payload is not None and not isinstance(tombstone_payload, Mapping):
-            raise InputError("Sync outbox tombstone_payload must be a mapping.")  # noqa: TRY003
+            raise InputError("Sync outbox tombstone_payload must be a mapping.")
         payload_json = (
             None
             if tombstone_payload is None
@@ -291,7 +291,7 @@ class SyncOutboxStore:
         """
         _require_text("owner_id", owner_id)
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
-            raise InputError("Sync outbox limit must be a positive integer.")  # noqa: TRY003
+            raise InputError("Sync outbox limit must be a positive integer.")
         rows = self._ctx.execute_query(_LIST_PENDING, (owner_id, limit), read_only=True).fetchall()
         listed: list[SyncOutboxRow] = []
         for row in rows:
@@ -373,7 +373,7 @@ class SyncOutboxStore:
         """
         _require_text("owner_id", owner_id)
         if before.tzinfo is None:
-            raise InputError("Sync outbox cutoff must be timezone-aware.")  # noqa: TRY003
+            raise InputError("Sync outbox cutoff must be timezone-aware.")
         cutoff = before.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         expired = self._ctx.execute_query(_LIST_EXPIRED_FAILED, (owner_id, cutoff, limit), read_only=True).fetchall()
         if not expired:

@@ -36,6 +36,7 @@ from fastapi import (
 # Imports
 # ---------------------------------------------------------------------------
 import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _db_deps
+import tldw_Server_API.app.api.v1.utils.media_analysis as _media_analysis
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -56,7 +57,6 @@ from tldw_Server_API.app.api.v1.utils.media_analysis import (
     media_source_sha256,
     prepare_analysis_text,
 )
-import tldw_Server_API.app.api.v1.utils.media_analysis as _media_analysis
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
     apply_llm_provider_overrides_to_listing,
@@ -84,8 +84,14 @@ def is_authentication_required() -> bool:
 
 
 from loguru import logger
+from pydantic import BaseModel, Field
 
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import get_audit_service_for_user
+from tldw_Server_API.app.api.v1.API_Deps.billing_deps import (
+    LimitEnforcer,
+    get_billing_org_id,
+    require_within_limit,
+)
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
 )
@@ -95,10 +101,18 @@ from tldw_Server_API.app.api.v1.API_Deps.document_chat_scope import (
     require_linked_document_chat,
 )
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
-from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
-    NOTES_SYNC_EXCEPTIONS,
-    notes_sync_http_error,
+from tldw_Server_API.app.api.v1.API_Deps.llm_routing_deps import (
+    get_request_routing_decision_store,
 )
+from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
+    UsageEventLogger,
+    get_usage_event_logger,
+)
+from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import (
+    enforce_llm_quota,
+    enforce_llm_quota_if_the_router_was_refused,
+)
+from tldw_Server_API.app.api.v1.schemas.chat_commands_schemas import ChatCommandInfo, ChatCommandsListResponse
 from tldw_Server_API.app.api.v1.schemas.chat_conversation_schemas import (
     ChatAnalyticsBucket,
     ChatAnalyticsPagination,
@@ -113,6 +127,11 @@ from tldw_Server_API.app.api.v1.schemas.chat_conversation_schemas import (
     ConversationTreeResponse,
     ConversationUpdateRequest,
 )
+from tldw_Server_API.app.api.v1.schemas.chat_dictionary_schemas import (
+    ValidateDictionaryRequest,
+    ValidateDictionaryResponse,
+    ValidationIssue,
+)
 from tldw_Server_API.app.api.v1.schemas.chat_knowledge_schemas import (
     KnowledgeSaveRequest,
     KnowledgeSaveResponse,
@@ -123,12 +142,29 @@ from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import (
     RagContext,
     SavedMediaAnalysisResponse,
 )
+from tldw_Server_API.app.api.v1.utils import chat_http_errors as _chat_http_errors
+from tldw_Server_API.app.api.v1.utils.chat_http_errors import (  # noqa: F401 - re-exported, moved by TASK-13950.26
+    _PROVIDER_CREDENTIAL_MESSAGES,
+    _build_chat_error_audit_metadata,
+    _model_not_available_detail,
+    _provider_credential_error_code,
+    _provider_credential_http_exception,
+    _provider_credential_http_exception_for_code,
+)
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
+    NOTES_SYNC_EXCEPTIONS,
+    notes_sync_http_error,
+)
+from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ, SYSTEM_LOGS
+from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
     ChatSettingsSizeError,
 )
 from tldw_Server_API.app.core.Character_Chat.modules.character_utils import (
     map_sender_to_role,
 )
+from tldw_Server_API.app.core.Chat import command_router
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatAuthenticationError,
@@ -137,7 +173,6 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
 from tldw_Server_API.app.core.Chat.chat_exceptions import (
     set_request_id,
 )
-
 from tldw_Server_API.app.core.Chat.chat_metrics import get_chat_metrics
 from tldw_Server_API.app.core.Chat.chat_service import (
     build_call_params_from_request,
@@ -151,6 +186,24 @@ from tldw_Server_API.app.core.Chat.chat_target_resolution import (
     get_default_model_for_provider,
     get_default_provider,
 )
+from tldw_Server_API.app.core.Chat.command_authorization import (
+    authorize_command,
+    build_command_authorization_context,
+)
+from tldw_Server_API.app.core.Chat.completion_admission import (  # noqa: F401 - re-exported, moved by TASK-13950.26
+    _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS,
+)
+from tldw_Server_API.app.core.Chat.completion_execution import (  # noqa: F401 - re-exported, moved by TASK-13950.26
+    _build_test_mode_chat_response,
+)
+from tldw_Server_API.app.core.Chat.completion_preparation import (  # noqa: F401 - re-exported, moved by TASK-13950.26
+    _assemble_persona_runtime_guidance,
+    _derive_endpoint_provenance,
+    _format_persona_exemplar_guidance,
+    _persist_system_message_if_needed,
+    _system_message_guard,
+    _system_message_locks,
+)
 from tldw_Server_API.app.core.Chat.conversation_scope import (
     _resolve_conversation_scope,
     _scoped_conversation_fields,
@@ -162,13 +215,15 @@ from tldw_Server_API.app.core.Chat.knowledge_save import (
 )
 from tldw_Server_API.app.core.Chat.persistence_service import (
     _process_content_for_db_sync as _process_content_for_db_sync,
+)
+from tldw_Server_API.app.core.Chat.persistence_service import (
     _save_message_turn_to_db as _save_message_turn_to_db,
 )
-
 from tldw_Server_API.app.core.Chat.streaming_utils import (
     provider_result_contains_error,
     sanitized_provider_stream_exception,
 )
+from tldw_Server_API.app.core.Chat.validate_dictionary import validate_dictionary as _validate_dictionary
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     ConflictError,
@@ -201,53 +256,6 @@ from tldw_Server_API.app.core.Notes.organization_capture import (
     stable_note_id,
 )
 from tldw_Server_API.app.core.Persona.conversation_admission import require_current_persona
-from tldw_Server_API.app.core.Workspaces.assistant_defaults import (
-    project_assistant_startup,
-)
-
-from pydantic import BaseModel, Field
-
-from tldw_Server_API.app.api.v1.API_Deps.billing_deps import (
-    LimitEnforcer,
-    get_billing_org_id,
-    require_within_limit,
-)
-from tldw_Server_API.app.api.v1.API_Deps.llm_routing_deps import (
-    get_request_routing_decision_store,
-)
-from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
-    UsageEventLogger,
-    get_usage_event_logger,
-)
-from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import (
-    enforce_llm_quota,
-    enforce_llm_quota_if_the_router_was_refused,
-)
-from tldw_Server_API.app.api.v1.schemas.chat_commands_schemas import ChatCommandInfo, ChatCommandsListResponse
-from tldw_Server_API.app.api.v1.schemas.chat_dictionary_schemas import (
-    ValidateDictionaryRequest,
-    ValidateDictionaryResponse,
-    ValidationIssue,
-)
-from tldw_Server_API.app.api.v1.utils import chat_http_errors as _chat_http_errors
-from tldw_Server_API.app.api.v1.utils.chat_http_errors import (  # noqa: F401 - re-exported, moved by TASK-13950.26
-    _PROVIDER_CREDENTIAL_MESSAGES,
-    _build_chat_error_audit_metadata,
-    _model_not_available_detail,
-    _provider_credential_error_code,
-    _provider_credential_http_exception,
-    _provider_credential_http_exception_for_code,
-)
-from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
-from tldw_Server_API.app.core.Usage.llm_budget_guard import enforce_llm_budget
-from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ, SYSTEM_LOGS
-from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
-from tldw_Server_API.app.core.Chat import command_router
-from tldw_Server_API.app.core.Chat.command_authorization import (
-    authorize_command,
-    build_command_authorization_context,
-)
-from tldw_Server_API.app.core.Chat.validate_dictionary import validate_dictionary as _validate_dictionary
 from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
     derive_trusted_credential_scope,
 )
@@ -264,27 +272,16 @@ from tldw_Server_API.app.core.testing import (
 from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
+from tldw_Server_API.app.core.Usage.llm_budget_guard import enforce_llm_budget
 from tldw_Server_API.app.core.Usage.llm_call_context import (
     llm_call_context,
+)
+from tldw_Server_API.app.core.Workspaces.assistant_defaults import (
+    project_assistant_startup,
 )
 
 from . import chat_dictionaries, chat_documents, chat_grammars
 from .llm_providers import get_configured_providers
-
-from tldw_Server_API.app.core.Chat.completion_admission import (  # noqa: F401 - re-exported, moved by TASK-13950.26
-    _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS,
-)
-from tldw_Server_API.app.core.Chat.completion_execution import (  # noqa: F401 - re-exported, moved by TASK-13950.26
-    _build_test_mode_chat_response,
-)
-from tldw_Server_API.app.core.Chat.completion_preparation import (  # noqa: F401 - re-exported, moved by TASK-13950.26
-    _assemble_persona_runtime_guidance,
-    _derive_endpoint_provenance,
-    _format_persona_exemplar_guidance,
-    _persist_system_message_if_needed,
-    _system_message_guard,
-    _system_message_locks,
-)
 
 
 async def _own_key_before_the_hosted_plan(current_user: Any, provider: str, billing_org_id: Any) -> bool | None:
@@ -407,10 +404,8 @@ def _chat_connectors_enabled() -> bool:
 
 
 # Load configuration values from config
-from tldw_Server_API.app.core.config import load_comprehensive_config
-from tldw_Server_API.app.core.config_sections.auth import load_auth_config, resolve_jwt_secret_key
-import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.billing_deps as _billing_deps
+import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
 import tldw_Server_API.app.core.AuthNZ.crypto_utils as _crypto_utils
 import tldw_Server_API.app.core.AuthNZ.rbac as _rbac
@@ -423,15 +418,17 @@ import tldw_Server_API.app.core.Chat.completion_execution as _completion_executi
 import tldw_Server_API.app.core.Chat.completion_preparation as _completion_preparation
 import tldw_Server_API.app.core.Chat.provider_manager as _provider_manager
 import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+import tldw_Server_API.app.core.config as __config
 import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
 import tldw_Server_API.app.core.LLM_Calls.routing as _routing
 import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
 import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
-import tldw_Server_API.app.core.config as __config
 import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.core.Chat import call_state as _call_state
 from tldw_Server_API.app.core.Chat import completion_settings as _completion_settings
 from tldw_Server_API.app.core.Chat.completion_settings import DEFAULT_SAVE_TO_DB as DEFAULT_SAVE_TO_DB
+from tldw_Server_API.app.core.config import load_comprehensive_config
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config, resolve_jwt_secret_key
 
 _config = _completion_settings.CONFIG
 _chat_config = _completion_settings.CHAT_CONFIG

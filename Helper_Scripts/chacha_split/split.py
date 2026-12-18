@@ -48,7 +48,7 @@ from typing import NamedTuple
 if sys.version_info < (3, 12):  # R22: f-string tokenization and AST positions are 3.12+
     raise SystemExit("split.py needs Python 3.12+")
 
-from tldw_Server_API.tests.lint import test_charactersragdb_delegated_callers_ratchet as receivers  # noqa: E402
+from tldw_Server_API.tests.lint import test_charactersragdb_delegated_callers_ratchet as receivers
 
 CLASS = "CharactersRAGDB"
 DB_MODULE = "tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py"
@@ -875,7 +875,7 @@ class _Rewriter(ast.NodeTransformer):
         self.manifest, self.index, self.renames = manifest, index, renames
         self.unmapped: list[str] = []
 
-    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:  # noqa: N802
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
         if isinstance(node.value, ast.Name) and node.value.id in {"cls", CLASS}:
             try:
                 new = class_receiver_replacement(node.value.id, node.attr, self.manifest, self.index)
@@ -892,7 +892,7 @@ class _Rewriter(ast.NodeTransformer):
             return node if new is None else ast.parse(new, mode="eval").body
         return self.generic_visit(node)
 
-    def visit_Name(self, node: ast.Name) -> ast.AST:  # noqa: N802
+    def visit_Name(self, node: ast.Name) -> ast.AST:
         if node.id == "self" and isinstance(node.ctx, ast.Load):
             return ast.parse("self._ctx.db", mode="eval").body
         return node
@@ -904,7 +904,7 @@ class _CallSites(ast.NodeTransformer):
     def __init__(self, moved: dict[str, str], renames: dict[str, str]) -> None:
         self.moved, self.renames = moved, renames
 
-    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:  # noqa: N802
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
         self.generic_visit(node)
         if _is_self(node.value) and node.attr in self.moved:
             return ast.Attribute(ast.Attribute(node.value, self.moved[node.attr], ast.Load()), node.attr, node.ctx)
@@ -1667,7 +1667,7 @@ class _FnMoved(ast.NodeTransformer):
         self.env, self.recv = env, recv
         self.unmapped: list[str] = []
 
-    def visit_Call(self, node: ast.Call) -> ast.AST:  # noqa: N802
+    def visit_Call(self, node: ast.Call) -> ast.AST:
         func = node.func
         wants = (
             isinstance(func, ast.Attribute)
@@ -1683,7 +1683,7 @@ class _FnMoved(ast.NodeTransformer):
             node.args.insert(0, ast.Name("ctx", ast.Load()))
         return node
 
-    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:  # noqa: N802
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
         if isinstance(node.value, ast.Name) and node.value.id == self.recv and not isinstance(node.ctx, ast.Load) and node.attr in self.env.manifest["rewrites"]:
             assigned = ast.parse(self.env.manifest["rewrites"][node.attr], mode="eval").body
             assigned.ctx = node.ctx  # type: ignore[attr-defined]
@@ -1697,7 +1697,7 @@ class _FnMoved(ast.NodeTransformer):
             return ast.parse(new, mode="eval").body
         return self.generic_visit(node)
 
-    def visit_Name(self, node: ast.Name) -> ast.AST:  # noqa: N802
+    def visit_Name(self, node: ast.Name) -> ast.AST:
         if isinstance(node.ctx, ast.Load) and node.id == self.recv:
             if self.recv == "cls":
                 self.unmapped.append("cls")
@@ -1729,7 +1729,7 @@ class _FnClass(ast.NodeTransformer):
         self.env = env
         self.problems: list[str] = []
 
-    def visit_Call(self, node: ast.Call) -> ast.AST:  # noqa: N802
+    def visit_Call(self, node: ast.Call) -> ast.AST:
         hit = None
         if isinstance(node.func, ast.Attribute):
             try:
@@ -1745,7 +1745,7 @@ class _FnClass(ast.NodeTransformer):
         node.func = ast.parse(hit[0], mode="eval").body
         return node
 
-    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:  # noqa: N802
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
         try:
             hit = fn_callsite(node, self.env, in_class=True, is_call=False)
         except FnProblem as exc:

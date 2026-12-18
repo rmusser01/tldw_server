@@ -6,19 +6,18 @@ read that fails today fails the same way: ``UnboundLocalError``, which the pipel
 ladder does not catch, rather than an ``AttributeError``, which it would.
 """
 
-from typing import Any
-
-from .run_config import RagRunConfig
-from dataclasses import replace
-from typing import Literal
-from typing import Optional
-from typing import cast
 import asyncio
 import contextlib
 import os
 import time
+from dataclasses import replace
+from typing import Any, Literal, Optional, cast
+
 from fastapi import HTTPException
+
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
+
+from .run_config import RagRunConfig
 
 # (group, name) of every parameter the pipeline body assigns; frozen by test_rag_pipeline_types.py.
 MUTATED_PARAMS: tuple[tuple[str, str], ...] = (

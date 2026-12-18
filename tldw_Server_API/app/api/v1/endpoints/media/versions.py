@@ -18,6 +18,7 @@ from fastapi import (
 )
 from loguru import logger
 
+import tldw_Server_API.app.api.v1.utils.media_analysis as _media_analysis
 import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
@@ -32,7 +33,6 @@ from tldw_Server_API.app.api.v1.schemas.media_response_models import (
     VersionDetailResponse,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
-import tldw_Server_API.app.api.v1.utils.media_analysis as _media_analysis
 from tldw_Server_API.app.api.v1.utils.media_analysis import media_source_sha256
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_active_document_version_uuid,

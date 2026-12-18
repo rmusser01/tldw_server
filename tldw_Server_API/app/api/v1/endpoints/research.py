@@ -14,11 +14,12 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    User,
+    get_request_user,
+    require_expected_user,
+)
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-
-#
-# Local Imports
-from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.research_schemas import (
     ArxivPaper,
     ArxivSearchRequestForm,
@@ -32,11 +33,10 @@ from tldw_Server_API.app.api.v1.schemas.websearch_schemas import (
     WebSearchRawResponse,
     WebSearchRequest,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
-    get_request_user,
-    require_expected_user,
-    User,
-)
+
+#
+# Local Imports
+from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.Usage.llm_call_context import capture_llm_call_state, run_with_llm_call_state
@@ -356,6 +356,7 @@ async def semantic_scholar_search_endpoint(
 # Web Search Endpoint
 
 from typing import Union
+
 import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 import tldw_Server_API.app.core.Third_Party.Arxiv as _Arxiv
 import tldw_Server_API.app.core.Third_Party.Semantic_Scholar as _Semantic_Scholar

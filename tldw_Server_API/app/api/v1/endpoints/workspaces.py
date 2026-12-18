@@ -2041,6 +2041,7 @@ def _collect_workspace_instructions(
         }
 
     items: list[dict[str, Any]] = []
+    resolved_root: Path | None
     try:
         resolved_root = Path(raw_path).resolve(strict=True)
         if not resolved_root.is_dir():
@@ -2095,8 +2096,7 @@ async def get_workspace_instructions(
     _ = current_user
     try:
         _require_workspace(db, workspace_id)
-        ws_store = getattr(db, "workspace_store", db)
-        roots = ws_store.list_workspace_project_roots(workspace_id)
+        roots = db.workspace_store.list_workspace_project_roots(workspace_id)
     except HTTPException:
         raise
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
@@ -3188,8 +3188,7 @@ def _require_workspace_open(db: CharactersRAGDB, workspace_id: str) -> dict[str,
 
 
 def _resolve_workspace_root_path(db: CharactersRAGDB, workspace_id: str) -> Path:
-    ws_store = getattr(db, "workspace_store", db)
-    root = ws_store.get_workspace_primary_root(workspace_id)
+    root = db.workspace_store.get_workspace_primary_root(workspace_id)
     if not isinstance(root, dict):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -3678,13 +3677,12 @@ async def stream_workspace_terminal(
                 data = str(msg.get("data") or "")
                 try:
                     await run_in_threadpool(
-                        lambda: _PTY_MANAGER.write_input(
-                            terminal_id=terminal_id,
-                            user_id=int(user_id),
-                            workspace_id=workspace_id,
-                            data=data,
-                            caller_lane=server_caller_lane,
-                        )
+                        _PTY_MANAGER.write_input,
+                        terminal_id=terminal_id,
+                        user_id=int(user_id),
+                        workspace_id=workspace_id,
+                        data=data,
+                        caller_lane=server_caller_lane,
                     )
                 except (PermissionError, RuntimeError, KeyError) as exc:
                     await websocket.send_json({"type": "error", "code": str(exc)})
@@ -3692,25 +3690,23 @@ async def stream_workspace_terminal(
                 cols_val = int(msg.get("cols") or 120)
                 rows_val = int(msg.get("rows") or 32)
                 updated = await run_in_threadpool(
-                    lambda: _PTY_MANAGER.resize(
-                        terminal_id=terminal_id,
-                        user_id=int(user_id),
-                        workspace_id=workspace_id,
-                        cols=cols_val,
-                        rows=rows_val,
-                    )
+                    _PTY_MANAGER.resize,
+                    terminal_id=terminal_id,
+                    user_id=int(user_id),
+                    workspace_id=workspace_id,
+                    cols=cols_val,
+                    rows=rows_val,
                 )
                 await websocket.send_json({"type": "state", "terminal": updated})
             elif msg_type == "signal":
                 sig_val = str(msg.get("signal") or "SIGINT")
                 try:
                     await run_in_threadpool(
-                        lambda: _PTY_MANAGER.send_signal(
-                            terminal_id=terminal_id,
-                            user_id=int(user_id),
-                            workspace_id=workspace_id,
-                            sig_name=sig_val,
-                        )
+                        _PTY_MANAGER.send_signal,
+                        terminal_id=terminal_id,
+                        user_id=int(user_id),
+                        workspace_id=workspace_id,
+                        sig_name=sig_val,
                     )
                 except (ValueError, KeyError) as exc:
                     await websocket.send_json({"type": "error", "code": str(exc)})
