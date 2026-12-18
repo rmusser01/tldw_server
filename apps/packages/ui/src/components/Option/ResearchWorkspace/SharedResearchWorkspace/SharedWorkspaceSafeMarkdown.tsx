@@ -1,6 +1,7 @@
 import React from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
+import { useTableReflow } from "@/components/Common/useTableReflow"
 
 type SharedWorkspaceSafeMarkdownProps = {
   compact?: boolean
@@ -20,6 +21,23 @@ export const safeLinkHref = (href: string | undefined): string | undefined => {
   } catch {
     return undefined
   }
+}
+
+function SharedTable({ children, compact }: React.PropsWithChildren<{ compact: boolean }>) {
+  const table = React.useRef<HTMLTableElement>(null)
+  const label = useTableReflow(table, children)
+  return (
+    <div
+      role={compact ? undefined : "region"}
+      aria-label={compact ? undefined : label}
+      tabIndex={compact ? undefined : 0}
+      className="markdown-table-scroll-region my-2 max-w-full overflow-x-auto [contain-intrinsic-inline-size:32rem] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
+    >
+      <table ref={table} role="table" className="markdown-table w-full border-collapse text-left text-caption">
+        {children}
+      </table>
+    </div>
+  )
 }
 
 // Inline Markdown renderers would otherwise remount a focused link on unrelated chat updates.
@@ -63,7 +81,7 @@ export const SharedWorkspaceSafeMarkdown = React.memo(function SharedWorkspaceSa
                 {children}
               </a>
             ) : (
-              <span>{children}</span>
+              <>{children}</>
             )
           },
           blockquote: ({ children }) => (
@@ -94,11 +112,7 @@ export const SharedWorkspaceSafeMarkdown = React.memo(function SharedWorkspaceSa
             </pre>
           ),
           table: ({ children }) => (
-            <div className="my-2 max-w-full overflow-x-auto">
-              <table className="w-full border-collapse text-left text-caption">
-                {children}
-              </table>
-            </div>
+            <SharedTable compact={compact}>{children}</SharedTable>
           ),
           td: ({ children }) => (
             <td className="border border-border px-2 py-1 align-top">{children}</td>
