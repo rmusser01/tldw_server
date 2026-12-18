@@ -95,6 +95,20 @@ An LLM call refused by the user's quota answers HTTP 402 with the `limit_exceede
 
 ### Response
 
+Each input has one entry in `results`, in submission order. If a verifier fails,
+the entry identifies the zero-based position even when multiple claims have the
+same text. For example, a failure on the second input looks like this.
+
+```json
+{"input_index": 1, "claim_text": "Paris is the capital of France.", "error": "verification_failed"}
+```
+
+`total_claims` counts all inputs. Only successful verifications contribute to
+`falsification_triggered_count` and `status_changes`. Cancellation and quota or
+policy refusals still interrupt the entire request.
+
+A successful batch returns the usual verdicts.
+
 ```json
 {
   "results": [
@@ -160,9 +174,16 @@ Returns the active FVA settings, including the share of the verification budget 
 (`max_budget_ratio`, normally `0.3`) and the confidence threshold for skipping falsification
 (`min_confidence_for_skip`, normally `0.9`).
 
+Verification starts with these defaults. Omitting `fva_config` or sending `{}`
+preserves every setting. A request such as `{"fva_config": {"timeout_seconds": 6}}`
+changes only the timeout. When `enabled` is false, verification still checks
+the initial evidence but skips counter-evidence retrieval. A caller can enable
+it for one request with `{"fva_config": {"enabled": true}}`.
+
 ## Configuration
 
-Add these settings to `config.txt` under the `[Claims]` section:
+Set the defaults in the `[Claims]` section of `config.txt`. Environment variables
+with the same names take precedence over the file.
 
 ```ini
 [Claims]
@@ -183,7 +204,7 @@ FVA_MIN_CONFIDENCE_FOR_SKIP = 0.9
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `FVA_ENABLED` | bool | `true` | Enable/disable FVA pipeline globally |
+| `FVA_ENABLED` | bool | `true` | Enable counter-evidence retrieval by default |
 | `FVA_CONFIDENCE_THRESHOLD` | float | `0.7` | Confidence below this triggers falsification |
 | `FVA_CONTESTED_THRESHOLD` | float | `0.4` | Ratio threshold for CONTESTED status (0.4 means 40-60% split) |
 | `FVA_MAX_CONCURRENT` | int | `5` | Maximum concurrent falsification operations |

@@ -42,6 +42,7 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_engine import (
     ClaimsEngine,
     ClaimVerification,
 )
+from tldw_Server_API.app.core.Claims_Extraction.claims_schemas import FVAClaimFailure
 from tldw_Server_API.app.core.Claims_Extraction.falsification import (
     FalsificationDecision,
     should_trigger_falsification,
@@ -73,23 +74,12 @@ _ADJUDICATED_SUPPORTING_DOCS = 5
 def _load_fva_config_from_settings() -> dict[str, Any]:
     """Load FVA configuration from application settings."""
     try:
-        from tldw_Server_API.app.core.config import settings
+        from tldw_Server_API.app.core.config import get_config_section, settings
+        from tldw_Server_API.app.core.config_sections.claims import load_fva_settings
     except ImportError:
         return {}
 
-    return {
-        "enabled": settings.get("FVA_ENABLED", True),
-        "confidence_threshold": float(settings.get("FVA_CONFIDENCE_THRESHOLD", 0.7)),
-        "contested_threshold": float(settings.get("FVA_CONTESTED_THRESHOLD", 0.4)),
-        "max_concurrent_falsifications": int(settings.get("FVA_MAX_CONCURRENT", 5)),
-        "falsification_timeout_seconds": float(settings.get("FVA_TIMEOUT_SECONDS", 30.0)),
-        "max_budget_ratio_for_fva": float(settings.get("FVA_MAX_BUDGET_RATIO", 0.3)),
-        "min_confidence_for_skip": float(settings.get("FVA_MIN_CONFIDENCE_FOR_SKIP", 0.9)),
-        "force_falsification_claim_types": [
-            t.strip() for t in str(settings.get("FVA_FORCE_CLAIM_TYPES", "")).split(",")
-            if t.strip()
-        ],
-    }
+    return dict(load_fva_settings(settings, get_config_section("Claims")))
 
 
 @dataclass
@@ -126,7 +116,7 @@ class FVAResult:
 class FVABatchResult:
     """Batch result for multiple claims."""
 
-    results: list[FVAResult]
+    results: list[FVAResult | FVAClaimFailure]
     total_claims: int
     falsification_triggered_count: int
     status_changes: dict[str, int]  # e.g., {"verified->contested": 2}
@@ -421,15 +411,18 @@ class FVAPipeline:
         if refusal is not None:
             raise refusal  # a final refusal fails the batch; a refused claim is not dropped from it
 
-        # Filter out exceptions
-        valid_results: list[FVAResult] = [
-            r for r in results if isinstance(r, FVAResult)
-        ]
-
-        # Log any exceptions
-        for i, r in enumerate(results):
-            if isinstance(r, Exception):
-                logger.error(f"FVA batch processing error for claim {i}: {r}")
+        outcomes: list[FVAResult | FVAClaimFailure] = []
+        valid_results: list[FVAResult] = []
+        for index, result in enumerate(results):
+            if isinstance(result, FVAResult):
+                outcomes.append(result)
+                valid_results.append(result)
+            elif isinstance(result, Exception):
+                logger.error("FVA verification failed for claim {} ({})", index, type(result).__name__)
+                outcomes.append(FVAClaimFailure(input_index=index, claim_text=claims[index].text))
+            else:
+                # gather returns a cancelled child as a BaseException even when the parent is active.
+                raise result
 
         # Check for budget exhaustion
         if budget and budget.exhausted:
@@ -445,7 +438,7 @@ class FVAPipeline:
         elapsed_ms = (datetime.now(timezone.utc) - start_time).total_seconds() * 1000
 
         return FVABatchResult(
-            results=valid_results,
+            results=outcomes,
             total_claims=len(claims),
             falsification_triggered_count=sum(
                 1 for r in valid_results if r.falsification_triggered
@@ -548,23 +541,7 @@ def create_fva_pipeline_from_settings(
     Returns:
         Configured FVAPipeline instance using settings
     """
-    # Load from settings
-    settings_config = _load_fva_config_from_settings()
-
-    # Apply overrides if provided
-    if config_overrides:
-        settings_config.update(config_overrides)
-
-    config = FVAConfig(
-        enabled=settings_config.get("enabled", True),
-        max_concurrent_falsifications=settings_config.get("max_concurrent_falsifications", 5),
-        falsification_timeout_seconds=settings_config.get("falsification_timeout_seconds", 30.0),
-        confidence_threshold=settings_config.get("confidence_threshold", 0.7),
-        contested_threshold=settings_config.get("contested_threshold", 0.4),
-        force_falsification_claim_types=settings_config.get("force_falsification_claim_types", []),
-        max_budget_ratio_for_fva=settings_config.get("max_budget_ratio_for_fva", 0.3),
-        min_confidence_for_skip=settings_config.get("min_confidence_for_skip", 0.9),
-    )
+    config = get_fva_config_from_settings(config_overrides)
 
     logger.debug(
         f"Created FVA pipeline from settings: enabled={config.enabled}, "
@@ -579,14 +556,11 @@ def create_fva_pipeline_from_settings(
     )
 
 
-def get_fva_config_from_settings() -> FVAConfig:
-    """
-    Get FVA configuration from application settings.
-
-    Returns:
-        FVAConfig instance with values from settings
-    """
+def get_fva_config_from_settings(config_overrides: dict[str, Any] | None = None) -> FVAConfig:
+    """Load deployment defaults and apply only the explicitly supplied pipeline fields."""
     settings_config = _load_fva_config_from_settings()
+    if config_overrides:
+        settings_config.update(config_overrides)
 
     return FVAConfig(
         enabled=settings_config.get("enabled", True),
