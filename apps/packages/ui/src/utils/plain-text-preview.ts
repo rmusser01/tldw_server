@@ -64,8 +64,8 @@ const MARKUP_CHARACTER = /[\\`*_{}[\]()#+\-.!|~<>]/g
 const ESCAPE_OR_TICKS = new RegExp(String.raw`\\(${MARKUP_CHARACTER.source})` + '|`+', 'g')
 const PRIVATE_USE = /[\ue000-\uf8ff]/g
 
-/** Only an equally long run closes code. Backslashes inside a span are literal. */
-const maskInlineCode = (source: string, hold: (text: string) => string): string => {
+/** Only an equally long run closes code. */
+const maskInlineCode = (source: string, hold: (text: string) => string, inTable: boolean): string => {
   if (!source.includes('`') && !source.includes('\\')) return source
   // Index each run by width so unmatched openers never rescan the rest of the line.
   const runs = new Map<number, number[]>()
@@ -90,7 +90,9 @@ const maskInlineCode = (source: string, hold: (text: string) => string): string 
     while (positions.length && positions[positions.length - 1] < end) positions.pop()
     const close = positions.pop()
     if (close === undefined) continue
-    const code = source.slice(end, close)
+    let code = source.slice(end, close)
+    // GFM table cells unescape pipes even in code. Paired backslashes stay literal.
+    if (inTable) code = code.replace(/\\([\\|])/g, (pair, next) => next === '|' ? '|' : pair)
     const padded = code.startsWith(' ') && code.endsWith(' ') && /[^ ]/.test(code)
     masked += source.slice(offset, match.index) + hold(padded ? code.slice(1, -1) : code)
     offset = close + match[0].length
@@ -136,7 +138,7 @@ export const markdownLineToPlainText = (line: string, preserveSearchText = false
   const holdLiteral = (value: string) => value.replace(MARKUP_CHARACTER, hold)
   const linkLabel = (_match: string, label: string, target: string): string =>
     preserveSearchText && target ? `${label} (${holdLiteral(target)})` : label
-  const blocks = maskInlineCode(source, hold)
+  const blocks = maskInlineCode(source, hold, inTable || source.startsWith('|'))
     .replace(/^#{1,6}\s+/, '')
     .replace(/\s+#+\s*$/, '')
     .replace(/^(>\s?)+/, '')

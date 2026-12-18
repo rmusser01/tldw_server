@@ -162,6 +162,15 @@ describe("toPlainPreview", () => {
     expect(toSearchResultPreview(table, 140)).toBe("Result · Status Count · Ready (https://example.test) cat | sort")
   })
 
+  it("unescapes table pipes inside code without consuming other backslashes", () => {
+    const source = "Name | Command\n--- | ---\nRun | ``a `b` \\| C:\\tmp``"
+    expect(toPlainPreview(source, { skipLine: "Name · Command" })).toBe("Run · a `b` | C:\\tmp")
+    expect(toSearchResultPreview(source, 140)).toBe("Name · Command Run · a `b` | C:\\tmp")
+    expect(toChatMatchPreview("| Run | `a\\|b` |")).toBe("Run · a|b")
+    expect(toPlainPreview("`a\\|b`")).toBe("a\\|b")
+    expect(toPlainPreview("~~~\n| `a\\|b` |\n~~~")).toBe("| `a\\|b` |")
+  })
+
   it("keeps aliases, code and literal pipes within their cells", () => {
     expect(toPlainPreview("| [[Project|Plan]] | a\\|b | `x|y` |")).toBe("Plan · a|b · x|y")
     expect(toPlainPreview("cat | sort\nnot a table")).toBe("cat | sort")

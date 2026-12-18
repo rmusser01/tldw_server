@@ -107,6 +107,19 @@ describe("shared Markdown surfaces", () => {
     expect(toChatTurnPreview(source, "assistant")).toBe(rows.join(" "))
   })
 
+  it.each(["message", "document", "compact"] as const)("matches escaped pipes in %s table code and previews", variant => {
+    const source = "| `a\\|b` | Value |\n| --- | --- |\n| `cat \\| sort` | **Ready** |"
+    render(<Markdown message={source} variant={variant} />)
+    const table = screen.getByRole("table")
+    const rows = within(table).getAllByRole("row").map(row =>
+      Array.from(row.querySelectorAll("th, td"), cell => cell.textContent).join(" · ")
+    )
+    expect(rows).toEqual(["a|b · Value", "cat | sort · Ready"])
+    expect(within(table).getByRole("cell", { name: "cat | sort" })).toHaveAttribute("data-column-label", "a|b")
+    expect(toPlainPreview(source)).toBe(rows[0])
+    expect(toChatTurnPreview(source, "assistant")).toBe(rows.join(" "))
+  })
+
   it("keeps document preview controls and checklist markup with Chat compatibility enabled", async () => {
     settings.richTextMode = "st_compat"
     render(<MarkdownPreview content={mixedMarkdown} variant="document" />)
