@@ -1122,3 +1122,30 @@ def test_local_provenance_save_refuses_non_object_ack_without_committing(chacha_
             load_result=invalid_ack,
         )
     assert chacha_db.get_note_by_id("invalid-ack") is None
+
+
+def test_research_placement_evidence_and_body_commit_together(client, sync_service, chacha_db, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.chacha import research_quick_notes as placement
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+
+    sync_service.adapters = default_sync_v2_registry()
+    chacha_db.workspace_store.upsert_workspace("desk", "Desk")
+    body = {"title": "Original", "content": "Retained", "knowledge_provenance": PAYLOAD,
+            "expected_provenance_version": 0, "research_workspace_id": "desk", "research_workspace_tags": ["first"]}
+    first = client.post(BASE + "/", headers={"Idempotency-Key": "create-workspace-pair"}, json=body)
+    assert first.is_success, first.text
+    note = first.json()
+    assert note["knowledge_provenance"] == PAYLOAD and note["research_workspace_link"]["tags"] == ["first"]
+
+    def conflict(*args, **kwargs):
+        raise ConflictError("Newer shared tags")
+
+    monkeypatch.setattr(placement.tags_store, "propagate", conflict)
+    path = BASE + "/" + note["id"]
+    second = client.put(path, headers={"expected-version": "1", "Idempotency-Key": "edit-workspace-pair"},
+                        json={"content": "Discard", "research_workspace_id": "desk", "research_workspace_tags": ["later"],
+                              "expected_workspace_link_version": 1, "expected_provenance_version": 1,
+                              "knowledge_provenance": {"origin": "reviewed_sources"}})
+    assert second.status_code == 409, second.text
+    current = client.get(path).raise_for_status().json()
+    assert current["content"] == "Retained" and current["version"] == 1 and current["knowledge_provenance"] == PAYLOAD

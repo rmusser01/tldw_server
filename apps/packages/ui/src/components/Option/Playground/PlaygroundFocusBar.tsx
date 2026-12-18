@@ -14,7 +14,7 @@ const ChatList = React.lazy(() =>
 )
 
 const actionClass =
-  "inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-md px-2 text-sm text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+  "inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-md px-2 hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
 
 type PlaygroundFocusBarProps = {
   exitFocusLabel: string
@@ -52,7 +52,7 @@ export const PlaygroundFocusBar = ({
   return (
     <header
       data-testid="playground-focus-bar"
-      className="flex min-h-12 w-full shrink-0 items-center gap-1 border-b border-border/60 bg-surface px-1 [@media(max-height:500px)]:min-h-11"
+      className="flex min-h-12 w-full min-w-0 shrink-0 items-center gap-1 border-b border-border/60 bg-surface px-1 [@media(max-height:500px)]:min-h-11"
     >
       <button
         type="button"
@@ -64,11 +64,11 @@ export const PlaygroundFocusBar = ({
         aria-haspopup="dialog"
         aria-expanded={chatListOpen}
         title={chatListLabel}
-        className={actionClass}
+        className={`${actionClass} text-text-muted`}
       >
         <Menu className="size-4" aria-hidden="true" />
       </button>
-      <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-text">
+      <h2 className="min-w-0 flex-1 truncate text-body font-semibold text-text">
         {displayTitle}
       </h2>
       <button
@@ -76,7 +76,7 @@ export const PlaygroundFocusBar = ({
         onClick={() => startSavedChat()}
         aria-label={newChatLabel}
         title={newChatLabel}
-        className={actionClass}
+        className={`${actionClass} text-text-muted`}
       >
         <SquarePen className="size-4" aria-hidden="true" />
       </button>
@@ -88,10 +88,10 @@ export const PlaygroundFocusBar = ({
         aria-pressed={true}
         onClick={onExitFocus}
         title={exitFocusLabel}
-        className={`${actionClass} text-xs font-semibold text-text`}
+        className={`${actionClass} max-w-[45%] py-1 text-caption font-semibold text-text`}
       >
-        <Minimize2 className="size-3.5" aria-hidden="true" />
-        <span>{exitFocusLabel}</span>
+        <Minimize2 className="size-3.5 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 break-words text-start">{exitFocusLabel}</span>
       </button>
       <Drawer
         title={t("common:chatSidebar.title", "Chats")}

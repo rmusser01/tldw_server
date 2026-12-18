@@ -15,7 +15,15 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
-from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator
+from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
+    FTSQueryTranslator,
+    note_search_phrases,
+    postgres_note_search_tsquery,
+    postgres_search_tsquery,
+    sqlite_fts_rejected,
+    sqlite_note_search_match,
+    uses_search_operators,
+)
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     _CHACHA_NONCRITICAL_EXCEPTIONS,
@@ -1556,13 +1564,38 @@ class FlashcardStore:
             return f"{deck_alias}.workspace_id IS NULL", (), True
         return "", (), False
 
-    @staticmethod
-    def _normalize_flashcard_sqlite_query(q: str) -> str:
-        return FTSQueryTranslator.normalize_query(
-            q,
-            'sqlite',
-            sqlite_column_aliases=_FLASHCARD_SQLITE_FTS_COLUMN_ALIASES,
-        )
+    def _flashcard_search_query(self, q: str) -> str:
+        """The tsquery (PostgreSQL) or MATCH expression (SQLite) for search box text; "" when it has no words.
+
+        Plain text follows the search box rules. Text with FTS operators (``front:word``, ``-word``) is FTS
+        syntax; operator text the index rejects (``OR`` alone, an unclosed parenthesis) searches as plain text.
+        """
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            tsquery = postgres_search_tsquery(q)
+            if not (tsquery and uses_search_operators(q)):
+                return tsquery
+            try:
+                self._ctx.execute_query("SELECT to_tsquery('english', ?)", (tsquery,), read_only=True)
+            except CharactersRAGDBError:
+                return postgres_note_search_tsquery(q)
+            return tsquery
+        return self._normalize_flashcard_sqlite_query(q)
+
+    def _normalize_flashcard_sqlite_query(self, q: str) -> str:
+        """Build a SQLite MATCH expression, using plain text when FTS rejects the syntax."""
+        plain = sqlite_note_search_match(q) if note_search_phrases(q)[0] else ""  # no words: no query
+        if not uses_search_operators(q):
+            return plain
+        match = FTSQueryTranslator.normalize_query(q, 'sqlite', sqlite_column_aliases=_FLASHCARD_SQLITE_FTS_COLUMN_ALIASES)
+        try:
+            self._ctx.get_connection().execute(
+                "SELECT 1 FROM flashcards_fts WHERE flashcards_fts MATCH ? LIMIT 1", (match,)
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if not sqlite_fts_rejected(match, exc):
+                raise CharactersRAGDBError(f"Query execution failed: {exc}") from exc  # noqa: TRY003
+            return plain
+        return match
 
     def _flashcard_select(
         self, deck_id: int | None, workspace_id: str | None, include_workspace_items: bool,
@@ -1628,7 +1661,7 @@ class FlashcardStore:
         fts_filter = ""
         if q:
             if self._ctx.backend_type == BackendType.POSTGRESQL:
-                tsquery = FTSQueryTranslator.normalize_query(q, 'postgresql')
+                tsquery = self._flashcard_search_query(q)
                 if not tsquery:
                     logger.debug("Flashcard query normalized to empty tsquery for input '{}'", q)
                     return None
@@ -1636,7 +1669,7 @@ class FlashcardStore:
                 params.append(tsquery)
             else:
                 # Normalize query for SQLite FTS5 (quotes/operators)
-                norm_q = self._normalize_flashcard_sqlite_query(q)
+                norm_q = self._flashcard_search_query(q)
                 if not norm_q:
                     logger.debug("Flashcard query normalized to empty sqlite tsquery for input '{}'", q)
                     return None
@@ -1790,13 +1823,13 @@ class FlashcardStore:
         fts_filter = ""
         if q:
             if self._ctx.backend_type == BackendType.POSTGRESQL:
-                tsquery = FTSQueryTranslator.normalize_query(q, 'postgresql')
+                tsquery = self._flashcard_search_query(q)
                 if not tsquery:
                     return 0
                 fts_filter = "AND f.flashcards_fts_tsv @@ to_tsquery('english', ?)"
                 params.append(tsquery)
             else:
-                norm_q = self._normalize_flashcard_sqlite_query(q)
+                norm_q = self._flashcard_search_query(q)
                 if not norm_q:
                     return 0
                 fts_filter = "AND f.rowid IN (SELECT rowid FROM flashcards_fts WHERE flashcards_fts MATCH ?)"
@@ -2872,11 +2905,7 @@ class FlashcardStore:
     ) -> dict[str, Any]:
         """Return review analytics summary and per-deck progress counts."""
         now_dt = datetime.now(timezone.utc)
-        today_start_dt = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
-        tomorrow_start_dt = today_start_dt + timedelta(days=1)
         now_iso = now_dt.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-        today_start_iso = today_start_dt.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-        tomorrow_start_iso = tomorrow_start_dt.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
         normalized_deck_id = int(deck_id) if deck_id is not None else None
         visibility_clause, visibility_params, needs_deck_join = self._flashcard_visibility_filter(
             deck_id=normalized_deck_id,
@@ -2913,63 +2942,49 @@ class FlashcardStore:
         try:
             # Trust stored scheduler outcomes, including historical rows. Hard is
             # successful recall; ratings alone cannot identify mature lapses.
-            daily_row = self._ctx.execute_query(
+            days_ago_sql = (
+                "CAST(? AS date) - (fr.reviewed_at AT TIME ZONE 'UTC')::date"
+                if self._ctx.backend_type == BackendType.POSTGRESQL
+                else "CAST(julianday(?) - julianday(date(fr.reviewed_at)) AS INTEGER)"
+            )
+            # Consecutive days ending today have offsets 0, 1, 2, ... . After
+            # the first gap each remaining day's offset exceeds its row index.
+            metrics = self._ctx.execute_query(
                 """
-                SELECT
-                    COUNT(*) AS reviewed_today,
-                    SUM(CASE WHEN fr.was_lapse THEN 1 ELSE 0 END) AS lapses_today,
-                    AVG(answer_time_ms) AS avg_answer_time_ms_today
-                FROM flashcard_reviews fr
-                JOIN flashcards f ON f.id = fr.card_id AND f.deleted = 0
-                {metrics_join}
-                WHERE fr.reviewed_at >= ? AND fr.reviewed_at < ?{metrics_suffix}
-                """.format_map(locals()),  # nosec B608
-                (today_start_iso, tomorrow_start_iso, *visibility_params),
+                WITH daily_reviews AS (
+                    SELECT {days_ago_sql} AS days_ago, COUNT(*) AS reviews,
+                           SUM(CASE WHEN fr.was_lapse THEN 1 ELSE 0 END) AS lapses,
+                           AVG(fr.answer_time_ms) AS avg_answer_time
+                    FROM flashcard_reviews fr
+                    JOIN flashcards f ON f.id = fr.card_id AND f.deleted = 0
+                    {metrics_join}
+                    WHERE 1 = 1{metrics_suffix}
+                    GROUP BY 1
+                ), ranked_days AS (
+                    SELECT *, ROW_NUMBER() OVER (ORDER BY days_ago) - 1 AS day_index
+                    FROM daily_reviews WHERE days_ago >= 0
+                )
+                SELECT COUNT(*) FILTER (WHERE days_ago = day_index) AS study_streak_days,
+                       MAX(reviews) FILTER (WHERE days_ago = 0) AS reviewed_today,
+                       MAX(lapses) FILTER (WHERE days_ago = 0) AS lapses_today,
+                       MAX(avg_answer_time) FILTER (WHERE days_ago = 0) AS avg_answer_time_ms_today
+                FROM ranked_days
+                """.format_map(locals()),  # nosec B608 -- Fixed dialect expressions and visibility clauses; values are bound.
+                (now_dt.date().isoformat(), *visibility_params),
                 read_only=True,
             ).fetchone()
 
-            reviewed_today = int((daily_row["reviewed_today"] if daily_row else 0) or 0)
-            lapses_today = int((daily_row["lapses_today"] if daily_row else 0) or 0)
+            streak = int(metrics["study_streak_days"])
+            reviewed_today = int(metrics["reviewed_today"] or 0)
+            lapses_today = int(metrics["lapses_today"] or 0)
             avg_answer_time_ms_today = (
-                float(daily_row["avg_answer_time_ms_today"])
-                if daily_row and daily_row["avg_answer_time_ms_today"] is not None
-                else None
+                float(metrics["avg_answer_time_ms_today"]) if metrics["avg_answer_time_ms_today"] is not None else None
             )
             retention_rate_today = None
             lapse_rate_today = None
             if reviewed_today > 0:
                 lapse_rate_today = (lapses_today / reviewed_today) * 100.0
                 retention_rate_today = 100.0 - lapse_rate_today
-
-            # UTC day streak: count consecutive days ending at today with >=1 review
-            review_day_sql = (
-                "(fr.reviewed_at AT TIME ZONE 'UTC')::date"
-                if self._ctx.backend_type == BackendType.POSTGRESQL
-                else "substr(fr.reviewed_at, 1, 10)"
-            )
-            day_rows = self._ctx.execute_query(
-                """
-                SELECT DISTINCT {review_day_sql} AS review_day
-                FROM flashcard_reviews fr
-                JOIN flashcards f ON f.id = fr.card_id AND f.deleted = 0
-                {metrics_join}
-                WHERE 1 = 1{metrics_suffix}
-                ORDER BY review_day DESC
-                LIMIT 400
-                """.format_map(locals()),  # nosec B608
-                visibility_params,
-                read_only=True,
-            ).fetchall()
-            reviewed_days = {
-                str(row["review_day"])
-                for row in day_rows
-                if row and row["review_day"] is not None
-            }
-            streak = 0
-            cursor_day = today_start_dt.date()
-            while cursor_day.isoformat() in reviewed_days:
-                streak += 1
-                cursor_day = cursor_day - timedelta(days=1)
 
             # Per-deck progress counts
             deck_rows = self._ctx.execute_query(

@@ -110,7 +110,9 @@ def _source_history(conn):
     return [
         conn.execute(query).fetchall()
         for query in (
-            "SELECT * FROM Prompts ORDER BY id",
+            "SELECT id,name,author,details,system_prompt,user_prompt,uuid,last_modified,version,"
+            "usage_count,last_used_at,client_id,deleted,prev_version,merge_parent_uuid,"
+            "prompt_format,prompt_schema_version,prompt_definition_json FROM Prompts ORDER BY id",
             "SELECT * FROM sync_log ORDER BY change_id",
             "SELECT * FROM PromptKeywordsTable ORDER BY id",
             "SELECT * FROM PromptKeywordLinks ORDER BY id",

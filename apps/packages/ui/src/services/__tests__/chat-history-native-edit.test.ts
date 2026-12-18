@@ -278,6 +278,81 @@ describe("native plaintext Save authority", () => {
       })
     ).not.toThrow()
   })
+  const shortenedReply = () => {
+    const source = capture()
+    const fresh = capture(2)
+    const reference = { id: "a", kind: "message_metadata", revision: "original" }
+    source.rows[1].metadata = [reference]
+    source.selected_content[1].extra_metadata = {
+      mood_label: "joy", emote_events: [{ state: "joy", at_char: 3 }], pinned: true
+    }
+    fresh.rows[1].metadata = [{ ...reference, revision: "updated" }]
+    fresh.rows[1].revision = "edited"
+    fresh.selected_content[1] = {
+      id: "a", revision: "edited", message: "😀", images: [], extra_metadata: { pinned: true }
+    }
+    const receipt = { message_id: "a", message: "😀", version: 2 }
+    return { source, fresh, receipt }
+  }
+
+  it("acknowledges only the stale emote pair being retired on a shortened reply", () => {
+    const { source, fresh, receipt } = shortenedReply()
+    expect(() => service.qualifyNativeMessageEditCapture(source, fresh, receipt)).not.toThrow()
+  })
+
+  it("acknowledges a text-only save on older servers only when all metadata stays unchanged", () => {
+    const { source, fresh, receipt } = shortenedReply()
+    fresh.rows[1].metadata = [{ ...source.rows[1].metadata![0] }]
+    fresh.selected_content[1].extra_metadata = { ...source.selected_content[1].extra_metadata }
+    const qualify = () => service.qualifyNativeMessageEditCapture(source, fresh, receipt)
+    expect(qualify).not.toThrow()
+    fresh.selected_content[1].extra_metadata!.pinned = false
+    expect(qualify).toThrow()
+  })
+
+  it("keeps the cue at the UTF-16 boundary and restores its mood", () => {
+    const { source, fresh, receipt } = shortenedReply()
+    const prefix = [{ state: "happy", at_char: 0 }, { state: "calm", at_char: 2 }]
+    source.selected_content[1].extra_metadata!.emote_events = [...prefix, { state: "joy", at_char: 3 }]
+    const qualify = () => service.qualifyNativeMessageEditCapture(source, fresh, receipt)
+    expect(qualify).toThrow()
+    fresh.selected_content[1].extra_metadata = { pinned: true, emote_events: prefix, mood_label: "calm" }
+    expect(qualify).not.toThrow()
+    fresh.selected_content[1].extra_metadata!.mood_label = "joy"
+    expect(qualify).toThrow()
+  })
+
+  it("accepts an empty metadata object after retiring an emote-only track", () => {
+    const { source, fresh, receipt } = shortenedReply()
+    delete source.selected_content[1].extra_metadata!.pinned
+    fresh.selected_content[1].extra_metadata = {}
+    expect(() => service.qualifyNativeMessageEditCapture(source, fresh, receipt)).not.toThrow()
+  })
+
+  it.each([
+    "still fits", "bad offset", "bad event", "different reference", "same revision",
+    "other metadata", "tool calls", "partial removal", "wrong role", "empty revision"
+  ])(
+    "refuses unrelated changes with an emote edit (%s)", (change) => {
+      const { source, fresh, receipt } = shortenedReply()
+      const originalExtra = source.selected_content[1].extra_metadata!
+      if (change === "still fits") originalExtra.emote_events = [{ state: "joy", at_char: 2 }]
+      if (change === "bad offset") originalExtra.emote_events = [{ state: "joy", at_char: 7 }]
+      if (change === "bad event") originalExtra.emote_events = [{ state: "joy", at_char: 3, url: "other" }]
+      if (change === "wrong role") {
+        originalExtra.sender_role = "user"
+        fresh.selected_content[1].extra_metadata!.sender_role = "user"
+      }
+      if (change === "empty revision") fresh.rows[1].metadata![0].revision = ""
+      if (change === "same revision") fresh.rows[1].metadata![0].revision = "original"
+      if (change === "different reference") fresh.rows[1].metadata![0].id = "other"
+      if (change === "other metadata") fresh.selected_content[1].extra_metadata!.pinned = false
+      if (change === "tool calls") fresh.selected_content[1].tool_calls = [{ id: "other" }]
+      if (change === "partial removal") fresh.selected_content[1].extra_metadata!.mood_label = "joy"
+      expect(() => service.qualifyNativeMessageEditCapture(source, fresh, receipt)).toThrow()
+    }
+  )
+
   it.each(["content", "revision", "parent", "metadata", "extra"])(
     "a post-write %s mismatch stays unacknowledged",
     (change) => {

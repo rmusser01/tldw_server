@@ -69,11 +69,15 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
     - `rate_limit_subject` for limiter keys
     - `webhook_user_id` for webhook manager ownership
   - Never use the raw `verify_api_key` return value as an ownership, limiter, or storage-routing subject; it is an auth artifact, not the canonical evaluations identity.
+  - RAG judge credentials stay with the selected provider. The API uses the judge for answer similarity when it resolves a credential handle. Direct callers can set `judge_provider` and pass an independent OpenAI `embedding_api_key` to `RAGEvaluator`. Without an embedding key, probes use only the configured server model. A legacy raw key can still score a pair when both providers are OpenAI and no authoritative judge configuration was supplied.
   - Endpoint access policy:
     - `GET /api/v1/evaluations/health` is public.
     - `GET /api/v1/evaluations/metrics` requires authenticated `EVALS_READ`.
     - Dataset routes use explicit permissions: create/delete require `EVALS_MANAGE`; list/get require `EVALS_READ`.
-  - Idempotency: `Idempotency-Key` header for create/run endpoints; replay indicated via `X-Idempotent-Replay`
+  - Core creation accepts an optional `Idempotency-Key` scoped to the authenticated creator and resource type. Until receipt cleanup, a matching definition, dataset or run request returns the same resource with `X-Idempotent-Replay: true`. A changed request returns HTTP 409, including a changed parent evaluation, dataset override or run configuration. Current response fields can reflect later edits to the resource. SQLite and PostgreSQL commit the fingerprint, key and resource in the same transaction, including any inline dataset. A failed local write or mandatory audit leaves no committed row or key.
+  - A keyed run records a pending local handoff. A matching retry can complete that handoff using the current request’s quota and judge credential. Competing retries schedule one evaluation. After the handoff commits, response loss or another request cannot relaunch it. Task handles and credentials are process-local under ADR-135. Process loss after that acknowledgement can interrupt execution. Replaying an already accepted run returns its stored state. The usual idempotency cleanup deadline still applies.
+  - Older mappings have no request fingerprint or handoff marker. The API checks the owner, parent, and retained creation fields. Requests with a nonempty historical run dataset override cannot be verified and return HTTP 409. A legacy run requested without an override replays when its stored fields match. Its original override was never recorded. Missing, edited or incompatible historical targets may return HTTP 409. Historical mappings never launch a run.
+  - The SQLite-to-PostgreSQL importer copies each owner’s receipts under the target’s forced row-level policy. Skipping either `idempotency_keys` or `evaluation_create_receipts` retains both destination tables together.
   - Test overrides: `EVALUATIONS_TEST_DB_PATH` to redirect DB in tests; single-user vs multi-user logic
 
 - Concurrency & Performance
@@ -82,9 +86,15 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
   - Batch endpoint parallel mode honors strict fail-fast when `continue_on_error=false` (cancel remaining work and stop scheduling new items)
   - Connection pooling and circuit breakers; streaming where supported
 
+- Advanced Prometheus metrics
+  - `evaluation_error_rate_sli{time_window="1m"}` reports the fraction of tracked requests that failed. Each scrape counts completions in the current second and the preceding 59 seconds for this process.
+  - `evaluation_error_budget_remaining_percentage{slo_type="availability"}` projects the monthly budget remaining if this failure rate continues. At a 99.9% target, one failure per 1,000 completions consumes the full budget.
+  - An empty minute reports a zero failure rate and 100% remaining budget. Latency compliance uses the latest 1,000 completions independently of this window.
+
 - Error Handling & Security
   - Standardized error responses via `create_error_response`; input sanitization in schemas
-  - Webhook delivery tracking, retries, and stats; safe URL handling and secrets
+  - Webhook probes, test sends and deliveries resolve the destination once per operation under the platform webhook policy. They use only approved addresses and keep the original HTTP host and verified TLS name. Registration can warn about unavailable DNS or connectivity. Sending requires an approved target.
+  - Only 2xx responses acknowledge an event. Redirects are never followed. History retains at most 1,000 characters of the response, and test sends return at most 500. The client requests uncompressed UTF-8 and omits previews for encoded responses.
   - Persona dialogue-tree traces/reports are redacted before persistence. Red-team fixtures are isolated evaluation inputs and must never be written into persona memory, exemplar stores, state docs, or chat history.
   - LLM judges for persona dialogue-tree work are offline-only by default. They can score or soft-prune candidates, but deterministic policy/safety checks remain the only hard blockers and judges cannot authorize actions.
 
@@ -218,7 +228,7 @@ Notes:
 
 #### SimpleQA Verified (Local Dataset)
 
-The curated SimpleQA Verified set ships in the repo as `Helper_Scripts/Evals/simpleqa-verified.zip` (one CSV with `problem`, `answer` and `topic` columns).
+The curated SimpleQA Verified set ships in the repo as `Helper_Scripts/Evals/simpleqa-verified.zip` (one CSV with `problem`, `answer` and `topic` columns). The benchmark is listed only when this archive is available; it does not fall back to unverified SimpleQA.
 
 - Registry key: `simpleqa_verified`
 - The loader reads the CSV out of the zip; its `problem` column reaches the evaluator as `question`

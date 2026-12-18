@@ -3,8 +3,8 @@
 
 import json
 import random
-import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from enum import Enum
 from typing import Any, Optional
 
@@ -25,7 +25,7 @@ from ..optimization_model_config import (
     strip_sensitive_optimization_config,
 )
 from . import mcts_optimizer as mcts_optimizer_module
-from .comparison_scores import CaseScores, report_evaluation_failures
+from .comparison_scores import CaseScores, report_evaluation_failures, reviewed_grading_mode
 from .evaluation_metrics import EvaluationMetrics
 from .mcts_optimizer import MCTSOptimizer
 from .optimization_strategies import IterativeRefinementOptimizer
@@ -414,7 +414,7 @@ Follow these examples for consistency."""
         scores = CaseScores(prompt_id)
 
         for test_case_id in test_case_ids:
-            runner_kwargs = {
+            runner_kwargs: dict[str, Any] = {
                 "prompt_id": prompt_id,
                 "test_case_id": test_case_id,
                 "model_config": model_config,
@@ -452,26 +452,16 @@ Follow these examples for consistency."""
                 prompt.get("version_number"),
             )
 
-            cursor.execute("""
-                INSERT INTO prompt_studio_prompts (
-                    uuid, project_id, signature_id, name, system_prompt,
-                    user_prompt, version_number, parent_version_id, client_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                str(uuid.uuid4()),
+            candidate = self.db.create_prompt(
                 prompt["project_id"],
-                prompt.get("signature_id"),
                 variant_name,
-                new_instruction,
-                prompt.get("user_prompt"),
-                version_number,
-                base_prompt_id,
-                self.db.client_id
-            ))
-
-            new_prompt_id = cursor.lastrowid
-
-        return new_prompt_id
+                signature_id=prompt.get("signature_id"),
+                system_prompt=new_instruction,
+                user_prompt=prompt.get("user_prompt"),
+                version_number=version_number,
+                parent_version_id=base_prompt_id,
+            )
+        return candidate["id"]
 
     async def _check_convergence(self, history: list[dict[str, Any]]) -> bool:
         """Check if optimization has converged."""
@@ -606,6 +596,7 @@ class BootstrapOptimizer:
                         num_examples: int,
                         strategy: str) -> list[dict[str, Any]]:
         """Select examples based on strategy."""
+        test_runs = [run for run in test_runs if reviewed_grading_mode(run) != "human_review"]
         # Filter successful runs with good scores
         good_runs = [
             run for run in test_runs
@@ -707,26 +698,16 @@ class BootstrapOptimizer:
                 variant_name,
                 prompt.get("version_number"),
             )
-            cursor.execute("""
-                INSERT INTO prompt_studio_prompts (
-                    uuid, project_id, signature_id, name, system_prompt,
-                    user_prompt, version_number, parent_version_id, client_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                str(uuid.uuid4()),
+            candidate = self.db.create_prompt(
                 prompt["project_id"],
-                prompt.get("signature_id"),
                 variant_name,
-                prompt.get("system_prompt"),
-                new_user_prompt,
-                version_number,
-                base_prompt_id,
-                self.db.client_id
-            ))
-
-            new_prompt_id = cursor.lastrowid
-
-        return new_prompt_id
+                signature_id=prompt.get("signature_id"),
+                system_prompt=prompt.get("system_prompt"),
+                user_prompt=new_user_prompt,
+                version_number=version_number,
+                parent_version_id=base_prompt_id,
+            )
+        return candidate["id"]
 
 ########################################################################################################################
 # Main Optimization Engine
@@ -792,6 +773,9 @@ class OptimizationEngine:
         runtime_scorer_model_config: dict[str, Any] | None = None,
         scorer_provider_credentials: ProviderCallCredentials | None = None,
         on_scorer_provider_success: Callable[[], Awaitable[None]] | None = None,
+        holdout_attempt: tuple[int, str] | None = None,
+        validate_holdout_lease: Callable[[], bool] | None = None,
+        validate_holdout_access: Callable[[str], Awaitable[None]] | None = None,
         before_finalize: Callable[[], Awaitable[bool]] | None = None,
         before_completion: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         on_completion_applied: Callable[[], None] | None = None,
@@ -871,11 +855,34 @@ class OptimizationEngine:
         if not test_case_ids:
             raise ValueError("Optimization requires at least one test case")
 
-        # Update status
-        started_optimization = self._update_optimization_status(
-            optimization_id,
-            "running",
-        )
+        holdout_state = None
+        if strategy == "bootstrap" and callable(getattr(self.db, "get_bootstrap_state", None)):
+            holdout_state = self.db.get_bootstrap_state(optimization_id)
+        measured = isinstance(holdout_state, dict)
+        lease = None
+        metrics = optimization.get("final_metrics")
+        held = metrics.get("held_out") if isinstance(metrics, dict) else None
+        expected = held.get("protocol") if isinstance(held, dict) else None
+        if measured or expected in ("studio_ablation_v1", "bootstrap_holdout_v1"):
+            protocol = ((holdout_state or {}).get("snapshot") or {}).get("protocol")
+            if (
+                not isinstance(holdout_state, dict)
+                or protocol != expected
+                or protocol not in ("studio_ablation_v1", "bootstrap_holdout_v1")
+                or (protocol == "studio_ablation_v1") != (holdout_state.get("version") == 1)
+            ):
+                raise ValueError("Missing or invalid held-out checkpoint")
+            if holdout_attempt is None or validate_holdout_lease is None:
+                raise ValueError("Held-out bootstrap requires an active Jobs lease")
+            lease = (holdout_attempt, validate_holdout_lease)
+
+        def transition():
+            if lease is not None:
+                return self.db.bootstrap.worker_transition(optimization_id, lease[1])
+            return nullcontext()
+
+        with transition():
+            started_optimization = self._update_optimization_status(optimization_id, "running")
         if not isinstance(started_optimization, dict):
             # Compatibility for legacy database doubles/adapters that predate
             # the status method's authoritative-row return contract.
@@ -902,6 +909,31 @@ class OptimizationEngine:
                     on_provider_success=on_provider_success,
                 )
 
+            elif lease is not None:
+                attempt, validate = lease
+                execute_holdout: Callable[..., Awaitable[dict]]
+                if protocol == "studio_ablation_v1":
+                    from .ablation_worker import run_ablation
+
+                    execute_holdout = run_ablation
+                elif protocol == "bootstrap_holdout_v1":
+                    from .held_out_worker import run_held_out
+
+                    execute_holdout = run_held_out
+                else:
+                    raise ValueError("Unsupported held-out protocol")
+
+                results = await execute_holdout(
+                    self.db,
+                    optimization_id,
+                    attempt=attempt[0],
+                    lease=attempt[1],
+                    validate_lease=validate,
+                    validate_access=validate_holdout_access,
+                    model_config=model_config,
+                    provider_credentials=provider_credentials,
+                    on_provider_success=on_provider_success,
+                )
             elif strategy == "bootstrap":
                 results = await self.bootstrap.optimize(
                     prompt_id=optimization["initial_prompt_id"],
@@ -962,15 +994,31 @@ class OptimizationEngine:
                     "Cancelled by Jobs runtime",
                 ) or self._get_optimization(optimization_id) or {}
             if str(latest.get("status") or "").lower() == "cancelled":
+                if measured:
+                    return self._terminal_optimization_result(optimization_id, latest)
                 self._update_cancelled_optimization_results(optimization_id, results)
             else:
                 if before_completion is not None:
                     await before_completion(results)
-                # Update optimization with results
-                completion_applied = self._update_optimization_results(
-                    optimization_id,
-                    results,
-                )
+                if isinstance(holdout_state, dict) and validate_holdout_access is not None:
+                    await validate_holdout_access(holdout_state["snapshot"]["actor"])
+                with transition():
+                    if lease is not None and protocol == "studio_ablation_v1":
+                        from .ablation_worker import publish
+
+                        saved = self.db.get_bootstrap_state(optimization_id)
+                        if saved is None:
+                            raise ValueError("Missing held-out checkpoint at publication")
+                        if saved["status"] != "running":
+                            return self._terminal_optimization_result(
+                                optimization_id, self._get_optimization(optimization_id) or {}
+                            )
+                        results = publish(self.db, saved, *lease)
+                    completion_applied = self._update_optimization_results(optimization_id, results)
+                if measured and not completion_applied:
+                    # A terminal transition can win while access is being rechecked.
+                    persisted = self._get_optimization(optimization_id) or {}
+                    return self._terminal_optimization_result(optimization_id, persisted)
                 if completion_applied and on_completion_applied is not None:
                     on_completion_applied()
                 if (
@@ -989,11 +1037,8 @@ class OptimizationEngine:
         except Exception as e:
             logger.error("Optimization failed; error_type={}", type(e).__name__)
             if manage_failure_status:
-                self._update_optimization_status(
-                    optimization_id,
-                    "failed",
-                    str(e),
-                )
+                with transition():
+                    self._update_optimization_status(optimization_id, "failed", str(e))
             raise
 
     def _get_optimization(self, optimization_id: int) -> Optional[dict[str, Any]]:
@@ -1044,7 +1089,9 @@ class OptimizationEngine:
             "iterations_completed": results.get("iterations", 1),
             "initial_metrics": {"score": results.get("initial_score", 0)},
             "final_metrics": final_metrics,
-            "improvement_percentage": results.get("improvement", 0) * 100,
+            "improvement_percentage": None
+            if results.get("improvement", 0) is None
+            else results.get("improvement", 0) * 100,
             "total_tokens": results.get("total_tokens"),
             "total_cost": results.get("total_cost"),
         }

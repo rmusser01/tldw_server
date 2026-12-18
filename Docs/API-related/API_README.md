@@ -146,6 +146,10 @@ See: [Chatbook API Documentation](Chatbook_API_Documentation.md)
 
 See: [Reminder Tasks and Notifications API](Reminder_Notifications_API.md)
 
+#### Personal collections
+
+Create, edit, reorder, archive and restore named personal collections at `/api/v1/personal-collections`. A Chatbook device can enroll independently to exchange these records. [Personal Collections API](Personal_Collections_API.md)
+
 #### Collections Feeds - `/api/v1/collections/feeds`
 
 Collections Feeds wraps Watchlists sources/jobs to ingest RSS/Atom into Collections items with `origin="feed"`.

@@ -10,7 +10,7 @@ Capabilities:
 
 Configuration (Config_Files/config.txt under [STT-Settings]):
 - custom_vocab_terms_file: path to a text/JSON file of terms (one per line or JSON list)
-- custom_vocab_replacements_file: path to a JSON object mapping misheard->correct
+- custom_vocab_replacements_file: JSON object or lines of misheard=correct or misheard,correct
 - custom_vocab_initial_prompt_enable: True/False (default True)
 - custom_vocab_postprocess_enable: True/False (default True)
 - custom_vocab_prompt_template: Optional template string with "{terms}" placeholder
@@ -19,13 +19,17 @@ Configuration (Config_Files/config.txt under [STT-Settings]):
 Notes:
 - initial_prompt affects only faster-whisper; Nemo/Parakeet/Canary are post-processed.
 - Replacements are applied conservatively with whole-word regex where possible.
+- Each process caches up to eight file snapshots and eight matching rule sets.
+  Edits and atomic replacements are detected via file metadata on each lookup.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 
 from loguru import logger
 
@@ -84,37 +88,66 @@ def _load_terms_from_file(path: Path) -> list[str]:
     return []
 
 
-def _load_replacements_from_file(path: Path) -> dict[str, str]:
-    if not path.exists():
-        return {}
-    # JSON dict expected; tolerate JSON lines of pairs
-    data = _read_json(path)
-    if isinstance(data, dict):
-        # Ensure string->string
-        out: dict[str, str] = {}
-        for k, v in data.items():
-            try:
-                ks = str(k)
-                vs = str(v)
-                if ks and vs:
-                    out[ks] = vs
-            except Exception:
-                continue
-        return out
-    # Fallback: each non-empty line as "misheard=correct" or "misheard,correct"
+_snapshot_lock = Lock()
+
+
+@lru_cache(maxsize=8)
+def _read_replacement_snapshot(path: Path, _identity: tuple[int, ...]) -> dict[str, str]:
+    """Decode a file once per version. Only return copies to callers."""
+    content = path.read_text(encoding="utf-8")
+    if content.lstrip().startswith("{"):
+        try:
+            data = json.loads(content)
+        except json.JSONDecodeError:
+            # A literal replacement key may itself start with a brace.
+            data = None
+        if isinstance(data, dict):
+            return {key: str(value) for key, value in data.items() if key and value != ""}
+
     items: dict[str, str] = {}
-    for ln in _read_text_lines(path):
-        if "=" in ln:
-            a, b = ln.split("=", 1)
-        elif "," in ln:
-            a, b = ln.split(",", 1)
+    for line in content.splitlines():
+        if "=" in line:
+            wrong, correct = line.split("=", 1)
+        elif "," in line:
+            wrong, correct = line.split(",", 1)
         else:
             continue
-        a = a.strip()
-        b = b.strip()
-        if a and b:
-            items[a] = b
+        wrong, correct = wrong.strip(), correct.strip()
+        if wrong and correct:
+            items[wrong] = correct
+    if not items and content.strip():
+        logger.warning("No valid custom vocabulary replacements found")
     return items
+
+
+def _load_replacements_from_file(path: Path) -> dict[str, str]:
+    """Check freshness for each segment without caching missing or unreadable files."""
+    path = path.absolute()
+    try:
+        # lru_cache alone allows concurrent first callers to read the same file.
+        with _snapshot_lock:
+            stat = path.stat()
+            identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            snapshot = _read_replacement_snapshot(path, identity)
+        return snapshot.copy()
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as exc:
+        logger.warning("Custom vocabulary replacements unavailable ({})", type(exc).__name__)
+        return {}
+
+
+@lru_cache(maxsize=8)
+def _replacement_rules(
+    pairs: tuple[tuple[str, str], ...], case_sensitive: bool
+) -> tuple[tuple[re.Pattern[str], str, str], ...]:
+    """Compile ordered whole-word rules, preserving exact-case acronym exemptions."""
+    flags = 0 if case_sensitive else re.IGNORECASE
+    return tuple(
+        (re.compile(r"\b" + re.escape(wrong) + r"\b", flags), wrong, correct)
+        for wrong, correct in pairs
+        if wrong and not (case_sensitive and wrong.isupper())
+    )
 
 
 def _cfg_section() -> dict[str, object]:
@@ -192,21 +225,10 @@ def apply_replacements(text: str) -> str:
     if not repl:
         return text
     case_sensitive = _as_bool(cfg.get("custom_vocab_case_sensitive"), False)
-    flags = 0 if case_sensitive else re.IGNORECASE
     out = text
-    for wrong, correct in repl.items():
-        if not wrong:
-            continue
-        # Heuristic: in case-sensitive mode, avoid altering ALL-CAPS tokens which
-        # are commonly acronyms (e.g., IOT). Tests expect such tokens to remain
-        # untouched when case sensitivity is enabled.
-        if case_sensitive and wrong.isupper():
-            # Skip ALL-CAPS entries when matching exactly
-            continue
-        # Word-boundary pattern; allow phrases with spaces/hyphens
-        pattern = r"\b" + re.escape(wrong) + r"\b"
+    for pattern, wrong, correct in _replacement_rules(tuple(repl.items()), case_sensitive):
         try:
-            out = re.sub(pattern, correct, out, flags=flags)
+            out = pattern.sub(correct, out)
         except re.error:
             # Fallback to simple replace
             out = out.replace(wrong, correct)

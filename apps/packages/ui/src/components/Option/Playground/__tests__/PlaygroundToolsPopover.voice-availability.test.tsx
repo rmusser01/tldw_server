@@ -89,6 +89,48 @@ vi.mock("@/components/Common/Button", () => ({
   )
 }))
 
+const baseProps = (): React.ComponentProps<typeof PlaygroundToolsPopover> => ({
+  toolsPopoverOpen: true,
+  onToolsPopoverChange: vi.fn(),
+  isProMode: false,
+  onOpenImageGenerate: vi.fn(),
+  useOCR: false,
+  onUseOCRChange: vi.fn(),
+  hasWebSearch: true,
+  onNavigateWebSearchSettings: vi.fn(),
+  advancedToolsExpanded: false,
+  onAdvancedToolsExpandedChange: vi.fn(),
+  allowExternalImages: false,
+  onAllowExternalImagesChange: vi.fn(),
+  showMoodBadge: false,
+  onShowMoodBadgeChange: vi.fn(),
+  showMoodConfidence: false,
+  onShowMoodConfidenceChange: vi.fn(),
+  onOpenRawRequest: vi.fn(),
+  voiceChatAvailable: true,
+  voiceChatEnabled: false,
+  voiceChatState: "idle",
+  voiceChatStatusLabel: "Voice chat",
+  onVoiceChatToggle: vi.fn(),
+  isSending: false,
+  voiceChatSettingsFields: null,
+  imageProviderControl: null,
+  historyLength: 0,
+  onClearContext: vi.fn(),
+  t: (key: string, fallback?: string) => fallback || key
+})
+
+describe("PlaygroundToolsPopover web search", () => {
+  it("keeps only the web search settings link in More tools", () => {
+    const props = baseProps()
+    render(<PlaygroundToolsPopover {...props} />)
+    expect(screen.queryByText("Simple search mode")).toBeNull()
+    expect(screen.queryByText("Default on for new chats")).toBeNull()
+    screen.getByRole("button", { name: /Open web search settings/ }).click()
+    expect(props.onNavigateWebSearchSettings).toHaveBeenCalledOnce()
+  })
+})
+
 describe("PlaygroundToolsPopover voice availability", () => {
   it("keeps the voice control visible but uses the shared unavailable reason", () => {
     const reason = "This server does not advertise voice conversation streaming."
@@ -100,10 +142,6 @@ describe("PlaygroundToolsPopover voice availability", () => {
       useOCR: false,
       onUseOCRChange: vi.fn(),
       hasWebSearch: false,
-      simpleInternetSearch: false,
-      onSimpleInternetSearchChange: vi.fn(),
-      defaultInternetSearchOn: false,
-      onDefaultInternetSearchOnChange: vi.fn(),
       onNavigateWebSearchSettings: vi.fn(),
       advancedToolsExpanded: true,
       onAdvancedToolsExpandedChange: vi.fn(),
@@ -138,6 +176,16 @@ describe("PlaygroundToolsPopover voice availability", () => {
       name: "Voice settings"
     })
 
+    expect(screen.getByText("Images")).toHaveClass("text-label")
+    expect(screen.getByText("Web search")).toHaveClass("text-label")
+    expect(screen.getByRole("button", { name: "Advanced" })).toHaveClass("text-label")
+    expect(voiceSettingsButton.closest(".text-body")).toBeInTheDocument()
+    expect(
+      screen.getByText("Web search is unavailable on this server.")
+    ).toHaveClass("text-caption")
+    expect(
+      screen.getByTestId("voice-settings-fields").closest(".text-caption")
+    ).toBeInTheDocument()
     expect(voiceSettingsButton).toBeDisabled()
     expect(screen.getByTestId("voice-tooltip")).toHaveAttribute(
       "data-title",

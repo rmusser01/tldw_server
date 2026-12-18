@@ -62,6 +62,8 @@ export interface LatestBriefingProps {
     options?: RetryOptions
   ) => void
   onRegenerate: (runId: number, stage: WatchlistBriefingRetryStage) => void
+  startingRun?: boolean
+  pendingStage?: WatchlistBriefingRetryStage | null
   onTestNow: (jobId?: number) => void
   onViewReports: () => void
   onReviewDeliverySettings: (jobId: number) => void
@@ -269,6 +271,8 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
   onInspectRun,
   onRetryStage,
   onRegenerate,
+  startingRun = false,
+  pendingStage = null,
   onTestNow,
   onViewReports,
   onReviewDeliverySettings
@@ -432,7 +436,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                 : t("watchlists:overview.firstBriefing.help", "Choose feeds, a schedule and a format to get your first briefing.")}
           </p>
           <div className="flex flex-col gap-2 sm:flex-row">
-            <Button type="primary" className={ACTION_CLASS} onClick={() => onTestNow(emptyJobId)}>
+            <Button type="primary" className={ACTION_CLASS} loading={startingRun} disabled={startingRun} aria-busy={startingRun} onClick={() => onTestNow(emptyJobId)}>
               {emptyJobId
                 ? t("watchlists:overview.latest.actions.testNow", "Run now")
                 : t("watchlists:overview.pipelineSetup.open", "Set up briefing")}
@@ -663,6 +667,9 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           block
           className="min-h-11 justify-start whitespace-normal text-start"
           icon={<RotateCcw className="h-4 w-4" aria-hidden />}
+          disabled={startingRun || !!pendingStage}
+          loading={pendingStage === "generate_audio"}
+          aria-busy={pendingStage === "generate_audio"}
           aria-label={t("watchlists:overview.latest.actions.regenerateAudioAria", "Regenerate {{style}} {{noun}} audio for {{name}}", { style: speakerStyle, noun: outcomeNoun, name: objectName })}
           onClick={() => {
             setMoreActionsOpen(false)
@@ -956,6 +963,9 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                         aria-label={unknown
                           ? t("watchlists:overview.latest.delivery.retryUnknownAria", "Review and retry {{adapter}} delivery for {{name}}", { adapter, name: objectName })
                           : t("watchlists:overview.latest.delivery.retryAria", "Retry {{adapter}} delivery for {{name}}", { adapter, name: objectName })}
+                        disabled={startingRun || !!pendingStage}
+                        loading={pendingStage === stageName}
+                        aria-busy={pendingStage === stageName}
                         onClick={(event) => retryDelivery(stageName, adapter, outcome, event.currentTarget)}
                       >
                         {unknown ? t("watchlists:overview.latest.delivery.reviewRetry", "Review and retry") : t("watchlists:overview.latest.actions.retry", "Retry")}
@@ -1024,6 +1034,9 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                 "Retry {{stage}} for {{name}}",
                 { stage: retryStageLabel(stageName, t), name: objectName }
               )}
+              disabled={startingRun || !!pendingStage}
+              loading={pendingStage === stageName}
+              aria-busy={pendingStage === stageName}
               onClick={() => onRetryStage(projection.run_id, stageName)}
             >
               {t("watchlists:overview.latest.actions.retryStage", "Retry {{stage}}", {
@@ -1035,6 +1048,9 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
             <Button
               className={`flex-1 ${ACTION_CLASS}`}
               aria-label={`${t("watchlists:overview.latest.actions.testNow", "Run now")}: ${objectName}`}
+              loading={startingRun}
+              disabled={startingRun || !!pendingStage}
+              aria-busy={startingRun}
               onClick={() => onTestNow(projection.job_id)}
             >
               {t("watchlists:overview.latest.actions.testNow", "Run now")}
@@ -1092,7 +1108,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           key="retry"
           type="primary"
           danger
-          disabled={!deliveryReviewed}
+          disabled={!deliveryReviewed || startingRun || !!pendingStage}
           aria-label={t(
             "watchlists:overview.latest.delivery.confirmRetryAria",
             "Retry {{adapter}} delivery",

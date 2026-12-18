@@ -1,13 +1,7 @@
 import { createWithEqualityFn } from "zustand/traditional"
 import { browser } from "wxt/browser"
 
-import type { TldwConfig } from "@/services/tldw/TldwApiClient"
-
-// Loaded on first use rather than statically imported. This module is reachable
-// from _app, and a static import here pulled TldwApiClient -- and every API domain
-// module it re-exports -- into the shared bundle that every page downloads.
-const getTldwClient = async () =>
-  (await import("@/services/tldw/TldwApiClient")).tldwClient
+import { tldwConfigService, type TldwConfig } from "@/services/tldw/config-service"
 import { getStoredTldwServerURL } from "@/services/tldw-server-url"
 import { apiSend } from "@/services/api-send"
 import { connectionAuthoritiesMatch } from "@/services/chat-surface-scope"
@@ -21,6 +15,7 @@ import {
 } from "@/services/tldw/browser-networking"
 import { getRuntimeSingleUserApiKeyOverride, isCookieSessionConfigInvalidated } from "@/services/tldw/runtime-auth-override"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
+import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
 import { resolveBrowserRequestTransport } from "@/services/tldw/request-core"
 import { isPlaceholderApiKey } from "@/utils/api-key"
 import {
@@ -36,6 +31,7 @@ import { CONNECTED_THROTTLE_MS } from "@/config/connection-timing"
 // See New-Views-PRD.md §5.1.x / §10.1 (20 seconds).
 export const CONNECTION_TIMEOUT_MS = 20_000
 const HEALTH_LIVENESS_PATH = "/api/v1/health/live"
+const RAG_HEALTH_PATH = "/api/v1/rag/health"
 const CONNECTED_FAILURE_THRESHOLD = 3
 const KNOWLEDGE_RECHECK_INTERVAL_MS = 5 * 60_000
 
@@ -252,7 +248,7 @@ const setUserPersonaFlag = async (persona: UserPersona): Promise<void> => {
 
 const ensurePlaceholderConfig = async (): Promise<string | null> => {
   try {
-    const cfg = await (await getTldwClient()).getConfig()
+    const cfg = await tldwConfigService.getConfig()
     if (cfg?.serverUrl) return cfg.serverUrl
   } catch {
     // ignore missing config
@@ -260,7 +256,7 @@ const ensurePlaceholderConfig = async (): Promise<string | null> => {
 
   const placeholderUrl = "http://127.0.0.1:0"
   try {
-    await (await getTldwClient()).updateConfig({
+    await tldwConfigService.updateConfig({
       serverUrl: placeholderUrl,
       authMode: "single-user",
       apiKey: "test-bypass"
@@ -431,6 +427,17 @@ const probeServerLiveness = async (
   }
 }
 
+// Knowledge-index health, read through the store's own transport seam rather than the API
+// client: one endpoint is not a reason to load every API domain. Throws on a non-OK reply,
+// as the client method this replaced did.
+const fetchRagHealth = async (): Promise<unknown> => {
+  const response = await apiSend({ path: RAG_HEALTH_PATH, method: "GET" })
+  if (!response.ok) {
+    throw new Error(response.error || `Request failed: ${response.status}`)
+  }
+  return response.data
+}
+
 const NETWORK_BLOCK_PATTERNS = [
   /networkerror when attempting to fetch resource/i,
   /failed to fetch/i,
@@ -446,7 +453,7 @@ type ConnectionStore = {
   enableOfflineBypass: () => Promise<void>
   disableOfflineBypass: () => Promise<void>
   beginOnboarding: () => Promise<void>
-  restartOnboarding: () => Promise<void>
+  restartOnboarding: () => Promise<void | "speech-preferences-not-cleared">
   setConfigPartial: (config: Partial<TldwConfig>) => Promise<void>
   testConnectionFromOnboarding: () => Promise<void>
   setDemoMode: () => void
@@ -478,7 +485,7 @@ const initialState: ConnectionState = {
 
 const getPersistedServerUrl = async (): Promise<string | null> => {
   try {
-    const cfg = await (await getTldwClient()).getConfig()
+    const cfg = await tldwConfigService.getConfig()
     const quickstartWebUiServerUrl = getQuickstartWebUiServerUrl()
     if (quickstartWebUiServerUrl) {
       return quickstartWebUiServerUrl
@@ -696,10 +703,9 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
       }))
 
       try {
-        const client = await getTldwClient()
-        await client.initialize()
+        await tldwConfigService.initialize()
         if (!isCurrent()) return
-        let cfg = await client.getConfig()
+        let cfg = await tldwConfigService.getConfig()
         if (!isCurrent()) return
         // Check the original binding before quickstart normalizes serverUrl.
         // Foreign-origin cookie metadata must never become local authority.
@@ -714,7 +720,7 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
           cfg.serverUrl !== quickstartWebUiServerUrl &&
           (cfg?.authSource !== "cookie-session" || hasCookieSessionAuth || hasSingleUserApiKey(cfg))
         ) {
-          await (await getTldwClient()).updateConfig({ serverUrl: quickstartWebUiServerUrl })
+          await tldwConfigService.updateConfig({ serverUrl: quickstartWebUiServerUrl })
           if (!isCurrent()) return await get().checkOnce({ force: true })
           cfg = {
             ...(cfg || {}),
@@ -731,9 +737,9 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
             const storedUrl = await getStoredTldwServerURL()
             if (storedUrl) {
               if (cfg) {
-                await client.updateConfig({ serverUrl: storedUrl })
+                await tldwConfigService.updateConfig({ serverUrl: storedUrl })
                 if (!isCurrent()) return await get().checkOnce({ force: true })
-                cfg = await client.getConfig()
+                cfg = await tldwConfigService.getConfig()
               }
               serverUrl = cfg?.serverUrl ?? storedUrl
             }
@@ -854,7 +860,7 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
           if (!isCurrent()) return
           if (probeOk) {
             if (!quickstartWebUiServerUrl) {
-              await (await getTldwClient()).updateConfig({ serverUrl: fallbackServerUrl })
+              await tldwConfigService.updateConfig({ serverUrl: fallbackServerUrl })
               if (!isCurrent()) return await get().checkOnce({ force: true })
               serverUrl = fallbackServerUrl
               cfg = {
@@ -898,7 +904,7 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
           try {
             // Add timeout to RAG health check to prevent hanging
             // Increased from 5s to 15s to avoid false "offline" status when RAG is slow but working
-            const ragPromise = (await getTldwClient()).ragHealth()
+            const ragPromise = fetchRagHealth()
             const ragTimeout = new Promise<null>((resolve) =>
               setTimeout(() => resolve(null), 15000)
             )
@@ -1041,7 +1047,7 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
       prev.mode === "demo" || prev.offlineBypass === true
     let config: TldwConfig | null = null
     try {
-      config = await (await getTldwClient()).getConfig()
+      config = await tldwConfigService.getConfig()
     } catch {
       // ignore config lookup failures and fall back to current state
     }
@@ -1091,8 +1097,22 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
 
   async restartOnboarding() {
     invalidateConnectionAuthority()
+    const revision = getAuthConnectionRevision()
     const prev = get().state
-    await (await getTldwClient()).clearManualSingleUserCredentials()
+    const { captureTtsPreferenceScope, removeCurrentTtsBackendPreferences } =
+      await import("@/services/settings/tts-backend-preferences")
+    const outgoing = await captureTtsPreferenceScope().catch(() => null)
+    if (revision !== getAuthConnectionRevision()) return
+    const speechCleanupSucceeded = outgoing
+      ? await removeCurrentTtsBackendPreferences(outgoing).then(() => true, () => false)
+      : false
+    const ownerUnverified = speechCleanupSucceeded && !outgoing?.[1] &&
+      !isHostedTldwDeployment() && (await tldwConfigService.getConfig().catch(() => undefined)) !== null
+    if (revision !== getAuthConnectionRevision()) return
+    await tldwConfigService.clearManualSingleUserCredentials()
+    if (typeof window !== "undefined" && revision === getAuthConnectionRevision()) {
+      window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed", { detail: { kind: "onboarding-reset" } }))
+    }
     await setFirstRunCompleteFlag(false)
     set({
       state: {
@@ -1113,15 +1133,15 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
         knowledgeError: null
       }
     })
+    if (!speechCleanupSucceeded || ownerUnverified) return "speech-preferences-not-cleared"
   },
 
   async setConfigPartial(config: Partial<TldwConfig>) {
-    const client = await getTldwClient()
-    const previous = await client.getConfig()
+    const previous = await tldwConfigService.getConfig()
     if (!connectionAuthoritiesMatch(previous, { ...previous, ...config })) {
       invalidateConnectionAuthority()
     }
-    await client.updateConfig(config)
+    await tldwConfigService.updateConfig(config)
     const prev = get().state
 
     let nextStep: ConnectionState["configStep"] = prev.configStep
@@ -1264,7 +1284,7 @@ if (typeof window !== "undefined") {
   let refreshSessionCheckGeneration = 0
   const checkRefreshSessionInvalidation = async () => {
     const generation = ++refreshSessionCheckGeneration
-    const config = await (await getTldwClient()).getConfig()
+    const config = await tldwConfigService.getConfig()
     if (generation === refreshSessionCheckGeneration && !isHostedTldwDeployment() &&
       config?.authMode === "multi-user" && !config.accessToken && !config.refreshToken &&
       config.authSource !== "cookie-session") {
@@ -1325,12 +1345,12 @@ if (typeof window !== "undefined") {
   })
 
   // Expose for Playwright tests and debugging only.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_useConnectionStore = useConnectionStore
 
   // Optional helper so tests can derive the UX state from a raw
   // ConnectionState snapshot without re‑implementing the logic.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_deriveUx = (state: any) => {
     try {
       return deriveConnectionUxState(state as ConnectionState)
@@ -1340,7 +1360,7 @@ if (typeof window !== "undefined") {
   }
 
   // Allow tests to flip the offline bypass without rebuilding the extension.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_enableOfflineBypass = async () => {
     try {
       await useConnectionStore.getState().enableOfflineBypass()
@@ -1350,7 +1370,7 @@ if (typeof window !== "undefined") {
     }
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_disableOfflineBypass = async () => {
     try {
       await useConnectionStore.getState().disableOfflineBypass()
@@ -1361,7 +1381,7 @@ if (typeof window !== "undefined") {
   }
 
   // Allow tests to force the unconfigured/waiting state without network calls.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_forceUnconfigured = async () => {
     try {
       if (typeof chrome !== "undefined" && chrome?.storage?.local) {

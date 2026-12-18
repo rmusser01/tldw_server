@@ -13,11 +13,11 @@ from tldw_Server_API.app.core.AuthNZ.auth_governor import get_auth_governor
 from tldw_Server_API.app.core.AuthNZ.bearer_only_ingress import bearer_only_ingress_path
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import resolve_client_ip
 from tldw_Server_API.app.core.AuthNZ.key_resolution import resolve_api_key_by_hash
-from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings, get_settings_generation
 from tldw_Server_API.app.core.AuthNZ.virtual_keys import get_key_limits
 from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import allowlist_has_model
 from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.core.Usage.llm_budget_admission import budget_principal, record_budget_admission
 
 _LLM_BUDGET_PARSE_EXCEPTIONS = (TypeError, ValueError, UnicodeError, json.JSONDecodeError)
 _LLM_BUDGET_NONCRITICAL_EXCEPTIONS = (
@@ -261,6 +261,7 @@ class LLMBudgetMiddleware(BaseHTTPMiddleware):
         if not limits.get('is_virtual'):
             if _mw_debug:
                 logger.debug(f"LLM budget: key {key_id} not virtual; skipping")
+            record_budget_admission(request, budget_principal(request, int(key_id)), int(key_id))
             return await call_next(request)
 
         # Endpoint allowlist enforcement
@@ -322,46 +323,9 @@ class LLMBudgetMiddleware(BaseHTTPMiddleware):
 
         # Budget enforcement
         try:
-            principal: AuthPrincipal | None = None
-            existing_ctx = getattr(request.state, "auth", None)
-            if isinstance(existing_ctx, AuthContext):
-                principal = existing_ctx.principal
-            if principal is None:
-                user_id_value = getattr(request.state, "user_id", None)
-                try:
-                    user_id_int = int(user_id_value) if user_id_value is not None else None
-                except (TypeError, ValueError):
-                    user_id_int = None
-                org_ids: list[int] = []
-                team_ids: list[int] = []
-                try:
-                    raw_org_ids = getattr(request.state, "org_ids", None)
-                    if isinstance(raw_org_ids, (list, tuple)):
-                        org_ids = [int(o) for o in raw_org_ids if o is not None]
-                except (TypeError, ValueError):
-                    org_ids = []
-                try:
-                    raw_team_ids = getattr(request.state, "team_ids", None)
-                    if isinstance(raw_team_ids, (list, tuple)):
-                        team_ids = [int(t) for t in raw_team_ids if t is not None]
-                except (TypeError, ValueError):
-                    team_ids = []
-                principal = AuthPrincipal(
-                    kind="api_key",
-                    user_id=user_id_int,
-                    api_key_id=int(key_id),
-                    subject=None,
-                    token_type="api_key",
-                    jti=None,
-                    roles=[],
-                    permissions=[],
-                    is_admin=False,
-                    org_ids=org_ids,
-                    team_ids=team_ids,
-                )
-
+            principal = budget_principal(request, int(key_id))
             auth_gov = await get_auth_governor()
-            result = await auth_gov.check_llm_budget_for_api_key(principal, int(key_id))
+            result = await auth_gov.check_llm_budget_for_api_key(principal, int(key_id), limits=limits)
             limits = result.get("limits") or {}
             if _mw_debug:
                 subset = {
@@ -380,6 +344,8 @@ class LLMBudgetMiddleware(BaseHTTPMiddleware):
                     "message": "Virtual key budget exceeded",
                     "details": result,
                 }, status_code=402)
+            if result.get("over") is False:
+                record_budget_admission(request, principal, int(key_id))
         except _LLM_BUDGET_NONCRITICAL_EXCEPTIONS:
             # Fail-closed: if we cannot evaluate the budget, do NOT allow the request.
             # Log with full exception details for operational visibility.

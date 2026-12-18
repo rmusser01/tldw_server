@@ -389,6 +389,8 @@ describe("useNotesGraphWorkspace", () => {
           ],
           null,
           null,
+          null,
+          // The Updated window (#3558).
           null
         ])
       }
@@ -459,6 +461,7 @@ describe("useNotesGraphWorkspace", () => {
           "tag_membership",
           "source_membership"
         ],
+        null,
         null,
         null,
         null
@@ -1263,6 +1266,7 @@ describe("useNotesGraphWorkspace", () => {
               [...ordinaryEdgeTypes, "semantic"],
               0.75,
               10,
+              null,
               null
             ])
         )

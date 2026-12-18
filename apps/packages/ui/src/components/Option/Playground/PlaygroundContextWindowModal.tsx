@@ -38,6 +38,8 @@ export interface PlaygroundContextWindowModalProps {
   onTrimLargestContextContributor: () => void
 
   // Session insights
+  /** Opens Session insights from the context window (the readouts used to be the way in). */
+  onOpenSessionInsights?: () => void
   sessionInsightsOpen: boolean
   onCloseSessionInsights: () => void
   sessionInsights: any
@@ -75,6 +77,7 @@ export const PlaygroundContextWindowModal: React.FC<PlaygroundContextWindowModal
       onCreateSummaryCheckpoint,
       onReviewCharacterContext,
       onTrimLargestContextContributor,
+      onOpenSessionInsights,
       sessionInsightsOpen,
       onCloseSessionInsights,
       sessionInsights,
@@ -113,7 +116,15 @@ export const PlaygroundContextWindowModal: React.FC<PlaygroundContextWindowModal
           }
         >
           <div className="space-y-3">
-            <p className="text-sm text-text-muted">
+            {onOpenSessionInsights ? (
+              <button
+                type="button"
+                onClick={onOpenSessionInsights}
+                className="text-sm text-primary underline underline-offset-2">
+                {t("playground:insights.modalTitle", "Session insights")}
+              </button>
+            ) : null}
+            <p className="text-body text-text-muted">
               {t(
                 "playground:tokens.contextWindowOverrideDescription",
                 "Set a chat-level context window override. Leave empty to use the model default."
@@ -136,7 +147,7 @@ export const PlaygroundContextWindowModal: React.FC<PlaygroundContextWindowModal
                 )
               }}
             />
-            <div className="space-y-1 text-xs text-text-muted">
+            <div className="space-y-1 text-caption text-text-muted">
               <p>
                 {t(
                   "playground:tokens.effectiveContextWindow",

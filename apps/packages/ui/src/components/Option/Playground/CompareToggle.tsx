@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next"
 import { GitCompare, X, Plus, Settings2 } from "lucide-react"
 import { Tooltip, Popover, Select } from "antd"
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
+import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
 
 interface Model {
   model: string
@@ -29,6 +30,10 @@ interface CompareToggleProps {
   onRemoveModel: (modelId: string) => void
   /** Open full compare settings modal */
   onOpenSettings?: () => void
+  /** Bump to open the Add models popover (the model picker's "Compare with another model…"); mounts open from 1. */
+  openAddModelsRequest?: number
+  /** Phones: one "{{count}} models" pill that opens the same popover. */
+  compact?: boolean
 }
 
 export const CompareToggle: React.FC<CompareToggleProps> = ({
@@ -40,10 +45,18 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
   maxModels,
   onAddModel,
   onRemoveModel,
-  onOpenSettings
+  onOpenSettings,
+  openAddModelsRequest = 0,
+  compact = false
 }) => {
   const { t } = useTranslation(["playground", "common"])
-  const [popoverOpen, setPopoverOpen] = React.useState(false)
+  const [popoverOpen, setPopoverOpen] = React.useState(openAddModelsRequest > 0)
+  const handledRequestRef = React.useRef(openAddModelsRequest)
+  React.useEffect(() => {
+    if (openAddModelsRequest === handledRequestRef.current) return
+    handledRequestRef.current = openAddModelsRequest
+    if (openAddModelsRequest > 0) setPopoverOpen(true)
+  }, [openAddModelsRequest])
 
   if (!featureEnabled) {
     return null
@@ -65,12 +78,12 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
   )
 
   const popoverContent = (
-    <div className="w-64 space-y-3">
+    <div className="w-64 space-y-3 text-caption">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-medium text-text">
+        <span className="font-medium text-text">
           {t("playground:compare.selectedModels", "Selected models")}
         </span>
-        <span className="text-[10px] text-text-muted">
+        <span className="text-text-muted">
           {selectedModels.length}/{maxModels}
         </span>
       </div>
@@ -87,7 +100,7 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
                 provider={getModelProvider(modelId)}
                 className="h-4 w-4 flex-shrink-0 text-text-subtle"
               />
-              <span className="truncate text-xs text-text">
+              <span className="truncate text-text">
                 {getModelLabel(modelId)}
               </span>
             </div>
@@ -104,7 +117,7 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
         ))}
 
         {selectedModels.length === 0 && (
-          <div className="rounded-md border border-dashed border-border px-3 py-2 text-center text-xs text-text-muted">
+          <div className="rounded-md border border-dashed border-border px-3 py-2 text-center text-text-muted">
             {t("playground:compare.noModelsSelected", "No models selected")}
           </div>
         )}
@@ -133,7 +146,7 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
 
       {/* Max model limit message */}
       {!canAddMore && (
-        <p className="text-[10px] text-text-muted">
+        <p className="text-text-muted">
           {t("playground:compareMaxModels", "You can compare up to {{limit}} models per turn.", { limit: maxModels })}
         </p>
       )}
@@ -146,7 +159,7 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
             setPopoverOpen(false)
             onOpenSettings()
           }}
-          className="flex w-full items-center justify-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs text-text-muted hover:bg-surface2 hover:text-text"
+          className="flex w-full items-center justify-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-text-muted hover:bg-surface2 hover:text-text"
           title={t("playground:compare.moreSettings", "More settings") as string}
         >
           <Settings2 className="h-3.5 w-3.5" />
@@ -156,8 +169,29 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
     </div>
   )
 
+  if (compact && active) {
+    const countLabel = t("playground:compare.modelCount", "{{count}} models", { count: selectedModels.length })
+    return (
+      <Popover
+        content={popoverContent}
+        trigger="click"
+        placement="bottomRight"
+        open={popoverOpen}
+        onOpenChange={setPopoverOpen}>
+        <button
+          type="button"
+          data-testid="compare-compact-pill"
+          aria-label={countLabel}
+          className={`${COMPOSER_TOOLBAR_TOKENS.textControl} border border-primary/50 bg-primary/10 text-primary`}>
+          <GitCompare className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{countLabel}</span>
+        </button>
+      </Popover>
+    )
+  }
+
   return (
-    <div className="inline-flex items-center gap-1">
+    <div className="inline-flex max-w-full flex-wrap items-center gap-1 text-caption">
       {/* Main toggle button */}
       <Tooltip
         title={
@@ -170,7 +204,7 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
           type="button"
           onClick={onToggle}
           aria-pressed={active}
-          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium transition-colors ${
             active
               ? "border-primary bg-primary/10 text-primary"
               : "border-border text-text-muted hover:border-primary/50 hover:text-text"
@@ -179,7 +213,7 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
           <GitCompare className="h-3.5 w-3.5" />
           <span>{t("playground:compare.label", "Compare")}</span>
           {active && selectedModels.length > 0 && (
-            <span className="rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-semibold text-primary-foreground">
+            <span className="rounded-full bg-primary px-1.5 py-0.5 font-semibold text-primary-foreground">
               {selectedModels.length}
             </span>
           )}
@@ -197,29 +231,29 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
         >
           <button
             type="button"
-            className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-1 text-[10px] text-text-muted hover:bg-surface2"
+            className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-border bg-surface px-2 py-1 text-text-muted hover:bg-surface2"
             title={t("playground:compare.selectedModels", "Selected models") as string}
           >
             {selectedModels.slice(0, 2).map((modelId) => (
               <span
                 key={modelId}
-                className="inline-flex items-center gap-1 rounded-full bg-surface2 px-1.5 py-0.5"
+                className="inline-flex min-w-0 items-center gap-1 rounded-full bg-surface2 px-1.5 py-0.5"
               >
                 <ProviderIcons
                   provider={getModelProvider(modelId)}
-                  className="h-3 w-3"
+                  className="h-3 w-3 shrink-0"
                 />
-                <span className="max-w-[100px] truncate text-[9px]">
+                <span className="max-w-[100px] truncate">
                   {getModelLabel(modelId)}
                 </span>
               </span>
             ))}
             {selectedModels.length > 2 && (
-              <span className="text-[9px] text-text-subtle">
+              <span className="shrink-0 text-text-subtle">
                 +{selectedModels.length - 2}
               </span>
             )}
-            <Plus className="h-3 w-3" />
+            <Plus className="h-3 w-3 shrink-0" />
           </button>
         </Popover>
       )}
@@ -235,7 +269,7 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
         >
           <button
             type="button"
-            className="inline-flex items-center gap-1 rounded-full border border-dashed border-primary/50 px-2 py-1 text-[10px] text-primary hover:bg-primary/5"
+            className="inline-flex items-center gap-1 rounded-full border border-dashed border-primary/50 px-2 py-1 text-primary hover:bg-primary/5"
             title={t("playground:compare.addModels", "Add models") as string}
           >
             <Plus className="h-3 w-3" />

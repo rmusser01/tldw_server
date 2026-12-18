@@ -1,6 +1,7 @@
 """HTTP -> Jobs -> actual WorkerSDK -> Media, including retained UUID links."""
 
 import asyncio
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -32,8 +33,9 @@ USE_SHARED_JOBS_POSTGRES = True
 
 
 @pytest.mark.parametrize("filler_count", [1, 199, 200])
-async def test_colliding_embedding_ids_publish_last_source_once_across_reader_batches(
-    recovery_scenario, filler_count, tmp_path, monkeypatch
+@pytest.mark.parametrize("algorithm_version", [1, 2])
+async def test_colliding_embedding_ids_publish_versioned_membership_across_reader_batches(
+    recovery_scenario, filler_count, algorithm_version, tmp_path, monkeypatch
 ):
     s = recovery_scenario
     media, first_claim = seed(s.db, text="Repeated claim")
@@ -57,15 +59,16 @@ async def test_colliding_embedding_ids_publish_last_source_once_across_reader_ba
             "claims_for_42", embedding_function=None, configuration={"hnsw": {"batch_size": 2, "sync_threshold": 2}}
         )
         collection.upsert(ids=list(ids), embeddings=[[1.0, 0.0] for _ in ids])
-    job = s.admit(settings=EMBEDDINGS).job
+    job = s.admit(settings=replace(EMBEDDINGS, algorithm_version=algorithm_version)).job
     await run_worker(s.manager)
     stored = s.manager.get_job(job["id"])
     assert stored["status"] == "completed", (stored["error_code"], stored["last_error"])
-    assert stored["result"]["claims_assigned"] == filler_count + 1
-    assert stored["result"]["claims_skipped"] == 1
+    skipped = 1 if algorithm_version == 1 else 0
+    assert stored["result"]["claims_assigned"] == filler_count + 2 - skipped
+    assert stored["result"]["claims_skipped"] == skipped
     members = s.db.execute_query("SELECT claim_id FROM claim_cluster_membership ORDER BY claim_id").fetchall()
     assert [int(member["claim_id"]) for member in members] == [
-        row.claim_id for row in source.rows if row.claim_id != first_claim
+        row.claim_id for row in source.rows if algorithm_version == 2 or row.claim_id != first_claim
     ]
     assert len(s.inventory()["receipts"]) == 1
 

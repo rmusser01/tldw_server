@@ -61,7 +61,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import (
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.Utils.Utils import sanitize_filename
-from tldw_Server_API.app.services.storage_quota_service import get_storage_service
+from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService, get_storage_service
 
 MAX_GENERATED_FILE_SIZE_BYTES = 10 * 1024 * 1024 * 1024  # 10 GB
 
@@ -186,8 +186,8 @@ async def _preflight_generated_file_write(
     org_id: int | None,
     team_id: int | None,
     check_quota: bool,
-    service: Any = None,
-) -> Any:
+    service: StorageQuotaService | None = None,
+) -> StorageQuotaService:
     """Resolve the storage service and check size/quota before writing bytes."""
     _validate_generated_file_size(file_size_bytes)
     if service is None:
@@ -772,6 +772,13 @@ async def save_and_register_file_export(
     check_quota: bool = True,
 ) -> dict[str, Any]:
     """Save a generated file export and register it for quota tracking."""
+    service = await _preflight_generated_file_write(
+        user_id=user_id,
+        file_size_bytes=len(file_bytes),
+        org_id=org_id,
+        team_id=team_id,
+        check_quota=check_quota,
+    )
     filename = _generate_filename("file_export", file_format)
     category_folder = "file_exports"
     file_path = await _save_file(user_id, file_bytes, category_folder, filename)
@@ -779,7 +786,6 @@ async def save_and_register_file_export(
     relative_path = str(file_path.relative_to(outputs_dir))
     mime_type = content_type or EXPORT_MIME_TYPES.get(file_format.lower(), "application/octet-stream")
 
-    service = await get_storage_service()
     try:
         file_record = await service.register_generated_file(
             user_id=user_id,

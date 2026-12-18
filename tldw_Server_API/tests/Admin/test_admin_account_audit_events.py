@@ -288,7 +288,7 @@ async def test_postgres_admin_metadata_updates_lock_and_reject_concurrent_delete
 
     assert raised.value.status_code == 404
     assert db.fetchrow_queries
-    assert "FOR UPDATE" in db.fetchrow_queries[0].upper()
+    assert "FOR NO KEY UPDATE" in db.fetchrow_queries[0].upper()
     assert emitted == []
 
 

@@ -56,6 +56,22 @@ class JobsQueueStatsRepository:
         rows = self._fetch_all(sql, params)
         return rows[0] if rows else {}
 
+    def count_processing_for_owners(self, *, domain: str, owner_user_ids: set[str]) -> int:
+        """Count processing jobs across queues, bounded below SQLite's bind limit."""
+        owners = list(owner_user_ids)
+        token = "%s" if self._pg else "?"
+        total = 0
+        for start in range(0, len(owners), 500):
+            batch = owners[start:start + 500]
+            bindings = ", ".join([token] * len(batch))
+            # Only driver placeholders are interpolated. All inputs are bound.
+            sql = (
+                f"SELECT COUNT(*) AS active FROM jobs WHERE domain = {token} "  # nosec B608
+                f"AND status = 'processing' AND owner_user_id IN ({bindings})"
+            )
+            total += int(self._fetch_one(sql, [domain, *batch])["active"])
+        return total
+
     def daily_throughput(
         self, *, domain: str | None, queue: str | None, job_type: str | None,
     ) -> dict[str, Any]:
@@ -115,6 +131,20 @@ class JobsQueueStatsRepository:
             f"WHERE {where_sql} GROUP BY job_type, status"
         )
         return self._fetch_all(sql, params)
+
+    def queued_owners_for_types(self, *, domain: str, queue: str, job_types: tuple[str, ...]) -> list[Any]:
+        """Sample owners in claim order after excluding jobs handled by other workers."""
+        if not job_types:
+            return []
+        where, params = self._filters(domain, queue, None)
+        placeholders = ", ".join(["%s" if self._pg else "?"] * len(job_types))
+        rows = self._fetch_all(
+            f"SELECT owner_user_id FROM jobs WHERE {where} AND status='queued' "  # nosec B608 - bound values
+            f"AND owner_user_id IS NOT NULL AND job_type IN ({placeholders}) "
+            "ORDER BY priority ASC, COALESCE(available_at, created_at) ASC, created_at ASC LIMIT 50",
+            [*params, *job_types],
+        )
+        return [row["owner_user_id"] for row in rows]
 
     def avg_processing_seconds(self, *, domain: str, queue: str, owner_user_id: str | None) -> Any:
         """Average ``completed_at - started_at`` in seconds over completed jobs.
