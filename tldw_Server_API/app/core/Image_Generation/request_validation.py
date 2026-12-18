@@ -39,6 +39,11 @@ def effective_inline_max_bytes(config: Any | None = None) -> int:
     return value if value > 0 else DEFAULT_INLINE_MAX_BYTES
 
 
+def effective_max_pixels(config: Any) -> int:
+    """Apply the same positive pixel budget to output and managed input images."""
+    return _positive_int_attr(config, "max_pixels", DEFAULT_MAX_PIXELS)
+
+
 def allowed_extra_params_for_backend(backend: str, config: Any) -> set[str]:
     """Return configured passthrough allowlist keys for an image backend."""
 
@@ -77,7 +82,7 @@ def validate_image_generation_request(
     height = structured.get("height")
     max_width = _positive_int_attr(config, "max_width", DEFAULT_MAX_WIDTH)
     max_height = _positive_int_attr(config, "max_height", DEFAULT_MAX_HEIGHT)
-    max_pixels = _positive_int_attr(config, "max_pixels", DEFAULT_MAX_PIXELS)
+    max_pixels = effective_max_pixels(config)
 
     width_ok = _validate_int_bound(issues, width, path="width", max_value=max_width)
     height_ok = _validate_int_bound(issues, height, path="height", max_value=max_height)
