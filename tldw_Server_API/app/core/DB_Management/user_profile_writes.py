@@ -160,3 +160,19 @@ async def email_recently_released_by_another_user(
         (user_id, *addresses),
     )
     return await cursor.fetchone() is not None
+
+
+async def clear_required_password_change(connection: Any, user_id: int, *, is_postgres: bool) -> None:
+    """Remove only the requirement on the same locked row as the password replacement."""
+    if is_postgres:
+        result = await connection.execute(
+            "UPDATE users SET metadata = metadata - 'force_password_change' WHERE id = $1", user_id
+        )
+        if result != "UPDATE 1":
+            raise RuntimeError("Password change requirement was not cleared")
+    else:
+        cursor = await connection.execute(
+            "UPDATE users SET metadata = json_remove(metadata, '$.force_password_change') WHERE id = ?", (user_id,)
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError("Password change requirement was not cleared")
