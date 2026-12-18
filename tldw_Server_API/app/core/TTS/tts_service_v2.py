@@ -87,7 +87,7 @@ from .tts_exceptions import (
     is_retryable_error,
 )
 from .tts_resource_manager import get_resource_manager
-from .tts_validation import validate_text_input, validate_tts_request
+from .tts_validation import TTSInputValidator, validate_text_input, validate_tts_request
 from .utils import estimate_max_new_tokens, parse_bool
 
 #
@@ -601,15 +601,11 @@ class TTSServiceV2:
         adapter: Optional[TTSAdapter] = None
         try:
             self._apply_token_defaults(tts_request)
+            # Validate the original input before loading stored voices. Only the
+            # concrete adapter can determine provider limits and binary extras.
+            TTSInputValidator(self._get_validation_config()).validate_structure(tts_request)
             if isinstance(tts_request.voice, str) and tts_request.voice.startswith("mix:"):
                 tts_request.voice = await resolve_mix_voice(tts_request.voice, user_id)
-            # Run a generic validation pass first so provider-specific requirements
-            # can be satisfied by stored custom voice enrichment before the final check.
-            validate_tts_request(
-                tts_request,
-                provider=None,
-                config=self._get_validation_config(),
-            )
             await self._apply_custom_voice_reference(tts_request, user_id, provider_hint)
             await self._apply_fish_s2_reference_context(tts_request, user_id, provider_hint)
 
