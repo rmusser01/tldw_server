@@ -1876,20 +1876,21 @@ async def run_saved(
                         run = db.get_run(run_id)
                         if reservation:
                             db.release_submission(reservation, finished=True)
-                        return WorkflowRunResponse(
-                            run_id=run.run_id,
-                            workflow_id=run.workflow_id,
-                            user_id=str(run.user_id) if getattr(run, 'user_id', None) is not None else None,
-                            status=run.status,
-                            status_reason=run.status_reason,
-                            inputs=json.loads(run.inputs_json or "{}"),
-                            outputs=json.loads(run.outputs_json or "null") if run.outputs_json else None,
-                            error=run.error,
-                            definition_version=run.definition_version,
-                            created_at=run.created_at,
-                            started_at=run.started_at,
-                            ended_at=run.ended_at,
-                        )
+                        if run is not None:  # None falls through to the engine path, as the AttributeError did
+                            return WorkflowRunResponse(
+                                run_id=run.run_id,
+                                workflow_id=run.workflow_id,
+                                user_id=str(run.user_id) if getattr(run, 'user_id', None) is not None else None,
+                                status=run.status,
+                                status_reason=run.status_reason,
+                                inputs=json.loads(run.inputs_json or "{}"),
+                                outputs=json.loads(run.outputs_json or "null") if run.outputs_json else None,
+                                error=run.error,
+                                definition_version=run.definition_version,
+                                created_at=run.created_at,
+                                started_at=run.started_at,
+                                ended_at=run.ended_at,
+                            )
     except _WORKFLOWS_NONCRITICAL_EXCEPTIONS as e:
         logger.debug(f"Workflows endpoint: inline fallback check failed: {e}")
     engine = _Workflows.WorkflowEngine(db)
