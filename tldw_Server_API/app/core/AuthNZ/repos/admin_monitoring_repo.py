@@ -15,9 +15,12 @@ from tldw_Server_API.app.core.AuthNZ.database import (
     build_sqlite_in_clause,
 )
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import execute, fetch_one
+from tldw_Server_API.app.core.DB_Management.authnz_alert_state import (
+    STATE_COLUMNS,
+    write_alert_event,
+    write_alert_state,
+)
 
-_STATE_FIELDS = ("assigned_to_user_id", "snoozed_until", "escalated_severity", "acknowledged_at", "dismissed_at")
-_STATE_COLUMNS = ("alert_identity", *_STATE_FIELDS, "updated_by_user_id", "updated_at")
 _UNSET = object()
 _SCHEMA_ENSURE_LOCK = asyncio.Lock()
 _SCHEMA_ENSURED_KEYS: set[str] = set()
@@ -426,7 +429,7 @@ class AuthnzAdminMonitoringRepo:
                     pg,
                     "SELECT * FROM admin_alert_state WHERE alert_identity = ?",
                     (alert_identity,),
-                    _STATE_COLUMNS,
+                    STATE_COLUMNS,
                 )
                 if self._overlay_matches_action(existing, changes):
                     return self._normalize_row(existing), False
@@ -474,27 +477,8 @@ class AuthnzAdminMonitoringRepo:
             for key in ("snoozed_until", "acknowledged_at", "dismissed_at"):
                 if key in values:
                     values[key] = self._coerce_timestamp_input(values[key])
-        row = await fetch_one(
-            conn,
-            pg,
-            """
-            INSERT INTO admin_alert_state (
-                alert_identity, assigned_to_user_id, snoozed_until, escalated_severity,
-                acknowledged_at, dismissed_at, updated_by_user_id, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-            ON CONFLICT (alert_identity) DO UPDATE SET
-                assigned_to_user_id = CASE WHEN ? THEN excluded.assigned_to_user_id
-                    ELSE admin_alert_state.assigned_to_user_id END,
-                snoozed_until = CASE WHEN ? THEN excluded.snoozed_until ELSE admin_alert_state.snoozed_until END,
-                escalated_severity = CASE WHEN ? THEN excluded.escalated_severity
-                    ELSE admin_alert_state.escalated_severity END,
-                acknowledged_at = CASE WHEN ? THEN excluded.acknowledged_at ELSE admin_alert_state.acknowledged_at END,
-                dismissed_at = CASE WHEN ? THEN excluded.dismissed_at ELSE admin_alert_state.dismissed_at END,
-                updated_by_user_id = excluded.updated_by_user_id, updated_at = CURRENT_TIMESTAMP
-            RETURNING *
-            """,
-            (identity, *(values.get(key) for key in _STATE_FIELDS), actor, *(key in changes for key in _STATE_FIELDS)),
-            _STATE_COLUMNS,
+        row = await write_alert_state(
+            conn, postgres=pg, alert_identity=identity, changes=values, updated_by_user_id=actor
         )
         if not row:
             raise RuntimeError("Failed to update admin alert state")
@@ -536,13 +520,8 @@ class AuthnzAdminMonitoringRepo:
             # SQLite orders this indexed column as text. Varying offsets or
             # omitting zero microseconds can move a later event past LIMIT.
             timestamp = timestamp.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
-        row = await fetch_one(
-            conn,
-            pg,
-            """INSERT INTO admin_alert_events (alert_identity, action, actor_user_id, details_json, created_at)
-               VALUES (?, ?, ?, ?, ?) RETURNING *""",
-            (identity, action, actor, details, timestamp),
-            ("id", "alert_identity", "action", "actor_user_id", "details_json", "created_at"),
+        row = await write_alert_event(
+            conn, postgres=pg, identity=identity, action=action, actor=actor, details=details, timestamp=timestamp
         )
         if not row:
             raise RuntimeError("Failed to append admin alert event")

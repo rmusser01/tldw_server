@@ -293,6 +293,29 @@ class _AlertContract:
 
 
 class TestSQLite(_AlertContract):
+    async def test_overlay_and_event_share_sqlite_transaction_without_returning(self, alerts, monkeypatch):
+        """Both inserts must work on SQLite versions without RETURNING support."""
+        original = alerts.repo.db_pool.transaction
+        writers = []
+
+        @asynccontextmanager
+        async def legacy_transaction(*args, **kwargs):
+            async with original(*args, **kwargs) as conn:
+                async def execute(sql, *params):
+                    if "insert into admin_alert_" in sql.lower():
+                        assert "returning" not in sql.lower()
+                        writers.append(conn)
+                    return await conn.execute(sql, *params)
+
+                yield SimpleNamespace(execute=execute)
+
+        monkeypatch.setattr(alerts.repo.db_pool, "transaction", legacy_transaction)
+        alert_id = self.new_alert(alerts)
+        await self.invoke(alerts, alert_id, "assigned")
+        assert len(writers) == 2 and writers[0] is writers[1]
+        (event,) = await alerts.repo.list_alert_events(alert_identity=f"alert:{alert_id}")
+        assert event["action"] == "assigned"
+
     async def test_prior_whole_second_timestamp_does_not_hide_a_later_action(self, alerts):
         alert_id = self.new_alert(alerts)
         identity = f"alert:{alert_id}"
