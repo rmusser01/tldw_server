@@ -1,3 +1,5 @@
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
+import { describeChatShareLinkRequestError, describeWorkspaceChatError, formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { useResearchActorScene } from "./useResearchActorScene"
 import { projectWorkspaceRagSources } from "@/utils/workspace-rag-sources"
 import { isChatSubmitSuccess } from "@/hooks/chat/chat-action-utils"
@@ -1152,7 +1154,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const isMobile = useMobile()
   const navigate = useNavigate()
   const location = useLocation()
-  const [messageApi, messageContextHolder] = message.useMessage()
+  const [localMessage, messageContextHolder] = message.useMessage()
+  const messageApi = useAnnouncingMessage(localMessage)
 
   // Workspace store
   const selectedSourceIds = useWorkspaceStore((s) => s.selectedSourceIds)
@@ -1276,6 +1279,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [preparingSourceContext, setPreparingSourceContext] =
     React.useState(false)
   const [sharingConversation, setSharingConversation] = React.useState(false)
+  const shareButton = React.useRef<HTMLButtonElement>(null)
+  const [manualShare, setManualShare] = React.useState<{ url: string; isCurrent: () => boolean } | null>(null)
+  React.useEffect(() => {
+    if (manualShare && !manualShare.isCurrent()) setManualShare(null)
+  })
   const [slashCommands, setSlashCommands] = React.useState<SlashCommandItem[]>([])
   const [composerModels, setComposerModels] =
     React.useState<ChatComposerModel[]>([])
@@ -2021,6 +2029,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           .map((source) => source.id)
       )
     }
+    const selectionChanged = new Error("Research source selection or account changed")
     const initialEffectiveSelection = effectiveSelection(initial)
     const retire = () => controller.abort()
     const selection = JSON.stringify([
@@ -2050,9 +2059,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             )
         )
       )
-        throw new Error(
-          "Research source selection or account changed. Retry your question."
-        )
+        throw selectionChanged
     }
     const stop = useWorkspaceStore.subscribe(() => {
       try {
@@ -2098,12 +2105,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           return false
         }
       }
-      if (!controller.signal.aborted)
-        setSubmitError(
-          reason instanceof Error
-            ? reason.message
-            : "Snapshot changed outside refresh"
-        )
+      if (!controller.signal.aborted && viewIsCurrent()) {
+        setSubmitError(reason === selectionChanged
+          ? t("playground:chat.selectionChanged", "Research source selection or account changed. Retry your question.")
+          : formatServerRequestErrorToast(reason, t("playground:chat.sourceCheckFailed", "Could not check the selected sources."), t))
+      }
       return false
     } finally {
       scope?.scopeSignal.removeEventListener("abort", retire)
@@ -2374,6 +2380,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     setSubmitError(null)
     return withCurrentCaptureHeads(
       async (options, assertCurrent = () => {}, controller) => {
+        let submitting = false
         try {
           const tldwTurn = durableCheckpoint
             ? { user_message_id: reprepareUUID ?? crypto.randomUUID() }
@@ -2403,6 +2410,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           }
           assertCurrent()
           if (!isCurrent() || !viewIsCurrent()) return false
+          submitting = true
           const submitResult = await onSubmit({
             message: preparedMessage,
             image: "",
@@ -2432,13 +2440,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           return true
         } catch (reason) {
           if (!isCurrent()) return false
-          if (options) throw reason
-          setSubmitError(
-            t(
-              "playground:chat.connectionError",
-              "Unable to reach server. Please check your connection and retry."
-            )
-          )
+          if (options && !submitting) throw reason
+          setSubmitError(describeWorkspaceChatError("send", reason, t))
           return false
         }
       }
@@ -2626,11 +2629,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         })
 
         const undoMessageKey = `workspace-chat-clear-undo-${undoHandle.id}`
-        const maybeOpen = (
-          messageApi as { open?: (config: unknown) => void }
-        ).open
         const clearContent = t("playground:chat.cleared", "Chat cleared.")
-        const messageConfig = {
+        messageApi.open({
+          announcement: clearContent + " " + t("common:undo.action", "Undo"),
           key: undoMessageKey,
           type: "warning",
           duration: WORKSPACE_UNDO_WINDOW_MS / 1000,
@@ -2651,17 +2652,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               {t("common:undo.action", "Undo")}
             </Button>
           )
-        }
-        if (typeof maybeOpen === "function") {
-          maybeOpen(messageConfig)
-        } else {
-          const maybeWarning = (
-            messageApi as { warning?: (content: string) => void }
-          ).warning
-          if (typeof maybeWarning === "function") {
-            maybeWarning(clearContent)
-          }
-        }
+        })
       }
     })
   }
@@ -2702,14 +2693,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       })
 
       const undoMessageKey = `workspace-message-delete-undo-${undoHandle.id}`
-      const maybeOpen = (
-        messageApi as { open?: (config: unknown) => void }
-      ).open
       const deleteContent = t(
         "playground:chat.messageDeleted",
         "Message deleted."
       )
-      const messageConfig = {
+      messageApi.open({
+        announcement: deleteContent + " " + t("common:undo.action", "Undo"),
         key: undoMessageKey,
         type: "warning",
         duration: WORKSPACE_UNDO_WINDOW_MS / 1000,
@@ -2730,17 +2719,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             {t("common:undo.action", "Undo")}
           </Button>
         )
-      }
-      if (typeof maybeOpen === "function") {
-        maybeOpen(messageConfig)
-      } else {
-        const maybeWarning = (
-          messageApi as { warning?: (content: string) => void }
-        ).warning
-        if (typeof maybeWarning === "function") {
-          maybeWarning(deleteContent)
-        }
-      }
+      })
     },
     [
       captureChatReferenceOwner,
@@ -2907,9 +2886,19 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     Record<string, InlineClaimCheckResult>
   >({})
 
+  // A different chat can reuse a message ID. Retire pending work even on A → B → A.
+  const chatViewRevision = React.useRef(0)
+  React.useLayoutEffect(() => {
+    setInlineClaimChecks({})
+    setManualShare(null)
+    setSharingConversation(false)
+    return () => { chatViewRevision.current += 1 }
+  }, [workspaceSessionId, serverChatId])
+
   const handleVerifyAnswerClaims = React.useCallback(
     async (messageKey: string, answerText: string, questionText: string) => {
       if (!answerText.trim() || queryableSelectedSources.length === 0) return
+      const revision = chatViewRevision.current
       setInlineClaimChecks((prev) => ({
         ...prev,
         [messageKey]: {
@@ -2931,6 +2920,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           enable_generation: false,
           answer_override: answerText
         } as Record<string, unknown>)
+        if (chatViewRevision.current !== revision) return
         const metadata = isRecord((response as any)?.metadata)
           ? ((response as any).metadata as Record<string, unknown>)
           : {}
@@ -3008,6 +2998,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           }
         }))
       } catch (error) {
+        if (chatViewRevision.current !== revision) return
         setInlineClaimChecks((prev) => ({
           ...prev,
           [messageKey]: {
@@ -3016,10 +3007,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             refuted: 0,
             unverified: 0,
             claims: [],
-            error:
-              error instanceof Error
-                ? error.message
-                : t("playground:chat.claimVerifyFailed", "Claim verification failed.")
+            error: formatServerRequestErrorToast(error, t("playground:chat.claimVerifyFailed", "Could not verify claims."), t)
           }
         }))
       }
@@ -3174,6 +3162,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   // Share conversation handler (UX-044)
   const handleShareConversation = React.useCallback(async () => {
     if (!serverChatId || sharingConversation) return
+    const owner = captureChatReferenceOwner()
+    const currentView = checkpoint.fence()
+    const revision = chatViewRevision.current
+    const isCurrent = () => chatViewRevision.current === revision && Boolean(owner?.isCurrent() && currentView())
+    if (!isCurrent()) {
+      messageApi.error(describeWorkspaceChatError("scope", null, t))
+      return
+    }
+    setManualShare(null)
     setSharingConversation(true)
     try {
       const result = await tldwClient.createConversationShareLink(
@@ -3183,28 +3180,30 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         },
         chatScope ? { scope: chatScope } : undefined
       )
+      if (!isCurrent()) return
       const shareUrl = buildConversationShareUrl(window.location.origin, {
         share_path: result?.share_path ?? null,
         token: result?.token ?? null
       })
-      if (shareUrl) {
-        await navigator.clipboard.writeText(String(shareUrl))
-        messageApi.success(
-          t("playground:chat.shareUrlCopied", "Share link copied to clipboard")
-        )
-      } else {
-        messageApi.info(
-          t("playground:chat.shareLinkCreated", "Share link created")
-        )
+      if (!shareUrl) {
+        messageApi.warning(t("common:requestError.chatShareCreatedAddressUnavailable", "Share link created. Refresh the share links to find it."))
+        return
       }
-    } catch {
-      messageApi.error(
-        t("playground:chat.shareError", "Failed to create share link")
-      )
+      try {
+        await navigator.clipboard.writeText(shareUrl)
+      } catch {
+        if (!isCurrent()) return
+        setManualShare({ url: shareUrl, isCurrent })
+        messageApi.warning(t("common:requestError.chatShareCreatedCopyFailed", "Share link created. Select the link below to copy it manually."))
+        return
+      }
+      if (isCurrent()) messageApi.success(t("common:share.notification.createdAndCopied", "Share link created and copied to clipboard."))
+    } catch (error) {
+      if (isCurrent()) messageApi.error(describeChatShareLinkRequestError(error, t, "create"))
     } finally {
-      setSharingConversation(false)
+      if (chatViewRevision.current === revision) setSharingConversation(false)
     }
-  }, [chatScope, serverChatId, sharingConversation, messageApi, t])
+  }, [captureChatReferenceOwner, checkpoint.fence, chatScope, serverChatId, sharingConversation, messageApi, t])
 
   // Fetch slash commands once (UX-006)
   React.useEffect(() => {
@@ -3387,13 +3386,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             )
           : null
   const showConnectionBanner = isConnectionUnavailable
-  const connectionDescription =
-    submitError ||
-    connectionState.lastError ||
-    t(
-      "playground:chat.connectionErrorGeneric",
-      "Unable to reach server. Please retry."
-    )
+  const connectionDescription = submitError || formatServerRequestErrorToast(
+    connectionState.lastError, t("playground:chat.connectionBanner", "Unable to reach server."), t, "connection"
+  )
   const responseSettingsLabel = t("playground:composer.groups.responseSettings", "Response settings")
   const usesSelectedSources = effectiveChatMode === "rag" || (includeFullSourceContents && hasQueryableSelectedSources)
   const sourceCount = sourceScopeSources.length
@@ -3509,14 +3504,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         )}
         {serverChatId && hasMessages && (
           <Tooltip
-            title={t("playground:chat.shareConversation", "Share conversation")}
+            title={t("playground:header.shareConversation", "Share chat")}
           >
             <button
               type="button"
+              ref={shareButton}
               onClick={handleShareConversation}
-              disabled={sharingConversation}
+              aria-disabled={sharingConversation}
+              aria-busy={sharingConversation || undefined}
               className="inline-flex items-center justify-center rounded p-1.5 text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 transition hover:bg-surface2 hover:text-text disabled:opacity-50"
-              aria-label={t("playground:chat.shareConversation", "Share conversation")}
+              aria-label={t("playground:header.shareConversation", "Share chat")}
             >
               {sharingConversation ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -3539,21 +3536,30 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         )}
       </header>
 
+      {manualShare?.isCurrent() && (
+        <div className="flex flex-wrap items-end gap-2 px-4 py-2 text-sm">
+          <label className="min-w-0 flex-1">
+            {t("common:requestError.chatShareManualCopyLabel", "Share link to copy")}
+            <Input readOnly value={manualShare.url} onFocus={event => event.target.select()} />
+          </label>
+          <Button onClick={() => {
+            setManualShare(null)
+            shareButton.current?.focus()
+          }}>
+            {t("common:dismiss", "Dismiss")}
+          </Button>
+        </div>
+      )}
+
       {showConnectionBanner && (
         <div className="border-b border-error/30 bg-error/5 px-4 py-2">
           <div className={`mx-auto flex w-full ${contentMaxWidthClass} items-center justify-between gap-3`}>
             <div className="flex min-w-0 items-center gap-2 text-sm text-error">
               <AlertCircle className="h-4 w-4 shrink-0" />
-              <span className="truncate">
+              <span role="alert" className="min-w-0 [overflow-wrap:anywhere]">
                 {submitError === "Snapshot changed outside refresh"
-                  ? t(
-                      "playground:sources.snapshotChanged",
-                      "Snapshot changed outside refresh",
-                    )
-                  : `${t(
-                      "playground:chat.connectionBanner",
-                      "Unable to reach server",
-                    )}: ${connectionDescription}`}
+                  ? t("playground:sources.snapshotChanged", "Snapshot changed outside refresh")
+                  : connectionDescription}
               </span>
             </div>
             <button
@@ -3786,7 +3792,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                             )}
                           </div>
                           {inlineClaimChecks[chatSearchMessageId]?.status === "error" && (
-                            <p className="text-[11px] text-error">
+                            <p role="alert" className="text-caption text-error [overflow-wrap:anywhere]">
                               {inlineClaimChecks[chatSearchMessageId]?.error}
                             </p>
                           )}
@@ -3964,7 +3970,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             isPreparingContext={preparingSourceContext}
             isChatUnavailable={isChatUnavailable}
             isChatUnavailableReason={
-              isChatCapabilityBlocked && !isConnectionUnavailable
+              !hasConnectionFailure && (isChatCapabilityBlocked || Boolean(submitError))
                 ? "capability"
                 : "connection"
             }

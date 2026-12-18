@@ -5346,6 +5346,18 @@
   "sources_addSources": {
     "message": "Add sources"
   },
+  "chat_connectionBanner": {
+    "message": "Unable to reach server."
+  },
+  "chat_claimVerifyFailed": {
+    "message": "Could not verify claims."
+  },
+  "chat_sourceCheckFailed": {
+    "message": "Could not check the selected sources."
+  },
+  "chat_selectionChanged": {
+    "message": "Research source selection or account changed. Retry your question."
+  },
   "chat_emptyQuestionTitle": {
     "message": "What would you like to find out?"
   },

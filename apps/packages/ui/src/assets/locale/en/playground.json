@@ -2189,6 +2189,10 @@
     "artifactsShort": "Artifacts"
   },
   "chat": {
+    "connectionBanner": "Unable to reach server.",
+    "claimVerifyFailed": "Could not verify claims.",
+    "sourceCheckFailed": "Could not check the selected sources.",
+    "selectionChanged": "Research source selection or account changed. Retry your question.",
     "emptyQuestionTitle": "What would you like to find out?",
     "emptyNotebookHint": "Add a source for grounded answers, or start with a general question.",
     "emptySelectedHint": "Ask a question about the selected sources.",
