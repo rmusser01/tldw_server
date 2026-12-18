@@ -1,5 +1,7 @@
 # Shared list density trial for Notes and Chat
 
+The [shared workspace proposal](../specs/2026-12-18-3132-shared-workspace-design.md) describes the five trials, the existing page layouts and the decisions awaiting review.
+
 TASK-16550 · #3132 S6 · [UX review](../../Design/2026-10-02-notes-chat-ux-review.md#83-strategic-bets-larger-redesigns)
 
 **ADR required: no.** [ADR-151](../../ADR/151-webui-chat-workbench-consolidation-and-offline-shell.md) keeps the WebUI Chat workbench and retires Casual/Pro. This trial only changes spacing inside the existing lists. Both pages keep their current address handling and skip links.
