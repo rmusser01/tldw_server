@@ -8,3 +8,39 @@
     animation: scene-asset-enter 180ms ease-out;
   }
 }
+
+.actor {
+  position: absolute;
+  bottom: 0;
+  width: 44%;
+  height: 82%;
+  pointer-events: none;
+}
+
+.actor[data-stage-position="left"] { left: 4%; }
+.actor[data-stage-position="right"] { right: 4%; }
+
+.pose {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+}
+
+.pose:last-child:not([data-scene-asset-loaded]) {
+  visibility: hidden;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pose[data-scene-asset-loaded] {
+    animation: scene-asset-enter 180ms ease-out;
+  }
+}
+
+.stage {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+}
