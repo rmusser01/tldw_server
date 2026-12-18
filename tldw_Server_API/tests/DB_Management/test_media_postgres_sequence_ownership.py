@@ -121,3 +121,88 @@ def test_media_reopen_does_not_wait_for_foreign_chacha_table_locks(media_backend
                 executor.submit(reopen).result(timeout=5)
     finally:
         chacha.close_connection()
+
+
+def test_explicit_repair_uses_public_rows_and_leaves_unowned_sequences_alone(media_backend):
+    """A temporary staging table must never supply the high water for a public serial."""
+    media, backend = media_backend
+    with backend.transaction() as conn:
+        backend.execute(
+            "INSERT INTO public.keywords (id, keyword, uuid, last_modified, client_id) "
+            "VALUES (%s, %s, %s, CURRENT_TIMESTAMP, %s)",
+            (701, "imported", str(uuid.uuid4()), "1"), connection=conn,
+        )
+        backend.execute("CREATE TABLE public.unrelated_import (id BIGSERIAL PRIMARY KEY)", connection=conn)
+        backend.execute("INSERT INTO public.unrelated_import (id) VALUES (500)", connection=conn)
+        backend.execute("CREATE TEMP TABLE keywords (id BIGINT) ON COMMIT DROP", connection=conn)
+        backend.execute("INSERT INTO keywords (id) VALUES (12)", connection=conn)
+        media._sync_postgres_sequences(conn)
+        assert backend.execute(
+            "SELECT nextval(pg_get_serial_sequence('public.keywords', 'id'))", connection=conn,
+        ).scalar == 702
+        assert backend.execute(
+            "SELECT nextval(pg_get_serial_sequence('public.unrelated_import', 'id'))", connection=conn,
+        ).scalar == 1
+
+
+def test_current_media_open_does_not_maintain_serials(media_backend, monkeypatch):
+    """Inspect the constructor's real SQL without replacing its results."""
+    _, backend = media_backend
+    changes = []
+    execute = backend.execute
+
+    def trace(query, *args, **kwargs):
+        sql = str(query).lower()
+        if "setval(" in sql or "alter sequence" in sql or "sequence_ns.nspname" in sql:
+            changes.append(sql)
+        return execute(query, *args, **kwargs)
+
+    monkeypatch.setattr(backend, "execute", trace)
+    reopened = MediaDatabase(":memory:", client_id="1", backend=backend)
+    try:
+        assert not changes
+    finally:
+        reopened.close_connection()
+
+
+def test_repair_preserves_uncommitted_allocations_and_deleted_high_ids(media_backend):
+    """A second connection repairs while the allocator still owns its serial lock."""
+    from concurrent.futures import Future
+    from time import monotonic, sleep
+
+    media, backend = media_backend
+    started: Future[int] = Future()
+
+    def repair():
+        with backend.transaction() as maintenance:
+            started.set_result(backend.execute("SELECT pg_backend_pid()", connection=maintenance).scalar)
+            media._sync_postgres_sequences(maintenance)
+
+    def insert(conn, keyword):
+        return backend.execute(
+            "INSERT INTO public.keywords (keyword, uuid, last_modified, client_id) "
+            "VALUES (%s, %s, CURRENT_TIMESTAMP, %s) RETURNING id",
+            (keyword, str(uuid.uuid4()), "1"), connection=conn,
+        ).scalar
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with backend.transaction() as conn:
+            first = insert(conn, "permanent")
+            deleted = insert(conn, "retired")
+            backend.execute("DELETE FROM public.keywords WHERE id = %s", (deleted,), connection=conn)
+            allocated = backend.execute(
+                "SELECT nextval(pg_get_serial_sequence('public.keywords', 'id'))", connection=conn,
+            ).scalar
+            pending = executor.submit(repair)
+            repair_pid = started.result(timeout=5)
+            deadline = monotonic() + 5
+            while not backend.execute(
+                "SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))",
+                (repair_pid,), connection=conn,
+            ).scalar:
+                if pending.done() or monotonic() >= deadline:
+                    pytest.fail("repair did not wait for the active allocation")
+                sleep(0.01)
+        pending.result(timeout=15)
+    with backend.transaction() as conn:
+        assert first < deleted < allocated < insert(conn, "after-repair")
