@@ -14,6 +14,7 @@ declare global {
 
 type SpeechRecognitionErrorEventLike = Event & {
   error?: string
+  cause?: unknown
 }
 
 type SpeechRecognition = {
@@ -22,17 +23,17 @@ type SpeechRecognition = {
   continuous: boolean
   maxAlternatives: number
   grammars: any
-  onresult: (event: SpeechRecognitionEvent) => void
-  onerror: (event: Event) => void
-  onend: () => void
+  onresult: ((event: SpeechRecognitionEvent) => void) | null
+  onerror: ((event: Event) => void) | null
+  onend: (() => void) | null
   start: () => void
   stop: () => void
 }
 
 type SpeechRecognitionProps = {
-  onEnd?: () => void
+  onEnd?: (canSubmit: boolean) => void
   onResult?: (transcript: string) => void
-  onError?: (event: Event) => void
+  onError?: (event: SpeechRecognitionErrorEventLike) => void
   autoStop?: boolean
   autoStopTimeout?: number
   autoSubmit?: boolean
@@ -62,14 +63,7 @@ const createSyntheticErrorEvent = (
   error: string,
   cause?: unknown
 ): SpeechRecognitionErrorEventLike => {
-  const event = new Event("error") as SpeechRecognitionErrorEventLike & {
-    cause?: unknown
-  }
-  ;(event as any).error = error
-  if (typeof cause !== "undefined") {
-    ;(event as any).cause = cause
-  }
-  return event
+  return Object.assign(new Event("error"), { error, cause })
 }
 
 const useEventCallback = <T extends (...args: any[]) => any>(
@@ -162,16 +156,15 @@ export const useSpeechRecognition = (
       .join("")
 
     onResult(transcript)
+    setLiveTranscriptSafe(transcript)
+    const changed = transcript !== lastTranscriptRef.current
+    lastTranscriptRef.current = transcript
 
-    // Reset silence timer if transcript changed
-    if (shouldAutoStop && transcript !== lastTranscriptRef.current) {
-      lastTranscriptRef.current = transcript
-
+    if (shouldAutoStop && changed) {
       clearSilenceTimer()
 
       silenceTimer.current = setTimeout(() => {
-        stop()
-        if (shouldAutoSubmit) {
+        if (stop() && shouldAutoSubmit) {
           // Submit the final transcript
           onResult(transcript)
         }
@@ -179,17 +172,21 @@ export const useSpeechRecognition = (
     }
   }
 
-  const handleError = (event: Event) => {
-    const errorCode = (event as SpeechRecognitionErrorEventLike).error
-    if (errorCode === "not-allowed" || errorCode === "service-not-allowed") {
-      if (recognition.current) {
-        recognition.current.onend = null
-      }
-      clearSilenceTimer()
-      setListeningSafe(false)
-      onEnd()
+  const detachSession = () => {
+    clearSilenceTimer()
+    setListeningSafe(false)
+    if (recognition.current) {
+      recognition.current.onresult = null
+      recognition.current.onerror = null
+      recognition.current.onend = null
     }
+  }
+
+  const handleError = (event: SpeechRecognitionErrorEventLike) => {
+    // Browsers also fire end after an error. Never restart or submit that session.
+    detachSession()
     onError(event)
+    onEnd(false)
   }
 
   const listen = useEventCallback(
@@ -216,11 +213,6 @@ export const useSpeechRecognition = (
         recognition.current.interimResults = interimResults
         recognition.current.onresult = (event) => {
           processResult(event, argAutoStop, argAutoSubmit, argAutoStopTimeout)
-          const transcript = Array.from(event.results)
-            .map((result) => result[0])
-            .map((result) => result.transcript)
-            .join("")
-          setLiveTranscriptSafe(transcript)
         }
         recognition.current.onerror = handleError
         recognition.current.continuous = continuous
@@ -234,21 +226,18 @@ export const useSpeechRecognition = (
             try {
               recognition.current.start()
             } catch (error) {
-              setListeningSafe(false)
-              onError(createSyntheticErrorEvent("start-failed", error))
-              onEnd()
+              handleError(createSyntheticErrorEvent("start-failed", error))
             }
           } else {
-            setListeningSafe(false)
-            onEnd()
+            detachSession()
+            onEnd(Boolean(lastTranscriptRef.current.trim()))
           }
         }
         if (recognition.current) {
           try {
             recognition.current.start()
           } catch (error) {
-            setListeningSafe(false)
-            onError(createSyntheticErrorEvent("start-failed", error))
+            handleError(createSyntheticErrorEvent("start-failed", error))
           }
         }
       }
@@ -268,23 +257,20 @@ export const useSpeechRecognition = (
     ]
   )
 
-  const stop = useEventCallback(() => {
-    if (!listening || !supported) return
+  const stop = useEventCallback((): boolean => {
+    if (!listening || !supported || !recognition.current?.onend) return false
 
-    clearSilenceTimer()
-
-    if (recognition.current) {
-      recognition.current.onresult = null
-      recognition.current.onend = null
-      recognition.current.onerror = null
-      setListeningSafe(false)
-      try {
-        recognition.current.stop()
-      } catch (error) {
-        onError(createSyntheticErrorEvent("stop-failed", error))
-      }
+    detachSession()
+    try {
+      recognition.current.stop()
+    } catch (error) {
+      onError(createSyntheticErrorEvent("stop-failed", error))
+      onEnd(false)
+      return false
     }
-    onEnd()
+    const canSubmit = Boolean(lastTranscriptRef.current.trim())
+    onEnd(canSubmit)
+    return canSubmit
   }, [listening, supported, recognition, clearSilenceTimer, setListeningSafe, onEnd, onError])
 
   // Clean up timer on unmount

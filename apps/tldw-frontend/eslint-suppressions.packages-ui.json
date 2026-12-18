@@ -3675,7 +3675,7 @@
   },
   "packages/ui/src/hooks/useSpeechRecognition.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 9
+      "count": 7
     },
     "react-hooks/immutability": {
       "count": 1

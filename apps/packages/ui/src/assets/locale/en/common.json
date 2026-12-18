@@ -606,6 +606,7 @@
     "checkAudioLimits": "Check the audio limits for your account before trying again.",
     "checkDictationModel": "Check the transcription model in Settings, then try again.",
     "checkDictationAvailability": "Check that your server supports dictation.",
+    "checkDictationNetwork": "Check your network connection and try dictation again.",
     "retryDictationSpeech": "Speak into the microphone and try again.",
     "dictationFailed": "Could not transcribe your speech.",
     "allowClipPlayback": "Allow audio playback in your browser, then try again.",

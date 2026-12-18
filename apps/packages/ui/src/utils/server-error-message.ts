@@ -86,6 +86,7 @@ const requestRecoveryCopy = {
   checkAudioLimits: "Check the audio limits for your account before trying again.",
   checkDictationModel: "Check the transcription model in Settings, then try again.",
   checkDictationAvailability: "Check that your server supports dictation.",
+  checkDictationNetwork: "Check your network connection and try dictation again.",
   retryDictationSpeech: "Speak into the microphone and try again.",
   allowClipPlayback: "Allow audio playback in your browser, then try again.",
   downloadClipForPlayback: "Download it and open it in another audio player.",
@@ -883,6 +884,24 @@ const dictationRecoveryByClass: Partial<Record<DictationErrorClass, RequestRecov
   empty_transcript: "retryDictationSpeech"
 }
 
+const dictationSummary = (microphone: boolean, translate: RequestErrorTranslator) =>
+  microphone
+    ? translate("common:requestError.microphoneUnavailable", { defaultValue: "Could not access the microphone." })
+    : translate("common:requestError.dictationFailed", { defaultValue: "Could not transcribe your speech." })
+
+export const describeBrowserDictationError = (
+  event: { error?: string; cause?: unknown },
+  translate: RequestErrorTranslator
+): string => {
+  const microphone = getMicrophoneRecovery(event.cause) ??
+    (event.error === "not-allowed" ? "allowMicrophone" :
+      event.error === "audio-capture" ? "checkMicrophone" : undefined)
+  const summary = dictationSummary(Boolean(microphone), translate)
+  const recovery = microphone ?? (event.error === "no-speech" ? "retryDictationSpeech" :
+    event.error === "network" ? "checkDictationNetwork" : "retry")
+  return `${summary} ${translateRequestRecovery(recovery, translate)}`
+}
+
 export const describeServerDictationError = (
   error: unknown,
   errorClass: DictationErrorClass,
@@ -890,9 +909,7 @@ export const describeServerDictationError = (
   fallback: "retry" | "connection" = "retry"
 ): string => {
   const microphoneRecovery = getMicrophoneRecovery(error)
-  const summary = microphoneRecovery || errorClass === "permission_denied"
-    ? translate("common:requestError.microphoneUnavailable", { defaultValue: "Could not access the microphone." })
-    : translate("common:requestError.dictationFailed", { defaultValue: "Could not transcribe your speech." })
+  const summary = dictationSummary(Boolean(microphoneRecovery) || errorClass === "permission_denied", translate)
   const recovery = microphoneRecovery ?? dictationRecoveryByClass[errorClass] ??
     getAudioCredentialRecovery(normalizeRawError(error)) ?? fallback
   return formatServerRequestErrorToast(error, summary, translate, recovery)

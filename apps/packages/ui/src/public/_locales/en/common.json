@@ -1157,6 +1157,9 @@
   "requestError_checkDictationAvailability": {
     "message": "Check that your server supports dictation."
   },
+  "requestError_checkDictationNetwork": {
+    "message": "Check your network connection and try dictation again."
+  },
   "requestError_retryDictationSpeech": {
     "message": "Speak into the microphone and try again."
   },
