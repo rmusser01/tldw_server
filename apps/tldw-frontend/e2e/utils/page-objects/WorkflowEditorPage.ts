@@ -132,16 +132,6 @@ export class WorkflowEditorPage extends BasePage {
     return this.page.getByText("New Workflow")
   }
 
-  /** Import menu item (from More actions) */
-  get importMenuItem(): Locator {
-    return this.page.locator(".ant-dropdown-menu-item").filter({ hasText: "Import" })
-  }
-
-  /** Export menu item (from More actions) */
-  get exportMenuItem(): Locator {
-    return this.page.locator(".ant-dropdown-menu-item").filter({ hasText: "Export" })
-  }
-
   /** Clear Canvas menu item (from More actions) */
   get clearCanvasMenuItem(): Locator {
     return this.page.getByText("Clear Canvas")

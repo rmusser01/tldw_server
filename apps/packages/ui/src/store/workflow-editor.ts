@@ -979,9 +979,14 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
         })
       }
 
+      // A blank canvas (only Start/End) has nothing to connect yet.
+      const onlyStartEnd = nodes.every(
+        (n) => n.data.stepType === "start" || n.data.stepType === "end"
+      )
+
       // Check for disconnected nodes
       nodes.forEach((node) => {
-        if (node.data.stepType === "start") return
+        if (onlyStartEnd || node.data.stepType === "start") return
 
         const hasIncoming = edges.some((e) => e.target === node.id)
         if (!hasIncoming) {
@@ -996,7 +1001,7 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
 
       // Check for nodes without outgoing (except end)
       nodes.forEach((node) => {
-        if (node.data.stepType === "end") return
+        if (onlyStartEnd || node.data.stepType === "end") return
 
         const hasOutgoing = edges.some((e) => e.source === node.id)
         if (!hasOutgoing) {

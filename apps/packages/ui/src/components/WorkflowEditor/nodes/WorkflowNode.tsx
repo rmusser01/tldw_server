@@ -130,6 +130,8 @@ export const WorkflowNode = memo(({ id, data, selected }: WorkflowNodeProps) => 
   const category = metadata?.category || "utility"
   const styles = CATEGORY_STYLES[category]
 
+  const typeBadge = metadata?.label || data.stepType
+
   const StatusIcon = executionState?.status
     ? STATUS_ICONS[executionState.status]
     : null
@@ -177,11 +179,13 @@ export const WorkflowNode = memo(({ id, data, selected }: WorkflowNodeProps) => 
       {/* Body */}
       <div className="px-3 py-2">
         {/* Step type badge */}
-        <div className="flex items-center justify-between mb-2">
-          <span className="text-xs text-text-muted uppercase tracking-wide">
-            {metadata?.label || data.stepType}
-          </span>
-        </div>
+        {typeBadge.trim().toLowerCase() !== data.label.trim().toLowerCase() && (
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs text-text-muted uppercase tracking-wide">
+              {typeBadge}
+            </span>
+          </div>
+        )}
 
         {/* Streaming output preview (for prompt nodes) */}
         {executionState?.streamingOutput && (

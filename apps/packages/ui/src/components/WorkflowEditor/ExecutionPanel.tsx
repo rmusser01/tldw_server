@@ -231,7 +231,7 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
               disabled={!api?.ready || api.pending}
               className="flex-1"
             >
-              Run
+              Start run
             </Button>
           )}
 
@@ -309,7 +309,6 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
       {/* Content */}
       <div className="flex-1 overflow-y-auto p-3">
         {api?.error && <Alert variant="error" title="Workflow request failed" className="mb-3">{api.error}</Alert>}
-        {runId && <p className="mb-3 text-xs break-all">Server run: {runId}</p>}
         {api?.output && <div className="mb-3"><h4 className="text-sm font-medium">Server output</h4><pre className="mt-2 whitespace-pre-wrap break-all rounded border border-border p-2 text-xs">{JSON.stringify(api.output, null, 2)}</pre></div>}
         {/* Error display */}
         {error && (
@@ -401,7 +400,7 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={
               isIdle
-                ? "Click Run to start the workflow"
+                ? "Select Start run to run the workflow."
                 : "No steps executed yet"
             }
           />

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
 import { WorkflowEditor } from "../WorkflowEditor"
 
@@ -92,7 +92,7 @@ describe("WorkflowEditor responsive layout", () => {
     render(<WorkflowEditor />)
 
     const summary = screen.getByTestId("workflow-editor-status-summary")
-    expect(summary).toHaveTextContent("Step types ready")
+    expect(summary).not.toHaveTextContent(/step types/i)
     expect(summary).toHaveTextContent("1 error")
     expect(summary).toHaveTextContent("1 warning")
     expect(summary).toHaveTextContent("Unsaved changes")
@@ -112,7 +112,7 @@ describe("WorkflowEditor responsive layout", () => {
     const { rerender } = render(<WorkflowEditor />)
 
     expect(screen.getByTestId("workflow-editor-status-summary")).toHaveTextContent(
-      "Step types loading"
+      "Loading step types…"
     )
 
     useWorkflowEditorStore.setState({
@@ -133,8 +133,29 @@ describe("WorkflowEditor responsive layout", () => {
     render(<WorkflowEditor />)
 
     expect(screen.getByTestId("workflow-editor-status-summary")).toHaveTextContent(
-      "Validation clear"
+      "No issues found"
     )
+  })
+
+  it("states a waiting run in words and hides the idle run status", () => {
+    useWorkflowEditorStore.setState({ status: "waiting_human" })
+    const { rerender } = render(<WorkflowEditor />)
+    const summary = screen.getByTestId("workflow-editor-status-summary")
+    expect(summary).toHaveTextContent("Run waiting for approval")
+    expect(document.body).not.toHaveTextContent("waiting_human")
+
+    useWorkflowEditorStore.setState({ status: "idle" })
+    rerender(<WorkflowEditor />)
+    expect(within(summary).queryByText(/^Run /)).toBeNull()
+  })
+
+  it("keeps Import and Export out of the More menu", async () => {
+    render(<WorkflowEditor />)
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }))
+    expect(await screen.findByText("New Workflow")).toBeInTheDocument()
+    expect(screen.queryByRole("menuitem", { name: /^(Import|Export)$/ })).toBeNull()
+    expect(screen.getByRole("button", { name: "Import workflow" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Export workflow" })).toBeInTheDocument()
   })
 
   it("opens workflow panels in a drawer on non-desktop viewports", () => {

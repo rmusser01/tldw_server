@@ -40,12 +40,28 @@ import {
   Trash2,
   PanelLeft
 } from "lucide-react"
-import type { SidebarPanel, WorkflowInputValidator } from "@/types/workflow-editor"
+import type {
+  SidebarPanel,
+  WorkflowInputValidator,
+  WorkflowRunStatus
+} from "@/types/workflow-editor"
 import { useWorkflowEditorApi } from "@/hooks/useWorkflowEditorApi"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
 import { useDesktop } from "@/hooks/useMediaQuery"
 import { WorkflowCanvas } from "./WorkflowCanvas"
 import { NodePalette } from "./NodePalette"
+
+const RUN_STATUS_LABELS: Record<WorkflowRunStatus, string> = {
+  idle: "Not run",
+  queued: "Queued",
+  running: "Running",
+  paused: "Paused",
+  waiting_human: "Waiting for approval",
+  waiting_approval: "Waiting for approval",
+  completed: "Completed",
+  failed: "Failed",
+  cancelled: "Cancelled"
+}
 
 const LazyNodeConfigPanel = lazy(() =>
   import("./NodeConfigPanel").then((module) => ({
@@ -218,18 +234,6 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
         }
       }
     },
-    {
-      key: "import",
-      icon: <FileUp className="w-4 h-4" />,
-      label: "Import",
-      onClick: handleImport
-    },
-    {
-      key: "export",
-      icon: <FileDown className="w-4 h-4" />,
-      label: "Export",
-      onClick: handleExport
-    },
     { type: "divider" as const },
     {
       key: "clear",
@@ -246,14 +250,13 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
 
   const errorCount = issues.filter((i) => i.severity === "error").length
   const warningCount = issues.filter((i) => i.severity === "warning").length
+  // Only the non-ready states are worth the user's attention.
   const stepTypesStatusLabel =
     stepTypesStatus === "loading"
-      ? "Step types loading"
+      ? "Loading step types…"
       : stepTypesStatus === "error"
         ? "Step types unavailable"
-        : stepTypesStatus === "ready"
-          ? "Step types ready"
-          : "Step types pending"
+        : null
   const validationSummaryLabel =
     errorCount > 0 && warningCount > 0
       ? `${errorCount} error${errorCount === 1 ? "" : "s"}, ${warningCount} warning${
@@ -263,7 +266,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
         ? `${errorCount} error${errorCount === 1 ? "" : "s"}`
         : warningCount > 0
           ? `${warningCount} warning${warningCount === 1 ? "" : "s"}`
-          : "Validation clear"
+          : "No issues found"
   const validationIssuesAriaLabel =
     errorCount > 0 && warningCount > 0
       ? `Validation issues: ${errorCount} errors, ${warningCount} warnings`
@@ -489,9 +492,11 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
         className="flex flex-wrap items-center gap-2 border-b border-border bg-surface2 px-3 py-2 text-xs text-text-muted"
         data-testid="workflow-editor-status-summary"
       >
-        <span className="inline-flex items-center rounded-full border border-border bg-surface px-2 py-0.5 font-medium text-text">
-          {stepTypesStatusLabel}
-        </span>
+        {stepTypesStatusLabel ? (
+          <span className="inline-flex items-center rounded-full border border-border bg-surface px-2 py-0.5 font-medium text-text">
+            {stepTypesStatusLabel}
+          </span>
+        ) : null}
         {stepTypesError ? (
           <span className="max-w-full truncate text-state-error">{stepTypesError}</span>
         ) : null}
@@ -501,9 +506,11 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
         <span className="inline-flex items-center rounded-full border border-border bg-surface px-2 py-0.5 font-medium text-text">
           {hasUnsavedChanges ? "Unsaved changes" : useWorkflowEditorStore.getState().workflowId ? `Saved version ${useWorkflowEditorStore.getState().workflowVersion}` : "Not saved on server"}
         </span>
-        <span className="inline-flex items-center rounded-full border border-border bg-surface px-2 py-0.5 font-medium text-text">
-          Run {status}
-        </span>
+        {status !== "idle" ? (
+          <span className="inline-flex items-center rounded-full border border-border bg-surface px-2 py-0.5 font-medium text-text">
+            {`Run ${RUN_STATUS_LABELS[status].toLowerCase()}`}
+          </span>
+        ) : null}
         <div className="ml-auto flex flex-wrap items-center gap-1">
           <Button size="small" aria-label="Open saved workflow" disabled={!api.ready || api.pending} onClick={() => { setSelectedWorkflow(undefined); setIsOpenPickerVisible(true); void api.list() }}>Open saved</Button>
           <Button
@@ -596,7 +603,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
                     : "bg-warn"
                 }`}
               />
-              {status}
+              {RUN_STATUS_LABELS[status]}
             </span>
           )}
         </div>

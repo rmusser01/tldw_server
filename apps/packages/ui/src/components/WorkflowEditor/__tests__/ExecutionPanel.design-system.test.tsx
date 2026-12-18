@@ -84,4 +84,12 @@ describe("ExecutionPanel design-system alerts", () => {
       within(alertEl).getByRole("button", { name: "Retry diagnostics" })
     ).toBeInTheDocument()
   })
+
+  it("labels the start button, shows the run id once, and names the button in the empty state", () => {
+    useWorkflowEditorStore.setState({ runId: "run-xyz-1" })
+    render(<ExecutionPanel />)
+    expect(screen.getByRole("button", { name: "Start run" })).toBeInTheDocument()
+    expect(screen.getAllByText(/run-xyz-1/)).toHaveLength(1)
+    expect(screen.getByText("Select Start run to run the workflow.")).toBeInTheDocument()
+  })
 })
