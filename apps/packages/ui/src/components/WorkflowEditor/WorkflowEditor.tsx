@@ -125,7 +125,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
   const hasUnsavedChanges = isDirty || nameChanged
   const confirmDanger = useConfirmDanger()
   const confirmDiscard = useCallback(
-    (title: string, okText: string) => confirmDanger({ title, content: "Your unsaved changes will be lost.", okText }),
+    (title: string, okText: string, content = "Your unsaved changes will be lost.") => confirmDanger({ title, content, okText }),
     [confirmDanger]
   )
 
@@ -265,7 +265,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
       label: "Clear Canvas",
       danger: true,
       onClick: async () => {
-        if (await confirmDiscard("Clear the canvas?", "Clear")) clearCanvas()
+        if (await confirmDiscard("Clear the canvas?", "Clear", "This removes every step from the canvas.")) clearCanvas()
       }
     }
   ]

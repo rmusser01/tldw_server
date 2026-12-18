@@ -30,7 +30,7 @@ Each PR merges on its own. The PRs share files (`WorkflowCanvas.tsx`, `WorkflowN
 - **Confirmations:** use `useConfirmDanger()` from `@/components/Common/confirm-danger`. Never use `window.confirm`.
 - **Colours:** theme variables (`rgb(var(--color-…))`) or existing Tailwind tokens only. No new hex values.
 - **Strings:** hard-coded English, as in the rest of the editor. i18n is out of scope.
-- **Lazy panels:** `NodeConfigPanel` and `ExecutionPanel` stay lazy in `WorkflowEditor.tsx`. Never import them statically, because `routes/__tests__/entry-shell-performance.test.ts:1117-1124` forbids it.
+- **Lazy panels:** `NodeConfigPanel` and `ExecutionPanel` stay lazy in `WorkflowEditor.tsx`. Never import them statically, because `apps/tldw-frontend/__tests__/extension/entry-shell-performance.test.ts` forbids it.
 - **Commands:**
   - Unit tests: `cd apps/packages/ui && bunx vitest run <paths>`.
   - Type check: `cd apps/packages/ui && bun run typecheck`.

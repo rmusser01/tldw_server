@@ -82,15 +82,15 @@ describe("workflow editor unsaved work", () => {
   })
 
   it.each([
-    [/New Workflow/, "Start a new workflow?", "Discard changes"],
-    [/Clear Canvas/, "Clear the canvas?", "Clear"]
-  ])("%s asks with a dialog, not window.confirm", async (menuItem, title, ok) => {
+    [/New Workflow/, "Start a new workflow?", "Discard changes", "Your unsaved changes will be lost."],
+    [/Clear Canvas/, "Clear the canvas?", "Clear", "This removes every step from the canvas."]
+  ])("%s asks with a dialog, not window.confirm", async (menuItem, title, ok, body) => {
     const confirm = vi.spyOn(window, "confirm")
     render(<WorkflowEditor validateInputs={validateInputs} />)
     fireEvent.click(screen.getByRole("button", { name: "More actions" }))
     fireEvent.click(await screen.findByText(menuItem))
     const dialog = await screen.findByRole("dialog", { name: title })
-    expect(within(dialog).getByText("Your unsaved changes will be lost.")).toBeTruthy()
+    expect(within(dialog).getByText(body)).toBeTruthy()
     fireEvent.click(within(dialog).getByRole("button", { name: ok }))
     await waitFor(() => expect(useWorkflowEditorStore.getState().nodes.length).not.toBe(3))
     expect(confirm).not.toHaveBeenCalled()
