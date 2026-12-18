@@ -29,6 +29,7 @@ export const SharedWorkspaceHeader: React.FC<SharedWorkspaceHeaderProps> = ({
   const capabilityReason = allowedActions.ask_grounded_questions.allowed
     ? null
     : formatSharedActionReason(
+        t,
         allowedActions.inspect_sources.allowed
           ? allowedActions.ask_grounded_questions.reason_code
           : allowedActions.inspect_sources.reason_code ??

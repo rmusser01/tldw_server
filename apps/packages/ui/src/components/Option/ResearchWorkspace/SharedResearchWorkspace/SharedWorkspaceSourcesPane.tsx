@@ -27,7 +27,7 @@ export const SharedWorkspaceSourcesPane: React.FC<
   const inspectAction = state.allowedActions.inspect_sources
   const canInspect = inspectAction.allowed
   const selectionBusy = state.selectionMaterializing
-  const inspectReason = formatSharedActionReason(inspectAction.reason_code)
+  const inspectReason = formatSharedActionReason(t, inspectAction.reason_code)
 
   const runQuery = (patch: Partial<SharedSourceQuery>) => {
     if (!canInspect || selectionBusy) return
@@ -52,8 +52,7 @@ export const SharedWorkspaceSourcesPane: React.FC<
     if (source.state === "failed") {
       return t("sharedWorkspace.processingFailed", "Processing failed")
     }
-    return source.reason_code?.replaceAll("_", " ") ||
-      t("sharedWorkspace.notQueryable", "Not queryable")
+    return t("sharedWorkspace.notQueryable", "This source can’t be used for answers.")
   }
 
   return (

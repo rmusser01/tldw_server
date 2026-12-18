@@ -285,7 +285,7 @@ describe("SharedResearchWorkspace recipient surface", () => {
     renderWorkspace()
     expect(
       await screen.findByLabelText("Shared workspace capabilities")
-    ).toHaveTextContent("View only: share read only")
+    ).toHaveTextContent("View only: Ask the owner for permission to chat.")
     expect(screen.getByLabelText("Access tier: full_edit")).toHaveTextContent(
       "full_edit"
     )
@@ -296,6 +296,31 @@ describe("SharedResearchWorkspace recipient surface", () => {
     fireEvent.click(screen.getByRole("button", { name: "Ask shared workspace" }))
     expect(screen.getByRole("button", { name: "Ask shared workspace" })).toBeDisabled()
     expect(api.ask).not.toHaveBeenCalled()
+  })
+
+  it("keeps unknown access and source diagnostics out of visible copy", async () => {
+    const bootstrap = buildBootstrap()
+    api.bootstrap.mockResolvedValue({
+      ...bootstrap,
+      allowed_actions: {
+        ...bootstrap.allowed_actions,
+        ask_grounded_questions: { allowed: false, reason_code: "private_policy_id" }
+      },
+      sources: {
+        ...bootstrap.sources,
+        items: [{
+          ...sourcePage.items[0],
+          state: "unavailable",
+          retrieval_ready: false,
+          reason_code: "private_source_id"
+        }]
+      }
+    })
+    renderWorkspace()
+    expect(await screen.findByText("This action is unavailable in this workspace.")).toBeVisible()
+    expect(screen.getByText("This source can’t be used for answers.")).toBeVisible()
+    expect(document.body).not.toHaveTextContent(/private[ _](policy|source)/i)
+    expect(screen.getByRole("button", { name: "Ask shared workspace" })).toBeDisabled()
   })
 
   it("uses inspect_sources as the sole authority for every source control", async () => {
@@ -328,11 +353,11 @@ describe("SharedResearchWorkspace recipient surface", () => {
     expect(
       await screen.findByLabelText("Shared workspace capabilities")
     ).toHaveTextContent(
-      "Access restricted: workspace inspection disabled"
+      "Access restricted: You can’t open sources in this workspace."
     )
     expect(screen.queryByText("Can ask questions")).not.toBeInTheDocument()
-    expect(screen.getByText("workspace inspection disabled")).toBeInTheDocument()
-    expect(screen.getByText("no provider configured")).toBeInTheDocument()
+    expect(screen.getByText("You can’t open sources in this workspace.")).toBeInTheDocument()
+    expect(screen.getByText("Choose a configured model before asking a question.")).toBeInTheDocument()
 
     expect(screen.getByLabelText("Search shared sources")).toBeDisabled()
     expect(screen.getByLabelText("Filter shared sources by state")).toBeDisabled()
@@ -717,10 +742,15 @@ describe("SharedResearchWorkspace recipient surface", () => {
     expect(screen.getByRole("checkbox", { name: "Select Queryable report" })).toBeChecked()
   })
 
-  it("fails closed when no generation target is available", async () => {
+  it.each([true, false])("shows one model recovery prompt when ask permission is %s", async (allowed) => {
+    const bootstrap = buildBootstrap()
     fetchChatModels.mockResolvedValueOnce([])
     api.bootstrap.mockResolvedValue(
       buildBootstrap({
+        allowed_actions: {
+          ...bootstrap.allowed_actions,
+          ask_grounded_questions: { allowed, reason_code: allowed ? null : "no_provider_configured" }
+        },
         generation_default: {
           provider: null,
           model: null,

@@ -261,9 +261,12 @@ export const SharedWorkspaceChatPane: React.FC<
     !submitting &&
     !rateLimited
   const submissionCode = state.errors.submission?.code
-  const askReason = formatSharedActionReason(
-    state.allowedActions.ask_grounded_questions.reason_code
-  )
+  const showModelSetup = !generationDefault?.ready && !hasSelectedModel
+  const askAction = state.allowedActions.ask_grounded_questions
+  const askReason =
+    askAction.allowed || (showModelSetup && askAction.reason_code === "no_provider_configured")
+      ? null
+      : formatSharedActionReason(t, askAction.reason_code)
   const historyError = t(
     "sharedWorkspace.historyUnavailable",
     "Older messages are temporarily unavailable."
@@ -552,7 +555,7 @@ export const SharedWorkspaceChatPane: React.FC<
 
       <div className="shrink-0 border-t border-border bg-surface px-3 py-3 sm:px-5">
         <div className="mx-auto w-full max-w-3xl space-y-2">
-          {!generationDefault?.ready && !hasSelectedModel ? (
+          {showModelSetup ? (
             <div className="flex flex-wrap items-center justify-between gap-2 text-body text-warn">
               <span>
                 {t(
@@ -571,7 +574,7 @@ export const SharedWorkspaceChatPane: React.FC<
               </Link>
             </div>
           ) : null}
-          {!state.allowedActions.ask_grounded_questions.allowed && askReason ? (
+          {askReason ? (
             <p className="text-body text-warn">{askReason}</p>
           ) : null}
           {directError ? (
