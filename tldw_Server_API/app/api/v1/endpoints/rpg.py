@@ -185,13 +185,14 @@ def _rules_service(
             close()
 
 
-def _map_error(exc: Exception) -> HTTPException:
+def _map_error(exc: Exception, *, shared: bool = False) -> HTTPException:
     """Map domain exceptions to stable RPG HTTP errors."""
 
     if isinstance(exc, HTTPException):  # e.g. a moderation refusal (400): already the route's answer
         return exc
     if isinstance(exc, RPGNotFoundError):
-        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+        detail = "shared_session_unavailable" if shared else str(exc)
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
     if isinstance(exc, RPGConflictError):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, (RPGValidationError, ValueError)):
@@ -1012,7 +1013,7 @@ def read_shared_party(
     try:
         return party.view(session_id, _owner_user_id(current_user))
     except Exception as exc:
-        raise _map_error(exc) from exc
+        raise _map_error(exc, shared=True) from exc
 
 
 @router.post("/shared/{owner_id}/sessions/{session_id}/actions", dependencies=_write_dependencies(RPG_SESSIONS_MANAGE))
@@ -1026,7 +1027,7 @@ def post_player_action(
         return party.action(session_id, _owner_user_id(current_user), request.actor_id, request.text,
                             request.expected_last_event_sequence, idempotency_key)
     except Exception as exc:
-        raise _map_error(exc) from exc
+        raise _map_error(exc, shared=True) from exc
 
 
 @router.post("/shared/{owner_id}/sessions/{session_id}/moves", dependencies=_write_dependencies(RPG_SESSIONS_MANAGE))
@@ -1040,4 +1041,4 @@ def move_player_token(
         return party.move(session_id, _owner_user_id(current_user), request.board_id, request.actor_id,
                           request.x, request.y, request.expected_last_event_sequence, idempotency_key)
     except Exception as exc:
-        raise _map_error(exc) from exc
+        raise _map_error(exc, shared=True) from exc

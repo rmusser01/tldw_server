@@ -134,6 +134,8 @@ async def test_trusted_media_worker_completes_other_owners_and_restores_ambient_
         sentinel = manager.create_job(
             domain="other", queue="default", job_type="untouched", owner_user_id="11", payload={}
         )
+    # The outbox opens its own connection independently of the worker manager.
+    monkeypatch.setenv("JOBS_DB_URL", manager.db_url)
     monkeypatch.setenv("JOBS_EVENTS_OUTBOX", "1" if outbox else "0")
     # The fixture already installed the real restricted schema. Reuse its
     # manager so the scope test doesn't run a second migration under load.
@@ -194,6 +196,12 @@ async def test_trusted_media_worker_completes_other_owners_and_restores_ambient_
     for owner in (11, 22):
         with JobManager.scoped_rls_context(is_admin=False, domain_allowlist="media_ingest", owner_user_id=str(owner)):
             completed = manager.get_job(rows[owner]["id"])
+            events = manager.list_job_events_after(
+                job_id=rows[owner]["id"], domain="media_ingest", owner_user_id=str(owner),
+                event_types=("job.acquired", "job.completed"),
+            )
+        expected = ["job.acquired", "job.completed"] if outbox else []
+        assert [event["event_type"] for event in events] == expected
         assert (completed["status"], completed["result"]) == (
             "completed",
             {"owner": str(owner)},

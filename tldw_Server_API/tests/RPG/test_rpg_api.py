@@ -1219,11 +1219,25 @@ def test_authenticated_party_invite_action_and_revoke(monkeypatch, tmp_path):
     assert moved.status_code == 200, moved.text
     assert client.get(shared, headers=_headers()).json()["board"]["tokens"][0]["x"] == 1
     caller.id = caller.id_int = 53
-    assert client.post(shared + "/moves", headers=key, json=move).status_code == 404
-    assert client.get(shared, headers=_headers()).status_code == 404
+
+    def assert_unavailable(url: str) -> None:
+        """A guest cannot distinguish an unknown session from one without a grant."""
+        for response in (
+            client.get(url, headers=_headers()),
+            client.post(url + "/actions", headers=key, json=message),
+            client.post(url + "/moves", headers=key, json=move),
+        ):
+            assert response.status_code == 404
+            assert response.json()["detail"] == "shared_session_unavailable"
+
+    assert_unavailable(shared)
+    assert_unavailable(f"/api/v1/rpg/shared/51/sessions/{sid + 1}")
     caller.id = caller.id_int = 51
     revoke = dict(change, role="revoke", actor_ids=[], expected_version=invited.json()["version"])
     assert client.post(session + "/party", headers=_headers(**{"Idempotency-Key": "revoke"}), json=revoke).status_code == 200
     caller.id = caller.id_int = 52
-    assert client.get(shared, headers=_headers()).status_code == 404
-    assert client.post(shared + "/actions", headers=key, json=message).status_code == 404
+    assert_unavailable(shared)
+    caller.id = caller.id_int = 51
+    missing = client.get(f"/api/v1/rpg/sessions/{sid + 1}", headers=_headers())
+    assert missing.status_code == 404
+    assert missing.json()["detail"] == "rpg_session_not_found"
