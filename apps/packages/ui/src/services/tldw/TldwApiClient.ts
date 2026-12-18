@@ -2426,8 +2426,6 @@ export class TldwApiClientBase {
     })
   }
 
-
-
   /**
    * Check which LLM providers are configured on the server.
    * Returns `{ providers: [...], any_configured: boolean }`.
@@ -2452,13 +2450,6 @@ export class TldwApiClientBase {
     return value
   }
 
-
-
-
-
-
-
-
   async getSandboxRuntimeDiagnostics(): Promise<SandboxAdminRuntimeDiagnosticsResponse> {
     return await bgRequest<SandboxAdminRuntimeDiagnosticsResponse>({
       path: "/api/v1/sandbox/admin/runtime-diagnostics",
@@ -2480,22 +2471,6 @@ export class TldwApiClientBase {
       method: "GET"
     })
   }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
   async getLlamacppSnapshotSlots(
     profileId: string,
@@ -2573,22 +2548,6 @@ export class TldwApiClientBase {
     })
   }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
   async createChatCompletion(
     request: ChatCompletionRequest,
     options?: ChatCompletionRequestOptions
@@ -2624,7 +2583,6 @@ export class TldwApiClientBase {
     return createJsonResponseLike(data, { status: 200 })
   }
 
-
   // RAG Methods
   async getResearchWorkspaceCapabilities(): Promise<unknown> {
     return await this.request<unknown>({
@@ -2632,11 +2590,6 @@ export class TldwApiClientBase {
       method: 'GET'
     })
   }
-
-
-
-
-
 
   async listNoteFolders(): Promise<{
     items: Array<{
@@ -2855,7 +2808,6 @@ async createExplainerSession(payload: ExplainerSessionCreatePayload): Promise<an
     })
   }
 
-
   async getChatbookExportScope(): Promise<ChatbookAccountScopeResponse> {
     return await bgRequest<ChatbookAccountScopeResponse>({
       path: "/api/v1/chatbooks/export/scope",
@@ -2863,41 +2815,12 @@ async createExplainerSession(payload: ExplainerSessionCreatePayload): Promise<an
     })
   }
 
-
-
   async listOpenWebUIImportScopes(): Promise<OpenWebUIImportScopesResponse> {
     return await bgRequest<OpenWebUIImportScopesResponse>({
       path: "/api/v1/chatbooks/openwebui/import-scopes",
       method: "GET"
     })
   }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
   async *streamAudioJobProgress(
     jobId: number,
@@ -2924,34 +2847,6 @@ async createExplainerSession(payload: ExplainerSessionCreatePayload): Promise<an
       }
     }
   }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
   // ─────────────────────────────────────────────────────────────────────────────
   // Slides / Presentations API
