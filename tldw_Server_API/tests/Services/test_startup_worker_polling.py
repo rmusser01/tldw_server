@@ -42,7 +42,10 @@ async def test_poll_yields_and_returns_late_lease(monkeypatch: pytest.MonkeyPatc
     resume = threading.Event()
     observed = []
 
-    def poll(**_kwargs):
+    def poll(**kwargs):
+        if module is tts and kwargs["queue"] != "default":
+            # Exercise cancellation during the second claim when the main queue is empty.
+            return None
         observed.append((threading.get_ident(), JobManager._RLS_DOMAIN_ALLOWLIST.get()))
         loop.call_soon_threadsafe(entered.set)
         if threading.get_ident() == owner:
@@ -59,6 +62,8 @@ async def test_poll_yields_and_returns_late_lease(monkeypatch: pytest.MonkeyPatc
         assert worker != owner  # nosec B101 -- The application loop remains available.
         claim = jobs.acquire_next_job.call_args.kwargs
         assert claim["domain"] == domain  # nosec B101 -- Keep the original routing.
+        if module is tts:
+            assert claim["job_type"] == tts.TTS_JOB_TYPE  # nosec B101 -- Legacy claims stay typed.
         if module is studio:
             assert scope == domain  # nosec B101 -- The SDK copies the scoped context.
         task.cancel()

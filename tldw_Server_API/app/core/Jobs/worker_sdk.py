@@ -10,6 +10,7 @@ import re
 import secrets
 import sqlite3
 import time
+from collections import deque
 from collections.abc import Awaitable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -819,6 +820,31 @@ class WorkerSDK:
         if not released:
             logger.debug("Cancelled claim for job {} no longer owns its lease", job_id)
 
+    def _claim_serial_job(
+        self,
+        queues: deque[str],
+        owner_user_id: str | None,
+        job_type: str | None,
+        job_types: tuple[str, ...] | None,
+    ) -> dict[str, Any] | None:
+        """Rotate after each attempt so neither busy queue starves the other."""
+        type_filter = {"job_types": job_types} if job_types is not None else {}
+        for _ in range(len(queues)):
+            queue = queues[0]
+            queues.rotate(-1)
+            job = self.jm.acquire_next_job(
+                domain=self.cfg.domain,
+                queue=queue,
+                lease_seconds=self.cfg.lease_seconds,
+                worker_id=self.cfg.worker_id,
+                owner_user_id=owner_user_id,
+                job_type=job_type,
+                **type_filter,
+            )
+            if job:
+                return job
+        return None
+
     async def run(
         self,
         *,
@@ -829,6 +855,7 @@ class WorkerSDK:
         owner_user_id: str | None = None,
         job_type: str | None = None,
         job_types: tuple[str, ...] | None = None,
+        legacy_queue: str | None = None,
         offload_acquire: bool = False,
         on_completed: CompletionCallback | None = None,
         on_completion_rejected: CompletionCallback | None = None,
@@ -841,27 +868,25 @@ class WorkerSDK:
         A rejected failure invokes only the optional rejection callback.
         Completion callbacks run after the durable completion attempt and receive
         the acquired job plus the normalized result. An optional `job_types`
-        tuple restricts selection within the same serial claim loop.
+        tuple restricts selection within the same serial claim loop. A typed
+        consumer may also drain a legacy queue without adding another lease.
         With offload_acquire, a cooperative stop drains the current poll. Task
         cancellation waits for its outcome and returns any unhandled lease.
         """
         job_types = normalize_acquire_job_types(job_type, job_types)
-        type_filter = {"job_types": job_types} if job_types is not None else {}
+        queues = deque([self.cfg.queue])
+        if legacy_queue is not None:
+            if not (job_type or "").strip() and not job_types:
+                raise ValueError("A legacy queue requires a job type filter")
+            if not legacy_queue.strip() or legacy_queue.strip() == self.cfg.queue:
+                raise ValueError("A legacy queue must be nonempty and distinct")
+            queues.append(legacy_queue.strip())
+        acquire = partial(self._claim_serial_job, queues, owner_user_id, job_type, job_types)
         backoff = max(1, int(self.cfg.backoff_base_seconds))
         backoff_max = max(backoff, int(self.cfg.backoff_max_seconds))
         enforce = self.jm.should_enforce_leases()
         while not self._stop.is_set():
             try:
-                acquire = partial(
-                    self.jm.acquire_next_job,
-                    domain=self.cfg.domain,
-                    queue=self.cfg.queue,
-                    lease_seconds=self.cfg.lease_seconds,
-                    worker_id=self.cfg.worker_id,
-                    owner_user_id=owner_user_id,
-                    job_type=job_type,
-                    **type_filter,
-                )
                 if offload_acquire:
                     job = await await_owned_worker(
                         asyncio.to_thread(acquire),

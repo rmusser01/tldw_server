@@ -47,6 +47,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcripti
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_provider_adapter import (
     resolve_default_transcription_model,
 )
+from tldw_Server_API.app.core.Audio.pipeline_jobs import AUDIO_PIPELINE_JOB_TYPES
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
 from tldw_Server_API.app.core.Streaming.streams import SSEStream
@@ -380,12 +381,6 @@ async def get_audio_job(
         raise HTTPException(status_code=500, detail="Failed to fetch job") from None
 
 
-# The audio pipeline's stages. Other jobs in the audio domain, such as long-form TTS, are not cancelled here.
-_PIPELINE_JOB_TYPES = frozenset(
-    {"audio_download", "audio_convert", "audio_transcribe", "audio_chunk", "audio_analyze", "audio_store"}
-)
-
-
 class CancelAudioJobResponse(BaseModel):
     job_id: int
     cancelled: int = Field(..., description="How many queued or running stages were cancelled")
@@ -406,7 +401,7 @@ async def cancel_audio_job(
     """
     try:
         job = jm.get_job(int(job_id))
-        if not job or str(job.get("domain") or "") != "audio" or job.get("job_type") not in _PIPELINE_JOB_TYPES:
+        if not job or str(job.get("domain") or "") != "audio" or job.get("job_type") not in AUDIO_PIPELINE_JOB_TYPES:
             raise HTTPException(status_code=404, detail="Job not found")
         owner = str(job.get("owner_user_id") or "")
         if not (_principal_has_admin_claims(principal) or owner == str(current_user.id)):
@@ -424,7 +419,7 @@ async def cancel_audio_job(
             active = [
                 stage
                 for stage in stages
-                if stage.get("status") in {"queued", "processing"} and stage.get("job_type") in _PIPELINE_JOB_TYPES
+                if stage.get("status") in {"queued", "processing"} and stage.get("job_type") in AUDIO_PIPELINE_JOB_TYPES
             ]
             if not active:
                 if attempt == 0:
