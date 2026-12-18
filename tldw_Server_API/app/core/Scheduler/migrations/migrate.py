@@ -2,13 +2,15 @@
 Migration tool for Scheduler database schemas.
 """
 
-import asyncio
 import argparse
+import asyncio
 from pathlib import Path
+
 from loguru import logger
 
-from ..config import SchedulerConfig
+from ...DB_Management.scheduler_status import scheduler_task_count
 from ..backends import create_backend
+from ..config import SchedulerConfig, _default_scheduler_db_url
 
 
 async def migrate_up(config: SchedulerConfig) -> None:
@@ -78,46 +80,14 @@ async def migrate_down(config: SchedulerConfig) -> None:
         await backend.disconnect()
 
 
-async def check_status(config: SchedulerConfig) -> None:
-    """
-    Check migration status.
-
-    Args:
-        config: Scheduler configuration
-    """
-    logger.info(f"Checking schema status for {config.database_url}")
-
-    backend = create_backend(config)
-
-    try:
-        await backend.connect()
-
-        # Try to query tasks table
-        if config.is_postgresql:
-            result = await backend.execute("""
-                SELECT COUNT(*) as count FROM information_schema.tables
-                WHERE table_name = 'tasks'
-            """)
-            exists = result > 0
-        else:
-            try:
-                await backend.execute("SELECT COUNT(*) FROM tasks")
-                exists = True
-            except Exception as e:
-                logger.debug(f"Tasks table check failed (sqlite backend): error={e}")
-                exists = False
-
-        if exists:
-            # Get counts
-            task_count = await backend.execute("SELECT COUNT(*) FROM tasks")
-            logger.info(f"Schema exists with {task_count} tasks")
-        else:
-            logger.info("Schema does not exist")
-
-    except Exception as e:
-        logger.error(f"Failed to check status: {e}")
-    finally:
-        await backend.disconnect()
+async def check_status(config: SchedulerConfig | str) -> None:
+    """Report existing tasks without running migrations or creating scheduler storage."""
+    url = config if isinstance(config, str) else config.database_url
+    count = await scheduler_task_count(url)
+    if count is None:
+        logger.info("Schema does not exist")
+    else:
+        logger.info("Schema exists with {} tasks", count)
 
 
 def main():
@@ -142,6 +112,15 @@ def main():
 
     args = parser.parse_args()
 
+    # SchedulerConfig creates payload and backup directories, even before connecting.
+    if args.action == "status":
+        try:
+            asyncio.run(check_status(args.database_url or _default_scheduler_db_url()))
+        except Exception as exc:
+            logger.error("Failed to check status ({})", type(exc).__name__)
+            raise SystemExit(1) from None
+        return
+
     # Create configuration
     config_kwargs = {}
     if args.database_url:
@@ -158,8 +137,6 @@ def main():
             asyncio.run(migrate_down(config))
         else:
             print("Migration cancelled")
-    elif args.action == "status":
-        asyncio.run(check_status(config))
 
 
 if __name__ == "__main__":
