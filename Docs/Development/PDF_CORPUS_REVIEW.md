@@ -4,7 +4,7 @@ Run one source-scoped question set per document. Use a macOS or Linux checkout w
 
 ## Choose a panel
 
-The bank at `Helper_Scripts/Evals/configs/political_pdf_holdout.v1.json` records the source URL, file digest and question references for five public PDFs. Put copies named dnc.pdf, rnc.pdf, law.pdf, policy.pdf and report.pdf in one directory. Keep all run data outside git. The held-out questions have only been preflighted. They have no model scores.
+The bank at `Helper_Scripts/Evals/configs/political_pdf_holdout.v1.json` records the source URL, file digest and question references for five public PDFs. Put copies named dnc.pdf, rnc.pdf, law.pdf, policy.pdf and report.pdf in one directory. Keep all run data outside git. The [first live review](PDF_REPEAT_REVIEW.md#five-pdf-transfer-test) used this bank on 17 December 2026. Subsequent runs on it measure regression. Freeze a different bank for another held-out assessment.
 
 ```bash
 source .venv/bin/activate
@@ -63,4 +63,8 @@ The summary counts questions per model. `pages_found` counts questions with ever
 
 The review kit contains two practice PDFs. Copy `smoke-north.pdf` and `smoke-south.pdf` into `$PDF_DIR` as `north.pdf` and `south.pdf`. Select `smoke-bank.json` as BANK or practice freezing `smoke-questions.json`. The repeated Q1 ID is intentional. Expect two separate rows. North may open Monday only if funding is approved. South may open Friday only after inspection. Both dates are provisional. For a zero-cost walkthrough, compare the included smoke review, grades and scores. Fresh attempts require their own fingerprints.
 
-On 17 December 2026 both answers cited only their own P1 and both passed all five review axes. Use these two cases to check document isolation. Keep the five public PDFs held out for a separate assessment.
+On 17 December 2026 both answers cited only their own P1 and both passed all five review axes. Use these two cases to check document isolation.
+
+## Diagnose an incomplete answer
+
+Check the text behind each local ID against the original reference page. If the fact is absent, look for it in the retained canonical version. Compare its character range with every excerpt sent to generation. A page hit can include just the beginning or end of the page. Record separately whether extraction preserved the fact, retrieval reached the page, and the supplied text included the fact. A fully supported answer can still omit what the reader asked for.
