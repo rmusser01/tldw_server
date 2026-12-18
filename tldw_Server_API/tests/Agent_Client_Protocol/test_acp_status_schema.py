@@ -186,7 +186,7 @@ class _StubRunnerClient:
 
 
 @pytest.fixture()
-def stub_acp_store(monkeypatch, override_acp_runner):
+def stub_acp_store(monkeypatch):
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
 
     store = _StubSessionStore()
@@ -195,11 +195,7 @@ def stub_acp_store(monkeypatch, override_acp_runner):
     async def _get_store():
         return store
 
-    async def _get_runner():
-        return runner
-
     monkeypatch.setattr(acp_endpoints, "get_acp_session_store", _get_store)
-    override_acp_runner(_get_runner)
     monkeypatch.setattr("tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_existing_runner_client", lambda: runner)
     return store
 
