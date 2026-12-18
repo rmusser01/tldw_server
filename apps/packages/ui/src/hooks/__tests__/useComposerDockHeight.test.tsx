@@ -73,6 +73,22 @@ describe("occupied composer dock height", () => {
     expect(result.current.height).toBe(224)
   })
 
+  it("keeps the fractional end of the Send row above the safe area", () => {
+    const dock = document.createElement("div")
+    dock.style.paddingBottom = "8px"
+    dock.getBoundingClientRect = () => ({ top: 420, height: 360 }) as DOMRect
+    const content = dock.appendChild(document.createElement("div"))
+    Object.defineProperty(content, "scrollHeight", { value: 352 })
+    const optional = content.appendChild(document.createElement("div"))
+    optional.dataset.sidepanelDockOptional = ""
+    const essential = content.appendChild(document.createElement("div"))
+    essential.dataset.sidepanelDockEssential = ""
+    essential.getBoundingClientRect = () => ({ bottom: 772.015625 }) as DOMRect
+    const { result } = renderHook(() => useComposerDockHeight())
+    act(() => result.current.ref(dock))
+    expect(dock.style.getPropertyValue("--sp-dock-fixed-h")).toBe("361px")
+  })
+
   it("keeps observing the mounted dock through Strict Mode effect restoration", () => {
     let height = 200
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(

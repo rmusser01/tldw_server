@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { seedWebStorage, startHistoryServer } from '../../../extension/tests/e2e/utils/history-selection';
+import { checkNarrowDraft } from '../../../extension/tests/e2e/utils/workspace-composer';
 import type { useStoreMessageOption } from '../../../packages/ui/src/store/option';
 import { blockingViolations, formatAxeViolations, scanA11y, UX_RATCHET_AXE_TAGS } from '../utils/a11y';
 
@@ -38,6 +39,12 @@ async function setup(page: Page, content = 'Recall the evidence', title = 'Workb
     }));
   }, trials);
 }
+
+test('Chat keeps a long draft through Tools and phone reflow', async ({ page }) => {
+  await setup(page);
+  await page.goto('/chat', { waitUntil: 'domcontentloaded' });
+  await checkNarrowDraft(page, 'full page');
+});
 
 for (const workspace of ['Notes', 'Chat'] as const) {
   test(`${workspace} keeps saved item links and titles through reload, Back and Forward`, async ({ page }) => {

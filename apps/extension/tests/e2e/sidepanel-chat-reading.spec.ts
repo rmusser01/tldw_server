@@ -3,6 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 import path from 'node:path'
 import { launchWithExtension } from './utils/extension'
 import { grantHostPermission } from './utils/permissions'
+import { checkNarrowDraft } from './utils/workspace-composer'
 import { startHistoryServer, historySeedConfig, historyUrl, readStore, seedHistory } from './utils/history-selection'
 
 async function checkAccessibility(panel: Page) {
@@ -115,6 +116,32 @@ test('side panel Compact rows preserves the current chat and search at phone wid
     await server.close()
   }
 })
+
+for (const surface of ['casual', 'pro', 'full page'] as const) {
+  test(`Chat (${surface}) keeps a long draft through phone reflow`, async () => {
+    const server = await startHistoryServer()
+    try {
+      const { context, extensionId, openSidepanel, page, optionsUrl } = await launchWithExtension(
+        path.resolve('build/chrome-mv3'), {
+          seedConfig: {
+            ...historySeedConfig(server.url), ff_workspaceTitle: true, ff_workspaceSaveDetails: true,
+            ff_workspaceFilterChips: true, ff_workspaceListDensity: true, ff_workspaceNewMenu: true
+          },
+          seedLocalStorage: { 'tldw-ui-mode': JSON.stringify({ state: { mode: surface === 'casual' ? 'casual' : 'pro' }, version: 1 }) }
+        }
+      )
+      try {
+        expect(await grantHostPermission(context, extensionId, server.url + '/*')).toBe(true)
+        if (surface === 'full page') await page.goto(optionsUrl + '#/chat')
+        await checkNarrowDraft(surface === 'full page' ? page : await openSidepanel('/chat'), surface)
+      } finally {
+        await context.close()
+      }
+    } finally {
+      await server.close()
+    }
+  })
+}
 
 for (const surface of ['side panel', 'full-page Chat'] as const) {
   for (const theme of ['dark', 'light'] as const) {

@@ -64,6 +64,25 @@ The test opens the extension’s full-page view in a disposable profile with a s
 
 Record participant feedback and native screen-reader results separately. Leave the trials off by default while those checks are pending.
 
+## Long drafts on a phone
+
+For TASK-16783, the [shared composer check](../../../apps/extension/tests/e2e/utils/workspace-composer.ts) fills a draft with 24 lines and a 400-character unbroken string. It resizes the same draft from 390 to 320 CSS pixels at a height of 780 px. The text must wrap without horizontal scrolling. The editor and Send must stay inside the viewport and uncovered.
+
+Run the WebUI check from `apps/tldw-frontend`.
+
+```sh
+./node_modules/.bin/playwright test e2e/smoke/workspace-trials.spec.ts --project=chromium --workers=1 --retries=0 -g 'long draft'
+```
+
+Run the packaged checks from `apps/extension`.
+
+```sh
+bun run build:chrome:prod
+TLDW_E2E_EXTENSION_HEADLESS=1 TLDW_E2E_SKIP_EXTENSION_BUILD=1 ./node_modules/.bin/playwright test tests/e2e/sidepanel-chat-reading.spec.ts --grep 'long draft' --workers=1 --retries=0
+```
+
+In WebUI, full-page extension Chat and the Pro side panel, open Tools with Enter and dismiss it with Escape. Check for horizontal scrolling inside the panel, focus returning to Tools and the draft staying intact. The Casual side panel has no Tools disclosure. Repeat on a phone with its software keyboard open to check how much writing space remains.
+
 ## Saved links and browser history
 
 For TASK-16781, run the following from `apps/tldw-frontend` with all five trials enabled by the test.

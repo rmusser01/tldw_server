@@ -3225,11 +3225,11 @@ const SidepanelChatContent = ({
             )}
             {!isRestoringChat && !stickyChatInput && (
               <div
+                key={activeTabId || "sidepanel-chat"}
                 ref={composerDockRef}
                 data-testid="sidepanel-composer-dock"
                 className="w-full min-w-0 pt-4 pb-6">
                 <SidepanelForm
-                  key={activeTabId || "sidepanel-chat"}
                   dropedFile={dropedFile}
                   inputRef={textareaRef}
                   draftKey={draftKey}
@@ -3256,13 +3256,13 @@ const SidepanelChatContent = ({
           )}
           {!isRestoringChat && stickyChatInput && (
             <div
+              key={activeTabId || "sidepanel-chat"}
               ref={composerDockRef}
               data-testid="sidepanel-composer-dock"
               className="absolute bottom-0 left-0 right-0 z-10 flex max-h-[max(40%,var(--sp-dock-fixed-h,0px))] min-h-0 w-full min-w-0 flex-col overflow-hidden"
               style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
             >
               <SidepanelForm
-                key={activeTabId || "sidepanel-chat"}
                 dropedFile={dropedFile}
                 inputRef={textareaRef}
                 draftKey={draftKey}
