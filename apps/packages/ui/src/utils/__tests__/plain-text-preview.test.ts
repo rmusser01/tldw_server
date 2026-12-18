@@ -218,6 +218,21 @@ describe("toChatMatchPreview", () => {
     expect(toChatMatchPreview("|a|b|findme|")).toBe("a · b · findme")
   })
 
+  it.each([
+    ["| City | Days | | :--- | ---: | | **Oslo** | 3 | | Lima | 4 |", "City · Days · Oslo · 3 · Lima · 4"],
+    ["…City | Days | |:-|-:| | Oslo | 3 |…", "…City · Days · Oslo · 3…"],
+    ["…|:-|-:| | Oslo | 3 |", "…Oslo · 3"],
+    ["| City | Days | |---|---|…", "City · Days…"],
+    ["Trip: | City | Days | |---|---| | Oslo | 3 | next", "Trip: · City · Days · Oslo · 3 · next"],
+    ["| Code | State | |---|---| | `a\\|b` | **ready** |", "Code · State · a|b · ready"],
+    ["| Note | Value | |---|---| | --- | 3 |", "Note · Value · --- · 3"],
+    ["Keep `| A | |---| | B |` literal", "Keep | A | |---| | B | literal"],
+    ["left | right and cat | sort", "left | right and cat | sort"],
+    ["```text | A | |---| | B | ```", "text | A | |---| | B |"]
+  ])("formats a flattened table only outside literal code in %j", (source, expected) => {
+    expect(toChatMatchPreview(source)).toBe(expected)
+  })
+
   it("keeps the code in a flattened fenced excerpt", () => {
     expect(toChatMatchPreview("```python print(base ** power) ```")).toBe(
       "python print(base ** power)"

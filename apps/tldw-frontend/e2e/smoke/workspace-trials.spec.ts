@@ -387,7 +387,10 @@ for (const width of [1440, 390]) {
     const items = [
       { id: 'trip', title: 'Trip plan', state: 'in-progress' },
       { id: 'old-trip', title: 'Archived trip', state: 'archived' },
-    ].map(item => ({ ...item, created_at: '2026-09-11T00:00:00Z', matched_in: ['content'], match_snippet: '> ### **Trip** details' }));
+    ].map(item => ({
+      ...item, created_at: '2026-09-11T00:00:00Z', matched_in: ['content'],
+      match_snippet: item.id === 'trip' ? '> ### **Trip** details' : '| Trip | Days | | :--- | ---: | | **Oslo** | 3 |',
+    }));
     await page.route('**/api/v1/chats/conversations**', route =>
       route.fulfill({ json: { items, total: items.length } }));
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });
@@ -419,6 +422,7 @@ for (const width of [1440, 390]) {
     await expect(remove).toBeVisible();
     const archived = sidebar.getByRole('button', { name: /^Archived trip/ });
     await expect(archived.getByTestId('server-chat-row-meta')).toContainText('Archived');
+    await expect(archived.getByTestId('server-chat-match-snippet')).toHaveText('Trip · Days · Oslo · 3');
     await expect(archived).not.toHaveAttribute('aria-current');
     await expect(current).toHaveCount(0);
     await remove.press('Enter');

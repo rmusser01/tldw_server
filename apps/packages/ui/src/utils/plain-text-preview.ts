@@ -134,6 +134,17 @@ const tableRowToText = (line: string, inTable: boolean): string =>
         .join(' · ')
     : line
 
+/** Chat search joins adjacent bordered rows with a space, including the alignment row. */
+const searchTableToText = (line: string): string => {
+  if (!line.includes('| |')) return tableRowToText(line, false)
+  const rows = line.replace(/^…|…$/g, '').split(/(?<=\|) (?=\|)/)
+  const divider = rows.findIndex(row => row.startsWith('|') && row.endsWith('|') && isTableSeparator(row))
+  if (divider < 0) return tableRowToText(line, false)
+  rows.splice(divider, 1)
+  const text = tableRowToText(rows.join('|'), true)
+  return (line.startsWith(ELLIPSIS) ? ELLIPSIS : '') + text + (line.endsWith(ELLIPSIS) ? ELLIPSIS : '')
+}
+
 /** Strips one line's Markdown markup: headings, quotes, callouts, lists, tables, HTML, emphasis, code, links. */
 export const markdownLineToPlainText = (line: string, preserveSearchText = false, inTable = false): string => {
   const source = readQuote(scanPrefix(line, MAX_LINE_SCAN).trim()).content.trimStart()
@@ -157,7 +168,8 @@ export const markdownLineToPlainText = (line: string, preserveSearchText = false
     .replace(/^([-*+]|\d+[.)])\s+/, '')
     .replace(/^\[[ xX]\]\s+/, '')
     .replace(/\[\[([^\]]+)\]\]/g, replaceWikilink)
-  return tableRowToText(blocks, inTable)
+  const text = preserveSearchText && !inTable ? searchTableToText(blocks) : tableRowToText(blocks, inTable)
+  return text
     .replace(AUTOLINK, (_match, target: string) => preserveSearchText ? holdLiteral(target) : target)
     .replace(HTML_TAG, (tag, offset: number, text: string) => {
       // A type argument in List<String> is part of the text, unlike a line break in word<br/>.
