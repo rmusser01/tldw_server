@@ -35,6 +35,7 @@ Their reviews produced follow-ups:
 - .22 through .26, filed here;
 - notes on .14, .18 and .21.
 Plan: Docs/superpowers/plans/2026-12-17-workflow-editor-ux-quick-wins.md.
+2026-12-18 update: the owner folded #5866 and #5874 into #5861, because the arm-order dev queue is about a week deep. All six quick wins land in #5861.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
