@@ -225,8 +225,9 @@ class VNAssetPackService:
         if requested_planned_count is not None:
             self._enforce_item_limit(requested_planned_count)
 
+        cast = None
         if request.cast is not None:
-            read_cast({"cast_json": json.dumps(request.cast), "primary_character_id": request.primary_character_id})
+            cast = read_cast({"cast_json": json.dumps(request.cast), "primary_character_id": request.primary_character_id})
             if any(self.repo.get_character(cid) is None for cid in request.cast.values()):
                 raise ValueError("cast_character_not_found")
         if request.apply_starter_matrix:
@@ -235,7 +236,7 @@ class VNAssetPackService:
             expand_starter_matrix(
                 primary_character_id=request.primary_character_id,
                 variant_count=request.starter_matrix_variant_count,
-                cast=request.cast,
+                cast=cast,
                 max_items=self.item_limit,
             )
 
@@ -254,7 +255,7 @@ class VNAssetPackService:
             default_dimensions=request.default_dimensions,
             style_lock=request.style_lock,
             generation_budget=request.generation_budget,
-            cast=request.cast,
+            cast=cast,
         )
         response = self._pack_response(pack)
         if request.apply_starter_matrix:
