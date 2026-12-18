@@ -413,6 +413,24 @@
   "connectionBanner_connecting": {
     "message": "Connecting to your tldw server..."
   },
+  "connectionBanner_enterApiKey": {
+    "message": "Enter API Key"
+  },
+  "connectionBanner_apiKeyLabel": {
+    "message": "API key"
+  },
+  "connectionBanner_apiKeyPlaceholder": {
+    "message": "Enter your API key"
+  },
+  "connectionBanner_apiKeyRequired": {
+    "message": "Please enter an API key"
+  },
+  "connectionBanner_apiKeySaved": {
+    "message": "API key saved"
+  },
+  "connectionBanner_apiKeySaveError": {
+    "message": "Couldn’t save the API key."
+  },
   "connectionBanner_authErrorTitle": {
     "message": "API key needs attention"
   },

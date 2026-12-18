@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Input, message as staticMessage } from "antd";
 import { useAnnouncingMessage } from "@/hooks/useAntdMessage";
+import { formatServerRequestErrorToast } from "@/utils/server-error-message";
 import { Check } from "lucide-react";
 import {
   useConnectionState,
@@ -44,6 +45,14 @@ export const ConnectionBanner: React.FC<ConnectionBannerProps> = ({
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const repairAction = React.useRef<HTMLButtonElement>(null);
+  const restoreRepairFocus = React.useRef(false);
+  useEffect(() => {
+    if (!showApiKeyForm && restoreRepairFocus.current) {
+      restoreRepairFocus.current = false;
+      repairAction.current?.focus();
+    }
+  }, [showApiKeyForm]);
   const [authMode, setAuthMode] =
     useState<TldwConfig["authMode"]>("single-user");
 
@@ -88,6 +97,7 @@ export const ConnectionBanner: React.FC<ConnectionBannerProps> = ({
   };
 
   const handleSaveApiKey = async () => {
+    if (isSaving) return;
     if (!apiKeyInput.trim()) {
       message.error(
         t(
@@ -108,12 +118,14 @@ export const ConnectionBanner: React.FC<ConnectionBannerProps> = ({
       );
       setShowApiKeyForm(false);
       setApiKeyInput("");
+      setShowApiKey(false);
       void checkOnce();
-    } catch {
+    } catch (error) {
       message.error(
-        t(
-          "sidepanel:connectionBanner.apiKeySaveError",
-          "Failed to save API key",
+        formatServerRequestErrorToast(
+          error,
+          t("sidepanel:connectionBanner.apiKeySaveError", "Couldn’t save the API key."),
+          t,
         ),
       );
     } finally {
@@ -206,6 +218,7 @@ export const ConnectionBanner: React.FC<ConnectionBannerProps> = ({
     if (canInlineRepairApiKey && !showApiKeyForm) {
       return {
         label: t("sidepanel:connectionBanner.enterApiKey", "Enter API Key"),
+        ref: repairAction,
         onClick: () => setShowApiKeyForm(true),
       };
     }
@@ -265,6 +278,8 @@ export const ConnectionBanner: React.FC<ConnectionBannerProps> = ({
             <div className="flex items-center gap-2">
               <Input.Password
                 size="small"
+                aria-label={t("sidepanel:connectionBanner.apiKeyLabel", "API key")}
+                readOnly={isSaving}
                 placeholder={t(
                   "sidepanel:connectionBanner.apiKeyPlaceholder",
                   "Enter your API key",
@@ -292,7 +307,10 @@ export const ConnectionBanner: React.FC<ConnectionBannerProps> = ({
             </div>
             <button
               type="button"
+              disabled={isSaving}
               onClick={() => {
+                restoreRepairFocus.current = true;
+                setShowApiKey(false);
                 setShowApiKeyForm(false);
                 setApiKeyInput("");
               }}

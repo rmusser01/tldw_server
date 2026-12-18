@@ -531,6 +531,12 @@
   },
   "connectionBanner": {
     "connecting": "Connecting to your tldw server...",
+    "enterApiKey": "Enter API Key",
+    "apiKeyLabel": "API key",
+    "apiKeyPlaceholder": "Enter your API key",
+    "apiKeyRequired": "Please enter an API key",
+    "apiKeySaved": "API key saved",
+    "apiKeySaveError": "Couldn’t save the API key.",
     "authErrorTitle": "API key needs attention",
     "authErrorBody": "Your server is reachable but the API key is wrong or missing.",
     "unreachableTitle": "Can't reach your tldw server",

@@ -25,7 +25,8 @@ const {
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback?: string) => fallback ?? _key
+    t: (_key: string, fallback?: string | { defaultValue: string }) =>
+      typeof fallback === "object" ? fallback.defaultValue : fallback ?? _key
   })
 }))
 
@@ -62,14 +63,17 @@ vi.mock("antd", () => ({
       value,
       onChange,
       onPressEnter,
-      placeholder
+      placeholder,
+      "aria-label": label
     }: {
       value?: string
       onChange?: (event: { target: { value: string } }) => void
       onPressEnter?: () => void
+      "aria-label"?: string
       placeholder?: string
     }) => (
       <input
+        aria-label={label}
         value={value}
         placeholder={placeholder}
         onChange={(event) =>
@@ -159,5 +163,35 @@ describe("ConnectionBanner", () => {
 
     expect(checkOnceMock).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("API key saved")
+  })
+
+  it("announces a safe recovery once and lets the user retry with Enter", async () => {
+    setConfigPartialMock.mockRejectedValueOnce(new Error("request_config_scope_changed"))
+    render(<LiveAnnouncer><ConnectionBanner /></LiveAnnouncer>)
+    fireEvent.click(screen.getByRole("button", { name: "Enter API Key" }))
+    const input = screen.getByPlaceholderText("Enter your API key")
+    fireEvent.change(input, { target: { value: "synthetic-key" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+    fireEvent.keyDown(input, { key: "Enter" })
+    await act(async () => {})
+    expect(setConfigPartialMock).toHaveBeenCalledTimes(1)
+    expect(checkOnceMock).not.toHaveBeenCalled()
+    expect(messageSuccessMock).not.toHaveBeenCalled()
+    const error = "Couldn’t save the API key. The active server or account changed. Reopen the page and try again."
+    expect(messageErrorMock).toHaveBeenCalledWith(error)
+    expect(screen.getByTestId("live-announcer-assertive").textContent).toBe(error)
+    expect(input).toHaveAccessibleName("API key")
+    fireEvent.keyDown(input, { key: "Enter" })
+    await act(async () => {})
+    expect(checkOnceMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("API key saved")
+  })
+
+  it("returns focus to the repair action on cancel without saving", () => {
+    render(<LiveAnnouncer><ConnectionBanner /></LiveAnnouncer>)
+    fireEvent.click(screen.getByRole("button", { name: "Enter API Key" }))
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(screen.getByRole("button", { name: "Enter API Key" })).toHaveFocus()
+    expect(setConfigPartialMock).not.toHaveBeenCalled()
   })
 })
