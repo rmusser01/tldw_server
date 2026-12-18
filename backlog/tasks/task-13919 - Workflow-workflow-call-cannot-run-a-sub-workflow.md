@@ -24,6 +24,7 @@ run_workflow_call_adapter (Workflows/adapters/control/orchestration.py) never cr
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+2026-12-17: re-filed by the backend audit as TASK-15721.2894 (on #5309's branch and #3730's, not yet on dev); open PR #5309 ('Run nested workflows in the persisted parent store') repairs the step: installed store and scheduler, pinned child definition, child ID reused across retries, cycle refusal, and timeouts and cancellations recorded on the child. Close this task when #5309 merges, after checking AC 3's tenant and user check.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -545,7 +545,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
               defaultValue: "Pick a tag or an Updated range to see part of it."
             })
           : t("option:notesSearch.graphAllNotesFilterHint", {
-              defaultValue: "Pick a tag to see part of it."
+              defaultValue: "Pick a tag under Filters to see part of it."
             })}
       </p>
     ) : null
@@ -717,6 +717,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
           semanticThreshold={workspace.semantic.threshold}
           canExpand={workspace.canExpand}
           isRefreshing={workspace.graphQuery.isFetching}
+          activeFilterCount={(tagFilter ? 1 : 0) + (linkedOnly || orphansOnly ? 1 : 0)}
           filterControls={
             <NotesGraphFilters
               tagOptions={tagOptions ?? []}

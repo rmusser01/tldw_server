@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -611,53 +613,6 @@ class GuardianDB:
                     CREATE INDEX IF NOT EXISTS idx_grd_status
                         ON guardian_relationship_drafts(status);
 
-                    CREATE TABLE IF NOT EXISTS guardian_guardrail_plan_drafts (
-                        id TEXT PRIMARY KEY,
-                        household_draft_id TEXT NOT NULL,
-                        dependent_member_draft_id TEXT NOT NULL,
-                        dependent_user_id TEXT,
-                        relationship_draft_id TEXT NOT NULL,
-                        template_id TEXT NOT NULL,
-                        overrides TEXT NOT NULL DEFAULT '{}',
-                        status TEXT NOT NULL DEFAULT 'queued',
-                        materialized_policy_id TEXT,
-                        failure_reason TEXT,
-                        metadata TEXT,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        FOREIGN KEY (dependent_member_draft_id) REFERENCES guardian_household_member_drafts(id) ON DELETE CASCADE,
-                        FOREIGN KEY (household_draft_id) REFERENCES guardian_household_drafts(id) ON DELETE CASCADE,
-                        FOREIGN KEY (relationship_draft_id) REFERENCES guardian_relationship_drafts(id) ON DELETE CASCADE
-                    );
-
-                    CREATE INDEX IF NOT EXISTS idx_ggpd_household
-                        ON guardian_guardrail_plan_drafts(household_draft_id);
-                    CREATE INDEX IF NOT EXISTS idx_ggpd_status
-                        ON guardian_guardrail_plan_drafts(status);
-                    CREATE INDEX IF NOT EXISTS idx_ggpd_relationship
-                        ON guardian_guardrail_plan_drafts(relationship_draft_id);
-
-                    CREATE TABLE IF NOT EXISTS guardian_activation_runs (
-                        id TEXT PRIMARY KEY,
-                        household_draft_id TEXT NOT NULL,
-                        relationship_id TEXT,
-                        dependent_user_id TEXT,
-                        plan_draft_id TEXT,
-                        status TEXT NOT NULL,
-                        detail TEXT NOT NULL DEFAULT '',
-                        metadata TEXT,
-                        created_at TEXT NOT NULL,
-                        FOREIGN KEY (household_draft_id) REFERENCES guardian_household_drafts(id) ON DELETE CASCADE,
-                        FOREIGN KEY (relationship_id) REFERENCES guardian_relationships(id),
-                        FOREIGN KEY (plan_draft_id) REFERENCES guardian_guardrail_plan_drafts(id)
-                    );
-
-                    CREATE INDEX IF NOT EXISTS idx_gar_household
-                        ON guardian_activation_runs(household_draft_id);
-                    CREATE INDEX IF NOT EXISTS idx_gar_relationship
-                        ON guardian_activation_runs(relationship_id);
-                    CREATE INDEX IF NOT EXISTS idx_gar_plan
-                        ON guardian_activation_runs(plan_draft_id);
                 """)
             finally:
                 conn.close()
@@ -725,8 +680,12 @@ class GuardianDB:
                     CREATE INDEX IF NOT EXISTS idx_ghmi_status
                         ON guardian_household_member_invites(status);
                 """)
-                self._migrate_guardrail_plan_drafts_table(conn)
                 self._ensure_optional_indexes(conn)
+                # This final step owns the connection until close. Keep valid child
+                # references on the permanent table name while swapping the parent.
+                conn.execute("PRAGMA foreign_keys = OFF")
+                conn.execute("PRAGMA legacy_alter_table = ON")
+                self._migrate_guardrail_plan_drafts_table(conn)
             finally:
                 conn.close()
 
@@ -740,7 +699,6 @@ class GuardianDB:
             ("idx_sp_governance", "supervised_policies", "governance_policy_id"),
             ("idx_smr_policy", "self_monitoring_rules", "governance_policy_id"),
             ("idx_ghmd_account_mode", "guardian_household_member_drafts", "account_mode"),
-            ("idx_ggpd_member", "guardian_guardrail_plan_drafts", "dependent_member_draft_id"),
         ]
         for idx_name, table, column in optional_indexes:
             if self._table_has_column(conn, table, column):
@@ -749,108 +707,120 @@ class GuardianDB:
                 )
 
     def _migrate_guardrail_plan_drafts_table(self, conn: sqlite3.Connection) -> None:
-        columns = {
-            row["name"]: row
-            for row in conn.execute(
-                "PRAGMA table_info(guardian_guardrail_plan_drafts)"
-            ).fetchall()
-        }
-        if not columns:
-            return
+        """Upgrade the plan schema atomically and validate copied history before commit."""
+        with conn:
+            while True:
+                plan_columns = {
+                    row["name"]: row for row in conn.execute("PRAGMA table_info(guardian_guardrail_plan_drafts)")
+                }
+                rebuild_plan = bool(plan_columns) and (
+                    "dependent_member_draft_id" not in plan_columns or plan_columns["dependent_user_id"]["notnull"]
+                )
+                legacy_columns = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(guardian_guardrail_plan_drafts_legacy)")
+                }
+                run_fks = conn.execute("PRAGMA foreign_key_list(guardian_activation_runs)").fetchall()
+                stale_run_fk = any(row["table"] == "guardian_guardrail_plan_drafts_legacy" for row in run_fks)
+                current = plan_columns and run_fks and not (rebuild_plan or legacy_columns or stale_run_fk)
+                if current or conn.in_transaction:
+                    break
+                # Only upgrades reserve the writer. Re-read the schema after
+                # acquiring it in case a concurrent initializer already finished.
+                conn.execute("BEGIN IMMEDIATE")
 
-        dependent_user_column = columns.get("dependent_user_id")
-        dependent_user_not_null = bool(_safe_get(dependent_user_column, "notnull", 0))
-        needs_rebuild = (
-            "dependent_member_draft_id" not in columns
-            or dependent_user_not_null
-        )
-        if not needs_rebuild:
-            conn.execute(
-                """CREATE INDEX IF NOT EXISTS idx_ggpd_member
-                   ON guardian_guardrail_plan_drafts(dependent_member_draft_id)"""
-            )
-            return
+            if stale_run_fk:
+                conn.execute("ALTER TABLE guardian_activation_runs RENAME TO guardian_activation_runs_legacy")
 
-        conn.execute(
-            "ALTER TABLE guardian_guardrail_plan_drafts RENAME TO guardian_guardrail_plan_drafts_legacy"
-        )
-        conn.executescript("""
-            CREATE TABLE guardian_guardrail_plan_drafts (
-                id TEXT PRIMARY KEY,
-                household_draft_id TEXT NOT NULL,
-                dependent_member_draft_id TEXT NOT NULL,
-                dependent_user_id TEXT,
-                relationship_draft_id TEXT NOT NULL,
-                template_id TEXT NOT NULL,
-                overrides TEXT NOT NULL DEFAULT '{}',
-                status TEXT NOT NULL DEFAULT 'queued',
-                materialized_policy_id TEXT,
-                failure_reason TEXT,
-                metadata TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                FOREIGN KEY (dependent_member_draft_id) REFERENCES guardian_household_member_drafts(id) ON DELETE CASCADE,
-                FOREIGN KEY (household_draft_id) REFERENCES guardian_household_drafts(id) ON DELETE CASCADE,
-                FOREIGN KEY (relationship_draft_id) REFERENCES guardian_relationship_drafts(id) ON DELETE CASCADE
-            );
+            if rebuild_plan:
+                conn.execute(
+                    "ALTER TABLE guardian_guardrail_plan_drafts RENAME TO guardian_guardrail_plan_drafts_legacy"
+                )
+                legacy_columns = set(plan_columns)
 
-            CREATE INDEX IF NOT EXISTS idx_ggpd_household
-                ON guardian_guardrail_plan_drafts(household_draft_id);
-            CREATE INDEX IF NOT EXISTS idx_ggpd_member
-                ON guardian_guardrail_plan_drafts(dependent_member_draft_id);
-            CREATE INDEX IF NOT EXISTS idx_ggpd_status
-                ON guardian_guardrail_plan_drafts(status);
-            CREATE INDEX IF NOT EXISTS idx_ggpd_relationship
-                ON guardian_guardrail_plan_drafts(relationship_draft_id);
-        """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS guardian_guardrail_plan_drafts (
+                    id TEXT PRIMARY KEY,
+                    household_draft_id TEXT NOT NULL,
+                    dependent_member_draft_id TEXT NOT NULL,
+                    dependent_user_id TEXT,
+                    relationship_draft_id TEXT NOT NULL,
+                    template_id TEXT NOT NULL,
+                    overrides TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    materialized_policy_id TEXT,
+                    failure_reason TEXT,
+                    metadata TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (dependent_member_draft_id) REFERENCES guardian_household_member_drafts(id) ON DELETE CASCADE,
+                    FOREIGN KEY (household_draft_id) REFERENCES guardian_household_drafts(id) ON DELETE CASCADE,
+                    FOREIGN KEY (relationship_draft_id) REFERENCES guardian_relationship_drafts(id) ON DELETE CASCADE
+                )
+            """)
+            if legacy_columns:
+                # An interrupted older upgrade can leave both tables. Keep any
+                # subsequently edited current rows and recover missing plans.
+                if "dependent_member_draft_id" not in legacy_columns:
+                    conn.execute(
+                        "ALTER TABLE guardian_guardrail_plan_drafts_legacy ADD COLUMN dependent_member_draft_id TEXT"
+                    )
+                conn.execute("""
+                    INSERT INTO guardian_guardrail_plan_drafts
+                        (id, household_draft_id, dependent_member_draft_id, dependent_user_id,
+                         relationship_draft_id, template_id, overrides, status, materialized_policy_id,
+                         failure_reason, metadata, created_at, updated_at)
+                    SELECT p.id, p.household_draft_id, COALESCE(p.dependent_member_draft_id, r.dependent_member_draft_id),
+                           p.dependent_user_id, p.relationship_draft_id, p.template_id, p.overrides, p.status,
+                           p.materialized_policy_id, p.failure_reason, p.metadata, p.created_at, p.updated_at
+                      FROM guardian_guardrail_plan_drafts_legacy p
+                      LEFT JOIN guardian_relationship_drafts r ON r.id = p.relationship_draft_id
+                     WHERE NOT EXISTS (SELECT 1 FROM guardian_guardrail_plan_drafts current WHERE current.id = p.id)
+                """)
+                conn.execute("DROP TABLE guardian_guardrail_plan_drafts_legacy")
 
-        legacy_has_member_column = "dependent_member_draft_id" in columns
-        if legacy_has_member_column:
-            conn.execute(
-                """INSERT INTO guardian_guardrail_plan_drafts
-                (id, household_draft_id, dependent_member_draft_id, dependent_user_id,
-                 relationship_draft_id, template_id, overrides, status, materialized_policy_id,
-                 failure_reason, metadata, created_at, updated_at)
-                SELECT p.id,
-                       p.household_draft_id,
-                       COALESCE(p.dependent_member_draft_id, r.dependent_member_draft_id),
-                       p.dependent_user_id,
-                       p.relationship_draft_id,
-                       p.template_id,
-                       p.overrides,
-                       p.status,
-                       p.materialized_policy_id,
-                       p.failure_reason,
-                       p.metadata,
-                       p.created_at,
-                       p.updated_at
-                  FROM guardian_guardrail_plan_drafts_legacy p
-                  LEFT JOIN guardian_relationship_drafts r ON p.relationship_draft_id = r.id"""
-            )
-        else:
-            conn.execute(
-                """INSERT INTO guardian_guardrail_plan_drafts
-                (id, household_draft_id, dependent_member_draft_id, dependent_user_id,
-                 relationship_draft_id, template_id, overrides, status, materialized_policy_id,
-                 failure_reason, metadata, created_at, updated_at)
-                SELECT p.id,
-                       p.household_draft_id,
-                       r.dependent_member_draft_id,
-                       p.dependent_user_id,
-                       p.relationship_draft_id,
-                       p.template_id,
-                       p.overrides,
-                       p.status,
-                       p.materialized_policy_id,
-                       p.failure_reason,
-                       p.metadata,
-                       p.created_at,
-                       p.updated_at
-                  FROM guardian_guardrail_plan_drafts_legacy p
-                  LEFT JOIN guardian_relationship_drafts r ON p.relationship_draft_id = r.id"""
-            )
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS guardian_activation_runs (
+                    id TEXT PRIMARY KEY,
+                    household_draft_id TEXT NOT NULL,
+                    relationship_id TEXT,
+                    dependent_user_id TEXT,
+                    plan_draft_id TEXT,
+                    status TEXT NOT NULL,
+                    detail TEXT NOT NULL DEFAULT '',
+                    metadata TEXT,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (household_draft_id) REFERENCES guardian_household_drafts(id) ON DELETE CASCADE,
+                    FOREIGN KEY (relationship_id) REFERENCES guardian_relationships(id),
+                    FOREIGN KEY (plan_draft_id) REFERENCES guardian_guardrail_plan_drafts(id)
+                )
+            """)
+            if stale_run_fk:
+                conn.execute("""
+                    INSERT INTO guardian_activation_runs
+                        (id, household_draft_id, relationship_id, dependent_user_id,
+                         plan_draft_id, status, detail, metadata, created_at)
+                    SELECT id, household_draft_id, relationship_id, dependent_user_id,
+                           plan_draft_id, status, detail, metadata, created_at
+                      FROM guardian_activation_runs_legacy
+                """)
+                conn.execute("DROP TABLE guardian_activation_runs_legacy")
 
-        conn.execute("DROP TABLE guardian_guardrail_plan_drafts_legacy")
+            if legacy_columns or stale_run_fk:
+                if (conn.execute("PRAGMA foreign_key_check(guardian_guardrail_plan_drafts)").fetchone()
+                        or conn.execute("PRAGMA foreign_key_check(guardian_activation_runs)").fetchone()):
+                    raise sqlite3.IntegrityError("Guardian plan upgrade found invalid plan or activation references")
+
+            # Index names are available after the old tables are gone.
+            for index, table, column in (
+                ("idx_ggpd_household", "guardian_guardrail_plan_drafts", "household_draft_id"),
+                ("idx_ggpd_member", "guardian_guardrail_plan_drafts", "dependent_member_draft_id"),
+                ("idx_ggpd_status", "guardian_guardrail_plan_drafts", "status"),
+                ("idx_ggpd_relationship", "guardian_guardrail_plan_drafts", "relationship_draft_id"),
+                ("idx_gar_household", "guardian_activation_runs", "household_draft_id"),
+                ("idx_gar_relationship", "guardian_activation_runs", "relationship_id"),
+                ("idx_gar_plan", "guardian_activation_runs", "plan_draft_id"),
+            ):
+                conn.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {table}({column})")
 
     # ── Guardian Relationships ─────────────────────────────────
 
@@ -1807,6 +1777,13 @@ class GuardianDB:
 
     # ── Self-Monitoring Alerts ─────────────────────────────────
 
+    @contextmanager
+    def self_monitoring_trigger_transaction(self) -> Iterator[sqlite3.Connection]:
+        """Serialize a trigger's frequency check, escalation decision and stored alert."""
+        with self._lock, closing(self._connect()) as conn, conn:
+            begin_immediate_if_needed(conn)
+            yield conn
+
     def create_self_monitoring_alert(
         self,
         user_id: str,
@@ -1828,6 +1805,8 @@ class GuardianDB:
         display_mode: str = "inline_banner",
         escalation_info: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> SelfMonitoringAlert:
         now = _utcnow_iso()
         alert = SelfMonitoringAlert(
@@ -1853,38 +1832,34 @@ class GuardianDB:
             metadata=metadata,
             created_at=now,
         )
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.execute(
-                    """INSERT INTO self_monitoring_alerts
-                    (id, user_id, rule_id, rule_name, category, severity,
-                     matched_pattern, context_snippet, snippet_mode,
-                     conversation_id, session_id, chat_type, phase,
-                     action_taken, notification_sent,
-                     notification_channels_used, crisis_resources_shown,
-                     display_mode, escalation_info, is_read,
-                     metadata, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        alert.id, alert.user_id, alert.rule_id,
-                        alert.rule_name, alert.category, alert.severity,
-                        alert.matched_pattern, alert.context_snippet,
-                        alert.snippet_mode, alert.conversation_id,
-                        alert.session_id, alert.chat_type, alert.phase,
-                        alert.action_taken, int(alert.notification_sent),
-                        json.dumps(alert.notification_channels_used),
-                        int(alert.crisis_resources_shown),
-                        alert.display_mode,
-                        json.dumps(alert.escalation_info) if alert.escalation_info else None,
-                        int(alert.is_read),
-                        json.dumps(alert.metadata) if alert.metadata else None,
-                        alert.created_at,
-                    ),
-                )
-                return alert
-            finally:
-                conn.close()
+        with self._lock, (nullcontext(connection) if connection is not None else closing(self._connect())) as conn:
+            conn.execute(
+                """INSERT INTO self_monitoring_alerts
+                (id, user_id, rule_id, rule_name, category, severity,
+                 matched_pattern, context_snippet, snippet_mode,
+                 conversation_id, session_id, chat_type, phase,
+                 action_taken, notification_sent,
+                 notification_channels_used, crisis_resources_shown,
+                 display_mode, escalation_info, is_read,
+                 metadata, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    alert.id, alert.user_id, alert.rule_id,
+                    alert.rule_name, alert.category, alert.severity,
+                    alert.matched_pattern, alert.context_snippet,
+                    alert.snippet_mode, alert.conversation_id,
+                    alert.session_id, alert.chat_type, alert.phase,
+                    alert.action_taken, int(alert.notification_sent),
+                    json.dumps(alert.notification_channels_used),
+                    int(alert.crisis_resources_shown),
+                    alert.display_mode,
+                    json.dumps(alert.escalation_info) if alert.escalation_info else None,
+                    int(alert.is_read),
+                    json.dumps(alert.metadata) if alert.metadata else None,
+                    alert.created_at,
+                ),
+            )
+            return alert
 
     def list_self_monitoring_alerts(
         self,
@@ -2065,49 +2040,51 @@ class GuardianDB:
         rule: SelfMonitoringRule,
         user_id: str,
         session_id: str | None,
+        *,
+        connection: sqlite3.Connection | None = None,
+        count_trigger: bool = True,
     ) -> dict[str, Any]:
-        """Atomically update escalation counters for one rule trigger."""
+        """Decide escalation from stored alerts, advancing counters only for an admitted trigger."""
         info: dict[str, Any] = {"escalated": False, "effective_action": rule.action}
         if rule.escalation_session_threshold <= 0 and rule.escalation_window_threshold <= 0:
             return info
 
-        now = datetime.now(timezone.utc)
-        now_iso = now.isoformat()
+        transaction = nullcontext(connection) if connection is not None else self.self_monitoring_trigger_transaction()
+        with transaction as conn:
+            now = datetime.now(timezone.utc)
+            now_iso = now.isoformat()
+            increment = int(count_trigger)
+            row = conn.execute(
+                "SELECT * FROM escalation_state WHERE rule_id = ? AND user_id = ?",
+                (rule.id, str(user_id)),
+            ).fetchone()
 
-        with self._lock:
-            conn = self._connect()
-            try:
-                begin_immediate_if_needed(conn)
-                row = conn.execute(
-                    "SELECT * FROM escalation_state WHERE rule_id = ? AND user_id = ?",
-                    (rule.id, str(user_id)),
+            if row:
+                if session_id and row["session_id"] != session_id:
+                    session_count = increment
+                else:
+                    session_count = int(row["session_trigger_count"] or 0) + increment
+            else:
+                session_count = increment
+
+            if rule.escalation_window_days > 0 and rule.escalation_window_threshold > 0:
+                since = (now - timedelta(days=rule.escalation_window_days)).isoformat()
+                count_row = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM self_monitoring_alerts "
+                    "WHERE user_id = ? AND rule_id = ? AND created_at >= ?",
+                    (str(user_id), rule.id, since),
                 ).fetchone()
+                window_count = int(count_row["cnt"] if count_row else 0) + increment
+            elif row:
+                window_count = int(row["window_trigger_count"] or 0) + increment
+            else:
+                window_count = increment
 
-                if row:
-                    if session_id and row["session_id"] != session_id:
-                        session_count = 1
-                    else:
-                        session_count = int(row["session_trigger_count"] or 0) + 1
-                else:
-                    session_count = 1
-
-                if rule.escalation_window_days > 0 and rule.escalation_window_threshold > 0:
-                    since = (now - timedelta(days=rule.escalation_window_days)).isoformat()
-                    count_row = conn.execute(
-                        "SELECT COUNT(*) AS cnt FROM self_monitoring_alerts "
-                        "WHERE user_id = ? AND rule_id = ? AND created_at >= ?",
-                        (str(user_id), rule.id, since),
-                    ).fetchone()
-                    window_count = int(count_row["cnt"] if count_row else 0) + 1
-                elif row:
-                    window_count = int(row["window_trigger_count"] or 0) + 1
-                else:
-                    window_count = 1
-
-                if row and row["cooldown_until"]:
-                    try:
-                        cooldown_dt = datetime.fromisoformat(row["cooldown_until"])
-                        if now >= cooldown_dt:
+            if row and row["cooldown_until"]:
+                try:
+                    cooldown_dt = datetime.fromisoformat(row["cooldown_until"])
+                    if now >= cooldown_dt:
+                        if count_trigger:
                             self._upsert_escalation_state_with_connection(
                                 conn,
                                 rule_id=rule.id,
@@ -2120,34 +2097,34 @@ class GuardianDB:
                                 cooldown_until=None,
                                 updated_at=now_iso,
                             )
-                            conn.commit()
-                            return info
-                    except (ValueError, TypeError):
-                        pass
+                        return info
+                except (ValueError, TypeError):
+                    pass
 
-                escalated = False
-                escalated_action = None
+            escalated = False
+            escalated_action = None
 
-                if (
-                    rule.escalation_session_threshold > 0
-                    and session_count >= rule.escalation_session_threshold
-                    and rule.escalation_session_action
-                ):
-                    escalated = True
-                    escalated_action = rule.escalation_session_action
+            if (
+                rule.escalation_session_threshold > 0
+                and session_count >= rule.escalation_session_threshold
+                and rule.escalation_session_action
+            ):
+                escalated = True
+                escalated_action = rule.escalation_session_action
 
-                if (
-                    rule.escalation_window_threshold > 0
-                    and window_count >= rule.escalation_window_threshold
-                    and rule.escalation_window_action
-                ):
-                    escalated = True
-                    escalated_action = rule.escalation_window_action
+            if (
+                rule.escalation_window_threshold > 0
+                and window_count >= rule.escalation_window_threshold
+                and rule.escalation_window_action
+            ):
+                escalated = True
+                escalated_action = rule.escalation_window_action
 
-                cooldown_until_iso = None
-                if escalated and rule.cooldown_minutes > 0:
-                    cooldown_until_iso = (now + timedelta(minutes=rule.cooldown_minutes)).isoformat()
+            cooldown_until_iso = None
+            if escalated and rule.cooldown_minutes > 0:
+                cooldown_until_iso = (now + timedelta(minutes=rule.cooldown_minutes)).isoformat()
 
+            if count_trigger:
                 self._upsert_escalation_state_with_connection(
                     conn,
                     rule_id=rule.id,
@@ -2160,20 +2137,14 @@ class GuardianDB:
                     cooldown_until=cooldown_until_iso,
                     updated_at=now_iso,
                 )
-                conn.commit()
 
-                if escalated and escalated_action:
-                    info["escalated"] = True
-                    info["effective_action"] = escalated_action
-                    info["session_trigger_count"] = session_count
-                    info["window_trigger_count"] = window_count
-                    info["escalated_action"] = escalated_action
-                return info
-            except Exception:
-                conn.rollback()
-                raise
-            finally:
-                conn.close()
+            if escalated and escalated_action:
+                info["escalated"] = True
+                info["effective_action"] = escalated_action
+                info["session_trigger_count"] = session_count
+                info["window_trigger_count"] = window_count
+                info["escalated_action"] = escalated_action
+            return info
 
     @staticmethod
     def _upsert_escalation_state_with_connection(
@@ -2232,27 +2203,25 @@ class GuardianDB:
         conversation_id: str | None = None,
         since_iso: str | None = None,
         session_id: str | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> bool:
         """Check if an alert already exists for dedup purposes."""
-        with self._lock:
-            conn = self._connect()
-            try:
-                query = "SELECT 1 FROM self_monitoring_alerts WHERE user_id = ? AND rule_id = ?"
-                params: list[Any] = [str(user_id), rule_id]
-                if conversation_id:
-                    query += " AND conversation_id = ?"
-                    params.append(conversation_id)
-                if session_id:
-                    query += " AND session_id = ?"
-                    params.append(session_id)
-                if since_iso:
-                    query += " AND created_at >= ?"
-                    params.append(since_iso)
-                query += " LIMIT 1"
-                row = conn.execute(query, params).fetchone()
-                return row is not None
-            finally:
-                conn.close()
+        with self._lock, (nullcontext(connection) if connection is not None else closing(self._connect())) as conn:
+            query = "SELECT 1 FROM self_monitoring_alerts WHERE user_id = ? AND rule_id = ?"
+            params: list[Any] = [str(user_id), rule_id]
+            if conversation_id:
+                query += " AND conversation_id = ?"
+                params.append(conversation_id)
+            if session_id:
+                query += " AND session_id = ?"
+                params.append(session_id)
+            if since_iso:
+                query += " AND created_at >= ?"
+                params.append(since_iso)
+            query += " LIMIT 1"
+            row = conn.execute(query, params).fetchone()
+            return row is not None
 
     def count_alerts_in_window(
         self,

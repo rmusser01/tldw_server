@@ -42,8 +42,12 @@ from tldw_Server_API.app.core.Evaluations.webhook_security import (
     WebhookPermissionManager,
     webhook_validator,
 )
+from tldw_Server_API.app.core.Evaluations.webhook_transport import (
+    WebhookCertificateError,
+    WebhookDestinationRejected,
+    send_webhook_request,
+)
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError, RetryExhaustedError
-from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
 
 _WEBHOOK_MANAGER_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -65,20 +69,6 @@ _WEBHOOK_MANAGER_NONCRITICAL_EXCEPTIONS = (
 #######################################################################################################################
 #
 # Functions:
-
-async def _close_response(resp: Any) -> None:
-    """Release resources without losing an already observed HTTP result."""
-    if resp is None:
-        return
-    try:
-        close = getattr(resp, "aclose", None)
-        if callable(close):
-            await close()
-        elif callable(getattr(resp, "close", None)):
-            resp.close()
-    except (HTTPError, NetworkError, *_WEBHOOK_MANAGER_NONCRITICAL_EXCEPTIONS):
-        logger.warning("Could not close the webhook response")
-
 
 class WebhookEvent(Enum):
     """Webhook event types."""
@@ -603,7 +593,7 @@ class WebhookManager:
         secret = webhook["secret"]
 
         try:
-            delivery_url, host_headers = await webhook_validator.resolve_safe_delivery_target_async(url)
+            target = await webhook_validator.resolve_safe_delivery_target_async(url)
         except _WEBHOOK_MANAGER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"URL validation failed: {e}")
             self._update_webhook_stats(webhook_id, success=False, error=f"URL validation failed: {str(e)}")
@@ -622,39 +612,34 @@ class WebhookManager:
             signature
         )
 
-        # The manager owns the retry budget. Each afetch performs a single POST.
+        # The manager owns the retry budget, including the initial POST.
         retries, timeout = self._stored_delivery_settings(webhook.get("retry_count"), webhook.get("timeout_seconds"))
-        retry_policy = RetryPolicy(attempts=1, retry_on_unsafe=False)
         headers = {
             "Content-Type": "application/json",
             "X-Webhook-Signature": signature,
             "X-Webhook-Event": payload.event,
             "X-Webhook-Delivery": str(delivery_id),
-            **host_headers,
         }
         for attempt in range(retries + 1):
             final_attempt = attempt == retries
             status_code = None
             response_body = None
             error = None
-            resp = None
             start_time = asyncio.get_running_loop().time()
             try:
-                resp = await afetch(
-                    method="POST", url=delivery_url, data=payload_json, headers=headers,
-                    timeout=timeout, allow_redirects=False, retry=retry_policy,
+                response = await send_webhook_request(
+                    target, method="POST", headers=headers, payload=payload_json,
+                    timeout=timeout, preview_limit=1000,
                 )
-                status_code = int(resp.status_code)
-                response_body = str(resp.text or "")[:1000]
-                if status_code >= 400:
+                status_code = response.status_code
+                response_body = response.text
+                if not response.acknowledged:
                     error = f"status={status_code}"
-            except EgressPolicyError:
+            except (EgressPolicyError, WebhookDestinationRejected):
                 error = "Webhook destination rejected"
                 final_attempt = True
             except (HTTPError, NetworkError, RetryExhaustedError, *_WEBHOOK_MANAGER_NONCRITICAL_EXCEPTIONS) as exc:
                 error = str(exc) or "Webhook delivery failed"
-            finally:
-                await _close_response(resp)
             elapsed_ms = int((asyncio.get_running_loop().time() - start_time) * 1000)
             with self.db_adapter.transaction():
                 self._update_delivery_record(
@@ -853,7 +838,6 @@ class WebhookManager:
                 "error": "Webhook not found"
             }
 
-        row.get("id") if isinstance(row, dict) else row[0]
         secret = row.get("secret") if isinstance(row, dict) else row[1]
 
         # Create test payload
@@ -881,92 +865,30 @@ class WebhookManager:
                 "validation_errors": [error.to_dict() for error in validation_result.errors]
             }
 
-        # Send test webhook with DNS rebinding prevention
+        if validation_result.target is None:
+            return {"success": False, "error": "No approved webhook address"}
+
         try:
-            # Parse URL to get hostname and port
-            import ipaddress
-            import socket
-            from urllib.parse import urlparse, urlunparse
-
-            parsed_url = urlparse(url)
-            hostname = parsed_url.hostname
-            port = parsed_url.port or (443 if parsed_url.scheme == "https" else 80)
-
-            # Resolve hostname to IP and validate it's not private
-            safe_ip = None
-            try:
-                # Check if it's already an IP
-                ip_addr = ipaddress.ip_address(hostname)
-                safe_ip = str(ip_addr)
-            except ValueError:
-                # Resolve hostname
-                try:
-                    ip_addresses = socket.getaddrinfo(hostname, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
-                    if ip_addresses:
-                        # Use the first resolved IP (already validated by webhook_validator)
-                        safe_ip = ip_addresses[0][4][0]
-                except socket.gaierror:
-                    return {
-                        "success": False,
-                        "error": "Failed to resolve webhook hostname"
-                    }
-
-            if not safe_ip:
-                return {
-                    "success": False,
-                    "error": "Could not determine target IP address"
-                }
-
-            # Reconstruct URL with IP to prevent DNS rebinding
-            if parsed_url.port:
-                netloc = f"[{safe_ip}]:{parsed_url.port}" if ":" in safe_ip else f"{safe_ip}:{parsed_url.port}"
-            else:
-                netloc = f"[{safe_ip}]" if ":" in safe_ip else safe_ip
-
-            ip_url = urlunparse((
-                parsed_url.scheme,
-                netloc,
-                parsed_url.path,
-                parsed_url.params,
-                parsed_url.query,
-                parsed_url.fragment
-            ))
-
             payload_json = payload.to_json()
-            signature = self._generate_signature(payload_json, secret)
-
             headers = {
                 "Content-Type": "application/json",
-                "X-Webhook-Signature": signature,
+                "X-Webhook-Signature": self._generate_signature(payload_json, secret),
                 "X-Webhook-Event": "test",
                 "X-Webhook-Test": "true",
-                "Host": hostname  # Add original hostname for virtual hosting
             }
-
-            start_time = datetime.now()
-            resp = None
-            try:
-                resp = await afetch(
-                    method="POST",
-                    url=ip_url,  # Use IP-based URL to prevent DNS rebinding
-                    data=payload_json,
-                    headers=headers,
-                    timeout=10,
-                    allow_redirects=False,
-                    retry=RetryPolicy(attempts=1, retry_on_unsafe=False),
-                )
-                response_time = (datetime.now() - start_time).total_seconds() * 1000
-                response_body = resp.text or ""
-
-                return {
-                    "success": int(resp.status_code) < 400,
-                    "status_code": int(resp.status_code),
-                    "response_time_ms": int(response_time),
-                    "response_body": response_body[:500]
-                }
-            finally:
-                await _close_response(resp)
-
+            started = asyncio.get_running_loop().time()
+            response = await send_webhook_request(
+                validation_result.target, method="POST", payload=payload_json,
+                headers=headers, timeout=10, preview_limit=500,
+            )
+            return {
+                "success": response.acknowledged,
+                "status_code": response.status_code,
+                "response_time_ms": int((asyncio.get_running_loop().time() - started) * 1000),
+                "response_body": response.text,
+            }
+        except WebhookCertificateError:
+            return {"success": False, "error": "Webhook TLS certificate verification failed"}
         except asyncio.TimeoutError:
             return {
                 "success": False,

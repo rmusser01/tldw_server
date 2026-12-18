@@ -23,13 +23,13 @@ import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from html import escape
+from itertools import chain
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import (
     APIRouter,
-    BackgroundTasks,
     Body,
     Depends,
     File,
@@ -68,7 +68,13 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import (
+    JobRow,
+    ScrapedItemRow,
+    WatchlistJobChangedError,
+    WatchlistJobIdentityConflictError,
+    WatchlistsDatabase,
+)
 from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, reserved_output_file
 from tldw_Server_API.app.core.exceptions import (
     APIValidationError,
@@ -150,8 +156,7 @@ from tldw_Server_API.app.services.outputs_service import (
     _resolve_output_path_for_user,
     _strip_html_for_tts,
     _write_tts_audio_file,
-    build_source_name_map,
-    group_items as _group_items,
+    group_watchlist_items,
     render_output_template,
 )
 
@@ -253,6 +258,7 @@ from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (  # noqa: E40
     WatchlistDomain,
     WatchlistContentAlert,
     WatchlistContentAlertList,
+    WatchlistContentAlertPreview,
     WatchlistContentAlertRule,
     WatchlistContentAlertRuleCreate,
     WatchlistContentAlertRuleList,
@@ -820,7 +826,7 @@ def _register_watchlist_job_schedule(
     row: JobRow,
     current_user: User,
 ) -> JobRow:
-    """Compute next_run_at and register a WorkflowSchedule (with DB fallback) for a job."""
+    """Persist the next run time and attach the job's managed schedule."""
     try:
         next_run = _compute_next_run(row.schedule_expr, row.schedule_timezone)
         if next_run:
@@ -831,56 +837,16 @@ def _register_watchlist_job_schedule(
     if not row.schedule_expr:
         return row
     try:
-        from tldw_Server_API.app.services.workflows_scheduler import get_workflows_scheduler
+        from tldw_Server_API.app.services.workflows_scheduler import register_watchlist_schedule
 
-        svc = get_workflows_scheduler()
-        sid = svc.create(
+        register_watchlist_schedule(
+            db, row,
             tenant_id=str(getattr(current_user, "tenant_id", "default")),
-            user_id=str(current_user.id),
-            workflow_id=None,
-            name=f"watchlist:{row.id}:{row.name}",
-            cron=row.schedule_expr,
             timezone=_normalize_tz(row.schedule_timezone) or "UTC",
-            inputs={"watchlist_job_id": row.id},
-            run_mode="async",
-            validation_mode="block",
-            enabled=bool(row.active),
-            concurrency_mode="queue",
-            misfire_grace_sec=300,
-            coalesce=True,
         )
-        db.set_job_schedule_id(row.id, sid)
         row = db.get_job(row.id)
-    except Exception as e:
-        logger.debug(f"Watchlists: schedule registration via service failed, falling back: {e}")
-        # Fallback: create a persisted schedule row directly so admin can inspect linkage
-        try:
-            from uuid import uuid4
-
-            sid = uuid4().hex
-            from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
-
-            wfdb = WorkflowsSchedulerDB(user_id=int(current_user.id))
-            wfdb.create_schedule(
-                id=sid,
-                tenant_id=str(getattr(current_user, "tenant_id", "default")),
-                user_id=str(current_user.id),
-                workflow_id=None,
-                name=f"watchlist:{row.id}:{row.name}",
-                cron=row.schedule_expr,
-                timezone=_normalize_tz(row.schedule_timezone) or "UTC",
-                inputs={"watchlist_job_id": row.id},
-                run_mode="async",
-                validation_mode="block",
-                enabled=bool(row.active),
-                concurrency_mode="queue",
-                misfire_grace_sec=300,
-                coalesce=True,
-            )
-            db.set_job_schedule_id(row.id, sid)
-            row = db.get_job(row.id)
-        except Exception as _e:
-            logger.debug(f"Watchlists: schedule DB fallback failed: {_e}")
+    except Exception:
+        logger.warning("Watchlists: could not attach schedule for job {}", row.id)
     return row
 
 
@@ -1920,32 +1886,6 @@ def _render_template_with_context(template_str: str, context: dict[str, Any]) ->
     return render_output_template(template_str, context)
 
 
-def _next_output_version_for_run(collections_db, run_id: int) -> int:
-    try:
-        max_version = 0
-        limit = 200
-        offset = 0
-        while True:
-            rows, _ = collections_db.list_output_artifacts(run_id=run_id, limit=limit, offset=offset)
-            if not rows:
-                break
-            for row in rows:
-                metadata = _parse_output_metadata(row)
-                version = metadata.get("version")
-                try:
-                    version_val = int(version)
-                except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-                    continue
-                if version_val > max_version:
-                    max_version = version_val
-            if len(rows) < limit:
-                break
-            offset += limit
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-        return 1
-    return max_version + 1 if max_version > 0 else 1
-
-
 # --------------------
 # Sources
 # --------------------
@@ -2655,7 +2595,6 @@ async def check_sources_now(
                 manual_job_id,
                 tenant_id=_resolve_request_tenant_id(current_user),
                 source_ids_override=active_source_ids,
-                capture_companion_activity=True,
                 companion_route="/api/v1/watchlists/sources/check-now",
             )
             raw_run_id = run_result.get("run_id") if isinstance(run_result, dict) else None
@@ -3062,10 +3001,13 @@ async def delete_source(
         existing_source = _source_response_from_row(db, db.get_source(source_id))
     except KeyError:
         existing_source = None
-    ok, restore_expires_at = db.delete_source_reversible(
-        source_id,
-        undo_window_seconds=WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS,
-    )
+    try:
+        ok, restore_expires_at = db.delete_source_reversible(
+            source_id,
+            undo_window_seconds=WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not ok or not restore_expires_at:
         raise HTTPException(status_code=404, detail="source_not_found")
     if existing_source is not None:
@@ -3873,7 +3815,7 @@ async def preview_job(
 
     include_rules_exist = any((str(f.get("action")) == "include") for f in job_filters)
     job_require_include = None
-    if isinstance(raw_filters, dict) and "require_include" in raw_filters:
+    if isinstance(raw_filters, dict) and raw_filters.get("require_include") is not None:
         try:
             job_require_include = bool(raw_filters.get("require_include"))
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
@@ -4117,6 +4059,9 @@ async def update_job(
     db=Depends(get_watchlists_db_for_user),
 ):
     patch = payload.model_dump(exclude_unset=True)
+    clearing_schedule = "schedule_expr" in patch and not (patch["schedule_expr"] or "").strip()
+    if clearing_schedule:
+        patch["schedule_expr"] = None
     try:
         current = db.get_job(job_id)
     except KeyError:
@@ -4167,6 +4112,23 @@ async def update_job(
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
             effective_output_prefs = {}
 
+    previous_feed_schedule = current_output_prefs.get("collections_schedule")
+    if (
+        "schedule_expr" in patch
+        and effective_schedule_expr != current.schedule_expr
+        and isinstance(previous_feed_schedule, dict)
+    ):
+        edited_feed_schedule = effective_output_prefs.get("collections_schedule")
+        effective_output_prefs = {
+            **effective_output_prefs,
+            "collections_schedule": {
+                **previous_feed_schedule,
+                **(edited_feed_schedule if isinstance(edited_feed_schedule, dict) else {}),
+                "mode": "manual",
+            },
+        }
+        patch["output_prefs_json"] = json.dumps(effective_output_prefs)
+
     _validate_job_request(
         scope=effective_scope if "scope_json" in patch else None,
         schedule_expr=effective_schedule_expr,
@@ -4176,82 +4138,55 @@ async def update_job(
         enforce_schedule=("schedule_expr" in patch or "schedule_timezone" in patch),
         enforce_email_recipients="output_prefs_json" in patch,
     )
+    if patch.get("schedule_expr"):
+        from tldw_Server_API.app.services.workflows_scheduler import delete_retired_watchlist_schedule
+
+        try:
+            delete_retired_watchlist_schedule(current, patch["schedule_expr"])
+        except (_DatabaseError, *_WATCHLISTS_NONCRITICAL_EXCEPTIONS) as exc:
+            raise HTTPException(status_code=503, detail="job_schedule_cleanup_pending") from exc
+
+    schedule_edit = any(k in patch for k in ("schedule_expr", "schedule_timezone", "active"))
     try:
-        r = db.update_job(job_id, patch)
+        r = db.update_job(job_id, patch, expected_job=current if schedule_edit else None)
+    except WatchlistJobChangedError:
+        raise HTTPException(status_code=409, detail="job_schedule_changed") from None
     except KeyError:
         raise HTTPException(status_code=404, detail="job_not_found") from None
-    # Update next_run_at if schedule changed
-    try:
-        if any(k in patch for k in ("schedule_expr", "schedule_timezone")):
-            next_run = _compute_next_run(r.schedule_expr, r.schedule_timezone)
-            db.set_job_history(job_id, next_run_at=next_run)
+    except (_DatabaseError, OSError, sqlite3.Error) as exc:
+        if not clearing_schedule:
+            raise
+        raise HTTPException(status_code=503, detail="job_schedule_clear_failed") from exc
+
+    if clearing_schedule and current.wf_schedule_id:
+        from tldw_Server_API.app.services.workflows_scheduler import delete_linked_watchlist_schedule
+
+        # The job row already fenced this cron. Keep its old link until cleanup succeeds.
+        try:
+            delete_linked_watchlist_schedule(current)
+            db.detach_cleared_job_schedule(job_id, current.wf_schedule_id)
             r = db.get_job(job_id)
+        except (_DatabaseError, *_WATCHLISTS_NONCRITICAL_EXCEPTIONS) as exc:
+            logger.warning("Watchlists: could not remove retired recurring schedule for job {}", job_id)
+            raise HTTPException(status_code=503, detail="job_schedule_cleanup_pending") from exc
+    try:
+        if not clearing_schedule and any(k in patch for k in ("schedule_expr", "schedule_timezone")):
+            next_run = _compute_next_run(r.schedule_expr, r.schedule_timezone)
+            db.set_job_history(job_id, next_run_at=next_run, expected_job=r)
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
         pass
-    # Sync with workflows scheduler (create/update/enable/disable)
     try:
-        from tldw_Server_API.app.services.workflows_scheduler import get_workflows_scheduler
+        if not clearing_schedule and r.schedule_expr and (schedule_edit or not r.wf_schedule_id):
+            from tldw_Server_API.app.services.workflows_scheduler import register_watchlist_schedule
 
-        svc = get_workflows_scheduler()
-        if r.wf_schedule_id:
-            upd: dict[str, Any] = {}
-            if "schedule_expr" in patch:
-                upd["cron"] = r.schedule_expr or "* * * * *"
-            if "schedule_timezone" in patch:
-                upd["timezone"] = _normalize_tz(r.schedule_timezone) or "UTC"
-            if "active" in patch:
-                upd["enabled"] = bool(r.active)
-            if upd:
-                svc.update(r.wf_schedule_id, upd)
-        else:
-            if r.schedule_expr:
-                try:
-                    sid = svc.create(
-                        tenant_id=str(getattr(current_user, "tenant_id", "default")),
-                        user_id=str(current_user.id),
-                        workflow_id=None,
-                        name=f"watchlist:{r.id}:{r.name}",
-                        cron=r.schedule_expr,
-                        timezone=_normalize_tz(r.schedule_timezone) or "UTC",
-                        inputs={"watchlist_job_id": r.id},
-                        run_mode="async",
-                        validation_mode="block",
-                        enabled=bool(r.active),
-                        concurrency_mode="queue",
-                        misfire_grace_sec=300,
-                        coalesce=True,
-                    )
-                    db.set_job_schedule_id(r.id, sid)
-                    r = db.get_job(r.id)
-                except Exception as _e:
-                    logger.debug(f"Watchlists: schedule create during update failed, fallback: {_e}")
-                    try:
-                        from uuid import uuid4
-
-                        sid = uuid4().hex
-                        from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
-
-                        wfdb = WorkflowsSchedulerDB(user_id=int(current_user.id))
-                        wfdb.create_schedule(
-                            id=sid,
-                            tenant_id=str(getattr(current_user, "tenant_id", "default")),
-                            user_id=str(current_user.id),
-                            workflow_id=None,
-                            name=f"watchlist:{r.id}:{r.name}",
-                            cron=r.schedule_expr,
-                            timezone=_normalize_tz(r.schedule_timezone) or "UTC",
-                            inputs={"watchlist_job_id": r.id},
-                            run_mode="async",
-                            validation_mode="block",
-                            enabled=bool(r.active),
-                            concurrency_mode="queue",
-                            misfire_grace_sec=300,
-                            coalesce=True,
-                        )
-                        db.set_job_schedule_id(r.id, sid)
-                        r = db.get_job(r.id)
-                    except Exception as __e:
-                        logger.debug(f"Watchlists: schedule DB fallback during update failed: {__e}")
+            register_watchlist_schedule(
+                db, r,
+                tenant_id=str(getattr(current_user, "tenant_id", "default")),
+                timezone=_normalize_tz(r.schedule_timezone) or "UTC",
+                force=(current.schedule_expr, current.schedule_timezone, current.active)
+                != (r.schedule_expr, r.schedule_timezone, r.active),
+            )
+            r = db.get_job(r.id)
     except Exception as e:
         logger.debug(f"Watchlists: schedule sync skipped: {e}")
     output_prefs = _normalize_output_prefs(getattr(r, "output_prefs_json", None))
@@ -4334,23 +4269,35 @@ async def delete_job(
     current_user: User = Depends(get_request_user),
     db=Depends(get_watchlists_db_for_user),
 ):
-    # Try to delete linked schedule if present
+    from tldw_Server_API.app.services.workflows_scheduler import (
+        bind_linked_watchlist_schedule,
+        retry_watchlist_schedule_retirements,
+    )
+
     try:
         r = db.get_job(job_id)
-        if getattr(r, "wf_schedule_id", None):
-            from tldw_Server_API.app.services.workflows_scheduler import get_workflows_scheduler
-
-            get_workflows_scheduler().delete(r.wf_schedule_id)  # type: ignore[arg-type]
-            with contextlib.suppress(_WATCHLISTS_NONCRITICAL_EXCEPTIONS):
-                db.set_job_schedule_id(job_id, None)
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-        pass
-    ok, restore_expires_at = db.delete_job_reversible(
-        job_id,
-        undo_window_seconds=WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS,
-    )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="job_not_found") from None
+    try:
+        retire_schedule = bind_linked_watchlist_schedule(r)
+    except (_DatabaseError, *_WATCHLISTS_NONCRITICAL_EXCEPTIONS) as exc:
+        raise HTTPException(status_code=503, detail="job_schedule_cleanup_pending") from exc
+    try:
+        ok, restore_expires_at = db.delete_job_reversible(
+            job_id,
+            undo_window_seconds=WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS,
+            expected_job=r,
+            retire_schedule=retire_schedule,
+        )
+    except WatchlistJobIdentityConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except WatchlistJobChangedError:
+        raise HTTPException(status_code=409, detail="job_schedule_changed") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not ok or not restore_expires_at:
         raise HTTPException(status_code=404, detail="job_not_found")
+    retry_watchlist_schedule_retirements(db, r)
     return JobDeleteResponse(
         success=True,
         job_id=int(job_id),
@@ -4367,72 +4314,37 @@ async def restore_job(
 ):
     try:
         row = db.restore_job(job_id)
+    except WatchlistJobIdentityConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc) or "job_restore_conflict") from exc
+    except WatchlistJobChangedError:
+        raise HTTPException(status_code=409, detail="job_restore_conflict") from None
     except KeyError as exc:
         code = str(exc.args[0]) if exc.args else "job_restore_not_found"
         if code == "job_restore_expired":
             raise HTTPException(status_code=410, detail=code) from None
         raise HTTPException(status_code=404, detail=code) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc) or "job_restore_conflict") from exc
 
     # Recompute next_run_at and re-register scheduler linkage for restored jobs.
     try:
         next_run = _compute_next_run(row.schedule_expr, row.schedule_timezone)
-        db.set_job_history(row.id, next_run_at=next_run)
-        row = db.get_job(row.id)
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-        pass
+        db.set_job_history(row.id, next_run_at=next_run, expected_job=row)
+    except (_DatabaseError, *_WATCHLISTS_NONCRITICAL_EXCEPTIONS):
+        logger.warning("Watchlists: could not update schedule history for restored job {}", row.id)
 
     try:
         if row.schedule_expr:
-            from tldw_Server_API.app.services.workflows_scheduler import get_workflows_scheduler
+            from tldw_Server_API.app.services.workflows_scheduler import register_watchlist_schedule
 
-            svc = get_workflows_scheduler()
-            sid = svc.create(
+            register_watchlist_schedule(
+                db, row,
                 tenant_id=str(getattr(current_user, "tenant_id", "default")),
-                user_id=str(current_user.id),
-                workflow_id=None,
-                name=f"watchlist:{row.id}:{row.name}",
-                cron=row.schedule_expr,
                 timezone=_normalize_tz(row.schedule_timezone) or "UTC",
-                inputs={"watchlist_job_id": row.id},
-                run_mode="async",
-                validation_mode="block",
-                enabled=bool(row.active),
-                concurrency_mode="queue",
-                misfire_grace_sec=300,
-                coalesce=True,
             )
-            db.set_job_schedule_id(row.id, sid)
             row = db.get_job(row.id)
-    except Exception as e:
-        logger.debug(f"Watchlists: schedule registration during restore failed, fallback: {e}")
-        try:
-            if row.schedule_expr:
-                from uuid import uuid4
-
-                from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
-
-                sid = uuid4().hex
-                wfdb = WorkflowsSchedulerDB(user_id=int(current_user.id))
-                wfdb.create_schedule(
-                    id=sid,
-                    tenant_id=str(getattr(current_user, "tenant_id", "default")),
-                    user_id=str(current_user.id),
-                    workflow_id=None,
-                    name=f"watchlist:{row.id}:{row.name}",
-                    cron=row.schedule_expr,
-                    timezone=_normalize_tz(row.schedule_timezone) or "UTC",
-                    inputs={"watchlist_job_id": row.id},
-                    run_mode="async",
-                    validation_mode="block",
-                    enabled=bool(row.active),
-                    concurrency_mode="queue",
-                    misfire_grace_sec=300,
-                    coalesce=True,
-                )
-                db.set_job_schedule_id(row.id, sid)
-                row = db.get_job(row.id)
-        except Exception as fallback_exc:
-            logger.debug(f"Watchlists: schedule DB fallback during restore failed: {fallback_exc}")
+    except Exception:
+        logger.warning("Watchlists: could not attach schedule for restored job {}", row.id)
 
     output_prefs = _normalize_output_prefs(getattr(row, "output_prefs_json", None))
     ingest_prefs = output_prefs.get("ingest") if isinstance(output_prefs, dict) else None
@@ -4526,7 +4438,6 @@ async def trigger_run(
             int(current_user.id),
             job_id,
             tenant_id=_resolve_request_tenant_id(current_user),
-            capture_companion_activity=True,
             companion_route=f"/api/v1/watchlists/jobs/{job_id}/run",
         )
         run_id = int(result.get("run_id"))
@@ -5950,9 +5861,13 @@ async def retry_run_delivery(
         selected_metadata["delivery_retry_results"].extend(delivery_results)
     selected_metadata["delivery_retry_at"] = _utcnow_iso()
     await run_in_threadpool(
-        target_collections_db.update_output_artifact_metadata,
+        target_collections_db.patch_output_artifact_metadata,
         output.id,
-        metadata_json=json.dumps({k: v for k, v in selected_metadata.items() if v is not None}),
+        updates={
+            key: selected_metadata[key]
+            for key in ("deliveries", "delivery_retry_results", "delivery_retry_at", "chatbook_document_id")
+            if key in selected_metadata
+        },
         chatbook_path=chatbook_path_update,
     )
 
@@ -6968,10 +6883,52 @@ async def delete_output_preset(
 # --------------------
 # Outputs
 # --------------------
+def _validate_report_runs(
+    db: WatchlistsDatabase, items: list[Any], primary_run_id: int, watchlist_id: int
+) -> None:
+    """Verify each distinct run and monitor using the current user's database."""
+    run_jobs = {(item.run_id, item.job_id) for item in items}
+    if primary_run_id not in {run_id for run_id, _ in run_jobs} or len(run_jobs) < 2:
+        raise HTTPException(status_code=400, detail="invalid_report_selection")
+    try:
+        for run_id, job_id in run_jobs:
+            if db.get_run(run_id).job_id != job_id:
+                raise HTTPException(status_code=400, detail="invalid_report_selection")
+        for job_id in {job_id for _, job_id in run_jobs}:
+            if db.get_job(job_id).watchlist_id != watchlist_id:
+                raise HTTPException(status_code=400, detail="invalid_report_selection")
+    except KeyError:
+        raise HTTPException(status_code=400, detail="invalid_report_selection") from None
+
+
+def _select_output_items(
+    db: WatchlistsDatabase, payload: WatchlistOutputCreateRequest
+) -> list[ScrapedItemRow]:
+    """Resolve explicit items in scope or use the primary run's ingested items."""
+    if payload.item_ids is not None:
+        selected_ids = list(dict.fromkeys(payload.item_ids))
+        by_id: dict[int, ScrapedItemRow] = {}
+        for start in range(0, len(selected_ids), 500):
+            page = db.get_items_by_ids(selected_ids[start:start + 500])
+            by_id.update((row.id, row) for row in page)
+        if not selected_ids or by_id.keys() != set(selected_ids):
+            raise HTTPException(status_code=400, detail="items_not_found")
+        items = [by_id[item_id] for item_id in selected_ids]
+        if payload.selection_watchlist_id is not None:
+            _validate_report_runs(db, items, payload.run_id, payload.selection_watchlist_id)
+        elif any(it.run_id != payload.run_id for it in items):
+            raise HTTPException(status_code=400, detail="items_must_belong_to_run")
+    else:
+        items, _ = db.list_items(run_id=payload.run_id, status="ingested", limit=1000, offset=0)
+
+    if not items:
+        raise HTTPException(status_code=400, detail="no_items_available")
+    return items
+
+
 @router.post("/outputs", response_model=WatchlistOutput, summary="Generate an output from scraped items")
 async def create_output(
     payload: WatchlistOutputCreateRequest,
-    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_request_user),
     db=Depends(get_watchlists_db_for_user),
     collections_db=Depends(get_collections_db_for_user),
@@ -6988,6 +6945,9 @@ async def create_output(
         raise HTTPException(status_code=404, detail="job_not_found") from None
     job_id = int(run.job_id)
     watchlist_id = getattr(job, "watchlist_id", None)
+    combined = payload.selection_watchlist_id is not None
+    if combined and watchlist_id != payload.selection_watchlist_id:
+        raise HTTPException(status_code=400, detail="invalid_report_selection")
     if watchlist_id is None:
         default_watchlist = db.ensure_default_watchlist()
         db.backfill_default_watchlist_scope(int(default_watchlist.id))
@@ -7008,6 +6968,9 @@ async def create_output(
         job_prefs = json.loads(job.output_prefs_json or "{}") if getattr(job, "output_prefs_json", None) else {}
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
         job_prefs = {}
+    if combined:
+        # Storage follows the primary run. No monitor can opt other runs into processing.
+        job_prefs = {"retention": job_prefs.get("retention")}
     contract = get_briefing_contract(
         job_prefs,
         scheduled=bool(getattr(job, "schedule_expr", None)),
@@ -7015,33 +6978,23 @@ async def create_output(
     retention_spec = job_prefs.get("retention") or {}
     job_default_retention = _safe_int(retention_spec.get("default_seconds"), DEFAULT_OUTPUT_TTL_SECONDS)
     job_temp_retention = _safe_int(retention_spec.get("temporary_seconds"), TEMP_OUTPUT_TTL_SECONDS)
-    template_defaults = contract["text"]
-    delivery_defaults = contract["delivery"]
-    audio_defaults = contract["audio"]
+    template_defaults = {} if combined else contract["text"]
+    delivery_defaults = {} if combined else contract["delivery"]
+    audio_defaults = {} if combined else contract["audio"]
     tts_brief_defaults = {}
     if isinstance(job_prefs.get("tts_brief"), dict):
         tts_brief_defaults = job_prefs.get("tts_brief") or {}
     elif isinstance(job_prefs.get("audio_brief"), dict):
         tts_brief_defaults = job_prefs.get("audio_brief") or {}
 
-    items: list[Any]
-    if payload.item_ids:
-        items = db.get_items_by_ids(payload.item_ids)
-        if not items:
-            raise HTTPException(status_code=400, detail="items_not_found")
-        if any(it.run_id != payload.run_id for it in items):
-            raise HTTPException(status_code=400, detail="items_must_belong_to_run")
-    else:
-        items, _ = db.list_items(run_id=payload.run_id, status="ingested", limit=1000, offset=0)
-
-    if not items:
-        raise HTTPException(status_code=400, detail="no_items_available")
-
+    items = _select_output_items(db, payload)
     item_models = [_row_to_scraped_item(it) for it in items]
     effective_report_preset = _resolve_report_preset(payload.report_preset, watchlist_row)
     included_item_ids = [int(getattr(item, "id")) for item in items]
     included_item_id_set = set(included_item_ids)
-    all_run_items, _ = db.list_items(run_id=payload.run_id, limit=1000, offset=0)
+    all_run_items = []
+    if not combined and payload.include_excluded_items:
+        all_run_items, _ = db.list_items(run_id=payload.run_id, limit=1000, offset=0)
     excluded_candidates = [
         item
         for item in all_run_items
@@ -7229,11 +7182,6 @@ async def create_output(
     if effective_audio_cast is None and isinstance(audio_defaults.get("cast"), dict):
         effective_audio_cast = audio_defaults.get("cast")
 
-    version = _next_output_version_for_run(collections_db, payload.run_id)
-    job_name = getattr(job, "name", None) or f"Job-{job.id}"
-    default_title = f"{job_name}-Output-{version}"
-    title = payload.title or default_title
-
     template_name = payload.template_name or template_defaults.get("template_name")
     template_version = payload.template_version
     if template_version is None:
@@ -7327,13 +7275,7 @@ async def create_output(
     # Backend grouping (sync, fast — tag/source/custom modes only; topic is async)
     output_groups: list[dict[str, Any]] = []
     if payload.grouping and payload.grouping.group_by != "topic":
-        source_name_map: dict[int, str] = {}
-        if payload.grouping.group_by == "source":
-            all_source_ids = list({getattr(it, "source_id", None) for it in items if getattr(it, "source_id", None)})
-            source_name_map = build_source_name_map(db, all_source_ids)
-        custom_rules = None
-        if payload.grouping.custom_rules:
-            custom_rules = [r.model_dump() for r in payload.grouping.custom_rules]
+        source_name_map = {sid: row.name or f"Source {sid}" for sid, row in source_rows.items()}
         items_as_dicts = []
         for itm in item_models:
             if hasattr(itm, "model_dump"):
@@ -7342,16 +7284,12 @@ async def create_output(
                 items_as_dicts.append(
                     {"id": itm.id, "title": itm.title, "tags": itm.tags, "source_id": itm.source_id, "url": itm.url}
                 )
-        output_groups = _group_items(
-            items_as_dicts,
-            group_by=payload.grouping.group_by,
-            multi_tag_mode=payload.grouping.multi_tag_mode,
-            custom_rules=custom_rules,
-            ungrouped_label=payload.grouping.ungrouped_label,
-            sort_groups_by=payload.grouping.sort_groups_by,
-            source_name_map=source_name_map,
-        )
+        output_groups = group_watchlist_items(items_as_dicts, payload.grouping.model_dump(), source_name_map=source_name_map)
 
+    version = await run_in_threadpool(collections_db.allocate_watchlist_output_version, payload.run_id)
+    job_name = getattr(job, "name", None) or f"Job-{job.id}"
+    default_title = f"Combined report {version}" if combined else f"{job_name}-Output-{version}"
+    title = payload.title or default_title
     context = _build_output_context(title, job, run, item_models, groups=output_groups)
     context["report"] = {
         "preset": effective_report_preset,
@@ -7364,9 +7302,10 @@ async def create_output(
         "alert_count": report_snapshot.get("alert_count", 0),
     }
 
-    # Inject LLM summaries into context
+    # Grouped items are separate mappings from the flat template context.
     if llm_summaries:
-        for item_ctx in context.get("items", []):
+        grouped_items = (item for group in output_groups for item in group["items"])
+        for item_ctx in chain(context["items"], grouped_items):
             item_id = item_ctx.get("id")
             if item_id is not None and int(item_id) in llm_summaries:
                 item_ctx["llm_summary"] = llm_summaries[int(item_id)]
@@ -7378,8 +7317,7 @@ async def create_output(
         try:
             content = _render_template_with_context(output_template.body, context)
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error(f"Watchlists template render failed: {exc}")
-            raise HTTPException(status_code=400, detail=f"template_render_failed: {exc}") from exc
+            raise HTTPException(status_code=400, detail="template_render_failed") from exc
     elif template_record:
         context["template_name"] = template_record.name
         if template_record.description:
@@ -7387,8 +7325,7 @@ async def create_output(
         try:
             content = _render_template_with_context(template_record.content, context)
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error(f"Watchlists template render failed: {exc}")
-            raise HTTPException(status_code=400, detail=f"template_render_failed: {exc}") from exc
+            raise HTTPException(status_code=400, detail="template_render_failed") from exc
     else:
         if output_format == "html":
             content = _render_default_html(title, item_models)
@@ -7399,6 +7336,13 @@ async def create_output(
     if payload.metadata:
         with contextlib.suppress(_WATCHLISTS_NONCRITICAL_EXCEPTIONS):
             metadata.update(payload.metadata)
+    # Only validated options on this request may enroll its primary output.
+    enrichment_fields = (
+        "enrichment_status", "_enrichment_grouping_config", "_enrichment_summary_config",
+        "summary_status", "grouping_status", "group_summary_status",
+    )
+    for key in (*enrichment_fields, "variant_of", "variant_kind"):
+        metadata.pop(key, None)
     metadata.update(
         {
             "item_count": len(item_models),
@@ -7422,6 +7366,8 @@ async def create_output(
         metadata["template_source"] = "watchlists_templates"
         if template_record.description:
             metadata["template_description"] = template_record.description
+    if combined:
+        metadata["contributing_run_ids"] = sorted({item.run_id for item in items})
     metadata["version"] = version
     metadata["origin"] = "watchlists"
     if tts_brief_auto:
@@ -7496,7 +7442,7 @@ async def create_output(
         variant_kind: str,
         variant_of: int,
     ) -> dict[str, Any]:
-        meta = dict(base_metadata)
+        meta = {key: value for key, value in base_metadata.items() if key not in enrichment_fields}
         meta["type"] = output_type
         meta["format"] = output_format
         meta["variant_of"] = variant_of
@@ -7618,16 +7564,12 @@ async def create_output(
             report_snapshot_filename = report_snapshot_path.name
             await _write_report_snapshot_for_user(user_id, report_snapshot_filename, report_snapshot)
         created_snapshot_paths.append(report_snapshot_path)
-        metadata.update(
-            _report_metadata_from_snapshot(
-                snapshot=report_snapshot,
-                snapshot_path=report_snapshot_filename,
-                preset=effective_report_preset,
-            )
+        report_metadata = _report_metadata_from_snapshot(
+            snapshot=report_snapshot, snapshot_path=report_snapshot_filename, preset=effective_report_preset,
         )
-        row = collections_db.update_output_artifact_metadata(
-            row.id,
-            metadata_json=json.dumps({k: v for k, v in metadata.items() if v is not None}),
+        metadata.update(report_metadata)
+        row = collections_db.patch_output_artifact_metadata(
+            row.id, updates={k: v for k, v in report_metadata.items() if v is not None},
         )
 
         if payload.generate_mece and payload.type != "mece_markdown":
@@ -7729,6 +7671,7 @@ async def create_output(
     delivery_results: list[dict[str, Any]] = []
     chatbook_path_update: str | None = None
     metadata_update_needed = False
+    before_delivery = dict(metadata)
 
     if effective_generate_audio:
         try:
@@ -7855,15 +7798,12 @@ async def create_output(
         metadata.pop("delivery_plan", None)
         metadata_update_needed = True
 
-    metadata_for_update: dict[str, Any] | None = None
-    if metadata_update_needed:
-        metadata_for_update = {k: v for k, v in metadata.items() if v is not None}
-
-    if metadata_for_update is not None or chatbook_path_update:
-        updated_row = collections_db.update_output_artifact_metadata(
-            output.id,
-            metadata_json=json.dumps(metadata_for_update) if metadata_for_update is not None else None,
-            chatbook_path=chatbook_path_update,
+    if metadata_update_needed or chatbook_path_update:
+        # Only merge fields that delivery changed; a recovery worker may already have enriched this output.
+        delta = {key: value for key, value in metadata.items() if value != before_delivery.get(key)}
+        removed = tuple(key for key in before_delivery if key not in metadata)
+        updated_row = collections_db.patch_output_artifact_metadata(
+            output.id, updates=delta, remove=removed, chatbook_path=chatbook_path_update,
         )
         output = await _row_to_output(updated_row, user_id=user_id)
 
@@ -7871,9 +7811,6 @@ async def create_output(
         await _output_enrichment_handler.schedule_output_enrichment(
             output_id=int(output.id),
             user_id=int(user_id),
-            grouping_config=payload.grouping,
-            summary_config=payload.briefing_summary,
-            fallback_submitter=background_tasks.add_task,
         )
 
     return output
@@ -8227,10 +8164,9 @@ async def preview_template(
     warnings: list[str] = []
     try:
         rendered = _render_template_with_context(payload.content, context)
-    except Exception as exc:
-        logger.warning(f"Template preview render error: {exc}")
+    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
         warnings.append("Template rendering failed")
-        rendered = payload.content
+        rendered = ""
 
     return TemplatePreviewResponse(
         rendered=rendered,
@@ -8576,6 +8512,30 @@ async def list_content_alert_rules(
             count=len(rows),
         ),
     )
+
+
+@router.post(
+    "/{watchlist_id}/content-alert-rules/preview",
+    response_model=WatchlistContentAlertPreview,
+    summary="Test a draft against up to 50 recent ingested items without sending notifications",
+)
+def preview_content_alert_rule(
+    watchlist_id: int = Path(..., ge=1),
+    payload: WatchlistContentAlertRuleCreate = Body(...),
+    current_user: User = Depends(get_request_user),
+    db=Depends(get_watchlists_db_for_user),
+):
+    """Run synchronous database reads and matching in FastAPI's thread pool."""
+    from tldw_Server_API.app.core.Watchlists.content_alerts import preview_content_alert_rule as preview
+
+    _ensure_watchlist_exists(db, watchlist_id)
+    try:
+        return preview(
+            db, watchlist_id=watchlist_id, rule_kind=payload.rule_kind, match_mode=payload.match_mode,
+            pattern=payload.pattern, source_constraints=payload.source_constraints,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post(

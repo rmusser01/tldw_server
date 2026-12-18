@@ -486,16 +486,19 @@ async def test_real_storage_discard_vn_import_file_locks_quota_decrements_usage_
         remove_thread_ids.append(threading.get_ident())
         file_path.unlink(missing_ok=True)
 
+    async def require_owned_file(locked_record: dict[str, Any]) -> None:
+        events.append(f"verified:{locked_record['id']}")
+
     discarded_id = await service.discard_vn_import_file(
         user_id=owner_id,
         source_ref="vn_asset_item:201",
         storage_path=storage_path,
-        require_owned_file=lambda rec: None,
+        require_owned_file=require_owned_file,
         remove_bytes=remove_bytes,
     )
 
     assert discarded_id == int(record["id"])
-    assert events == [f"lock:{owner_id}", f"delete:{record['id']}"]
+    assert events == [f"lock:{owner_id}", f"verified:{record['id']}", f"delete:{record['id']}"]
     assert remove_thread_ids and remove_thread_ids[0] != loop_thread_id
     assert not file_path.exists()
     assert await repo.get_file_by_id(int(record["id"])) is None

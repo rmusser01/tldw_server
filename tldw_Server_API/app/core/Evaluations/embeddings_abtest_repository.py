@@ -32,8 +32,9 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, rela
 from tldw_Server_API.app.core.DB_Management.backends.query_utils import convert_sqlite_placeholders_to_postgres
 from tldw_Server_API.app.core.DB_Management.db_path_utils import resolve_trusted_database_path
 from tldw_Server_API.app.core.DB_Management.embeddings_abtest_execution import (
+    DELETE_SCORE_INPUTS,
     DELETE_SCORE_RUNS,
-    SCORE_RUNS_DDL,
+    ensure_score_tables,
     update_score_run,
 )
 
@@ -191,7 +192,7 @@ class EmbeddingABTestRepository:
         engine = create_engine(config.db_url, echo=config.echo, future=True)
         Base.metadata.create_all(engine)
         with engine.begin() as conn:
-            conn.exec_driver_sql(SCORE_RUNS_DDL)
+            ensure_score_tables(conn.exec_driver_sql)
         factory = sessionmaker(bind=engine, expire_on_commit=False, future=True)
         return cls(engine, factory)
 
@@ -533,6 +534,7 @@ class EmbeddingABTestRepository:
             ).scalar_one_or_none()
             if not entity:
                 return 0
+            self._score_run_executor(session)(DELETE_SCORE_INPUTS, (test_id,))
             self._score_run_executor(session)(DELETE_SCORE_RUNS, (test_id,))
             session.delete(entity)
             session.commit()

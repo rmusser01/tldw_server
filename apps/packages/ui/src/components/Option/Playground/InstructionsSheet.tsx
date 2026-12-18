@@ -1,5 +1,7 @@
 import { Button, Input, Modal, Tabs } from "antd"
+import type { TFunction } from "i18next"
 import React from "react"
+import { Link } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 
 import { matchesLocalPromptSearch } from "@/components/Common/prompt-select-library"
@@ -13,10 +15,31 @@ import {
   resolveInstructionsSave,
   type InstructionsDraft,
   type InstructionsPromptRef,
+  type InstructionsSummary,
   type InstructionsWrite,
   type ServerInstructionsPick
 } from "./instructions-state"
 import { PROMPT_TEMPLATES, getPromptTemplateById } from "./SystemPromptTemplates"
+
+/** The chat's character: in a saved character chat (`saved`) typed instructions replace its own prompt. */
+export type InstructionsCharacter = { name: string; saved: boolean }
+
+/** Where the instructions come from, as the sheet names it; "(edited)" is shown separately. */
+export function instructionsSourceLabel(
+  summary: InstructionsSummary,
+  t: TFunction<["playground", "common", "option"]>,
+  character?: InstructionsCharacter | null
+): string {
+  if (character?.saved && (summary.kind === "default" || summary.kind === "none"))
+    return t("playground:instructions.characterOwnPrompt", { defaultValue: "{{name}}'s own prompt", name: character.name })
+  return {
+    template: t("playground:instructions.sourceTemplate", { defaultValue: "Template · {{title}}", title: summary.title }),
+    library: t("playground:instructions.sourceLibrary", { defaultValue: "Library · {{title}}", title: summary.title }),
+    typed: t("playground:instructions.sourceTyped", "Typed"),
+    default: t("playground:instructions.sourceDefault", "Default"),
+    none: t("playground:instructions.sourceNone", "None")
+  }[summary.kind]
+}
 
 export type InstructionsSheetProps = {
   /** The parent mounts the sheet only while it is open. */
@@ -29,6 +52,8 @@ export type InstructionsSheetProps = {
   libraryPrompts: Prompt[]
   defaultText: string
   formattingGuideOn: boolean
+  /** The chat's character, if any, so the sheet can say how its prompt combines with these. */
+  characterNote?: InstructionsCharacter | null
   onSave: (write: InstructionsWrite) => void | Promise<void>
   /** Footer control; `bodyTarget` is where it shows its review and recipe panels. */
   renderImprove?: (draft: {
@@ -82,6 +107,7 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
   libraryPrompts,
   defaultText,
   formattingGuideOn,
+  characterNote,
   onSave,
   renderImprove,
   renderServerLibrary
@@ -186,7 +212,7 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
     if (!draft || saving) return
     setSaving(true)
     try {
-      await onSave(resolveInstructionsSave(draft, refFor(draft)))
+      await onSave(resolveInstructionsSave(draft, refFor(draft), { savedCharacterChat: characterNote?.saved }))
     } catch (error) {
       setSaving(false)
       let message = t("playground:instructions.saveFailed", "Couldn't save the instructions. Try again.")
@@ -212,15 +238,7 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
     onClose()
   }
 
-  const sourceLabel = summary
-    ? {
-        template: t("playground:instructions.sourceTemplate", { defaultValue: "Template · {{title}}", title: summary.title }),
-        library: t("playground:instructions.sourceLibrary", { defaultValue: "Library · {{title}}", title: summary.title }),
-        typed: t("playground:instructions.sourceTyped", "Typed"),
-        default: t("playground:instructions.sourceDefault", "Default"),
-        none: t("playground:instructions.sourceNone", "None")
-      }[summary.kind]
-    : null
+  const sourceLabel = summary ? instructionsSourceLabel(summary, t, characterNote) : null
   const useLabel = t("playground:instructions.use", "Use")
   const inUseLabel = t("playground:instructions.inUse", "In use")
 
@@ -269,14 +287,41 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
           rows={6}
         />
         <div ref={setAssistBody} />
-        {summary?.defaultSentFirst ? (
+        {characterNote ? (
+          <p className="text-xs text-text-muted">
+            {characterNote.saved
+              ? t("playground:instructions.characterReplaces", {
+                  defaultValue: "In a character chat like this, these instructions replace {{name}}'s own prompt. Leave the box empty to keep it.",
+                  name: characterNote.name
+                })
+              : t("playground:instructions.characterAfter", {
+                  defaultValue: "{{name}}'s prompt is sent after these instructions.",
+                  name: characterNote.name
+                })}
+          </p>
+        ) : null}
+        {characterNote?.saved && summary?.kind === "library" ? (
+          <p className="text-xs text-text-muted">
+            {t(
+              "playground:instructions.savedPromptAsTyped",
+              "A character chat like this can't send a saved prompt, so Save keeps its text as typed instructions."
+            )}
+          </p>
+        ) : null}
+        {/* In a saved character chat the character's prompt replaces the default too. */}
+        {summary?.defaultSentFirst && !characterNote?.saved ? (
           <p className="text-xs text-text-muted">
             {t("playground:instructions.alsoSentDefault", "Also sent first: your default instructions")}
           </p>
         ) : null}
-        {formattingGuideOn ? (
+        {/* Character chats never send the guide, so the line would be untrue there. */}
+        {formattingGuideOn && !characterNote ? (
           <p className="text-xs text-text-muted">
-            {t("playground:instructions.alsoSentFormatting", "Also sent: Markdown formatting guide · set in Tools")}
+            {t("playground:instructions.alsoSentFormatting", "Also sent: Markdown formatting guide")}
+            {" · "}
+            <Link to="/settings/chat" className="underline underline-offset-2">
+              {t("playground:instructions.changeInSettings", "change in Settings")}
+            </Link>
           </p>
         ) : null}
         <Input

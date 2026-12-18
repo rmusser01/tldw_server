@@ -110,7 +110,7 @@ export const removeServerChatMirror = async ({
 } & HistoryOperationOptions): Promise<string[]> =>
   db.transaction(
     "rw",
-    [db.chatHistories, db.messages, db.compareStates],
+    [db.chatHistories, db.messages, db.compareStates, db.chatToolStates],
     async () => {
       const assertCurrent = () => {
         if (signal?.aborted || validate_lease?.() === false)
@@ -138,6 +138,8 @@ export const removeServerChatMirror = async ({
         await db.messages.where("history_id").equals(history.id).delete()
         assertCurrent()
         await db.compareStates.delete(history.id)
+        assertCurrent()
+        await db.chatToolStates.delete(history.id)
         assertCurrent()
       }
       return owned.map((history) => history.id)
