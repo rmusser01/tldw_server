@@ -49,7 +49,7 @@ Use the [Mandate rubric](MANDATE_15_REVIEW.md). Enter one five-digit score per o
 
 ## Three passes with short summaries
 
-Use [the ten cross-domain questions](../../Helper_Scripts/Evals/configs/pdf_cross_domain_10.v1.json) for a regression check on risk.pdf, postal.pdf, space.pdf, households.pdf and solar.pdf. Use different sources for the next held-out test. The first live review consumes a held-out panel. For a new bank, an optional `evidence_anchors` list on each question accepts short literal phrases from the designated pages. Freeze checks them before any search. Reference answers, anchor phrases and expected page numbers are for review only.
+Read the [three-pass results and limitations](PDF_THREE_PASS_REVIEW.md) for the first use of this bank. Use [the ten cross-domain questions](../../Helper_Scripts/Evals/configs/pdf_cross_domain_10.v1.json) for a regression check on risk.pdf, postal.pdf, space.pdf, households.pdf and solar.pdf. Use different sources for the next held-out test. The first live review consumes a held-out panel. For a new bank, an optional `evidence_anchors` list on each question accepts short literal phrases from the designated pages. Freeze checks them before any search. Reference answers, anchor phrases and expected page numbers are for review only.
 
 For the evidence selection and correction trial, set `brief_pipeline` to `true` at the top level of each private corpus settings file. A single-PDF config instead uses `qa.brief_pipeline`. Both require strict verification. The extra operations are off by default. With one generator and these ten questions, the plan allows ten answers, ten checks, five selection calls, at most five revisions and at most five revision checks. A check can use multiple provider calls.
 

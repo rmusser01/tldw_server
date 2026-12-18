@@ -790,6 +790,18 @@ class Runner:
                     checks=lambda report, submitted=body, frozen=case: calibration_metrics(report, submitted, frozen)))
         return results
 
+    def _answer_headings(self, operation: str, passages: list[dict]) -> str:
+        """Resolve attribution with exactly the passage vocabulary of the next request."""
+        event = self.request(
+            operation, "qa_source", "POST", "/api/v1/research-workspace/citations/context",
+            body=self.answer_locators(passages),
+            checks=lambda data: {"passed": isinstance(data, dict) and isinstance(data.get("context"), str)
+                                 and len(data["context"]) <= 16_000},
+        )
+        if event["outcome"] != "completed":
+            raise UnsafeResume("Could not resolve canonical answer headings. No answer request submitted.")
+        return self.body(event)["context"]
+
     def _plan_brief(self, body: dict, metadata: dict, evidence: dict, question: str) -> tuple[dict, list]:
         """Journal selection before generation. Only exact extracts can enter the outline."""
         from tldw_Server_API.app.core.Research_Workspace.source_briefs import evidence_plan, planning_prompt
@@ -866,15 +878,7 @@ class Runner:
             raise ValueError("QA context exceeds the production extraction budget; no paid request submitted")
         instruction = "Answer this question using only the supplied evidence: " + case["question"]
         if strict:
-            heading_event = self.request(
-                f"qa-headings:{case['id']}:{context}", "qa_source", "POST",
-                "/api/v1/research-workspace/citations/context", body=self.answer_locators(passages),
-                checks=lambda data: {"passed": isinstance(data, dict) and isinstance(data.get("context"), str)
-                                     and len(data["context"]) <= 16_000},
-            )
-            if heading_event["outcome"] != "completed":
-                raise UnsafeResume("Could not resolve canonical answer headings. No generation request submitted.")
-            headings = self.body(heading_event)["context"]
+            headings = self._answer_headings(f"qa-headings:{case['id']}:{context}", passages)
             prompt, _ = build_section_extraction_prompt(
                 case["id"],
                 instruction,
@@ -907,6 +911,10 @@ class Runner:
                 if plan:
                     selected = {row["source"] for row in plan}
                     passages = [row for row in passages if row["id"] in selected]
+                    if len(passages) != len(evidence["passages"]):
+                        operation = "qa-brief-headings:{model_key}:{case_id}:{context}".format(**metadata)
+                        headings = self._answer_headings(operation, passages)
+                        evidence["headings"] = headings
                     evidence["passages"] = passages
                     sources = {p["id"]: p["text"] for p in passages}
                     prompt = candidate_prompt(case["question"], plan, sources) + "\n" + headings

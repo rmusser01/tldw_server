@@ -57,3 +57,13 @@ def test_repair_needs_completed_assessment_and_uses_only_flagged_evidence():
     assert "wrong scope" in prompt and SOURCE["P1"] in prompt
     assert "Keep supported" in prompt
     assert not repair_issues({}, metrics, {"findings": report["findings"][:1]})
+
+
+def test_noncontiguous_selection_does_not_offer_a_dropped_id_in_format_examples():
+    """The writer and the separate correction must share the exact selected vocabulary."""
+    sources = {"P7": SOURCE["P1"]}
+    plan = [dict(ROW, source="P7")]
+    for prompt in (candidate_prompt(QUESTION, plan, sources),
+                   correction_prompt(QUESTION, "A draft [P7].", sources, [])):
+        assert "P1" not in prompt
+        assert '"source_span_ids":["P7"]' in prompt

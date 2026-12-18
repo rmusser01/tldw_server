@@ -1244,6 +1244,8 @@ def test_brief_pipeline_limits_repairs_and_preserves_first_verification(
     passages = [{"id": "P1", "text": source, "start_char": 0, "end_char": len(source),
                  "source_id": "source-7", "navigation_version": "v1"}]
     monkeypatch.setattr(runner_module.Runner, "source", lambda self: [])
+    if status == "unsupported":
+        passages.append(dict(passages[0], id="P2", text="Unrelated data", start_char=60, end_char=74))
     monkeypatch.setattr(runner_module.Runner, "canonical_qa_passages", lambda *args: (passages, [1]))
     calls = []
 
@@ -1251,12 +1253,15 @@ def test_brief_pipeline_limits_repairs_and_preserves_first_verification(
         body = kwargs["json"]
         calls.append(kwargs["url"])
         if calls[-1].endswith("/context"):
-            return httpx.Response(200, json={"context": "Verified byline"})
+            ids = [p["id"] for p in body["evidence"]]
+            return httpx.Response(200, json={"context": "Verified byline for " + ", ".join(ids)})
         if calls[-1].endswith("/verify"):
             return httpx.Response(200, json=_strict_receipt(body["text"], body["evidence"], status))
         prompt = body["messages"][0]["content"]
         assert "Do not put these expected facts" not in prompt
         assert "Verified byline" in prompt and source in prompt
+        if status == "unsupported":
+            assert ("P2" in prompt) == ("claims array" in prompt)
         if "claims array" in prompt:
             value = {"claims": [{"source": "P1", "actor": "The board", "action": "may retain offices",
                                  "condition": "only if funded", "role": "point"}]}
@@ -1275,4 +1280,4 @@ def test_brief_pipeline_limits_repairs_and_preserves_first_verification(
             if status == "unsupported":
                 assert "only if funded" in run.body(stages["qa_repair"])["choices"][0]["message"]["content"]
                 assert stages["qa_repair_verification"]["outcome"] == "failed"
-    assert len(calls) == (6 if status == "unsupported" else 4)
+    assert len(calls) == (7 if status == "unsupported" else 4)
