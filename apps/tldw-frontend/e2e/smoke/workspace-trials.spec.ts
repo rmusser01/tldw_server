@@ -47,9 +47,12 @@ for (const mode of ['Markdown', 'Rich']) {
     await page.route('**/api/v1/notes/search/**', async route => {
       const params = new URL(route.request().url()).searchParams;
       if (params.get('title_only') !== 'true') return route.fallback();
-      const exact = params.get('query') === 'weekly';
+      const exact = params.get('query') === 'weekly sync';
       if (exact) await pending;
-      const items = exact ? [{ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', title: 'Weekly' }] : [];
+      const items = exact ? [
+        ...Array.from({ length: 8 }, (_, i) => ({ id: String(i + 1), title: `Weekly sync ${i}` })),
+        { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', title: 'Weekly sync' },
+      ] : [];
       await route.fulfill({ json: { items, total: items.length } });
     });
     await page.goto('/notes', { waitUntil: 'domcontentloaded' });
@@ -57,7 +60,7 @@ for (const mode of ['Markdown', 'Rich']) {
     const editor = page.getByRole('textbox', { name: 'Note content' });
     const create = page.getByTestId('notes-wikilink-suggestion-create');
     try {
-      await editor.pressSequentially('See [[weekly');
+      await editor.pressSequentially('See [[weekly  sync');
       await expect(create).toBeVisible();
       await editor.press('Tab');
       await expect(create).toBeFocused();
@@ -66,12 +69,12 @@ for (const mode of ['Markdown', 'Rich']) {
     }
     await expect(create).toHaveCount(0);
     await expect(editor).toBeFocused();
-    const match = page.getByRole('option', { name: 'Weekly', exact: true });
+    const match = page.getByRole('option', { name: 'Weekly sync', exact: true });
     await expect(match).toHaveAttribute('aria-selected', 'true');
     await expect(editor).toHaveAttribute('aria-activedescendant', await match.evaluate(el => el.id));
     await page.keyboard.press('Enter');
-    if (mode === 'Rich') await expect(editor).toHaveText('See [[Weekly]]');
-    else await expect(editor).toHaveValue('See [[Weekly]]');
+    if (mode === 'Rich') await expect(editor).toHaveText('See [[Weekly sync]]');
+    else await expect(editor).toHaveValue('See [[Weekly sync]]');
   });
 
   test(`${mode} reaches Create note by keyboard and closes the source wikilink`, async ({ page }) => {

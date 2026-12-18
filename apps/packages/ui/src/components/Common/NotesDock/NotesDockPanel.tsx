@@ -40,7 +40,7 @@ import TaskChecklistPreview, {
 import TaskActivityNotice from "@/components/Notes/TaskActivityNotice"
 import { NotesConflictDiffModal } from "@/components/Notes/NotesConflictDiffModal"
 import { WikilinkSuggestionList } from "@/components/Notes/WikilinkSuggestionList"
-import { getActiveWikilinkQuery, getWikilinkSuggestions, insertWikilinkAtCursor, type WikilinkCandidate } from "@/components/Notes/wikilinks"
+import { getActiveWikilinkQuery, getWikilinkSuggestions, insertWikilinkAtCursor, lookupWikilinkTitles, type WikilinkCandidate } from "@/components/Notes/wikilinks"
 import { handleSuggestionKey, hasSuggestionModifier, isComposerComposing, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
 import { fetchNoteDetailSummary, searchNotesByTitle } from "@/services/notes-workspace"
 import { toggleChecklistItemMarker } from "@/components/Notes/task-markdown"
@@ -957,7 +957,9 @@ export const NotesDockPanel: React.FC = () => {
       try {
         if (!operation) return
         const snapshot = await operation.ready
-        const matches = await searchNotesByTitle(linkQuery, 20, dockRequestOptions(snapshot))
+        const matches = await lookupWikilinkTitles(linkQuery, term =>
+          searchNotesByTitle(term, 20, dockRequestOptions(snapshot))
+        )
         if (operation.isCurrent()) results = matches
       } catch {
         // Suggestions are optional; typing goes on without them.

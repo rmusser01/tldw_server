@@ -17,6 +17,7 @@ import {
   getActiveWikilinkQuery,
   getWikilinkSuggestions,
   insertWikilinkAtCursor,
+  lookupWikilinkTitles,
   parseWikilinkResolutions,
   renderContentWithResolvedWikilinks,
 } from '@/components/Notes/wikilinks'
@@ -247,30 +248,33 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
     queryFn: async ({ signal }) => {
       const user = await tldwAuth.getCurrentUser()
       assertOwnerCurrent(user, signal)
-      const params = new URLSearchParams({
-        query: debouncedWikilinkQueryText,
-        title_only: 'true',
-        limit: String(WIKILINK_SERVER_SUGGESTION_LIMIT)
-      })
-      const response = await bgRequest<unknown>({
-        path: `/api/v1/notes/search/?${params.toString()}`,
-        method: 'GET',
-        abortSignal: signal,
-        ...requestScopeFields({
-          config: {
-            serverUrl: capturedConfig!.serverUrl,
-            authMode: capturedConfig!.authMode,
-            authSource: capturedConfig!.authSource,
-            orgId: capturedConfig!.orgId,
-            expectedSingleUserApiKeyScope: capturedConfig!.authMode === 'single-user'
-              ? deriveSingleUserApiKeyCredentialScope('single-user', capturedConfig!.apiKey)
-              : undefined
-          },
-          userId: user.id
+      const matches = await lookupWikilinkTitles(debouncedWikilinkQueryText, async query => {
+        const params = new URLSearchParams({
+          query,
+          title_only: 'true',
+          limit: String(WIKILINK_SERVER_SUGGESTION_LIMIT)
         })
+        const response = await bgRequest<unknown>({
+          path: `/api/v1/notes/search/?${params.toString()}`,
+          method: 'GET',
+          abortSignal: signal,
+          ...requestScopeFields({
+            config: {
+              serverUrl: capturedConfig!.serverUrl,
+              authMode: capturedConfig!.authMode,
+              authSource: capturedConfig!.authSource,
+              orgId: capturedConfig!.orgId,
+              expectedSingleUserApiKeyScope: capturedConfig!.authMode === 'single-user'
+                ? deriveSingleUserApiKeyCredentialScope('single-user', capturedConfig!.apiKey)
+                : undefined
+            },
+            userId: user.id
+          })
+        })
+        return toWikilinkCandidates(response)
       })
       assertOwnerCurrent(await tldwAuth.getCurrentUser(), signal)
-      return toWikilinkCandidates(response)
+      return matches
     }
   })
 

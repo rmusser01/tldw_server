@@ -184,6 +184,28 @@ describe("NotesDockPanel stage 1 accessibility", () => {
     expect(screen.queryByRole("option", { name: /Launch plan/ })).not.toBeInTheDocument()
   })
 
+  it("keeps both spelling variants of an exact dock title distinct across searches", async () => {
+    const literal = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    const collapsed = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    mockBgRequest.mockImplementation(async ({ path }) => {
+      const query = new URL(path, "https://notes.example.test").searchParams.get("query")
+      if (query === "Launch  plan") return { items: [{ id: literal, title: query }] }
+      if (query === "Launch plan") return { items: [{ id: collapsed, title: query }] }
+      return { items: [] }
+    })
+    render(<NotesDockPanel />)
+    const body = screen.getByRole("textbox", { name: "Note content" })
+    body.focus()
+    fireEvent.change(body, { target: { value: "See [[Launch  plan" } })
+    const options = await screen.findAllByRole("option")
+    expect(options).toHaveLength(2)
+    expect(options[0]).toHaveAccessibleName(`Launch plan (${literal})`)
+    expect(options[1]).toHaveAccessibleName(`Launch plan (${collapsed})`)
+    fireEvent.keyDown(body, { key: "ArrowDown" })
+    fireEvent.keyDown(body, { key: "Enter" })
+    expect(body).toHaveValue(`See [[id:${collapsed}]]`)
+  })
+
   it("identifies a dock link when the matching title is outside the first eight results", async () => {
     const chosen = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
     const items = [

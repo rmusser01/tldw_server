@@ -387,6 +387,16 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
     else expect(editor).toHaveTextContent("[[Linked note]]")
   })
 
+  it.each(["Markdown", "Rich"])("%s matches repeated spaces before offering to create a duplicate", async mode => {
+    const editor = await openWikilink(mode, "[[Attention  is all you need")
+    const match = await screen.findByRole("option", { name: "Attention is all you need" })
+    expect(editor).toHaveAttribute("aria-activedescendant", match.id)
+    expect(screen.queryByTestId("notes-wikilink-suggestion-create")).not.toBeInTheDocument()
+    fireEvent.keyDown(editor, { key: "Enter" })
+    if (mode === "Markdown") expect(editor).toHaveValue("[[Attention is all you need]]")
+    else expect(editor).toHaveTextContent("[[Attention is all you need]]")
+  })
+
   it.each(["Markdown", "Rich"])("%s restores the editor only when the focused Create note action disappears", async mode => {
     const client = new QueryClient()
     const editor = await openWikilink(mode, "[[weekly", client)

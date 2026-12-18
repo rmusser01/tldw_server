@@ -1,6 +1,6 @@
 import React from 'react'
 import { useTranslation } from 'react-i18next'
-import type { WikilinkCandidate } from '@/components/Notes/wikilinks'
+import { normalizeWikilinkTitle, type WikilinkCandidate } from '@/components/Notes/wikilinks'
 import { comboboxOptionId } from '@/hooks/useComposerCombobox'
 import { SuggestionCountStatus } from '@/components/Common/SuggestionCountStatus'
 
@@ -65,12 +65,8 @@ export const WikilinkSuggestionList = ({
 }: WikilinkSuggestionListProps) => {
   const { t } = useTranslation(['option'])
   const trimmedQuery = String(activeQuery || '').trim()
-  const hasExactMatch = React.useMemo(
-    () =>
-      trimmedQuery.length > 0 &&
-      suggestions.some((candidate) => candidate.title.toLowerCase() === trimmedQuery.toLowerCase()),
-    [suggestions, trimmedQuery]
-  )
+  const normalizedQuery = normalizeWikilinkTitle(trimmedQuery)
+  const hasExactMatch = suggestions.some(candidate => normalizeWikilinkTitle(candidate.title) === normalizedQuery)
   const canCreateNew = Boolean(onCreateNote && trimmedQuery.length > 0 && !hasExactMatch)
   const showList = open && (suggestions.length > 0 || canCreateNew)
   const optionRefs = React.useRef<Array<HTMLDivElement | null>>([])
