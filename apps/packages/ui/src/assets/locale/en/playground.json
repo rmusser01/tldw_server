@@ -158,6 +158,8 @@
     "scopeLimit": "Clear the selection, then choose up to 500 sources.",
     "selectionPreparing": "Preparing complete source selection...",
     "selectionUnavailable": "Couldn't load every queryable source. All queryable sources remain selected.",
+    "sourcesFailed": "Couldn’t update shared sources.",
+    "previewFailed": "Couldn’t open the source preview.",
     "sourceList": "Shared sources",
     "selectSource": "Select {{title}}",
     "previewSource": "Preview {{title}}",

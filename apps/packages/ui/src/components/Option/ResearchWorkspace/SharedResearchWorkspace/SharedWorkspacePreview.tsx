@@ -1,4 +1,5 @@
 import React from "react"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { Drawer, Tooltip } from "antd"
 import { ExternalLink, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -73,14 +74,20 @@ export const SharedWorkspacePreview: React.FC<
     >
       <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-surface">
         {removed ? (
-          <p className="p-4 text-sm text-text-muted">
+          <p role="alert" className="p-4 text-body text-text-muted">
             {t(
               "sharedWorkspace.removedCitation",
               "This source is no longer shared."
             )}
           </p>
         ) : error ? (
-          <p className="p-4 text-sm text-danger">{error.message}</p>
+          <p role="alert" className="overflow-y-auto p-4 text-body text-danger">
+            {formatServerRequestErrorToast(
+              error,
+              t("sharedWorkspace.previewFailed", "Couldn’t open the source preview."),
+              t
+            )}
+          </p>
         ) : loading || !preview ? (
           <p className="p-4 text-sm text-text-muted" aria-live="polite">
             {t("sharedWorkspace.loadingPreview", "Loading source preview")}

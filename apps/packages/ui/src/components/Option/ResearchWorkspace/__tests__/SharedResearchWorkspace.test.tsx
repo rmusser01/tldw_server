@@ -741,6 +741,39 @@ describe("SharedResearchWorkspace recipient surface", () => {
     expect(screen.getByRole("button", { name: "Ask shared workspace" })).toBeDisabled()
   })
 
+  it("provides rate-limit recovery without exposing a source search diagnostic", async () => {
+    api.listSources.mockRejectedValue(new TldwApiError("internal source error", 429, {
+      code: "shared_source_rate_limited",
+      message: "private source diagnostic"
+    }))
+    renderWorkspace()
+    const search = await screen.findByRole("searchbox", { name: "Search shared sources" })
+    fireEvent.change(search, { target: { value: "evidence" } })
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn’t update shared sources. Wait a moment and try again."
+    )
+    expect(search).toHaveValue("evidence")
+    expect(screen.queryByText(/private source diagnostic/)).toBeNull()
+  })
+
+  it.each([
+    [new Error("request_config_scope_changed"), "The active server or account changed. Reopen the page and try again."],
+    [new TldwApiError("private preview diagnostic", 403, {}), "Your account does not have permission for this action."],
+    [new Error("private preview diagnostic"), "Try again."]
+  ] as const)("explains failed shared previews and returns focus on close (%s)", async (error, hint) => {
+    api.previewSource.mockRejectedValue(error)
+    renderWorkspace()
+    const source = await screen.findByRole("button", { name: "Preview Queryable report" })
+    fireEvent.click(source)
+    const drawer = await screen.findByRole("dialog", { name: "Source preview" })
+    expect(within(drawer).getByRole("alert")).toHaveTextContent(
+      `Couldn’t open the source preview. ${hint}`
+    )
+    expect(drawer).not.toHaveTextContent(/private preview diagnostic|request_config_scope_changed/)
+    fireEvent.click(within(drawer).getByRole("button", { name: "Close source preview" }))
+    await waitFor(() => expect(source).toHaveFocus())
+  })
+
   it("shows direct removed-source copy when citation evidence is withdrawn", async () => {
     api.previewSource.mockRejectedValue(
       new TldwApiError("removed", 404, {

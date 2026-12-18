@@ -1,4 +1,5 @@
 import React from "react"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { ChevronLeft, ChevronRight, FileText, Search } from "lucide-react"
 import { Tooltip } from "antd"
 import { useTranslation } from "react-i18next"
@@ -194,11 +195,20 @@ export const SharedWorkspaceSourcesPane: React.FC<
         ) : null}
         {state.errors.selection ? (
           <p role="alert" className="text-xs text-danger">
-            {t("sharedWorkspace.selectionUnavailable", state.errors.selection.message)}
+            {t(
+              "sharedWorkspace.selectionUnavailable",
+              "Couldn't load every queryable source. All queryable sources remain selected."
+            )}
           </p>
         ) : null}
         {state.errors.sources ? (
-          <p className="text-xs text-danger">{state.errors.sources.message}</p>
+          <p role="alert" className="text-caption text-danger">
+            {formatServerRequestErrorToast(
+              state.errors.sources,
+              t("sharedWorkspace.sourcesFailed", "Couldn’t update shared sources."),
+              t
+            )}
+          </p>
         ) : null}
       </div>
 
