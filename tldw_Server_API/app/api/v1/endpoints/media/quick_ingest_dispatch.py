@@ -125,6 +125,10 @@ def _outcome(transport: str, result: Any) -> _DispatchOutcome | None:
         and len(row["extraction_failures"]) == 1
     ):
         return {"status": "failed"}
+    if transport == "web" and status == "persist-error" and row.get("article_results"):
+        # A storage exception or missing ID can follow a commit. Only the
+        # confirmed extraction failure above is safe to release for retry.
+        return None
     if status in {"error", "failed", "persist-error"}:
         return {"status": "failed"}
     return None
