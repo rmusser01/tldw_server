@@ -248,7 +248,7 @@ async def test_refresh_cancellation_propagates_with_transaction_rollback(refresh
 
     with monkeypatch.context() as patch:
         if boundary == "scope":
-            patch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.list_memberships_for_user", cancel)
+            patch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.list_active_scope_memberships_for_user", cancel)
         elif boundary == "blacklist-write":
             patch.setattr(h.blacklist, "revoke_token", cancel)
         else:

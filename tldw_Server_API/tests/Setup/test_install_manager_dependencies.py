@@ -49,16 +49,13 @@ def _read_status(path: str):
 def test_install_status_file_candidate_failure_log_is_sanitized(tmp_path, monkeypatch):
     status_dir = tmp_path / "private" / "install-state"
     logger = _CapturingLogger()
-    original_open = Path.open
 
-    def _raise_write_probe(self, *args, **kwargs):
-        if self.name == ".write_test":
-            raise OSError(f"install status write denied at {self}")
-        return original_open(self, *args, **kwargs)
+    def _raise_write_probe(directory: Path) -> None:
+        raise OSError(f"install status write denied at {directory}")
 
     monkeypatch.setattr(install_manager, "logger", logger)
     monkeypatch.setattr(install_manager, "_candidate_status_dirs", lambda: [status_dir])
-    monkeypatch.setattr(install_manager.Path, "open", _raise_write_probe)
+    monkeypatch.setattr(install_manager, "probe_state_directory", _raise_write_probe)
 
     assert install_manager._resolve_status_file() is None
 
@@ -503,6 +500,18 @@ def test_cuda_available_accepts_verified_nvidia_smi(monkeypatch):
     monkeypatch.setattr(install_manager.subprocess, "run", fake_run)
 
     assert install_manager._cuda_available() is True
+
+
+@pytest.mark.parametrize(("cpu", "gpu", "expected"), [("1", "0", False), ("0", "1", True), ("1", "1", False)])
+def test_cuda_package_overrides_do_not_need_an_inventory_probe(monkeypatch, cpu, gpu, expected):
+    monkeypatch.setenv("TLDW_SETUP_FORCE_CPU", cpu)
+    monkeypatch.setenv("TLDW_SETUP_FORCE_GPU", gpu)
+
+    def unexpected_probe(_name):
+        pytest.fail("forced package selection should not inspect the device inventory")
+
+    monkeypatch.setattr(install_manager.shutil, "which", unexpected_probe)
+    assert install_manager.cuda_available() is expected
 
 
 def test_install_kitten_tts_prefetch_uses_configured_cache_dir(monkeypatch):

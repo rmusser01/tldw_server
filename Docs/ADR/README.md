@@ -226,3 +226,5 @@ Use the [historical task-reference reconciliation](inventory/2026-09-25-adr-task
 The proposed rule for retaining each vector store’s embedding provider and model is [ADR-331](331-vector-store-embedding-identity.md).
 
 The proposed decision on dataset snapshots for evaluation recipes is [ADR-133](133-evaluation-recipe-dataset-snapshots.md).
+
+The proposed setup model asset publication and forced-refresh decision is [ADR-296](296-setup-model-asset-publication.md).

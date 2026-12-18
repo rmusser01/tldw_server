@@ -4,6 +4,7 @@ Post-worker non-worker cleanup helper extracted from the application lifespan.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 
 from loguru import logger
@@ -20,6 +21,10 @@ async def run_shutdown_post_worker_non_worker_cleanup(
     personalization_lifecycle_owned: bool = False,
 ) -> PostWorkerNonWorkerCleanupHandles:
     """Run post-worker cleanup that is not owned by lifecycle worker handles."""
+    try:
+        await shutdown_owned_ocr()
+    except guard_exceptions as exc:
+        logger.warning("Managed OCR cleanup failed ({})", type(exc).__name__)
     if not personalization_lifecycle_owned:
         try:
             await _shutdown_personalization_consolidation(
@@ -66,3 +71,17 @@ async def _shutdown_llm_provider_override_recovery() -> None:
     )
 
     await shutdown_llm_provider_override_recovery()
+
+
+async def shutdown_owned_ocr() -> None:
+    """Reap local OCR children after all consumers stop and before executor shutdown."""
+    from starlette.concurrency import run_in_threadpool
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.managed_processes import shutdown_managed_processes
+
+    # The default asyncio executor may itself be occupied by OCR requests.
+    try:
+        async with asyncio.timeout(6.0):
+            await run_in_threadpool(shutdown_managed_processes)
+    except TimeoutError:
+        logger.warning("Timed out waiting for managed OCR shutdown")

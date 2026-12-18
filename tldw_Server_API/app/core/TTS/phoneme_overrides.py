@@ -277,21 +277,36 @@ def apply_overrides_to_text(
         return text
 
     lang_prefix = (lang_hint or "").split("-")[0].lower() if lang_hint else None
-    updated = text
-
-    # Resolve overlap deterministically: apply longer terms first.
-    sorted_entries = sorted(entries, key=lambda e: len(e.term), reverse=True)
-    for ent in sorted_entries:
-        if ent.lang and lang_prefix and not ent.lang.lower().startswith(lang_prefix):
+    # Keep boundaries and language checks relative to the source. Stable sorting
+    # gives longer terms priority even when they start later than a shorter one.
+    claimed = bytearray(len(text))
+    spans: list[tuple[int, int, str]] = []
+    for ent in sorted(entries, key=lambda entry: len(entry.term), reverse=True):
+        if not ent.term or (ent.lang and lang_prefix and not ent.lang.lower().startswith(lang_prefix)):
             continue
-        pattern = re.compile(
-            rf"\b{re.escape(ent.term)}\b" if ent.boundary else re.escape(ent.term),
-            flags=re.IGNORECASE,
-        )
+        term = re.escape(ent.term)
+        pattern = re.compile(rf"\b{term}\b" if ent.boundary else term, flags=re.IGNORECASE)
+        pos = 0
+        while match := pattern.search(text, pos):
+            start, end = match.span()
+            conflict = claimed.rfind(1, start, end)
+            if conflict >= 0:
+                # A shifted occurrence may still fit before this candidate ends.
+                # For example, after claiming 'bba' in 'bbaaa', match the last 'aa'.
+                pos = conflict + 1
+                continue
+            claimed[start:end] = b"\x01" * (end - start)
+            spans.append((start, end, ent.phonemes))
+            pos = end
 
-        # Preserve surrounding whitespace/punctuation by replacing only the term
-        def _repl(_: re.Match[str], phonemes: str = ent.phonemes) -> str:
-            return f"[[{phonemes}]]"
+    if not spans:
+        return text
 
-        updated = pattern.sub(_repl, updated)
-    return updated
+    parts: list[str] = []
+    cursor = 0
+    for start, end, phonemes in sorted(spans):
+        parts.append(text[cursor:start])
+        parts.append(f"[[{phonemes}]]")
+        cursor = end
+    parts.append(text[cursor:])
+    return "".join(parts)
