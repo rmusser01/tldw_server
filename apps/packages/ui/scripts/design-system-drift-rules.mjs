@@ -43,7 +43,7 @@ const fixedLength = /^((?:\d*\.)?\d+)(px|rem)$/i
 // Default controls are 28/32/40px. Preserve the 44px touch target (AX-16).
 const controlHeights = new Set([28, 32, 40, 44])
 const controlsByModule = new Map([
-  ["antd", new Set(["Button", "Input", "InputNumber", "Select"])],
+  ["antd", new Set(["Button", "Input", "Input.Password", "Input.Search", "InputNumber", "Radio.Button", "Segmented", "Select"])],
   ["react-router-dom", new Set(["Link", "NavLink"])]
 ])
 const inputTypes = new Set(["text", "search", "email", "password", "tel", "url", "number", "submit", "reset", "button"])
@@ -749,10 +749,9 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       const resolved = value && resolve(ts.isJsxExpression(value) ? value.expression : value, new Set())
       return resolved && ts.isStringLiteralLike(resolved) ? resolved.text : undefined
     }
-    // Only check the root of known controls. A similarly named component
-    // or a compound child such as Input.TextArea can have different sizing.
-    const controlImports = new Set()
-    const controlNamespaces = new Map()
+    // Map each local import to its allowed member paths. An empty path means
+    // the binding itself is a control. Input.Password qualifies, Input.TextArea does not.
+    const controlImports = new Map()
     for (const statement of ast.statements) {
       if (!ts.isImportDeclaration(statement)) continue
       const clause = statement.importClause
@@ -761,26 +760,32 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       const target = source.startsWith(".") ? posix.join(posix.dirname(path), source) : source
       const shared = /^(?:@|apps\/packages\/ui\/src)\/components\/Common\/(IconButton|Button)$/.exec(target)?.[1]
       const controls = controlsByModule.get(source)
-      if ((shared || source === "next/link") && clause.name) controlImports.add(clause.name.text)
+      if ((shared || source === "next/link") && clause.name) controlImports.set(clause.name.text, new Set([""]))
       const bindings = clause.namedBindings
-      if (!bindings) continue
+      if (!bindings || (!shared && !controls)) continue
       if (ts.isNamespaceImport(bindings)) {
-        if (controls) controlNamespaces.set(bindings.name.text, controls)
+        if (controls) controlImports.set(bindings.name.text, controls)
         continue
       }
       for (const specifier of bindings.elements) {
         if (specifier.isTypeOnly) continue
         const name = (specifier.propertyName ?? specifier.name).text
-        if (controls?.has(name) || name === shared) {
-          controlImports.add(specifier.name.text)
+        const members = new Set()
+        if (name === shared || controls?.has(name)) members.add("")
+        for (const control of controls ?? []) {
+          if (control.startsWith(name + ".")) members.add(control.slice(name.length + 1))
         }
+        if (members.size) controlImports.set(specifier.name.text, members)
       }
     }
     function importedControl(tag) {
-      if (ts.isIdentifier(tag)) return controlImports.has(tag.text) && lookup(tag, false) === false
-      return ts.isPropertyAccessExpression(tag) && ts.isIdentifier(tag.expression) &&
-        controlNamespaces.get(tag.expression.text)?.has(tag.name.text) &&
-        lookup(tag.expression, false) === false
+      const members = []
+      while (ts.isPropertyAccessExpression(tag)) {
+        members.unshift(tag.name.text)
+        tag = tag.expression
+      }
+      return ts.isIdentifier(tag) && controlImports.get(tag.text)?.has(members.join(".")) &&
+        lookup(tag, false) === false
     }
     function jsxAttributes(node) {
       const tag = node.parent.tagName.getText(ast)

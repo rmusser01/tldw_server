@@ -840,7 +840,7 @@ export function ChatSidebar({
               }}
               optionType="button"
               size="small"
-              className="!grid w-full grid-cols-2 gap-1 rounded-md border border-border p-1"
+              className="!grid w-full grid-cols-2 gap-1 rounded-lg border border-border p-1"
               aria-labelledby="chat-sidebar-tab-label"
             >
               {tabOptions.map((option) => (
@@ -848,7 +848,7 @@ export function ChatSidebar({
                   key={option.value}
                   value={option.value}
                   className={cn(
-                    "!m-0 !flex !h-auto !min-h-11 !min-w-0 !items-center !justify-center !whitespace-normal !rounded-md !border-0 !px-2 !py-1 !text-center !text-xs !leading-5 before:!hidden sm:!min-h-8 [&_.ant-radio-button-label]:!whitespace-normal",
+                    "!m-0 !flex !h-auto !min-h-11 !min-w-0 !items-center !justify-center !whitespace-normal !rounded-lg !border-0 !px-2 !py-1 !text-center !text-xs !leading-5 before:!hidden sm:!min-h-8 [&_.ant-radio-button-label]:!whitespace-normal",
                     currentTab === option.value ? "!bg-surface !text-text" : "!bg-transparent !text-text-muted"
                   )}
                   onClick={() => {

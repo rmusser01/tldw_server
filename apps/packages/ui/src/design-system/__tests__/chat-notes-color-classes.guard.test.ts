@@ -521,6 +521,37 @@ it("checks imported Ant and shared icon controls without matching similarly name
   ].sort())
 })
 
+it("checks single-line compound Ant controls and segmented choices at their imported roots", () => {
+  const source = [
+    'import { Input as Field, Radio, Segmented as Choices } from "antd"',
+    'import * as Ant from "antd"',
+    'import { Input } from "./custom"',
+    'const view = <>',
+    '<Radio.Button className="!rounded-md" />',
+    '<Field.Password className="h-9" />',
+    '<Ant.Input.Search style={{ minHeight: 26 }} />',
+    '<Choices<string> className="rounded-full" />',
+    '<Ant.Radio.Button className="h-6" />',
+    '<Ant.Segmented className="rounded-sm" />',
+    '<Radio.Group className="rounded-md" />',
+    '<Field.TextArea className="h-6" />',
+    '<Input.Password className="rounded-md" />',
+    '<Ant.Input.TextArea className="h-9" />',
+    '<Radio className="size-4" />',
+    '</>',
+    'const custom = (Radio, Field, Ant) => <><Radio.Button className="h-9" /><Field.Search className="h-9" /><Ant.Radio.Button className="h-9" /></>'
+  ].join("\n")
+  const file = "packages/ui/src/fixture.tsx"
+  expect(collectCandidates(source, file).scaleViolations.sort()).toEqual([
+    file + ":5 rounded-md",
+    file + ":6 h-9",
+    file + ":7 26px",
+    file + ":8 rounded-full",
+    file + ":9 h-6",
+    file + ":10 rounded-sm"
+  ].sort())
+})
+
 it("follows shared controls from Chat and Notes through lazy and relative imports", () => {
   for (const name of ["CommandPaletteHost", "CommandPalette", "Button", "MermaidDiagramBlock", "ScrollToLatestButton", "SelectedModelSaveFeedback"]) {
     expect(sharedFiles).toContain("packages/ui/src/components/Common/" + name + ".tsx")
