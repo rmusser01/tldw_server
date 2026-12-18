@@ -71,7 +71,6 @@ class _FakeLazyLogger(_FakeLogger):
 def test_brave_smoke_debug_logs_are_redacted(monkeypatch):
     # Tripwire: the brave path emits no debug logging today; if someone adds
     # raw-result debug logs, they must not leak query-string secrets.
-    # (Lazy redaction is covered by the google parse test below.)
     monkeypatch.setattr(brave, "get_loaded_config", lambda: {
         "search_engines": {"brave_search_ai_api_key": "test-key"},
     })
@@ -138,11 +137,12 @@ def test_duckduckgo_smoke_debug_logs_are_redacted(monkeypatch):
     assert "api_key=secret" in rendered_results
 
 
-def test_google_parse_lazy_debug_logs_are_redacted(monkeypatch):
-    """parse_google_results lazy-logs raw results; the lazy rendering must redact."""
-    logger = _FakeLazyLogger()
-    monkeypatch.setattr(ws, "logging", logger)
-    monkeypatch.setattr(google, "logging", logger)
+def test_google_search_returns_results_without_logging_content(monkeypatch):
+    """Keep the query and result details private even when debug logging is enabled."""
+    query = "private-cake-query"
+    url = "https://example.com/private-result?api_key=secret"
+    snippet = "private-snippet token=secret"
+    title = "Private result title"
 
     def fake_config():
         return {
@@ -161,26 +161,28 @@ def test_google_parse_lazy_debug_logs_are_redacted(monkeypatch):
     monkeypatch.setattr(google, "_enforce_provider_outbound_policy", lambda *a, **k: None)
 
     def _fake_fetch_json(*, method, url, params, timeout):
-        return {
-            "items": [
-                {
-                    "title": "T",
-                    "link": "https://example.com/path?api_key=secret",
-                    "snippet": "token=secret",
-                }
-            ]
-        }
+        assert params["q"] == query
+        return {"items": [item]}
 
+    item = {"title": title, "link": url, "snippet": snippet}
     monkeypatch.setattr(http_client_module, "fetch_json", _fake_fetch_json)
 
-    result = ws.perform_websearch("google", "cake", "US", "en", "en", 10)
+    messages = []
+    sink = logger.add(messages.append, level="DEBUG", format="{message}")
+    try:
+        result = ws.perform_websearch("google", query, "US", "en", "en", 10)
+    finally:
+        logger.remove(sink)
 
     assert result.get("processing_error") is None
-    assert logger.lazy_calls >= 1
-    rendered = "\n".join(logger.debug_messages)
-    assert "api_key=secret" not in rendered
-    assert "token=secret" not in rendered
-    assert "[REDACTED]" in rendered
+    (entry,) = result["results"]
+    assert entry["title"] == title
+    assert entry["url"] == url
+    assert entry["content"] == snippet
+
+    rendered = "\n".join(messages)
+    for marker in (query, title, "private-result", "api_key=secret", "private-snippet", "token=secret"):
+        assert marker not in rendered
 
 
 @pytest.mark.parametrize(
