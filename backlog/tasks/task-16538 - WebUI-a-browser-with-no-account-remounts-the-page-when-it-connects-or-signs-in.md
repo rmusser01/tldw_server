@@ -1,5 +1,5 @@
 ---
-id: TASK-16479
+id: TASK-16538
 title: 'WebUI: a browser with no account remounts the page when it connects or signs
   in'
 status: Done
