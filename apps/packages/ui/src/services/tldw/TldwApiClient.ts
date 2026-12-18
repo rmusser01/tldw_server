@@ -1663,6 +1663,15 @@ const PROVIDERS_STATUS_CACHE_TTL_MS = 60_000
 let providersStatusCache: { at: number; revision: number; value: TldwProvidersStatus } | null = null
 let providersStatusInFlight: { revision: number; request: Promise<TldwProvidersStatus> } | null = null
 
+// A provider-key write changes what the status reports, so it drops the cached answer.
+const invalidateProvidersStatusCache = () => {
+  providersStatusCache = null
+}
+// Saves that announce themselves this way, such as saveSetupProvider, change it too.
+if (typeof window !== "undefined") {
+  window.addEventListener("tldw:config-updated", invalidateProvidersStatusCache)
+}
+
 const getProvidersStatusCached = async (): Promise<TldwProvidersStatus> => {
   const revision = getAuthConnectionRevision()
   const now = Date.now()
@@ -2185,7 +2194,7 @@ export class TldwApiClientBase {
     key_hint: string
     updated_at: string
   }> {
-    return await this.request<{
+    const saved = await this.request<{
       provider: string
       status: string
       key_hint: string
@@ -2200,6 +2209,8 @@ export class TldwApiClientBase {
         ...opts,
       }
     })
+    invalidateProvidersStatusCache()
+    return saved
   }
 
   async testUserProviderKey(
@@ -2227,6 +2238,7 @@ export class TldwApiClientBase {
       path: `/api/v1/users/keys/${encodeURIComponent(provider)}`,
       method: "DELETE"
     })
+    invalidateProvidersStatusCache()
   }
 
   async getDefaultCharacterPreference(options?: ScopedRequestOptions): Promise<string | null> {

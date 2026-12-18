@@ -208,3 +208,84 @@ describe("provider status after a normal connection boundary", () => {
     expect(await client.getProvidersStatus()).toEqual(missing)
   })
 })
+
+describe("provider status after a provider key changes", () => {
+  const noneConfigured = {
+    providers: [{ name: "openai", configured: false, requires_api_key: true }],
+    any_configured: false
+  }
+  const oneConfigured = {
+    providers: [{ name: "openai", configured: true, requires_api_key: true }],
+    any_configured: true
+  }
+  const keySaved = { provider: "openai", status: "valid", key_hint: "sk-…1234", updated_at: "t" }
+  const STATUS_PATH = "/api/v1/config/providers"
+
+  // Answers the status read with `noneConfigured` first and `oneConfigured` afterwards, so a test
+  // can tell a fresh read from the cached one.
+  const answerStatusReads = () => {
+    let reads = 0
+    mocks.bgRequest.mockImplementation(async (request: { path: string }) => {
+      if (request.path === STATUS_PATH) return reads++ === 0 ? noneConfigured : oneConfigured
+      return keySaved
+    })
+  }
+  const statusReads = () =>
+    mocks.bgRequest.mock.calls.filter(([request]) => request.path === STATUS_PATH).length
+
+  beforeEach(() => {
+    mocks.bgRequest.mockReset()
+    answerStatusReads()
+  })
+
+  it("shows the key after it is saved", async () => {
+    const { TldwApiClient } = await importClient()
+    const client = new TldwApiClient()
+    await client.updateConfig({ serverUrl: "https://tldw.test", authMode: "single-user", apiKey: "k" })
+
+    expect((await client.getProvidersStatus()).any_configured).toBe(false)
+    await client.upsertUserProviderKey("openai", "sk-new")
+
+    expect((await client.getProvidersStatus()).any_configured).toBe(true)
+    expect(statusReads()).toBe(2)
+  })
+
+  it("shows the key as gone after it is deleted", async () => {
+    const { TldwApiClient } = await importClient()
+    const client = new TldwApiClient()
+
+    await client.updateConfig({ serverUrl: "https://tldw.test", authMode: "single-user", apiKey: "k" })
+    await client.getProvidersStatus()
+    await client.deleteUserProviderKey("openai")
+    await client.getProvidersStatus()
+
+    expect(statusReads()).toBe(2)
+  })
+
+  it("reads again when a configuration change is announced without an authority change", async () => {
+    const { TldwApiClient } = await importClient()
+    const client = new TldwApiClient()
+
+    await client.getProvidersStatus()
+    window.dispatchEvent(new CustomEvent("tldw:config-updated"))
+
+    expect((await client.getProvidersStatus()).any_configured).toBe(true)
+    expect(statusReads()).toBe(2)
+  })
+
+  it("keeps the cached value when saving the key fails", async () => {
+    const { TldwApiClient } = await importClient()
+    const client = new TldwApiClient()
+    await client.updateConfig({ serverUrl: "https://tldw.test", authMode: "single-user", apiKey: "k" })
+
+    expect((await client.getProvidersStatus()).any_configured).toBe(false)
+    mocks.bgRequest.mockImplementation(async (request: { path: string }) => {
+      if (request.path === STATUS_PATH) return oneConfigured
+      throw new Error("refused")
+    })
+    await expect(client.upsertUserProviderKey("openai", "sk-new")).rejects.toThrow()
+
+    expect((await client.getProvidersStatus()).any_configured).toBe(false)
+    expect(statusReads()).toBe(1)
+  })
+})
