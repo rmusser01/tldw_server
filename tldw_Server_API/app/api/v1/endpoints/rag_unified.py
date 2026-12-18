@@ -95,6 +95,8 @@ from tldw_Server_API.app.core.RAG.rag_service.request_resolution import (
     ResolvedRAGRequest,
     resolve_rag_request,
 )
+from tldw_Server_API.app.core.RAG.rag_service.resilience import HealthStatus
+from tldw_Server_API.app.core.RAG.rag_service.retrieval_health import retrieval_readiness
 from tldw_Server_API.app.core.RAG.rag_service.retrieval_plan import (
     RetrievalPlan,
     build_retrieval_plan,
@@ -2658,29 +2660,25 @@ async def list_features():
 @router.get(
     "/health/simple",
     summary="Unified Health (Simple)",
-    description="Lightweight health check for the unified RAG pipeline",
+    response_model=None,
+    description="Check process-local retrieval readiness without querying a user index. Inspect status on HTTP 200.",
     response_description="Health status",
     dependencies=[Depends(check_rate_limit)]
 )
-async def unified_health_simple(request: Request):
-    """
-    Health check for the unified pipeline.
-    """
+async def unified_health_simple(request: Request) -> dict[str, str | bool]:
+    """Report unified retrieval readiness without opening user data or running the pipeline."""
     try:
-        # Test basic search functionality
-        test_result = await simple_search("test", top_k=1)
+        ready = retrieval_readiness() is HealthStatus.HEALTHY
+    except Exception:  # noqa: BLE001 - keep probe errors generic and preserve the HTTP 200 contract
+        logger.error("RAG retrieval readiness check failed")
+        ready = False
 
-        return {
-            "status": "healthy",
-            "pipeline": "unified",
-            "version": "1.0.0",
-            "test_successful": len(test_result) >= 0
-        }
-    except Exception as e:  # noqa: BLE001 - health check should not fail unexpectedly
-        logger.error(f"Health check failed: {e}")
-        return {
-            "status": "unhealthy",
-            "pipeline": "unified",
-            "version": "1.0.0",
-            "error": "AN ERROR HAS OCCURRED - RAG HEALTH CHECK FAILED - SEE SERVER LOGS",
-        }
+    response: dict[str, str | bool] = {
+        "status": "healthy" if ready else "unhealthy",
+        "pipeline": "unified",
+        "version": "1.0.0",
+        "test_successful": ready,
+    }
+    if not ready:
+        response["error"] = "AN ERROR HAS OCCURRED - RAG HEALTH CHECK FAILED - SEE SERVER LOGS"
+    return response
