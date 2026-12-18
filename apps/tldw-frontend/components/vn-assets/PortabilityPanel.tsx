@@ -83,7 +83,7 @@ function isExpired(value?: string | null): boolean {
 
 function rejectedBeforeAdmission(error: unknown): boolean {
   return error instanceof ApiError && ([400, 401, 403, 404, 412, 413, 422].includes(error.status ?? 0) ||
-    (error.status === 409 && error.detail === 'import_preview_not_completed'));
+    (error.status === 409 && (error.detail === 'import_preview_not_completed' || error.detail === 'vn_cast_requires_v2_archive')));
 }
 
 function quotaFailure(job?: VNPackImportJob): boolean {
@@ -156,9 +156,9 @@ export default function PortabilityPanel({ selectedPack, recovery, onOpenImporte
   const stagedArchive = !!previewReceipt?.previewId && previewState !== 'deleted' && !previewStatus.unavailable;
   const canChooseArchive = !importActive && !stagedArchive;
   const canRemoveArchive = !importActive && stagedArchive && !!previewState && isPortabilityTerminal(previewState);
-  const canExport = canAct && (exportUnconfirmed || (!!selectedPack &&
+  const canExport = canAct && (exportUnconfirmed || (!!selectedPack && !selectedPack.cast &&
     (!exportReceipt || (exportJob && isPortabilityTerminal(exportJob.status)) || exportStatus.unavailable)));
-  const canCommit = canAct && previewReady && !importReceipt && (!!selectedPack || canImportIncludedCharacter);
+  const canCommit = canAct && !selectedPack?.cast && previewReady && !importReceipt && (!!selectedPack || canImportIncludedCharacter);
   const canRetryImport = canAct && previewReady && quotaFailure(importJob) && !importJob?.pack_id &&
     importReceipt?.request.target_mode === 'create_new' && importJob?.created_records?.writes_started === false;
   const targetMode = updateCandidate && !updateCandidate.blocked ? 'update_existing' : 'create_new';
@@ -310,6 +310,11 @@ export default function PortabilityPanel({ selectedPack, recovery, onOpenImporte
           <div className="mb-3 flex items-center gap-2">
             <Archive aria-hidden className="h-4 w-4 text-primary" />
             <h3 className="font-medium">Export</h3>
+            {selectedPack?.cast && (
+              <p className="text-sm text-text-muted">
+                Archive transfers support one character. Select a single-character pack to import or export.
+              </p>
+            )}
           </div>
           <p className="mb-3 text-sm text-warn">VN pack exports are not encrypted.</p>
           <div className="grid gap-2 text-sm">

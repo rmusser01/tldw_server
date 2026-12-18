@@ -1,9 +1,14 @@
 # VN pack cast and sprite coverage
 
-Proposal for TASK-15677.2, [#2022](https://github.com/rmusser01/tldw_server/issues/2022)
+Implementation scope for TASK-15677.2 and TASK-16186.2, [#2022](https://github.com/rmusser01/tldw_server/issues/2022)
 and [#2024](https://github.com/rmusser01/tldw_server/issues/2024).
-The [current API](../API-related/VN_ASSET_PACKS_API.md) still serves single-character packs.
-This proposal defines the prerequisite for stable stage positions in TASK-16186.2.
+The [API](../API-related/VN_ASSET_PACKS_API.md) adds an opt-in pair named
+lead and guest. A nullable cast column in the per-user pack table holds the
+immutable bindings. Existing rows retain v1 behavior. The matrix assigns
+member keys to sprite slots and the service validates and locks the bindings.
+The first version keeps the last image on a missing expression and leaves an
+empty position if no image has loaded. Automatic neutral fallback, arbitrary
+cast sizes and portable v2 archives remain future work.
 
 ## 1. Bind each sprite slot to one cast member
 
@@ -85,7 +90,7 @@ different actor or silently rewrite a pinned cue. Dialogue and choices continue.
   the accepted recipe. Include binding and slot in request identity. Replay the
   snapshot under existing Jobs leases. Stop on revoked access. A new cast edit
   cannot redirect a retry. Keep legacy recipes on their existing reader.
-- **Manifest.** A proposed `vn_asset_manifest.v2` declares the primary key,
+- **Manifest.** The `vn_asset_manifest.v2` format declares the primary key,
   member keys and per-sprite member and slot keys. Publish only approved assets.
   Validate membership, slot and item references together before serving. Old
   clients must reject an unsupported major version. Never flatten two members
@@ -95,28 +100,30 @@ different actor or silently rewrite a pinned cue. Dialogue and choices continue.
   checking current access before displaying an item. An expression change
   affects only that position. Preserve the order of authored cues from
   [#5542](https://github.com/rmusser01/tldw_server/pull/5542).
-- **Import.** Require an explicit destination-owned character mapping for each
+- **Future archive import.** Require an explicit destination-owned character mapping for each
   member. For example, map lead 42 to 501 and guest 73 to 502. Preserve the
   keys, remap pack, slot, item, file and depth references, and validate the
   resulting graph before publication. Reject missing, duplicated or foreign
   bindings before writes. Never trust numeric source IDs or activate imported
   job receipts. Roll back staged mappings on failure.
-- **Backup.** Restore old backups through the v1 adapter without rewriting
+- **Future archive backup.** Restore old backups through the v1 adapter without rewriting
   stored receipts. A v2 backup must include membership, requirements and slot
   bindings in the same consistent snapshot as the pack. Reject unsupported
   versions before writes. Verify round trips with reordered members, withdrawn
   files and interrupted restores before enabling v2 writes.
 
-## Implementation sequence and checks
+## Implementation and verification
 
-1. Test v1 parity and the two-actor selection example against the existing
-   selector. Confirm broad emotion matching reproduces the wrong choice.
-2. Before schema adoption, test duplicate and inaccessible mappings, missing
-   required slots, optional poses, stale retries and cross-owner import rollback.
-3. After the manifest is available, verify position stability across branch
-   restore, interrupted loads and reduced motion on desktop and phone.
+1. Preserve the legacy schema on reads and add immutable owner-local bindings
+   on creation. Check neutral requirements and per-actor selection.
+2. Freeze the selected character and prompt for each sprite. Verify an
+   intervening character edit cannot redirect a worker request.
+3. Replay one change at a time and key each actor independently. Exercise
+   restored snapshots, interrupted image loads and reduced motion at desktop
+   and phone widths.
 
-ADR required: no for this design proposal. [ADR-020](../ADR/020-db-management-per-user-paths-and-content-backend.md)
+ADR required: no. [ADR-020](../ADR/020-db-management-per-user-paths-and-content-backend.md)
 governs per-user storage and [ADR-094](../ADR/094-jobs-resource-admission-and-domain-publication.md)
-governs Jobs and publication. Reassess the durable schema and compatibility
-rules before adopting v2. This document does not change a stored or wire format.
+governs Jobs and publication. The opt-in manifest version uses the existing
+pack database, event log and recipe lifecycle. It adds no new authority or
+cross-module persistence rule. Reassess archive compatibility before v2 imports.

@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS vn_asset_packs (
     default_dimensions_json TEXT,
     style_lock_json TEXT,
     generation_budget_json TEXT,
+    cast_json TEXT,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     version INTEGER NOT NULL DEFAULT 1,
@@ -347,6 +348,8 @@ def ensure_vn_asset_tables(db: CharactersRAGDB) -> None:
     with db.transaction() as conn:
         for statement in VN_ASSET_SCHEMA_STATEMENTS:
             conn.execute(statement)
+        if "cast_json" not in {row[1] for row in conn.execute("PRAGMA table_info(vn_asset_packs)")}:
+            conn.execute("ALTER TABLE vn_asset_packs ADD COLUMN cast_json TEXT")
         _ensure_batch_fanout_columns(conn)
         _ensure_recipe_outcome_columns(conn)
         _ensure_slot_failure_column(conn)
@@ -1287,6 +1290,7 @@ class VNAssetPacksRepository:
         default_dimensions: Mapping[str, Any] | None = None,
         style_lock: Mapping[str, Any] | None = None,
         generation_budget: Mapping[str, Any] | None = None,
+        cast: Mapping[str, int] | None = None,
     ) -> dict[str, Any]:
         self._ensure_schema_initialized()
 
@@ -1315,9 +1319,9 @@ class VNAssetPacksRepository:
                     default_model,
                     default_dimensions_json,
                     style_lock_json,
-                    generation_budget_json
+                    generation_budget_json, cast_json
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     owner_user_id,
@@ -1334,6 +1338,7 @@ class VNAssetPacksRepository:
                     default_dimensions_json,
                     style_lock_json,
                     generation_budget_json,
+                    _json_or_none(cast),
                 ),
             )
             pack_id = cursor.lastrowid

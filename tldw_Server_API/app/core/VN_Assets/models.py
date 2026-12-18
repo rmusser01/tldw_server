@@ -20,6 +20,7 @@ class VNAssetPack:
     owner_user_id: int
     title: str
     primary_character_id: int
+    cast: dict[str, int] | None = None
     description: str | None = None
     status: str = PACK_STATUS_DRAFT
     content_rating: str = "general"

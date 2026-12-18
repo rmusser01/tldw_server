@@ -1197,7 +1197,8 @@ def start_pack_export(
             return replay
     try:
         try:
-            service.get_pack(pack_id)
+            if service.get_pack(pack_id).cast:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="vn_cast_requires_v2_archive")
         except ValueError as exc:
             raise _handle_value_error(exc) from exc
         idempotency_key = _require_idempotency_key(idempotency_key)
@@ -1685,7 +1686,8 @@ def start_pack_import_commit(
             if request.target_pack_id is None:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="target_pack_required")
             try:
-                service.get_pack(int(request.target_pack_id))
+                if service.get_pack(int(request.target_pack_id)).cast:
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="vn_cast_requires_v2_archive")
             except ValueError as exc:
                 raise _handle_value_error(exc) from exc
         if request.character_action == "fail_import":

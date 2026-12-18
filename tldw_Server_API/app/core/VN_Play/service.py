@@ -4451,7 +4451,9 @@ class VNPlayService:
                 )
             )
 
-        if sprite_items:
+        # Cast events replace one member during replay. A partial snapshot here
+        # would clear every actor that did not change on this turn.
+        if sprite_items and not any(item.get("member_key") for item in sprite_items):
             scene_updates["active_sprite_items"] = sprite_items
         return events, scene_updates, warnings
 

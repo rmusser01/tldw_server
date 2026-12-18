@@ -23,7 +23,7 @@ export default function PackSetup({
   return (
     <section className="rounded-md border border-border bg-surface p-4">
       <h2 className="mb-4 text-lg font-semibold">Setup</h2>
-      <form className="grid gap-3 md:grid-cols-[minmax(0,1fr)_180px_auto]" onSubmit={onCreatePack}>
+      <form className="grid gap-3 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_170px_210px_auto]" onSubmit={onCreatePack}>
         <Input
           label="Pack title"
           value={title}
@@ -36,6 +36,13 @@ export default function PackSetup({
           type="number"
           value={primaryCharacterId}
           onChange={(event) => onPrimaryCharacterIdChange(event.target.value)}
+        />
+        <Input
+          label="Guest character ID (optional)"
+          name="guestCharacterId"
+          inputMode="numeric"
+          min={1}
+          type="number"
         />
         <div className="flex items-end">
           <Button className="w-full gap-2" loading={isCreating} type="submit">

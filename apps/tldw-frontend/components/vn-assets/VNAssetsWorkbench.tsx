@@ -456,6 +456,12 @@ export default function VNAssetsWorkbench() {
   const handleCreatePack = useCallback(async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const parsedCharacterId = Number(primaryCharacterId);
+    const guest = new FormData(event.currentTarget).get('guestCharacterId');
+    const guestId = guest ? Number(guest) : null;
+    if (guestId !== null && (!Number.isSafeInteger(guestId) || guestId <= 0 || guestId === parsedCharacterId)) {
+      setError('Enter a different positive character ID for the guest.');
+      return;
+    }
     if (!title.trim() || !Number.isInteger(parsedCharacterId) || parsedCharacterId <= 0) {
       setError('Enter a pack title and a positive character ID.');
       return;
@@ -467,6 +473,7 @@ export default function VNAssetsWorkbench() {
       const created = await createVNAssetPack({
         title: title.trim(),
         primary_character_id: parsedCharacterId,
+        ...(guestId === null ? {} : { cast: { lead: parsedCharacterId, guest: guestId } }),
         apply_starter_matrix: false,
       });
       setPacks((previous) => [created, ...previous.filter((pack) => pack.id !== created.id)]);
@@ -817,6 +824,7 @@ export default function VNAssetsWorkbench() {
                     <div>
                       <p className="text-xs uppercase tracking-normal text-text-muted">Character</p>
                       <p className="font-medium">Character {selectedPack.primary_character_id}</p>
+                      {selectedPack.cast && <p>Guest {selectedPack.cast.guest}</p>}
                     </div>
                     <div>
                       <p className="text-xs uppercase tracking-normal text-text-muted">Plan</p>

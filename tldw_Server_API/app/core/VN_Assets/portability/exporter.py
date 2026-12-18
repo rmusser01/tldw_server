@@ -66,6 +66,8 @@ class VNPackExporter:
         pack = self.repo.get_pack(pack_id)
         if pack is None or int(pack["owner_user_id"]) != self.owner_user_id or bool(pack.get("deleted")):
             raise ValueError("pack_not_found")
+        if pack.get("cast_json"):
+            raise ValueError("vn_cast_requires_v2_archive")
         source_world_book_ids = _loads_json(pack.get("source_world_book_ids_json"), [])
         if options.include_world_book_payloads and source_world_book_ids:
             raise ValueError("world_book_payloads_unavailable")

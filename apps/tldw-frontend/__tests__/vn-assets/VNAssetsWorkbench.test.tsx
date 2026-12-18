@@ -2523,6 +2523,24 @@ describe('VNAssetsWorkbench', () => {
     expect(screen.getByRole('heading', { name: 'Portability' })).toBeInTheDocument();
   });
 
+  it('rejects a duplicate guest and sends both actors on creation', async () => {
+    const user = userEvent.setup();
+    render(<VNAssetsWorkbench />);
+    await screen.findByText('No asset packs yet.');
+    const guest = screen.getByLabelText('Guest character ID (optional)');
+    await user.type(screen.getByLabelText('Pack title'), 'Pair');
+    await user.type(guest, '1');
+    const create = screen.getByRole('button', { name: 'Create pack' });
+    await user.click(create);
+    expect(mocks.createVNAssetPack).not.toHaveBeenCalled();
+    await user.clear(guest);
+    await user.type(guest, '73');
+    await user.click(create);
+    expect(mocks.createVNAssetPack).toHaveBeenCalledWith(expect.objectContaining({
+      primary_character_id: 1, cast: { lead: 1, guest: 73 },
+    }));
+  });
+
   it('creates a pack and selects it for the workbench summary', async () => {
     const user = userEvent.setup();
     render(<VNAssetsWorkbench />);
