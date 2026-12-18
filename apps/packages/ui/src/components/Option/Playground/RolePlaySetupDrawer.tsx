@@ -170,15 +170,11 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     applyOnPickRef.current = false
     setApplyPick(true)
   }, [])
+  const initialPickerRequest = React.useRef(openPickerRequest)
   React.useEffect(() => {
-    if (!openPickerRequest) return
-    onPickerRequestHandled?.()
-    // After this render, so the sheet's own picker is listening.
-    const frame = window.requestAnimationFrame(() => dispatchOpenAssistantSelect(openPickerRequest))
-    return () => window.cancelAnimationFrame(frame)
-    // Once, on mount: the request belongs to the open that mounted the sheet.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    // Consume the request even if the sheet closes before its motion ends.
+    if (openPickerRequest) onPickerRequestHandled?.()
+  }, [openPickerRequest, onPickerRequestHandled])
   const applyScene = useActorStore(state => state.applyScene)
   const [modal, modalContextHolder] = Modal.useModal()
   const editRevisionRef = React.useRef(0)
@@ -1143,6 +1139,16 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       closeIcon={<X className="h-4 w-4 text-text-muted" aria-hidden="true" />}
       width={600}
       open={open}
+      afterOpenChange={(visible) => {
+        const request = initialPickerRequest.current
+        if (!visible || !request) return
+        initialPickerRequest.current = null
+        // Wait for the modal's focus trap, but respect navigation during the opening motion.
+        const dialog = contentRef.current?.closest('[role="dialog"]')
+        const active = document.activeElement
+        if (active !== dialog && active !== dialog?.querySelector(".ant-modal-close")) return
+        dispatchOpenAssistantSelect(request)
+      }}
       onCancel={() => requestClose()}
       maskClosable={false}
       keyboard={!saving}

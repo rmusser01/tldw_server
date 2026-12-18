@@ -677,17 +677,28 @@ vi.mock("antd", async (original) => {
 
   const ModalComponent = ({
     open,
+    afterOpenChange,
     title,
     children,
     footer
   }: {
     open?: boolean
+    afterOpenChange?: (visible: boolean) => void
     title?: React.ReactNode
     children?: React.ReactNode
     footer?: React.ReactNode
-  }) =>
-    open ? (
+  }) => {
+    const dialog = React.useRef<HTMLDivElement>(null)
+    const onOpenedRef = React.useRef(afterOpenChange)
+    React.useEffect(() => {
+      if (!open || !onOpenedRef.current) return
+      dialog.current?.focus()
+      onOpenedRef.current(true)
+    }, [open])
+    return open ? (
       <div
+        ref={dialog}
+        tabIndex={-1}
         role="dialog"
         aria-label={typeof title === "string" ? title : "modal"}>
         {title ? <h2>{title}</h2> : null}
@@ -695,6 +706,7 @@ vi.mock("antd", async (original) => {
         {footer ? <div>{footer}</div> : null}
       </div>
     ) : null
+  }
   ModalComponent.confirm = vi.fn()
   ModalComponent.useModal = actual.Modal.useModal
 
@@ -7861,6 +7873,7 @@ describe("Character & scene through the real form", () => {
       )
       await screen.findByTestId("role-play-setup-drawer")
       const ada = await screen.findByRole("button", { name: "Ada" })
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Search characters and personas" })).toHaveFocus())
       await user.click(ada)
       await waitFor(() => expect(route).toHaveBeenCalledOnce())
       expect((route.mock.calls[0][0] as CustomEvent<ChatRouteReplacementDetail>).detail).toMatchObject({
