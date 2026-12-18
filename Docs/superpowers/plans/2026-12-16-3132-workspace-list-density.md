@@ -12,6 +12,14 @@ TASK-16550 · #3132 S6 · [UX review](../../Design/2026-10-02-notes-chat-ux-revi
 
 ## Run the trial
 
+Start with a fresh profile. Earlier WebUI builds enabled all five trials on first launch. Existing profiles keep their saved values, including any set automatically by those builds.
+
+Before a participant session, run the keyboard checks from `apps/tldw-frontend`. They exercise each switch in a separate browser context, then all five together at phone and desktop widths (TASK-16793).
+
+```sh
+./node_modules/.bin/playwright test e2e/smoke/workspace-trials.spec.ts --project=chromium --workers=1 --retries=0 -g 'works independently|combined workspace trials'
+```
+
 Use a disposable WebUI browser profile with saved chats and notes. In that site's developer console, run `localStorage.setItem("ff_workspaceListDensity", "true")` and reload. The WebUI storage adapter reads this flag as a JSON boolean. Remove it with `localStorage.removeItem("ff_workspaceListDensity")` and reload after the session.
 
 Open the Notes results or recent Chat history and activate **Compact rows**. Its checkmark indicates the pressed state. Each list starts at normal spacing when mounted. Toggling removes four pixels of padding from each vertical edge. Notes and Chat keep separate choices. In Chat, one control applies to server and on-device rows together, including when switching sources. Folders and collapsed history hide the control.

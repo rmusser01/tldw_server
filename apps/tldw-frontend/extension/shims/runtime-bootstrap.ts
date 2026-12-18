@@ -812,8 +812,9 @@ const mirrorWebDefaultsFromExtension = () => {
   setDefault(UI_MODE_SETTING.key, UI_MODE_SETTING.defaultValue)
   setDefault("tldw-ui-mode", "casual")
 
-  // Feature flags (default true, compare mode default false)
   Object.values(FEATURE_FLAGS).forEach((flag) => {
+    // Leave opt-in workspace trials to the shared useFeatureFlag defaults.
+    if (flag.startsWith("ff_workspace")) return
     const isCompareMode = flag === FEATURE_FLAGS.COMPARE_MODE
     setDefault(flag, isCompareMode ? false : true)
   })

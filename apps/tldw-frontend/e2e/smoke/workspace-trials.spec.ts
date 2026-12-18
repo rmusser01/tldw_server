@@ -5,9 +5,16 @@ import { checkNarrowDraft } from '../../../extension/tests/e2e/utils/workspace-c
 import type { useStoreMessageOption } from '../../../packages/ui/src/store/option';
 import { blockingViolations, formatAxeViolations, scanA11y, UX_RATCHET_AXE_TAGS } from '../utils/a11y';
 
-const trials = ['Title', 'SaveDetails', 'FilterChips', 'ListDensity', 'NewMenu'];
+const trials = ['Title', 'SaveDetails', 'FilterChips', 'ListDensity', 'NewMenu'] as const;
+type WorkspaceFixture = {
+  content?: string;
+  title?: string;
+  flags?: readonly (typeof trials)[number][];
+};
 
-async function setup(page: Page, content = 'Recall the evidence', title = 'Workbench note') {
+async function setup(page: Page, {
+  content = 'Recall the evidence', title = 'Workbench note', flags = trials,
+}: WorkspaceFixture = {}) {
   const note = {
     id: 'test-note', title, content,
     version: 1, keywords: ['Research'], created_at: '2026-09-11T00:00:00Z',
@@ -38,7 +45,71 @@ async function setup(page: Page, content = 'Recall the evidence', title = 'Workb
       serverUrl: 'http://127.0.0.1:8000', authMode: 'single-user',
       apiKey: 'THIS-IS-A-SECURE-KEY-123-FAKE-KEY',
     }));
-  }, trials);
+  }, flags);
+}
+
+for (const flag of trials) {
+  test(`workspace trial ${flag} works independently`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await setup(page, { flags: [flag] });
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const newMenu = button('New…');
+    const density = button('Compact rows');
+    if (flag === 'SaveDetails' || flag === 'FilterChips') {
+      await page.goto('/chat', { waitUntil: 'domcontentloaded' });
+      await expect(page.getByTestId('chat-input')).toBeEditable({ timeout: 60_000 });
+      await expect(newMenu).toHaveCount(0);
+      const status = button('History on');
+      if (flag === 'SaveDetails') {
+        await status.press('Enter');
+        await expect(status).toHaveAttribute('aria-expanded', 'true');
+        await expect(status).toHaveAccessibleDescription(/New messages can be stored in chat history/);
+        await status.press('Escape');
+        await expect(status).toHaveAttribute('aria-expanded', 'false');
+        await expect(status).toBeFocused();
+        return;
+      }
+      await expect(status).toHaveCount(0);
+      await button('Expand sidebar').click();
+      const filter = page.getByRole('combobox', { name: 'Chat type filter' });
+      await filter.press('Enter');
+      await expect(filter).toHaveAttribute('aria-expanded', 'true');
+      for (let step = 0; step < 3; step++) await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Enter');
+      const remove = button('Remove filter Archived');
+      await remove.press('Enter');
+      await expect(filter).toBeFocused();
+      await expect(remove).toHaveCount(0);
+      await expect(density).toHaveCount(0);
+      return;
+    }
+
+    await page.goto('/notes', { waitUntil: 'domcontentloaded' });
+    const row = button('Open note Workbench note');
+    await row.press('Enter');
+    await expect(row).toHaveAttribute('aria-current', 'true');
+    const title = page.getByRole('heading', { name: 'Workbench note' }).getByRole('button');
+    await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue('Workbench note');
+    await expect(page.getByRole('textbox', { name: 'Note content' })).toBeFocused();
+    if (flag !== 'Title') await expect(title).toHaveCount(0);
+    if (flag !== 'ListDensity') await expect(density).toHaveCount(0);
+    if (flag !== 'NewMenu') await expect(newMenu).toHaveCount(0);
+    if (flag === 'Title') {
+      await title.press('Enter');
+      await expect(page.getByRole('textbox', { name: 'Note title' })).toBeFocused();
+    } else if (flag === 'ListDensity') {
+      await density.press('Space');
+      await expect(density).toHaveAttribute('aria-pressed', 'true');
+      await expect(density).toBeFocused();
+      await expect(row).toHaveAttribute('aria-current', 'true');
+    } else {
+      await newMenu.press('ArrowDown');
+      await expect(page.getByRole('menuitem', { name: 'New note', exact: true })).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(newMenu).toBeFocused();
+      await expect(row).toHaveAttribute('aria-current', 'true');
+    }
+  });
 }
 
 test('Chat keeps a long draft through Tools and phone reflow', async ({ page }) => {
@@ -235,7 +306,7 @@ test('Quick note cancels a pending search and distinguishes a duplicate beyond t
 
 test('mobile Notes skips a quoted title and keeps quoted code literal', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 900 });
-  await setup(page, '> # Example\n> ~~~md\n> **literal**\n> ~~~', 'Example');
+  await setup(page, { content: '> # Example\n> ~~~md\n> **literal**\n> ~~~', title: 'Example' });
   await page.goto('/notes', { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'Browse notes' }).click();
   const row = page.getByRole('button', { name: 'Open note Example', exact: true });
@@ -247,7 +318,7 @@ test('mobile Notes keeps whole characters in long row titles and previews', asyn
   const title = 'A'.repeat(79) + '👩🏽‍💻 Research';
   const preview = 'B'.repeat(139) + '🇯🇵';
   await page.setViewportSize({ width: 390, height: 900 });
-  await setup(page, '**' + preview + '** more', title);
+  await setup(page, { content: '**' + preview + '** more', title });
   await page.goto('/notes', { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'Browse notes' }).click();
   const row = page.getByRole('button', { name: 'Open note ' + title, exact: true });
@@ -295,7 +366,7 @@ test('Notes explains source history and wraps long session identifiers', async (
     evidence_origin: 'local_library', thread_id: thread,
   };
   await page.setViewportSize({ width: 1440, height: 900 });
-  await setup(page, 'Original answer\n\n<!-- tldw-knowledge:v1:' + encodeURIComponent(JSON.stringify(history)) + ' -->');
+  await setup(page, { content: 'Original answer\n\n<!-- tldw-knowledge:v1:' + encodeURIComponent(JSON.stringify(history)) + ' -->' });
   await page.goto('/notes', { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'Open note Workbench note' }).click();
   const footer = page.getByTestId('notes-editor-provenance');
@@ -311,7 +382,7 @@ test('Notes explains source history and wraps long session identifiers', async (
 
 test('Notes preview keeps long lines inside the highlighted code block', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await setup(page, ['Use `sample`.', '', '```js', 'const sample = "' + 'abcdef'.repeat(64) + '";', '```'].join('\n'));
+  await setup(page, { content: ['Use `sample`.', '', '```js', 'const sample = "' + 'abcdef'.repeat(64) + '";', '```'].join('\n') });
   await page.goto('/notes', { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'Open note Workbench note' }).click();
   await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue('Workbench note');
