@@ -122,8 +122,17 @@ class StubRunnerClient:
         return False
 
 
+def _runner_of(stub):
+    """A runner getter for a route called directly, which takes ``runner_factory`` as an argument."""
+
+    async def _get_runner():
+        return stub
+
+    return _get_runner
+
+
 @pytest.fixture()
-def stub_runner_client(monkeypatch, tmp_path):
+def stub_runner_client(monkeypatch, tmp_path, override_acp_runner):
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
 
     stub = StubRunnerClient()
@@ -131,7 +140,7 @@ def stub_runner_client(monkeypatch, tmp_path):
     async def _get_runner_client():
         return stub
 
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
+    override_acp_runner(_get_runner_client)
 
     # Provide a fresh session store backed by a temp DB for test isolation
     from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
@@ -747,7 +756,7 @@ def test_acp_session_cancel_and_close(client_user_only, stub_runner_client):
     assert stub_runner_client.closed == ["session-123"]
 
 
-def test_acp_session_prompt_sanitizes_runtime_errors(client_user_only, monkeypatch):
+def test_acp_session_prompt_sanitizes_runtime_errors(client_user_only, monkeypatch, override_acp_runner):
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
 
     leaked = "sk-prompt-secret /tmp/acp-prompt-workspace"
@@ -766,7 +775,7 @@ def test_acp_session_prompt_sanitizes_runtime_errors(client_user_only, monkeypat
     def _capture_error(*args, **kwargs):
         error_logs.append((args, kwargs))
 
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
+    override_acp_runner(_get_runner_client)
     monkeypatch.setattr(acp_endpoints.logger, "error", _capture_error)
 
     resp = client_user_only.post(
@@ -780,7 +789,7 @@ def test_acp_session_prompt_sanitizes_runtime_errors(client_user_only, monkeypat
     assert leaked not in str(error_logs)
 
 
-def test_acp_session_cancel_sanitizes_runtime_errors(client_user_only, monkeypatch):
+def test_acp_session_cancel_sanitizes_runtime_errors(client_user_only, monkeypatch, override_acp_runner):
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
 
     leaked = "cancel token sk-cancel-secret /Users/example/private"
@@ -797,7 +806,7 @@ def test_acp_session_cancel_sanitizes_runtime_errors(client_user_only, monkeypat
     def _capture_error(*args, **kwargs):
         error_logs.append((args, kwargs))
 
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
+    override_acp_runner(_get_runner_client)
     monkeypatch.setattr(acp_endpoints.logger, "error", _capture_error)
 
     resp = client_user_only.post(
@@ -811,7 +820,7 @@ def test_acp_session_cancel_sanitizes_runtime_errors(client_user_only, monkeypat
     assert leaked not in str(error_logs)
 
 
-def test_acp_session_close_sanitizes_runtime_errors(client_user_only, monkeypatch):
+def test_acp_session_close_sanitizes_runtime_errors(client_user_only, monkeypatch, override_acp_runner):
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
 
     leaked = "close token sk-close-secret /var/tmp/acp-close-workspace"
@@ -828,7 +837,7 @@ def test_acp_session_close_sanitizes_runtime_errors(client_user_only, monkeypatc
     def _capture_error(*args, **kwargs):
         error_logs.append((args, kwargs))
 
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
+    override_acp_runner(_get_runner_client)
     monkeypatch.setattr(acp_endpoints.logger, "error", _capture_error)
 
     resp = client_user_only.post(
@@ -842,7 +851,7 @@ def test_acp_session_close_sanitizes_runtime_errors(client_user_only, monkeypatc
     assert leaked not in str(error_logs)
 
 
-def test_acp_session_teardown_sanitizes_runtime_errors(client_user_only, monkeypatch):
+def test_acp_session_teardown_sanitizes_runtime_errors(client_user_only, monkeypatch, override_acp_runner):
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
 
     class ErrorRunnerClient(StubRunnerClient):
@@ -853,7 +862,7 @@ def test_acp_session_teardown_sanitizes_runtime_errors(client_user_only, monkeyp
     async def _get_runner_client():
         return ErrorRunnerClient()
 
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
+    override_acp_runner(_get_runner_client)
 
     resp = client_user_only.post("/api/v1/acp/sessions/session-teardown-sanitize/teardown")
 
@@ -863,7 +872,7 @@ def test_acp_session_teardown_sanitizes_runtime_errors(client_user_only, monkeyp
     assert detail["error"] == "ACP session teardown failed"
 
 
-def test_acp_session_reconcile_sanitizes_runtime_errors(client_user_only, monkeypatch):
+def test_acp_session_reconcile_sanitizes_runtime_errors(client_user_only, monkeypatch, override_acp_runner):
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
 
     class ErrorRunnerClient(StubRunnerClient):
@@ -874,7 +883,7 @@ def test_acp_session_reconcile_sanitizes_runtime_errors(client_user_only, monkey
     async def _get_runner_client():
         return ErrorRunnerClient()
 
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
+    override_acp_runner(_get_runner_client)
 
     resp = client_user_only.post("/api/v1/acp/sessions/session-reconcile-sanitize/reconcile")
 
@@ -894,7 +903,7 @@ def test_acp_session_updates(client_user_only, stub_runner_client):
 
 
 @pytest.mark.usefixtures("stub_runner_client")
-def test_acp_session_new_error(client_user_only, monkeypatch, tmp_path):
+def test_acp_session_new_error(client_user_only, monkeypatch, tmp_path, override_acp_runner):
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
 
     class ErrorRunnerClient(StubRunnerClient):
@@ -914,7 +923,7 @@ def test_acp_session_new_error(client_user_only, monkeypatch, tmp_path):
     async def _get_runner_client():
         return ErrorRunnerClient()
 
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
+    override_acp_runner(_get_runner_client)
 
     resp = client_user_only.post(
         "/api/v1/acp/sessions/new",
@@ -941,7 +950,7 @@ def test_acp_session_updates_denied_for_unowned_session(client_user_only, stub_r
     assert resp.json()["detail"] == "session_not_found"
 
 
-def test_acp_session_fork_creates_runtime_backed_session_and_bootstraps_first_prompt(client_user_only, monkeypatch, tmp_path):
+def test_acp_session_fork_creates_runtime_backed_session_and_bootstraps_first_prompt(client_user_only, monkeypatch, tmp_path, override_acp_runner):
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
     from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
     from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore
@@ -1031,7 +1040,7 @@ def test_acp_session_fork_creates_runtime_backed_session_and_bootstraps_first_pr
     async def _get_store():
         return store
 
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
+    override_acp_runner(_get_runner_client)
     monkeypatch.setattr(acp_endpoints, "get_acp_session_store", _get_store)
 
     fork_resp = client_user_only.post(
@@ -1062,7 +1071,7 @@ def test_acp_session_fork_creates_runtime_backed_session_and_bootstraps_first_pr
     assert fork_record.needs_bootstrap is False
 
 
-def test_acp_session_fork_rejects_non_bootstrappable_source(client_user_only, monkeypatch, tmp_path):
+def test_acp_session_fork_rejects_non_bootstrappable_source(client_user_only, monkeypatch, tmp_path, override_acp_runner):
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
     from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
     from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore
@@ -1111,7 +1120,7 @@ def test_acp_session_fork_rejects_non_bootstrappable_source(client_user_only, mo
     async def _get_store():
         return store
 
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
+    override_acp_runner(_get_runner_client)
     monkeypatch.setattr(acp_endpoints, "get_acp_session_store", _get_store)
 
     fork_resp = client_user_only.post(
@@ -1149,6 +1158,7 @@ async def test_session_fork_storage_error_closes_allocated_runtime(stub_runner_c
     with pytest.raises(error):
         await acp.acp_session_fork(
             "source", acp.ACPSessionForkRequest(message_index=0), types.SimpleNamespace(id=1),
+            runner_factory=_runner_of(stub_runner_client),
         )
     assert stub_runner_client.closed == ["session-123"]
     assert db.get_session("session-123") is None
@@ -1157,6 +1167,7 @@ async def test_session_fork_storage_error_closes_allocated_runtime(stub_runner_c
     conn.execute("DROP TRIGGER fail_message_copy")
     retry = await acp.acp_session_fork(
         "source", acp.ACPSessionForkRequest(message_index=0), types.SimpleNamespace(id=1),
+        runner_factory=_runner_of(stub_runner_client),
     )
     assert retry.message_count == 1
     assert db.get_messages(retry.session_id) == db.get_messages("source")
@@ -1182,6 +1193,7 @@ async def test_cancelled_session_fork_closes_allocated_runtime(stub_runner_clien
     monkeypatch.setattr(stub_runner_client, "create_session", create_while_store_is_busy)
     request = asyncio.create_task(acp.acp_session_fork(
         "source", acp.ACPSessionForkRequest(message_index=0), types.SimpleNamespace(id=1),
+        runner_factory=_runner_of(stub_runner_client),
     ))
     await asyncio.wait_for(allocated.wait(), timeout=5)
     try:
@@ -1194,7 +1206,7 @@ async def test_cancelled_session_fork_closes_allocated_runtime(stub_runner_clien
     assert await store.get_session("session-123") is None
 
 
-def test_acp_session_fork_sanitizes_create_session_errors(client_user_only, monkeypatch, tmp_path):
+def test_acp_session_fork_sanitizes_create_session_errors(client_user_only, monkeypatch, tmp_path, override_acp_runner):
     import asyncio
 
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
@@ -1241,7 +1253,7 @@ def test_acp_session_fork_sanitizes_create_session_errors(client_user_only, monk
     async def _get_store():
         return store
 
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
+    override_acp_runner(_get_runner_client)
     monkeypatch.setattr(acp_endpoints, "get_acp_session_store", _get_store)
 
     fork_resp = client_user_only.post(
@@ -1251,3 +1263,82 @@ def test_acp_session_fork_sanitizes_create_session_errors(client_user_only, monk
 
     assert fork_resp.status_code == 502
     assert fork_resp.json()["detail"] == "Failed to create forked ACP session"
+
+
+@pytest.fixture()
+def runner_start_records(monkeypatch):
+    """Record every real start of the runner: ``acp_runner_factory`` stays real, only the getter is patched."""
+    from tldw_Server_API.app.core.Agent_Client_Protocol import runner_client
+
+    records: list[StubRunnerClient] = []
+
+    async def _recording_get_runner_client():
+        stub = StubRunnerClient()
+        stub.denied_sessions.add("session-123")  # a valid request stops at the access check
+        records.append(stub)
+        return stub
+
+    monkeypatch.setattr(runner_client, "get_runner_client", _recording_get_runner_client)
+    return records
+
+
+def _reject_unauthenticated(client):
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import get_request_user
+
+    async def _unauthenticated():
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    client.app.dependency_overrides[get_request_user] = _unauthenticated
+
+
+def test_runner_starts_only_for_an_authenticated_request(client_user_only, runner_start_records, monkeypatch):
+    """The runner is a lazy dependency: no start for a 401, a 422 or an unauthenticated socket."""
+    from fastapi import HTTPException, WebSocketDisconnect
+
+    from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import get_request_user
+    from tldw_Server_API.app.core.AuthNZ import websocket_principal
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+
+    records = runner_start_records
+    cancel = "/api/v1/acp/sessions/cancel"
+    sse = "/api/v1/acp/sessions/session-123/events/stream"
+    ws = "/api/v1/acp/sessions/session-123/stream"
+    authenticated = client_user_only.app.dependency_overrides[get_request_user]
+
+    async def _verify(request):
+        if request.headers.get("authorization") == "Bearer valid-token":
+            return AuthPrincipal(kind="user", user_id=1)
+        raise HTTPException(status_code=401)
+
+    monkeypatch.setattr(websocket_principal, "get_auth_principal", _verify)
+
+    try:
+        # Unauthenticated: 401 (WS: close 4401) and no start.
+        _reject_unauthenticated(client_user_only)
+        assert client_user_only.post(cancel, json={"session_id": "session-123"}).status_code == 401
+        assert client_user_only.get(sse).status_code == 401
+        with pytest.raises(WebSocketDisconnect) as rejection:
+            with client_user_only.websocket_connect(ws):
+                pytest.fail("An unauthenticated socket was accepted")
+        assert rejection.value.code == 4401
+        assert records == []
+
+        # Authenticated with an invalid body: 422 and no start (an eager provider fails here).
+        client_user_only.app.dependency_overrides[get_request_user] = authenticated
+        assert client_user_only.post(cancel, json={}).status_code == 422
+        assert records == []
+
+        # Positive controls: a valid request starts the runner exactly once.
+        client_user_only.post(cancel, json={"session_id": "session-123"})
+        assert len(records) == 1
+        client_user_only.get(sse)
+        assert len(records) == 2
+        with pytest.raises(WebSocketDisconnect) as denied:
+            with client_user_only.websocket_connect(ws, headers={"Authorization": "Bearer valid-token"}):
+                pytest.fail("A denied session was accepted")
+        assert denied.value.code == 4404
+        assert len(records) == 3
+    finally:
+        client_user_only.app.dependency_overrides[get_request_user] = authenticated

@@ -211,7 +211,7 @@ class _StubRunnerClient:
 
 
 @pytest.fixture()
-def stub_acp_hardening(monkeypatch):
+def stub_acp_hardening(monkeypatch, override_acp_runner):
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
 
     store = _StubSessionStore()
@@ -224,7 +224,7 @@ def stub_acp_hardening(monkeypatch):
         return runner
 
     monkeypatch.setattr(acp_endpoints, "get_acp_session_store", _get_store)
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner)
+    override_acp_runner(_get_runner)
 
     with acp_endpoints._ACP_AUDIT_LOCK:
         acp_endpoints._ACP_AUDIT_EVENTS.clear()

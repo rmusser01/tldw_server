@@ -121,7 +121,7 @@ _skip_if_no_app = pytest.mark.skipif(
 
 
 @pytest.fixture()
-def _patch_runner_and_store(monkeypatch, tmp_path):
+def _patch_runner_and_store(monkeypatch, tmp_path, override_acp_runner):
     """Patch runner client and session store for client-based tests."""
     acp_ep = _import_acp_ep()
     if acp_ep is None:
@@ -140,7 +140,7 @@ def _patch_runner_and_store(monkeypatch, tmp_path):
     async def _get_runner():
         return stub_runner
 
-    monkeypatch.setattr(acp_ep, "get_runner_client", _get_runner)
+    override_acp_runner(_get_runner)
 
     from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
     from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore
