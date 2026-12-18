@@ -44,6 +44,13 @@ export const labelEdges = (edges: WorkflowEdge[], nodes: WorkflowNode[]): Workfl
   }))
 }
 
+/** Memoised on the labels, not on `nodes`, which changes identity on every drag frame. */
+export const useLabelledEdges = (edges: WorkflowEdge[], nodes: WorkflowNode[]): WorkflowEdge[] => {
+  const labelSignature = nodes.map((n) => `${n.id}:${n.data?.label}`).join("\n")
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => labelEdges(edges, nodes), [edges, labelSignature])
+}
+
 const CONTROLS_STYLE = {
   "--xy-controls-button-background-color": "rgb(var(--color-surface))",
   "--xy-controls-button-background-color-hover": "rgb(var(--color-surface-2))",
@@ -52,8 +59,8 @@ const CONTROLS_STYLE = {
   "--xy-controls-button-border-color": "rgb(var(--color-border))"
 } as React.CSSProperties
 
-const FOCUS_CLASSES =
-  "[&_.react-flow__node:focus-visible]:!outline [&_.react-flow__node:focus-visible]:!outline-2 [&_.react-flow__node:focus-visible]:!outline-offset-2 [&_.react-flow__node:focus-visible]:!outline-primary [&_.react-flow__edge:focus-visible_.react-flow__edge-path]:!stroke-primary [&_.react-flow__edge:focus-visible_.react-flow__edge-path]:!stroke-[3px]"
+// "\_\_" keeps xyflow's literal "__"; a bare "_" in an arbitrary variant becomes a space.
+export const FOCUS_CLASSES = String.raw`[&_.react-flow\_\_node:focus-visible]:!outline [&_.react-flow\_\_node:focus-visible]:!outline-2 [&_.react-flow\_\_node:focus-visible]:!outline-offset-2 [&_.react-flow\_\_node:focus-visible]:!outline-primary [&_.react-flow\_\_edge:focus-visible_.react-flow\_\_edge-path]:!stroke-primary [&_.react-flow\_\_edge:focus-visible_.react-flow\_\_edge-path]:!stroke-[3px]`
 
 interface WorkflowCanvasProps {
   className?: string
@@ -80,7 +87,7 @@ const WorkflowCanvasInner = ({ className = "" }: WorkflowCanvasProps) => {
   const setZoom = useWorkflowEditorStore((s) => s.setZoom)
   const setPanPosition = useWorkflowEditorStore((s) => s.setPanPosition)
 
-  const labelledEdges = useMemo(() => labelEdges(edges, nodes), [edges, nodes])
+  const labelledEdges = useLabelledEdges(edges, nodes)
 
   const tokens = useMemo(() => getComputedTokens(), [])
 

@@ -52,6 +52,11 @@ afterEach(() => {
 })
 
 describe("workflow editor unsaved work", () => {
+  it("renders exactly one h1, named Workflow Editor", () => {
+    render(<WorkflowEditor validateInputs={validateInputs} />)
+    expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual(["Workflow Editor"])
+  })
+
   it("asks before leaving only with unsaved changes", async () => {
     render(<WorkflowEditor validateInputs={validateInputs} />)
     expect(leave()).toBe(false)
