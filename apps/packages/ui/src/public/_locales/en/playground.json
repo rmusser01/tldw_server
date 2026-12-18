@@ -47,6 +47,12 @@
   "compaction_clear": {
     "message": "Clear summary"
   },
+  "compaction_applied": {
+    "message": "Summary applied to this chat."
+  },
+  "compaction_cleared": {
+    "message": "Chat summary cleared."
+  },
   "compaction_createdAt": {
     "message": "Created on {{date}}"
   },

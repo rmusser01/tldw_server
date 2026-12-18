@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
+import { AnnounceContext } from "@/hooks/useAnnounce"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { CompactionPreviewModal } from "../CompactionPreviewModal"
@@ -73,10 +74,15 @@ describe("Horizon 2.2: CompactionPreviewModal & CompactionBoundaryRule (C09)", (
       { id: "recent", message: "Keep as written" },
       { id: "last", message: "Last reply" }
     ]
-    render(<CompactionPreviewModal open messages={messages} onApply={onApply} onClose={vi.fn()} />)
+    const announce = vi.fn()
+    render(<AnnounceContext.Provider value={announce}>
+      <CompactionPreviewModal open messages={messages} onApply={onApply} onClose={vi.fn()} />
+    </AnnounceContext.Provider>)
+    expect(announce).not.toHaveBeenCalled()
     const draft = "- user: Plan Read the spec\n- Assistant: Use grep.\n- assistant: Failed. Retry."
     expect(screen.getByTestId("compaction-summary-input")).toHaveValue(draft)
     fireEvent.click(screen.getByTestId("compaction-apply-button"))
+    expect(announce).toHaveBeenCalledExactlyOnceWith("Summary applied to this chat.")
     expect(onApply).toHaveBeenCalledWith(expect.objectContaining({
       summaryText: draft, archivedCount: 4, boundaryMessageId: "hidden"
     }))

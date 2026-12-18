@@ -1,4 +1,5 @@
 import React from "react"
+import { useAnnounce } from "@/hooks/useAnnounce"
 import { useTranslation } from "react-i18next"
 import { Layers, X } from "lucide-react"
 import { wrapTabAtDialogEdges } from "@/components/Common/dialog-tab-wrap"
@@ -54,6 +55,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
   onApply,
   onClose
 }) => {
+  const announce = useAnnounce()
   const { t } = useTranslation(["playground", "common"])
   const defaultKeepRecent = Math.min(2, Math.max(1, Math.floor(messages.length / 2)))
   const [keepRecentCount, setKeepRecentCount] = React.useState(defaultKeepRecent)
@@ -266,6 +268,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
                 auxiliaryModel: auxiliaryModel.trim() || null,
                 createdAt: new Date().toISOString()
               })
+              announce(t("playground:compaction.applied", "Summary applied to this chat."))
             }}
             className="inline-flex min-h-8 items-center rounded-lg bg-primary px-3 font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >

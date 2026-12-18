@@ -13,6 +13,8 @@ Use a test account and a streaming model. Start a screen reader such as VoiceOve
 5. **Draft and interruption.** Type a draft and press Alt+Up in the composer. Check that focus and text stay there. Send a request for a long answer and stop it mid-stream. Listen for any false completion cue. Send a short follow-up and verify the completion cue returns once.
 6. **Reading during generation.** In the long chat, send a follow-up. While the answer streams, use **Skip to messages** and Alt+Down to read the first turn. Listen for one completion cue when the answer settles. Check that focus and the viewport stay at the first turn. Re-enter the log and use Alt+Up to reach the reply. Listen for a repeated completion cue and flag it if heard.
 
+7. **Chat summary.** In clients that offer **Summarize**, apply a summary of earlier messages. Listen for “Summary applied to this chat” once. Switch away and reopen the chat. Loading the saved summary should stay silent. Tab to **Clear summary** and press Enter. Check that focus returns to **Chat messages** and listen for “Chat summary cleared” once when the summary disappears.
+
 ## Release evidence
 
 Record the build, client, OS, browser and screen reader versions, locale, input mode and any shortcut pass-through used. For each step record **pass**, **fail** or **untested**, the words heard, where focus landed and any defect link. Use synthetic text and omit private chat content.

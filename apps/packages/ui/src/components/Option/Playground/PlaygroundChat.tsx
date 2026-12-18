@@ -75,7 +75,7 @@ import {
   MacroRunDetailDrawer,
   PlaygroundMessageMacroAddon
 } from "./PlaygroundMessageMacroAddon"
-import { CompactionBoundaryRule } from "./CompactionBoundaryRule"
+import { CompactionBoundaryRule, useSummaryClearFeedback } from "./CompactionBoundaryRule"
 import type { ChatCompactionBoundary } from "@/types/chat-session-settings"
 
 type TimelineBlock =
@@ -360,6 +360,12 @@ export const PlaygroundChat = ({
   const compareModeActive = compareFeatureEnabled && compareMode
   const stableHistoryId =
     temporaryChat || historyId === "temp" ? null : historyId
+  const handleClearSummary = useSummaryClearFeedback(
+    JSON.stringify([historySelection?.view?.owner_key, historySelection?.view?.conversation_id,
+      historyId, serverChatId, temporaryChat]),
+    compactionBoundary?.boundaryMessageId,
+    onClearCompactionBoundary
+  )
   const researchActionScopeRef = React.useRef({ serverChatId, historyId, temporaryChat })
   researchActionScopeRef.current = { serverChatId, historyId, temporaryChat }
   const isResearchActionCurrent = React.useCallback(() => {
@@ -1668,7 +1674,7 @@ export const PlaygroundChat = ({
                 summaryText={block.boundary.summaryText}
                 auxiliaryModel={block.boundary.auxiliaryModel}
                 createdAt={block.boundary.createdAt}
-                onClear={onClearCompactionBoundary}
+                onClear={handleClearSummary}
               />
             )
           }

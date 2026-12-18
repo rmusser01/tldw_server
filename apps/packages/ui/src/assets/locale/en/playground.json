@@ -16,6 +16,8 @@
     "boundaryLabel_one": "Summary of {{count}} earlier message",
     "boundaryLabel_other": "Summary of {{count}} earlier messages",
     "clear": "Clear summary",
+    "applied": "Summary applied to this chat.",
+    "cleared": "Chat summary cleared.",
     "createdAt": "Created on {{date}}"
   },
   "inspector": {
