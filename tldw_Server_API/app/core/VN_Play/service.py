@@ -49,6 +49,8 @@ from tldw_Server_API.app.core.VN_Play.constants import (
     ERROR_STALE_SCENE_VERSION,
     ERROR_TURN_IN_PROGRESS,
     ERROR_TURN_LOCK_ABANDONED,
+    EVENT_AUDIO_DIRECTIVE_APPLIED,
+    EVENT_AUDIO_DIRECTIVE_REJECTED,
     EVENT_CHOICE_SELECTED,
     EVENT_CHOICE_PRESENTED,
     EVENT_MODEL_TURN,
@@ -88,9 +90,11 @@ from tldw_Server_API.app.core.VN_Play.errors import (
     VNPlayNotFoundError,
     VNPlayTurnError,
 )
+from tldw_Server_API.app.core.VN_Play.script_cues import CueEvent, resolve_script_cues
 from tldw_Server_API.app.core.VN_Play.script_runtime import (
     MAX_SCRIPT_EXECUTION_STEPS,
     SCRIPT_GENERATION_SOURCE_LITERAL,
+    VISUAL_ASSETS,
     _execute_script_program,
     _initial_script_position,
     _payload_hash,
@@ -1570,7 +1574,7 @@ class VNPlayService:
             idempotency_key=idempotency_key,
         )
 
-    def cancel_script_generation_request(
+    async def cancel_script_generation_request(
         self,
         session_id: int,
         *,
@@ -1631,9 +1635,11 @@ class VNPlayService:
             opcode_snapshot = _mapping_or_empty(request.get("opcode_snapshot"))
             on_cancel = str(opcode_snapshot.get("on_cancel") or "")
             cancel_execution: dict[str, Any] | None = None
+            cue_events: list[CueEvent] = []
             if on_cancel:
+                program = self._script_version_for_session(session).get("program")
                 cancel_execution = _execute_script_program(
-                    self._script_version_for_session(session).get("program"),
+                    program,
                     {
                         "label": on_cancel,
                         "index": 0,
@@ -1643,6 +1649,7 @@ class VNPlayService:
                     choice_id=None,
                     seed=session.seed,
                 )
+                cue_events = await self._resolve_script_cues(session, program, cancel_execution)
             generation_action = self.repo.create_generation_action(
                 session_id=session_id,
                 owner_user_id=self.owner_user_id,
@@ -1712,6 +1719,7 @@ class VNPlayService:
             events.extend(
                 self._append_script_events(
                     session_id=session_id,
+                    cue_events=cue_events,
                     action_id=int(action["id"]),
                     execution=execution,
                     scene_version=next_scene_version,
@@ -3062,6 +3070,7 @@ class VNPlayService:
             ),
             random_results=_list_of_dicts(execution.get("random_results")),
             generation_results=generation_results,
+            cues=_list_of_dicts(execution.get("cues")),
         )
 
     def _script_generation_profile_snapshot(
@@ -3169,6 +3178,7 @@ class VNPlayService:
                     client_scene_version=client_scene_version,
                     idempotency_key=idempotency_key,
                 )
+            cue_events = await self._resolve_script_cues(session, version.get("program"), execution)
             next_scene_version = client_scene_version + 1
             scene_state_before_action = self.repo.get_scene_state(
                 session_id,
@@ -3216,6 +3226,7 @@ class VNPlayService:
                 execution=execution,
                 scene_version=next_scene_version,
                 selected_choice_id=choice_id,
+                cue_events=cue_events,
                 branch_node_id=branch_node_id,
             )
             state = derive_scene_state(self.repo.list_events(session_id))
@@ -3637,9 +3648,43 @@ class VNPlayService:
                 EVENT_SCENE_STATE_CHANGED,
                 EVENT_VISUAL_DIRECTIVE_APPLIED,
                 EVENT_VISUAL_DIRECTIVE_REJECTED,
+                EVENT_AUDIO_DIRECTIVE_APPLIED,
+                EVENT_AUDIO_DIRECTIVE_REJECTED,
             }:
                 return True
         return False
+
+    async def _resolve_script_cues(
+        self,
+        session: VNPlaySession,
+        program: Any,
+        execution: Mapping[str, Any],
+    ) -> list[CueEvent]:
+        """Read the published manifest and refresh approvals only for visual selections."""
+        cues = _list_of_dicts(execution.get("cues"))
+        if not cues:
+            return []
+        manifest: Mapping[str, Any] = {}
+        live_items: dict[int, dict[str, Any]] = {}
+        if any(cue["op"] in VISUAL_ASSETS for cue in cues) and session.script_manifest_snapshot_id:
+            snapshot = VNScriptsRepository.initialized(self.repo.db).get_manifest_snapshot(
+                session.script_manifest_snapshot_id, owner_user_id=self.owner_user_id
+            )
+            if snapshot and snapshot["asset_pack_id"] == session.vn_asset_pack_id:
+                manifest = snapshot["manifest"]
+                self._manifest_cache.pop(session.vn_asset_pack_id, None)
+                try:
+                    live_items = _manifest_items_by_id(self._build_pack_manifest(session.vn_asset_pack_id))
+                except ValueError:
+                    logger.exception("Failed to refresh VN Play manifest for session {}", session.id)
+        return await resolve_script_cues(
+            cues,
+            program=program,
+            owner_user_id=self.owner_user_id,
+            seed=session.seed or "",
+            manifest=manifest,
+            live_items=live_items,
+        )
 
     def _append_script_events(
         self,
@@ -3649,6 +3694,7 @@ class VNPlayService:
         execution: Mapping[str, Any],
         scene_version: int,
         selected_choice_id: str | None,
+        cue_events: Sequence[CueEvent] = (),
         branch_node_id: int | None = None,
     ) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
@@ -3681,6 +3727,22 @@ class VNPlayService:
                     event_type=EVENT_CHOICE_SELECTED,
                     event_payload=event_payload,
                     source="user",
+                    branch_node_id=branch_node_id,
+                )
+            )
+        for event_type, cue_payload in cue_events:
+            events.append(
+                self.repo.append_event(
+                    session_id=session_id,
+                    owner_user_id=self.owner_user_id,
+                    event_type=event_type,
+                    event_payload={
+                        "session_action_id": action_id,
+                        "scripted": True,
+                        "scene_version": scene_version,
+                        **cue_payload,
+                    },
+                    source="runtime",
                     branch_node_id=branch_node_id,
                 )
             )
@@ -3773,7 +3835,11 @@ class VNPlayService:
                 program=version.get("program"),
             ),
             "events": [dict(event) for event in events],
-            "warnings": [],
+            "warnings": [
+                dict(event["event_payload"])
+                for event in events
+                if event["event_type"] in {EVENT_AUDIO_DIRECTIVE_REJECTED, EVENT_VISUAL_DIRECTIVE_REJECTED}
+            ],
         }
 
     def list_branches(self, session_id: int) -> list[dict[str, Any]]:
@@ -4462,6 +4528,7 @@ class VNPlayService:
             last_event_id=last_event_id,
             current_background_item_id=state.current_background_item_id,
             current_depth_item_id=state.current_depth_item_id,
+            current_bgm=state.current_bgm,
             active_sprite_items=state.active_sprite_items,
             location_key=state.location_key,
             mood=state.mood,
