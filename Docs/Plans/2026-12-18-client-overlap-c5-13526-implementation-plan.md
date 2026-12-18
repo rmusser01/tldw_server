@@ -76,8 +76,28 @@ copy was held by the three suites' `base` adapter.
 **Status**: Complete. One comment sits above the inventory now. It names the one method
 left and why it is a keep, and it says where the October note on `getCharacter` came from.
 
+## Stage 3 — Make the guard watch every mixin
+**Goal**: Found while checking Stage 2's comment. The guard compared eight of the fourteen mixins
+with the base class, so a name that landed on both the base class and one of the other six would
+have gone unflagged. The guard now lists all fourteen, and the inventory has a row for each. A
+second case fails when a name on the composed prototype comes from no watched mixin, so a fifteenth
+mixin cannot be added to the composition root and left out of the guard.
+**Success Criteria**: red first: the new case lists the names of the six unwatched mixins. Then both
+cases pass, and a mutation that puts a base name on one of those six mixins fails the guard.
+**Tests**: `tldw-api-client.ownership-guard.test.ts`.
+**Status**: Complete.
+
+- Red, the new case with the old eight-row list: 55 names on the composed prototype come from no
+  watched mixin. That is the member count of the six: prototype-workspace 7, setup-onboarding 18,
+  web-clipper 3, visual-identity 17, service-prompt 4, personal-context 6.
+- Green: both cases pass.
+- Mutation: `getConfig`, a name the base class has, added to `personalContextMethods` makes the
+  inventory case fail with `"personal-context": ["getConfig"]`. Reverted.
+- At runtime, across all fourteen mixins, `createChatCompletion` is the only name the base class
+  shares.
+
 ## Out of scope
 - Lifting the `createChatCompletion` pin, or deleting the mixin's copy instead. That changes
   which implementation runs, or what the `domain` adapter tests exercise.
-- Removing `TRANSITIONAL_DOMAIN_OVERLAPS` and its guard. The guard still catches a new name
-  landing on both the base class and a mixin.
+- Removing `TRANSITIONAL_DOMAIN_OVERLAPS` and its guard. The guard catches a new name
+  landing on both the base class and any mixin the composition root applies.
