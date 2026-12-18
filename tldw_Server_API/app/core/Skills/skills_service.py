@@ -828,7 +828,9 @@ class SkillsService:
             raise
         self._remove_cleanup_path_best_effort(displaced_dir)
 
-    def _reconcile_interrupted_active_replacements(self) -> bool:
+    def _reconcile_interrupted_active_replacements(
+        self, *, original: os.stat_result | None = None,
+    ) -> bool:
         """Resolve active bundle swaps and report whether registry sync is safe."""
         try:
             candidates = sorted(self.skills_dir.iterdir(), key=lambda path: path.name)
@@ -871,7 +873,15 @@ class SkillsService:
                 name = self._normalize_and_validate_skill_name(str(row.get("name") or ""))
                 registry_hash = str(row.get("file_hash") or "")
                 backup_hash = self._bundle_content_hash(name, backup_dir)
-                if not registry_hash or backup_hash is None:
+                # A repair can replace a damaged UTF-8 file. During the same
+                # locked swap we can identify the original directory even if it
+                # cannot be parsed. Restart recovery still requires a digest.
+                known_original = (
+                    original is not None
+                    and replacement_version is not None
+                    and os.path.samestat(original, backup_stat)
+                )
+                if not registry_hash or (backup_hash is None and not known_original):
                     all_resolved = False
                     logger.warning(
                         "Preserved unverifiable Skills replacement '{}' for skill '{}' and user {}",
@@ -926,7 +936,7 @@ class SkillsService:
 
                 if replacement_version is not None:
                     if registry_version == replacement_version:
-                        if backup_hash != registry_hash:
+                        if backup_hash != registry_hash and not known_original:
                             all_resolved = False
                             logger.warning(
                                 "Preserved invalid Skills replacement backup '{}' for skill '{}' and user {}",
@@ -1494,6 +1504,7 @@ class SkillsService:
             )
 
         try:
+            original = active_dir.lstat()
             self._move_skill_dir(active_dir, backup_dir)
             try:
                 self._move_skill_dir(staging_dir, active_dir)
@@ -1519,7 +1530,7 @@ class SkillsService:
             except Exception:
                 # A lost acknowledgement can follow a successful commit. Use the
                 # same versioned evidence as restart, retaining both copies if unsure.
-                self._reconcile_interrupted_active_replacements()
+                self._reconcile_interrupted_active_replacements(original=original)
                 raise
         except FileNotFoundError as e:
             with contextlib.suppress(OSError, SkillStorageError):

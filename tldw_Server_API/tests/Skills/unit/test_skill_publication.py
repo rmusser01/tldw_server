@@ -117,10 +117,19 @@ async def test_patch_preserves_unedited_assets_and_empty_directories(editors):
     directory = service.skills_dir / NAME
     (directory / "unused").mkdir()
     (directory / "asset.bin").write_bytes(bytes(range(256)))
+    with pytest.raises(SkillValidationError, match="UTF-8"):
+        await service.update_skill(NAME, content="Changed", expected_version=version)
+    assert (directory / "SKILL.md").read_text() == "Original"
+    assert (directory / "asset.bin").read_bytes() == bytes(range(256))
+    assert service.db.get_skill_registry(NAME)["version"] == version
+
+    # Preserve exact bytes for assets in the current UTF-8 bundle format.
+    asset = "café\r\nnext line\r\n".encode()
+    (directory / "asset.bin").write_bytes(asset)
     result = await service.update_skill(NAME, content="Changed", expected_version=version)
     assert result["version"] == version + 1
     assert (directory / "unused").is_dir()
-    assert (directory / "asset.bin").read_bytes() == bytes(range(256))
+    assert (directory / "asset.bin").read_bytes() == asset
     assert (directory / "notes.md").read_text() == "old"
 
 
@@ -184,3 +193,26 @@ async def test_failed_supporting_write_never_publishes_partial_bundle(editors, m
     assert main.read_text() == "Original"
     assert (main.parent / "notes.md").read_text() == "old"
     assert not list(service.skills_dir.glob(".staging-*"))
+
+
+async def test_repair_ack_failure_does_not_block_the_next_edit(editors, monkeypatch):
+    """A committed encoding repair remains editable after losing its acknowledgement."""
+    service, restarted = editors
+    version = await seed(service)
+    directory = service.skills_dir / NAME
+    asset = directory / "notes.md"
+    asset.write_bytes(b"\xff")
+    commit = service.db.update_skill_registry
+
+    def commit_then_fail(*args, **kwargs):
+        commit(*args, **kwargs)
+        raise CharactersRAGDBError("lost acknowledgement")
+
+    monkeypatch.setattr(service.db, "update_skill_registry", commit_then_fail)
+    with pytest.raises(SkillsError):
+        await service.update_skill(NAME, supporting_files={"notes.md": "fixed"}, expected_version=version)
+    assert asset.read_bytes() == b"fixed"
+    assert restarted.db.get_skill_registry(NAME)["version"] == version + 1
+    result = await restarted.update_skill(NAME, content="Next edit", expected_version=version + 1)
+    assert result["version"] == version + 2
+    assert asset.read_bytes() == b"fixed"
