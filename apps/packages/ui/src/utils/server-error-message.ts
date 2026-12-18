@@ -43,6 +43,19 @@ const requestRecoveryCopy = {
   chatTrashSyncUnavailable: "This chat cannot be moved to Trash with its current synchronization settings.",
   chatTrashSyncNotApplied: "The server accepted the move to Trash. Chat history could not be updated. Refresh Chat history and Trash before trying again.",
   chatDeleteSyncUnavailable: "Permanent deletion is unavailable while chat synchronization is active on this server.",
+  settingsReviewFailed: "Couldn't read the previous settings change.",
+  settingsReviewChanged: "The previous change was updated elsewhere. Check the latest settings before reviewing it again.",
+  settingsApplyFailed: "Couldn't confirm the chat changes.",
+  settingsRefreshFailed: "Settings were applied, but the chat could not be refreshed.",
+  settingsReload: "Reload this saved chat before changing its details.",
+  settingsLocalMemory: "This server cannot change per-character memory here. Use a local chat for these edits.",
+  settingsConflict: "This chat changed elsewhere. Cancel and reload before editing.",
+  settingsUnconfirmed: "The server has not confirmed this change.",
+  settingsRejected: "The server rejected the settings change. Check the settings before trying again.",
+  settingsUnsupported: "The server has not confirmed this change. This chat cannot resend these settings. Review the saved setup or start a compatible chat.",
+  settingsDeviceFailed: "Couldn't save the settings on this device. Check browser storage and review the saved settings before trying again.",
+  settingsTooLarge: "These settings are too large. Shorten the text before trying again.",
+  settingsDetailsFailed: "The server did not confirm the chat details. Reload before retrying.",
   reviewChatMetadata: "Refresh Chat history and check the saved chat before trying again.",
   checkSelectedSources: "Check that the selected sources are ready, then try again.",
   reviewShareLinks: "Refresh the share links and check what changed before trying again.",
@@ -130,6 +143,41 @@ export const formatServerRequestErrorToast = (
   defaultRecovery: RequestRecovery = "retry",
   options?: { connectionRecovery?: RequestRecovery }
 ): string => `${summary} ${translateRequestRecovery(getRequestRecovery(error, defaultRecovery, options?.connectionRecovery), translate)}`
+
+export function describeConversationSettingsFailure(
+  error: unknown,
+  stage: "review" | "apply" | "refresh",
+  translate: RequestErrorTranslator
+): string {
+  const copy = (key: RequestRecovery) => translateRequestRecovery(key, translate)
+  if (stage === "refresh") return formatServerRequestErrorToast(error, copy("settingsRefreshFailed"), translate)
+  const code = getStructuredApiErrorCode(error) ?? (error instanceof Error ? error.message : error)
+  if (stage === "review") {
+    return code === "chat_settings_recovery_changed" ? copy("settingsReviewChanged")
+      : formatServerRequestErrorToast(error, copy("settingsReviewFailed"), translate)
+  }
+
+  switch (code) {
+    case "chat_settings_owner_unavailable":
+    case "chat_settings_reload_required": return copy("settingsReload")
+    case "chat_settings_local_memory": return copy("settingsLocalMemory")
+    case "chat_settings_details_unconfirmed": return copy("settingsDetailsFailed")
+    case "chat_settings_pending_changed":
+    case "chat_settings_changed_after_acknowledgement":
+    case "chat_settings_recovery_changed": return copy("settingsConflict")
+    case "chat_settings_recovery_requires_compatible_path": return copy("settingsUnsupported")
+    case "chat_settings_device_save_unavailable":
+    case "chat_settings_device_save_failed": return copy("settingsDeviceFailed")
+    case "chat_settings_size_exceeded": return copy("settingsTooLarge")
+    case "chat_settings_server_rejected":
+    case "chat_settings_server_unconfirmed": {
+      const summary = copy(code === "chat_settings_server_rejected" ? "settingsRejected" : "settingsUnconfirmed")
+      const recovery = getRequestRecovery(error instanceof Error ? error.cause ?? error : error)
+      return recovery === "retry" ? summary : summary + " " + copy(recovery)
+    }
+    default: return formatServerRequestErrorToast(error, copy("settingsApplyFailed"), translate)
+  }
+}
 
 export const describeChatBranchFailure = (
   failures: readonly { state: string; code: unknown }[],

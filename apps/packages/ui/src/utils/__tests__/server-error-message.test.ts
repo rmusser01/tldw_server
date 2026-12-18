@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import {
   buildServerLogHint,
+  describeConversationSettingsFailure,
   describeChatHistoryLoadError,
   describeChatRequestScopeChange,
   describeNotesAttachmentUploadFailures,
@@ -15,6 +16,22 @@ import {
   formatServerRequestErrorToast,
   sanitizeServerErrorMessage
 } from "../server-error-message"
+
+describe("describeConversationSettingsFailure", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+  it.each([
+    [new Error("chat_settings_device_save_failed"), "on this device"],
+    [new Error("chat_settings_pending_changed"), "changed elsewhere"],
+    [new Error("chat_settings_size_exceeded"), "too large"],
+    [new Error("chat_settings_server_rejected", { cause: { status: 403 } }), "permission"],
+    [{ status: 401, message: "private response" }, "Sign in again"],
+    [new Error("private response"), "Couldn't confirm"]
+  ] as const)("explains %o without echoing internal details", (error, expected) => {
+    const message = describeConversationSettingsFailure(error, "apply", translate)
+    expect(message).toContain(expected)
+    expect(message).not.toMatch(/chat_settings|private response/)
+  })
+})
 
 describe("describeNotesBulkWriteError", () => {
   const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
