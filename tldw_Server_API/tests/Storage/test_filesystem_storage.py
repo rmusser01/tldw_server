@@ -10,6 +10,7 @@ Tests cover:
 - Path validation and sanitization
 """
 import asyncio
+import os
 import tempfile
 from io import BytesIO
 from pathlib import Path, PureWindowsPath
@@ -362,15 +363,16 @@ class TestFileSystemStorageExistsAndDelete:
             full_path = storage_backend.base_path / path
             tombstone = tmp_path / "deleted-file-tombstone"
             tombstone.write_bytes(b"untouched")
-            resolve = type(full_path).resolve
+            real_realpath = os.path.realpath
 
-            def resolve_during_delete(candidate, *, strict=False):
-                if candidate == full_path:
-                    full_path.unlink()
-                    return tombstone
-                return resolve(candidate, strict=strict)
+            def realpath_during_delete(candidate, *args, **kwargs):
+                if os.path.normpath(str(candidate)) == os.path.normpath(str(full_path)):
+                    if full_path.exists():
+                        full_path.unlink()
+                    return str(tombstone)
+                return real_realpath(candidate, *args, **kwargs)
 
-            monkeypatch.setattr(type(full_path), "resolve", resolve_during_delete)
+            monkeypatch.setattr(os.path, "realpath", realpath_during_delete)
             monkeypatch.setattr(filesystem_storage.aiofiles.os, "remove", lambda *_: pytest.fail("absent delete must not perform I/O"))
             assert await storage_backend.delete(path) is False
             assert not full_path.exists()
@@ -408,12 +410,14 @@ class TestFileSystemStorageExistsAndDelete:
                 full_path.symlink_to(outside)
             except (OSError, NotImplementedError):
                 pytest.skip("filesystem does not support file symlinks")
-        resolve = type(full_path).resolve
+        real_realpath = os.path.realpath
 
-        def resolve_outside(candidate, *, strict=False):
-            return outside if candidate == full_path else resolve(candidate, strict=strict)
+        def realpath_outside(candidate, *args, **kwargs):
+            if os.path.normpath(str(candidate)) == os.path.normpath(str(full_path)):
+                return str(outside)
+            return real_realpath(candidate, *args, **kwargs)
 
-        monkeypatch.setattr(type(full_path), "resolve", resolve_outside)
+        monkeypatch.setattr(os.path, "realpath", realpath_outside)
         with pytest.raises(StorageError, match="escapes base directory"):
             asyncio.run(storage_backend.delete("file.pdf"))
         assert full_path.lstat()
@@ -424,18 +428,20 @@ class TestFileSystemStorageExistsAndDelete:
     def test_delete_preserves_validation_failure_when_absence_cannot_be_proven(self, storage_backend, tmp_path, monkeypatch):
         """A permission failure is not evidence that an uncontained leaf disappeared."""
         full_path = storage_backend.base_path / "file.pdf"
-        resolve = type(full_path).resolve
+        real_realpath = os.path.realpath
         lstat = type(full_path).lstat
 
-        def resolve_outside(candidate, *, strict=False):
-            return tmp_path / "outside.pdf" if candidate == full_path else resolve(candidate, strict=strict)
+        def realpath_outside(candidate, *args, **kwargs):
+            if os.path.normpath(str(candidate)) == os.path.normpath(str(full_path)):
+                return str(tmp_path / "outside.pdf")
+            return real_realpath(candidate, *args, **kwargs)
 
         def denied_lstat(candidate, *args, **kwargs):
             if candidate == full_path:
                 raise PermissionError("lookup denied")
             return lstat(candidate, *args, **kwargs)
 
-        monkeypatch.setattr(type(full_path), "resolve", resolve_outside)
+        monkeypatch.setattr(os.path, "realpath", realpath_outside)
         monkeypatch.setattr(type(full_path), "lstat", denied_lstat)
         with pytest.raises(StorageError, match="escapes base directory"):
             asyncio.run(storage_backend.delete("file.pdf"))
@@ -599,3 +605,84 @@ class TestFileSystemStorageMisc:
         # The dots get replaced with underscores, then trailing dots stripped
         assert ".." not in result  # No path traversal
         assert result  # Not empty
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind", ["sibling", "absolute", "parent", "empty", "dot", "nul", "directory_link", "leaf_link"]
+)
+async def test_reject_invalid_storage_keys_across_file_operations(tmp_path: Path, kind: str) -> None:
+    """Only ordinary, relative keys may address files, including through range readers."""
+    root = tmp_path / "store"
+    target = root / "nested" / "record.pdf"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"retained")
+    sibling = tmp_path / "store-sibling"
+    sibling.mkdir()
+    storage = FileSystemStorage(root)
+    keys = {
+        "sibling": "../store-sibling/record.pdf",
+        "absolute": str(target),
+        "parent": "nested/../nested/record.pdf",
+        "empty": "",
+        "dot": ".",
+        "nul": "record\x00.pdf",
+    }
+    if kind.endswith("_link"):
+        link = root / "alias"
+        directory = kind == "directory_link"
+        try:
+            link.symlink_to(target.parent if directory else target, target_is_directory=directory)
+        except (NotImplementedError, OSError):
+            pytest.skip("symlinks unavailable")
+        key = "alias/record.pdf" if directory else "alias"
+    else:
+        key = keys[kind]
+
+    assert not await storage.exists(key)
+    with pytest.raises(StorageError):
+        storage.get_full_path(key)
+    for method in (storage.retrieve, storage.get_size, storage.compute_checksum, storage.delete):
+        with pytest.raises(StorageError):
+            await method(key)
+    for stream in (
+        storage.retrieve_stream(key),
+        storage.retrieve_range(key, 0, 3),
+        storage.retrieve_range_stream(key, 0, 2),
+    ):
+        with pytest.raises(StorageError):
+            await stream.__anext__()
+    assert target.read_bytes() == b"retained"
+    assert list(sibling.iterdir()) == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_storage_never_follows_a_link_to_a_sibling_for_writes_or_cleanup(tmp_path: Path) -> None:
+    """A sibling with a common name prefix is not a storage subdirectory."""
+    root = tmp_path / "store"
+    root.mkdir()
+    sibling = tmp_path / "store-other"
+    empty = sibling / "empty"
+    empty.mkdir(parents=True)
+    try:
+        (root / "alias").symlink_to(sibling, target_is_directory=True)
+    except (NotImplementedError, OSError):
+        pytest.skip("symlinks unavailable")
+    storage = FileSystemStorage(root)
+    with pytest.raises(StorageError):
+        await storage.store("alias", 1, "file.pdf", b"content")
+    await storage._cleanup_empty_dirs(root / "alias" / "empty")
+    assert list(sibling.iterdir()) == [empty]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cleanup_rejects_noncanonical_parent_before_removing_directories(tmp_path: Path) -> None:
+    """Cleanup must stop before traversing a parent reference, even inside the root."""
+    root = tmp_path / "store"
+    keep = root / "keep"
+    keep.mkdir(parents=True)
+    await FileSystemStorage(root)._cleanup_empty_dirs(keep / ".." / "keep")
+    assert keep.is_dir()

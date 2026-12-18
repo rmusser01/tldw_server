@@ -768,3 +768,42 @@ def test_default_discovery_adapters_contains_first_slice_sources():
         "figshare",
         "osf",
     }.issubset(adapters)
+
+
+@pytest.mark.asyncio
+async def test_publication_year_distinguishes_weak_matches_without_overriding_doi():
+    from tldw_Server_API.app.core.Research.discovery.adapters import OpenAlexDiscoveryAdapter
+    from tldw_Server_API.app.core.Research.discovery.identity import normalize_and_merge_records
+
+    paper = {"title": "Annual survey", "authors": "A. Researcher"}
+    items = [
+        {**paper, "pub_date": " 2021 "},
+        {**paper, "pub_date": "2022"},
+        {**paper, "pub_date": ""},
+        {**paper, "pub_date": None},
+        paper,
+        {**paper, "pub_date": "2021", "doi": "10.1000/shared"},
+        {**paper, "pub_date": "2022", "doi": "10.1000/shared"},
+    ]
+    adapter = OpenAlexDiscoveryAdapter(search_fn=lambda *args, **kwargs: (items, len(items), None))
+    records = await adapter.search(query="survey", source=_source("openalex"), limit=len(items), filters={})
+    results = normalize_and_merge_records(records, "test")
+    weak = [result for result in results if result.fingerprint.startswith("title:")]
+    assert {item.published_at for item in weak} == {None, "2021", "2022"}
+    assert len(weak) == 3
+    assert len({item.result_id for item in weak}) == 3
+    assert [item.fingerprint for item in results if item.doi] == ["doi:10.1000/shared"]
+
+
+@pytest.mark.asyncio
+async def test_publication_date_prefers_explicit_date_and_keeps_numeric_year_fallback():
+    from tldw_Server_API.app.core.Research.discovery.adapters import SemanticScholarDiscoveryAdapter
+
+    items = [
+        {"title": "Explicit", "published_at": "2023-04", "pub_date": "2023"},
+        {"title": "Year", "publicationDate": " ", "year": 2022},
+        {"title": "Unknown", "pub_date": {"value": "invalid"}},
+    ]
+    adapter = SemanticScholarDiscoveryAdapter(search_fn=lambda *args, **kwargs: (items, None))
+    records = await adapter.search(query="study", source=_source("semantic_scholar"), limit=len(items), filters={})
+    assert [item.get("published_at") for item in records] == ["2023-04", "2022", None]

@@ -48,6 +48,8 @@ Provider support snapshot (indicative): OpenAI (cloud), ElevenLabs (cloud, cloni
     - `default_tts_speed` -> `default_speed`
     - `local_tts_device`/`tts_device` -> `local_device`
     - Removal target for aliases: after 2026-06-30
+  - Speech validation uses the resolved provider. Set `max_text_length`, `max_text_bytes`, `min_speed` or `max_speed` at the YAML root for service-wide limits. Values under `providers.<name>` apply only to that provider. Its character limit defaults to the provider's built-in value. The service-wide cap still applies, and configured byte and speed limits can only narrow built-in bounds.
+  - `providers.qwen3_tts.voice_clone_prompt_max_kb` defaults to 256 KiB of decoded data. Local adapters reuse the validated bytes, while remote Qwen requests keep the original JSON prompt.
   - Environment:
     - `TTS_STREAM_ERRORS_AS_AUDIO` — override streaming error behavior
     - `TTS_VOICE_REGISTRY_ENABLED` — toggle persistent voice registry backing store (`true` default). Set `false` for compatibility-mode runtime/filesystem registry only; compatibility mode is deprecated and targeted for removal after 2026-12-31.
@@ -194,3 +196,24 @@ Additional References
 - tldw_Server_API/app/core/TTS/TTS-VOICE-CLONING.md:1
 - Docs/STT-TTS/TTS-SETUP-GUIDE.md:1
 - Docs/Product/TTS_Module_PRD.md:1
+
+### Long-form speech publication
+
+The speech worker writes one provider chunk at a time to private storage under
+the owner's outputs directory. Audiobook generation uses the same writer for
+temporary chapter segments and retains alignment data. Both paths await each
+off-thread write before advancing the provider iterator.
+
+The Jobs dispatch marker prevents automatic synthesis after an ambiguous
+provider call. A reclaimed speech job can still return its existing Collections
+output or finish a sealed recording. The worker checks the live lease before
+sealing the spool and publishing the completed audio. The public filename stays
+`tts_job_<id>.<format>`. The output filesystem must support same-directory
+rename and hard links. A colliding file belonging to another output is never
+replaced.
+
+If catalog registration fails, keep the hidden `.tts-<digest>.ready` directory
+with the job until recovery or retirement. The digest binds it to the owner,
+job ID and UUID. Retry the original job to recover it. A dispatch marker without
+a sealed recording or a matching output remains terminal. History is still
+best effort and a replay of an existing output does not add another entry.

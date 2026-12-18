@@ -59,6 +59,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLost, WorkerSDK
+from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Usage.llm_call_context import (
     FRESH_ROOT,
@@ -131,13 +132,6 @@ async def _mark_embeddings_complete_with_retry(*, db: Any, media_id: int, contex
                 return False
             await asyncio.sleep(_MARK_PROCESSED_CONFLICT_BACKOFF_SECONDS * attempt)
     return False
-
-
-def _coerce_int(value: Any, default: int) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
 
 
 def _jobs_manager() -> JobManager:

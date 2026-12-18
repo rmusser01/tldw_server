@@ -34,6 +34,10 @@ Related Services/DB
 - Per-user schedules DB: tldw_Server_API/app/core/DB_Management/Workflows_Scheduler_DB.py:1
 - Core Scheduler API (internal): tldw_Server_API/app/core/Scheduler/scheduler.py:1
 
+## Migration status
+
+Run `python -m tldw_Server_API.app.core.Scheduler.migrations.migrate status` with `SCHEDULER_DATABASE_URL` or `--database-url`. Status reports a missing database or tasks table, or prints the current task count including zero. It leaves schema initialization to `up`. A failed status query exits with code 1. This includes a SQLite WAL file with a missing shared memory index, which would require creating a file during inspection.
+
 ## Architecture Notes
 
 ### Core Flow
@@ -64,7 +68,7 @@ Related Services/DB
 
 `Scheduler.stop()` waits for buffered submissions to finish before disconnecting. If a write loses its acknowledgment, the buffer looks up the original task IDs and retries only missing entries. This also applies to emergency backup recovery. A failed final drain keeps the existing three attempts and backup path, then reports the failure. The memory backend retains tasks only for the lifetime of its connection.
 
-`wait_for_task()` returns completed, failed, dead and cancelled tasks. Cancellation becomes visible on the next poll. Missing tasks and elapsed timeouts return `None`.
+`wait_for_task()` returns completed, failed, dead and cancelled tasks. For a locally buffered ID, it waits for the normal batch flush and then polls the stored task. Waiting never forces an early flush. Cancellation becomes visible on the next poll. Unknown IDs and elapsed timeouts return `None`. The timeout covers the buffer wait and database reads.
 
 ### Extension Checklist
 

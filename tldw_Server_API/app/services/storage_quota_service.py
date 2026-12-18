@@ -20,7 +20,9 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError, StorageError, UserNotFoundError
 from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGateway
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import (
+    FILE_CATEGORY_TTS_AUDIO,
     FILE_CATEGORY_VOICE_CLONE,
+    RETENTION_POLICY_PURGE_PENDING,
     SOURCE_FEATURE_VN_ASSETS,
     AuthnzGeneratedFilesRepo,
     _TransactionBoundPool,
@@ -30,6 +32,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.storage_quotas_repo import (
     DEFAULT_HARD_LIMIT_PCT,
     DEFAULT_SOFT_LIMIT_PCT,
     AuthnzStorageQuotasRepo,
+    evaluate_storage_allocation,
 )
 
 #
@@ -948,11 +951,8 @@ class StorageQuotaService:
         has_team_quota = True
         if team_id:
             repo = await self.get_storage_quotas_repo()
-            can_allocate, reason = await repo.can_allocate(
-                new_bytes, team_id=team_id
-            )
-            has_team_quota = can_allocate
             team_info = await repo.check_quota_status(team_id=team_id)
+            has_team_quota, reason = evaluate_storage_allocation(team_info, new_bytes)
             team_info["reason"] = reason
 
         # Check org quota if applicable
@@ -960,11 +960,8 @@ class StorageQuotaService:
         has_org_quota = True
         if org_id:
             repo = await self.get_storage_quotas_repo()
-            can_allocate, reason = await repo.can_allocate(
-                new_bytes, org_id=org_id
-            )
-            has_org_quota = can_allocate
             org_info = await repo.check_quota_status(org_id=org_id)
+            has_org_quota, reason = evaluate_storage_allocation(org_info, new_bytes)
             org_info["reason"] = reason
 
         # Combined check
@@ -1359,14 +1356,18 @@ class StorageQuotaService:
     ) -> list[dict[str, Any]]:
         """Reread the same authorized IDs after locking all quota owners in stable order."""
         selected = {int(record["id"]): record for record in file_records if record.get("id")}
-        current = {}
-        for file_id, selected_record in sorted(selected.items()):
-            record = await files_repo.get_file_by_id(file_id)
-            if record is None:
-                continue
-            if record["user_id"] != selected_record["user_id"]:
+
+        async def read_records(ids: list[int]) -> dict[int, dict[str, Any]]:
+            """Fetch each snapshot in one query, including the single-record paths."""
+            if len(ids) == 1:
+                record = await files_repo.get_file_by_id(ids[0])
+                return {ids[0]: record} if record is not None else {}
+            return {row["id"]: row for row in await files_repo.get_files_by_ids(ids)}
+
+        current = await read_records(sorted(selected))
+        for file_id, record in current.items():
+            if record["user_id"] != selected[file_id]["user_id"]:
                 raise StorageError("generated_file_owner_changed")
-            current[file_id] = record
         if not current:
             return []
         users = sorted({int(record["user_id"]) for record in current.values()})
@@ -1379,14 +1380,71 @@ class StorageQuotaService:
         for team_id in teams:
             await files_repo.lock_quota_scopes(user_id=users[0], org_id=None, team_id=team_id)
         locked = []
-        for file_id, previous in current.items():
-            record = await files_repo.get_file_by_id(file_id)
-            if record is None:
-                continue
+        refreshed = await read_records(sorted(current))
+        for file_id, record in sorted(refreshed.items()):
+            previous = current[file_id]
             if any(record.get(field) != previous.get(field) for field in ("user_id", "org_id", "team_id")):
                 raise StorageError("generated_file_quota_scope_changed")
             locked.append(record)
         return locked
+
+    @contextlib.asynccontextmanager
+    async def _purge_transaction(
+        self, selected: dict[str, Any],
+    ) -> AsyncIterator[tuple["StorageQuotaService", AuthnzGeneratedFilesRepo, dict[str, Any] | None]]:
+        """Reread the selected registration under the publication and quota owner locks."""
+        user_id = selected["user_id"]
+        ref = selected.get("source_ref")
+        if isinstance(ref, str) and is_vn_item_source_ref(selected.get("source_feature") or "", ref):
+            transaction = self._vn_item_storage_transaction(user_id=user_id, source_ref=ref)
+        else:
+            transaction = self.file_export_transaction(user_id)
+        async with transaction as (bound, repo):
+            current = await bound._locked_generated_file_records(repo, [selected])
+            if current and current[0]["uuid"] != selected["uuid"]:
+                raise StorageError("Generated file changed during deletion")
+            yield bound, repo, current[0] if current else None
+
+    async def purge_generated_files(
+        self, records: list[dict[str, Any]], *, trash_only: bool = False,
+    ) -> int:
+        """Retire each authorized file independently so a bulk request can safely retry."""
+        from tldw_Server_API.app.services.storage_cleanup_service import (
+            _mark_tts_history_artifact_deleted,
+            remove_unshared_file_bytes,
+        )
+
+        if isinstance(self.db_pool, _TransactionBoundPool):
+            raise StorageError("Permanent deletion requires an independent commit")
+        deleted = 0
+        for selected in sorted(records, key=lambda row: row["id"]):
+            file_id = selected["id"]
+            # Commit a non-restorable trash entry BEFORE any filesystem operation.
+            async with self._purge_transaction(selected) as (bound, repo, current):
+                if not current:
+                    continue
+                if not current["is_deleted"]:
+                    if trash_only:
+                        raise StorageError("File is no longer in trash")
+                    if not await bound._unregister_generated_file_record(repo, current, hard_delete=False):
+                        raise StorageError("Could not move generated file to trash")
+                if current.get("retention_policy") != RETENTION_POLICY_PURGE_PENDING:
+                    await repo.update_file(file_id, retention_policy=RETENTION_POLICY_PURGE_PENDING)
+
+            # If unlink or the final commit fails, the entry remains available for retry.
+            async with self._purge_transaction(selected) as (_, repo, pending):
+                if not pending:
+                    continue
+                if not pending["is_deleted"] or pending["retention_policy"] != RETENTION_POLICY_PURGE_PENDING:
+                    raise StorageError("File is no longer pending removal")
+                await remove_unshared_file_bytes(repo, pending)
+                if not await repo.hard_delete_file(file_id):
+                    raise StorageError("Could not finalize generated file removal")
+
+            deleted += 1
+            if pending["file_category"] == FILE_CATEGORY_TTS_AUDIO:
+                await asyncio.to_thread(_mark_tts_history_artifact_deleted, pending["user_id"], file_id)
+        return deleted
 
     async def unregister_generated_file(
         self,

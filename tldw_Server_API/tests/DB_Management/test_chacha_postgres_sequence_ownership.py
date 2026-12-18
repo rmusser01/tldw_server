@@ -235,8 +235,12 @@ def test_chacha_sync_continues_after_table_error_without_settling_caller(
         db = CharactersRAGDB(":memory:", client_id="910016", backend=pg_restricted_backend)
         execute = pg_restricted_backend.execute
 
+        fault_hits = 0
+
         def fail_character_max(query, params=None, connection=None, **kwargs):
-            if query == 'SELECT COALESCE(MAX("id"), 0) AS max_id FROM "character_cards"':
+            nonlocal fault_hits
+            if query == 'SELECT COALESCE(MAX("id"), 0) AS max_id FROM "public"."character_cards"':
+                fault_hits += 1
                 return execute("SELECT absent_column FROM character_cards", connection=connection)
             return execute(query, params, connection=connection, **kwargs)
 
@@ -255,12 +259,21 @@ def test_chacha_sync_continues_after_table_error_without_settling_caller(
                         connection=conn,
                     )
                     postgres_schema._sync_postgres_sequences(db.ctx, conn)
+                    assert fault_hits == 1
                     assert (
                         execute(
                             "SELECT count(*) FROM character_cards",
                             connection=conn,
                         ).scalar
                         == 1
+                    )
+                    assert (
+                        execute(
+                            "SELECT nextval(pg_get_serial_sequence(%s, %s))",
+                            ("character_cards", "id"),
+                            connection=conn,
+                        ).scalar
+                        < 702
                     )
                     assert (
                         execute(
