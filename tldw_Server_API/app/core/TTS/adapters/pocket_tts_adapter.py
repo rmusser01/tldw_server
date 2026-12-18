@@ -197,6 +197,8 @@ class PocketTTSOnnxAdapter(TTSAdapter):
             self.sample_rate = self.DEFAULT_SAMPLE_RATE
 
         self._capabilities = await self.get_capabilities()
+        if self._engine is not engine:
+            return False
         self._status = ProviderStatus.AVAILABLE
         self._initialized = True
         logger.info(
@@ -280,7 +282,8 @@ class PocketTTSOnnxAdapter(TTSAdapter):
                 provider=self.PROVIDER_KEY,
             )
 
-        if not self._engine:
+        engine = self._engine
+        if not engine:
             raise TTSProviderNotConfiguredError(
                 "PocketTTS engine not available",
                 provider=self.PROVIDER_KEY,
@@ -304,7 +307,7 @@ class PocketTTSOnnxAdapter(TTSAdapter):
 
         try:
             if request.stream:
-                audio_stream = self._stream_audio(request, voice_bytes, extras)
+                audio_stream = self._stream_audio(engine, request, voice_bytes, extras)
                 return TTSResponse(
                     audio_stream=audio_stream,
                     format=request.format,
@@ -320,7 +323,7 @@ class PocketTTSOnnxAdapter(TTSAdapter):
             async with hold_tts_engine(self._engine_lock, close=cleanup.close) as run:
                 voice_path = await run(self._write_temp_audio, voice_bytes, cleanup)
                 audio = await run(
-                    self._engine.generate,  # type: ignore[union-attr]
+                    engine.generate,
                     request.text,
                     voice_path,
                     self._resolve_max_frames(extras),
@@ -491,6 +494,7 @@ class PocketTTSOnnxAdapter(TTSAdapter):
 
     def _stream_audio(
         self,
+        engine: Any,
         request: TTSRequest,
         voice_bytes: bytes,
         extras: dict[str, Any],
@@ -531,7 +535,7 @@ class PocketTTSOnnxAdapter(TTSAdapter):
 
                 def start_stream():
                     voice_path = self._write_temp_audio(voice_bytes, cleanup)
-                    chunks = self._engine.stream(  # type: ignore[union-attr]
+                    chunks = engine.stream(
                         request.text,
                         voice_path,
                         max_frames=max_frames,
