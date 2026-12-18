@@ -34,6 +34,12 @@ def _file(root: Path, name: str) -> Path:
     return path
 
 
+def anchor_hits(anchors: list[str], passages: list[str]) -> list[bool]:
+    """Check literal phrases within individual excerpts, ignoring case and PDF whitespace."""
+    texts = [" ".join(text.casefold().split()) for text in passages]
+    return [any(" ".join(phrase.casefold().split()) in text for text in texts) for phrase in anchors]
+
+
 def freeze(spec: dict, root: Path) -> dict:
     """Create a portable question bank. No server paths, credentials or assignments."""
     documents: list[dict] = []
@@ -63,8 +69,12 @@ def freeze(spec: dict, root: Path) -> dict:
                     if not text.strip():
                         raise ValueError(f"{key} page {number} has no extractable text")
                     anchors.append({"pdf_page": number, "extracted_page_sha256": pilot.digest(text.encode())})
+                terms = case.get("evidence_anchors", [])
+                if (not isinstance(terms, list) or any(not isinstance(t, str) or not t.strip() for t in terms)
+                        or not all(anchor_hits(terms, [pdf[i - 1].get_text() for i in pages]))):
+                    raise ValueError("Every evidence anchor must occur on a reference page")
                 cases.append({"id": name, "question": case["question"], "source_pages": anchors,
-                              "expected_source_facts": facts})
+                              "expected_source_facts": facts, **({"evidence_anchors": terms} if terms else {})})
             if not cases:
                 raise ValueError("Each document needs a case")
             documents.append({"id": key, "url": entry.get("url"), "source_sha256": fingerprint,
@@ -78,7 +88,9 @@ def plans(bank: dict, root: Path, settings: dict, bindings: dict, folder: Path) 
     """Validate every page and model before creating any paid requests."""
     if bank.get("schema_version") != 1 or not bank.get("documents"):
         raise ValueError("Expected a frozen PDF bank")
-    pilot.fields(settings, "api models retrieval verification")
+    pilot.fields(settings, "api models retrieval verification brief_pipeline")
+    settings = settings.copy()
+    briefs = settings.pop("brief_pipeline", False)
     if not settings["models"] or len(settings["retrieval"]["modes"]) != 1:
         raise ValueError("Provide at least one model and one retrieval mode per trial")
     keys = [_id(d["id"]) for d in bank["documents"]]
@@ -99,7 +111,8 @@ def plans(bank: dict, root: Path, settings: dict, bindings: dict, folder: Path) 
                   "workspace_id": binding["workspace_id"],
                   "source": {"path": str(_file(root, key)), "sha256": doc["source_sha256"],
                              "pdf_pages": doc["pdf_pages"], "media_id": binding["media_id"]},
-                  "qa": {"contexts": ["retrieved"], "retrieval_mode": settings["retrieval"]["modes"][0]},
+                  "qa": {"contexts": ["retrieved"], "retrieval_mode": settings["retrieval"]["modes"][0],
+                         "brief_pipeline": briefs},
                   "verification": {**settings.get("verification", {}), "required": True}}
         path = folder / (key + ".config.json")
         _write(path, config)
@@ -188,7 +201,9 @@ def main(argv: list[str] | None = None) -> int:
             prepared = plans(bank, args.pdf_dir, settings, bindings, Path(temp) / "config")
             if args.command == "plan":
                 count = sum(p["paid_operations"]["qa"] for p in prepared.values())
-                print(json.dumps({"documents": list(prepared), "answers": count, "verification_requests": count,
+                extras = {key: sum(p["paid_operations"].get(key, 0) for p in prepared.values())
+                          for key in ("qa_plan", "qa_repair_max", "qa_repair_verification_max")}
+                print(json.dumps({**extras, "documents": list(prepared), "answers": count, "verification_requests": count,
                                   "bindings_supplied": bool(bindings), "provider_calls": "variable per claim"}))
                 return 0
         args.out.mkdir(mode=0o700)

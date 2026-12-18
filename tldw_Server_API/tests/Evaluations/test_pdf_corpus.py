@@ -116,3 +116,32 @@ def test_bad_second_binding_blocks_entire_panel_and_preserves_denominator(tmp_pa
     grades["south:luna:Q1"]["score"] = "11111"
     with pytest.raises(ValueError, match="missing first answer"):
         review.packet(tmp_path, grades)
+
+
+def test_freeze_verifies_anchors_and_exposes_optional_brief_spend(tmp_path, bank):
+    case = bank["documents"][0]["cases"][0]
+    case.update(question="Write a short summary.", evidence_anchors=["may open on Monday"])
+    result = corpus.freeze(bank, tmp_path)
+    assert result["documents"][0]["cases"][0]["evidence_anchors"] == case["evidence_anchors"]
+    settings = json.loads(Path(corpus.DEFAULT_SETTINGS).read_text())
+    settings["brief_pipeline"] = True
+    plans = corpus.plans(result, tmp_path, settings, {}, tmp_path / "config")
+    ops = plans[result["documents"][0]["id"]]["paid_operations"]
+    assert ops["qa_plan"] == ops["qa_repair_max"] == ops["qa_repair_verification_max"] == len(settings["models"])
+    case["evidence_anchors"] = ["may open on Tuesday"]
+    with pytest.raises(ValueError, match="anchor"):
+        corpus.freeze(bank, tmp_path)
+
+
+def test_anchor_audit_distinguishes_retrieval_from_selection_and_never_bridges_excerpts(tmp_path):
+    first = {}
+    for stage, texts in [("qa-plan", ["pay 80 percent", "upon approval"]), ("qa", ["pay 80 percent"])]:
+        request = {"context_evidence": {"passages": [{"text": t} for t in texts]}}
+        (tmp_path / stage).write_text(json.dumps(request))
+        first[stage + ":m:Q1:retrieved"] = {"request_path": stage}
+    case = {"id": "Q1", "question": "Summarize", "source_pages": [], "expected_source_facts": [],
+            "evidence_anchors": ["80   percent", "upon approval", "percent upon"]}
+    row = review._row(tmp_path, first, {"qa": {"retrieval_mode": "text"}},
+                      {"key": "m", "model": "x", "provider": "p"}, case)
+    assert row["anchor_hits"] == {"retrieved": [True, True, False], "writer": [True, False, False]}
+    assert not row["answer"] and row["supported"] is None

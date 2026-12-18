@@ -2826,3 +2826,39 @@ def test_chapter_inputs_count_the_processing_header_and_keep_claim_groups_intact
     monkeypatch.setattr(mod, "BATCH_CHARS", len(first) - 1)
     with pytest.raises(mod.SectionGenerationError, match="exceeds the synthesis input limit"):
         mod._chapter_inputs([batch])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["supported", "unsupported", "incomplete"])
+async def test_short_overview_keeps_first_draft_and_verifies_at_most_one_alternative(monkeypatch, status):
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+
+    draft = "The city funds all requests [E1.1.1]."
+    source = {"E1.1.1": {"text": "The city funds only eligible requests."}}
+    report = {"coverage": {"complete": status != "incomplete"},
+              "findings": [{"status": status, "text": draft, "reason": "scope"}]}
+    analysis = {"synthesis": draft, "synthesis_verification": report, "sections": [{}]}
+    calls = []
+    monkeypatch.setattr(mod, "verification_is_current", lambda *a, **k: True)
+    monkeypatch.setattr(mod, "overview_coverage", lambda *a, **k: {"complete": True})
+
+    async def complete(prompt, **kwargs):
+        calls.append("write")
+        assert "eligible requests" in prompt and "scope" in prompt
+        assert kwargs["supplied_parts"] == ["E1.1.1"]
+        return "The city funds only eligible requests [E1.1.1]."
+
+    async def verify(target, key, text, evidence, stage):
+        calls.append("verify")
+        assert evidence == source and text != draft
+        target[key] = {"verdict": "supported", "coverage": {"complete": True}}
+
+    for _ in range(2):
+        await mod._review_short_overview(
+            analysis, source, "Write a short summary.", complete=complete, verify=verify,
+            checkpoint=lambda: None, provider="test", model="test", system_chars=200,
+        )
+    assert analysis["synthesis"] == draft and analysis["synthesis_verification"] is report
+    assert calls == (["write", "verify"] if status == "unsupported" else [])
+    if calls:
+        assert analysis["brief_review"]["status"] == "supported"

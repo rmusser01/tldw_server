@@ -58,7 +58,18 @@ def _row(root: Path, first: dict, config: dict, model: dict, case: dict) -> dict
             if metrics["all_claims_evaluated"]:
                 support = metrics["all_claims_supported"]
     gaps = answer.get("checks", {}).get("citation_review")
-    return {
+    audit = {}
+    if case.get("evidence_anchors"):
+        from Helper_Scripts.Evals.pdf_corpus import anchor_hits
+
+        def hits(event: dict) -> list[bool]:
+            request = _read_json(_path(root, event["request_path"])) if event.get("request_path") else {}
+            excerpts = (request.get("context_evidence") or {}).get("passages", [])
+            return anchor_hits(case["evidence_anchors"], [p["text"] for p in excerpts])
+
+        audit = {"evidence_anchors": case["evidence_anchors"], "anchor_hits": {
+            "retrieved": hits(first.get("qa-plan:" + suffix, answer)), "writer": hits(answer)}}
+    return {**audit,
         "model": model["key"], "provider": model["provider"], "model_id": model["model"],
         "question": case["question"], "pages": [p["pdf_page"] for p in case["source_pages"]],
         "expected": case["expected_source_facts"], "answer": prose, "passages": passages, "findings": findings,

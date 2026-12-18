@@ -1224,3 +1224,55 @@ def test_recovery_journal_only_rechecks_incomplete_findings(runner_module, stric
     assert journal == (old / "attempts.jsonl").read_bytes()
     with pytest.raises(ValueError, match="source text changed"):
         recovery.rebind([quote], ["P1"], {**current, "content": "Something else"})
+
+
+@pytest.mark.parametrize("status", ["supported", "unsupported", "error"])
+def test_brief_pipeline_limits_repairs_and_preserves_first_verification(
+    runner_module, strict_config, tmp_path, monkeypatch, status,
+):
+    """The optional planning and repair calls have separate, resumable receipts."""
+    config = json.loads(strict_config.read_text())
+    config["qa"].update(brief_pipeline=True, contexts=["reference_pages"])
+    strict_config.write_text(json.dumps(config))
+    fixture = Path(config["cases"])
+    bank = json.loads(fixture.read_text())
+    bank["cases"][0]["question"] = "Write a short summary for beginners."
+    fixture.write_text(json.dumps(bank))
+    plan = runner_module.load_plan(strict_config)
+    assert plan["paid_operations"]["qa_plan"] == plan["paid_operations"]["qa_repair_max"] == 1
+    source = "The board may retain offices only if funded."
+    passages = [{"id": "P1", "text": source, "start_char": 0, "end_char": len(source),
+                 "source_id": "source-7", "navigation_version": "v1"}]
+    monkeypatch.setattr(runner_module.Runner, "source", lambda self: [])
+    monkeypatch.setattr(runner_module.Runner, "canonical_qa_passages", lambda *args: (passages, [1]))
+    calls = []
+
+    def server(**kwargs):
+        body = kwargs["json"]
+        calls.append(kwargs["url"])
+        if calls[-1].endswith("/context"):
+            return httpx.Response(200, json={"context": "Verified byline"})
+        if calls[-1].endswith("/verify"):
+            return httpx.Response(200, json=_strict_receipt(body["text"], body["evidence"], status))
+        prompt = body["messages"][0]["content"]
+        assert "Do not put these expected facts" not in prompt
+        assert "Verified byline" in prompt and source in prompt
+        if "claims array" in prompt:
+            value = {"claims": [{"source": "P1", "actor": "The board", "action": "may retain offices",
+                                 "condition": "only if funded", "role": "point"}]}
+        else:
+            claim = "The board may retain offices only if funded" if "Keep supported" in prompt else "The board may retain offices"
+            value = {"summary": claim + " [P1].", "evidence": [{"claim": claim, "source_span_ids": ["P1"]}]}
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(value)}}]})
+
+    for resume in (False, True):
+        with runner_module.Runner(plan, tmp_path / "run", fetch=server, resume=resume) as run:
+            results = run.execute(["qa"])
+            stages = {r["stage"]: r for r in results}
+            assert stages["qa_verification"]["outcome"] == ("completed" if status == "supported" else "failed")
+            assert "only if funded" not in run.body(stages["qa"])["choices"][0]["message"]["content"]
+            assert ("qa_repair_verification" in stages) == (status == "unsupported")
+            if status == "unsupported":
+                assert "only if funded" in run.body(stages["qa_repair"])["choices"][0]["message"]["content"]
+                assert stages["qa_repair_verification"]["outcome"] == "failed"
+    assert len(calls) == (6 if status == "unsupported" else 4)

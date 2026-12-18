@@ -104,7 +104,10 @@ def load_plan(config_path: Path) -> dict:
     retrieval = config["retrieval"]
     if not retrieval["modes"] or set(retrieval["modes"]) - {"text", "vector", "hybrid"} or not 1 <= retrieval["top_k"] <= 100 or not 0 <= retrieval["hybrid_alpha"] <= 1:
         raise ValueError("Invalid retrieval configuration")
-    fields(config["qa"], "contexts retrieval_mode")
+    fields(config["qa"], "contexts retrieval_mode brief_pipeline")
+    briefs = config["qa"].get("brief_pipeline", False)
+    if type(briefs) is not bool or (briefs and not verification.get("required")):
+        raise ValueError("brief_pipeline must be boolean and requires strict verification")
     if set(config["qa"]["contexts"]) - {"reference_pages", "retrieved"}:
         raise ValueError("Unknown QA context mode")
     if config["qa"].get("retrieval_mode", retrieval["modes"][0]) not in retrieval["modes"]:
@@ -153,6 +156,11 @@ def load_plan(config_path: Path) -> dict:
             "paid_operations": {"verification_regressions": len(regression_cases) * len(config["models"]), "qa_verification": len(cases) * len(config["models"]) * len(config["qa"]["contexts"]) if verification.get("required") else 0, "qa": len(cases) * len(config["models"]) * len(config["qa"]["contexts"]),
                                 "summary_jobs_to_submit_if_selected": len(config["models"]) - len(config.get("summary", {}).get("job_ids", {})),
                                 "summary_jobs_to_adopt_if_selected": len(config.get("summary", {}).get("job_ids", {})), "summary_provider_calls": "unavailable until execution"}}
+    if briefs:
+        from tldw_Server_API.app.core.Research_Workspace.source_briefs import brief_requested
+
+        count = sum(brief_requested(c["question"]) for c in cases) * len(config["models"]) * len(config["qa"]["contexts"])
+        plan["paid_operations"].update(qa_plan=count, qa_repair_max=count, qa_repair_verification_max=count)
     if calibration:
         plan["paid_operations"]["verification_calibration"] = len(cases_to_review) * len(config["models"])
     return plan
@@ -738,7 +746,9 @@ class Runner:
         def checks(report):
             metrics = verification_metrics(report, text, {row["id"]: row["text"] for row in passages}, expected_identity=(body["api_provider"], body["model"]))
             return {"strict_verification": metrics, "passed": metrics["all_claims_supported"], "semantic_review": "pending"}
-        return self.request(f"qa-verification:{model['key']}:{answer['case_id']}:{answer['context']}", "qa_verification", "POST",
+        stage = "qa_repair_verification" if answer["stage"] == "qa_repair" else "qa_verification"
+        operation = stage.replace("_", "-")
+        return self.request(f"{operation}:{model['key']}:{answer['case_id']}:{answer['context']}", stage, "POST",
             "/api/v1/research-workspace/citations/verify", body=body, metadata={key: answer[key] for key in ("case_id", "model_key", "context")}, checks=checks)
 
     def fixed_claim_body(self, case: dict, model: dict, evidence: list[dict]) -> dict:
@@ -780,7 +790,53 @@ class Runner:
                     checks=lambda report, submitted=body, frozen=case: calibration_metrics(report, submitted, frozen)))
         return results
 
-    def answer(self, case: dict, model: dict, context: str) -> dict:
+    def _plan_brief(self, body: dict, metadata: dict, evidence: dict, question: str) -> tuple[dict, list]:
+        """Journal selection before generation. Only exact extracts can enter the outline."""
+        from tldw_Server_API.app.core.Research_Workspace.source_briefs import evidence_plan, planning_prompt
+
+        sources = {p["id"]: p["text"] for p in evidence["passages"]}
+        prompt = planning_prompt(question, sources) + "\n" + evidence["headings"]
+
+        def checked_plan(payload):
+            choices = payload.get("choices") if isinstance(payload, dict) else None
+            choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+            message = choice.get("message")
+            if choice.get("finish_reason") != "stop" or not isinstance(message, dict):
+                return []
+            return evidence_plan(message.get("content"), sources)
+
+        operation = "qa-plan:{model_key}:{case_id}:{context}".format(**metadata)
+        event = self.request(operation, "qa_plan", "POST", "/api/v1/chat/completions",
+            body={**body, "messages": [{"role": "user", "content": prompt}]}, metadata=metadata,
+            context_evidence=evidence, checks=lambda data: {"passed": bool(checked_plan(data))})
+        if event["outcome"] == "unknown":
+            raise UnsafeResume("Unknown planning outcome. Review the journal before continuing.")
+        return event, checked_plan(self.body(event)) if event["outcome"] == "completed" else []
+
+    def _repair_brief(self, case: dict, answer: dict, verification: dict) -> dict | None:
+        """Keep an optional revision separate from the immutable first attempt."""
+        from tldw_Server_API.app.core.Research_Workspace.source_briefs import correction_prompt, repair_issues
+
+        metrics = verification.get("checks", {}).get("strict_verification", {})
+        if not metrics.get("all_claims_evaluated"):
+            return None
+        issues = repair_issues(answer["checks"], metrics, self.body(verification))
+        if not issues:
+            return None
+        submitted = json.loads((self.directory / answer["request_path"]).read_text())
+        evidence = submitted["context_evidence"]
+        passages = evidence["passages"]
+        sources = {p["id"]: p["text"] for p in passages}
+        original = self.body(answer)["choices"][0]["message"]["content"]
+        prompt = correction_prompt(case["question"], original, sources, issues) + "\n" + evidence["headings"]
+        operation = "qa-repair:{model_key}:{case_id}:{context}".format(**answer)
+        return self.request(operation, "qa_repair", "POST", "/api/v1/chat/completions",
+            body={**submitted["body"], "messages": [{"role": "user", "content": prompt}]},
+            metadata={key: answer[key] for key in ("case_id", "model_key", "context")},
+            context_evidence=evidence,
+            checks=lambda payload: completion_checks(payload, passages, case["question"], strict=True))
+
+    def answer(self, case: dict, model: dict, context: str, *, results: list | None = None) -> dict:
         """Ask the production extraction prompt against reference or frozen retrieved evidence."""
         import pymupdf
 
@@ -836,9 +892,28 @@ class Runner:
             body["response_format"] = {"type": "json_object"}
         if "reasoning_effort" in model:
             body["extra_body"] = {"reasoning_effort": model["reasoning_effort"]}
+        metadata = {"model_key": model["key"], "case_id": case["id"], "context": context}
+        evidence = {"passages": passages, "pages": pages, "media_id": self.config["source"]["media_id"],
+                    "context_origin": "canonical_media_version" if strict else "legacy_pdf_or_retrieval"}
+        if strict and self.config["qa"].get("brief_pipeline"):
+            from tldw_Server_API.app.core.Research_Workspace.source_briefs import brief_requested, candidate_prompt
+
+            if brief_requested(case["question"]):
+                evidence["headings"] = headings
+                event, plan = self._plan_brief(body, metadata, evidence, case["question"])
+                if results is not None:
+                    results.append(event)
+                metadata["brief_plan_used"] = bool(plan)
+                if plan:
+                    selected = {row["source"] for row in plan}
+                    passages = [row for row in passages if row["id"] in selected]
+                    evidence["passages"] = passages
+                    sources = {p["id"]: p["text"] for p in passages}
+                    prompt = candidate_prompt(case["question"], plan, sources) + "\n" + headings
+                    body["messages"] = [{"role": "user", "content": prompt}]
         return self.request(f"qa:{model['key']}:{case['id']}:{context}", "qa", "POST", "/api/v1/chat/completions", body=body,
-            metadata={"model_key": model["key"], "case_id": case["id"], "context": context},
-            context_evidence={"passages": passages, "pages": pages, "media_id": self.config["source"]["media_id"], "context_origin": "canonical_media_version" if strict else "legacy_pdf_or_retrieval"}, checks=lambda payload: completion_checks(payload, passages, case["question"], strict=strict))
+            metadata=metadata, context_evidence=evidence,
+            checks=lambda payload: completion_checks(payload, passages, case["question"], strict=strict))
 
     def summarize(self, model: dict) -> dict:
         """Poll a durable job; terminal failures retain portions and never trigger a new POST."""
@@ -950,7 +1025,7 @@ class Runner:
             for model in self.config["models"]:
                 for case in self.plan["cases"]:
                     for context in self.config["qa"]["contexts"]:
-                        answer = self.answer(case, model, context)
+                        answer = self.answer(case, model, context, results=results)
                         results.append(answer)
                         checks = answer.get("checks", {})
                         reviewable = answer["outcome"] == "completed" or (
@@ -958,7 +1033,15 @@ class Runner:
                             and (checks.get("summary_length_valid") is False or checks.get("citation_review"))
                         )
                         if self.config.get("verification", {}).get("required") and reviewable:
-                            results.append(self.verify_answer(answer, model))
+                            verified = self.verify_answer(answer, model)
+                            results.append(verified)
+                            if "brief_plan_used" in answer:
+                                repair = self._repair_brief(case, answer, verified)
+                                if repair:
+                                    results.append(repair)
+                                    if (repair["checks"].get("structured_output_valid")
+                                            and repair["checks"].get("completion_not_truncated")):
+                                        results.append(self.verify_answer(repair, model))
         if "verification_regressions" in stages:
             if not self.plan.get("verification_regressions"):
                 raise ValueError("The verification_regressions stage requires its frozen fixture config")

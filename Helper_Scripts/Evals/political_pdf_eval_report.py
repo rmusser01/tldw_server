@@ -22,7 +22,7 @@ from tldw_Server_API.app.core.Research_Workspace.section_overview_coverage impor
 _IDENTITY = ("stage", "case_id", "model_key", "context", "mode")
 _PATHS = ("request_path", "response_path", "artifact_path")
 _OUTPUT_NAMES = ("report.json", "report.md", "semantic-review.json")
-_VERIFICATION_STAGES = ("qa_verification", "verification_regression", "verification_calibration")
+_VERIFICATION_STAGES = ("qa_verification", "qa_repair_verification", "verification_regression", "verification_calibration")
 _LIMITATIONS = [
     "Structural checks do not measure semantic correctness; human review remains pending.",
     "Strict support verdicts are uncalibrated automated judgments, not human acceptance or real-world truth.",
@@ -435,7 +435,7 @@ def _attempt(root: Path, record: dict, case: dict, config: dict) -> dict:
     response = _read_json(_path(root, record["response_path"])) if "response_path" in record else {}
     body = response.get("body") if isinstance(response, dict) else None
     stage = record["stage"]
-    if stage == "qa":
+    if stage in ("qa", "qa_plan", "qa_repair"):
         request = _read_json(_path(root, record["request_path"])) if "request_path" in record else {}
         metrics, model, usage = _qa_metrics(body, request)
         row["metrics"].update(metrics)

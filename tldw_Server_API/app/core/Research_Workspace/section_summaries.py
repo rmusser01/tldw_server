@@ -47,6 +47,12 @@ from tldw_Server_API.app.core.Research_Workspace.section_attribution import (
     render_overview_author_notes,
 )
 from tldw_Server_API.app.core.Research_Workspace.section_overview_coverage import overview_coverage
+from tldw_Server_API.app.core.Research_Workspace.source_briefs import (
+    brief_requested,
+    correction_prompt,
+    repair_issues,
+    writing_rules,
+)
 from tldw_Server_API.app.core.Research_Workspace.section_verification import (
     batch_claim_lines,
     can_resume_verification,
@@ -205,7 +211,10 @@ def build_section_overview_instruction(artifact_type: str, summary_instruction: 
         bounds = requested_word_range(summary_instruction)
         if not bounds:
             length += "Unless a different length is requested, use 120–200 words in total. "
-        length += brief_plan(bounds, instruction=summary_instruction)
+        if brief_requested(summary_instruction):
+            length += writing_rules(summary_instruction) + " "
+        else:
+            length += brief_plan(bounds, instruction=summary_instruction)
     return (
         ("Compare positions, agreements and disagreements" if artifact_type == "compare_sources" else "Synthesize the completed selected sections")
         + ". " + summary_instruction
@@ -424,6 +433,12 @@ def render_section_analysis(analysis: dict[str, Any]) -> str:
             lines.append("Missing overview citations: " + "; ".join(section["title"] for section in overview["missing_sections"]) + ".")
         lines.extend(["## Synthesis", analysis["synthesis"]])
         lines.append(render_claim_verification(analysis.get("synthesis_verification")))
+        review = analysis.get("brief_review", {})
+        if review.get("status") == "supported":
+            lines.extend(["## Suggested revision for review", review["text"],
+                          render_claim_verification(review["verification"])])
+        elif review:
+            lines.append("No verified alternative is available. The original draft is retained.")
     for section in sections:
         location = (
             f"source characters {section['start_char']}–{section['end_char']}"
@@ -1193,6 +1208,55 @@ def _overview_inputs(
     return evidence, notes, hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
 
 
+async def _review_short_overview(
+    analysis: dict, evidence: dict, question: str, *, complete: Callable, verify: Callable,
+    checkpoint: Callable, provider: str | None, model: str | None, system_chars: int,
+) -> None:
+    """Offer one separately checked alternative without changing the saved synthesis."""
+    draft = analysis["synthesis"]
+    report = analysis["synthesis_verification"]
+    if not brief_requested(question) or not verification_is_current(
+        report, draft, evidence, provider=provider, model=model,
+    ):
+        return
+    metrics = {"integrity_valid": True, "all_claims_evaluated": report.get("coverage", {}).get("complete")}
+    bounds = requested_word_range(question)
+    count = len(re.sub(r"\[E\d+\.\d+\.\d+\]", "", draft).split())
+    checks = {"summary_word_count": count, "summary_length_valid": not bounds or bounds[0] <= count <= bounds[1]}
+    issues = repair_issues(checks, metrics, report)
+    if not issues:
+        return
+    sources = {k: evidence[k]["text"] for k in extract_citation_ids(draft) if k in evidence}
+    if not sources or len(json.dumps(sources, ensure_ascii=False)) > BATCH_CHARS:
+        return
+    prompt = correction_prompt(question, draft, sources, issues, prose=True)
+    if len(prompt) + system_chars + len(_evidence_id_instruction(sources)) > _OVERVIEW_WRITER_CHARS:
+        return
+    # Checkpoint before dispatch. Never repeat an interrupted writer call on resume.
+    review = analysis.get("brief_review")
+    try:
+        if review is None:
+            review = analysis["brief_review"] = {"status": "requested"}
+            checkpoint()
+            text = await complete(prompt, supplied_parts=list(sources), call_context={"stage": "brief_review"})
+            review.update(text=text, status="checking")
+        if review["status"] != "checking":
+            return
+        candidate = review["text"]
+        length = len(re.sub(r"\[E\d+\.\d+\.\d+\]", "", candidate).split())
+        if ((bounds and not bounds[0] <= length <= bounds[1])
+                or not set(extract_citation_ids(candidate)).issubset(sources)
+                or not overview_coverage(candidate, analysis["sections"], evidence_by_id=evidence)["complete"]):
+            review["status"] = "invalid"
+            return
+        await verify(review, "verification", candidate, evidence, "brief_review")
+        receipt = review["verification"]
+        if verification_is_current(receipt, candidate, evidence, provider=provider, model=model):
+            review["status"] = "supported" if receipt.get("verdict") == "supported" else "needs_revision"
+    except _GENERATION_ERRORS as exc:
+        review.update(status="failed", error_code=_generation_failure(exc)[0])
+
+
 async def process_section_summary(
     *,
     payload: dict[str, Any],
@@ -1372,11 +1436,14 @@ async def process_section_summary(
             system_message_chars=len(system["system_message"]), focus=_requested_topics(settings.summary_instruction), **kwargs,
         )
         if len(sections) == 1 and payload["artifact_type"] == "summary":
-            return await _bound_single_brief(
+            bounded = await _bound_single_brief(
                 draft, settings.summary_instruction, overview=kwargs.get("stage") == "overview_synthesis",
                 complete=complete, section_number=kwargs.get("section_number"),
                 byline=_requested_byline(analysis["sections"][0], settings.summary_instruction),
             )
+            if kwargs.get("stage") == "overview_synthesis" and bounded != draft:
+                analysis["brief_shortened"] = True
+            return bounded
         return draft
 
     async def verify(target, key, text, evidence, stage):
@@ -1517,6 +1584,8 @@ async def process_section_summary(
             overview_evidence, overview_context, synthesis_input = _overview_inputs(analysis["sections"], snapshots, completed, instruction)
             current_coverage = overview_coverage(analysis.get("synthesis", ""), analysis["sections"], evidence_by_id=overview_evidence)
             if not current_coverage["complete"] or analysis.get("synthesis_input_sha256") != synthesis_input:
+                analysis.pop("brief_review", None)
+                analysis.pop("brief_shortened", None)
                 analysis["synthesis"] = await synthesize(
                     completed, instruction, progress_message=synthesis_progress,
                     stage="overview_synthesis", attribution_context=overview_context,
@@ -1528,6 +1597,14 @@ async def process_section_summary(
                 _require_overview_coverage(analysis["synthesis"], analysis["sections"], overview_evidence)
                 analysis["synthesis_input_sha256"] = synthesis_input
             await verify(analysis, "synthesis_verification", analysis["synthesis"], overview_evidence, "overview")
+            if (len(sections) == 1 and payload["artifact_type"] == "summary"
+                    and not analysis.get("brief_shortened") and brief_requested(settings.summary_instruction)):
+                system = _section_completion_request(settings, provider_credentials, "", structured=False, reduction=False)
+                await _review_short_overview(
+                    analysis, overview_evidence, settings.summary_instruction, complete=complete, verify=verify,
+                    checkpoint=checkpoint, provider=settings.provider, model=settings.model,
+                    system_chars=len(system["system_message"]),
+                )
             analysis.pop("synthesis_error", None)
             analysis.pop("synthesis_error_code", None)
         except _GENERATION_ERRORS as exc:
