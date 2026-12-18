@@ -28,6 +28,7 @@ from ..tts_exceptions import (
 )
 from ..tts_validation import validate_tts_request
 from ..utils import hold_tts_engine, parse_bool, tts_model_load_lock
+from ..waveform_streamer import run_writer_io, stream_audio_chunks
 
 #
 # Local Imports
@@ -533,12 +534,11 @@ class PocketTTSOnnxAdapter(TTSAdapter):
                         chunk = await run(next, generator, sentinel)
                         if chunk is sentinel:
                             break
-                        data = self._convert_stream_chunk(chunk, normalizer, writer)
-                        if data:
+                        pcm = await run_writer_io(self._convert_stream_chunk, chunk, normalizer)
+                        async for data in stream_audio_chunks(writer, pcm):
                             yield data
 
-                final_bytes = writer.write_chunk(finalize=True)
-                if final_bytes:
+                async for final_bytes in stream_audio_chunks(writer, finalize=True):
                     yield final_bytes
             except Exception as exc:
                 logger.error(
@@ -560,10 +560,9 @@ class PocketTTSOnnxAdapter(TTSAdapter):
         self,
         chunk: Any,
         normalizer: AudioNormalizer,
-        writer: StreamingAudioWriter,
-    ) -> bytes:
+    ) -> np.ndarray | None:
         if chunk is None:
-            return b""
+            return None
         try:
             audio_np = np.asarray(chunk).astype(np.float32)
         except Exception as exc:
@@ -571,14 +570,14 @@ class PocketTTSOnnxAdapter(TTSAdapter):
                 "PocketTTS stream chunk conversion error; exception_type={}",
                 _safe_exception_label(exc),
             )
-            return b""
+            return None
 
-        audio_np = np.squeeze(audio_np)
+        audio_np = np.atleast_1d(np.squeeze(audio_np))
         if audio_np.size == 0:
-            return b""
+            return None
 
         audio_i16 = normalizer.normalize(audio_np, target_dtype=np.int16)
-        return writer.write_chunk(audio_i16)
+        return audio_i16
 
     @staticmethod
     def _coerce_int(value: Any, default: int) -> int:
