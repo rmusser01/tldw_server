@@ -31,7 +31,7 @@ Provider support snapshot (indicative): OpenAI (cloud), ElevenLabs (cloud, cloni
   - `tts_validation` sanitizes text and validates voice references before generation; `voice_manager` enforces provider-specific sample constraints and quotas.
   - `tts_resource_manager` tracks shared resources (HTTP clients, temp files, memory/GPU) and performs cleanup; circuit breakers guard providers.
   - Local adapters register each loaded model by provider and model key. Loading another instance under that key retires the old registration. Capacity eviction removes the least recently used model, and provider unload releases every variant for that provider.
-  - Memory-pressure cleanup and shutdown release all current model registrations. A cleanup callback may run after another load, so it must release only the instance it registered. Adapters with one engine use their normal close path so the next synthesis can initialize it again.
+  - Memory-pressure cleanup and shutdown release all current model registrations. A cleanup callback may run after another load, so it must release only the instance it registered. A single-engine adapter that loses its registration stays evicted, including when another load displaces it before registration returns. The next request lazily reloads it under the initialization lock. Requests already preparing audio or returning a lazy stream keep their selected engine until they finish or close. Cache capacity limits registrations, so live requests can temporarily retain additional weights.
 - Key Classes/Functions:
   - tldw_Server_API/app/core/TTS/tts_service_v2.py:1 — TTSServiceV2, get_tts_service_v2()
   - tldw_Server_API/app/core/TTS/adapter_registry.py:1 — TTSAdapterRegistry, TTSProvider
@@ -133,11 +133,29 @@ Provider support snapshot (indicative): OpenAI (cloud), ElevenLabs (cloud, cloni
   - adapter_registry.py — registry/factory and provider enum
   - tts_config.py — unified configuration manager (env/config.txt/YAML)
   - voice_manager.py — user voice storage/validation/quotas + preview
+  - voice_reference_store.py — atomic transcript and provider artifact updates
   - app/core/DB_Management/Voice_Registry_DB.py — persistent per-user voice registry (`voice_registry.db`)
   - audio_converter.py, streaming_audio_writer.py — format conversion and stream shaping
   - audio_utils.py — text segmentation and mono PCM crossfades for chunked synthesis
 
+For local waveform streams, use `stream_audio_chunks` for both audio input and finalization, then close the writer in a `finally` block. The helper runs encoding and spool reads off the event loop and emits at most 64 KiB per chunk. MP3, AAC, Opus and FLAC release emitted bytes after each write. WAV defers its PCM16 header until the length is known, spilling raw samples above 8 MiB by default and reading the same file in chunks. This bounds encoded output buffering independently of the provider's source waveform. `write_chunk(finalize=True)` still collects the entire WAV for callers that require a single bytes object.
+
 When the service or upstream Qwen adapter chunks speech, the configured maximum and the provider's text limit bound each segment in Unicode code points. The splitter prefers whole sentences, then words. It folds word separators in oversized sentences and preserves grapheme clusters in long tokens whenever a cluster fits. Use `crossfade_audio_parts` to join a series of generated mono segments.
+
+### Custom voice refresh and encoding
+
+List requests check the processed directory for additions, replacements and removals.
+Detail and preview requests look up one voice by ID. Unchanged recordings reuse their
+stored duration, including after restarting with the persistent registry enabled.
+Legacy rows acquire a file identity on their first refresh. With the registry disabled,
+the in-memory cache lasts for the current process.
+
+Use `POST /api/v1/audio/voices/encode` with a new `reference_text` to correct the
+transcript. For unchanged audio, NeuTTS can reuse the saved numeric codes while
+committing the new transcript. A cached result can therefore include a text edit.
+A replaced recording invalidates saved artifacts. An older sidecar without an audio
+identity is refreshed on its next encode. Provider edits merge under a local file
+lock and use an atomic rename. A corrupt document or failed write fails the request.
 
 - Extension Points:
   - Add a provider by creating `adapters/<name>_adapter.py` implementing `TTSAdapter` methods, register in `adapter_registry.py` (enum + DEFAULT_ADAPTERS), and add defaults to YAML.

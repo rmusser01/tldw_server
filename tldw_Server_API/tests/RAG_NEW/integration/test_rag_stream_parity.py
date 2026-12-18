@@ -359,7 +359,12 @@ def test_rag_streaming_generation_uses_shared_resolved_payload(
 
 
 def _stream_on_recorded_providers(
-    monkeypatch: pytest.MonkeyPatch, client: TestClient, payload: dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    payload: dict[str, Any],
+    *,
+    evidence: str | None = "Rowan directs the observatory.",
+    tokens: tuple[str, ...] = ("The streamed answer.",),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Stream one retrieved document through the real pipeline and generator; record each provider call."""
     from tldw_Server_API.app.core.Chat import chat_service
@@ -373,10 +378,14 @@ def _stream_on_recorded_providers(
             self.retrievers: dict[str, Any] = {}
 
         async def retrieve(self, query: str, **kwargs: Any) -> list[Document]:
+            if evidence is None:
+                raise RuntimeError("private retrieval failure")
+            if not evidence:
+                return []
             return [
                 Document(
                     id="doc-1",
-                    content="Rowan directs the observatory.",
+                    content=evidence,
                     metadata={"title": "Observatory"},
                     source=DataSource.MEDIA_DB,
                     score=0.9,
@@ -389,7 +398,8 @@ def _stream_on_recorded_providers(
             return {"choices": [{"message": {"content": "A discarded answer."}}]}
 
         async def chunks() -> Any:
-            yield {"choices": [{"delta": {"content": "The streamed answer."}}]}
+            for token in tokens:
+                yield {"choices": [{"delta": {"content": token}}]}
 
         return chunks()
 
@@ -1512,3 +1522,60 @@ def test_stream_local_claims_ignore_unavailable_cloud_credentials(monkeypatch, c
     runtime.resolve.assert_not_awaited()
     runtime.mark_used.assert_not_awaited()
     runtime.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize("flag", ["strict_extractive", "require_hard_citations"])
+@pytest.mark.parametrize("evidence", [None, "", "   "])
+def test_grounded_stream_requires_evidence(
+    monkeypatch: pytest.MonkeyPatch, client_with_stream_overrides: TestClient, flag: str, evidence: str | None
+) -> None:
+    events, calls = _stream_on_recorded_providers(
+        monkeypatch,
+        client_with_stream_overrides,
+        {"query": "Who directs the observatory?", flag: True},
+        evidence=evidence,
+    )
+    assert calls == []
+    assert not any(event["type"] == "delta" for event in events)
+    assert is_valid_rag_terminal_event(events[-1]) and not events[-1]["output_emitted"]
+    assert not may_replay_non_stream(events[-1])
+
+
+@pytest.mark.parametrize("hard", [True, False])
+def test_grounded_stream_uses_extracted_sentences_without_provider(
+    monkeypatch: pytest.MonkeyPatch, client_with_stream_overrides: TestClient, hard: bool
+) -> None:
+    events, calls = _stream_on_recorded_providers(
+        monkeypatch,
+        client_with_stream_overrides,
+        {"query": "Who directs the observatory?", "strict_extractive": True, "require_hard_citations": hard},
+        evidence="An introduction. Rowan directs the observatory.",
+    )
+    assert not calls
+    assert [e["text"] for e in events if e["type"] == "delta"] == ["Rowan directs the observatory."]
+    assert events[-1]["output_emitted"]
+
+
+@pytest.mark.parametrize("suffix", ["", " Invented fact."])
+def test_grounded_stream_checks_complete_answer_before_emitting(
+    monkeypatch: pytest.MonkeyPatch, client_with_stream_overrides: TestClient, suffix: str
+) -> None:
+    events, calls = _stream_on_recorded_providers(
+        monkeypatch,
+        client_with_stream_overrides,
+        {"query": "Who directs the observatory?", "require_hard_citations": True},
+        tokens=("Rowan directs ", "the observatory." + suffix),
+    )
+    assert len(calls) == 1
+    assert [e["text"] for e in events if e["type"] == "delta"] == (
+        [] if suffix else ["Rowan directs the observatory."]
+    )
+    assert is_valid_rag_terminal_event(events[-1])
+    citations = [event for event in events if event["type"] == "hard_citations"]
+    if suffix:
+        assert not citations and events[-1]["code"] == "insufficient_evidence"
+    else:
+        assert citations[0]["coverage"] == 1.0
+        assert citations[0]["sentences"][0]["citations"][0]["doc_id"] == "doc-1"
+    assert events[-1]["output_emitted"] is (not suffix)
+    assert not may_replay_non_stream(events[-1])

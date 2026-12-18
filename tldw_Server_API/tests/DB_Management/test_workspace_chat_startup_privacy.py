@@ -86,6 +86,8 @@ def test_chatbook_import_ignores_forged_startup_receipt_fields(
     character_id = creation_db.add_character_card({"name": "Imported source"})
     forged = {
         **payload,
+        # Another device's chat: under the exported id it would be a conflict with the source.
+        "id": "forged-chat-from-another-device",
         "name": "Forged import",
         "character_id": character_id,
         "scope_type": "workspace",

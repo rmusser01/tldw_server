@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import tempfile
 import threading
@@ -16,11 +15,14 @@ from pathlib import Path
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config_sections.sandbox import lima_fake_execution
 from tldw_Server_API.app.core.testing import is_truthy
 
+from ..lima_image import resolve_lima_image
 from ..models import RunPhase, RunSpec, RunStatus, RuntimeType
 from ..runtime_capabilities import RuntimePreflightResult
 from ..streams import get_hub
+from .guest_entry import write_guest_entry
 from .lima_enforcer import build_lima_enforcer
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 
@@ -43,7 +45,6 @@ _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS = (
     subprocess.SubprocessError,
 )
 
-_OWNER_EXEC_ONLY_FILE_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -97,23 +98,16 @@ def _generate_lima_config(
     memory_mb: int,
     env: dict[str, str],
     network_policy: str,
+    base_image: str | None = None,
 ) -> dict:
     """Generate Lima YAML configuration as a dictionary."""
     vm_type = _vm_type()
+    image = resolve_lima_image(base_image)
 
     config = {
         "vmType": vm_type,
-        "arch": "default",
-        "images": [
-            {
-                "location": "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img",
-                "arch": "x86_64",
-            },
-            {
-                "location": "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img",
-                "arch": "aarch64",
-            },
-        ],
+        "arch": image["arch"],
+        "images": [image],
         "cpus": max(1, cpu),
         "memory": f"{max(512, memory_mb)}MiB",
         "disk": "10GiB",
@@ -252,7 +246,7 @@ class LimaRunner:
         logger.debug(f"LimaRunner.start_run called with spec: {spec}")
 
         # Fake mode for tests/CI without Lima
-        if _truthy(os.getenv("TLDW_SANDBOX_LIMA_FAKE_EXEC")):
+        if lima_fake_execution():
             return self._run_fake(run_id, spec)
 
         if not lima_available():
@@ -383,6 +377,7 @@ class LimaRunner:
                 memory_mb=memory_mb,
                 env=spec.env or {},
                 network_policy=net_policy,
+                base_image=spec.base_image,
             )
 
             # Write Lima config to YAML file
@@ -413,7 +408,6 @@ class LimaRunner:
             raise
 
         exit_code: int | None = None
-        image_digest: str | None = None
         artifacts_map: dict[str, bytes] = {}
         artifact_counters: dict[str, int] = {}
         message = "Lima execution"
@@ -489,13 +483,6 @@ class LimaRunner:
             )
             artifacts_map = artifact_result.artifacts
             artifact_counters = artifact_result.counters
-
-            # Compute image digest based on Lima config hash
-            try:
-                config_str = json.dumps(lima_config, sort_keys=True)
-                image_digest = f"sha256:{hashlib.sha256(config_str.encode()).hexdigest()}"
-            except _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS:
-                image_digest = None
 
             phase = RunPhase.completed if exit_code == 0 else RunPhase.failed
             message = (
@@ -573,7 +560,8 @@ class LimaRunner:
             finished_at=finished,
             exit_code=exit_code,
             message=message,
-            image_digest=image_digest,
+            # Lima uses a mutable URL and supplies no verified content digest.
+            base_image=lima_config["images"][0]["location"],
             runtime_version=lima_version(),
             resource_usage=usage,
             artifacts=(artifacts_map or None),
@@ -597,44 +585,8 @@ class LimaRunner:
     @staticmethod
     def _write_entry_script(workspace: str, command: list[str]) -> None:
         """Write the entry script that will run inside the VM."""
-        import shlex
-
-        log_path = "/workspace/run.log"
-        status_path = "/workspace/.sandbox_status.json"
-        user_cmd = " ".join(shlex.quote(x) for x in command)
-        stored_log_bytes = LimaRunner._max_log_bytes() + 1
-
-        script = f"""#!/bin/sh
-set -e
-if [ -f /workspace/.env ]; then
-  . /workspace/.env
-fi
-start_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-start_ms=$(date +%s%3N 2>/dev/null || date +%s)
-# Retain one extra byte so the host can report truncation; drain the rest.
-log_dir=$(mktemp -d)
-log_pipe="$log_dir/output"
-mkfifo "$log_pipe"
-{{ head -c {stored_log_bytes}; cat >/dev/null; }} < "$log_pipe" > {log_path} &
-log_pid=$!
-set +e
-/bin/sh -lc {shlex.quote(user_cmd)} > "$log_pipe" 2>&1
-exit_code=$?
-wait "$log_pid"
-rm -rf "$log_dir"
-set -e
-end_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-end_ms=$(date +%s%3N 2>/dev/null || date +%s)
-duration_ms=$((end_ms - start_ms))
-cat > {status_path} <<EOF_STATUS
-{{"exit_code": $exit_code, "reason": "exit", "duration_ms": $duration_ms, "timestamp": "$end_ts"}}
-EOF_STATUS
-sync {status_path} 2>/dev/null || true
-exit $exit_code
-        """
-        entry = Path(workspace) / "entry.sh"
-        entry.write_text(script, encoding="utf-8")
-        os.chmod(entry, _OWNER_EXEC_ONLY_FILE_MODE)
+        # Retain one extra byte so the host can detect truncation.
+        write_guest_entry(workspace, command, stored_log_bytes=LimaRunner._max_log_bytes() + 1)
 
     @staticmethod
     def _write_env_file(workspace: str, env: dict[str, str]) -> None:

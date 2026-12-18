@@ -150,6 +150,7 @@ const physical = vi.hoisted(() => {
     "historySelections",
     "historyProjections",
     "compareStates",
+    "chatToolStates",
     "forkOperations",
     "searchTokens"
   ])

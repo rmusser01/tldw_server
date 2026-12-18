@@ -228,8 +228,14 @@ export type PromptAssistComposerActionProps = {
   sending?: boolean
   surfaceOpen?: boolean
   narrow?: boolean
+  /** Name the trigger beside its icon (the /chat Tools panel). */
+  showLabel?: boolean
+  /** An icon sized with the composer's icon-button token (/chat, beside Send). */
+  iconButton?: boolean
   onSelectModel?: () => void
   onReturnFocus?: () => void
+  /** Bump to open the recipe builder from another control; closing it then returns focus via onReturnFocus. */
+  recipeRequest?: number
 }
 
 export function PromptAssistComposerAction({
@@ -244,8 +250,11 @@ export function PromptAssistComposerAction({
   sending = false,
   surfaceOpen = true,
   narrow = false,
+  showLabel = false,
+  iconButton = false,
   onSelectModel,
-  onReturnFocus
+  onReturnFocus,
+  recipeRequest
 }: PromptAssistComposerActionProps) {
   const { t } = useTranslation(["common"])
   const [panelOpen, setPanelOpen] = React.useState(false)
@@ -271,6 +280,8 @@ export function PromptAssistComposerAction({
   const pendingUndoFocusRef = React.useRef(false)
   const pendingDrawerFocusRef = React.useRef(false)
   const pendingRecipeTriggerFocusRef = React.useRef(false)
+  // Opened by another control: its trigger may be hidden, so closing returns focus to the draft.
+  const recipeRequestedRef = React.useRef(false)
   const promptAssistTriggerRef = React.useRef<HTMLButtonElement>(null)
   const message = form.values.message
   const setFieldValue = form.setFieldValue
@@ -479,7 +490,7 @@ export function PromptAssistComposerAction({
       dismissPromptAssist()
     }
     pendingDrawerFocusRef.current = true
-    pendingRecipeTriggerFocusRef.current = recipeOpen
+    pendingRecipeTriggerFocusRef.current = recipeOpen && !recipeRequestedRef.current
     setPanelOpen(false)
     setInspectionOpen(false)
     setRecipeOpen(false)
@@ -515,6 +526,7 @@ export function PromptAssistComposerAction({
     promptAssist.undo()
   }, [promptAssist])
   const openRecipeBuilder = React.useCallback(() => {
+    recipeRequestedRef.current = false
     dismissPromptAssist()
     setPanelOpen(false)
     setInspectionOpen(false)
@@ -523,9 +535,16 @@ export function PromptAssistComposerAction({
   }, [dismissPromptAssist])
   const closeRecipeBuilder = React.useCallback(() => {
     pendingDrawerFocusRef.current = true
-    pendingRecipeTriggerFocusRef.current = true
+    pendingRecipeTriggerFocusRef.current = !recipeRequestedRef.current
     setRecipeOpen(false)
   }, [])
+  const handledRecipeRequestRef = React.useRef(recipeRequest)
+  React.useEffect(() => {
+    if (recipeRequest === handledRecipeRequestRef.current) return
+    handledRecipeRequestRef.current = recipeRequest
+    openRecipeBuilder()
+    recipeRequestedRef.current = true
+  }, [openRecipeBuilder, recipeRequest])
   const applyRecipe = React.useCallback(
     (compiledText: string) => {
       setRecipeUndo({ draft: message })
@@ -593,6 +612,8 @@ export function PromptAssistComposerAction({
         onOpenChange={handlePromptActionsOpenChange}
         disabled={sending || promptAssist.state.status === "analyzing"}
         compact
+        showLabel={showLabel}
+        iconButton={iconButton}
         placement="top"
       />
 

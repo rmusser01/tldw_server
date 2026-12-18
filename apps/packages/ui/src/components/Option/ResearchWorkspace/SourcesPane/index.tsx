@@ -1,5 +1,6 @@
-import { loadServicePromptSnapshot } from "@/services/service-prompts"
 import React from "react"
+import { SafeRouterLink as Link } from "../SafeRouterLink"
+import { useVirtualizer } from "@tanstack/react-virtual"
 import { useTranslation } from "react-i18next"
 import {
   Plus,
@@ -13,13 +14,18 @@ import {
   PanelLeftClose,
   Loader2,
   AlertTriangle,
-  RefreshCw,
   Info,
   ListFilter,
   ClipboardCheck,
   ChevronUp,
-  ChevronDown
+  ChevronDown,
+  Download,
+  Microscope
 } from "lucide-react"
+import {
+  buildWorkspaceBibtex,
+  createWorkspaceBibtexFilename
+} from "../workspace-header.utils"
 import {
   Input,
   Checkbox,
@@ -33,7 +39,6 @@ import {
 } from "antd"
 import { READY_STATE_LABEL, getDesignSystemState } from "@/design-system"
 import { isAbsoluteHttpUrl } from "@/utils/absolute-url-guard"
-import { safeExternalUrl } from "@/utils/safe-external-url"
 import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import {
   isWorkspaceSourcePartiallyQueryable,
@@ -48,7 +53,6 @@ import type {
   WorkspaceSourceType
 } from "@/types/workspace"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
-import type { WorkspaceSourcePreviewResponse } from "@/services/tldw/domains/workspace-api"
 import { mapServerSourceReviewFields } from "@/store/workspace-api"
 import {
   WORKSPACE_SOURCE_DRAG_TYPE,
@@ -68,6 +72,7 @@ import {
   getSourceSelectionOrigin
 } from "@/store/workspace-organization"
 import { AddSourceModal } from "./AddSourceModal"
+import { WorkspaceSourcePreview } from "./WorkspaceSourcePreview"
 import type { ResearchWorkspaceCapabilitiesResponse } from "../research-workspace-capabilities"
 import {
   SourceFolderMembershipMenu,
@@ -106,8 +111,6 @@ const SOURCE_TYPE_ICONS: Record<WorkspaceSourceType, React.ElementType> = {
 const SOURCE_VIRTUALIZATION_THRESHOLD = 60
 const SOURCE_VIRTUAL_ROW_HEIGHT = 80
 const SOURCE_VIRTUAL_OVERSCAN = 5
-const SOURCE_PREVIEW_MAX_CHARS = 3000
-const SOURCE_PREVIEW_CHUNK_LIMIT = 3
 const SOURCE_ANNOTATIONS_STORAGE_KEY =
   "tldw:research-workspace:source-annotations:v1"
 
@@ -127,13 +130,6 @@ const SOURCE_REVIEW_BADGES: Record<
     label: "Reviewed",
     className: "border-success/30 bg-success/10 text-success"
   }
-}
-
-type SourcePreviewLoadState = {
-  sourceId: string | null
-  loading: boolean
-  error: string | null
-  data: WorkspaceSourcePreviewResponse | null
 }
 
 const formatFileSize = (bytes?: number): string | null => {
@@ -362,32 +358,44 @@ const persistSourceAnnotations = (
   }
 }
 
-const describePreviewUnavailable = (
-  preview: WorkspaceSourcePreviewResponse | null,
-  t: (key: string, fallback: string) => string
-): string => {
-  const reason = preview?.unavailable_reason || preview?.status_reason || ""
-  if (reason === "extraction_pending" || preview?.preview_mode === "pending") {
-    return t(
-      "playground:sources.previewExtractionPending",
-      "Text extraction has not completed yet."
-    )
-  }
-  if (reason === "media_not_found" || preview?.preview_mode === "missing_media") {
-    return t(
-      "playground:sources.previewMediaMissing",
-      "Media item is missing or unavailable."
-    )
-  }
-  if (preview?.preview_mode === "failed" || reason.includes("failed")) {
-    return t(
-      "playground:sources.previewExtractionFailed",
-      "Source extraction or indexing failed. Preview content is unavailable."
-    )
-  }
-  return t(
-    "playground:sources.previewNoTextAvailable",
-    "No captured text is available for this source."
+const SourcesPanePreview = (
+  props: React.ComponentProps<typeof WorkspaceSourcePreview>
+) => {
+  const { children, onClose, source, title, workspaceId } = props
+  const unavailable = source?.statusDetails?.statusReason === "capture_unavailable"
+
+  React.useEffect(() => {
+    if (!unavailable || !source || !workspaceId?.trim()) return
+    return useWorkspaceStore.subscribe((state, previous) => {
+      const current = state.sources.find((item) => item.id === source.id)
+      if (
+        state.workspaceId !== previous.workspaceId ||
+        !current ||
+        current.mediaId !== source.mediaId ||
+        current.webCapture !== source.webCapture ||
+        current.statusDetails?.statusReason !== "capture_unavailable"
+      ) {
+        onClose()
+      }
+    })
+  }, [onClose, source, unavailable, workspaceId])
+
+  return (
+    <>
+      {/* Keep the shared account-change dismissal even without a fetchable source. */}
+      <WorkspaceSourcePreview {...props} source={unavailable ? null : source} />
+      {unavailable && workspaceId?.trim() && (
+        <Modal open title={title} onCancel={onClose} footer={null} width={680}>
+          <div className="space-y-4">
+            <p className="text-sm font-semibold text-text">{source.title}</p>
+            <p role="alert" className="text-sm text-warning">
+              Exact capture version unavailable
+            </p>
+            {children}
+          </div>
+        </Modal>
+      )}
+    </>
   )
 }
 
@@ -454,8 +462,10 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
   }, [onResetAdvancedSourceFilters])
 
   // Store state
-  const workspaceId = useWorkspaceStore((s) => s.workspaceId) || "local"
+  const rawWorkspaceId = useWorkspaceStore((s) => s.workspaceId)
+  const workspaceId = rawWorkspaceId || "local"
   const sources = useWorkspaceStore((s) => s.sources)
+  const workspaceTag = useWorkspaceStore((s) => s.workspaceTag)
   const selectedSourceIds = useWorkspaceStore((s) => s.selectedSourceIds)
   const sourceFolders = useWorkspaceStore((s) => s.sourceFolders) || []
   const sourceFolderMemberships = useWorkspaceStore(
@@ -504,31 +514,24 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
   const [highlightedSourceId, setHighlightedSourceId] = React.useState<
     string | null
   >(null)
-  const [sourceListScrollTop, setSourceListScrollTop] = React.useState(0)
-  const [sourceListViewportHeight, setSourceListViewportHeight] =
-    React.useState(420)
   const [confirmingRemovalSourceId, setConfirmingRemovalSourceId] =
     React.useState<string | null>(null)
   const [editingFolderId, setEditingFolderId] = React.useState<string | null>(null)
   const [editingFolderName, setEditingFolderName] = React.useState("")
   const [draggedSourceId, setDraggedSourceId] = React.useState<string | null>(null)
   const [previewSourceId, setPreviewSourceId] = React.useState<string | null>(null)
-  const [citedExcerpt, setCitedExcerpt] = React.useState("")
+  const [citationExcerpt, setCitationExcerpt] = React.useState<{
+    workspaceId: string
+    text: string
+  } | null>(null)
+  const citedExcerpt = citationExcerpt?.workspaceId === workspaceId ? citationExcerpt.text : ""
   const consumedCitation = React.useRef<SourcesPaneProps["citationPreviewRequest"]>(null)
   const [statusDetailsSourceId, setStatusDetailsSourceId] = React.useState<
     string | null
   >(null)
-  const [previewReloadNonce, setPreviewReloadNonce] = React.useState(0)
   const [sourceAnnotations, setSourceAnnotations] = React.useState<
     Record<string, SourceAnnotation[]>
   >(() => readPersistedSourceAnnotations(workspaceId))
-  const [sourcePreviewState, setSourcePreviewState] =
-    React.useState<SourcePreviewLoadState>({
-      sourceId: null,
-      loading: false,
-      error: null,
-      data: null
-    })
   const annotationsWorkspaceIdRef = React.useRef(workspaceId)
   const [annotationQuoteDraft, setAnnotationQuoteDraft] = React.useState("")
   const [annotationNoteDraft, setAnnotationNoteDraft] = React.useState("")
@@ -547,15 +550,41 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     async (url: string) => {
       const trimmed = url.trim()
       if (!trimmed) return
+      let parsedUrl: URL
       try {
-        new URL(trimmed)
+        parsedUrl = new URL(trimmed)
       } catch {
         return // Not a valid URL — ignore
       }
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        messageApi.warning(
+          t("playground:sources.quickUrlHttpOnly", "Only http:// and https:// URLs can be ingested.")
+        )
+        return
+      }
+      const normalizedUrl = parsedUrl.toString()
+      if (sources.some((src) => src.url === normalizedUrl)) {
+        messageApi.info(
+          t("playground:sources.quickUrlDuplicate", "This URL is already in your workspace.")
+        )
+        setQuickUrlValue("")
+        return
+      }
+
+      const inferredType: WorkspaceSourceType =
+        /youtube\.com|youtu\.be|vimeo\.com/i.test(parsedUrl.hostname)
+          ? "video"
+          : /\.pdf(\?|$)/i.test(parsedUrl.pathname)
+            ? "pdf"
+            : "website"
 
       setQuickUrlLoading(true)
       try {
-        const response = await tldwClient.addMedia(trimmed)
+        const response = await tldwClient.addMedia(normalizedUrl, {
+          perform_chunking: "true",
+          generate_embeddings: "true",
+          embedding_dispatch_mode: "background"
+        })
         const root = response as Record<string, unknown>
         const candidates: Array<Record<string, unknown>> = []
         if (Array.isArray(root.results)) {
@@ -576,13 +605,18 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
           const title =
             typeof candidate.title === "string" && candidate.title.trim()
               ? candidate.title
-              : trimmed
+              : normalizedUrl
+          if (workspaceTag && typeof tldwClient.updateMediaKeywords === "function") {
+            void tldwClient
+              .updateMediaKeywords(mediaId, { keywords: [workspaceTag], mode: "add" })
+              .catch(() => undefined)
+          }
           addSource({
             mediaId,
             title,
-            type: "website" as WorkspaceSourceType,
+            type: inferredType,
             status: "processing",
-            url: trimmed
+            url: normalizedUrl
           })
           setQuickUrlValue("")
           messageApi.success(
@@ -601,7 +635,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
         setQuickUrlLoading(false)
       }
     },
-    [addSource, messageApi, t]
+    [addSource, messageApi, sources, t, workspaceTag]
   )
 
   const organizationIndex = React.useMemo(
@@ -709,25 +743,22 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
 
   const useVirtualizedSources =
     filteredSources.length > SOURCE_VIRTUALIZATION_THRESHOLD
-  const virtualStartIndex = useVirtualizedSources
-    ? Math.max(
-        0,
-        Math.floor(sourceListScrollTop / SOURCE_VIRTUAL_ROW_HEIGHT) -
-          SOURCE_VIRTUAL_OVERSCAN
-      )
-    : 0
-  const virtualEndIndex = useVirtualizedSources
-    ? Math.min(
-        filteredSources.length,
-        Math.ceil(
-          (sourceListScrollTop + sourceListViewportHeight) /
-            SOURCE_VIRTUAL_ROW_HEIGHT
-        ) + SOURCE_VIRTUAL_OVERSCAN
-      )
-    : filteredSources.length
-  const visibleSources = useVirtualizedSources
-    ? filteredSources.slice(virtualStartIndex, virtualEndIndex)
-    : filteredSources
+  const sourceRowVirtualizer = useVirtualizer({
+    count: useVirtualizedSources ? filteredSources.length : 0,
+    getScrollElement: () => sourceListContainerRef.current,
+    estimateSize: () => SOURCE_VIRTUAL_ROW_HEIGHT,
+    overscan: SOURCE_VIRTUAL_OVERSCAN,
+    initialRect: { width: 288, height: 420 },
+    getItemKey: (index) => filteredSources[index]?.id ?? index
+  })
+
+  const virtualRows = sourceRowVirtualizer.getVirtualItems()
+  // A newly opened pane may not have a measured viewport yet. Keep the
+  // requested row available for keyboard focus until measurement completes.
+  const focusId = sourceFocusTarget?.sourceId ?? highlightedSourceId
+  const pendingFocusIndex = virtualRows.length === 0 && focusId
+    ? filteredSources.findIndex((source) => source.id === focusId)
+    : -1
   const sourceFilterSummary = React.useMemo(
     () => buildSourceFilterSummary(sourceListViewState, t),
     [sourceListViewState, t]
@@ -1056,124 +1087,6 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     [workspaceId]
   )
 
-  React.useEffect(() => {
-    if (!previewSourceId || !previewSource) {
-      setSourcePreviewState((previous) => {
-        if (
-          previous.sourceId === null &&
-          !previous.loading &&
-          previous.error === null &&
-          previous.data === null
-        ) {
-          return previous
-        }
-        return {
-          sourceId: null,
-          loading: false,
-          error: null,
-          data: null
-        }
-      })
-      return
-    }
-
-    let cancelled = false
-    const controller = new AbortController()
-    let scope: Awaited<ReturnType<typeof loadServicePromptSnapshot>> | undefined
-    const activeSource = previewSource
-    const activeSourceId = previewSourceId
-    setSourcePreviewState({
-      sourceId: activeSourceId,
-      loading: true,
-      error: null,
-      data: null
-    })
-
-    const loadPreview = async () => {
-      if (typeof tldwClient.getWorkspaceSourcePreview !== "function") {
-        if (!cancelled) {
-          setSourcePreviewState({
-            sourceId: activeSourceId,
-            loading: false,
-            error: "Source preview API is unavailable.",
-            data: null
-          })
-        }
-        return
-      }
-
-      try {
-        if (activeSource?.statusDetails?.statusReason === "capture_unavailable")
-          throw new Error("Exact capture version unavailable");
-        if (activeSource?.webCapture)
-          scope = await loadServicePromptSnapshot([], {
-            signal: controller.signal
-          })
-        if (
-          cancelled ||
-          scope?.scopeSignal.aborted ||
-          scope?.scopeInvalidatedSignal.aborted
-        )
-          return
-        const data = await tldwClient.getWorkspaceSourcePreview(
-          workspaceId,
-          activeSourceId,
-          {
-            max_chars: SOURCE_PREVIEW_MAX_CHARS,
-            chunk_limit: SOURCE_PREVIEW_CHUNK_LIMIT,
-            ...(activeSource?.webCapture
-              ? { version_number: activeSource.webCapture.versionNumber }
-              : {})
-          },
-          scope
-            ? { requestScope: scope.requestScope, signal: scope.scopeSignal }
-            : undefined
-        )
-        if (
-          activeSource?.webCapture &&
-          data.document_version_number !== activeSource.webCapture.versionNumber
-        )
-          throw new Error("Exact capture version unavailable")
-        if (
-          !cancelled &&
-          !scope?.scopeSignal.aborted &&
-          !scope?.scopeInvalidatedSignal.aborted
-        ) {
-          setSourcePreviewState({
-            sourceId: activeSourceId,
-            loading: false,
-            error: null,
-            data
-          })
-        }
-      } catch (error) {
-        if (!cancelled) {
-          setSourcePreviewState({
-            sourceId: activeSourceId,
-            loading: false,
-            error:
-              error instanceof Error
-                ? error.message
-                : "Source preview could not load.",
-            data: null
-          })
-        }
-      }
-    }
-
-    void loadPreview()
-    return () => {
-      cancelled = true
-      controller.abort()
-      scope?.release()
-    }
-  }, [
-    previewReloadNonce,
-    previewSourceId,
-    workspaceId,
-    previewSource
-  ])
-
   const handleSelectAllToggle = React.useCallback((event: {
     target: { checked: boolean }
   }) => {
@@ -1236,6 +1149,75 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     [editingFolderName, renameSourceFolder]
   )
 
+  const handleStartFolderRename = React.useCallback(
+    (folderId: string, currentName: string) => {
+      setEditingFolderId(folderId)
+      setEditingFolderName(currentName)
+    },
+    []
+  )
+
+  const handleDeleteFolder = React.useCallback(
+    (folderId: string, folderName: string) => {
+      Modal.confirm({
+        title: t("playground:sources.deleteFolderTitle", "Delete folder?"),
+        content: t(
+          "playground:sources.deleteFolderContent",
+          'Delete "{{name}}"? Sources inside will remain in your workspace.',
+          { name: folderName }
+        ),
+        okText: t("common:delete", "Delete"),
+        okButtonProps: { danger: true },
+        cancelText: t("common:cancel", "Cancel"),
+        onOk: () => {
+          const storeState = useWorkspaceStore.getState() as unknown as {
+            deleteSourceFolder?: (id: string) => void
+          }
+          if (typeof storeState.deleteSourceFolder === "function") {
+            storeState.deleteSourceFolder(folderId)
+          } else {
+            useWorkspaceStore.setState((prev) => ({
+              sourceFolders: (prev.sourceFolders || []).filter((f) => f.id !== folderId),
+              sourceFolderMemberships: (prev.sourceFolderMemberships || []).filter(
+                (m) => m.folderId !== folderId
+              ),
+              selectedSourceFolderIds: (prev.selectedSourceFolderIds || []).filter(
+                (id) => id !== folderId
+              ),
+              activeFolderId: prev.activeFolderId === folderId ? null : prev.activeFolderId
+            }))
+          }
+        }
+      })
+    },
+    [t]
+  )
+
+  const handleExportSelectionBibtex = React.useCallback(() => {
+    const targetSources =
+      effectiveSelectedSourceIds.size > 0
+        ? sources.filter((s) => effectiveSelectedSourceIds.has(s.id))
+        : sources
+    if (targetSources.length === 0) return
+    const bibtex = buildWorkspaceBibtex(targetSources, {
+      workspaceTag: workspaceTag || undefined
+    })
+    const blob = new Blob([bibtex], { type: "application/x-bibtex;charset=utf-8" })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement("a")
+    link.href = url
+    link.download = createWorkspaceBibtexFilename(
+      useWorkspaceStore.getState().workspaceName || "workspace"
+    )
+    link.click()
+    URL.revokeObjectURL(url)
+    messageApi.success(
+      t("playground:sources.exportedBibtexCount", "Exported {{count}} BibTeX citation(s).", {
+        count: targetSources.length
+      })
+    )
+  }, [effectiveSelectedSourceIds, messageApi, sources, t, workspaceTag])
+
   const handleCancelFolderRename = React.useCallback(() => {
     setEditingFolderId(null)
     setEditingFolderName("")
@@ -1250,15 +1232,15 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
   const handleOpenPreview = React.useCallback(
     (sourceId: string, excerpt = "") => {
       setPreviewSourceId(sourceId)
-      setCitedExcerpt(excerpt)
+      setCitationExcerpt(excerpt ? { workspaceId, text: excerpt } : null)
       resetAnnotationEditor()
     },
-    [resetAnnotationEditor]
+    [resetAnnotationEditor, workspaceId]
   )
 
   const handleClosePreview = React.useCallback(() => {
     setPreviewSourceId(null)
-    setCitedExcerpt("")
+    setCitationExcerpt(null)
     setConfirmingRemovalSourceId(null)
     resetAnnotationEditor()
   }, [resetAnnotationEditor])
@@ -1525,29 +1507,6 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
   )
 
   React.useEffect(() => {
-    const container = sourceListContainerRef.current
-    if (!container) return
-
-    const syncViewportHeight = () => {
-      setSourceListViewportHeight(container.clientHeight || 420)
-    }
-
-    syncViewportHeight()
-
-    if (typeof ResizeObserver === "undefined") {
-      return
-    }
-
-    const observer = new ResizeObserver(() => {
-      syncViewportHeight()
-    })
-    observer.observe(container)
-    return () => {
-      observer.disconnect()
-    }
-  }, [filteredSources.length])
-
-  React.useEffect(() => {
     const targetSourceId = sourceFocusTarget?.sourceId
     if (!targetSourceId) return
 
@@ -1578,8 +1537,9 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
 
     const row = sourceItemRefs.current[targetSourceId]
     if (!row && useVirtualizedSources && sourceListContainerRef.current) {
-      sourceListContainerRef.current.scrollTop = index * SOURCE_VIRTUAL_ROW_HEIGHT
-      setSourceListScrollTop(sourceListContainerRef.current.scrollTop)
+      if (sourceListContainerRef.current.clientHeight > 0) {
+        sourceRowVirtualizer.scrollToIndex(index, { align: "center" })
+      }
       return
     }
 
@@ -1590,7 +1550,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
   }, [
     activeFolderSourceIds, clearSourceFocusTarget, filteredSources, patchSourceListViewState,
     setActiveFolder, setSourceSearchQuery, sourceFocusTarget, sourceListViewState,
-    sourceSearchQuery, sources, useVirtualizedSources, virtualStartIndex
+    sourceSearchQuery, sources, useVirtualizedSources, sourceRowVirtualizer, virtualRows
   ])
 
   React.useEffect(() => {
@@ -1777,9 +1737,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (confirmingRemovalSourceId === source.id) return
-                handleClosePreview()
-                removeSourceWithUndo(source)
+                setConfirmingRemovalSourceId(source.id)
               }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {
@@ -1789,7 +1747,9 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
               }}
               data-testid={`remove-source-${source.id}`}
               className="rounded p-1 text-text-muted transition hover:bg-error/10 hover:text-error focus-visible:ring-2 focus-visible:ring-focus [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
-              aria-label={t("common:remove", "Remove")}
+              aria-label={confirmingRemovalSourceId === source.id
+                ? t("playground:sources.confirmRemoveTitle", "Remove source?")
+                : t("common:remove", "Remove")}
             >
               <svg
                 className="h-3.5 w-3.5"
@@ -1867,15 +1827,16 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
         ref={(element) => {
           sourceItemRefs.current[source.id] = element
         }}
-        style={useVirtualizedSources ? { height: SOURCE_VIRTUAL_ROW_HEIGHT } : undefined}
-        draggable={canReorder}
+        draggable={isSelectable || isReady}
         onDragStart={(event) => {
-          if (!canReorder) {
+          if (!isSelectable && !isReady) {
             event.preventDefault()
             return
           }
-          setDraggedSourceId(source.id)
-          event.dataTransfer.effectAllowed = "copyMove"
+          if (canReorder) {
+            setDraggedSourceId(source.id)
+          }
+          event.dataTransfer.effectAllowed = canReorder ? "copyMove" : "copy"
           event.dataTransfer.setData(
             WORKSPACE_SOURCE_DRAG_TYPE,
             serializeWorkspaceSourceDragPayload({
@@ -2046,6 +2007,9 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
             </button>
           </Tooltip>
         )}
+        <Tooltip title={selectionOrigin === "folder"
+          ? t("playground:sources.folderSelectedCheckboxHint", "Included by a selected folder — deselect the folder to change selection")
+          : undefined}>
         <div data-testid={`source-checkbox-hitarea-${source.id}`} className="shrink-0">
           <Checkbox
             className="shrink-0 justify-center [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
@@ -2053,7 +2017,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
               title: source.title
             })}
             checked={isSelected}
-            disabled={!isSelectable}
+            disabled={!isSelectable || selectionOrigin === "folder"}
             onChange={() => {
               if (selectionOrigin === "folder") {
                 return
@@ -2062,6 +2026,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
             }}
           />
         </div>
+        </Tooltip>
       </div>
     )
   }
@@ -2143,9 +2108,6 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
       <div
         data-testid="sources-list-region"
         ref={sourceListContainerRef}
-        onScroll={(event) =>
-          setSourceListScrollTop(event.currentTarget.scrollTop)
-        }
         className="custom-scrollbar min-h-0 overflow-y-auto"
       >
         {filteredSources.length === 0 ? (
@@ -2204,23 +2166,38 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
         ) : useVirtualizedSources ? (
           <div
             data-testid="sources-virtualized-list"
+            className="p-2"
             style={{
-              height: filteredSources.length * SOURCE_VIRTUAL_ROW_HEIGHT,
+              height: sourceRowVirtualizer.getTotalSize(),
               position: "relative"
             }}
           >
-            <div
-              className="px-2"
-              style={{
-                transform: `translateY(${virtualStartIndex * SOURCE_VIRTUAL_ROW_HEIGHT}px)`
-              }}
-            >
-              {visibleSources.map((source) => renderSourceRow(source))}
-            </div>
+            {pendingFocusIndex >= 0 && renderSourceRow(filteredSources[pendingFocusIndex])}
+            {virtualRows.map((virtualRow) => {
+              const source = filteredSources[virtualRow.index]
+              if (!source) return null
+              return (
+                <div
+                  key={virtualRow.key}
+                  data-index={virtualRow.index}
+                  ref={sourceRowVirtualizer.measureElement}
+                  className="pb-1"
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 8,
+                    right: 8,
+                    transform: `translateY(${virtualRow.start}px)`
+                  }}
+                >
+                  {renderSourceRow(source)}
+                </div>
+              )
+            })}
           </div>
         ) : (
           <div className="space-y-1 p-2">
-            {visibleSources.map((source) => renderSourceRow(source))}
+            {filteredSources.map((source) => renderSourceRow(source))}
           </div>
         )}
       </div>
@@ -2465,6 +2442,8 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
             editingFolderId={editingFolderId}
             editingFolderName={editingFolderName}
             onEditingFolderNameChange={setEditingFolderName}
+            onStartFolderRename={handleStartFolderRename}
+            onDeleteFolder={handleDeleteFolder}
             onCommitFolderRename={handleCommitFolderRename}
             onCancelFolderRename={handleCancelFolderRename}
             onFocusFolder={setActiveFolder}
@@ -2472,6 +2451,45 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
           />
         </div>
       </div>
+
+      {/* Footer with source count, selection-aware BibTeX export & Deep Research launch */}
+      {sources.length > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-3 py-2 text-xs text-text-muted">
+          <span>
+            {effectiveSelectedCount > 0
+              ? t("playground:sources.selectedOfTotal", "{{selected}}/{{total}} selected", {
+                  selected: effectiveSelectedCount,
+                  total: sources.length
+                })
+              : null}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="sources-export-bibtex"
+              onClick={handleExportSelectionBibtex}
+              className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted transition hover:bg-surface2 hover:text-text"
+              title={t(
+                "playground:sources.exportBibtexTooltip",
+                "Export selected sources (or all sources) as BibTeX"
+              )}
+            >
+              <Download className="h-3 w-3" aria-hidden="true" />
+              BibTeX
+            </button>
+            {workspaceId && (
+              <Link
+                to={`/research?from=research-workspace&source_workspace_id=${encodeURIComponent(workspaceId)}`}
+                data-testid="sources-launch-deep-research"
+                className="inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary transition hover:bg-primary/15"
+              >
+                <Microscope className="h-3 w-3" aria-hidden="true" />
+                {t("playground:sources.deepResearch", "Deep Research")}
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Source status details modal */}
       <Modal
@@ -2702,100 +2720,26 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
           })()}
       </Modal>
 
-      {/* Source preview modal */}
-      <Modal
-        open={Boolean(previewSource)}
+      <SourcesPanePreview
+        workspaceId={rawWorkspaceId ?? null}
+        source={previewSource}
+        onClose={handleClosePreview}
         title={t(
           "playground:sources.previewModalTitle",
           "Source preview and annotations"
         )}
-        onCancel={handleClosePreview}
-        footer={null}
-        width={680}
+        statusGuardrailsEnabled={statusGuardrailsEnabled}
+        readyStateLabel={readyStateLabel}
       >
-        {previewSource &&
-          (() => {
-            const previewStatus = statusGuardrailsEnabled
-              ? previewSource.status || "ready"
-              : "ready"
-            const previewStatusLabel =
-              previewStatus === "processing"
-                ? t("playground:sources.statusProcessing", "Processing")
-                : previewStatus === "error"
-                  ? t("playground:sources.statusErrorShort", "Error")
-                  : t("playground:sources.statusReady", readyStateLabel)
-            const previewData =
-              sourcePreviewState.sourceId === previewSource.id
-                ? sourcePreviewState.data
-                : null
-            const previewLoading =
-              sourcePreviewState.sourceId === previewSource.id &&
-              sourcePreviewState.loading
-            const previewError =
-              sourcePreviewState.sourceId === previewSource.id
-                ? sourcePreviewState.error
-                : null
-            const sourcePreviewSnippets =
-              previewData?.snippets?.filter(
-                (snippet) => snippet.kind === "chunk" && snippet.text?.trim()
-              ) ||
-              []
-            const previewTotalChars = previewData?.text_total_chars
-            const previewTruncated = Boolean(previewData?.text_truncated)
-            const formattedPreviewTotalChars =
-              typeof previewTotalChars === "number"
-                ? previewTotalChars.toLocaleString()
-                : null
-            const formattedPreviewShownChars = previewData?.text_preview
-              ? previewData.text_preview.length.toLocaleString()
-              : null
-            const previewCharacterSummary =
-              formattedPreviewTotalChars && previewTruncated
-                ? t(
-                    "playground:sources.previewTruncatedSummary",
-                    "Showing first {{shown}} of {{total}} characters.",
-                    {
-                      shown: formattedPreviewShownChars,
-                      total: formattedPreviewTotalChars
-                    }
-                  )
-                : formattedPreviewTotalChars
-                  ? t(
-                      "playground:sources.previewFullSummary",
-                      "Showing {{total}} characters.",
-                      {
-                        total: formattedPreviewTotalChars
-                      }
-                    )
-                  : null
-            const previewSafeUrl = safeExternalUrl(previewSource.url)
-
-            return (
-          <div className="space-y-4">
+        {previewSource && (
+          <>
             <div className="rounded border border-border bg-surface2/40 p-3">
-              <p className="text-sm font-semibold text-text">{previewSource.title}</p>
-              <p className="text-xs capitalize text-text-muted">
-                {previewSource.type} / {previewStatusLabel}
-              </p>
-              <p className="mt-1 text-xs text-text-muted">
+              <p className="text-xs text-text-muted">
                 {SOURCE_REVIEW_BADGES[previewSource.reviewState ?? "unset"].label}
               </p>
               {renderSourceDetails(previewSource)}
-              {previewSafeUrl && (
-                <a
-                  href={previewSafeUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-1 inline-block break-all text-xs text-primary hover:underline"
-                >
-                  {previewSafeUrl}
-                </a>
-              )}
-            </div>
-
-            <div className="rounded border border-border bg-surface/50 p-3">
               {citedExcerpt.trim() && (
-                <section className="mb-4">
+                <section className="mt-3">
                   <h3 className="mb-1 text-xs font-semibold text-text-muted">
                     {t("playground:sources.citedPassage", "Cited passage")}
                   </h3>
@@ -2803,108 +2747,6 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
                     {citedExcerpt}
                   </blockquote>
                 </section>
-              )}
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold uppercase text-text-muted">
-                  {t("playground:sources.capturedContent", "Captured content")}
-                </p>
-                {previewData?.readiness?.citation_ready && (
-                  <span className="rounded bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
-                    {t("playground:sources.citationReady", "Citation ready")}
-                  </span>
-                )}
-              </div>
-              {previewLoading ? (
-                <div className="flex items-center gap-2 text-sm text-text-muted">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  {t(
-                    "playground:sources.previewLoading",
-                    "Loading captured content..."
-                  )}
-                </div>
-              ) : previewError ? (
-                <div className="space-y-2">
-                  <div className="flex items-start gap-2 text-sm text-warning">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span>
-                      {t(
-                        "playground:sources.previewLoadError",
-                        "Source preview could not load."
-                      )}
-                    </span>
-                  </div>
-                  <p className="break-words rounded border border-border bg-surface2/40 p-2 font-mono text-xs text-warning">
-                    {previewError}
-                  </p>
-                  <Button
-                    size="small"
-                    icon={<RefreshCw className="h-3.5 w-3.5" />}
-                    onClick={() => setPreviewReloadNonce((value) => value + 1)}
-                  >
-                    {t("playground:sources.retryPreview", "Retry preview")}
-                  </Button>
-                </div>
-              ) : previewData?.content_available && previewData.text_preview ? (
-                <div className="space-y-2">
-                  <p className="max-h-52 overflow-y-auto whitespace-pre-wrap rounded border border-border bg-surface2/40 p-2 text-sm leading-6 text-text">
-                    {previewData.text_preview}
-                  </p>
-                  {previewCharacterSummary && (
-                    <p className="text-xs text-text-muted">
-                      {previewCharacterSummary}
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <p className="rounded border border-border bg-surface2/40 p-2 text-sm text-text-muted">
-                  {describePreviewUnavailable(previewData, t)}
-                </p>
-              )}
-            </div>
-
-            <div className="rounded border border-border bg-surface/50 p-3">
-              <p className="mb-2 text-xs font-semibold uppercase text-text-muted">
-                {t("playground:sources.evidenceSnippets", "Evidence snippets")}
-              </p>
-              {sourcePreviewSnippets.length === 0 ? (
-                <p className="text-xs text-text-muted">
-                  {t(
-                    "playground:sources.noEvidenceSnippets",
-                    "No chunk evidence is available yet."
-                  )}
-                </p>
-              ) : (
-                <div className="max-h-48 space-y-2 overflow-y-auto pr-1">
-                  {sourcePreviewSnippets.map((snippet) => (
-                    <div
-                      key={snippet.id}
-                      className="rounded border border-border bg-surface2/40 p-2"
-                    >
-                      <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-text-muted">
-                        <span>
-                          {snippet.kind === "chunk"
-                            ? t("playground:sources.chunkLabel", "Chunk")
-                            : t(
-                                "playground:sources.contentExcerptLabel",
-                                "Content excerpt"
-                              )}
-                          {typeof snippet.chunk_index === "number"
-                            ? ` ${snippet.chunk_index}`
-                            : ""}
-                        </span>
-                        {typeof snippet.start_char === "number" &&
-                          typeof snippet.end_char === "number" && (
-                            <span>
-                              {snippet.start_char}-{snippet.end_char}
-                            </span>
-                          )}
-                      </div>
-                      <p className="whitespace-pre-wrap text-sm text-text">
-                        {snippet.text}
-                      </p>
-                    </div>
-                  ))}
-                </div>
               )}
             </div>
 
@@ -3014,10 +2856,9 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
                 ))
               )}
             </div>
-          </div>
-            )
-          })()}
-      </Modal>
+          </>
+        )}
+      </SourcesPanePreview>
 
       <AddSourceModal researchWorkspaceCapabilities={researchWorkspaceCapabilities} />
     </div>

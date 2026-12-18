@@ -5,9 +5,10 @@ import type {
   AudioStudioGenerationCreateRequest,
   AudioStudioRenderCreateRequest,
   AudioStudioExportCreateRequest,
+  QueueReadyExportRequest,
 } from '@/services/audio-studio';
 import { useAudioStudioSession } from '@/components/Option/AudioStudio/AudioStudioSession';
-import { admitAudioStudioJob } from '@/components/Option/AudioStudio/audioStudioAdmission';
+import { admitAudioStudioJob, readyExportIntentKey } from '@/components/Option/AudioStudio/audioStudioAdmission';
 import { useAudioStudioStore } from '@/store/audio-studio';
 import { audioStudioProjectQueryKeys } from '@/hooks/useAudioStudioProjects';
 
@@ -32,7 +33,9 @@ const useAudioStudioAdmission = <T extends AudioStudioAdmissionBody>(
       );
     },
     onSettled: () => {
-      void client.invalidateQueries({ queryKey: audioStudioProjectQueryKeys.all });
+      void client.invalidateQueries({ queryKey: kind === 'ready_export'
+        ? [...audioStudioProjectQueryKeys.all, 'jobs', projectId]
+        : audioStudioProjectQueryKeys.all });
     },
   });
 };
@@ -42,9 +45,11 @@ export const useCreateAudioStudioRender = (projectId: string | null) =>
   useAudioStudioAdmission<AudioStudioRenderCreateRequest>('render', projectId);
 export const useCreateAudioStudioExport = (projectId: string | null) =>
   useAudioStudioAdmission<AudioStudioExportCreateRequest>('export', projectId);
-export const useRetryAudioStudioAdmission = (projectId: string | null) => {
+export const useCreateReadyExport = (projectId: string) =>
+  useAudioStudioAdmission<QueueReadyExportRequest>('ready_export', projectId);
+export const useRetryAudioStudioAdmission = (projectId: string | null, readyExport = false) => {
   const intent = useAudioStudioStore((state) =>
-    projectId ? state.jobIntents[projectId] : undefined,
+    projectId ? state.jobIntents[readyExport ? readyExportIntentKey(projectId) : projectId] : undefined,
   );
   const mutation = useAudioStudioAdmission(intent?.kind ?? 'generation', projectId, true);
   return { ...mutation, intent };

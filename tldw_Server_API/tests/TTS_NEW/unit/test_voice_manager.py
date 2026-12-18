@@ -6,6 +6,8 @@ executables by patching the internal duration/processing helpers.
 """
 
 import asyncio
+import io
+import wave
 from datetime import datetime
 from pathlib import Path
 from typing import List
@@ -98,17 +100,18 @@ async def test_upload_and_delete_voice_happy_path(tmp_path, monkeypatch):
         reqs = PROVIDER_REQUIREMENTS.get("vibevoice", {})
         return float(reqs.get("duration", {}).get("min", 3.0)) + 0.5
 
-    async def fake_process_for_provider(input_path: Path, output_path: Path, provider: str) -> Path:  # type: ignore[override]
-        output_path = output_path.with_suffix(".wav")
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_bytes(input_path.read_bytes())
-        return output_path
-
+    # Storage quota has its own integration suite. This unit test does not
+    # provision an AuthNZ account, but it tracks the complete file lifecycle.
+    storage = AsyncMock()
+    storage.register_generated_file.return_value = {"id": 12}
+    monkeypatch.setattr(voice_manager_module, "get_storage_service", AsyncMock(return_value=storage))
     monkeypatch.setattr(manager, "_get_audio_duration", fake_duration, raising=False)
-    monkeypatch.setattr(manager, "_process_for_provider", fake_process_for_provider, raising=False)
 
-    # Build a small WAV-like payload; provider is vibevoice
-    file_bytes = b"RIFF" + b"\x00" * 1000
+    data = io.BytesIO()
+    with wave.open(data, "wb") as output:
+        output.setparams((1, 2, 22050, 0, "NONE", ""))
+        output.writeframes(bytes(44100))
+    file_bytes = data.getvalue()
     request = VoiceUploadRequest(name="test-voice", description="unit test", provider="vibevoice")
 
     # Upload
@@ -124,9 +127,15 @@ async def test_upload_and_delete_voice_happy_path(tmp_path, monkeypatch):
     assert resp.warnings == []
     assert Path(resp.file_path).exists()
 
+    storage.register_generated_file.assert_awaited_once()
+    registered_path = storage.register_generated_file.await_args.kwargs["storage_path"]
+    storage.get_generated_files_repo.return_value.list_files.return_value = (
+        [{"id": 12, "storage_path": registered_path}], 1
+    )
     # Delete and ensure files are removed
     deleted = await manager.delete_voice(user_id=1, voice_id=resp.voice_id)
     assert deleted
+    storage.unregister_generated_file.assert_awaited_once_with(12, hard_delete=True)
 
     voices_root = manager.get_user_voices_path(1)
     processed_dir = voices_root / "processed"
@@ -679,14 +688,13 @@ async def test_persistent_registry_shared_across_manager_instances(tmp_path, mon
         request=request,
     )
 
-    # Simulate warm snapshot state so manager_b should read from the persistent DB
-    # without forcing a filesystem scan.
-    manager_b._registry_snapshots[77] = manager_b._get_processed_snapshot(77)
-
-    async def _fail_scan(_user_id: int):
+    # A cold manager should read the one keyed row without listing or decoding.
+    async def _fail_scan(*_args):
         raise AssertionError("filesystem scan should not run")
 
-    monkeypatch.setattr(manager_b, "_scan_user_voices", _fail_scan, raising=False)
+    monkeypatch.setattr(manager_b, "_list_persisted_voices", _fail_scan)
+    monkeypatch.setattr(manager_b, "_get_audio_duration", _fail_scan)
+    monkeypatch.setattr(manager_b, "_recordings", _fail_scan)
 
     resolved = await manager_b.get_voice(user_id=77, voice_id=upload.voice_id)
     assert resolved is not None
@@ -736,7 +744,6 @@ async def test_sync_prunes_stale_persisted_voice_records(tmp_path, monkeypatch):
         file_hash="hash",
     )
     await manager._upsert_persisted_voice(user_id=55, voice=stale_voice)
-    manager._registry_snapshots[55] = manager._get_processed_snapshot(55)
 
     voices = await manager.list_user_voices(user_id=55)
     assert voices == []

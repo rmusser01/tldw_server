@@ -2,44 +2,16 @@ import pytest
 from fastapi.testclient import TestClient
 
 
-class _StubDB:
-    def __init__(self):
-        self.client_id = "test-client"
-        self._next_opt_id = 100
-        self.created_optimizations = 0
-
-    def get_prompt_with_project(self, prompt_id: int, include_deleted: bool = False):
-        # Always return a fake project association for the provided prompt
-        return {"id": prompt_id, "project_id": 123, "project_user_id": "1"}
-
-    def get_test_cases_by_ids(self, test_case_ids: list[int]):
-        return [
-            {"id": test_case_id, "project_id": 123, "deleted": False}
-            for test_case_id in test_case_ids
-        ]
-
-    def create_optimization(self, **kwargs):
-        self.created_optimizations += 1
-        oid = self._next_opt_id
-        self._next_opt_id += 1
-        return {"id": oid, "uuid": f"optimization-{oid}", **kwargs}
-
-    def update_optimization(self, optimization_id: int, updates: dict):
-        return {
-            "id": optimization_id,
-            "uuid": f"optimization-{optimization_id}",
-            **updates,
-        }
-
-
 @pytest.fixture
-def override_db_dependency(app, monkeypatch):
+def override_db_dependency(app, monkeypatch, isolated_db):
     from tldw_Server_API.app.api.v1.API_Deps import prompt_studio_deps as deps
-    from tldw_Server_API.app.api.v1.endpoints.prompt_studio import (
-        prompt_studio_optimization as pso,
-    )
 
-    db = _StubDB()
+    db = isolated_db
+    project = db.create_project("Comparison", user_id="1")
+    prompt = db.create_prompt(project["id"], "Review", user_prompt="Review {{q}}")
+    cases = [db.create_test_case(project["id"], name=str(i), inputs={"q": str(i)},
+                                 expected_outputs={"response": "reviewed"}) for i in range(4)]
+
 
     async def _override_db():
         return db
@@ -52,13 +24,14 @@ def override_db_dependency(app, monkeypatch):
 
     monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_write_access", _ok, raising=True)
 
-    yield db
+    yield db, project["id"], prompt["id"], [case["id"] for case in cases]
     app.dependency_overrides.pop(deps.get_prompt_studio_db, None)
 
 
 def test_compare_strategies_propagates_request_id_for_each_job(app, monkeypatch, override_db_dependency):
 
 
+    db, project_id, prompt_id, case_ids = override_db_dependency
     captured_payloads = []
 
     # Patch Prompt Studio Jobs adapter to capture each payload
@@ -76,6 +49,7 @@ def test_compare_strategies_propagates_request_id_for_each_job(app, monkeypatch,
         max_retries=3,
         request_id=None,
         trace_id=None,
+        idempotency_key=None,
     ):
         captured_payloads.append(payload)
         return {"id": 9000 + len(captured_payloads), "status": "queued"}
@@ -87,8 +61,8 @@ def test_compare_strategies_propagates_request_id_for_each_job(app, monkeypatch,
     r = client.post(
         "/api/v1/prompt-studio/optimizations/compare-strategies",
         json={
-            "prompt_id": 1,
-            "test_case_ids": [1, 2],
+            "prompt_id": prompt_id,
+            "test_case_ids": case_ids,
             "strategies": strategies,
             "model_configuration": {
                 "provider": "openai",
@@ -104,15 +78,14 @@ def test_compare_strategies_propagates_request_id_for_each_job(app, monkeypatch,
     assert len(captured_payloads) == len(strategies)
     assert all(p.get("request_id") == "req-ps-compare-001" for p in captured_payloads)
     assert [p.get("optimization_uuid") for p in captured_payloads] == [
-        "optimization-100",
-        "optimization-101",
-        "optimization-102",
+        db.get_optimization(i)["uuid"] for i in r.json()["data"]["optimization_ids"]
     ]
 
 
 def test_compare_strategies_mixed_case_request_id_header(app, monkeypatch, override_db_dependency):
 
 
+    db, project_id, prompt_id, case_ids = override_db_dependency
     captured_payloads = []
 
     from tldw_Server_API.app.core.Prompt_Management.prompt_studio import jobs_adapter as ps_jobs
@@ -129,6 +102,7 @@ def test_compare_strategies_mixed_case_request_id_header(app, monkeypatch, overr
         max_retries=3,
         request_id=None,
         trace_id=None,
+        idempotency_key=None,
     ):
         captured_payloads.append(payload)
         return {"id": 8000 + len(captured_payloads), "status": "queued"}
@@ -139,8 +113,8 @@ def test_compare_strategies_mixed_case_request_id_header(app, monkeypatch, overr
     r = client.post(
         "/api/v1/prompt-studio/optimizations/compare-strategies",
         json={
-            "prompt_id": 1,
-            "test_case_ids": [3, 4],
+            "prompt_id": prompt_id,
+            "test_case_ids": case_ids[-2:],
             "strategies": ["iterative", "mipro"],
             "model_configuration": {
                 "provider": "openai",
@@ -165,6 +139,7 @@ def test_compare_rejects_unsupported_strategy_before_side_effects(
     monkeypatch,
     override_db_dependency,
 ):
+    db, project_id, prompt_id, case_ids = override_db_dependency
     captured_payloads = []
 
     from tldw_Server_API.app.core.Prompt_Management.prompt_studio import jobs_adapter as ps_jobs
@@ -184,13 +159,13 @@ def test_compare_rejects_unsupported_strategy_before_side_effects(
     response = client.post(
         "/api/v1/prompt-studio/optimizations/compare-strategies",
         json={
-            "prompt_id": 1,
-            "test_case_ids": [1],
+            "prompt_id": prompt_id,
+            "test_case_ids": case_ids[:1],
             "strategies": ["iterative", "quantum_search"],
         },
         headers={"X-API-KEY": "test-api-key-12345"},
     )
 
     assert response.status_code == 422
-    assert override_db_dependency.created_optimizations == 0
+    assert db.list_optimizations(project_id=project_id)["pagination"]["total"] == 0
     assert captured_payloads == []

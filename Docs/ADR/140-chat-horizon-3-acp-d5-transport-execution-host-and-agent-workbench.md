@@ -4,7 +4,7 @@
 **Date:** 2026-12-05
 **Backfilled from:** not backfilled
 **Decision owner:** User approval of Horizon 3 Implementation Plan (`TASK-16009`–`TASK-16017`)
-**Related task:** [TASK-16009](../../backlog/tasks/task-16009%20-%20Horizon-3.0-Draft-ADR-140-H3-Spec-and-fix-workspace-instructions-RLS-ADR-050-close-fence.md)
+**Related task:** [TASK-16009](https://github.com/rmusser01/tldw_server/blob/dev/backlog/tasks/task-16009%20-%20Horizon-3.0-Draft-ADR-121-H3-Spec-and-fix-workspace-instructions-RLS-ADR-050-close-fence.md)
 **Related spec/plan:** `Docs/Design/2026-12-05-chat-horizon-3-agentic-workbench-workspaces-fleets-spec.md`, `Docs/Design/2026-09-16-chatbook-chat-parity-review-closure.md` (`D3`, `D5`, `D6`), `Docs/ADR/016-acp-session-and-orchestration-persistence.md`, `Docs/ADR/050-native-chat-fork-storage-lifecycle.md`, `Docs/ADR/151-webui-chat-workbench-consolidation-and-offline-shell.md`
 
 ## Decision

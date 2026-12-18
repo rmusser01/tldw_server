@@ -1,7 +1,8 @@
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
+import { speakBrowserUtterance } from "@/services/browser-speech"
 import React, { Suspense, useState, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
-import { Link } from "react-router-dom"
+import { SafeRouterLink as Link } from "../SafeRouterLink"
 import {
   Headphones,
   Video,
@@ -19,23 +20,27 @@ import {
   CheckCircle,
   XCircle,
   Eye,
+  History,
   Download,
   RefreshCw,
   Square,
   MessageCircle,
   Microscope,
   StickyNote,
+  Plus,
   Briefcase,
   Pencil,
   Trash2,
   ChevronDown,
   ChevronUp,
   Settings2,
-  Plus,
-  PanelRightClose
+  PanelRightClose,
+  ExternalLink,
+  ShieldCheck
 } from "lucide-react"
 import {
   Button,
+  Empty,
   Tooltip,
   Input,
   Modal,
@@ -47,8 +52,9 @@ import {
 } from "antd"
 import { useMobile } from "@/hooks/useMediaQuery"
 import { persistWorkspaceArtifact, hasCanonicalArtifactWorkspace } from "@/services/workspace-artifact-persistence"
+import { canEditStudioProject } from "@/services/workspace-artifact-project"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
-import { hasWorkspaceArtifactOrigin, sameWorkspaceArtifactPayload, workspaceArtifactDraftPayload } from "@/store/workspace-artifact-codec"
+import { canViewStudioHistory, getStoredWorkspaceFileRef, hasWorkspaceArtifactOrigin, sameWorkspaceArtifactPayload, workspaceArtifactDraftPayload } from "@/store/workspace-artifact-codec"
 import { hasResearchWorkspaceMigrationTombstone, useWorkspaceStore } from "@/store/workspace"
 import type { AudioTtsProvider } from "@/types/workspace"
 import { OUTPUT_TYPES } from "@/types/workspace"
@@ -128,7 +134,9 @@ export { estimateGenerationSeconds, estimateGenerationTokens, estimateGeneration
 // ─────────────────────────────────────────────────────────────────────────────
 
 // Icon mapping for artifact types
-const StoredAudioArtifactViewer = React.lazy(() => import("./StoredAudioArtifactViewer"))
+const StoredMediaArtifactViewer = React.lazy(() => import("./StoredAudioArtifactViewer"))
+const StudioProjectEditor = React.lazy(() => import("./StudioProjectEditor"))
+const StudioHistoryDialog = React.lazy(() => import("./StudioHistoryDialog"))
 
 const ARTIFACT_TYPE_ICONS: Record<ArtifactType, React.ElementType> = {
   audio_overview: Headphones,
@@ -680,7 +688,7 @@ const BrowserSpeechArtifactViewer: React.FC<BrowserSpeechArtifactViewerProps> = 
     utterance.onend = () => setSpeechState("idle")
     utterance.onerror = () => setSpeechState("idle")
     utteranceRef.current = utterance
-    synthesis.speak(utterance)
+    speakBrowserUtterance(synthesis, utterance)
     setSpeechState("speaking")
   }
 
@@ -757,7 +765,54 @@ const BrowserSpeechArtifactViewer: React.FC<BrowserSpeechArtifactViewerProps> = 
   )
 }
 
-const renderQuickNotesSection = (onCollapse: () => void) => (
+const getArtifactOutboundToolLink = (
+  artifact: GeneratedArtifact
+): { label: string; to: string } | null => {
+  const data = (artifact.data || {}) as Record<string, unknown>
+  switch (artifact.type) {
+    case "flashcards": {
+      const deckId = data.deckId ?? data.deck_id
+      return {
+        label: "Study in Flashcards",
+        to: deckId
+          ? `/flashcards?tab=review&deck_id=${encodeURIComponent(String(deckId))}&include_workspace_items=1`
+          : "/flashcards?tab=review&include_workspace_items=1"
+      }
+    }
+    case "quiz":
+      return { label: "Open in Quiz", to: "/quiz" }
+    case "slides": {
+      const presentationId = data.presentationId ?? data.presentation_id
+      return {
+        label: "Open in Presentation Studio",
+        to: presentationId
+          ? `/presentation-studio?presentationId=${encodeURIComponent(String(presentationId))}`
+          : "/presentation-studio"
+      }
+    }
+    case "audio_overview":
+      return { label: "Open in Audio Studio", to: "/audio-studio" }
+    case "data_table":
+      return { label: "Open in Data Tables", to: "/data-tables" }
+    default:
+      return null
+  }
+}
+
+const isArtifactClaimChecked = (artifact: GeneratedArtifact): boolean => {
+  const data = (artifact.data || {}) as Record<string, unknown>
+  return Boolean(
+    data.claimVerification ||
+      data.claim_verification ||
+      artifact.producerMetadata?.claimsVerificationVerdict ||
+      artifact.producerMetadata?.claimsVerificationProvider
+  )
+}
+
+const renderQuickNotesSection = (
+  serverWorkspaceId?: string | null,
+  noteWriteWorkspaceId?: string | null
+) => (
   <Suspense
     fallback={
       <div className="flex min-h-[220px] flex-1 items-center justify-center border-t border-border px-4 py-3 text-sm text-text-muted">
@@ -765,7 +820,7 @@ const renderQuickNotesSection = (onCollapse: () => void) => (
       </div>
     }
   >
-    <QuickNotesSection onCollapse={onCollapse} />
+    <QuickNotesSection serverWorkspaceId={serverWorkspaceId} noteWriteWorkspaceId={noteWriteWorkspaceId} />
   </Suspense>
 )
 
@@ -774,6 +829,8 @@ const renderQuickNotesSection = (onCollapse: () => void) => (
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface StudioPaneProps {
+  serverWorkspaceId?: string | null
+  noteWriteWorkspaceId?: string | null
   /** Callback to hide/collapse the pane */
   onHide?: () => void
   /** Callback to focus or open the workspace Sources pane/tab */
@@ -790,6 +847,7 @@ interface StudioPaneProps {
  * StudioPane - Right pane for generating outputs
  */
 export const StudioPane: React.FC<StudioPaneProps> = ({
+  serverWorkspaceId, noteWriteWorkspaceId,
   onHide,
   onRequestSources,
   researchWorkspaceCapabilities,
@@ -881,7 +939,6 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   const [studioOptionsExpanded, setStudioOptionsExpanded] = useState(false)
   const [studioExpanded, setStudioExpanded] = useState(false)
   const [outputsExpanded, setOutputsExpanded] = useState(true)
-  const [notesExpanded, setNotesExpanded] = useState(false)
   const outputListContainerRef = useRef<HTMLDivElement | null>(null)
   const [outputListScrollTop, setOutputListScrollTop] = useState(0)
   const [outputListViewportHeight, setOutputListViewportHeight] = useState(320)
@@ -921,7 +978,6 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   )
   const hasSelectedSources = selectedMediaIds.length > 0
   const hasSelectedSourceIntent = effectiveSelectedSources.length > 0
-  const createOutputExpanded = studioExpanded && hasSelectedSourceIntent
   const selectedMediaCount = selectedMediaIds.length
   const selectedReadySourceCount = effectiveSelectedSources.filter(
     (source) => getStudioWorkspaceSourceStatus(source) === "ready"
@@ -1412,12 +1468,13 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
 
   // ── Side effects ──
 
+  const [studioSectionTab, setStudioSectionTab] = useState<"outputs" | "notes">("outputs")
+  const [outputFilterQuery, setOutputFilterQuery] = useState("")
+
   useEffect(() => {
     if (!noteFocusTarget) return
-    if (!notesExpanded) {
-      setNotesExpanded(true)
-    }
-  }, [noteFocusTarget, notesExpanded])
+    setStudioSectionTab("notes")
+  }, [noteFocusTarget])
 
   useEffect(() => {
     const container = outputListContainerRef.current
@@ -1464,6 +1521,13 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   }, [generatedArtifacts.length, outputListViewportHeight, useVirtualizedOutputs])
 
   const openEditors = useRef(new Set<() => void>())
+  const [outputEditor, setOutputEditor] = useState<{
+    mode: "project" | "history"
+    workspaceId: string
+    artifact: GeneratedArtifact | null
+    isCurrent: () => boolean
+    onClose: () => void
+  } | null>(null)
   useEffect(() => () => {
     for (const close of [...openEditors.current]) close()
   }, [workspaceId])
@@ -1482,6 +1546,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     })
     return {
       isCurrent: () => open && useWorkspaceStore.getState().workspaceId === workspaceId,
+      close,
       afterClose: retire,
       attach: (modal: { destroy: () => void }) => {
         destroy = () => modal.destroy()
@@ -1489,6 +1554,20 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
         else destroy()
       },
     }
+  }
+
+  const openOutputEditor = (mode: "project" | "history", artifact: GeneratedArtifact | null) => {
+    if (!workspaceId || outputEditor) return
+    const guard = createEditorGuard()
+    setOutputEditor({ mode, workspaceId, artifact, isCurrent: guard.isCurrent, onClose: guard.close })
+    // React can batch a switch away and back into one render.
+    const stopWorkspace = useWorkspaceStore.subscribe(() => {
+      if (!guard.isCurrent()) guard.close()
+    })
+    guard.attach({ destroy: () => {
+      stopWorkspace()
+      setOutputEditor(null)
+    } })
   }
 
   const saveEditedArtifact = async (
@@ -1532,8 +1611,10 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
 
   // ── View artifact handler ──
 
-  const openArtifactViewer = (config: Parameters<typeof artifactModal.info>[0]) => {
-    const viewer = createEditorGuard()
+  const openArtifactViewer = (
+    config: Parameters<typeof artifactModal.info>[0],
+    viewer = createEditorGuard()
+  ) => {
     try {
       const modal = artifactModal.info({ ...config, afterClose: viewer.afterClose })
       viewer.attach(modal)
@@ -1547,17 +1628,19 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     const responsiveModalProps = (desktopWidth: number) =>
       getResponsiveArtifactModalProps(isMobile, desktopWidth)
 
-    if (artifact.type === "audio_overview" && artifact.audioFormat !== "browser" &&
-        (!artifact.audioUrl || artifact.exportRefs?.some(ref => ref.sourceType === "storage_file"))) {
+    const syncedMedia = artifact.versionMetadata?.studioFile !== undefined &&
+      ["audio_overview", "video_overview", "infographic"].includes(artifact.type)
+    if (syncedMedia || (artifact.type === "audio_overview" && artifact.audioFormat !== "browser" &&
+        (!artifact.audioUrl || artifact.exportRefs?.some(ref => ref.sourceType === "storage_file")))) {
       const viewer = createEditorGuard()
       try {
         const modal = artifactModal.info({
           title: artifact.title,
           content: renderArtifactModalContent(
-            <StoredAudioArtifactViewer artifact={artifact} workspaceId={workspaceId ?? ""} isCurrent={viewer.isCurrent} />,
+            <StoredMediaArtifactViewer artifact={artifact} workspaceId={workspaceId ?? ""} isCurrent={viewer.isCurrent} />,
             t("playground:studio.loadingOutputViewer", "Loading output viewer...")
           ),
-          ...responsiveModalProps(560),
+          ...responsiveModalProps(artifact.type === "audio_overview" ? 560 : 960),
           afterClose: viewer.afterClose,
         })
         viewer.attach(modal)
@@ -1568,10 +1651,33 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
       return
     }
 
+    const handleReviewStateUpdate = (nextState: Parameters<NonNullable<React.ComponentProps<typeof TraceableArtifactDetail>["onReviewStateChange"]>>[0]) => {
+      updateArtifactStatus(artifact.id, artifact.status, { reviewStatus: nextState })
+    }
+    const withProvenanceDisclosure = (primaryView: React.ReactNode) => (
+      <div className="space-y-4">
+        {primaryView}
+        <details className="rounded-lg border border-border bg-surface2/30 p-3">
+          <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-text-muted">
+            {t(
+              "playground:studio.claimsAndProvenance",
+              "Claims verification, review state & provenance"
+            )}
+          </summary>
+          <div className="mt-3">
+            <TraceableArtifactDetail
+              artifact={artifact}
+              onReviewStateChange={handleReviewStateUpdate}
+            />
+          </div>
+        </details>
+      </div>
+    )
+
     if (artifact.type === "audio_overview" && artifact.audioUrl) {
       openArtifactViewer({
         title: artifact.title,
-        content: (
+        content: withProvenanceDisclosure(
           <div className="flex flex-col gap-4">
             <audio
               controls
@@ -1592,7 +1698,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
             )}
           </div>
         ),
-        ...responsiveModalProps(500)
+        ...responsiveModalProps(620)
       })
       return
     }
@@ -1604,13 +1710,13 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     ) {
       openArtifactViewer({
         title: artifact.title,
-        content: (
+        content: withProvenanceDisclosure(
           <BrowserSpeechArtifactViewer
             content={artifact.content}
             playbackRate={audioSettings.speed}
           />
         ),
-        ...responsiveModalProps(560)
+        ...responsiveModalProps(620)
       })
       return
     }
@@ -1618,9 +1724,11 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     if (artifact.type === "mindmap" && artifact.content) {
       openArtifactViewer({
         title: artifact.title,
-        content: renderArtifactModalContent(
-          <MindMapArtifactViewer content={artifact.content} />,
-          t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+        content: withProvenanceDisclosure(
+          renderArtifactModalContent(
+            <MindMapArtifactViewer content={artifact.content} />,
+            t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+          )
         ),
         ...responsiveModalProps(960),
         footer: null,
@@ -1632,9 +1740,11 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     if (artifact.type === "data_table" && artifact.content) {
       openArtifactViewer({
         title: artifact.title,
-        content: renderArtifactModalContent(
-          <DataTableArtifactViewer title={artifact.title} content={artifact.content} />,
-          t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+        content: withProvenanceDisclosure(
+          renderArtifactModalContent(
+            <DataTableArtifactViewer title={artifact.title} content={artifact.content} />,
+            t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+          )
         ),
         ...responsiveModalProps(980),
         footer: null,
@@ -1646,9 +1756,11 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     if (artifact.type === "video_overview") {
       openArtifactViewer({
         title: artifact.title,
-        content: renderArtifactModalContent(
-          <VideoOverviewArtifactViewer artifact={artifact} />,
-          t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+        content: withProvenanceDisclosure(
+          renderArtifactModalContent(
+            <VideoOverviewArtifactViewer artifact={artifact} />,
+            t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+          )
         ),
         ...responsiveModalProps(960),
         footer: null,
@@ -1660,9 +1772,11 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     if (artifact.type === "infographic") {
       openArtifactViewer({
         title: artifact.title,
-        content: renderArtifactModalContent(
-          <InfographicArtifactViewer artifact={artifact} />,
-          t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+        content: withProvenanceDisclosure(
+          renderArtifactModalContent(
+            <InfographicArtifactViewer artifact={artifact} />,
+            t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+          )
         ),
         ...responsiveModalProps(960),
         footer: null,
@@ -1677,28 +1791,30 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
       const modal = artifactModal.info({
         afterClose: editor.afterClose,
         title: artifact.title,
-        content: renderArtifactModalContent(
-          <FlashcardArtifactEditor
-            cards={initialCards}
-            onSave={async (cards) => {
-              const nextContent = formatFlashcardsContent(cards)
-              await saveEditedArtifact(artifact, {
-                content: nextContent,
-                data: {
-                  ...(artifact.data || {}),
-                  flashcards: cards
-                }
-              }, editor.isCurrent)
-              messageApi.success(
-                t(
-                  "playground:studio.flashcardsSaved",
-                  "Flashcards updated"
+        content: withProvenanceDisclosure(
+          renderArtifactModalContent(
+            <FlashcardArtifactEditor
+              cards={initialCards}
+              onSave={async (cards) => {
+                const nextContent = formatFlashcardsContent(cards)
+                await saveEditedArtifact(artifact, {
+                  content: nextContent,
+                  data: {
+                    ...(artifact.data || {}),
+                    flashcards: cards
+                  }
+                }, editor.isCurrent)
+                messageApi.success(
+                  t(
+                    "playground:studio.flashcardsSaved",
+                    "Flashcards updated"
+                  )
                 )
-              )
-              modal.destroy()
-            }}
-          />,
-          t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+                modal.destroy()
+              }}
+            />,
+            t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+          )
         ),
         ...responsiveModalProps(820),
         footer: null,
@@ -1714,28 +1830,30 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
       const modal = artifactModal.info({
         afterClose: editor.afterClose,
         title: artifact.title,
-        content: renderArtifactModalContent(
-          <QuizArtifactEditor
-            questions={initialQuestions}
-            onSave={async (questions) => {
-              const nextContent = formatQuizContent(
-                questions,
-                artifact.title
-              )
-              await saveEditedArtifact(artifact, {
-                content: nextContent,
-                data: {
-                  ...(artifact.data || {}),
-                  questions
-                }
-              }, editor.isCurrent)
-              messageApi.success(
-                t("playground:studio.quizSaved", "Quiz updated")
-              )
-              modal.destroy()
-            }}
-          />,
-          t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+        content: withProvenanceDisclosure(
+          renderArtifactModalContent(
+            <QuizArtifactEditor
+              questions={initialQuestions}
+              onSave={async (questions) => {
+                const nextContent = formatQuizContent(
+                  questions,
+                  artifact.title
+                )
+                await saveEditedArtifact(artifact, {
+                  content: nextContent,
+                  data: {
+                    ...(artifact.data || {}),
+                    questions
+                  }
+                }, editor.isCurrent)
+                messageApi.success(
+                  t("playground:studio.quizSaved", "Quiz updated")
+                )
+                modal.destroy()
+              }}
+            />,
+            t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+          )
         ),
         ...responsiveModalProps(860),
         footer: null,
@@ -1750,14 +1868,16 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     if (artifact.content && proposalVerificationArtifact) {
       openArtifactViewer({
         title: artifact.title,
-        content: renderArtifactModalContent(
-          <ProposalDeepResearchVerificationViewer
-            proposalArtifact={artifact}
-            verificationArtifact={proposalVerificationArtifact}
-          />,
-          t(
-            "playground:studio.loadingProposalVerificationViewer",
-            "Loading proposal verification..."
+        content: withProvenanceDisclosure(
+          renderArtifactModalContent(
+            <ProposalDeepResearchVerificationViewer
+              proposalArtifact={artifact}
+              verificationArtifact={proposalVerificationArtifact}
+            />,
+            t(
+              "playground:studio.loadingProposalVerificationViewer",
+              "Loading proposal verification..."
+            )
           )
         ),
         ...responsiveModalProps(980),
@@ -1767,14 +1887,34 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     }
 
     if (artifact.content || hasTraceableArtifactMetadata(artifact)) {
+      let deck: { name: string, format: string } | undefined
+      if (artifact.type === "slides" && artifact.versionMetadata?.studioFile !== undefined) {
+        try {
+          const ref = getStoredWorkspaceFileRef(artifact)
+          if ("name" in ref) deck = ref
+        } catch {
+          messageApi.error(t("common:downloadError", "Download failed"))
+        }
+      }
+      const viewer = createEditorGuard()
+      const previewSlides = deck?.format === "json"
       openArtifactViewer({
         title: artifact.title,
         content: (
           <div className="max-h-[70vh] space-y-4 overflow-y-auto">
-            {hasTraceableArtifactMetadata(artifact) && (
-              <TraceableArtifactDetail artifact={artifact} />
+            {previewSlides && renderArtifactModalContent(
+              <StoredMediaArtifactViewer artifact={artifact} workspaceId={workspaceId ?? ""} isCurrent={viewer.isCurrent} />,
+              t("playground:studio.loadingOutputViewer", "Loading output viewer...")
             )}
-            {artifact.content && (
+            {deck && (
+              <Button onClick={() => handleDownloadArtifact(artifact)}>
+                {t("common:download", "Download")} {deck.name}
+              </Button>
+            )}
+            {hasTraceableArtifactMetadata(artifact) && (
+              <TraceableArtifactDetail artifact={artifact} onReviewStateChange={handleReviewStateUpdate} />
+            )}
+            {!previewSlides && artifact.content && (
               <div className="whitespace-pre-wrap rounded border border-border bg-surface p-3 text-sm text-text">
                 {artifact.content}
               </div>
@@ -1782,34 +1922,87 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
           </div>
         ),
         ...responsiveModalProps(760)
-      })
+      }, viewer)
     }
   }
 
   // ── Render ──
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto">
+    <div
+      role="region"
+      aria-label={t("playground:studio.panelLabel", "Studio panel")}
+      className="flex h-full min-h-0 flex-col overflow-hidden"
+    >
       {contextHolder}
       {artifactModalContextHolder}
+      {outputEditor?.mode === "history" && outputEditor.workspaceId === workspaceId && (
+        <Suspense fallback={<p role="status">{t("playground:studio.loadingHistory", "Loading version history…")}</p>}>
+          <StudioHistoryDialog
+            {...outputEditor}
+            isMobile={isMobile}
+            onSaved={() => messageApi.success(t("playground:studio.outputRestored", "Version restored"))}
+          />
+        </Suspense>
+      )}
+      {outputEditor?.mode === "project" && outputEditor.workspaceId === workspaceId && (
+        <Suspense fallback={<p role="status">{t("playground:studio.openingProject", "Opening presentation…")}</p>}>
+          <StudioProjectEditor
+            {...outputEditor}
+            isMobile={isMobile}
+            onSaved={() => {
+              setOutputsExpanded(true)
+              messageApi.success(t("playground:studio.presentationSaved", "Presentation saved"))
+            }}
+          />
+        </Suspense>
+      )}
 
-      <div className="flex min-h-12 shrink-0 items-center justify-between border-b border-border px-4">
-        <h2 className="text-sm font-semibold text-text">
-          {t("playground:studio.title", "Studio")}
-        </h2>
+      {/* Header */}
+      <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-2.5">
+        <div className="min-w-0">
+          <h2 className="text-sm font-semibold text-text">
+            {t("playground:studio.title", "Studio")}
+          </h2>
+        </div>
         <div className="flex items-center gap-1">
-          <Tooltip title={t("playground:studio.studioOptions", "Studio Options")}>
+          <div
+            role="tablist"
+            aria-label={t("playground:studio.sectionTabs", "Studio sections")}
+            className="mr-1 inline-flex rounded-md border border-border bg-surface2/60 p-0.5 text-xs"
+          >
             <button
               type="button"
-              aria-label={t("playground:studio.studioOptions", "Studio Options")}
-              aria-expanded={studioOptionsExpanded}
-              aria-controls="studio-options-section"
-              onClick={() => setStudioOptionsExpanded(!studioOptionsExpanded)}
-              className="flex h-9 w-9 items-center justify-center rounded text-text-muted transition hover:bg-surface2 hover:text-text"
+              role="tab"
+              data-testid="studio-tab-outputs"
+              aria-selected={studioSectionTab === "outputs"}
+              onClick={() => setStudioSectionTab("outputs")}
+              className={`rounded px-2 py-0.5 font-medium transition ${
+                studioSectionTab === "outputs"
+                  ? "bg-surface text-text shadow-sm"
+                  : "text-text-muted hover:text-text"
+              }`}
             >
-              <Settings2 className="h-4 w-4" />
+              {t("playground:studio.outputsTab", "Outputs")}
+              {generatedArtifacts.length > 0 ? ` (${generatedArtifacts.length})` : ""}
             </button>
-          </Tooltip>
+            <button
+              type="button"
+              role="tab"
+              data-testid="studio-tab-notes"
+              aria-selected={studioSectionTab === "notes"}
+              onClick={() => {
+                setStudioSectionTab("notes")
+              }}
+              className={`rounded px-2 py-0.5 font-medium transition ${
+                studioSectionTab === "notes"
+                  ? "bg-surface text-text shadow-sm"
+                  : "text-text-muted hover:text-text"
+              }`}
+            >
+              {t("playground:studio.notesTab", "Notes")}
+            </button>
+          </div>
           <Tooltip
             title={t(
               "playground:studio.startWorkspaceTask",
@@ -1844,8 +2037,35 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
         </div>
       </div>
 
-      <div id="studio-options-section" hidden={!studioOptionsExpanded} className="border-b border-border p-3">
-        {studioOptionsExpanded && (
+      {/* Outputs Tab Panel */}
+      <div
+        role="tabpanel"
+        hidden={studioSectionTab !== "outputs"}
+        className="custom-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto"
+      >
+      {/* Studio Options Section - Collapsible */}
+      <div className="border-b border-border">
+        <button
+          type="button"
+          onClick={() => setStudioOptionsExpanded(!studioOptionsExpanded)}
+          aria-expanded={studioOptionsExpanded}
+          aria-controls="studio-options-section"
+          className="flex w-full items-center justify-between px-4 py-3 text-left transition hover:bg-surface2/50"
+        >
+          <h3 className="text-xs font-semibold uppercase text-text-muted">
+            {t("playground:studio.studioOptions", "Studio Options")}
+          </h3>
+          {studioOptionsExpanded ? (
+            <ChevronUp className="h-4 w-4 text-text-muted" />
+          ) : (
+            <ChevronDown className="h-4 w-4 text-text-muted" />
+          )}
+        </button>
+        <div
+          id="studio-options-section"
+          hidden={!studioOptionsExpanded}
+          className="px-4 pb-4"
+        >
           <div
             data-testid="studio-options-accordion"
             className="space-y-4 rounded border border-border bg-surface2/30 p-3"
@@ -2026,131 +2246,30 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                 </div>
               </div>
             </section>
-
-            <section aria-label={t("playground:studio.ragSettings", "RAG Settings")}>
-              <h4 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-text-muted">
-                {t("playground:studio.ragSettings", "RAG Settings")}
-              </h4>
-              <div className="space-y-3">
-                {summaryUsesDirectSourceGeneration && (
-                  <p className="rounded border border-border bg-surface px-2 py-1 text-[11px] text-text-muted">
-                    {t(
-                      "playground:studio.summaryDirectGenerationNote",
-                      "Summary uses the workspace summary prompt and selected source content directly. Retrieval settings below do not apply."
-                    )}
-                  </p>
-                )}
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-text-muted">
-                    {t("playground:studio.ragSearchMode", "Search Mode")}
-                  </label>
-                  <Select
-                    aria-label={t("playground:studio.ragSearchMode", "Search Mode")}
-                    size={studioControlSize}
-                    className="w-full"
-                    value={ragSearchMode}
-                    disabled={summaryUsesDirectSourceGeneration}
-                    onChange={(value) =>
-                      setRagSearchMode(value as "hybrid" | "vector" | "fts")
-                    }
-                    options={[
-                      { value: "hybrid", label: t("playground:studio.ragHybrid", "Hybrid") },
-                      { value: "vector", label: t("playground:studio.ragVector", "Vector") },
-                      { value: "fts", label: t("playground:studio.ragFts", "FTS") }
-                    ]}
-                  />
-                </div>
-                <div>
-                  <div className="mb-1 flex items-center justify-between text-xs text-text-muted">
-                    <span>{t("playground:studio.ragTopK", "Top K")}</span>
-                    <span className="font-medium text-text">{resolvedStudioTopK}</span>
-                  </div>
-                  <Slider
-                    ariaLabelForHandle={t("playground:studio.ragTopK", "Top K")}
-                    min={1}
-                    max={50}
-                    step={1}
-                    value={resolvedStudioTopK}
-                    disabled={summaryUsesDirectSourceGeneration}
-                    onChange={handleStudioTopKChange}
-                  />
-                </div>
-                <div>
-                  <div className="mb-1 flex items-center justify-between text-xs text-text-muted">
-                    <span>
-                      {t(
-                        "playground:studio.ragSimilarityThreshold",
-                        "Similarity threshold"
-                      )}
-                    </span>
-                    <span className="font-medium text-text">
-                      {studioSimilarityThreshold.toFixed(2)}
-                    </span>
-                  </div>
-                  <Slider
-                    ariaLabelForHandle={t(
-                      "playground:studio.ragSimilarityThreshold",
-                      "Similarity threshold"
-                    )}
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    value={studioSimilarityThreshold}
-                    disabled={summaryUsesDirectSourceGeneration}
-                    onChange={handleStudioSimilarityThresholdChange}
-                  />
-                </div>
-                <p className="text-xs text-text-muted">
-                  {t(
-                    "playground:studio.generationSettingsHelp",
-                    "Studio outputs generate an answer using the selected model and generation settings."
-                  )}
-                </p>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-text-muted">
-                    {t("playground:studio.ragEnableCitations", "Enable citations")}
-                  </span>
-                  <Switch
-                    size="small"
-                    checked={ragEnableCitations}
-                    disabled={summaryUsesDirectSourceGeneration}
-                    onChange={(checked) => setRagEnableCitations(checked)}
-                  />
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-text-muted">
-                    {t("playground:studio.ragEnableReranking", "Enable reranking")}
-                  </span>
-                  <Switch
-                    size="small"
-                    checked={studioRerankingEnabled}
-                    disabled={summaryUsesDirectSourceGeneration}
-                    onChange={(checked) =>
-                      patchRagAdvancedOptions({ enable_reranking: checked })
-                    }
-                  />
-                </div>
-              </div>
-            </section>
           </div>
-        )}
+        </div>
       </div>
 
-      <div className="shrink-0 px-4 pt-3">
+      {/* Studio Section - Collapsible */}
+      <div className="border-b border-border">
         <button
           type="button"
           onClick={() => setStudioExpanded(!studioExpanded)}
           disabled={!hasSelectedSourceIntent}
-          aria-expanded={createOutputExpanded}
-          aria-controls="studio-output-types-section"
           aria-describedby={!hasSelectedSourceIntent ? "studio-source-readiness" : undefined}
-          className="flex min-h-10 w-full items-center gap-2 rounded-md border border-border bg-surface px-3 py-2 text-left text-sm font-medium text-text transition hover:border-primary/50 hover:bg-surface2 disabled:cursor-not-allowed disabled:text-text-muted"
+          aria-expanded={studioExpanded && hasSelectedSourceIntent}
+          aria-controls="studio-output-types-section"
+          className="flex w-full items-center justify-between px-4 py-3 text-left transition hover:bg-surface2/50"
         >
-          <Plus className="h-4 w-4" />
-          {t("playground:studio.createOutput", "Create output")}
-          <ChevronDown className={`ml-auto h-4 w-4 text-text-muted ${createOutputExpanded ? "rotate-180" : ""}`} />
+          <h3 className="text-xs font-semibold uppercase text-text-muted">
+            {t("playground:studio.createOutput", "Create output")}
+          </h3>
+          {studioExpanded ? (
+            <ChevronUp className="h-4 w-4 text-text-muted" />
+          ) : (
+            <ChevronDown className="h-4 w-4 text-text-muted" />
+          )}
         </button>
-
         {!hasSelectedSourceIntent && (
           <div className="mt-2 text-xs text-text-muted" data-testid="studio-source-readiness">
             <p id="studio-source-readiness">
@@ -2167,26 +2286,13 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
             )}
           </div>
         )}
-        {hasSelectedSourceIntent && (selectedSourceReadinessNotice || modelPrerequisiteMessage) && (
-          <div
-            data-testid="studio-prerequisite-warning"
-            className="mt-2 space-y-1 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning"
-          >
-            {selectedSourceReadinessNotice && (
-              <div>
-                <p className="font-semibold">
-                  {selectedSourceReadinessNotice.title}
-                </p>
-                <p>{selectedSourceReadinessNotice.description}</p>
-              </div>
-            )}
-            {modelPrerequisiteMessage && (
-              <p>{modelPrerequisiteMessage}</p>
-            )}
-          </div>
-        )}
+        <div
+          id="studio-output-types-section"
+          hidden={!studioExpanded || !hasSelectedSourceIntent}
+          className="px-4 pb-4"
+        >
         {isGeneratingOutput && (
-          <div className="my-3 space-y-2">
+          <div className="mb-3 space-y-2">
             {/* Multi-phase progress indicator */}
             <div className="flex items-center gap-2">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
@@ -2269,7 +2375,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
           </div>
         )}
         {unsavedArtifact && (
-          <div role="alert" className="my-2 rounded border border-warning/40 bg-warning/10 p-3 text-sm">
+          <div role="alert" className="rounded border border-warning/40 bg-warning/10 p-3 text-sm">
             <p>{t("playground:studio.outputSaveFailed",
               "Output is generated but could not be saved. Retry saving without generating again.")}</p>
             <Button size="small" loading={isSavingArtifact} onClick={() => void handleRetryArtifactSave()}>
@@ -2277,8 +2383,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
             </Button>
           </div>
         )}
-        <div id="studio-output-types-section" hidden={!createOutputExpanded} className="mt-3">
-        {createOutputExpanded && (() => {
+        {(() => {
           const primaryButtons = OUTPUT_BUTTONS.filter((b) => PRIMARY_OUTPUT_TYPES.has(b.type))
           const secondaryButtons = OUTPUT_BUTTONS.filter((b) => !PRIMARY_OUTPUT_TYPES.has(b.type))
 
@@ -2434,6 +2539,24 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
 
           return (
             <div className="space-y-2">
+              {(selectedSourceReadinessNotice || modelPrerequisiteMessage) && (
+                <div
+                  data-testid="studio-prerequisite-warning"
+                  className="space-y-1 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning"
+                >
+                  {selectedSourceReadinessNotice && (
+                    <div>
+                      <p className="font-semibold">
+                        {selectedSourceReadinessNotice.title}
+                      </p>
+                      <p>{selectedSourceReadinessNotice.description}</p>
+                    </div>
+                  )}
+                  {modelPrerequisiteMessage && (
+                    <p>{modelPrerequisiteMessage}</p>
+                  )}
+                </div>
+              )}
               {capabilityNotices.length > 0 && (
                 <div
                   data-testid="studio-capability-warning"
@@ -2511,7 +2634,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
           )
         })()}
 
-        {createOutputExpanded && hasSelectedSources && (
+        {hasSelectedSources && (
           <div className="contents">
             <div className="mt-4 rounded border border-border bg-surface2/30 p-3">
           <div className="flex items-start justify-between gap-3">
@@ -2759,59 +2882,62 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                   options={AUDIO_FORMATS}
                 />
               </div>
-
-              <div className="rounded border border-border bg-surface/40 p-2">
-                <div className="mb-1 flex items-center justify-between">
-                  <label className="block text-xs font-medium text-text-muted">
-                    {t("playground:studio.flashcardDeck", "Flashcard Deck")}
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <Link
-                      to={
-                        selectedFlashcardDeck !== "auto"
-                          ? `/flashcards?tab=review&deck_id=${encodeURIComponent(String(selectedFlashcardDeck))}&include_workspace_items=1`
-                          : "/flashcards?tab=review&include_workspace_items=1"
-                      }
-                      className="text-[11px] font-medium text-primary hover:underline"
-                    >
-                      {t("playground:studio.studyInFlashcards", "Study in Flashcards ↗")}
-                    </Link>
-                    <Button
-                      size={studioControlSize}
-                      onClick={() => void loadFlashcardDecks()}
-                      loading={loadingDecks}
-                    >
-                      {t("common:refresh", "Refresh")}
-                    </Button>
-                  </div>
-                </div>
-                <Select
-                  aria-label={t("playground:studio.flashcardDeck", "Flashcard Deck")}
-                  size={studioControlSize}
-                  className="w-full"
-                  value={selectedFlashcardDeck}
-                  onChange={(value) =>
-                    setSelectedFlashcardDeck(
-                      value === "auto" ? "auto" : Number(value)
-                    )
-                  }
-                  options={[
-                    {
-                      value: "auto",
-                      label: t(
-                        "playground:studio.flashcardDeckAuto",
-                        "Auto (create new deck)"
-                      )
-                    },
-                    ...availableDecks.map((deck) => ({
-                      value: deck.id,
-                      label: deck.name
-                    }))
-                  ]}
-                />
-              </div>
               </div>
             )}
+          </div>
+          {/* ADR-145: Flashcard Deck moved out of Audio Settings into its own contextual card */}
+          <div
+            data-testid="studio-flashcard-deck-settings"
+            className="rounded-lg border border-border bg-surface/50 p-3"
+          >
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label className="block text-xs font-medium text-text">
+                {t("playground:studio.flashcardDeck", "Flashcard Deck")}
+              </label>
+              <div className="flex items-center gap-2">
+                <Link
+                  to={
+                    selectedFlashcardDeck !== "auto"
+                      ? `/flashcards?tab=review&deck_id=${encodeURIComponent(String(selectedFlashcardDeck))}&include_workspace_items=1`
+                      : "/flashcards?tab=review&include_workspace_items=1"
+                  }
+                  className="text-[11px] font-medium text-primary hover:underline"
+                >
+                  {t("playground:studio.studyInFlashcards", "Study in Flashcards ↗")}
+                </Link>
+                <Button
+                  size={studioControlSize}
+                  onClick={() => void loadFlashcardDecks()}
+                  loading={loadingDecks}
+                >
+                  {t("common:refresh", "Refresh")}
+                </Button>
+              </div>
+            </div>
+            <Select
+              aria-label={t("playground:studio.flashcardDeck", "Flashcard Deck")}
+              size={studioControlSize}
+              className="w-full"
+              value={selectedFlashcardDeck}
+              onChange={(value) =>
+                setSelectedFlashcardDeck(
+                  value === "auto" ? "auto" : Number(value)
+                )
+              }
+              options={[
+                {
+                  value: "auto",
+                  label: t(
+                    "playground:studio.flashcardDeckAuto",
+                    "Auto (create new deck)"
+                  )
+                },
+                ...availableDecks.map((deck) => ({
+                  value: deck.id,
+                  label: deck.name
+                }))
+              ]}
+            />
           </div>
             </div>
           </div>
@@ -2819,40 +2945,50 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
         </div>
       </div>
 
-      <div className="shrink-0 border-b border-border">
-        <h3>
-          <button
-            type="button"
-            onClick={() => setOutputsExpanded(!outputsExpanded)}
-            aria-expanded={outputsExpanded}
-            aria-controls="studio-generated-outputs-section"
-            className="flex w-full items-center justify-between px-4 py-3 text-left transition hover:bg-surface2/50"
-          >
-            <span className="text-sm font-semibold text-text">
-              {t("playground:studio.savedOutputs", "Saved outputs")}
-              {generatedArtifacts.length > 0 && (
-                <span className="ml-2 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
-                  {generatedArtifacts.length}
-                </span>
-              )}
-            </span>
-            {outputsExpanded ? (
-              <ChevronUp className="h-4 w-4 text-text-muted" />
-            ) : (
-              <ChevronDown className="h-4 w-4 text-text-muted" />
+      {/* Generated Outputs Section - Collapsible */}
+      <div className="border-b border-border">
+        <button
+          type="button"
+          onClick={() => setOutputsExpanded(!outputsExpanded)}
+          aria-expanded={outputsExpanded}
+          aria-controls="studio-generated-outputs-section"
+          className="flex w-full items-center justify-between px-4 py-3 text-left transition hover:bg-surface2/50"
+        >
+          <h3 className="text-xs font-semibold uppercase text-text-muted">
+            {t("playground:studio.savedOutputs", "Saved outputs")}
+            {generatedArtifacts.length > 0 && (
+              <span className="ml-2 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+                {generatedArtifacts.length}
+              </span>
             )}
-          </button>
-        </h3>
+          </h3>
+          {outputsExpanded ? (
+            <ChevronUp className="h-4 w-4 text-text-muted" />
+          ) : (
+            <ChevronDown className="h-4 w-4 text-text-muted" />
+          )}
+        </button>
+        {outputsExpanded && workspaceId && hasCanonicalArtifactWorkspace(workspaceId) && (
+          <div className="px-4 pb-2">
+            <Button block icon={<Plus className="h-4 w-4" />} onClick={() => openOutputEditor("project", null)}>
+              {t("playground:studio.newPresentation", "New presentation")}
+            </Button>
+          </div>
+        )}
         <div
           id="studio-generated-outputs-section"
           ref={outputListContainerRef}
           hidden={!outputsExpanded}
-          className="custom-scrollbar overflow-y-auto px-4 pb-3"
-          style={{ maxHeight: "40vh" }}
-          onScroll={(event) => {
-            if (!useVirtualizedOutputs) return
-            setOutputListScrollTop(event.currentTarget.scrollTop)
-          }}
+          onScroll={
+            useVirtualizedOutputs
+              ? (event) => setOutputListScrollTop(event.currentTarget.scrollTop)
+              : undefined
+          }
+          className={
+            useVirtualizedOutputs
+              ? "max-h-[60vh] overflow-y-auto px-4 pb-4"
+              : "px-4 pb-4"
+          }
           data-virtualized={useVirtualizedOutputs ? "true" : "false"}
           data-testid={
             useVirtualizedOutputs
@@ -2860,10 +2996,39 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
               : "generated-outputs-standard"
           }
         >
+          {generatedArtifacts.length > 0 && (
+            <div className="mb-2 space-y-1.5">
+              {generatedArtifacts.length >= 4 && (
+                <Input
+                  size="small"
+                  allowClear
+                  aria-label={t("playground:studio.filterOutputs", "Filter generated outputs")}
+                  placeholder={t("playground:studio.filterOutputsPlaceholder", "Filter outputs...")}
+                  value={outputFilterQuery}
+                  onChange={(event) => setOutputFilterQuery(event.target.value)}
+                />
+              )}
+              <div className="rounded border border-border bg-surface/60 px-2.5 py-1.5 text-[11px] text-text-muted">
+                {t(
+                  "playground:studio.usageSummary",
+                  "Estimated workspace usage: {{tokens}} tokens • ${{cost}}",
+                  {
+                    tokens: Math.round(cumulativeUsage.tokens).toLocaleString(),
+                    cost: cumulativeUsage.costUsd.toFixed(3)
+                  }
+                )}
+              </div>
+            </div>
+          )}
           {generatedArtifacts.length === 0 ? (
-            <p className="text-xs text-text-muted">
-              {t("playground:studio.noSavedOutputs", "No saved outputs yet.")}
-            </p>
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={
+                <span className="text-xs text-text-muted">
+                  {t("playground:studio.noSavedOutputs", "No saved outputs yet.")}
+                </span>
+              }
+            />
           ) : (
             <div
               className="space-y-2"
@@ -2876,10 +3041,17 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                   : undefined
               }
             >
-              {visibleArtifacts.map((artifact) => {
+              {(outputFilterQuery.trim()
+                ? generatedArtifacts.filter((a) =>
+                    `${a.title} ${a.type}`.toLowerCase().includes(outputFilterQuery.trim().toLowerCase())
+                  )
+                : visibleArtifacts
+              ).map((artifact) => {
                 const Icon = ARTIFACT_TYPE_ICONS[artifact.type] || FileText
                 const StatusConfig = STATUS_ICONS[artifact.status]
                 const StatusIcon = StatusConfig.icon
+                const claimChecked = isArtifactClaimChecked(artifact)
+                const outboundTool = getArtifactOutboundToolLink(artifact)
                 const deepResearchLaunchHref =
                   buildLiteratureDeepResearchLaunchPath(artifact, {
                     workspaceId
@@ -2908,6 +3080,30 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                           <p className="truncate text-sm font-medium text-text">
                             {artifact.title}
                           </p>
+                          {artifact.version && artifact.version > 1 && (
+                            <span className="shrink-0 rounded bg-surface px-1 py-0.5 text-[10px] font-medium text-text-muted">
+                              v{artifact.version}
+                            </span>
+                          )}
+                          {artifact.status === "completed" && (
+                            <span
+                              data-testid={`studio-artifact-verification-badge-${artifact.id}`}
+                              className={`inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                                claimChecked
+                                  ? "bg-success/10 text-success"
+                                  : "bg-surface text-text-muted"
+                              }`}
+                            >
+                              {claimChecked ? (
+                                <>
+                                  <ShieldCheck className="h-2.5 w-2.5" aria-hidden="true" />
+                                  {t("playground:studio.claimCheckedBadge", "Claim-checked")}
+                                </>
+                              ) : (
+                                t("playground:studio.sourceDraftBadge", "Source draft")
+                              )}
+                            </span>
+                          )}
                           {artifact.status === "failed" ? (
                             <>
                               <Tooltip title={failedRetryLabel}>
@@ -3014,6 +3210,28 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                                 <Eye className="h-4 w-4" />
                               </button>
                             </Tooltip>
+                          )}
+                          {workspaceId && artifact.type === "slides" && canEditStudioProject(artifact) && (
+                            <button
+                              type="button"
+                              onClick={() => openOutputEditor("project", artifact)}
+                              onKeyDown={handleIconButtonKeyDown}
+                              className="flex items-center gap-1 rounded p-1 text-xs font-medium text-primary hover:bg-surface2"
+                            >
+                              <Pencil className="h-4 w-4" />
+                              {t("playground:studio.editPresentation", "Edit presentation")}
+                            </button>
+                          )}
+                          {workspaceId && canViewStudioHistory(artifact) && (
+                            <button
+                              type="button"
+                              onClick={() => openOutputEditor("history", artifact)}
+                              onKeyDown={handleIconButtonKeyDown}
+                              className="flex items-center gap-1 rounded p-1 text-xs font-medium text-primary hover:bg-surface2"
+                            >
+                              <History className="h-4 w-4" />
+                              {t("playground:studio.outputHistory", "Version history")}
+                            </button>
                           )}
                           {(artifact.type === "flashcards" || artifact.type === "quiz") && (
                             <Tooltip title={t("common:edit", "Edit")}>
@@ -3122,6 +3340,18 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                               <MessageCircle className="h-4 w-4" />
                             </button>
                           </Tooltip>
+                          {outboundTool && (
+                            <Tooltip title={outboundTool.label}>
+                              <Link
+                                to={outboundTool.to}
+                                data-testid={`studio-artifact-open-tool-${artifact.id}`}
+                                className="rounded p-1 text-text-muted hover:bg-surface hover:text-primary"
+                                aria-label={`${outboundTool.label}: ${artifact.title}`}
+                              >
+                                <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                              </Link>
+                            </Tooltip>
+                          )}
                           {deepResearchLaunchHref && (
                             <Tooltip
                               title={t(
@@ -3211,40 +3441,17 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
               })}
             </div>
           )}
-        </div>
-        {outputsExpanded && generatedArtifacts.length > 0 && (
-          <p className="px-4 pb-3 text-[11px] text-text-muted">
-            {t(
-              "playground:studio.usageSummary",
-              "Estimated workspace usage: {{tokens}} tokens • ${{cost}}",
-              {
-                tokens: Math.round(cumulativeUsage.tokens).toLocaleString(),
-                cost: cumulativeUsage.costUsd.toFixed(3)
-              }
-            )}
-          </p>
-        )}
+          </div>
+      </div>
       </div>
 
-      <div className={notesExpanded ? "flex min-h-[220px] flex-1 flex-col" : "shrink-0"}>
-        {notesExpanded ? (
-          renderQuickNotesSection(() => setNotesExpanded(false))
-        ) : (
-          <h3>
-            <button
-              type="button"
-              onClick={() => setNotesExpanded(true)}
-              aria-expanded={false}
-              className="flex w-full items-center justify-between px-4 py-3 text-left transition hover:bg-surface2/50"
-            >
-              <span className="flex items-center gap-2 text-xs font-medium text-text-muted">
-                <StickyNote className="h-4 w-4" />
-                {t("playground:studio.quickNotes", "Quick Notes")}
-              </span>
-              <ChevronDown className="h-4 w-4 text-text-muted" />
-            </button>
-          </h3>
-        )}
+      {/* Notes Tab Panel — dedicated full-height scroll area (ADR-145) */}
+      <div
+        role="tabpanel"
+        hidden={studioSectionTab !== "notes"}
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
+        {studioSectionTab === "notes" ? renderQuickNotesSection(serverWorkspaceId, noteWriteWorkspaceId) : null}
       </div>
     </div>
   )

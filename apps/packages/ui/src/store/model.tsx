@@ -69,6 +69,10 @@ export type ChatModelSettings = {
   jsonMode?: boolean;
 };
 
+/** Settings that belong to the chat in /chat, not to the model (opt-in; the side panel keeps per-model scoping). */
+export const CHAT_LEVEL_SETTING_KEYS = ["systemPrompt", "systemPromptTemplateId", "temperature", "topP",
+  "topK", "frequencyPenalty", "presencePenalty", "repeatPenalty"] as const
+
 /**
  * Store type combining settings with actions
  */
@@ -76,6 +80,14 @@ type ChatModelSettingsStore = ChatModelSettings & {
   activeSettingsScope?: string
   globalSettings: ChatModelSettings
   scopedSettingsByModelKey: Record<string, Partial<ChatModelSettings>>
+  /** Keys written to and read from `globalSettings` only, whatever the active model scope. */
+  chatLevelKeys: readonly string[]
+  /** While /chat owns chat-level keys: the shared values when it took them, put back when it lets go. */
+  chatLevelBaseline?: ChatModelSettings
+  /** A Prompts action for the next Chat draft, independent of the active model. */
+  pendingChatPrompt?: { value?: string }
+  setChatDraftPrompt: (value: string | undefined) => void
+  setChatLevelKeys: (keys: readonly string[], prompt?: { value?: string }) => void
 
   setActiveSettingsScope: (scopeKey?: string | null) => void
   updateScopedSetting: <K extends keyof ChatModelSettings>(
@@ -230,23 +242,43 @@ const withScopedSettings = (
   return next
 }
 
+const pickKeys = (settings: ChatModelSettings, keys: readonly string[]): ChatModelSettings =>
+  Object.fromEntries(Object.entries(settings).filter(([key]) => keys.includes(key))) as ChatModelSettings
+
+const withoutKeys = <T extends object>(settings: T, keys: readonly string[]): T => {
+  const next = { ...settings }
+  for (const key of keys) delete (next as Record<string, unknown>)[key]
+  return next
+}
+
 const getEffectiveSettingsState = (
   globalSettings: ChatModelSettings,
   scopedSettingsByModelKey: Record<string, Partial<ChatModelSettings>>,
-  activeSettingsScope?: string
-): ChatModelSettings => ({
-  ...INITIAL_STATE,
-  ...mergeGlobalAndScopedSettings(
-    globalSettings,
-    activeSettingsScope
-      ? scopedSettingsByModelKey[activeSettingsScope]
-      : undefined
-  )
-})
+  activeSettingsScope?: string,
+  chatLevelKeys: readonly string[] = []
+): ChatModelSettings => {
+  const scoped = activeSettingsScope ? scopedSettingsByModelKey[activeSettingsScope] : undefined
+  return {
+    ...INITIAL_STATE,
+    // A chat-level key comes from the chat's value only, never from an older per-model one.
+    ...mergeGlobalAndScopedSettings(globalSettings, scoped && withoutKeys(scoped, chatLevelKeys))
+  }
+}
 
-const applyActiveSettingsUpdate = (
-  state: ChatModelSettingsStore,
-  updates: Partial<ChatModelSettings>
+type SettingsRouting = Pick<
+  ChatModelSettingsStore,
+  "globalSettings" | "scopedSettingsByModelKey" | "activeSettingsScope" | "chatLevelKeys"
+>
+
+/**
+ * The one place every write goes through. Chat-level keys land in `globalSettings` (model scopes
+ * keep their own values, masked while the keys are chat-level); the rest go to `scopeKey`
+ * (the active scope by default) or, without one, global.
+ */
+const routeSettingsUpdate = (
+  state: SettingsRouting,
+  updates: Partial<ChatModelSettings>,
+  scopeKey: string | undefined = trimScopeKey(state.activeSettingsScope)
 ) => {
   const normalizedUpdates = { ...updates }
   if (
@@ -255,44 +287,43 @@ const applyActiveSettingsUpdate = (
   ) {
     normalizedUpdates.systemPromptTemplateId = undefined
   }
+  const chatKeys = Object.keys(normalizedUpdates).filter((key) => state.chatLevelKeys.includes(key))
+  const chatUpdates = Object.fromEntries(chatKeys.map((key) => [key, normalizedUpdates[key as keyof ChatModelSettings]]))
+  const scopedUpdates = withoutKeys(normalizedUpdates, chatKeys)
 
-  const activeScope = trimScopeKey(state.activeSettingsScope)
-
-  if (activeScope) {
-    const scopedSettings = stripUndefinedScopedSettings({
-      ...(state.scopedSettingsByModelKey[activeScope] || {}),
-      ...normalizedUpdates
-    })
-    const scopedSettingsByModelKey = withScopedSettings(
-      state.scopedSettingsByModelKey,
-      activeScope,
-      scopedSettings
-    )
-
-    return {
-      scopedSettingsByModelKey,
-      ...getEffectiveSettingsState(
-        state.globalSettings,
+  let globalSettings = state.globalSettings
+  let scopedSettingsByModelKey = state.scopedSettingsByModelKey
+  if (chatKeys.length > 0) {
+    globalSettings = stripUndefinedScopedSettings({ ...globalSettings, ...chatUpdates })
+  }
+  if (Object.keys(scopedUpdates).length > 0) {
+    if (scopeKey) {
+      scopedSettingsByModelKey = withScopedSettings(
         scopedSettingsByModelKey,
-        activeScope
+        scopeKey,
+        stripUndefinedScopedSettings({ ...(scopedSettingsByModelKey[scopeKey] || {}), ...scopedUpdates })
       )
+    } else {
+      globalSettings = stripUndefinedScopedSettings({ ...globalSettings, ...scopedUpdates })
     }
   }
 
-  const globalSettings = stripUndefinedScopedSettings({
-    ...state.globalSettings,
-    ...normalizedUpdates
-  })
-
   return {
     globalSettings,
+    scopedSettingsByModelKey,
     ...getEffectiveSettingsState(
       globalSettings,
-      state.scopedSettingsByModelKey,
-      undefined
+      scopedSettingsByModelKey,
+      trimScopeKey(state.activeSettingsScope),
+      state.chatLevelKeys
     )
   }
 }
+
+const applyActiveSettingsUpdate = (
+  state: SettingsRouting,
+  updates: Partial<ChatModelSettings>
+) => routeSettingsUpdate(state, updates)
 
 export const useStoreChatModelSettings = createWithEqualityFn<ChatModelSettingsStore>(
   (set, get) => ({
@@ -300,7 +331,42 @@ export const useStoreChatModelSettings = createWithEqualityFn<ChatModelSettingsS
     activeSettingsScope: undefined,
     globalSettings: EMPTY_GLOBAL_SETTINGS,
     scopedSettingsByModelKey: {},
+    chatLevelKeys: [],
 
+    setChatDraftPrompt: (value) =>
+      set((state) => {
+        if (state.chatLevelKeys.length) {
+          return applyActiveSettingsUpdate(state, { systemPrompt: value, systemPromptTemplateId: undefined })
+        }
+        // Selecting a library id still retires the previous temporary override.
+        const cleared = value === undefined ? applyActiveSettingsUpdate(state, { systemPrompt: undefined }) : {}
+        return { ...cleared, pendingChatPrompt: { value } }
+      }),
+
+    setChatLevelKeys: (keys, prompt) =>
+      set((state) => {
+        // Restore shared settings on exit, keeping explicit draft instructions out of other pages.
+        const handoff = prompt ?? state.pendingChatPrompt
+        let { globalSettings, chatLevelBaseline } = state
+        if (keys.length > 0 && state.chatLevelKeys.length === 0) {
+          chatLevelBaseline = pickKeys(globalSettings, keys)
+          if (handoff) {
+            globalSettings = stripUndefinedScopedSettings({
+              ...globalSettings, systemPrompt: handoff.value, systemPromptTemplateId: undefined
+            })
+          }
+        } else if (keys.length === 0 && state.chatLevelKeys.length > 0) {
+          globalSettings = { ...withoutKeys(globalSettings, state.chatLevelKeys), ...chatLevelBaseline }
+          chatLevelBaseline = undefined
+        }
+        return {
+          chatLevelKeys: keys,
+          pendingChatPrompt: undefined,
+          globalSettings,
+          chatLevelBaseline,
+          ...getEffectiveSettingsState(globalSettings, state.scopedSettingsByModelKey, state.activeSettingsScope, keys)
+        }
+      }),
     setActiveSettingsScope: (scopeKey) =>
       set((state) => {
         const activeSettingsScope = trimScopeKey(scopeKey)
@@ -311,7 +377,8 @@ export const useStoreChatModelSettings = createWithEqualityFn<ChatModelSettingsS
           ...getEffectiveSettingsState(
             state.globalSettings,
             state.scopedSettingsByModelKey,
-            activeSettingsScope
+            activeSettingsScope,
+            state.chatLevelKeys
           )
         }
       }),
@@ -319,27 +386,7 @@ export const useStoreChatModelSettings = createWithEqualityFn<ChatModelSettingsS
       set((state) => {
         const normalizedScopeKey = trimScopeKey(scopeKey)
         if (!normalizedScopeKey) return state
-
-        const scopedSettings = stripUndefinedScopedSettings({
-          ...(state.scopedSettingsByModelKey[normalizedScopeKey] || {}),
-          [key]: value
-        })
-        const scopedSettingsByModelKey = withScopedSettings(
-          state.scopedSettingsByModelKey,
-          normalizedScopeKey,
-          scopedSettings
-        )
-
-        return {
-          scopedSettingsByModelKey,
-          ...(state.activeSettingsScope === normalizedScopeKey
-            ? getEffectiveSettingsState(
-                state.globalSettings,
-                scopedSettingsByModelKey,
-                normalizedScopeKey
-              )
-            : {})
-        }
+        return routeSettingsUpdate(state, { [key]: value }, normalizedScopeKey)
       }),
     getEffectiveSettings: (scopeKey, updates) => {
       const state = get()
@@ -350,7 +397,8 @@ export const useStoreChatModelSettings = createWithEqualityFn<ChatModelSettingsS
       return getEffectiveSettingsState(
         projected.globalSettings,
         projected.scopedSettingsByModelKey,
-        activeSettingsScope
+        activeSettingsScope,
+        state.chatLevelKeys
       )
     },
 
@@ -365,7 +413,10 @@ export const useStoreChatModelSettings = createWithEqualityFn<ChatModelSettingsS
         apiProvider,
         activeSettingsScope: undefined,
         globalSettings: apiProvider === undefined ? EMPTY_GLOBAL_SETTINGS : { apiProvider },
-        scopedSettingsByModelKey: {}
+        scopedSettingsByModelKey: {},
+        // Everything starts over, so nothing set aside comes back either.
+        pendingChatPrompt: undefined,
+        chatLevelBaseline: undefined
       }),
 
     // Individual setters
@@ -508,6 +559,8 @@ const stopWatchingAccount = watchChatAccountChanges((invalidated) => {
     systemPrompt: undefined,
     systemPromptTemplateId: undefined,
     globalSettings: withoutPrompt(state.globalSettings),
+    pendingChatPrompt: undefined,
+    chatLevelBaseline: state.chatLevelBaseline && withoutPrompt(state.chatLevelBaseline),
     scopedSettingsByModelKey: Object.fromEntries(
       Object.entries(state.scopedSettingsByModelKey).map(([key, settings]) => [key, withoutPrompt(settings)])
     )

@@ -27,6 +27,7 @@ import { SafeFlashcardLink } from "../components/SafeFlashcardLink"
 import { useConfirmDanger } from "@/components/Common/confirm-danger"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useUndoNotification } from "@/hooks/useUndoNotification"
+import { UndoOutcomeError } from "@/utils/server-error-message"
 import { Alert as DsAlert } from "@/components/ui/primitives"
 import { trackFlashcardsShortcutHintTelemetry } from "@/utils/flashcards-shortcut-hint-telemetry"
 import { processInChunks } from "@/utils/chunk-processing"
@@ -1856,30 +1857,38 @@ export const ManageTab: React.FC<ManageTabProps> = ({
         }),
         duration: DELETE_UNDO_SECONDS,
         onUndo: async () => {
-          await processInChunks(
-            undoSnapshots,
-            BULK_MUTATION_CHUNK_SIZE,
-            async (chunk) => {
-              const results = await Promise.allSettled(
-                chunk.map(async (snapshot) => {
-                  const latest = await getFlashcard(snapshot.uuid)
-                  await updateFlashcard(snapshot.uuid, {
-                    deck_id: snapshot.previousDeckId,
-                    expected_version: latest.version
-                  })
-                })
-              )
-              const failed = results.filter((r) => r.status === "rejected")
-              if (failed.length > 0) {
-                throw new Error(
-                  t("option:flashcards.moveUndoPartialFailure", {
-                    defaultValue: "Some cards could not be restored."
+          let restoredCount = 0
+          try {
+            await processInChunks(
+              undoSnapshots,
+              BULK_MUTATION_CHUNK_SIZE,
+              async (chunk) => {
+                const results = await Promise.allSettled(
+                  chunk.map(async (snapshot) => {
+                    const latest = await getFlashcard(snapshot.uuid)
+                    await updateFlashcard(snapshot.uuid, {
+                      deck_id: snapshot.previousDeckId,
+                      expected_version: latest.version
+                    })
                   })
                 )
+                const failed = results.filter((r) => r.status === "rejected")
+                restoredCount += results.length - failed.length
+                if (failed.length > 0) {
+                  throw new UndoOutcomeError(
+                    t("option:flashcards.moveUndoPartialFailure", {
+                      defaultValue: "Some cards could not be restored."
+                    }),
+                    restoredCount > 0
+                  )
+                }
               }
+            )
+          } finally {
+            if (restoredCount > 0) {
+              await invalidateManageCaches()
             }
-          )
-          await invalidateManageCaches()
+          }
         }
       })
       if (failedCount > 0) {

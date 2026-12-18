@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
   buildBrowserHttpBase,
   buildBrowserWebSocketBase,
   detectBrowserNetworkingIssue,
+  getQuickstartWebUiServerUrl,
+  getCurrentBrowserSurface,
+  isActiveCookieSessionConfig,
   isCookieSessionBrowserTransport,
   isLoopbackHost,
   resolveBrowserTransport,
@@ -117,5 +120,45 @@ describe("browser-networking", () => {
         pageOrigin: "chrome-extension://extension-id"
       })
     ).toBe(false)
+  })
+
+  it("detects the running surface from the page protocol", () => {
+    expect(getCurrentBrowserSurface()).toBe("webui-page")
+  })
+
+  describe("quickstart server url of the running page", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    it("is the page origin in quickstart mode", () => {
+      vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "quickstart")
+
+      expect(getQuickstartWebUiServerUrl()).toBe(window.location.origin)
+    })
+
+    it("is absent outside quickstart mode, even with a misconfigured advanced deployment", () => {
+      expect(getQuickstartWebUiServerUrl()).toBeNull()
+
+      vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "advanced")
+      vi.stubEnv("NEXT_PUBLIC_API_URL", "/api")
+
+      expect(getQuickstartWebUiServerUrl()).toBeNull()
+    })
+  })
+
+  it("treats a config as the active cookie session only on the quickstart origin", () => {
+    const config = {
+      serverUrl: "https://webui.example.test",
+      authMode: "single-user",
+      authSource: "cookie-session"
+    } as const
+    const quickstart = "https://webui.example.test"
+
+    expect(isActiveCookieSessionConfig(config, quickstart)).toBe(true)
+    expect(isActiveCookieSessionConfig({ ...config, serverUrl: "https://other.example.test" }, quickstart)).toBe(false)
+    expect(isActiveCookieSessionConfig({ ...config, authSource: "manual" }, quickstart)).toBe(false)
+    expect(isActiveCookieSessionConfig(null, quickstart)).toBe(false)
+    expect(isActiveCookieSessionConfig(config, null)).toBe(false)
   })
 })

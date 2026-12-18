@@ -21,6 +21,10 @@ def start_prompts_close_worker(
 def _start_prompts_pending_close_worker() -> None:
     from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import (
         start_prompts_pending_close_worker,
+        stop_prompts_pending_close_worker,
     )
+    from tldw_Server_API.app.services.startup_rollback import on_startup_failure
 
-    start_prompts_pending_close_worker()
+    start_prompts_pending_close_worker(
+        on_started=lambda task: on_startup_failure(stop_prompts_pending_close_worker, expected_task=task),
+    )

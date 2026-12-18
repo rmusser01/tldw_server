@@ -1,8 +1,10 @@
 """Batch 2 Stage 3: default-character cache, single token estimate, bounded walk."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException
@@ -130,6 +132,34 @@ def _estimate_counter(monkeypatch):
 
     monkeypatch.setattr(chat_service, "estimate_tokens_from_json", _counting_estimate)
     return calls
+
+
+@pytest.mark.asyncio
+async def test_endpoint_estimates_the_initialized_inference_payload_once(monkeypatch):
+    from tldw_Server_API.app.core.Chat import completion_admission
+    from tldw_Server_API.app.core.Chat.call_state import ChatCompletionCall
+
+    messages = [{"role": "user", "content": "ordinary prompt"}]
+    payload = {"messages": messages, "tldw_turn": {"receipt": "persistence only"}}
+    state = ChatCompletionCall()
+    state.validation_request_data = SimpleNamespace(model_dump=lambda: payload)
+    state.metrics = SimpleNamespace(metrics=SimpleNamespace(
+        validation_duration=Mock(), request_size_bytes=Mock(),
+    ))
+    state.enforce_image_size = False
+    state.max_image_bytes = 1024
+    validate_size = Mock()
+    monkeypatch.setattr(completion_admission, "validate_request_payload", AsyncMock(return_value=(True, "")))
+    monkeypatch.setattr(completion_admission, "validate_request_size", validate_size)
+    estimate = Mock(return_value=37)
+    monkeypatch.setattr(completion_admission, "estimate_tokens_from_json", estimate)
+
+    await completion_admission._revalidate_injected_request(state)
+
+    validate_size.assert_called_once_with(json.dumps(payload))
+    assert json.loads(state.request_json) == {"messages": messages}
+    estimate.assert_called_once_with(state.request_json)
+    assert state._estimated_request_tokens == 37
 
 
 async def _enqueue_with_non_stream(
@@ -312,7 +342,10 @@ async def test_saved_media_analysis_updates_cached_token_estimate(monkeypatch):
 
     large_media_text = "word " * 500
 
-    monkeypatch.setattr(DB_Deps, "_resolve_media_db_for_user", lambda _user: object())
+    async def media_db_for_user(request, user):
+        assert user.id == 1
+        yield object()
+
     monkeypatch.setattr(
         media_analysis,
         "get_media_source_projection",
@@ -336,7 +369,9 @@ async def test_saved_media_analysis_updates_cached_token_estimate(monkeypatch):
         request_model_was_explicit=True,
         selected_provider="openai",
         selected_model="gpt-4o",
-        request=SimpleNamespace(),
+        request=SimpleNamespace(app=SimpleNamespace(
+            dependency_overrides={DB_Deps.get_media_db_for_user: media_db_for_user},
+        )),
         current_user=SimpleNamespace(id=1),
         media_analysis_id=42,
         analyzed_source_sha256=None,
@@ -375,8 +410,11 @@ async def test_default_character_cache_invalidated_on_empty_update_payload():
 
 @pytest.mark.asyncio
 async def test_ensure_default_character_async_clears_pending_on_cancel(monkeypatch):
-    """Cancelling _ensure_default_character_async must clear _default_char_ensure_pending."""
+    """Cancelling an observer must allow a retry after its worker finishes."""
+    from concurrent.futures import Future
+
     from tldw_Server_API.app.core.Character_Chat import chacha_db_provider
+    from tldw_Server_API.app.core.DB_Management.chacha.default_character_state import DefaultCharacterState
 
     class _FakeRuntime:
         def executor(self):
@@ -399,11 +437,15 @@ async def test_ensure_default_character_async_clears_pending_on_cancel(monkeypat
 
     monkeypatch.setattr(chacha_db_provider.asyncio, "wait_for", _slow_wait_for)
 
-    db_stub = SimpleNamespace(_default_char_ensure_pending=True)
-    task = asyncio.create_task(chacha_db_provider._ensure_default_character_async(db_stub, user_id=1))
+    state = DefaultCharacterState()
+    db_stub = SimpleNamespace(default_character_state=state)
+    worker = state.start("default", Future)
+    task = asyncio.create_task(chacha_db_provider._ensure_default_character_async(db_stub, user_id=1, worker=worker))
     await started.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert db_stub._default_char_ensure_pending is False
+    assert state.start("default", Future) is None
+    worker.set_result(7)
+    assert state.start("default", Future) is not None
