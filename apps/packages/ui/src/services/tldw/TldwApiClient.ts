@@ -2767,46 +2767,7 @@ export class TldwApiClientBase {
     return await mediaMethods.translate(text, targetLanguage, options)
   }
 
-  async listAnnotations(
-    mediaId: string | number,
-    options?: Parameters<typeof mediaMethods.listAnnotations>[1]
-  ) {
-    return await mediaMethods.listAnnotations(mediaId, options)
-  }
 
-  async createAnnotation(
-    mediaId: string | number,
-    annotation: Parameters<typeof mediaMethods.createAnnotation>[1],
-    options?: Parameters<typeof mediaMethods.createAnnotation>[2]
-  ) {
-    return await mediaMethods.createAnnotation(mediaId, annotation, options)
-  }
-
-  async updateAnnotation(
-    mediaId: string | number,
-    annotationId: string,
-    updates: Parameters<typeof mediaMethods.updateAnnotation>[2],
-    options?: Parameters<typeof mediaMethods.updateAnnotation>[3]
-  ) {
-    return await mediaMethods.updateAnnotation(mediaId, annotationId, updates, options)
-  }
-
-  async deleteAnnotation(
-    mediaId: string | number,
-    annotationId: string,
-    options?: Parameters<typeof mediaMethods.deleteAnnotation>[2]
-  ) {
-    return await mediaMethods.deleteAnnotation(mediaId, annotationId, options)
-  }
-
-  async syncAnnotations(
-    mediaId: string | number,
-    annotations: Parameters<typeof mediaMethods.syncAnnotations>[1],
-    clientIds?: string[],
-    options?: Parameters<typeof mediaMethods.syncAnnotations>[3]
-  ) {
-    return await mediaMethods.syncAnnotations(mediaId, annotations, clientIds, options)
-  }
 
 
   async listNoteFolders(): Promise<{
@@ -2844,84 +2805,8 @@ export class TldwApiClientBase {
     })
   }
 
-  async listNotes(
-    params?: {
-      page?: number
-      results_per_page?: number
-      limit?: number
-      offset?: number
-      include_keywords?: boolean
-      legacy_aliases?: boolean
-    },
-    options?: { signal?: AbortSignal }
-  ): Promise<any> {
-    const limit = params?.limit ?? params?.results_per_page
-    const offset = params?.offset ?? (
-      params?.page != null && limit != null
-        ? Math.max(0, (params.page - 1) * limit)
-        : undefined
-    )
-    const query = this.buildQuery({
-      limit,
-      offset,
-      include_keywords: params?.include_keywords,
-      legacy_aliases: params?.legacy_aliases
-    } as Record<string, any>)
-    return await bgRequest<any>({
-      path: `/api/v1/notes/${query}`,
-      method: "GET",
-      abortSignal: options?.signal
-    })
-  }
-
-  async searchNotes(
-    query: string,
-    params?: NoteSearchParams,
-    options?: ScopedRequestOptions,
-  ): Promise<any> {
-    return collectionsMethods.searchNotes.call(this, query, params, options)
-  }
 
 
-
-
-
-
-
-
-
-   async searchCharacters(query: string, params?: Record<string, any>, options?: ScopedRequestOptions): Promise<any[]> {
-    const scopeFields = requestScopeFields(options?.requestScope)
-    const qp = this.buildQuery({ query, ...(params || {}) })
-    const base = await this.resolveApiPath("characters.search", [
-      "/api/v1/characters/search",
-      "/api/v1/characters/search/"
-    ])
-    return await bgRequest<any[]>({
-      ...scopeFields,
-      ...(options?.signal ? { abortSignal: options.signal } : {}),
-      path: appendPathQuery(base, qp),
-      method: 'GET'
-    })
-  }
-
-  async filterCharactersByTags(
-    tags: string[],
-    options?: { match_all?: boolean; limit?: number; offset?: number }
-  ): Promise<any[]> {
-    const qp = this.buildQuery({
-      tags,
-      ...(options || {})
-    })
-    const base = await this.resolveApiPath("characters.filter", [
-      "/api/v1/characters/filter",
-      "/api/v1/characters/filter/"
-    ])
-    return await bgRequest<any[]>({
-      path: appendPathQuery(base, qp),
-      method: 'GET'
-    })
-  }
 
   async getCharacter(id: string | number, options?: ScopedRequestOptions & { forceRefresh?: boolean }): Promise<any> {
     const cid = String(id)
@@ -2975,157 +2860,6 @@ export class TldwApiClientBase {
     return request
   }
 
-  async listCharacterVersions(
-    id: string | number,
-    options?: { limit?: number }
-  ): Promise<CharacterVersionListResponse> {
-    const cid = String(id)
-    const query = this.buildQuery({
-      limit: options?.limit ?? 50
-    })
-    const template = await this.resolveApiPath("characters.versions", [
-      "/api/v1/characters/{id}/versions",
-      "/api/v1/characters/{id}/versions/"
-    ])
-    const path = appendPathQuery(this.fillPathParams(template, cid), query)
-    const response = await bgRequest<any>({
-      path,
-      method: "GET"
-    })
-
-    const items = Array.isArray(response?.items)
-      ? response.items
-      : Array.isArray(response)
-        ? response
-        : []
-    return {
-      items: items.map((item: any) => ({
-        change_id:
-          typeof item?.change_id === "number" && Number.isFinite(item.change_id)
-            ? item.change_id
-            : Number(item?.change_id || 0),
-        version:
-          typeof item?.version === "number" && Number.isFinite(item.version)
-            ? item.version
-            : Number(item?.version || 0),
-        operation: String(item?.operation || "update"),
-        timestamp: item?.timestamp ?? null,
-        client_id: item?.client_id ?? null,
-        payload:
-          item?.payload && typeof item.payload === "object" && !Array.isArray(item.payload)
-            ? item.payload
-            : {}
-      })),
-      total:
-        typeof response?.total === "number" && Number.isFinite(response.total)
-          ? response.total
-          : items.length
-    }
-  }
-
-
-
-
-  async importCharacterFile(
-    file: File,
-    options?: { allowImageOnly?: boolean }
-  ): Promise<any> {
-    const data = await file.arrayBuffer()
-    const name = file.name || "character-card"
-    const type = file.type || "application/octet-stream"
-    const path = await this.resolveApiPath("characters.import", [
-      "/api/v1/characters/import",
-      "/api/v1/characters/import/"
-    ])
-    const fields = options?.allowImageOnly
-      ? { allow_image_only: true }
-      : undefined
-    return await this.upload<any>({
-      path,
-      method: "POST",
-      fileFieldName: "character_file",
-      file: { name, type, data },
-      fields
-    })
-  }
-
-  async exportCharacter(
-    id: string | number,
-    options?: { format?: 'v3' | 'v2' | 'json'; includeWorldBooks?: boolean }
-  ): Promise<any> {
-    const cid = String(id)
-    const params = new URLSearchParams()
-    if (options?.format) {
-      params.set('format', options.format)
-    }
-    if (options?.includeWorldBooks) {
-      params.set('include_world_books', 'true')
-    }
-    const qp = params.toString() ? `?${params.toString()}` : ''
-    const template = await this.resolveApiPath("characters.export", [
-      "/api/v1/characters/{id}/export",
-      "/api/v1/characters/{id}/export/"
-    ])
-    const path = appendPathQuery(this.fillPathParams(template, cid), qp)
-    return await bgRequest<any>({
-      path,
-      method: 'GET'
-    })
-  }
-
-
-
-
-
-
-
-  // Character messages
-  async listCharacterMessages(session_id: string | number): Promise<any[]> {
-    const sid = String(session_id)
-    const query = this.buildQuery({ session_id: sid })
-    const template = await this.resolveApiPath("characterChatMessages.list", [
-      "/api/v1/character-chat/sessions/{session_id}/messages",
-      "/api/v1/character-messages",
-      "/api/v1/character_messages"
-    ])
-    const path = template.includes("{")
-      ? this.fillPathParams(template, sid)
-      : appendPathQuery(template, query)
-    return await bgRequest<any[]>({ path, method: 'GET' })
-  }
-
-  async sendCharacterMessage(session_id: string | number, content: string, options?: { extra?: Record<string, any> }): Promise<any> {
-    const sid = String(session_id)
-    const body = { content, session_id: sid, ...(options?.extra || {}) }
-    const template = await this.resolveApiPath("characterChatMessages.send", [
-      "/api/v1/character-chat/sessions/{session_id}/messages",
-      "/api/v1/character_messages",
-      "/api/v1/character-messages"
-    ])
-    const path = template.includes("{")
-      ? this.fillPathParams(template, sid)
-      : template
-    return await bgRequest<any>({
-      path,
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body
-    })
-  }
-
-  async * streamCharacterMessage(session_id: string | number, content: string, options?: { extra?: Record<string, any> }): AsyncGenerator<any> {
-    const sid = String(session_id)
-    const body = { content, session_id: sid, ...(options?.extra || {}) }
-    const template = await this.resolveApiPath("characterChatMessages.stream", [
-      "/api/v1/character-chat/sessions/{session_id}/messages/stream",
-      "/api/v1/character_messages/stream",
-      "/api/v1/character-messages/stream"
-    ])
-    const path = this.fillPathParams(template, sid)
-    for await (const line of bgStream({ path, method: 'POST', headers: { 'Content-Type': 'application/json' }, body })) {
-      try { yield JSON.parse(line) } catch {}
-    }
-  }
 
 
 
@@ -3160,12 +2894,6 @@ export class TldwApiClientBase {
     return list.map((c) => chatRagMethods.normalizeChatSummary(c))
   }
 
-  async listChatsWithMeta(
-    params?: Record<string, any>,
-    options?: { signal?: AbortSignal; scope?: ChatScope; requestScope?: ServicePromptRequestScope }
-  ): Promise<{ chats: ServerChatSummary[]; total: number }> {
-    return chatRagMethods.listChatsWithMeta.call(this as unknown as TldwApiClientCore, params, options)
-  }
 
   async createChat(
     payload: Record<string, any>,
@@ -3645,15 +3373,6 @@ export class TldwApiClientBase {
   }
 
 
-
-  async persistCharacterCompletion(
-    chat_id: string | number,
-    payload: Record<string, any>,
-    options?: { scope?: ChatScope; signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
-  ): Promise<any> {
-    return chatRagMethods.persistCharacterCompletion.call(this as any, chat_id, payload, options)
-  }
-
   async *streamCharacterChatCompletion(
     chat_id: string | number,
     payload?: Record<string, any>,
@@ -3688,32 +3407,8 @@ export class TldwApiClientBase {
     }
   }
 
-  // Message (single) APIs
-  async getMessage(
-    message_id: string | number,
-    options?: { scope?: ChatScope } & ScopedRequestOptions
-  ): Promise<any> {
-    return chatRagMethods.getMessage.call(this as unknown as TldwApiClientCore, message_id, options)
-  }
 
-  async editMessage(
-    message_id: string | number,
-    content: string,
-    expectedVersion: number,
-    chatId?: string | number,
-    options?: { pinned?: boolean; scope?: ChatScope } & ScopedRequestOptions
-  ): Promise<any> {
-    return chatRagMethods.editMessage.call(this as unknown as TldwApiClientCore, message_id, content, expectedVersion, chatId, options)
-  }
 
-  async deleteMessage(
-    message_id: string | number,
-    expectedVersion: number,
-    chatId?: string | number,
-    options?: { scope?: ChatScope; requireLeaf?: boolean; expectedRevision?: string } & ScopedRequestOptions
-  ): Promise<void> {
-    return chatRagMethods.deleteMessage.call(this as unknown as TldwApiClientCore, message_id, expectedVersion, chatId, options)
-  }
 
 
 

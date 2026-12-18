@@ -115,10 +115,11 @@ describe("TldwApiClient captured request scope", () => {
     })
     expect(mocks.bgRequest.mock.calls[1][0].servicePromptConfig).toBeUndefined()
   })
-  it.each(["base", "domain"])("pins document annotations and progress in the %s implementation", async implementation => {
+  // Annotations and reading progress each have one implementation, the domain mixin; their
+  // base copies were removed.
+  it("pins document annotations and progress in the domain implementation", async () => {
     const client = new TldwApiClientBase()
-    const annotations = implementation === "base" ? TldwApiClientBase.prototype : mediaMethods
-    // Reading progress has one implementation, the domain mixin; its base copy was removed.
+    const annotations = mediaMethods
     const progress = mediaMethods
     const signal = new AbortController().signal
     const options = {requestScope, signal}
@@ -778,7 +779,8 @@ it("preserves default version URLs and forwards native page parameters and rows"
 })
 
 
-it.each([TldwApiClientBase, TldwApiClient])(
+// Message reads and edits have one implementation, the chat mixin; their base copies were removed.
+it.each([TldwApiClient])(
   "native message reads and edits preserve captured workspace, principal and cancellation through %s",
   async (Client) => {
     mocks.bgRequest.mockReset()
