@@ -2,7 +2,7 @@ import React from "react"
 import { ConfigProvider } from "antd"
 import { act, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
 import { MenuButton } from "../MenuButton"
 import { menuCheckboxItem } from "../menu-checkbox-item"
 
@@ -26,6 +26,43 @@ const renderMenu = (disabled = false) => (
 )
 
 describe("MenuButton", () => {
+  it.each(["click", "hover"] as const)("enters the submenu on Space without selecting an action (%s)", async triggerSubMenuAction => {
+    // Ant checks layout before moving focus. JSDOM has no layout engine.
+    const layout = vi.spyOn(HTMLElement.prototype, "offsetParent", "get")
+      .mockImplementation(function (this: HTMLElement) { return this.parentElement })
+    onTestFinished(() => layout.mockRestore())
+    const outside = vi.fn()
+    const select = vi.fn()
+    const items = [{ key: "export", label: "Export", children: [
+      { key: "disabled", label: "Unavailable", disabled: true },
+      { key: "json", label: "JSON" }
+    ] }]
+    render(
+      <div onKeyDown={outside}>
+        <MenuButton menu={{ items, triggerSubMenuAction, onClick: select }}>
+          {props => <button {...props} type="button">Actions</button>}
+        </MenuButton>
+      </div>
+    )
+    const trigger = screen.getByRole("button", { name: "Actions" })
+    fireEvent.click(trigger)
+    const parent = await screen.findByRole("menuitem", { name: "Export" })
+    await waitFor(() => expect(parent).toHaveFocus())
+    expect(fireEvent.keyDown(parent, { key: " ", shiftKey: true })).toBe(true)
+    expect(fireEvent.keyDown(parent, { key: " ", isComposing: true })).toBe(true)
+    expect(parent).toHaveAttribute("aria-expanded", "false")
+    outside.mockClear()
+    expect(fireEvent.keyDown(parent, { key: " " })).toBe(false)
+    expect(outside).not.toHaveBeenCalled()
+    const child = await screen.findByRole("menuitem", { name: "JSON" })
+    await waitFor(() => expect(child).toHaveFocus())
+    fireEvent.keyDown(child, { key: " ", repeat: true })
+    expect(select).not.toHaveBeenCalled()
+    fireEvent.keyDown(child, { key: "Escape", keyCode: 27, which: 27 })
+    await waitFor(() => expect(parent).toHaveFocus())
+    expect(trigger).toHaveAttribute("aria-expanded", "true")
+  })
+
   it.each(["click", "hover"] as const)("backs out of Export before dismissing the root menu on Escape (%s)", async triggerSubMenuAction => {
     const user = userEvent.setup()
     const items = [{ key: "export", label: "Export", children: [{ key: "json", label: "JSON" }] }]

@@ -7,6 +7,8 @@ import { dismissMenuOnKeyDown } from "@/utils/menu-keyboard"
 
 const enabledItem = ':is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]):not(:disabled):not([aria-disabled="true"])'
 
+const submenuTrigger = '[aria-haspopup="true"], [aria-haspopup="menu"]'
+
 // Ant handles Enter. Route Space on action rows through the same selection path.
 function activateOnSpace(event: React.KeyboardEvent) {
   if (
@@ -15,10 +17,20 @@ function activateOnSpace(event: React.KeyboardEvent) {
   ) return
   const item = event.target
   if (!(item instanceof HTMLElement) || item !== item.ownerDocument.activeElement ||
-    !item.matches(enabledItem) || item.hasAttribute("aria-haspopup")) return
+    !item.matches(enabledItem)) return
+  if (item.hasAttribute("aria-haspopup") && !item.matches(submenuTrigger)) return
   event.preventDefault()
   event.stopPropagation()
-  if (!event.repeat) item.click()
+  if (event.repeat) return
+  if (item.matches(submenuTrigger)) {
+    // A click only toggles click-triggered submenus. Ant's Enter handler
+    // opens either kind and moves focus into the portaled submenu.
+    item.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true
+    }))
+  } else {
+    item.click()
+  }
 }
 
 type MenuTriggerProps = {
@@ -116,6 +128,13 @@ export function MenuButton({
         },
         onKeyDown: (event) => {
           menu.onKeyDown?.(event)
+          // Ant already handled submenu entry. Keep Enter out of page shortcuts.
+          if (event.key === "Enter" && event.target instanceof HTMLElement &&
+              event.target.matches(enabledItem) && event.target.matches(submenuTrigger)) {
+            event.preventDefault()
+            event.stopPropagation()
+            return
+          }
           activateOnSpace(event)
           // Ant moves focus up one level. Keep the dropdown's window listener
           // from closing the root as the same Escape bubbles out of the portal.
