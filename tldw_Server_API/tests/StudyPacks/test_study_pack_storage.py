@@ -1,6 +1,11 @@
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, InputError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    ConflictError,
+    InputError,
+)
 
 
 @pytest.fixture
@@ -335,3 +340,18 @@ def test_supersede_study_pack_rejects_deleted_replacement_pack(db: CharactersRAG
 
     with pytest.raises(ConflictError, match="replacement"):
         db.flashcard_store.supersede_study_pack(pack_id, superseded_by_pack_id=replacement_pack_id, expected_version=1)
+
+
+def test_study_pack_job_rejects_non_object_receipt_on_read_and_replay(db: CharactersRAGDB):
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO study_pack_job_receipts (client_id, job_key, result_json) VALUES (?, ?, ?)",
+            (db.client_id, "bad-receipt", "[]"),
+        )
+
+    with pytest.raises(CharactersRAGDBError, match="Invalid committed study pack job result"):
+        db.flashcard_store.get_study_pack_job_result(db.client_id, "bad-receipt")
+    with pytest.raises(CharactersRAGDBError, match="Invalid committed study pack job result"):
+        db.flashcard_store.publish_study_pack_job(
+            db.client_id, "bad-receipt", lambda: pytest.fail("Existing receipt must prevent a second write")
+        )

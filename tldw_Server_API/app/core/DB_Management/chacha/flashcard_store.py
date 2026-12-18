@@ -7,7 +7,7 @@ import contextlib
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -24,7 +24,8 @@ from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
     sqlite_note_search_match,
     uses_search_operators,
 )
-from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+from tldw_Server_API.app.core.DB_Management.chacha.flashcard_cloze import validate_cloze_front
+from tldw_Server_API.app.core.DB_Management.chacha.flashcard_export_formats import csv_chunks
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     _CHACHA_NONCRITICAL_EXCEPTIONS,
     _FLASHCARD_REVIEW_MODES,
@@ -44,12 +45,11 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     _normalize_scheduler_settings_envelope,
     _simulate_scheduler_review_transition,
 )
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.Flashcards.asset_refs import (
     extract_flashcard_asset_uuids,
     sanitize_flashcard_text_for_search,
 )
-from tldw_Server_API.app.core.DB_Management.chacha.flashcard_cloze import validate_cloze_front
-from tldw_Server_API.app.core.DB_Management.chacha.flashcard_export_formats import csv_chunks
 from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import (
     MATURE_INTERVAL_DAYS,
     coerce_queue_state,
@@ -133,6 +133,13 @@ _SAFE_SUGGESTION_EVIDENCE_REASONS = frozenset(
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
+
+
+def _decode_study_pack_job_result(raw: str) -> dict[str, Any]:
+    result = json.loads(raw)
+    if not isinstance(result, dict):
+        raise CharactersRAGDBError("Invalid committed study pack job result")
+    return result
 
 
 class FlashcardStore:
@@ -657,7 +664,7 @@ class FlashcardStore:
                     "DELETE FROM deck_shares WHERE deck_id = ? AND user_id = ?" + owner_filter,  # nosec B608 -- Fixed owner clauses; all data values are bound.
                     (int(deck_id), int(user_id), *owner_params),
                 ).rowcount
-                return rowcount > 0
+                return int(rowcount) > 0
         except sqlite3.Error as exc:
             raise CharactersRAGDBError(f"Failed to remove deck share: {exc}") from exc  # noqa: TRY003
         except BackendDatabaseError as exc:
@@ -742,7 +749,7 @@ class FlashcardStore:
                 params_final = params + [deck_id, *owner_params]
                 query = f"UPDATE decks SET {', '.join(set_parts)} WHERE id = ? AND deleted = 0{owner_filter}"  # nosec B608
                 rc = conn.execute(query, tuple(params_final)).rowcount
-                return rc > 0
+                return int(rc) > 0
         except sqlite3.IntegrityError as exc:
             if "UNIQUE constraint failed: decks.name" in str(exc):
                 raise ConflictError("Deck name already exists", entity="decks", identifier=name or deck_id) from exc  # noqa: TRY003
@@ -1167,7 +1174,7 @@ class FlashcardStore:
                     params.extend([template_id, active_value])
                     query = f"UPDATE flashcard_templates SET {', '.join(set_parts)} WHERE id = ? AND deleted = ?"  # nosec B608
                 rc = conn.execute(query, tuple(params)).rowcount
-                return rc > 0
+                return int(rc) > 0
         except sqlite3.IntegrityError as exc:
             if "UNIQUE constraint failed: flashcard_templates.name" in str(exc):
                 raise ConflictError(
@@ -1232,7 +1239,7 @@ class FlashcardStore:
                         entity="flashcard_templates",
                         identifier=template_id,
                     )  # noqa: TRY003
-                return rc > 0
+                return int(rc) > 0
         except BackendDatabaseError as exc:
             raise CharactersRAGDBError(f"Failed to delete flashcard template: {exc}") from exc  # noqa: TRY003
         except sqlite3.Error as exc:
@@ -1723,7 +1730,7 @@ class FlashcardStore:
     def iter_flashcard_export_pages(
         self, *, deck_id: int | None = None, workspace_id: str | None = None,
         include_workspace_items: bool = False, tag: str | None = None, q: str | None = None,
-    ) -> Iterator[list[dict[str, Any]]]:
+    ) -> Generator[list[dict[str, Any]], None, None]:
         """Read one ordered statement snapshot. Consume or close it on the opening thread."""
         selection = self._flashcard_select(
             deck_id, workspace_id, include_workspace_items, tag, "all", q, False, "due_at",
@@ -2292,9 +2299,9 @@ class FlashcardStore:
                             self._ctx.client_id,
                         ),
                     )
-                    session_id = int(cursor.lastrowid) if cursor.lastrowid is not None else None
-                if session_id is None:
-                    raise CharactersRAGDBError("Failed to determine flashcard review session ID after insert")  # noqa: TRY003
+                    if cursor.lastrowid is None:
+                        raise CharactersRAGDBError("Failed to determine flashcard review session ID after insert")
+                    session_id = int(cursor.lastrowid)
                 row = conn.execute(
                     f"""
                     SELECT id, deck_id, deck_name_snapshot, review_mode, tag_filter, scope_key, status,
@@ -3355,7 +3362,7 @@ class FlashcardStore:
                     "UPDATE flashcards SET deleted = 1, last_modified = ?, version = ?, client_id = ? WHERE id = ? AND deleted = 0" + owner_filter,  # nosec B608 -- Fixed owner clauses; all data values are bound.
                     (now, expected_version + 1, self._ctx.client_id, card_id, *owner_params)
                 ).rowcount
-                return rc > 0
+                return int(rc) > 0
         except sqlite3.Error as e:
             raise CharactersRAGDBError(f"Failed to delete flashcard: {e}") from e  # noqa: TRY003
 
@@ -3395,7 +3402,7 @@ class FlashcardStore:
                     """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
                     (now, now, self._ctx.client_id, card_id, *owner_params),
                 ).rowcount
-                return rc > 0
+                return int(rc) > 0
         except sqlite3.Error as e:
             raise CharactersRAGDBError(f"Failed to reset flashcard scheduling: {e}") from e  # noqa: TRY003
 
@@ -3507,7 +3514,7 @@ class FlashcardStore:
                         *owner_params,
                     ),
                 ).rowcount
-                return rc > 0
+                return int(rc) > 0
         except (sqlite3.Error, BackendDatabaseError) as e:
             raise CharactersRAGDBError(f"Failed to update flashcard state: {e}") from e  # noqa: TRY003
 
@@ -3538,7 +3545,7 @@ class FlashcardStore:
                     """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
                     (deleted_false, now, self._ctx.client_id, card_id, *owner_params),
                 ).rowcount
-                return rc > 0
+                return int(rc) > 0
         except (sqlite3.Error, BackendDatabaseError) as e:
             raise CharactersRAGDBError(f"Failed to restore flashcard: {e}") from e  # noqa: TRY003
 
@@ -4470,8 +4477,9 @@ class FlashcardStore:
         try:
             cursor = self._ctx.execute_query(query, (*params, *owner_params, limit, offset), read_only=True)
             return [
-                self._ctx.deserialize_row_fields(row, _STUDY_PACK_JSON_FIELDS)
+                pack
                 for row in cursor.fetchall()
+                if (pack := self._ctx.deserialize_row_fields(row, _STUDY_PACK_JSON_FIELDS)) is not None
             ]
         except CharactersRAGDBError:  # noqa: TRY203
             raise
@@ -4500,40 +4508,6 @@ class FlashcardStore:
             return int(row["cnt"] if row else 0)
         except CharactersRAGDBError:  # noqa: TRY203
             raise
-
-    def soft_delete_study_pack(self, pack_id: int, *, expected_version: int | None = None) -> bool:
-        """Soft-delete a study pack while preserving its generated deck and flashcards."""
-        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
-        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
-        lock_sql = " FOR UPDATE" if postgres else ""
-        active_clause = "deleted = FALSE" if postgres else "deleted = 0"
-        deleted_true = True if postgres else 1
-        try:
-            with self._ctx.savepoint_transaction() as conn:
-                row = conn.execute(
-                    f"SELECT id, version, deleted FROM study_packs WHERE id = ?{owner_clause}{lock_sql}",  # nosec B608
-                    (int(pack_id), *owner_params),
-                ).fetchone()
-                if not row:
-                    return False
-                if bool(row["deleted"]):
-                    return True
-                if expected_version is not None and int(row["version"]) != int(expected_version):
-                    raise ConflictError(
-                        "Version mismatch deleting study pack",
-                        entity="study_packs",
-                        identifier=pack_id,
-                    )  # noqa: TRY003
-                now = self._ctx.utc_now_iso()
-                rc = conn.execute(
-                    f"UPDATE study_packs SET deleted = ?, last_modified = ?, version = version + 1, client_id = ? WHERE id = ? AND {active_clause}{owner_clause}",  # nosec B608
-                    (deleted_true, now, self._ctx.client_id, int(pack_id), *owner_params),
-                ).rowcount
-                return rc > 0
-        except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to soft-delete study pack: {exc}") from exc  # noqa: TRY003
-        except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to soft-delete study pack: {exc}") from exc  # noqa: TRY003
 
     def add_study_pack_cards(self, study_pack_id: int, flashcard_uuids: list[str]) -> int:
         """Attach flashcards to a study pack by UUID without relying on deck membership."""
@@ -4899,7 +4873,7 @@ class FlashcardStore:
                         int(row["id"]),
                     ),
                 )
-                return cursor.rowcount > 0
+                return int(cursor.rowcount) > 0
         except sqlite3.Error as exc:
             raise CharactersRAGDBError(f"Failed to update flashcard source summary: {exc}") from exc  # noqa: TRY003
         except BackendDatabaseError as exc:
@@ -5063,7 +5037,7 @@ class FlashcardStore:
             "SELECT result_json FROM study_pack_job_receipts WHERE client_id = ? AND job_key = ?",
             (owner_id, job_key), read_only=True,
         ).fetchone()
-        return json.loads(row["result_json"]) if row else None
+        return _decode_study_pack_job_result(row["result_json"]) if row else None
 
     def publish_study_pack_job(
         self,
@@ -5086,7 +5060,7 @@ class FlashcardStore:
                 ).fetchone()
                 if row is None or row["result_json"] is None:
                     raise CharactersRAGDBError("Missing committed study pack job result")
-                return json.loads(row["result_json"])
+                return _decode_study_pack_job_result(row["result_json"])
             result = write_result()
             conn.execute(
                 "UPDATE study_pack_job_receipts SET result_json = ? WHERE client_id = ? AND job_key = ?",
