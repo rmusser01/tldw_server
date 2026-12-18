@@ -7,7 +7,7 @@ import json
 import time
 import uuid
 from collections import defaultdict, deque
-from collections.abc import Coroutine
+from collections.abc import Awaitable, Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -1858,3 +1858,13 @@ async def get_runner_client() -> ACPRunnerClient:
                 raise
             _runner_client = candidate
         return _runner_client
+
+
+def acp_runner_factory() -> Callable[[], Awaitable[ACPRunnerClient]]:
+    """FastAPI dependency: hand a route the lazy runner getter.
+
+    Resolving this starts nothing; the route awaits the returned callable only
+    after auth and body validation. It reads the module global at call time, so
+    a patch of ``get_runner_client`` reaches it.
+    """
+    return get_runner_client
