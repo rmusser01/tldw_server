@@ -256,7 +256,7 @@ Each PR merges on its own. The PRs share files (`WorkflowCanvas.tsx`, `WorkflowN
   | `failed` | `Failed` |
   | `cancelled` | `Cancelled` |
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - In `WorkflowEditor.responsive.test.tsx`:
     - **Waiting status in words:** with store `status: "waiting_human"`, the summary contains `Run waiting for approval`, and `document.body` does not contain `waiting_human`.
     - **Idle status hidden:** with `status: "idle"`, `within(summary).queryByText(/^Run /)` is null. The strip's own `Run` button doesn't match, because it has no trailing space.
@@ -271,8 +271,8 @@ Each PR merges on its own. The PRs share files (`WorkflowCanvas.tsx`, `WorkflowN
     - The start button reads `Start run`.
     - With a `runId`, the id appears exactly once.
     - The empty state reads `Select Start run to run the workflow.`
-- [ ] **Step 2: Run the tests and see them fail.** Run the editor tests.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run the tests and see them fail.** Run the editor tests.
+- [x] **Step 3: Implement.**
   - **Strip:**
     - The step-types pill renders only for `loading` and `error`.
     - The validation pill reads `No issues found` when clear.
@@ -286,8 +286,8 @@ Each PR merges on its own. The PRs share files (`WorkflowCanvas.tsx`, `WorkflowN
     - Use the new empty-state copy.
   - **`validate()`:** skip both connectivity warnings when every node is `start` or `end`.
   - **Node badge:** render the badge only when the metadata label differs from `data.label`, ignoring case and surrounding spaces.
-- [ ] **Step 4: Run the tests and see them pass.** Run the editor tests.
-- [ ] **Step 5: Commit.** Message: `fix(workflow-editor): plain-language statuses, one Import/Export, no duplicate run id (TASK-16535.15)`.
+- [x] **Step 4: Run the tests and see them pass.** Run the editor tests.
+- [x] **Step 5: Commit.** Message: `fix(workflow-editor): plain-language statuses, one Import/Export, no duplicate run id (TASK-16535.15)`.
 
 ### Task 5: Errors point at the step and field (TASK-16535.7)
 
@@ -357,7 +357,7 @@ Each PR merges on its own. The PRs share files (`WorkflowCanvas.tsx`, `WorkflowN
   - A node whose id is in `saveErrorStepIds` gets the ring, and the banner carries the message.
   - It reads the store through primitive selectors (`issues.find((i) => i.nodeId === id && i.severity === "error")?.message` and `saveErrorStepIds.includes(id)`), so a validate does not re-render every node.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - **Store:**
     - With `stepSchemas.log = { type: "object", properties: { message: { type: "string" } }, required: ["message"] }`, add a `log` node and run `validate()`. The issue `required-<id>-message` has severity `error`. After `updateNode(id, { config: { message: "hi" } })` and another `validate()`, it is gone.
     - The same schema with a field whose `showWhen` is not met produces no issue.
@@ -381,12 +381,12 @@ Each PR merges on its own. The PRs share files (`WorkflowCanvas.tsx`, `WorkflowN
     - Its `Show step` button sets `selectedNodeIds` to `[id]` and `sidebarPanel` to `config`.
     - The banner for a failed save shows `Show "Log"`, which does the same.
   - **WorkflowNode:** a node with an error issue has the class `ring-danger` and shows the message. A node whose id is in `saveErrorStepIds` has the ring.
-- [ ] **Step 2: Run the tests and see them fail.** Run the editor tests.
-- [ ] **Step 3: Implement the interfaces above.**
+- [x] **Step 2: Run the tests and see them fail.** Run the editor tests.
+- [x] **Step 3: Implement the interfaces above.**
   - `NodeConfigPanel` passes `validateStatus="error"` and `help` to each field's `Form.Item` through a single helper, `fieldIssueProps(field.key)`.
   - The issues `Tooltip` becomes an antd `Popover` with `trigger="click"`.
-- [ ] **Step 4: Run the tests and see them pass.** Run the editor tests.
-- [ ] **Step 5: Commit.** Message: `fix(workflow-editor): flag empty required fields, name and show the failing step (TASK-16535.7)`.
+- [x] **Step 4: Run the tests and see them pass.** Run the editor tests.
+- [x] **Step 5: Commit.** Message: `fix(workflow-editor): flag empty required fields, name and show the failing step (TASK-16535.7)`.
 
 ### Task 6: Unsaved work is never lost silently (TASK-16535.1)
 
@@ -411,7 +411,7 @@ Each PR merges on its own. The PRs share files (`WorkflowCanvas.tsx`, `WorkflowN
   | Clear | `Clear the canvas?` | `Clear` |
   | Open saved | `Discard unsaved changes?` | `Discard and open` |
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - **`asks before leaving only with unsaved changes`:**
     - With store `isDirty: true`, `window.dispatchEvent(new Event("beforeunload", { cancelable: true }))` returns `false`.
     - With `isDirty: false`, it returns `true`.
@@ -421,13 +421,13 @@ Each PR merges on its own. The PRs share files (`WorkflowCanvas.tsx`, `WorkflowN
     - `Cancel` leaves the canvas unchanged and never calls `document.createElement("input")`; spy on it to check.
   - **New, Clear and Open saved:** a `window.confirm` spy is never called, and the dialog titles appear.
   - **Hook, `remounting keeps an unsaved draft`:** with store `nodes: [start, log, end]` and `isDirty: true`, mount `useWorkflowEditorApi()`, unmount it and mount it again. The node ids are unchanged.
-- [ ] **Step 2: Run the tests and see them fail.** The draft test may already pass, because it pins current behaviour. The others fail.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run the tests and see them fail.** The draft test may already pass, because it pins current behaviour. The others fail.
+- [x] **Step 3: Implement.**
   - While `hasUnsavedChanges`, add a `beforeunload` listener that calls `event.preventDefault()` and sets `event.returnValue = ""`.
   - Wire the dialogs from the table above.
-- [ ] **Step 4: Run the tests and see them pass.** Run the editor tests.
-- [ ] **Step 5: Commit.** Message: `fix(workflow-editor): ask before unsaved work is discarded (TASK-16535.1)`.
-- [ ] **Step 6: Verify PR B.**
+- [x] **Step 4: Run the tests and see them pass.** Run the editor tests.
+- [x] **Step 5: Commit.** Message: `fix(workflow-editor): ask before unsaved work is discarded (TASK-16535.1)`.
+- [x] **Step 6: Verify PR B.**
   - Run the editor tests, typecheck and lint.
   - With the stack running, run the e2e spec from Task 3 Step 3. Expected: pass, with no test hanging on a leave prompt.
   - Live:
@@ -435,7 +435,28 @@ Each PR merges on its own. The PRs share files (`WorkflowCanvas.tsx`, `WorkflowN
     - A new Delay step saves without an edit.
     - A Human Approval step with no assignee is flagged before Save.
     - A save the server rejects names the step and offers `Show "<label>"`.
-- [ ] **Step 7: Review, open, arm.** Run the clean-subagent review, then push, open the PR and arm it.
+- [x] **Results (2026-12-17/18).**
+  - Tasks 4, 5 and 6 passed task review: 27935ed8ec; 9bb233785c and its fix round 919b83c1cf; 8928619e3f and 436912b1b1. ExecutionPanel's reset confirm was converted too, because the Global Constraints rule out `window.confirm`.
+  - **Clear Canvas copy:** "This removes every step from the canvas." (9d799b42cc). The old body warned about unsaved changes even on a saved canvas, and `clearCanvas` removes Start and End too.
+  - **Whole-branch review (opus):** "with fixes". Its one Important item was in the schema-default seeding:
+    - Step types loading after a reopen wrote `translate.target_lang` into the saved canvas, so Run refused with "Save the current workflow".
+    - After Open saved, the editor raised a false "Target Lang is required".
+    - That item and six Minors were fixed in 4e3a89589b, and the scoped re-review addressed all of them.
+    - Parked as follow-ups:
+      - quoted ids are matched anywhere in a server message;
+      - an imported Delay without `milliseconds` passes the client check;
+      - on mobile, the Run drawer hides the save banner;
+      - two step-id fallbacks remain in `workflow-editor-definition.ts`.
+  - **Editor tests:** 87 files and 936 tests pass, and the entry-shell test passes 63/63. The typecheck shows only the 69 known errors, none in changed files. Lint is clean, `run_local_ci --fast` passes, and `check-shared-hooks` reports 6987 files with 0 failures.
+  - **E2e:** `workflow-editor.spec.ts` passes 9 of 9.
+  - **Live:**
+    - Leave prompt: a clean reload shows no dialog; a dirty reload shows `beforeunload`.
+    - A new Delay saves with no edits.
+    - Human Approval is flagged "Assigned To User Id is required".
+    - The issues list opens under its button.
+    - A server-rejected save shows `Invalid config for step "Log": missing required field 'message'` and `Show "Log"`, which selects Log and keeps the banner.
+    - A Translate workflow saved without `target_lang` shows no errors after Open saved and after a reload, and Run submits. Against 9d799b42cc the same check showed "1 error" and Run refused.
+- [x] **Step 7: Review, open, arm.** Run the clean-subagent review, then push, open the PR and arm it.
 
 ## PR C: canvas accessibility (branch `fix/workflow-editor-canvas-a11y`)
 
