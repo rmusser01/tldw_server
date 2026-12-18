@@ -6,6 +6,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react"
+import { useConfirmDanger } from "@/components/Common/confirm-danger"
 import {
   Button,
   Progress,
@@ -110,6 +111,7 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
 
   // Store actions
   const resetExecution = useWorkflowEditorStore((s) => s.resetExecution)
+  const confirmDanger = useConfirmDanger()
   const loadRunInvestigation = useWorkflowEditorStore((s) => s.loadRunInvestigation)
 
   // Calculate progress
@@ -220,7 +222,7 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
 
         {/* Control buttons */}
         {isIdle && <div className="mb-3"><label htmlFor="workflow-run-inputs" className="text-xs font-medium">Run inputs (JSON object)</label><TextArea id="workflow-run-inputs" aria-label="Run inputs" value={inputJson} onChange={(event) => setInputJson(event.target.value)} rows={4} className="font-mono" /></div>}
-        {isIdle && pendingSubmission && <Alert variant="warning" title="Run submission has an unknown outcome" className="mb-3">Retry the original inputs to recover the same server run. Starting a new attempt may repeat work already accepted by the server.<Button size="small" disabled={api?.pending} onClick={() => { if (confirm("Forget this pending submission? A new Run may repeat work already accepted by the server.")) resetExecution() }}>Reset pending submission</Button></Alert>}
+        {isIdle && pendingSubmission && <Alert variant="warning" title="Run submission has an unknown outcome" className="mb-3">Retry the original inputs to recover the same server run. Starting a new attempt may repeat work already accepted by the server.<Button size="small" disabled={api?.pending} onClick={async () => { if (await confirmDanger({ title: "Reset this submission?", content: "Forget this pending submission? A new Run may repeat work already accepted by the server.", okText: "Reset" })) resetExecution() }}>Reset pending submission</Button></Alert>}
         <div className="flex items-center gap-2">
           {isIdle && (
             <Button
