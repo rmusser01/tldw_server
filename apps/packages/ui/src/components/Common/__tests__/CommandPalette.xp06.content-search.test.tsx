@@ -162,6 +162,50 @@ describe("CommandPalette chats and notes (XP-06)", () => {
     expect(open).toHaveBeenCalledTimes(1)
   })
 
+  it("leaves modified arrows and Enter available for editing", async () => {
+    const input = await renderPalette([])
+    await waitFor(() => expect(input).toHaveFocus())
+    const first = screen.getAllByRole("option")[0]
+    for (const modifier of ["shiftKey", "altKey", "ctrlKey", "metaKey"]) {
+      for (const key of ["ArrowDown", "ArrowUp", "Enter"]) {
+        expect(fireEvent.keyDown(input, { key, [modifier]: true })).toBe(true)
+        expect(input).toHaveAttribute("aria-activedescendant", first.id)
+      }
+    }
+    expect(fireEvent.keyDown(input, { key: "Tab", shiftKey: true })).toBe(false)
+    expect(input).toHaveFocus()
+  })
+
+  it("honors the composition session even when a key lacks IME flags", async () => {
+    const input = await renderPalette([])
+    await waitFor(() => expect(input).toHaveFocus())
+    const options = screen.getAllByRole("option")
+    fireEvent.compositionStart(input)
+    for (const key of ["Escape", "ArrowDown", "Enter", "Tab"]) {
+      expect(fireEvent.keyDown(input, { key })).toBe(true)
+      expect(input).toHaveFocus()
+      expect(input).toHaveAttribute("aria-activedescendant", options[0].id)
+    }
+    fireEvent.compositionEnd(input)
+    fireEvent.keyDown(input, { key: "ArrowDown" })
+    expect(input).toHaveAttribute("aria-activedescendant", options[1].id)
+    fireEvent.keyDown(input, { key: "Escape" })
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("retires unfinished composition when the backdrop closes the palette", async () => {
+    const input = await renderPalette([])
+    await waitFor(() => expect(input).toHaveFocus())
+    fireEvent.compositionStart(input)
+    fireEvent.click(screen.getByRole("dialog").previousElementSibling!)
+    expect(screen.queryByRole("dialog")).toBeNull()
+    act(() => { window.dispatchEvent(new CustomEvent("tldw:open-command-palette")) })
+    const reopened = await screen.findByRole("combobox")
+    await waitFor(() => expect(reopened).toHaveFocus())
+    fireEvent.keyDown(reopened, { key: "Escape" })
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
   it("keeps focus on search through composition, Tab, scrolling and no matches", async () => {
     const input = await renderPalette([])
     await waitFor(() => expect(input).toHaveFocus())

@@ -77,6 +77,9 @@ export function useSuggestionSelection(
   return [index < 0 ? fallback : index, setIndex, clear] as const
 }
 
+export const hasSuggestionModifier = (event: React.KeyboardEvent) =>
+  event.shiftKey || event.altKey || event.ctrlKey || event.metaKey
+
 type SuggestionKeys<T> = {
   items: readonly T[]
   activeIndex: number
@@ -90,7 +93,7 @@ export function handleSuggestionKey<T>(
   event: React.KeyboardEvent,
   { items, activeIndex, setActiveIndex, select, dismiss }: SuggestionKeys<T>
 ): boolean {
-  if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return true
+  if (hasSuggestionModifier(event)) return true
   if (event.key === "Escape") {
     event.preventDefault()
     dismiss()

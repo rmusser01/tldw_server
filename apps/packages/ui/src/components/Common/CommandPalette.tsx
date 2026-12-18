@@ -33,7 +33,7 @@ import {
   formatShortcut,
   type ShortcutModifier
 } from "@/hooks/useKeyboardShortcuts"
-import { comboboxOptionId, isComposerComposing, useComposerCombobox } from "@/hooks/useComposerCombobox"
+import { comboboxOptionId, hasSuggestionModifier, isComposerComposing, useComposerCombobox } from "@/hooks/useComposerCombobox"
 import { useShortcutConfig } from "@/hooks/keyboard/useShortcutConfig"
 import type { KeyboardShortcut as ConfiguredKeyboardShortcut } from "@/hooks/keyboard/useKeyboardShortcuts"
 import {
@@ -145,6 +145,8 @@ export function CommandPalette({
   contentProviders,
 }: CommandPaletteProps) {
   const [open, setOpen] = useState(false)
+  const [composing, setComposing] = useState(false)
+  if (!open && composing) setComposing(false)
   const [query, setQuery] = useState("")
   const [selectedIndex, setSelectedIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -221,7 +223,7 @@ export function CommandPalette({
       action: closePalette,
       description: "Close command palette",
       allowInInput: true,
-      enabled: open
+      enabled: open && !composing
     },
     [closePalette, open]
   )
@@ -922,7 +924,7 @@ export function CommandPalette({
 
   // Handle keyboard navigation
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (isComposerComposing(e)) return
+    if (e.defaultPrevented || isComposerComposing(e, composing)) return
     if (e.key === "Tab") {
       const palette = listRef.current?.parentElement
       if (!palette) return
@@ -963,7 +965,7 @@ export function CommandPalette({
       return
     }
 
-    if (e.target !== inputRef.current) return
+    if (e.target !== inputRef.current || hasSuggestionModifier(e)) return
     switch (e.key) {
       case "ArrowDown":
         e.preventDefault()
@@ -987,7 +989,7 @@ export function CommandPalette({
         break
       // Escape is handled by useShortcut hook to avoid duplicate handlers
     }
-  }, [executeCommand, orderedCommands, selectedIndex])
+  }, [composing, executeCommand, orderedCommands, selectedIndex])
 
   if (!open) return null
   if (typeof document === "undefined") return null
@@ -1032,6 +1034,9 @@ export function CommandPalette({
           <Search className="size-5 text-text-subtle" />
           <input
             ref={inputRef}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+            onBlur={() => setComposing(false)}
             role="combobox"
             aria-expanded={orderedCommands.length > 0}
             {...inputProps}
