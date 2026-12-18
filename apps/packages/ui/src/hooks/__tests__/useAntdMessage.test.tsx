@@ -11,6 +11,22 @@ const Providers = ({ children }: PropsWithChildren) => (
 )
 
 describe("useAntdMessage", () => {
+  it("translates a bare scope code before showing and speaking the error", async () => {
+    const { result } = renderHook(useAntdMessage, { wrapper: Providers })
+    const code = "request_config_scope_changed"
+    const recovery = "The active server or account changed. Reopen the page and try again."
+    act(() => {
+      result.current.error(code, 0)
+      result.current.open({ type: "error", content: code, announcement: "", duration: 0 })
+      result.current.error({ content: <b>Save failed</b>, announcement: code, duration: 0 })
+    })
+    const alerts = screen.getByTestId("live-announcer-assertive")
+    expect(within(alerts).getAllByText(recovery)).toHaveLength(2)
+    await waitFor(() => expect(screen.getAllByText(recovery)).toHaveLength(4))
+    expect(screen.getByText("Save failed")).toBeVisible()
+    expect(screen.queryByText(code)).toBeNull()
+  })
+
   it("announces toast outcomes at the appropriate priority while loading stays visual", () => {
     const { result } = renderHook(useAntdMessage, { wrapper: Providers })
     const polite = screen.getByTestId("live-announcer-polite")

@@ -8,6 +8,24 @@ import {
 } from "../antd-notification-compat"
 
 describe("antd notification compatibility helpers", () => {
+  it("translates raw error codes in titles and descriptions without changing ordinary notifications", () => {
+    const error = vi.fn()
+    const open = vi.fn()
+    const info = vi.fn()
+    const api = { error, open, info }
+    patchNotificationApi(api)
+    const code = "request_config_scope_changed"
+    const recovery = common.requestError.scopeChanged
+    api.error({ message: code })
+    api.error({ description: code })
+    api.open({ type: "error", title: "Save failed", description: code })
+    api.info({ title: code })
+    expect(error).toHaveBeenCalledWith({ title: recovery })
+    expect(error).toHaveBeenCalledWith({ description: recovery })
+    expect(open).toHaveBeenCalledWith({ type: "error", title: "Save failed", description: recovery })
+    expect(info).toHaveBeenCalledWith({ title: code })
+  })
+
   it("maps deprecated message field to title", () => {
     expect(
       normalizeNotificationConfig({

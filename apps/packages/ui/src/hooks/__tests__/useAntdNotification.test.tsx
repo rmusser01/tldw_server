@@ -18,6 +18,15 @@ describe("useAntdNotification", () => {
     vi.clearAllMocks()
   })
 
+  it("explains raw scope errors through the fallback API", () => {
+    const { result } = renderHook(useAntdNotification)
+    result.current.error({ title: "Save failed", description: "request_config_scope_changed" })
+    expect(mocks.fallback.open).toHaveBeenCalledWith({
+      type: "error", title: "Save failed",
+      description: "The active server or account changed. Reopen the page and try again."
+    })
+  })
+
   it("adapts frozen APIs without changing other consumers' methods", () => {
     const delivered: unknown[] = []
     const base = Object.freeze({

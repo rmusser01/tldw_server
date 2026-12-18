@@ -1,23 +1,34 @@
 import { notification as staticNotification } from "antd"
+import { toastErrorCopy } from "./toast-error-copy"
 
 type NotificationMethod = "open" | "success" | "info" | "warning" | "error"
 
 const METHOD_PATCH_MARKER = "__tldwTitleCompatPatched"
 
-export const normalizeNotificationConfig = (config: unknown) => {
+export const normalizeNotificationConfig = (config: unknown, method: NotificationMethod = "open") => {
   if (!config || typeof config !== "object" || Array.isArray(config)) {
     return config
   }
 
   const typed = config as Record<string, unknown>
   const hasTitle = Object.prototype.hasOwnProperty.call(typed, "title")
-  if (!hasTitle && !Object.prototype.hasOwnProperty.call(typed, "message")) return config
+  const error = method === "error" || (method === "open" && typed.type === "error")
+  if (!hasTitle && !Object.prototype.hasOwnProperty.call(typed, "message")) {
+    return error && "description" in typed
+      ? { ...typed, description: toastErrorCopy(typed.description) }
+      : config
+  }
   const { message, ...rest } = typed
   const title = hasTitle ? rest.title : message
   // Nested locale resources use label; passing the resource object crashes React.
   const label = title && typeof title === "object" && !Array.isArray(title)
     ? (title as { label?: unknown }).label : undefined
-  return { ...rest, title: typeof label === "string" ? label : title }
+  const displayTitle = typeof label === "string" ? label : title
+  if (error) {
+    if ("description" in rest) rest.description = toastErrorCopy(rest.description)
+    return { ...rest, title: toastErrorCopy(displayTitle) }
+  }
+  return { ...rest, title: displayTitle }
 }
 
 const patchNotificationMethod = (api: any, method: NotificationMethod) => {
@@ -26,7 +37,7 @@ const patchNotificationMethod = (api: any, method: NotificationMethod) => {
     return
   }
   const wrapped = (config: unknown) =>
-    original.call(api, normalizeNotificationConfig(config))
+    original.call(api, normalizeNotificationConfig(config, method))
   ;(wrapped as any)[METHOD_PATCH_MARKER] = true
   api[method] = wrapped
 }

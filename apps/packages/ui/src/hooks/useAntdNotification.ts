@@ -9,7 +9,7 @@ export const useAntdNotification = (): NotificationInstance => {
 
   return useMemo(() => {
     const normalize = (config: ArgsProps, type = config.type): ArgsProps => {
-      const notice = normalizeNotificationConfig(config) as ArgsProps
+      const notice = normalizeNotificationConfig(config, type) as ArgsProps
       // Ant renders its own live region. Keep routine updates polite without speaking twice.
       if (!notice.role && (type === "success" || type === "info")) {
         return { ...notice, role: "status" }
