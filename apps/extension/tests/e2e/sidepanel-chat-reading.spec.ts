@@ -60,6 +60,7 @@ test('side panel Compact rows preserves the current chat and search at phone wid
       await expect(panel.getByTestId('chat-input')).toBeEditable()
       await panel.getByRole('button', { name: /Open sidebar|Expand sidebar/i }).click()
       const sidebar = panel.getByTestId('sidepanel-chat-sidebar')
+      await expect(sidebar).toBeInViewport({ ratio: 1 })
       const current = sidebar.locator('button[aria-current="true"]')
       const label = await current.getAttribute('title')
       expect(label).toBeTruthy()
@@ -78,6 +79,35 @@ test('side panel Compact rows preserves the current chat and search at phone wid
       expect(await sidebar.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
       await toggle.press('Enter')
       await expect.poll(height).toBe(initial)
+
+      const cdp = await context.newCDPSession(panel)
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+      await expect.poll(() => panel.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true)
+      const row = current.locator('..')
+      const buttons = row.getByRole('button')
+      for (const compact of [false, true]) {
+        if (compact) await toggle.click()
+        await expect(toggle).toHaveAttribute('aria-pressed', String(compact))
+        await expect(buttons).toHaveCount(4)
+        const targets = await buttons.evaluateAll(items => items.map(item => {
+          const { width, height } = item.getBoundingClientRect()
+          return Math.min(width, height)
+        }))
+        expect(Math.min(...targets)).toBeGreaterThanOrEqual(44)
+        expect(await current.locator('span.truncate').first().evaluate(el => el.clientWidth)).toBeGreaterThan(0)
+        expect(await row.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+      }
+      await sidebar.getByRole('button', { name: 'Select chats', exact: true }).click()
+      const checkbox = row.getByRole('checkbox')
+      const target = await checkbox.evaluate(input =>
+        (input.closest('label') ?? input).getBoundingClientRect().toJSON()
+      )
+      expect(Math.min(target.width, target.height)).toBeGreaterThanOrEqual(44)
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart', touchPoints: [{ x: target.x + 3, y: target.y + 3 }]
+      })
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await expect(checkbox).toBeChecked()
     } finally {
       await context.close()
     }

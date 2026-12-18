@@ -35,6 +35,8 @@ bun run build:chrome:prod
 TLDW_E2E_EXTENSION_HEADLESS=1 TLDW_E2E_SKIP_EXTENSION_BUILD=1 ./node_modules/.bin/playwright test tests/e2e/sidepanel-chat-reading.spec.ts --grep 'Compact rows' --workers=1 --retries=0
 ```
 
+The same test emulates touch at 320 px (TASK-16773). It checks that the chat, menu, pin and close buttons each have at least a 44 × 44 px target in both spacing modes. It also taps the edge of the selection label and checks that the checkbox changes. The larger touch targets apply even with the trial off.
+
 Verify row actions on a touch device and listen for the current chat and toggle state with a native screen reader. Keep the trial off by default pending participant feedback.
 
 ## Companion trial for save details

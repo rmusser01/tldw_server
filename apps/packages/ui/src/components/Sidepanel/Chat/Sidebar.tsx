@@ -843,7 +843,7 @@ export const SidepanelChatSidebar = ({
   const itemClass = classNames(
     isPro ? "px-2 text-caption" : "px-3 text-body",
     isPro ? (density.compact ? "py-0" : "py-1") : (density.compact ? "py-1" : "py-2"),
-    density.toggle && "[@media(pointer:coarse)]:[&_button]:min-h-11"
+    "[@media(pointer:coarse)]:[&_button]:min-h-11"
   )
   const groupGap = isPro ? "gap-1" : "gap-2"
   const groupSpacing = isPro ? "mb-3" : "mb-4"
@@ -887,14 +887,16 @@ export const SidepanelChatSidebar = ({
           )}
         >
           {selectionMode && (
-            <input
-              type="checkbox"
-              checked={isSelected}
-              onChange={() => toggleTabSelected(tab.id)}
-              onClick={(e) => e.stopPropagation()}
-              className="mr-2 size-3 rounded border-border text-primary accent-primary"
-              aria-label={t("sidepanel:multiSelect.toggle", "Toggle selection")}
-            />
+            <label className="mr-2 inline-flex shrink-0 items-center justify-center [@media(pointer:coarse)]:size-11">
+              <input
+                type="checkbox"
+                checked={isSelected}
+                onChange={() => toggleTabSelected(tab.id)}
+                onClick={(e) => e.stopPropagation()}
+                className="size-3 rounded border-border text-primary accent-primary"
+                aria-label={t("sidepanel:multiSelect.toggle", "Toggle selection")}
+              />
+            </label>
           )}
           <button
             type="button"
@@ -913,7 +915,7 @@ export const SidepanelChatSidebar = ({
             />
           </button>
           {!selectionMode && (
-            <div className="flex items-center gap-1 flex-shrink-0">
+            <div className="flex items-center gap-1 flex-shrink-0 [@media(pointer:coarse)]:[&_button]:min-w-11 [@media(pointer:coarse)]:[&_button]:grid [@media(pointer:coarse)]:[&_button]:place-items-center">
               <ConversationMenuButton />
               <Tooltip title={tab.pinned ? t("common:unpin", "Unpin") : t("common:pin", "Pin")}>
                 <button
