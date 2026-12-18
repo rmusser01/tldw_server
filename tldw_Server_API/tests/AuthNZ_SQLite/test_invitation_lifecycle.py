@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
+import threading
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
@@ -124,3 +126,49 @@ async def test_registration_rollback_reopens_only_the_failed_invitation(two_user
     assert response.status_code == 503, response.status_code
     assert ops.list_invitations()[0]["status"] == "pending"
     assert two_user_client.client.post("/api/v1/auth/register", json=payload).status_code == 200
+
+
+@pytest.mark.parametrize("cancellations", [1, 2])
+async def test_cancelled_registration_returns_invitation_after_rollback(
+    two_user_client, monkeypatch, tmp_path, cancellations
+) -> None:
+    """A completed invitation write must be undone even if shutdown follows disconnect."""
+    monkeypatch.setattr(ops, "_STORE_PATH", tmp_path / "ops.json")
+    monkeypatch.setenv("ENABLE_REGISTRATION", "true")
+    monkeypatch.setenv("REQUIRE_REGISTRATION_CODE", "true")
+    reset_settings()
+    pool = await get_db_pool()
+    service = registration_service.RegistrationService(db_pool=pool)
+    address = "cancelled@example.com"
+    invitation = ops.create_invitation(email=address)
+    saved = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    original = ops.registration_invitation_role
+
+    def delayed_acceptance(**kwargs):
+        role = original(**kwargs)
+        if kwargs.get("accept_as") is not None:
+            loop.call_soon_threadsafe(saved.set)
+            assert release.wait(timeout=10)
+        return role
+
+    payload = dict(
+        username="cancelled", email=address, password=two_user_client.password, invitation_token=invitation["token"]
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(ops, "registration_invitation_role", delayed_acceptance)
+        task = asyncio.create_task(service.register_user(**payload))
+        try:
+            await asyncio.wait_for(saved.wait(), timeout=8)
+            for _ in range(cancellations):
+                task.cancel()
+                await asyncio.sleep(0)
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert await pool.fetchrow("SELECT id FROM users WHERE email=?", address) is None
+    assert ops.list_invitations()[0]["status"] == "pending"
+    await service.register_user(**payload)
+    assert ops.list_invitations()[0]["status"] == "accepted"

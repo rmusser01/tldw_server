@@ -650,7 +650,13 @@ class RegistrationService:
                     except asyncio.CancelledError:
                         # A running file write cannot be cancelled. Wait for its
                         # outcome before compensating the rolled-back transaction.
-                        if await claim:
+                        while not claim.done():
+                            try:
+                                await asyncio.shield(claim)
+                            except asyncio.CancelledError:
+                                # Shutdown can follow a disconnect while the file write finishes.
+                                continue
+                        if claim.result():
                             accepted_uuid = user_uuid
                         raise
                     if not accepted:
