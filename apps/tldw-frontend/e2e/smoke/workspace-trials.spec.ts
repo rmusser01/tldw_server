@@ -1,4 +1,4 @@
-import { checkWorkspaceHistory, checkWorkspaceLandmarks, workspaceItems } from '../../../extension/tests/e2e/utils/workspace-history';
+import { checkFootnoteNavigation, checkWorkspaceHistory, checkWorkspaceLandmarks, workspaceItems } from '../../../extension/tests/e2e/utils/workspace-history';
 import { expect, test, type Page } from '@playwright/test';
 import { seedWebStorage, startHistoryServer } from '../../../extension/tests/e2e/utils/history-selection';
 import { checkNarrowDraft } from '../../../extension/tests/e2e/utils/workspace-composer';
@@ -417,6 +417,15 @@ test('Notes explains source history and wraps long session identifiers', async (
   }
 });
 
+test('Notes preview returns from a footnote without leaving the note', async ({ page }) => {
+  await setup(page, { content: 'Source[^a]\n\n[^a]: Original study' });
+  await page.goto('/notes', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Open note Workbench note' }).click();
+  await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue('Workbench note');
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await checkFootnoteNavigation(page.getByRole('region', { name: 'Note editor' }));
+});
+
 test('Notes preview keeps long lines inside the highlighted code block', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await setup(page, { content: ['Use `sample`.', '', '```js', 'const sample = "' + 'abcdef'.repeat(64) + '";', '```'].join('\n') });
@@ -721,7 +730,7 @@ for (const theme of ['light', 'dark'] as const) {
           { id: 'question', role: 'user', isBot: false, name: 'You', message: 'Where is the evidence?', sources: [] },
           {
             id: failure ? 'failed' : 'answer', role: 'assistant', isBot: true, name: 'Assistant',
-            message: '# Evidence\n\nReview the **original** study.', sources: [],
+            message: '# Evidence\n\nReview the **original** study.[^a]\n\n[^a]: Original study', sources: [],
             generationInfo: { model: 'requested', routing: { resolved_model: 'tldw:routed' } },
             metadataExtra: failure ? { generation_status: 'error', model_id: 'tldw:recorded' } : undefined,
           },
@@ -730,6 +739,7 @@ for (const theme of ['light', 'dark'] as const) {
       const reply = page.getByRole('article', { name: 'Assistant message 2 of 2, model ' + (failed ? 'recorded' : 'routed'), exact: true });
       await expect(reply.getByRole('heading', { level: 3, name: 'Evidence' })).toBeVisible();
       if (failed) await expect(reply.getByText('Generation failed', { exact: true })).toBeVisible();
+      await checkFootnoteNavigation(reply);
       await checkWorkspace(page, failed ? 'Chat generation failure' : 'Chat saved reply');
     }
   });

@@ -212,6 +212,7 @@ export async function seedHistory(page: Page, options: {
   count?: number
   id?: string
   replyMetadata?: Record<number, {
+    content?: string
     generationInfo?: Record<string, unknown>
     metadataExtra?: Record<string, unknown>
   }>
@@ -229,8 +230,8 @@ export async function seedHistory(page: Page, options: {
     const rows = count ? Array.from({ length: count }, (_, index) => ({
       id: `legacy-${index}`,
       role: index % 2 ? 'assistant' : 'user',
-      ...(index % 2 ? replyMetadata?.[index] : undefined),
       content: legacy ? `Legacy row ${index}` : index % 2 ? `# Answer ${index}\n\n## Details ${index}` : `Question ${index}`,
+      ...(index % 2 ? replyMetadata?.[index] : undefined),
       createdAt: index + 1,
       parent_message_id: index ? `legacy-${index - 1}` : null
     })) : [

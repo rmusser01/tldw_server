@@ -366,6 +366,7 @@ function MarkdownContent({
     DEFAULT_CHAT_SETTINGS.chatRichQuoteBackgroundColor
   )
   const blockIndexRef = React.useRef(0)
+  const footnotePrefix = "md-" + React.useId() + "-"
   const headingIndexRef = React.useRef(0)
   // Reset index each render pass to assign sequential indices to code blocks.
   blockIndexRef.current = 0
@@ -479,6 +480,7 @@ function MarkdownContent({
       enableTableArtifactActions,
       enableMermaidArtifactActions,
       enableMermaidDiagrams,
+      footnotePrefix,
       headingAnchorIds,
       headingIndexRef,
       headingOffset: resolvedHeadingOffset,
@@ -494,6 +496,7 @@ function MarkdownContent({
       enableTableArtifactActions,
       enableMermaidArtifactActions,
       enableMermaidDiagrams,
+      footnotePrefix,
       headingAnchorIds,
       resolvedAllowExternalImages,
       resolvedHeadingOffset,
@@ -526,6 +529,7 @@ function MarkdownContent({
       <MarkdownRenderContext.Provider value={renderContext}>
         <ReactMarkdown
           remarkPlugins={REMARK_PLUGINS}
+          remarkRehypeOptions={{ clobberPrefix: footnotePrefix }}
           rehypePlugins={nestHeadings ? CHAT_REHYPE_PLUGINS : REHYPE_PLUGINS}
           urlTransform={transformMarkdownUrl}
           components={MARKDOWN_COMPONENTS}
@@ -556,6 +560,7 @@ type MarkdownRenderContextValue = {
   enableMermaidArtifactActions: boolean
   enableMermaidDiagrams: boolean
   headingAnchorIds?: string[]
+  footnotePrefix: string
   headingIndexRef: React.MutableRefObject<number>
   headingOffset: number
   searchQuery?: string
@@ -630,10 +635,14 @@ const createHeading = (level: number) =>
     children,
     ...props
   }: React.ComponentProps<"h1"> & ExtraProps) {
-    const { headingAnchorIds, headingIndexRef, headingOffset, searchQuery } =
+    const { footnotePrefix, headingAnchorIds, headingIndexRef, headingOffset, searchQuery } =
       useMarkdownRenderContext()
     const Tag = `h${Math.min(6, level + headingOffset)}` as
       "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+    // GFM prefixes references and definitions but uses one fixed label ID.
+    if (props.id === "footnote-label") {
+      return <Tag {...props} id={footnotePrefix + props.id}>{children}</Tag>
+    }
     const anchorId = headingAnchorIds?.[headingIndexRef.current]
     headingIndexRef.current += 1
     const anchorProps = anchorId
@@ -805,7 +814,23 @@ const MARKDOWN_COMPONENTS: Components = {
       </code>
     )
   },
-  a({ ...props }) {
+  a: function MarkdownLink({ node, ...props }) {
+    const { footnotePrefix } = useMarkdownRenderContext()
+    const isRef = node?.properties.dataFootnoteRef != null
+    if (isRef || node?.properties.dataFootnoteBackref != null) {
+      return (
+        <a
+          {...props}
+          className="text-primary hover:underline"
+          aria-describedby={isRef ? footnotePrefix + "footnote-label" : undefined}
+          onClick={event => {
+            event.preventDefault()
+            const link = event.currentTarget
+            link.ownerDocument.getElementById(link.hash.slice(1))?.focus()
+          }}
+        />
+      )
+    }
     return (
       <a target="_blank" rel="noopener noreferrer" className="text-primary text-sm hover:underline" {...props}>
         {props.children}
@@ -867,9 +892,14 @@ const MARKDOWN_COMPONENTS: Components = {
       </p>
     )
   },
-  li: function MarkdownListItem({ children, ...props }) {
-    const { searchQuery } = useMarkdownRenderContext()
-    return <li {...props}>{renderHighlightedChildren(children, searchQuery)}</li>
+  li: function MarkdownListItem({ node: _node, children, ...props }) {
+    const { footnotePrefix, searchQuery } = useMarkdownRenderContext()
+    const isFootnote = props.id?.startsWith(footnotePrefix + "fn-")
+    return (
+      <li {...props} tabIndex={isFootnote ? -1 : props.tabIndex}>
+        {renderHighlightedChildren(children, searchQuery)}
+      </li>
+    )
   },
   td: function MarkdownTableCell({ children, ...props }) {
     const { searchQuery } = useMarkdownRenderContext()

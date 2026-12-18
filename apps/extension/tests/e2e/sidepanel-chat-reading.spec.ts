@@ -1,4 +1,4 @@
-import { checkWorkspaceHistory, checkWorkspaceLandmarks, workspaceItems } from './utils/workspace-history'
+import { checkFootnoteNavigation, checkWorkspaceHistory, checkWorkspaceLandmarks, workspaceItems } from './utils/workspace-history'
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 import path from 'node:path'
@@ -293,7 +293,7 @@ async function checkSavedChat(surface: Surface, theme: 'dark' | 'light') {
       const historyId = await seedHistory(page, {
         count: 120,
         replyMetadata: {
-          1: { generationInfo: { model: 'requested', routing: { resolved_model: 'tldw:routed' } } },
+          1: { content: '# Answer 1\n\n## Details 1\n\nSource[^a]\n\n[^a]: Original study', generationInfo: { model: 'requested', routing: { resolved_model: 'tldw:routed' } } },
           119: {
             generationInfo: { resolved_model: 'older' },
             metadataExtra: { model_id: 'tldw:recorded', generation_status: 'error' }
@@ -377,6 +377,11 @@ async function checkSavedChat(surface: Surface, theme: 'dark' | 'light') {
       await checkAccessibility(panel)
       await panel.keyboard.press('Alt+ArrowUp')
       await expect(first).toBeFocused()
+      await panel.keyboard.press('Alt+ArrowDown')
+      await expect(second).toBeFocused()
+      await checkFootnoteNavigation(second)
+      await panel.keyboard.press('Alt+ArrowUp')
+      await expect(second.locator('[data-footnote-ref]')).toBeFocused()
 
       await skip.press('Enter')
       await panel.keyboard.press('Alt+ArrowUp')

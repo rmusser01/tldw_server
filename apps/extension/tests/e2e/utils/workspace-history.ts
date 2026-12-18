@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 
 export const workspaceItems = [
   { id: 'coast', title: 'Coastal survey', content: 'Measure the tide' },
@@ -98,4 +98,20 @@ export async function checkWorkspaceLandmarks(page: Page, notes: boolean, theme:
     )).toBe(true)
     if (savedUrl) await expect(page).toHaveURL(savedUrl)
   }
+}
+
+export async function checkFootnoteNavigation(container: Locator) {
+  const page = container.page()
+  const address = page.url()
+  const reference = container.locator('[data-footnote-ref]')
+  const definition = container.locator('[data-footnotes] li')
+  await expect(reference).not.toHaveAttribute('target', '_blank')
+  await reference.press('Enter')
+  await expect(definition).toBeFocused()
+  await expect(definition).toBeInViewport()
+  await expect(page).toHaveURL(address)
+  await definition.locator('[data-footnote-backref]').press('Enter')
+  await expect(reference).toBeFocused()
+  await expect(reference).toBeInViewport()
+  await expect(page).toHaveURL(address)
 }

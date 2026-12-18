@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { render, within } from "@testing-library/react"
+import { fireEvent, render, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 import Markdown from "../Markdown"
@@ -70,4 +70,38 @@ it("nests HTML headings in compatibility mode while keeping safe attributes and 
   expect(heading).toHaveAttribute("id", "topic")
   expect(heading.querySelector("em")).toHaveTextContent("topic")
   expect(within(container).getByRole("heading", { name: "Raw detail", level: 4 })).toBeInTheDocument()
+})
+
+it("keeps repeated footnotes and their accessible labels local to each reply", () => {
+  const message = "One[^a] and two[^a]. [Study](https://example.org)\n\n[^a]: Study details"
+  const { container } = render(
+    <>
+      <Markdown message={message} nestHeadings />
+      <Markdown message={message} nestHeadings />
+    </>
+  )
+
+  const ids = Array.from(container.querySelectorAll("[id]"), element => element.id)
+  expect(new Set(ids).size).toBe(ids.length)
+  const refs = container.querySelectorAll<HTMLAnchorElement>("[data-footnote-ref]")
+  const backs = container.querySelectorAll<HTMLAnchorElement>("[data-footnote-backref]")
+  const labels = container.querySelectorAll("[data-footnotes] h3")
+  expect(refs).toHaveLength(4)
+  expect(backs).toHaveLength(4)
+  expect(labels).toHaveLength(2)
+  refs.forEach((ref, index) => {
+    const note = backs[index].closest("li")!
+    expect(ref).toHaveAttribute("aria-describedby", labels[Math.floor(index / 2)].id)
+    expect(ref.hash).toBe("#" + note.id)
+    expect(backs[index].hash).toBe("#" + ref.id)
+    expect(ref).not.toHaveAttribute("target")
+    expect(fireEvent.click(ref)).toBe(false)
+    expect(note).toHaveFocus()
+    expect(fireEvent.click(backs[index])).toBe(false)
+    expect(ref).toHaveFocus()
+  })
+  for (const link of within(container).getAllByRole("link", { name: "Study" })) {
+    expect(link).toHaveAttribute("target", "_blank")
+    expect(link).toHaveAttribute("rel", "noopener noreferrer")
+  }
 })

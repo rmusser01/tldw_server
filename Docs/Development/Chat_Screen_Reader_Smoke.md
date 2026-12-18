@@ -17,6 +17,8 @@ Use a test account and a streaming model. Start a screen reader such as VoiceOve
 
 8. **Rename a saved chat.** Open the title editor, change the title and press Escape. Check that the original title remains and no success cue plays. Repeat with Enter and listen for “Chat title updated” once after the save completes. In the side panel, also try **Rename** from the tab menu. If the server accepts a rename but the device copy fails, listen for the device warning alone. Check that switching chats during a pending rename keeps the next chat silent about the previous title.
 
+9. **Markdown footnotes.** Open two replies that each use the same footnote number with different sources. Follow the reference in the second reply with Enter. Listen for the source from that reply. Follow its return link and check that focus moves back to the exact reference, even when the same source is cited twice. The tab and chat address should stay unchanged.
+
 ## Research Workspace Chat
 
 Repeat checks 1–6 in the **Chat** pane. Expect level-three speaker headings under the pane’s level-two heading, with Markdown headings starting at level four. In an empty chat, check that **Skip to messages** appears only after the first message arrives. If a recovery prompt appears above the messages, verify that its actions remain reachable without being announced as new replies.
