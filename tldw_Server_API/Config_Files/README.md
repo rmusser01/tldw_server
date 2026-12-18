@@ -311,6 +311,14 @@ ooba_model = local-model
 
 The hostname must resolve from the `tldw_server` process or container. The scope does not authorize redirects to another scheme, hostname, or port, and it never permits metadata or other forbidden special-use targets.
 
+## [Diarization]
+
+Set `vad_backend` to `silero_hub` or `onnx_silero`. For ONNX, set `onnx_model_path` to the local Silero export. The default path is `models/silero_vad/silero_vad_v6.onnx`.
+
+Both paths consume mono audio in 32 ms windows at 8 or 16 kHz. Automatic commits measure speech and silence from the audio itself. Network delays do not count toward the silence interval. Streaming buffers partial windows, and file analysis pads the final window while clipping timestamps to the original duration.
+
+ONNX supports single-waveform exports and recurrent exports with `input`, optional integer `sr`, and either combined `state` or separate `h` and `c`. Explicit recurrent `context` is supported. Each stream starts with fresh state. Unsupported signatures disable automatic commits with reason `unsupported_onnx_signature`. Manual commits remain available. File analysis follows `allow_vad_fallback` when the graph is unavailable.
+
 ## [STT-Settings]
 - `default_batch_transcription_model` (str): batch/offline default model id when requests omit `model` (default: `auto`; resolves to `parakeet-mlx` on macOS and `parakeet-tdt-0.6b-v3-onnx` on Linux/Windows; legacy alias `parakeet-onnx` is still accepted).
 - `default_streaming_transcription_model` (str): WebSocket streaming default model id when clients omit `model` (default: `auto`; resolves to `parakeet-mlx` on macOS and `parakeet-tdt-0.6b-v3-onnx` on Linux/Windows; legacy alias `parakeet-onnx` is still accepted).

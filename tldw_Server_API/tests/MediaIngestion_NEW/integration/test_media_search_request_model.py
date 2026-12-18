@@ -49,7 +49,7 @@ class _ErroringEmailSearchMediaDB(_FakeMediaDB):
 
 
 @pytest.fixture()
-def media_search_client(monkeypatch):
+def media_search_client(monkeypatch, auth_headers):
     monkeypatch.setenv("TEST_MODE", "true")
     _FakeMediaDB.last_email_search_kwargs = None
     _FakeMediaDB.last_legacy_search_kwargs = None
@@ -58,20 +58,20 @@ def media_search_client(monkeypatch):
     app = FastAPI()
     app.include_router(listing_endpoint.router, prefix=f"{API_V1_PREFIX}/media")
     app.dependency_overrides[get_media_db_for_user] = lambda: _FakeMediaDB()
-    with TestClient(app) as client:
+    with TestClient(app, headers=auth_headers) as client:
         yield client
     app.dependency_overrides.clear()
 
 
 @pytest.fixture()
-def media_search_client_factory(monkeypatch):
+def media_search_client_factory(monkeypatch, auth_headers):
     monkeypatch.setenv("TEST_MODE", "true")
 
     def _build(db):
         app = FastAPI()
         app.include_router(listing_endpoint.router, prefix=f"{API_V1_PREFIX}/media")
         app.dependency_overrides[get_media_db_for_user] = lambda: db
-        return TestClient(app), app
+        return TestClient(app, headers=auth_headers), app
 
     yield _build
 
@@ -296,3 +296,70 @@ def test_media_search_email_operator_mode_returns_422_when_flag_disabled(
         },
     )
     assert resp.status_code == 422
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize(
+    ("sort_by", "expected"),
+    [("title_asc", ["Alpha", "Zulu"]), ("date_asc", ["Zulu", "Alpha"])],
+)
+def test_operator_filters_precede_counts_and_paging(
+    tmp_path, monkeypatch, media_search_client_factory, explicit, sort_by, expected
+):
+    """Exercise both delegation modes through the real email graph and keyword links."""
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+
+    monkeypatch.setitem(listing_endpoint.settings, "EMAIL_MEDIA_SEARCH_DELEGATION_MODE", "auto_email")
+    db = MediaDatabase(db_path=str(tmp_path / "inbox.db"), client_id="user:1")
+    try:
+        for title, tags, day, labels in [
+            ("Zulu", ["Work"], 10, ["Inbox", "Inbox primary"]),
+            ("Alpha", ["work"], 15, ["Inbox"]),
+            ("Excluded", ["work", "skip"], 12, ["Inbox"]),
+            ("Missing", ["other"], 14, ["Inbox"]),
+            ("Earlier", ["work"], 1, ["Inbox"]),
+            ("Later", ["work"], 28, ["Inbox"]),
+            ("Archived", ["work"], 12, ["Archive"]),
+        ]:
+            media_id, _, _ = db.add_media_with_keywords(
+                url=f"email://test/{title}", title=title, content=f"content for {title}", media_type="email",
+                keywords=tags, ingestion_date=f"2025-01-{day:02d}T12:00:00",
+            )
+            db.upsert_email_message_graph(
+                media_id=media_id, tenant_id="user:1", source_key="test", source_message_id=title, body_text=f"content for {title}",
+                metadata={"email": {"subject": title, "labels": labels, "message_id": f"<{title}@example.test>"}},
+            )
+        client, _ = media_search_client_factory(db)
+        payload = {
+            "query": "label:inbox",
+            "media_types": ["email"],
+            "must_have": ["WORK"],
+            "must_not_have": ["Skip"],
+            "date_range": {"start_date": "2025-01-05T00:00:00", "end_date": "2025-01-20T00:00:00"},
+            "sort_by": sort_by,
+        }
+        if explicit:
+            payload["email_query_mode"] = "operators"
+        with client:
+            for page, title in enumerate(expected, start=1):
+                response = client.post("/api/v1/media/search", json=payload, params={"page": page, "results_per_page": 1})
+                assert response.status_code == 200, response.text
+                body = response.json()
+                assert body["pagination"]["total_items"] == 2
+                assert [item["title"] for item in body["items"]] == [title]
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.parametrize("option", [
+    {"fields": ["author"]}, {"boost_fields": {"title": 2}}, {"sort_by": "random"},
+    {"date_range": {"until": "2025-01-01T00:00:00"}},
+])
+def test_operator_bridge_refuses_unsupported_filters_before_search(media_search_client, option):
+    response = media_search_client.post(
+        "/api/v1/media/search",
+        json={"query": "label:inbox", "media_types": ["email"], "email_query_mode": "operators", **option},
+    )
+    assert response.status_code == 422
+    assert next(iter(option)) in response.json()["detail"]
+    assert _FakeMediaDB.email_search_calls == 0
