@@ -153,6 +153,8 @@ class WorkflowDefinitionResponse(BaseModel):
     description: str | None
     tags: list[str]
     is_active: bool
+    created_at: WorkflowTimestamp | None = None
+    updated_at: WorkflowTimestamp | None = None
 
 
 class RunRequest(BaseModel):
@@ -188,6 +190,9 @@ class WorkflowRunResponse(BaseModel):
     error: str | None = None
     definition_version: int | None = None
     validation_mode: str | None = None
+    created_at: WorkflowTimestamp | None = None
+    started_at: WorkflowTimestamp | None = None
+    ended_at: WorkflowTimestamp | None = None
 
 
 class EventResponse(BaseModel):
@@ -273,6 +278,8 @@ class WorkflowRunStepResponse(BaseModel):
     started_at: WorkflowTimestamp | None = None
     ended_at: WorkflowTimestamp | None = None
     error: str | None = None
+    outputs: Any | None = None
+    outputs_truncated: bool = False
     latest_failure: WorkflowFailureSummary | None = None
 
 

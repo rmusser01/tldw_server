@@ -1304,6 +1304,9 @@ async def _admit_workflow_submission(
                     outputs=json.loads(run.outputs_json) if run.outputs_json else None,
                     error=run.error,
                     definition_version=run.definition_version,
+                    created_at=run.created_at,
+                    started_at=run.started_at,
+                    ended_at=run.ended_at,
                 )
         run_id = reservation.run_id if reservation else str(uuid4())
         published = False
@@ -1563,7 +1566,8 @@ async def list_definitions(
     defs = db.list_definitions(tenant_id=tenant_id, owner_id=str(current_user.id))
     return [
         WorkflowDefinitionResponse(
-            id=d.id, name=d.name, version=d.version, description=d.description, tags=json.loads(d.tags or "[]"), is_active=bool(d.is_active)
+            id=d.id, name=d.name, version=d.version, description=d.description, tags=json.loads(d.tags or "[]"), is_active=bool(d.is_active),
+            created_at=d.created_at, updated_at=d.updated_at,
         )
         for d in defs
     ]
@@ -1882,6 +1886,9 @@ async def run_saved(
                             outputs=json.loads(run.outputs_json or "null") if run.outputs_json else None,
                             error=run.error,
                             definition_version=run.definition_version,
+                            created_at=run.created_at,
+                            started_at=run.started_at,
+                            ended_at=run.ended_at,
                         )
     except _WORKFLOWS_NONCRITICAL_EXCEPTIONS as e:
         logger.debug(f"Workflows endpoint: inline fallback check failed: {e}")
@@ -2010,6 +2017,9 @@ async def run_saved(
         outputs=json.loads(outputs_json or "null") if outputs_json else None,
         error=getattr(run, "error", None),
         definition_version=getattr(run, "definition_version", None) or d.version,
+        created_at=getattr(run, "created_at", None),
+        started_at=getattr(run, "started_at", None),
+        ended_at=getattr(run, "ended_at", None),
         validation_mode=getattr(run, 'validation_mode', None),
     )
 
@@ -2366,6 +2376,9 @@ async def run_adhoc(
         outputs=json.loads(run.outputs_json or "null") if run.outputs_json else None,
         error=run.error,
         definition_version=run.definition_version,
+        created_at=run.created_at,
+        started_at=run.started_at,
+        ended_at=run.ended_at,
         validation_mode=getattr(run, 'validation_mode', None),
     )
 
@@ -2446,6 +2459,9 @@ async def get_run(
         outputs=json.loads(run.outputs_json or "null") if run.outputs_json else None,
         error=run.error,
         definition_version=run.definition_version,
+        created_at=run.created_at,
+        started_at=run.started_at,
+        ended_at=run.ended_at,
         validation_mode=getattr(run, 'validation_mode', None),
     )
 

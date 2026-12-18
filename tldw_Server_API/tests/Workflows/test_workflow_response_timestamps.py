@@ -4,6 +4,14 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
+
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
+from tldw_Server_API.app.api.v1.endpoints import workflows as wf_mod
+from tldw_Server_API.app.core.AuthNZ.permissions import WORKFLOWS_RUNS_CONTROL, WORKFLOWS_RUNS_READ
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.main import app
 from pydantic import ValidationError
 
 from tldw_Server_API.app.api.v1.schemas.workflows import (
@@ -33,6 +41,36 @@ def workflow_db(request, tmp_path):
         yield db
     finally:
         db.close()
+
+
+@pytest.fixture()
+def api_client(workflow_db, auth_headers, tmp_path, monkeypatch):
+    """TestClient over workflow_db; state["id"] switches the non-admin caller."""
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_databases"))
+    monkeypatch.setenv("TEST_MODE", "1")
+    state = {"id": 1}
+    perms = [WORKFLOWS_RUNS_READ, WORKFLOWS_RUNS_CONTROL]
+
+    async def override_user() -> User:
+        uid = state["id"]
+        return User(
+            id=uid, username=f"user{uid}", email=f"user{uid}@example.com", is_active=True,
+            is_admin=False, tenant_id="default", roles=["user"], permissions=perms,
+        )
+
+    async def override_principal() -> AuthPrincipal:
+        uid = state["id"]
+        return AuthPrincipal(
+            kind="user", user_id=uid, username=f"user{uid}", email=f"user{uid}@example.com",
+            roles=["user"], permissions=perms,
+        )
+
+    app.dependency_overrides[get_request_user] = override_user
+    app.dependency_overrides[get_auth_principal] = override_principal
+    app.dependency_overrides[wf_mod._get_db] = lambda: workflow_db
+    with TestClient(app, headers=auth_headers) as client:
+        yield client, state, workflow_db
+    app.dependency_overrides.clear()
 
 
 def seed(db, status):
@@ -172,3 +210,25 @@ def test_workflow_timestamp_preserves_offset_and_precision():
     value = datetime(2026, 10, 21, 12, 3, 4, 5, tzinfo=timezone(timedelta(hours=5, minutes=30)))
     event = EventResponse(event_seq=1, event_type="step_started", created_at=value)
     assert event.created_at == "2026-10-21T12:03:04.000005+05:30"  # nosec B101 -- retain the exact offset and microseconds at the API boundary.
+
+
+def test_workflow_list_returns_created_and_updated_times(api_client):
+    client, _, db = api_client
+    db.create_definition(
+        tenant_id="default", name="listed", version=1, owner_id="1", visibility="private",
+        description=None, tags=[], definition={"name": "listed", "version": 1, "steps": []},
+    )
+    items = client.get("/api/v1/workflows").json()
+    assert items  # nosec B101 -- the seeded definition must be listed for the owner.
+    for item in items:
+        for field in ("created_at", "updated_at"):
+            assert isinstance(datetime.fromisoformat(item[field]), datetime)  # nosec B101 -- ISO string on both backends.
+
+
+def test_run_returns_start_and_end_times(api_client):
+    client, _, db = api_client
+    run_id = seed(db, "succeeded")
+    body = client.get(f"/api/v1/workflows/runs/{run_id}").json()
+    created, started, ended = (datetime.fromisoformat(body[k]) for k in ("created_at", "started_at", "ended_at"))
+    assert ended >= started  # nosec B101 -- run timestamps are consistent.
+    assert created is not None  # nosec B101 -- created_at is present and parses.

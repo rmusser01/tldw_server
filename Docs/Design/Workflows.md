@@ -25,7 +25,7 @@ Base prefix: `/api/v1/workflows`
 
 - Definitions
   - `POST /` → Create definition (immutable versions)
-  - `GET /` → List active definitions (tenant + owner scoped)
+  - `GET /` → List active definitions (tenant + owner scoped), each with `created_at` and `updated_at`
   - `POST /preflight` → Server-authoritative definition preflight. Reuses runtime validation and adds replay-safety warnings for unsafe step types. Supports `validation_mode=block|non-block`.
   - `GET /{workflow_id}` → Get definition (includes stored snapshot)
   - `POST /{workflow_id}/versions` → Create new version
@@ -34,9 +34,9 @@ Base prefix: `/api/v1/workflows`
   - `POST /{workflow_id}/run?mode=async|sync` → Run saved definition (idempotency supported)
   - `POST /run?mode=async|sync` → Run ad-hoc definition (configurable rate-limited)
   - `GET /runs?status=&owner=&workflow_id=&created_after=&created_before=&last_n_hours=&order_by=&order=&limit=&offset=&cursor=` → List runs with filters. Owner by default; admin may filter by `owner`. Returns `runs`, `next_offset` (legacy) and `next_cursor` (opaque continuation token). When `cursor` is present, `offset` is ignored.
-  - `GET /runs/{run_id}` → Run status and final outputs
+  - `GET /runs/{run_id}` → Run status, final outputs, and `created_at`, `started_at`, `ended_at`
   - `GET /runs/{run_id}/investigation` → Derived diagnostics summary for failed runs. Includes `primary_failure`, `failed_step`, attempt timeline, evidence refs, and recommended actions.
-  - `GET /runs/{run_id}/steps` → Step history for the run, including latest failure and attempt counts per step.
+  - `GET /runs/{run_id}/steps` → Step history for the run, including latest failure, attempt counts, and each step's `outputs` (parsed JSON; `null` with `outputs_truncated: true` when over 65536 characters).
   - `GET /runs/{run_id}/steps/{step_id}/attempts` → Attempt-level retry timeline for a logical step execution.
   - `GET /runs/{run_id}/events?since=&types=&limit=&cursor=` → Ordered event stream (HTTP polling). Supports server-side filtering by `types` (comma-separated). Returns `Next-Cursor` header when a full page is returned. When `cursor` is present, `since` is ignored.
   - `WS /ws?run_id=...` → Live event stream (run owner only). Authenticate with `Authorization: Bearer <AuthNZ access token>`, `X-API-KEY`, the `bearer, <token>` subprotocol, or the single-user session cookie; the `token` query parameter is no longer read.
