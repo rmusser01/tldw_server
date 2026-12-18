@@ -213,6 +213,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-333](333-visual-state-tool.md) | Accepted | Negotiate scoped, ephemeral provider expressions for opted-in native character streams. |
 | [ADR-334](334-persona-shell-links.md) | Accepted | Require explicit authenticated, per-view links for Persona shell reactions to character chats. |
 | [ADR-348](348-workspace-claim-review-authority.md) | Accepted | Keep owner reviews private to the native Studio card and bind each decision to the saved version, verification run and occurrence. |
+| [ADR-349](349-workspace-private-comparison-drafts.md) | Proposed | Keep private comparison versions and reversible corrections in the owner workspace outside portable Studio history. |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 
