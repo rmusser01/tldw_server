@@ -166,6 +166,72 @@ def test_persisted_job_artifacts_follow_owned_disjoint_pages(client_audiobooks_j
     assert client.get(path, params={"offset": 200}).status_code == 404  # nosec B101
 
 
+@pytest.mark.parametrize("suffix", ["", "/artifacts"])
+@pytest.mark.parametrize(
+    "domain, job_type, owner",
+    [
+        ("tts", "audiobook_generate", "1"),
+        ("audiobooks", "speech", "1"),
+        ("tts", "speech", "1"),
+        ("audiobooks", "audiobook_generate", "2"),
+    ],
+)
+def test_job_lookup_matches_missing_for_unrelated_jobs(
+    client_audiobooks_jobs, job_artifact_store, domain, job_type, owner, suffix,
+):
+    """A matching owner or a plausible payload alone does not make a job an audiobook."""
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    job = JobManager().create_job(
+        domain=domain, job_type=job_type, queue="default", owner_user_id=owner,
+        payload={"project_id": "abk_example"},
+    )
+    job_id = job["id"]
+    job_artifact_store.create_output_artifact(
+        job_id=job_id, type_="speech", title="Other", format_="mp3", storage_path="other.mp3",
+    )
+    path = "/api/v1/audiobooks/jobs"
+    missing = client_audiobooks_jobs.get(f"{path}/{job_id + 1}{suffix}")
+    unrelated = client_audiobooks_jobs.get(f"{path}/{job_id}{suffix}")
+    assert unrelated.status_code == missing.status_code == 404
+    assert unrelated.json() == missing.json() == {"detail": "job_not_found"}
+
+
+@pytest.mark.parametrize("terminal, public", [("cancelled", "canceled"), ("quarantined", "failed")])
+def test_owned_audiobook_terminal_status_and_artifacts(
+    client_audiobooks_jobs, job_payload, job_artifact_store, monkeypatch, terminal, public,
+):
+    """A terminal job still exposes its original project and saved chapter outputs."""
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    monkeypatch.setenv("JOBS_QUARANTINE_THRESHOLD", "1")
+    path = "/api/v1/audiobooks/jobs"
+    created = client_audiobooks_jobs.post(path, json=job_payload).json()
+    job_id = created["job_id"]
+    manager = JobManager()
+    if terminal == "cancelled":
+        assert manager.cancel_job(job_id)
+    else:
+        worker = manager.acquire_next_job(
+            domain="audiobooks", queue="default", job_type="audiobook_generate",
+            worker_id="narrator", lease_seconds=30,
+        )
+        assert worker["id"] == job_id
+        assert manager.fail_job(
+            job_id, error="generation failed", error_code="render_failed", retryable=True,
+            worker_id="narrator", lease_id=worker["lease_id"], enforce=True,
+        )
+    assert manager.get_job(job_id)["status"] == terminal
+    output = job_artifact_store.create_output_artifact(
+        job_id=job_id, type_="audiobook_audio", title="Chapter", format_="mp3", storage_path="chapter.mp3",
+    )
+    status = client_audiobooks_jobs.get(f"{path}/{job_id}").json()
+    artifacts = client_audiobooks_jobs.get(f"{path}/{job_id}/artifacts").json()
+    assert status["status"] == public
+    assert status["project_id"] == artifacts["project_id"] == created["project_id"]
+    assert [(item["output_id"], item["artifact_type"]) for item in artifacts["artifacts"]] == [(output.id, "audio")]
+
+
 def test_job_artifact_limits_match_project_artifacts(client_audiobooks_jobs, job_payload, job_artifact_store):
     client, db = client_audiobooks_jobs, job_artifact_store
     job = client.post("/api/v1/audiobooks/jobs", json=job_payload).json()
