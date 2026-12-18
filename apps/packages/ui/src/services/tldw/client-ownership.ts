@@ -12,42 +12,36 @@ export const DEFERRED_OVERLAP_DOMAINS = [
   "chat-rag"
 ] as const
 
+/**
+ * Names defined on both `TldwApiClientBase` and a domain mixin. The ownership
+ * guard (`tldw-api-client.ownership-guard.test.ts`) fails when this list and
+ * the code disagree.
+ *
+ * One name is left, and it is a keep. `createChatCompletion` is on the base
+ * class and on the chat-rag mixin, and the composition root pins the composed
+ * client back to the base copy after the mixins are applied. For this one
+ * name the base copy is the implementation that runs.
+ *
+ * Every other base copy that shared a name with a mixin has been deleted
+ * (TASK-13526). A method on both always ran the mixin's copy; the base copy
+ * only decided what callers saw.
+ *
+ * The October note that `getCharacter` was "not safely shadowed" came from
+ * the tests, not the method: three suites ran each case through a `base`
+ * adapter that called `TldwApiClientBase.prototype` directly. Its base copy
+ * never ran on the composed client either.
+ */
 export const TRANSITIONAL_DOMAIN_OVERLAPS = {
   "admin": [],
   "workspace-api": [],
   "presentations": [],
   "models-audio": [],
-  "characters": [
-    "getCharacter"
-  ],
+  "characters": [],
   "collections": [],
   "media": [],
   "chat-rag": [
-    "createChatCompletion",
-    "listChatMessages"
+    "createChatCompletion"
   ]
 } as const
-/**
- * Stage 3 (TASK-13526, 2026-10-25): the previously recorded ~190-entry
- * overlap inventory was deleted down to the surviving names below (the
- * runtime implementations are the domain mixins; see the
- * prototype-ownership guard). Survivors are either documented keeps
- * (createChatCompletion — deliberately re-pinned to the base by the
- * composition root; getCharacter — bisect-isolated as not safely
- * shadowed) or domain methods whose base copies post-date the stage-3
- * sweep (sibling programs kept landing). The wave-5 slices (admin,
- * workspace-api, presentations) and models-audio are fully clear.
- */
-
-
-/**
- * Stage 3 (TASK-13526, 2026-10-25): the transitional overlap inventory is
- * terminal — every shadowed base copy recorded here has been deleted (the
- * runtime implementations were always the domain mixins; see the
- * prototype-ownership guard). The one surviving base copy whose name
- * collides with a mixin is getCharacter (characters), kept because its base
- * implementation is NOT safely shadowed (bisect-isolated; see the task
- * record).
- */
 
 export type TransitionalOverlapDomain = keyof typeof TRANSITIONAL_DOMAIN_OVERLAPS

@@ -47,7 +47,24 @@ identical to before (69 lines); the services tree gives the same results as on t
 less the `base` variants; both WebUI typechecks pass.
 **Tests**: the three suites, the guard, the typecheck diff, `bunx vitest run src/services`, the
 WebUI typechecks.
-**Status**: Not Started.
+**Status**: Complete.
+
+- Red, the two deleted and no test changed: 4 files, 66 failed and 169 passed of 235.
+  - `domain-cache-ownership`: 57 of its 58 `base` cases fail, and no `public` or `domain`
+    case does. The one `base` case that passes never calls the adapter.
+  - `background.quick-ingest-authority`: 4 fail. The three "hydrates %s" cases stop in their
+    loop at `base`, and "base rejects mismatched worker authority" fails.
+  - `server-chat-profile.private-scope`: 4 fail. Its two `base` cases throw a TypeError, then
+    the two `domain` cases after them inherit the fetch responses the `base` cases had queued.
+  - The guard: 1 fails, because the inventory lists names the base class no longer has.
+- Green: the same four files, 174 tests pass. The 61 fewer are `base` variants: 58, 1 and 2.
+- `TldwApiClient.ts` by `wc -l`: 3,318 before, 3,078 after. 214 of the 240 lines are the two
+  methods. The rest are blank lines: this deletion leaves one blank line where each method stood.
+- Shared UI typecheck: 69 error lines before and after, sorted lists identical.
+- `bunx vitest run src/services`: 356 files, 7,710 tests, 7,707 pass. Before, 7,770 tests,
+  7,767 pass. The 60 fewer are the `base` variants of the two suites inside that tree, 58 and 2;
+  the third suite is under `src/entries/__tests__`. The 3 failures are the same three on both
+  runs.
 
 ## Stage 2 — Make the inventory's comment true
 **Goal**: The two doc comments above `TRANSITIONAL_DOMAIN_OVERLAPS` both date from the October
@@ -56,7 +73,8 @@ sweep and disagree with each other; one says every recorded copy was deleted, th
 why, and fix the October attribution of `getCharacter`: it was never unsafe to shadow, its base
 copy was held by the three suites' `base` adapter.
 **Success Criteria**: the comment matches the inventory; the guard still passes.
-**Status**: Not Started.
+**Status**: Complete. One comment sits above the inventory now. It names the one method
+left and why it is a keep, and it says where the October note on `getCharacter` came from.
 
 ## Out of scope
 - Lifting the `createChatCompletion` pin, or deleting the mixin's copy instead. That changes
