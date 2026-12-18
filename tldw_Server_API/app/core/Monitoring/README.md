@@ -43,7 +43,7 @@
 - Configuration (env or config file `monitoring.*`)
   - Topic monitor:
     - `MONITORING_WATCHLISTS_FILE`: path to watchlists JSON (default `tldw_Server_API/Config_Files/monitoring_watchlists.json`).
-    - `MONITORING_ALERTS_DB`: path to alerts SQLite DB (default `Databases/monitoring_alerts.db`).
+    - `MONITORING_ALERTS_DB` selects the SQLite file shared by the alert writer, monitoring API and admin actions. The default is `Databases/monitoring_alerts.db`. Use an absolute path or a path with a directory relative to the project root. Bare filenames are invalid. If the project root cannot be resolved, set an absolute path.
     - A watchlist header and its rules commit together. Reload applies all validated definitions and requested removals in one transaction. A failed reload keeps the active definitions. An explicitly empty list can prune every eligible watchlist.
     - `TOPIC_MONITOR_MAX_SCAN_CHARS`: max scanned characters per text (default `200000`).
     - `TOPIC_MONITOR_DEDUP_SECONDS`: duplicate suppression window (default `300`).

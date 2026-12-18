@@ -75,31 +75,34 @@ export const resolveCockpitRailLayout = ({
 const COCKPIT_RAIL_COLUMNS_MIN_VIEWPORT = 1024
 
 /**
- * The cockpit body's content width from ResizeObserver, or null until it is
- * measured and while the window is narrower than `lg`.
+ * Measure the space below the mobile tabs as well as the desktop rail width.
+ * Narrow windows use a null width to disable desktop columns.
  */
-export const useCockpitBodyWidth = (
+const useCockpitBodySize = (
   ref: React.RefObject<HTMLElement | null>
-): number | null => {
+) => {
+  const [height, setHeight] = React.useState<number | null>(null)
   const [width, setWidth] = React.useState<number | null>(null)
   React.useLayoutEffect(() => {
     const element = ref.current
     if (!element) return
-    const apply = (next: number | undefined) => {
+    const apply = (rect: DOMRectReadOnly | undefined) => {
+      const next = rect?.width
+      if (rect && rect.height > 0) setHeight(Math.floor(rect.height))
       if (window.innerWidth < COCKPIT_RAIL_COLUMNS_MIN_VIEWPORT) setWidth(null)
       else if (typeof next === "number" && next > 0) setWidth(Math.round(next))
     }
     // Measure now, before the first paint, so the layout doesn't flash
     // (AX-04 review); the observer follows later changes.
-    apply(element.getBoundingClientRect().width)
+    apply(element.getBoundingClientRect())
     if (typeof ResizeObserver === "undefined") return
     const observer = new ResizeObserver((entries) => {
-      apply(entries[entries.length - 1]?.contentRect.width)
+      apply(entries[entries.length - 1]?.contentRect)
     })
     observer.observe(element)
     return () => observer.disconnect()
   }, [ref])
-  return width
+  return { width, height }
 }
 
 const PREFERRED_RAIL_SESSION_KEY = "tldw:playgroundCockpitPreferredRail"
@@ -147,7 +150,7 @@ export const useCockpitRails = ({
   onContextVisibleChange?: (visible: boolean) => void
   onRuntimeVisibleChange?: (visible: boolean) => void
 }) => {
-  const width = useCockpitBodyWidth(bodyRef)
+  const { width, height: bodyHeight } = useCockpitBodySize(bodyRef)
   const [preferred, setPreferred] = React.useState<CockpitRail>(
     () => readSessionRail() ?? "context"
   )
@@ -225,5 +228,5 @@ export const useCockpitRails = ({
       event.stopPropagation()
       closeRail(rail)
     }
-  return { layout, openRail, closeRail, overlayKeyDown }
+  return { layout, openRail, closeRail, overlayKeyDown, bodyHeight }
 }

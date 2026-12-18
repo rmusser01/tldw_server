@@ -36,6 +36,8 @@ from tldw_Server_API.app.api.v1.schemas.items_schemas import ItemsBulkRequest, I
 from tldw_Server_API.app.api.v1.schemas.reading_schemas import (
     ReadingArchiveCreateRequest,
     ReadingArchiveResponse,
+    ReadingArchiveSelectRequest,
+    ReadingArchiveSelectResponse,
     ReadingCitation,
     ReadingDeleteResponse,
     ReadingDigestOutput,
@@ -71,6 +73,12 @@ from tldw_Server_API.app.core.Collections.reading_import_jobs import (
     reading_import_queue,
 )
 from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, publish_output_text
+from tldw_Server_API.app.core.Collections.reading_copy_custody import (
+    CopyUnavailable,
+    describe as describe_copy,
+    kept_archive_metadata,
+    select_existing_archive,
+)
 from tldw_Server_API.app.core.Collections.reading_service import ReadingService
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
@@ -147,7 +155,9 @@ _ARCHIVE_ALLOWED_ATTRS = {
 _ARCHIVE_ALLOWED_PROTOCOLS = ["http", "https", "mailto"]
 
 
-router = APIRouter(prefix="/reading", tags=["reading"])
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+
+router = APIRouter(prefix="/reading", tags=["reading"], route_class=NotesPublicationRoute)
 
 _READING_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -277,6 +287,9 @@ def _to_note_link_response(row: ContentItemNoteLinkRow) -> ReadingNoteLinkRespon
 
 
 def _ensure_note_exists_or_404(notes_db: CharactersRAGDB, note_id: str) -> None:
+    from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+
+    require_existing_product_owner(notes_db)
     note_data = notes_db.get_note_by_id(note_id=str(note_id))
     if not note_data:
         raise HTTPException(status_code=404, detail="note_not_found")
@@ -1357,10 +1370,12 @@ async def create_reading_archive(
 
     meta = {
         "item_id": row.id,
+        "item_created_at": row.created_at,
         "url": row.url,
         "canonical_url": row.canonical_url,
         "source": source,
         "format": format_value,
+        "archive_identity": describe_copy(content_bytes, "text/html" if format_value == "html" else "text/markdown"),
         "title": row.title,
     }
     register = partial(
@@ -1375,6 +1390,14 @@ async def create_reading_archive(
     )
     try:
         output_row = await asyncio.to_thread(publish_output_text, path, content, register)
+        await asyncio.to_thread(
+            service.collections.update_content_item,
+            item_id,
+            expected_item=row,
+            metadata=kept_archive_metadata(output_row.id),
+        )
+    except KeyError:
+        raise HTTPException(status_code=409, detail="reading_archive_item_changed") from None
     except OutputFileWriteError as exc:
         logger.error("reading_archive_write_failed")
         raise HTTPException(status_code=500, detail="reading_archive_write_failed") from exc
@@ -1390,6 +1413,31 @@ async def create_reading_archive(
         created_at=output_row.created_at,
         retention_until=retention_until,
         download_url=f"/api/v1/outputs/{output_row.id}/download",
+    )
+
+
+@router.post(
+    "/items/{item_id}/archive/select",
+    response_model=ReadingArchiveSelectResponse,
+    summary="Keep an existing Reading archive for this item",
+    dependencies=[Depends(rbac_rate_limit("reading.archive"))],
+)
+def select_reading_archive(
+    item_id: int,
+    payload: ReadingArchiveSelectRequest,
+    current_user: User = Depends(get_request_user),
+) -> ReadingArchiveSelectResponse:
+    db = _service_for_user(current_user).collections
+    if db.user_id != str(current_user.id):
+        raise HTTPException(status_code=403, detail="reading_archive_owner_mismatch")
+    try:
+        fields = select_existing_archive(db, item_id, payload.output_id, payload.expected_item_created_at)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="reading_item_or_archive_not_found") from None
+    except CopyUnavailable:
+        raise HTTPException(status_code=409, detail="reading_archive_selection_unavailable") from None
+    return ReadingArchiveSelectResponse(
+        output_id=payload.output_id, download_url=f"/api/v1/outputs/{payload.output_id}/download", **fields
     )
 
 

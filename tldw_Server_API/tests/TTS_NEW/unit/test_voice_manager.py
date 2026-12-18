@@ -41,11 +41,12 @@ async def test_process_for_provider_resamples_wav_when_sample_rate_differs(tmp_p
     manager = VoiceManager()
     input_path = tmp_path / "source.wav"
     output_path = tmp_path / "processed.wav"
-    input_path.write_bytes(b"not-a-real-wav")
+    def write_sample(path, rate):
+        with wave.open(str(path), "wb") as stream:
+            stream.setparams((1, 2, rate, 0, "NONE", ""))
+            stream.writeframes(bytes(rate * 2))
 
-    async def fake_sample_rate(path: Path) -> int:  # type: ignore[override]
-        assert path == input_path
-        return 16000
+    write_sample(input_path, 16000)
 
     class FakeProc:
         returncode = 0
@@ -53,11 +54,14 @@ async def test_process_for_provider_resamples_wav_when_sample_rate_differs(tmp_p
         async def communicate(self):
             return b"", b""
 
-    create_process = AsyncMock(return_value=FakeProc())
+    async def convert(*args, **kwargs):
+        write_sample(args[-1], int(args[args.index("-ar") + 1]))
+        return FakeProc()
+
+    create_process = AsyncMock(side_effect=convert)
     copy_file = MagicMock()
-    monkeypatch.setattr(manager, "_get_audio_sample_rate", fake_sample_rate, raising=False)
     monkeypatch.setattr(voice_manager_module.asyncio, "create_subprocess_exec", create_process)
-    monkeypatch.setattr(voice_manager_module.shutil, "copy2", copy_file)
+    monkeypatch.setattr(voice_manager_module.shutil, "copyfile", copy_file)
 
     result = await manager._process_for_provider(input_path, output_path, "chatterbox")
 
@@ -686,14 +690,13 @@ async def test_persistent_registry_shared_across_manager_instances(tmp_path, mon
         request=request,
     )
 
-    # Simulate warm snapshot state so manager_b should read from the persistent DB
-    # without forcing a filesystem scan.
-    manager_b._registry_snapshots[77] = manager_b._get_processed_snapshot(77)
-
-    async def _fail_scan(_user_id: int):
+    # A cold manager should read the one keyed row without listing or decoding.
+    async def _fail_scan(*_args):
         raise AssertionError("filesystem scan should not run")
 
-    monkeypatch.setattr(manager_b, "_scan_user_voices", _fail_scan, raising=False)
+    monkeypatch.setattr(manager_b, "_list_persisted_voices", _fail_scan)
+    monkeypatch.setattr(manager_b, "_get_audio_duration", _fail_scan)
+    monkeypatch.setattr(manager_b, "_recordings", _fail_scan)
 
     resolved = await manager_b.get_voice(user_id=77, voice_id=upload.voice_id)
     assert resolved is not None
@@ -743,7 +746,6 @@ async def test_sync_prunes_stale_persisted_voice_records(tmp_path, monkeypatch):
         file_hash="hash",
     )
     await manager._upsert_persisted_voice(user_id=55, voice=stale_voice)
-    manager._registry_snapshots[55] = manager._get_processed_snapshot(55)
 
     voices = await manager.list_user_voices(user_id=55)
     assert voices == []

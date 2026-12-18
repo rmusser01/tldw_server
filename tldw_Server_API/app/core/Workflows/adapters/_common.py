@@ -128,6 +128,14 @@ def resolve_context_user_id(context: dict[str, Any]) -> str | None:
     return resolve_user_id_value(raw, allow_none=True)
 
 
+def resolve_context_user_int(context: dict[str, Any]) -> int | None:
+    """Workflow context user as an int, or None when absent or non-numeric."""
+    try:
+        return int(resolve_context_user_id(context))
+    except (TypeError, ValueError):
+        return None
+
+
 def workflow_chroma_manager(user_id: str) -> Any:
     """Build a ChromaDB manager bound to one account.
 

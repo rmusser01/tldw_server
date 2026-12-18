@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict, deque
 from copy import deepcopy
 import json
 import re
@@ -2953,7 +2954,7 @@ async def stream_mcp_hub_events(
     request: Request,
     after_event_id: str | None = Query(
         default=None,
-        description="Replay only events after this SSE event id when retained in the MCP Hub event ring.",
+        description="Resume after this visible SSE event ID in durable audit storage or the local event ring.",
     ),
     event_type: list[str] | None = Query(
         default=None,
@@ -3002,65 +3003,83 @@ async def stream_mcp_hub_events(
     async def event_generator():
         sent = 0
         queue = None
-        sent_event_ids: set[str] = set()
+        handoff_ids: set[str] = set()
+        recent: OrderedDict[str, None] = OrderedDict()
+        buffered = deque()
+
+        def already_sent(event_id: str) -> bool:
+            duplicate = event_id in handoff_ids or event_id in recent
+            handoff_ids.discard(event_id)
+            recent[event_id] = None
+            recent.move_to_end(event_id)
+            if len(recent) > bus.dedup_capacity:
+                recent.popitem(last=False)
+            return duplicate
+
+        def visible(event: dict[str, Any]) -> bool:
+            return _event_matches_visible_scope(event, visible_scopes)
+
         try:
             queue = await bus.subscribe()
             if replay:
-                durable_replayed = await _mcp_hub_service.replay_mcp_hub_audit_events(
+                ring = await bus.replay()
+                async with _mcp_hub_service.open_mcp_hub_audit_replay(
                     principal_user_id=principal.user_id,
                     user_id=replay_user_id,
                     after_event_id=after_event_id,
                     event_types=event_types,
-                    limit=None,
+                    is_visible=visible,
+                    limit=limit,
                     allow_cross_tenant=allow_cross_tenant_replay,
-                )
-                for event in durable_replayed:
-                    if not _event_matches_visible_scope(event, visible_scopes):
+                ) as durable:
+                    async for event in durable.events(limit):
+                        yield _format_mcp_hub_sse(event)
+                        sent += 1
+                        if limit is not None and sent >= limit:
+                            return
+
+                    retained = await bus.drain(queue)
+                    if retained is None:
+                        return
+                    buffered.extend(retained)
+                    pending_ids = bus.pending_audit_ids | {item["event_id"] for item in retained if item is not None}
+                    ring, handoff_ids = await durable.reconcile_bus(ring, pending_ids)
+                for event in ring:
+                    if not visible(event) or (event_types and event["event_type"] not in event_types):
                         continue
-                    event_id = str(event.get("event_id") or "")
-                    if event_id:
-                        sent_event_ids.add(event_id)
+                    event_id = event["event_id"]
+                    if already_sent(event_id):
+                        continue
                     yield _format_mcp_hub_sse(event)
                     sent += 1
                     if limit is not None and sent >= limit:
                         return
 
-                replayed = await bus.replay(
-                    after_event_id=after_event_id,
-                    event_types=event_types,
-                )
-                for event in replayed:
-                    event_id = str(event.get("event_id") or "")
-                    if event_id and event_id in sent_event_ids:
-                        continue
-                    if not _event_matches_visible_scope(event, visible_scopes):
-                        continue
-                    if event_id:
-                        sent_event_ids.add(event_id)
-                    yield _format_mcp_hub_sse(event)
-                    sent += 1
-                    if limit is not None and sent >= limit:
-                        return
+                del durable, ring, pending_ids, retained
 
             while True:
                 if await request.is_disconnected():
                     break
-                try:
-                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
-                except asyncio.TimeoutError:
-                    yield ": heartbeat\n\n"
-                    continue
+                if buffered:
+                    event = buffered.popleft()
+                else:
+                    try:
+                        event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    except asyncio.TimeoutError:
+                        yield ": heartbeat\n\n"
+                        continue
+                    if queue.first_dropped_sequence is not None:
+                        retained = await bus.drain(queue)
+                        if retained is None:
+                            return
+                        buffered.extend(retained)
+                        continue
                 if event is None:
                     break
                 if event_types and str(event.get("event_type") or "") not in event_types:
                     continue
-                event_id = str(event.get("event_id") or "")
-                if event_id and event_id in sent_event_ids:
+                if not visible(event) or already_sent(event["event_id"]):
                     continue
-                if not _event_matches_visible_scope(event, visible_scopes):
-                    continue
-                if event_id:
-                    sent_event_ids.add(event_id)
                 yield _format_mcp_hub_sse(event)
                 sent += 1
                 if limit is not None and sent >= limit:

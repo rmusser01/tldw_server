@@ -141,18 +141,19 @@ class NemotronParseBackend(OCRBackend):
         prompt = os.getenv("NEMOTRON_PROMPT", _DEFAULT_PROMPT)
         mode = _resolve_mode()
 
+        prepared = _prepare_image_bytes(image_bytes)
         raw = ""
         skip_special = _resolve_skip_special_tokens(output_format, prompt_preset)
         if mode == "vllm" or (mode == "auto" and os.getenv("NEMOTRON_VLLM_URL")):
             try:
-                raw = _ocr_via_vllm(_prepare_image_bytes(image_bytes), prompt, skip_special)
+                raw = _ocr_via_vllm(prepared, prompt, skip_special)
             except _NEMOTRON_NONCRITICAL_EXCEPTIONS as e:
                 logging.error(f"Nemotron vLLM path failed: {e}", exc_info=True)
                 # fall back to transformers if available
 
         if not raw:
             try:
-                raw = _ocr_via_transformers(_prepare_image_bytes(image_bytes), prompt, skip_special)
+                raw = _ocr_via_transformers(prepared, prompt, skip_special)
             except _NEMOTRON_NONCRITICAL_EXCEPTIONS as e:
                 logging.error(f"Nemotron transformers path failed: {e}", exc_info=True)
                 return OCRResult(text="", format="text")
@@ -199,6 +200,14 @@ class NemotronParseBackend(OCRBackend):
         )
 
 
+def _fit_dimensions(width: int, height: int, *, fit_range: bool) -> tuple[int, int]:
+    """Fit a positive page proportionally, prioritizing hard maxima over minimums."""
+    upper = min(_MAX_W / width, _MAX_H / height)
+    lower = max(_MIN_W / width, _MIN_H / height) if fit_range else 1.0
+    scale = min(upper, max(1.0, lower))
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
 def _prepare_image_bytes(image_bytes: bytes) -> bytes:
     mode = (os.getenv("NEMOTRON_RESIZE_MODE") or "fit_max").lower()
     if mode not in ("fit_max", "fit_range", "none"):
@@ -213,21 +222,11 @@ def _prepare_image_bytes(image_bytes: bytes) -> bytes:
 
     try:
         with Image.open(io.BytesIO(image_bytes)) as img:
-            w, h = img.size
-            scale = 1.0
-            if mode in ("fit_max", "fit_range"):
-                max_scale = min(_MAX_W / max(w, 1), _MAX_H / max(h, 1), 1.0)
-                scale = max_scale
-                if mode == "fit_range" and (w < _MIN_W or h < _MIN_H):
-                    min_scale = max(_MIN_W / max(w, 1), _MIN_H / max(h, 1))
-                    scale = max(scale, min_scale)
-
-            if abs(scale - 1.0) < 1e-3:
+            size = _fit_dimensions(*img.size, fit_range=mode == "fit_range")
+            if size == img.size:
                 return image_bytes
 
-            new_w = max(1, int(round(w * scale)))
-            new_h = max(1, int(round(h * scale)))
-            resized = img.convert("RGB").resize((new_w, new_h), Image.LANCZOS)
+            resized = img.convert("RGB").resize(size, Image.LANCZOS)
             out = io.BytesIO()
             resized.save(out, format="PNG")
             return out.getvalue()

@@ -5,13 +5,14 @@ Claims rebuild startup helpers extracted from the application lifespan.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.services.lifecycle_worker_specs import (
     WorkerLifecycleContext,
     WorkerSpec,
@@ -23,11 +24,15 @@ from tldw_Server_API.app.services.lifecycle_workers import (
 
 _STARTUP_GUARD_EXCEPTIONS = (
     AttributeError,
+    DatabaseError,
     OSError,
     RuntimeError,
     TypeError,
     ValueError,
 )
+
+
+_BATCH_SIZE = 25
 
 
 @dataclass(frozen=True)
@@ -124,10 +129,22 @@ async def _run_claims_rebuild_loop(
     registry or the legacy direct-task shutdown path.
     """
     logger.info(f"Starting claims rebuild worker (every {interval_sec}s, policy={policy})")
-    service = _get_claims_rebuild_service()
+    service = await asyncio.to_thread(_get_claims_rebuild_service)
+    after_media_id = None
     while not stop_event.is_set():
         try:
-            run_claims_rebuild_iteration(app_settings, service, policy=policy)
+            after_media_id = await asyncio.to_thread(
+                run_claims_rebuild_iteration,
+                app_settings,
+                service,
+                policy=policy,
+                after_media_id=after_media_id,
+                is_stopping=stop_event.is_set,
+            )
+        except asyncio.CancelledError:
+            # The synchronous DB read owns its session and may outlive cancellation.
+            stop_event.set()
+            raise
         except _STARTUP_GUARD_EXCEPTIONS as exc:
             logger.warning(f"Claims rebuild loop error: {exc}")
         try:
@@ -141,18 +158,26 @@ def run_claims_rebuild_iteration(
     service: Any,
     *,
     policy: str,
-) -> None:
-    """Submit one claims rebuild batch for the configured default user."""
+    after_media_id: int | None = None,
+    is_stopping: Callable[[], bool] | None = None,
+) -> int | None:
+    """Submit one page and return the cursor for this loop's next tick."""
+    if is_stopping and is_stopping():
+        return None
     with _claims_rebuild_db_session(app_settings) as (user_id, db_path, db):
         media_ids = _list_claims_rebuild_media_ids(
             db,
             policy=policy,
             stale_days=int(app_settings.get("CLAIMS_STALE_DAYS", 7)),
             compare_media_last_modified=False,
-            limit=25,
+            limit=_BATCH_SIZE + 1,
+            after_media_id=after_media_id,
         )
-        for media_id in media_ids:
-            service.submit(media_id=media_id, db_path=db_path, owner_user_id=user_id)
+    if not media_ids or (is_stopping and is_stopping()):
+        return None
+    page = media_ids[:_BATCH_SIZE]
+    service.submit_scheduled_batch(page, db_path=db_path, owner_user_id=user_id)
+    return page[-1] if len(media_ids) > _BATCH_SIZE else None
 
 
 @contextmanager
@@ -206,7 +231,8 @@ def _list_claims_rebuild_media_ids(
     stale_days: int,
     compare_media_last_modified: bool,
     limit: int,
-) -> Any:
+    after_media_id: int | None = None,
+) -> list[int]:
     from tldw_Server_API.app.core.Claims_Extraction.claims_service import (
         list_claims_rebuild_media_ids,
     )
@@ -217,4 +243,5 @@ def _list_claims_rebuild_media_ids(
         stale_days=stale_days,
         compare_media_last_modified=compare_media_last_modified,
         limit=limit,
+        after_media_id=after_media_id,
     )

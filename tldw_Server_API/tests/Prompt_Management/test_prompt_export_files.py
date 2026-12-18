@@ -276,13 +276,16 @@ def test_response_failure_releases_its_completed_file(database, export_folder, m
         if kind == "keywords"
         else prompts.export_prompts_api(kind, None, True, True, True, True, True, "Basic Template", db)
     )
+    # The session-scoped sync Playwright fixture may own this thread's event loop.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        response = executor.submit(asyncio.run, route)
     if error is OSError:
         with pytest.raises(prompts.HTTPException) as caught:
-            asyncio.run(route)
+            response.result()
         assert caught.value.status_code == 500
     else:
         with pytest.raises(asyncio.CancelledError):
-            asyncio.run(route)
+            response.result()
     assert list(export_folder.iterdir()) == [other]
 
 
@@ -307,8 +310,7 @@ def test_markdown_formatting_failure_cleans_archive_and_creates_no_plaintext(dat
     db = database("writer")
     _add(db, "a", "first body")
     _add(db, "b", "second body")
-    keywords = iter((["tag"], [None]))
-    monkeypatch.setattr(db, "fetch_keywords_for_prompt", lambda *args, **kwargs: next(keywords))
+    monkeypatch.setattr(db, "fetch_keywords_for_prompts", lambda ids: {ids[0]: ["tag"], ids[1]: [None]})
     result, path = export_prompts_formatted(db, "markdown")
     assert path == "None", result
     assert list(export_folder.iterdir()) == []

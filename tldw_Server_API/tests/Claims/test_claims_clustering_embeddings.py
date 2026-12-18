@@ -2,6 +2,9 @@ import os
 import shutil
 import tempfile
 
+import numpy as np
+import pytest
+
 from tldw_Server_API.app.core.Claims_Extraction.claims_clustering import rebuild_claim_clusters_embeddings
 from tldw_Server_API.app.core.Claims_Extraction.claims_embeddings import claim_embedding_id
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -214,3 +217,38 @@ def test_rebuild_claim_clusters_embeddings_without_embeddings(monkeypatch):
             shutil.rmtree(base_dir, ignore_errors=True)
         except Exception:
             _ = None
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["list", "ndarray"])
+@pytest.mark.parametrize("count", [0, 1, 3])
+def test_rebuild_persists_memberships_by_returned_embedding_id(monkeypatch, tmp_path, native, count):
+    from tldw_Server_API.app.core.Claims_Extraction import claims_clustering
+
+    db_path, media_id, rows, temp_dir = _seed_claims_db()
+    monkeypatch.setitem(claims_clustering.settings, "USER_DB_BASE_DIR", str(tmp_path))
+    selected = rows[:count]
+    keys = [claim_embedding_id(media_id, row["chunk_index"], row["claim_text"]) for row in selected]
+    vectors = [[1., 0., 0.], [1., 0., 0.], [0., 1., 0.]][:count]
+
+    class Collection:
+        def get(self, *, ids, include):
+            assert set(keys).issubset(ids)
+            return {"ids": keys[::-1], "embeddings": np.array(vectors[::-1]) if native else vectors[::-1]}
+
+    monkeypatch.setattr(claims_clustering, "ChromaDBManager", _stub_manager_for(Collection()))
+    db = MediaDatabase(db_path=db_path, client_id="1")
+    try:
+        result = rebuild_claim_clusters_embeddings(db=db, user_id="1", min_size=1)
+        assert result["claims_skipped"] == len(rows) - count
+        assert result["claims_assigned"] == count
+        if count == 0:
+            assert result["status"] == "no_embeddings"
+        clusters = db.list_claim_clusters("1")
+        memberships = {frozenset(m["id"] for m in db.list_claim_cluster_members(c["id"])) for c in clusters}
+        expected = {frozenset(r["id"] for r in selected[:2])} if selected else set()
+        if count == 3:
+            expected.add(frozenset([selected[2]["id"]]))
+        assert memberships == expected
+    finally:
+        db.close_connection()
+        shutil.rmtree(temp_dir)
