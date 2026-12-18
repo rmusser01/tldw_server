@@ -1,5 +1,5 @@
 import json
-from types import SimpleNamespace
+import sqlite3
 from typing import Any
 
 import pytest
@@ -112,6 +112,8 @@ async def test_chat_workflow_run_can_complete_and_continue_to_chat(tmp_path):
         )
         assert template_resp.status_code == 201, template_resp.text
         template_id = template_resp.json()["id"]
+        detail = client.get(f"/api/v1/chat-workflows/templates/{template_id}").raise_for_status().json()
+        assert detail["steps"][0]["id"] == "goal"
 
         run_resp = client.post(
             "/api/v1/chat-workflows/runs",
@@ -119,7 +121,9 @@ async def test_chat_workflow_run_can_complete_and_continue_to_chat(tmp_path):
         )
         assert run_resp.status_code == 200, run_resp.text
         run_id = run_resp.json()["run_id"]
-        assert db.get_run(run_id)["source_mode"] == "saved_template"
+        stored = db.get_run(run_id)
+        assert stored["source_mode"] == "saved_template"
+        assert json.loads(stored["template_snapshot_json"])["steps"][0]["id"] == "goal"
 
         answer_resp = client.post(
             f"/api/v1/chat-workflows/runs/{run_id}/answer",
@@ -127,6 +131,7 @@ async def test_chat_workflow_run_can_complete_and_continue_to_chat(tmp_path):
         )
         assert answer_resp.status_code == 200, answer_resp.text
         assert answer_resp.json()["status"] == "completed"
+        assert answer_resp.json()["answers"][0]["step_id"] == "goal"
 
         continue_resp = client.post(f"/api/v1/chat-workflows/runs/{run_id}/continue-chat")
         assert continue_resp.status_code == 200, continue_resp.text
@@ -693,4 +698,107 @@ def test_new_run_from_a_legacy_saved_template_uses_its_existing_order(workflow_c
     assert run.status_code == 200, run.text
     snapshot = json.loads(db.get_run(run.json()["run_id"])["template_snapshot_json"])
     for steps in (response.json()["steps"], snapshot["steps"]):
+        assert [step["id"] for step in steps] == ["first", "second"]
         assert [(step["base_question"], step["step_index"]) for step in steps] == [("Why?", 0), ("When?", 1)]
+
+
+_TEMPLATES = "/api/v1/chat-workflows/templates"
+
+
+@pytest.fixture
+def template_api(tmp_path):
+    db = ChatWorkflowsDatabase(db_path=tmp_path / "templates.db", client_id="template-api")
+    permissions = [CHAT_WORKFLOWS_READ, CHAT_WORKFLOWS_WRITE]
+    app = _build_app(db, principal_permissions=permissions, user_permissions=permissions)
+    try:
+        with TestClient(app) as client:
+            yield client, db
+    finally:
+        db.close()
+
+
+def _template_payload(title: str) -> dict:
+    return {
+        "title": title,
+        "description": "Original description",
+        "steps": [
+            {"id": "goal", "step_index": 0, "base_question": f"{title} goal?", "context_refs": [{"id": title}]},
+            {"id": "plan", "step_index": 1, "base_question": f"{title} plan?"},
+        ],
+    }
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_failed_second_step_rolls_back_whole_template(template_api, operation):
+    client, db = template_api
+    if operation == "update":
+        created = client.post(_TEMPLATES, json={**_template_payload("Original"), "version": 7})
+        template_id = created.raise_for_status().json()["id"]
+        original = db.get_template(template_id)
+    with db.transaction() as connection:
+        connection.execute("""
+            CREATE TRIGGER reject_second_step BEFORE INSERT ON chat_workflow_template_steps
+            WHEN NEW.step_index = 1 BEGIN SELECT RAISE(ABORT, 'second step rejected'); END
+            """)
+    with pytest.raises(sqlite3.IntegrityError, match="second step rejected"):
+        if operation == "create":
+            client.post(_TEMPLATES, json=_template_payload("New"))
+        else:
+            changes = {**_template_payload("Edited"), "description": "Changed", "status": "archived"}
+            client.put(f"{_TEMPLATES}/{template_id}", json=changes)
+    if operation == "create":
+        assert db.list_templates(tenant_id="default", user_id="1") == []
+    else:
+        assert db.get_template(template_id) == original
+
+
+def test_template_listing_batches_complete_ordered_owner_snapshots(template_api):
+    client, db = template_api
+    for tenant_id, user_id in (("default", "2"), ("other", "1")):
+        other_id = db.create_template(tenant_id=tenant_id, user_id=user_id, title="Other", description=None, version=1)
+        db.replace_template_steps(other_id, _template_payload("Other")["steps"])
+        denied = client.put(f"{_TEMPLATES}/{other_id}", json={"title": "Changed"})
+        assert denied.status_code == 404
+        assert db.get_template(other_id)["title"] == "Other"
+    assert client.get(_TEMPLATES).raise_for_status().json() == []
+
+    expected = []
+    for index in range(20):
+        payload = _template_payload(f"Template {index}")
+        payload["steps"].reverse()
+        response = client.post(_TEMPLATES, json=payload).raise_for_status().json()
+        assert [(step["id"], step["step_index"]) for step in response["steps"]] == [("plan", 0), ("goal", 1)]
+        expected.append(response)
+    with db.transaction() as connection:
+        connection.execute(
+            "UPDATE chat_workflow_templates SET updated_at = ? WHERE user_id = ? AND tenant_id = ?",
+            (expected[-1]["created_at"], "1", "default"),
+        )
+    for template in expected:
+        template["updated_at"] = expected[-1]["created_at"]
+    # The oldest row must move ahead of all timestamp ties.
+    first = expected.pop(0)
+    first = client.put(f"{_TEMPLATES}/{first['id']}", json={"status": "archived"}).raise_for_status().json()
+    assert first["version"] == 1
+    statements = []
+    db._conn.set_trace_callback(statements.append)
+    try:
+        listed = client.get(_TEMPLATES).raise_for_status().json()
+    finally:
+        db._conn.set_trace_callback(None)
+    assert listed == [first, *reversed(expected)]
+    reads = [sql for sql in statements if sql.lstrip().upper().startswith(("SELECT", "WITH"))]
+    assert len(reads) == 1
+
+
+def test_template_partial_updates_preserve_omitted_fields(template_api):
+    client, _ = template_api
+    saved = client.post(_TEMPLATES, json={**_template_payload("Original"), "version": 4}).raise_for_status().json()
+    url = f"{_TEMPLATES}/{saved['id']}"
+    changed = client.put(url, json={"title": "Renamed"}).raise_for_status().json()
+    assert (changed["version"], changed["description"], changed["steps"]) == (5, saved["description"], saved["steps"])
+    steps = _template_payload("New")["steps"]
+    updated = client.put(url, json={"steps": steps}).raise_for_status().json()
+    assert (updated["version"], updated["title"], updated["steps"][0]["base_question"]) == (6, "Renamed", "New goal?")
+    assert client.put(url, json={"steps": []}).status_code == 422
+    assert client.get(url).raise_for_status().json() == updated
