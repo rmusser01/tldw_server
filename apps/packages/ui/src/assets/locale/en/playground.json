@@ -197,8 +197,11 @@
     "askButton": "Ask shared workspace",
     "askingStatus": "Asking shared workspace",
     "answerAdded": "Answer added",
-    "questionNotSent": "Question not sent",
-    "rateLimited": "Try again in {{count}} second",
+    "historyUnavailable": "Older messages are temporarily unavailable.",
+    "answerFailed": "Couldn’t get an answer. Try again.",
+    "retryReady": "You can try again now.",
+    "rateLimited_one": "Try again in {{count}} second",
+    "rateLimited_other": "Try again in {{count}} seconds",
     "ownerRevocationCopy": "Revoking access prevents future workspace reads and questions. It does not erase content or answers recipients saved while they had access. Recipients may use their own configured model provider, which can receive selected shared passages when they ask a question."
   },
   "empty": {

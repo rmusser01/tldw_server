@@ -4,6 +4,7 @@ import { Loader2, Send } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { ChatTranscriptLog, ChatTranscriptTurn } from "@/components/Common/ChatTranscriptLog"
 import { ChatModelSelectorDropdown } from "@/components/Option/Playground/ChatModelSelectorDropdown"
+import { useOptionalAnnounce } from "@/hooks/useAnnounce"
 import { useModelSelector } from "@/hooks/playground"
 import {
   getCanonicalModelKey,
@@ -80,7 +81,12 @@ export const SharedWorkspaceChatPane: React.FC<
   const [catalogModels, setCatalogModels] = React.useState<ChatModel[]>([])
   const [modelsLoading, setModelsLoading] = React.useState(true)
   const [selectedModel, setSelectedModel] = React.useState<string | null>(null)
+  const announce = useOptionalAnnounce()
   const [announcement, setAnnouncement] = React.useState("")
+  const notify = React.useCallback((text: string) => {
+    setAnnouncement(text)
+    announce?.(text)
+  }, [announce])
   const seededDefaultRef = React.useRef<string | null>(null)
   const announcedAssistantIdRef = React.useRef(
     state.lastCompletedAssistantMessageId
@@ -248,52 +254,77 @@ export const SharedWorkspaceChatPane: React.FC<
   const askReason = formatSharedActionReason(
     state.allowedActions.ask_grounded_questions.reason_code
   )
-  const directError =
-    submissionCode === "shared_source_changed"
-      ? t(
+  const historyError = t(
+    "sharedWorkspace.historyUnavailable",
+    "Older messages are temporarily unavailable."
+  )
+  const countdown = rateLimited
+    ? t("sharedWorkspace.rateLimited", "Try again in {{count}} second", {
+        count: Math.ceil(state.rateLimitRemainingMs / 1000)
+      })
+    : null
+  const directError = (() => {
+    if (!state.errors.submission) return null
+    if (state.pendingSubmission?.status === "retryable") {
+      return t(
+        "sharedWorkspace.responseUnconfirmed",
+        "The answer status is uncertain. Retry to reconcile this question without sending a duplicate."
+      )
+    }
+    switch (submissionCode) {
+      case "shared_source_changed":
+        return t(
           "sharedWorkspace.sourceConflict",
           "The shared source set changed. Refresh sources before trying again."
         )
-      : submissionCode === "no_provider_configured"
-        ? t(
-            "sharedWorkspace.noProvider",
-            "Choose a configured model before asking a question."
-          )
-        : submissionCode === "generation_failed"
-          ? t(
-              "sharedWorkspace.generationFailed",
-              "Generation failed. Try again."
-            )
-          : submissionCode === "shared_chat_context_too_large"
-          ? t(
-              "sharedWorkspace.contextBudget",
-              "The selected sources exceed this model's context budget. Choose fewer sources and try again."
-            )
-          : submissionCode === "retrieval_unavailable"
-            ? t(
-                "sharedWorkspace.retrievalUnavailable",
-                "Shared source retrieval is temporarily unavailable. Try again."
-              )
-            : submissionCode === "shared_chat_response_unconfirmed" ||
-                  submissionCode === "shared_chat_response_mismatch"
-                ? t(
-                    "sharedWorkspace.responseUnconfirmed",
-                    "The answer status is uncertain. Retry to reconcile this question without sending a duplicate."
-                  )
-                : state.errors.submission?.message || null
-
-  React.useEffect(() => {
-    if (!state.errors.submission) return
-    if (state.rateLimitRemainingMs > 0) {
-      setAnnouncement(
-        t("sharedWorkspace.rateLimited", "Try again in {{count}} second", {
-          count: Math.max(1, Math.ceil(state.rateLimitRemainingMs / 1000))
-        })
-      )
-      return
+      case "no_provider_configured":
+        return t(
+          "sharedWorkspace.noProvider",
+          "Choose a configured model before asking a question."
+        )
+      case "generation_failed":
+        return t("sharedWorkspace.generationFailed", "Generation failed. Try again.")
+      case "shared_chat_context_too_large":
+        return t(
+          "sharedWorkspace.contextBudget",
+          "The selected sources exceed this model's context budget. Choose fewer sources and try again."
+        )
+      case "retrieval_unavailable":
+        return t(
+          "sharedWorkspace.retrievalUnavailable",
+          "Shared source retrieval is temporarily unavailable. Try again."
+        )
+      case "shared_chat_rate_limited":
+      case "request_in_progress":
+        if (state.errors.submission.retry_after_ms) return null
     }
-    setAnnouncement(t("sharedWorkspace.questionNotSent", "Question not sent"))
-  }, [state.errors.submission, state.rateLimitRemainingMs, t])
+    return t("sharedWorkspace.answerFailed", "Couldn’t get an answer. Try again.")
+  })()
+
+  const previousHistoryError = React.useRef(state.errors.history)
+  React.useEffect(() => {
+    if (state.errors.history && state.errors.history !== previousHistoryError.current) {
+      announce?.(historyError, "assertive")
+    }
+    previousHistoryError.current = state.errors.history
+  }, [announce, historyError, state.errors.history])
+
+  // Speak the initial wait and its end, leaving intermediate ticks visual only.
+  const previousError = React.useRef<typeof state.errors.submission>(null)
+  const wasLimited = React.useRef(false)
+  React.useEffect(() => {
+    const error = state.errors.submission
+    if (countdown && !wasLimited.current) {
+      notify(countdown)
+    } else if (error && error !== previousError.current && directError) {
+      setAnnouncement("")
+      announce?.(directError, "assertive")
+    } else if (wasLimited.current && !rateLimited && !submitting) {
+      notify(t("sharedWorkspace.retryReady", "You can try again now."))
+    }
+    previousError.current = error
+    wasLimited.current = rateLimited
+  }, [announce, countdown, directError, notify, rateLimited, state.errors.submission, submitting, t])
 
   React.useEffect(() => {
     const completedAssistantId = state.lastCompletedAssistantMessageId
@@ -304,12 +335,12 @@ export const SharedWorkspaceChatPane: React.FC<
       return
     }
     announcedAssistantIdRef.current = completedAssistantId
-    setAnnouncement(t("sharedWorkspace.answerAdded", "Answer added"))
+    notify(t("sharedWorkspace.answerAdded", "Answer added"))
     const scroll = messagesScrollRef.current
     if (!scroll?.contains(scroll.ownerDocument.activeElement)) {
       messagesEndRef.current?.scrollIntoView?.({ block: "nearest" })
     }
-  }, [state.lastCompletedAssistantMessageId, t])
+  }, [notify, state.lastCompletedAssistantMessageId, t])
 
   React.useLayoutEffect(() => {
     const anchor = historyAnchorRef.current
@@ -338,17 +369,13 @@ export const SharedWorkspaceChatPane: React.FC<
 
   const submit = async () => {
     if (!canSubmit) return
-    setAnnouncement(
-      t("sharedWorkspace.askingStatus", "Asking shared workspace")
-    )
+    notify(t("sharedWorkspace.askingStatus", "Asking shared workspace"))
     await controller.submitDraft()
   }
 
   const retry = async () => {
     if (state.pendingSubmission?.status !== "retryable" || rateLimited) return
-    setAnnouncement(
-      t("sharedWorkspace.askingStatus", "Asking shared workspace")
-    )
+    notify(t("sharedWorkspace.askingStatus", "Asking shared workspace"))
     await controller.retryPending()
   }
 
@@ -400,7 +427,7 @@ export const SharedWorkspaceChatPane: React.FC<
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
           {state.errors.history ? (
             <div className="mx-auto flex max-w-xl flex-wrap items-center justify-center gap-2 text-caption text-danger">
-              <span role="alert">{state.errors.history.message}</span>
+              <span role={announce ? undefined : "alert"}>{historyError}</span>
               <button
                 type="button"
                 onClick={() => void loadOlderHistory()}
@@ -516,7 +543,7 @@ export const SharedWorkspaceChatPane: React.FC<
           ) : null}
           {directError ? (
             <div className="flex flex-wrap items-center justify-between gap-2 text-body text-danger">
-              <span>{directError}</span>
+              <span role={announce ? undefined : "alert"}>{directError}</span>
               {state.errors.submission?.code === "shared_source_changed" ? (
                 <button
                   type="button"
@@ -591,19 +618,14 @@ export const SharedWorkspaceChatPane: React.FC<
               )}
             </button>
           </div>
-          <div role="status" aria-live="polite" className="min-h-4 text-caption text-text-muted">
-            {rateLimited
-              ? t(
-                  "sharedWorkspace.rateLimited",
-                  "Try again in {{count}} second",
-                  {
-                    count: Math.max(
-                      1,
-                      Math.ceil(state.rateLimitRemainingMs / 1000)
-                    )
-                  }
-                )
-              : announcement}
+          <div className="min-h-4 text-caption text-text-muted">
+            {countdown && <span>{countdown}</span>}
+            <span
+              role={announce ? undefined : "status"}
+              className={countdown ? "sr-only" : undefined}
+            >
+              {announce && countdown ? null : announcement}
+            </span>
           </div>
         </div>
       </div>

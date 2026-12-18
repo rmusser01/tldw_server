@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { MemoryRouter } from "react-router-dom"
 import { I18nextProvider } from "react-i18next"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { AnnounceContext, type Announce } from "@/hooks/useAnnounce"
 import { TldwApiError } from "@/services/tldw/api-error"
 import { SharedResearchWorkspace } from "../SharedResearchWorkspace"
 import {
@@ -44,11 +45,13 @@ vi.mock(
 
 vi.mock("@/services/tldw-server", () => ({ fetchChatModels }))
 
-const renderWorkspace = (i18n = testI18n) =>
+const renderWorkspace = (i18n = testI18n, announce: Announce | null = null) =>
   render(
     <MemoryRouter>
       <I18nextProvider i18n={i18n}>
-        <SharedResearchWorkspace shareId={42} />
+        <AnnounceContext.Provider value={announce}>
+          <SharedResearchWorkspace shareId={42} />
+        </AnnounceContext.Provider>
       </I18nextProvider>
     </MemoryRouter>
   )
@@ -553,7 +556,7 @@ describe("SharedResearchWorkspace recipient surface", () => {
       .mockRejectedValueOnce(
         new TldwApiError("history unavailable", 503, {
           code: "retrieval_unavailable",
-          message: "Older messages are temporarily unavailable.",
+          message: "internal history diagnostic",
           retryable: true
         })
       )
@@ -579,10 +582,61 @@ describe("SharedResearchWorkspace recipient surface", () => {
     expect(
       await screen.findByText("Older messages are temporarily unavailable.")
     ).toBeInTheDocument()
+    expect(screen.queryByText(/internal history diagnostic/)).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Retry older messages" }))
 
     expect(await screen.findByText("Older question")).toBeInTheDocument()
     expect(api.listMessages).toHaveBeenCalledTimes(2)
+  })
+
+  it("announces uncertain outcomes and safely retries the same request via the shell", async () => {
+    const announce = vi.fn()
+    api.ask.mockRejectedValueOnce(new TypeError("internal request diagnostic"))
+    renderWorkspace(testI18n, announce)
+    fireEvent.change(await screen.findByLabelText("Ask about shared sources"), {
+      target: { value: "Explain" }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Ask shared workspace" }))
+    const retry = await screen.findByRole("button", { name: "Retry" })
+    expect(screen.queryByText(/internal request diagnostic/)).toBeNull()
+    expect(screen.queryByRole("status")).toBeNull()
+    expect(screen.queryByRole("alert")).toBeNull()
+    fireEvent.click(retry)
+    await screen.findByText("Answer added")
+    expect(api.ask.mock.calls[1][1].request_id).toBe(api.ask.mock.calls[0][1].request_id)
+    expect(announce.mock.calls.map(([text]) => text)).toEqual([
+      "Asking shared workspace",
+      expect.stringContaining("without sending a duplicate"),
+      "Asking shared workspace",
+      "Answer added"
+    ])
+  })
+
+  it("announces the wait and retry availability without speaking each tick", async () => {
+    const announce = vi.fn()
+    api.ask.mockRejectedValueOnce(new TldwApiError("slow down", 429, {
+      code: "shared_chat_rate_limited",
+      message: "internal rate diagnostic",
+      retry_after_ms: 1500
+    }))
+    renderWorkspace(testI18n, announce)
+    fireEvent.change(await screen.findByLabelText("Ask about shared sources"), {
+      target: { value: "Explain" }
+    })
+    const send = screen.getByRole("button", { name: "Ask shared workspace" })
+    fireEvent.click(send)
+    expect(await screen.findByText("Try again in 2 seconds")).toBeVisible()
+    expect(await screen.findByText("Try again in 1 second")).toBeVisible()
+    fireEvent.change(screen.getByLabelText("Ask about shared sources"), {
+      target: { value: "Edited while waiting" }
+    })
+    expect(screen.queryByText(/internal rate diagnostic/)).toBeNull()
+    await waitFor(() => expect(send).toBeEnabled(), { timeout: 3000 })
+    expect(announce.mock.calls.map(([text]) => text)).toEqual([
+      "Asking shared workspace",
+      "Try again in 2 seconds",
+      "You can try again now."
+    ])
   })
 
   it("preserves draft and source scope across conflict and rate-limit recovery", async () => {
@@ -634,6 +688,7 @@ describe("SharedResearchWorkspace recipient surface", () => {
       "no_provider_configured",
       "Choose a configured model before asking a question."
     ],
+    ["unexpected_failure", "Couldn’t get an answer. Try again."],
     ["generation_failed", "Generation failed. Try again."],
     [
       "retrieval_unavailable",
