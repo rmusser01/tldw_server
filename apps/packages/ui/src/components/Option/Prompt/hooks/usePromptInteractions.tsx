@@ -1,3 +1,4 @@
+import { normalizePromptSegment, type PromptSegment } from "../prompt-workspace-types"
 import React, { useEffect, useMemo, useRef, useState } from "react"
 import { useMutation, useQuery, type QueryClient } from "@tanstack/react-query"
 import { notification, Form } from "antd"
@@ -48,15 +49,6 @@ type LocalQuickTestPrompt = {
   userText?: string
 }
 
-type PromptSegment = "custom" | "copilot" | "studio" | "trash"
-
-const PROMPT_SEGMENTS: PromptSegment[] = ["custom", "copilot", "studio", "trash"]
-
-const normalizePromptSegment = (value: string | undefined): PromptSegment =>
-  PROMPT_SEGMENTS.includes(value as PromptSegment)
-    ? (value as PromptSegment)
-    : "custom"
-
 export interface UsePromptInteractionsDeps {
   expectedOwnerId?: string | null
   queryClient: QueryClient
@@ -89,8 +81,8 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
 
   const navigate = useNavigate()
   const { setSelectedQuickPrompt, setSelectedSystemPrompt } = useMessageOption()
-  const setSystemPrompt = useStoreChatModelSettings(
-    (state) => state.setSystemPrompt
+  const setChatDraftPrompt = useStoreChatModelSettings(
+    (state) => state.setChatDraftPrompt
   )
   const setStudioActiveSubTab = usePromptStudioStore((s) => s.setActiveSubTab)
   const setStudioSelectedProjectId = usePromptStudioStore((s) => s.setSelectedProjectId)
@@ -333,17 +325,17 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
         if (choice === "system" || choice === "both") {
           if (systemWasSubstituted && resolvedSystem) {
             setSelectedSystemPrompt(undefined)
-            setSystemPrompt(resolvedSystem)
+            setChatDraftPrompt(resolvedSystem)
           } else {
-            setSystemPrompt(undefined)
+            setChatDraftPrompt(undefined)
             setSelectedSystemPrompt(insertPrompt.id)
           }
           setSelectedQuickPrompt(choice === "both" ? resolvedUser : undefined)
         } else {
           const quickContent = resolvedUser ?? resolvedSystem
           if (!quickContent) return
+          // A message prompt only fills the draft; the chat's instructions stay.
           setSelectedQuickPrompt(quickContent)
-          setSelectedSystemPrompt(undefined)
         }
         setInsertPrompt(null)
         setInsertVariableValues({})
@@ -363,7 +355,7 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
     navigate,
     setSelectedQuickPrompt,
     setSelectedSystemPrompt,
-    setSystemPrompt
+    setChatDraftPrompt
   ])
 
   const handleUsePromptInChat = React.useCallback(
@@ -396,7 +388,6 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
           record.id,
           () => {
             setSelectedQuickPrompt(quickContent)
-            setSelectedSystemPrompt(undefined)
             navigate("/chat")
           },
           [quickContent],
@@ -411,7 +402,7 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
     (compiledText: string, target: RecipeTarget): boolean => {
       try {
         if (target === "system") {
-          setSystemPrompt(compiledText)
+          setChatDraftPrompt(compiledText)
         } else {
           setSelectedQuickPrompt(compiledText)
         }
@@ -432,7 +423,7 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
         return false
       }
     },
-    [navigate, setSelectedQuickPrompt, setSystemPrompt, t]
+    [navigate, setSelectedQuickPrompt, setChatDraftPrompt, t]
   )
 
   // Copilot handlers

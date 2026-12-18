@@ -1,6 +1,7 @@
 # ADR-008: Workspace Split-Key Persistence And IndexedDB Offload
 
-**Status:** Accepted
+**Status:** Superseded by ADR-145
+**Superseded by:** [ADR-145](145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md)
 **Date:** 2026-06-03
 **Backfilled from:** `Docs/Design/Workspace_Persistence_Architecture.md`
 **Decision owner:** Human requester approval of TASK-509 inventory defaults

@@ -129,9 +129,9 @@ export function useMcpToolsControl({
   const mcpChoiceLabel = React.useMemo(() => {
     switch (toolChoice) {
       case "required":
-        return t("playground:composer.toolChoiceRequired", "Required")
+        return t("playground:composer.toolChoiceRequired", "Always")
       case "none":
-        return t("playground:composer.toolChoiceNone", "None")
+        return t("playground:composer.toolChoiceNone", "Off")
       case "auto":
       default:
         return t("playground:composer.toolChoiceAuto", "Auto")
@@ -140,7 +140,7 @@ export function useMcpToolsControl({
 
   const mcpAriaLabel = React.useMemo(() => {
     if (!hasMcp) {
-      return t("playground:composer.mcpAriaUnavailable", "MCP tools unavailable")
+      return t("playground:composer.mcpAriaUnavailable", "Tools unavailable")
     }
     const countLabel = mcpToolsLoading
       ? t("playground:composer.mcpToolsLoading", "Loading tools...")
@@ -151,7 +151,7 @@ export function useMcpToolsControl({
           })
     return t(
       "playground:composer.mcpAriaLabel",
-      "MCP tools: {{choice}}, {{summary}}",
+      "Tools: {{choice}}, {{summary}}",
       { choice: mcpChoiceLabel, summary: countLabel }
     )
   }, [hasMcp, mcpChoiceLabel, mcpNotCheckedYet, mcpTools.length, mcpToolsLoading, t])

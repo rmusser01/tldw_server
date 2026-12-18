@@ -36,7 +36,7 @@ from tldw_Server_API.app.core.Sync.v2.blob_store import LocalSyncBlobStore
 from tldw_Server_API.app.core.Sync.v2.domain_adapters.attachment_refs import (
     AttachmentRefDomainAdapter,
 )
-from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationContractError
+from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationContractError, SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.materializers import AttachmentRefMaterializer
 from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import GuardedProductMutation
 from tldw_Server_API.app.core.Sync.v2.models import SyncDatasetCreate, SyncEnvelope, SyncOperation
@@ -168,27 +168,27 @@ def _complete_create_upload(service: SyncV2Service, payload: bytes) -> str:
     return session.upload_id
 
 
-def _complete_replace_upload(service: SyncV2Service, payload: bytes) -> str:
+def _replace_upload_request(service: SyncV2Service, payload: bytes) -> dict:
     head = service.store.get_current_head(
         DATASET_ID,
         "attachment.ref",
         ATTACHMENT_ID,
     )
     assert head is not None
-    session = service.create_blob_upload_session(
-        user_id=OWNER,
-        dataset_id=DATASET_ID,
-        device_id=None,
-        domain="attachment.ref",
-        entity_id=ATTACHMENT_ID,
-        attachment_id=ATTACHMENT_ID,
-        content_type="application/pdf",
-        size_bytes=len(payload),
-        payload_hash=_sha256(payload),
-        chunk_size=len(payload),
-        chunk_count=1,
-        idempotency_key="upload-replace-1",
-        metadata={
+    return {
+        "user_id": OWNER,
+        "dataset_id": DATASET_ID,
+        "device_id": None,
+        "domain": "attachment.ref",
+        "entity_id": ATTACHMENT_ID,
+        "attachment_id": ATTACHMENT_ID,
+        "content_type": "application/pdf",
+        "size_bytes": len(payload),
+        "payload_hash": _sha256(payload),
+        "chunk_size": len(payload),
+        "chunk_count": 1,
+        "idempotency_key": "upload-replace-1",
+        "metadata": {
             "notes_attachment_intent": {
                 "intent": "replace",
                 "note_id": NOTE_ID,
@@ -198,7 +198,11 @@ def _complete_replace_upload(service: SyncV2Service, payload: bytes) -> str:
                 "base_object_hash": head.payload_hash,
             }
         },
-    )
+    }
+
+
+def _complete_replace_upload(service: SyncV2Service, payload: bytes, request: dict) -> str:
+    session = service.create_blob_upload_session(**request)
     service.upload_blob_chunk(
         user_id=OWNER,
         dataset_id=DATASET_ID,
@@ -509,7 +513,8 @@ def test_from_upload_requires_headers_and_supports_exact_lifecycle_replay(
     assert rename_replay.json()["idempotent_replay"] is True
     assert rename_replay.json()["etag"] == renamed.json()["etag"]
 
-    replacement_upload_id = _complete_replace_upload(service, b"new payload")
+    replacement_request = _replace_upload_request(service, b"new payload")
+    replacement_upload_id = _complete_replace_upload(service, b"new payload", replacement_request)
     replaced = client.post(
         path,
         params={"dataset_id": DATASET_ID},
@@ -534,6 +539,9 @@ def test_from_upload_requires_headers_and_supports_exact_lifecycle_replay(
     assert replace_replay.status_code == 201, replace_replay.text
     assert replace_replay.json()["idempotent_replay"] is True
     assert replace_replay.json()["etag"] == replaced.json()["etag"]
+    assert service.create_blob_upload_session(**replacement_request).upload_id == replacement_upload_id
+    with pytest.raises(SyncStoreError, match="current head"):
+        service.create_blob_upload_session(**{**replacement_request, "idempotency_key": "new-replacement"})
 
     deleted = client.request(
         "DELETE",
@@ -684,11 +692,8 @@ def test_active_legacy_filename_routes_are_canonical_compatibility_aliases(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, note_db, _ = canonical_api
-    monkeypatch.setattr(
-        notes_endpoint.DatabasePaths,
-        "get_user_base_directory",
-        lambda user_id: tmp_path / "legacy-files-must-stay-empty",
-    )
+    legacy_root = tmp_path / "legacy-files-must-stay-empty"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(legacy_root))
 
     created = client.post(
         f"/api/v1/notes/{NOTE_ID}/attachments",
@@ -710,7 +715,7 @@ def test_active_legacy_filename_routes_are_canonical_compatibility_aliases(
     )
     assert registry is not None
     assert registry.original_file_name == "Legacy Report.PDF"
-    assert not (tmp_path / "legacy-files-must-stay-empty").exists()
+    assert not legacy_root.exists()
 
     listed = client.get(f"/api/v1/notes/{NOTE_ID}/attachments")
     assert listed.status_code == 200, listed.text
@@ -1007,11 +1012,7 @@ def test_rollout_inactive_preserves_legacy_filesystem_routes_and_rejects_canonic
         "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
         lambda user_id: None,
     )
-    monkeypatch.setattr(
-        notes_endpoint.DatabasePaths,
-        "get_user_base_directory",
-        lambda user_id: legacy_root,
-    )
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(legacy_root))
 
     canonical = client.get(
         f"/api/v1/notes/{NOTE_ID}/attachments/canonical",

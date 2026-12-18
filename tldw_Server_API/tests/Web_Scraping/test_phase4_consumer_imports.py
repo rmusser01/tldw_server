@@ -8,6 +8,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 LEGACY_MODULE = "tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib"
+FILTERS_MODULE = "tldw_Server_API.app.core.Web_Scraping.filters"
 CONTENT_MODULE = "tldw_Server_API.app.core.Web_Scraping.content"
 EXTRACTION_MODULE = "tldw_Server_API.app.core.Web_Scraping.extraction"
 ORCHESTRATION_MODULE = "tldw_Server_API.app.core.Web_Scraping.orchestration"
@@ -30,7 +31,8 @@ CONSUMER_IMPORTS = {
     "tldw_Server_API/app/core/Watchlists/fetchers.py": {
         CONTENT_MODULE: {"ContentMetadataHandler"},
         ORCHESTRATION_MODULE: {"scrape_article_blocking"},
-        LEGACY_MODULE: {"is_content_page"},
+        FILTERS_MODULE: {"is_content_page"},
+        LEGACY_MODULE: set(),
     },
     "tldw_Server_API/app/core/Workflows/adapters/rag/search.py": {
         ORCHESTRATION_MODULE: {"scrape_article"},
@@ -57,18 +59,14 @@ CONSUMER_IMPORTS = {
     },
     "tldw_Server_API/app/services/enhanced_web_scraping_service.py": {
         CONTENT_MODULE: {"ContentMetadataHandler"},
-        LEGACY_MODULE: {"is_content_page"},
+        FILTERS_MODULE: {"is_content_page"},
+        LEGACY_MODULE: set(),
     },
     "tldw_Server_API/app/services/web_scraping_service.py": {
         ORCHESTRATION_MODULE: {"scrape_article"},
         f"{ORCHESTRATION_MODULE}.crawl": {"execute_crawl"},
         LEGACY_MODULE: set(),
     },
-}
-
-REQUIRED_LEGACY_IMPORTS = {
-    "tldw_Server_API/app/core/Watchlists/fetchers.py": {"is_content_page"},
-    "tldw_Server_API/app/services/enhanced_web_scraping_service.py": {"is_content_page"},
 }
 
 
@@ -118,10 +116,37 @@ def test_phase4_consumers_import_only_canonical_article_owners() -> None:
         for module, expected_names in expected_imports.items():
             actual_names = actual_imports.get(module, set())
             if module == LEGACY_MODULE:
-                assert REQUIRED_LEGACY_IMPORTS.get(relative_path, set()) <= actual_names, relative_path
                 assert actual_names <= expected_names, relative_path
             else:
                 assert expected_names <= actual_names, relative_path
+
+
+@pytest.mark.parametrize("path", [path for path, imports in CONSUMER_IMPORTS.items() if FILTERS_MODULE in imports])
+def test_content_page_import_scope(path: str) -> None:
+    tree = ast.parse((REPO_ROOT / path).read_text(encoding="utf-8"))
+    imports = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        and node.module == FILTERS_MODULE
+        and any(alias.name == "is_content_page" for alias in node.names)
+    ]
+    assert len(imports) == 1
+    if path.endswith("/fetchers.py"):
+        fetch = next(
+            node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "fetch_site_top_links"
+        )
+        assert any(
+            imports[0] in guard.body
+            and any(
+                isinstance(node, ast.ImportFrom) and node.module == "tldw_Server_API.app.core.http_client"
+                for node in guard.body
+            )
+            for guard in fetch.body
+            if isinstance(guard, ast.Try)
+        )
+    else:
+        assert imports[0] in tree.body
 
 
 @pytest.mark.asyncio

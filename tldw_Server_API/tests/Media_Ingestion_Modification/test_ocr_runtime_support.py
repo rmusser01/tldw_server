@@ -19,6 +19,14 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.runtime_support imp
 )
 
 
+@pytest.fixture
+def isolated_process_registry():
+    """Keep placeholder handles out of the process shutdown callback."""
+    reset_managed_process_registry()
+    yield
+    reset_managed_process_registry()
+
+
 @pytest.mark.unit
 def test_remote_availability_depends_on_config_only(monkeypatch):
     profile = RemoteOCRProfile(
@@ -40,8 +48,8 @@ def test_remote_availability_depends_on_config_only(monkeypatch):
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("isolated_process_registry")
 def test_is_profile_available_uses_managed_registry_when_backend_matches():
-    reset_managed_process_registry()
     profile = ManagedOCRProfile(
         mode="managed",
         allow_managed_start=False,
@@ -167,8 +175,8 @@ def test_load_ocr_runtime_profiles_defaults_page_concurrency_to_one():
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("isolated_process_registry")
 def test_managed_process_registry_is_keyed_by_backend_name():
-    reset_managed_process_registry()
     process_a = object()
     process_b = object()
 

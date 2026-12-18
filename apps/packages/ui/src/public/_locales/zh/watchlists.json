@@ -7036,5 +7036,422 @@
   },
   "setupWizard_startModes_starterPack": {
     "message": "从入门包开始"
+  },
+  "setupWizard_dailyName": {
+    "message": "每日简报"
+  },
+  "setupWizard_startDaily": {
+    "message": "创建每日简报"
+  },
+  "overview_pipelineSetup_briefing_relevance": {
+    "message": "这些设置影响写作风格。要限制主题，请在高级模式下打开监控器 → 筛选器。"
+  },
+  "overview_pipelineSetup_test_manualReady": {
+    "message": "测试完成。保存为手动模式，然后在监控器中选择立即运行。"
+  },
+  "overview_pipelineSetup_test_manualReview": {
+    "message": "保存不会自动运行。在监控器中选择立即运行，即可按所选投递设置生成报告。"
+  },
+  "overview_pipelineSetup_activate_saveFailed": {
+    "message": "无法保存监控器。{{message}}"
+  },
+  "overview_pipelineSetup_manualSaved": {
+    "message": "已保存为手动模式。在监控器中选择立即运行。"
+  },
+  "overview_pipelineSetup_feedSearch": {
+    "message": "按名称或网址搜索订阅源"
+  },
+  "overview_pipelineSetup_feedCount": {
+    "message": "已显示 {{visible}} / {{total}} · 已选 {{count}}"
+  },
+  "overview_pipelineSetup_processing_text": {
+    "message": "按名称加载模板 {{template}}。更改可能影响未来的报告。可能无需语言模型。"
+  },
+  "overview_pipelineSetup_processing_audio": {
+    "message": "语音服务 {{provider}} · 模型 {{model}} · 试听最长 60 秒。只需文本时请关闭音频。"
+  },
+  "overview_pipelineSetup_processing_default": {
+    "message": "服务器默认值"
+  },
+  "overview_pipelineSetup_processing_noSpeech": {
+    "message": "纯文本测试不使用语音合成。"
+  },
+  "overview_pipelineSetup_processing_unknown": {
+    "message": "费用和内存用量未知。服务可用性和本地处理尚未验证。外部服务可能收到源内容。"
+  },
+  "overview_pipelineSetup_manualSave": {
+    "message": "保存为手动模式"
+  },
+  "overview_manualSaved": {
+    "message": "已保存为手动运行，不会自动检查。要创建报告，请在“监控器”中选择“立即运行”。"
+  },
+  "overview_scheduledNext": {
+    "message": "简报已排期。下次检查时间为当地时间 {{date}}。可在“报告”中查看各期简报。"
+  },
+  "overview_scheduledSaved": {
+    "message": "简报已排期。请在“监控器”中查看下次运行，在“报告”中查看各期简报。"
+  },
+  "overview_editFuture": {
+    "message": "编辑后续简报"
+  },
+  "overview_openMonitors": {
+    "message": "打开监控器"
+  },
+  "overview_dismissReceipt": {
+    "message": "关闭"
+  },
+  "alerts_trial_action": {
+    "message": "用最近的条目测试"
+  },
+  "alerts_trial_limit": {
+    "message": "最多测试最近收集的 50 项内容。不会创建规则、收件箱记录或通知。"
+  },
+  "alerts_trial_error": {
+    "message": "测试失败。请检查匹配模式，简化正则表达式后重试。"
+  },
+  "alerts_trial_counts": {
+    "message": "已检查 {{checked}} 项 · 范围内 {{eligible}} 项 · 匹配 {{matched}} 项"
+  },
+  "alerts_trial_empty": {
+    "message": "最近没有输入。请在“活动”中查看监控器运行记录。"
+  },
+  "alerts_trial_scope": {
+    "message": "样本中没有符合限制条件的订阅源。请检查标签和订阅源 ID。"
+  },
+  "alerts_trial_quiet": {
+    "message": "样本中没有匹配项。请尝试更短的短语或“包含”。"
+  },
+  "alerts_feedIds": {
+    "message": "订阅源 ID"
+  },
+  "alerts_feedTypes": {
+    "message": "订阅源类型"
+  },
+  "alerts_urlContains": {
+    "message": "订阅源网址包含"
+  },
+  "alerts_fixedScope": {
+    "message": "订阅源限制（只读）"
+  },
+  "alerts_monitoringDescription": {
+    "message": "收集新内容时会检查规则。严重程度表示重要性，不影响运行计划。收件箱中的匹配记录不能证明通知已送达。暂停后，重新启用规则才会继续匹配。"
+  },
+  "alerts_checkMonitors": {
+    "message": "查看监控器计划"
+  },
+  "alerts_checkActivity": {
+    "message": "查看活动"
+  },
+  "alerts_matchHelp": {
+    "message": "“实体”和“分类”是文本标签。在任一字段选择“正则表达式”即可启用正则匹配。“包含”和“正则表达式”默认忽略大小写。匹配时会用换行符连接标题、摘要、正文、网址和条目标签。用逗号分隔订阅源标签，匹配任一标签即可。"
+  },
+  "alerts_resume": {
+    "message": "恢复通知"
+  },
+  "alerts_snooze": {
+    "message": "静音 24 小时"
+  },
+  "alerts_until": {
+    "message": "通知已静音至 {{time}}"
+  },
+  "alerts_muteHint": {
+    "message": "保存后生效。通知暂停期间，匹配项仍会出现在收件箱中。"
+  },
+  "alerts_history": {
+    "message": "匹配历史"
+  },
+  "jobs_form_templateResolution": {
+    "message": "定时报告按名称加载模板。即使之前已保存过版本，更改该模板也会影响后续报告。"
+  },
+  "jobs_scope_incomplete": {
+    "message": "部分订阅源加载失败，列表可能不完整。"
+  },
+  "jobs_cloneReview": {
+    "message": "已创建暂停状态的副本，保留了范围、筛选条件、计划和输出设置。已清空邮件收件人，并关闭邮件和 Chatbook 投递。启用前请检查。"
+  },
+  "filters_conditionalSummary": {
+    "message": "待收集 {{ingestable}} 项，已过滤 {{filtered}} 项，{{count}} 项取决于继承的纳入策略。"
+  },
+  "filters_noMatch": {
+    "message": "无匹配规则"
+  },
+  "filters_dependent": {
+    "message": "{{count}} 个样本取决于继承的纳入策略。请在“筛选器”中选择策略以确定处理方式。"
+  },
+  "filters_includePolicy": {
+    "message": "存在纳入规则时"
+  },
+  "filters_inherit": {
+    "message": "继承组织或服务器策略"
+  },
+  "filters_require": {
+    "message": "必须匹配纳入规则"
+  },
+  "filters_optional": {
+    "message": "允许未匹配的条目"
+  },
+  "filters_policyHelp": {
+    "message": "按优先级应用首条匹配规则。标记不算纳入。已禁用的纳入规则仍会触发策略。本地估算仅使用样本字段。服务器上的正则表达式和日期匹配结果可能不同。"
+  },
+  "items_batch_report": {
+    "message": "用 {{count}} 项生成报告"
+  },
+  "items_batch_pageOnly": {
+    "message": "切换页面或筛选条件会清除勾选。报告队列会保留。"
+  },
+  "items_batch_singleRun": {
+    "message": "请选择同一次运行的更新来创建报告。"
+  },
+  "items_reportIncluded": {
+    "message": "已加入报告队列。"
+  },
+  "items_reportRemoved": {
+    "message": "已从报告队列移除。"
+  },
+  "items_reportQueueError": {
+    "message": "报告队列更新失败。"
+  },
+  "items_reportQueue": {
+    "message": "报告队列"
+  },
+  "items_removeFromReportQueue": {
+    "message": "从报告队列移除"
+  },
+  "items_addToReportQueue": {
+    "message": "加入报告队列"
+  },
+  "items_seedAlert": {
+    "message": "从文章创建提醒"
+  },
+  "reports_builder_queuedCount": {
+    "message": "队列中有 {{count}} 条更新"
+  },
+  "reports_builder_sourceCount": {
+    "message": "{{count}} 个来源"
+  },
+  "reports_builder_excludedCount": {
+    "message": "{{count}} 条更新未加入队列"
+  },
+  "reports_only": {
+    "message": "仅保存到报告。邮件、Chatbook 和音频已关闭。"
+  },
+  "reports_templateMissing": {
+    "message": "模板不可用。请选择其他模板或恢复所选版本。"
+  },
+  "reports_uncertain": {
+    "message": "无法确认是否已生成。重试前请查看“报告”。"
+  },
+  "reports_changed": {
+    "message": "报告输入已变更或无法加载。生成前请检查全部所选内容。"
+  },
+  "reports_refreshInputs": {
+    "message": "重新加载更新"
+  },
+  "reports_sample": {
+    "message": "显示 {{shown}} 项，共 {{total}} 项"
+  },
+  "reports_less": {
+    "message": "显示前八项"
+  },
+  "reports_all": {
+    "message": "显示所有更新"
+  },
+  "reports_fixedCount": {
+    "message": "已选择 {{count}} 条更新"
+  },
+  "reports_coverage": {
+    "message": "有正文 {{text}} 项 · 仅摘要 {{summaries}} 项 · 无文本 {{missing}} 项 · 缺少网址 {{origin}} 项"
+  },
+  "reports_unverified": {
+    "message": "生成后请查看证据快照。相关说法尚未核实。"
+  },
+  "reports_basicChecks": {
+    "message": "基本检查通过"
+  },
+  "reports_otherUpdates": {
+    "message": "所选范围外 {{count}} 项"
+  },
+  "outputs_audioRetry": {
+    "message": "打开“活动”查看原始音频处理阶段，并在可用时重试。"
+  },
+  "outputs_openActivity": {
+    "message": "打开活动"
+  },
+  "outputs_loadingOriginals": {
+    "message": "正在检查原始输入…"
+  },
+  "outputs_missingOriginals": {
+    "message": "原始输入不可用。请重新选择更新以创建新报告。"
+  },
+  "outputs_reselect": {
+    "message": "选择更新"
+  },
+  "outputs_sameInputs": {
+    "message": "原始更新 {{count}} 条 · 无增删 · {{format}} · 模板版本 {{version}}"
+  },
+  "outputs_latest": {
+    "message": "最新/默认"
+  },
+  "setup_scheduledSuccess": {
+    "message": "简报已排期。可在“监控器”中编辑订阅源、筛选条件或投递设置。"
+  },
+  "setup_savedSuccess": {
+    "message": "监控器已保存。可在“监控器”中运行或编辑。"
+  },
+  "items_descriptionRows": {
+    "message": "说明行数"
+  },
+  "alerts_ruleSaved": {
+    "message": "规则已保存 · {{name}}"
+  },
+  "alerts_expired": {
+    "message": "已过期 · {{time}}"
+  },
+  "alerts_expires": {
+    "message": "到期时间 · {{time}}"
+  },
+  "alerts_stopMatching": {
+    "message": "停止匹配时间（UTC）"
+  },
+  "alerts_stopHint": {
+    "message": "留空则永不过期。到期后，收件箱不再新增匹配项，通知也会停止。"
+  },
+  "alerts_notifier_logged": {
+    "message": "已在本地记录"
+  },
+  "alerts_notifier_failed": {
+    "message": "本地记录失败"
+  },
+  "alerts_notifier_skipped": {
+    "message": "未达到严重程度阈值，已跳过"
+  },
+  "alerts_notifier_batched": {
+    "message": "已加入摘要队列"
+  },
+  "alerts_notifier_error": {
+    "message": "通知服务出错"
+  },
+  "alerts_notifier_snoozed": {
+    "message": "匹配时通知已暂停"
+  },
+  "alerts_notifier_unknown": {
+    "message": "结果未知"
+  },
+  "alerts_notifier_label": {
+    "message": "通知"
+  },
+  "alerts_invalidExpiry": {
+    "message": "请选择未来的 UTC 时间或清除结束日期。"
+  },
+  "items_batch_chooseScope": {
+    "message": "要合并多次运行的更新，请先选择监看列表。"
+  },
+  "reports_evidence_origin": {
+    "message": "{{source}} · 运行 #{{run}} · 监控器 #{{job}}"
+  },
+  "reports_reviewSelection": {
+    "message": "在“更新”中检查所选内容"
+  },
+  "reports_combined": {
+    "message": "共 {{count}} 次运行（{{runs}}）。保存到运行 #{{primary}} 下。仅包含勾选的文章。"
+  },
+  "reports_itemRun": {
+    "message": "运行 #{{id}}"
+  },
+  "assist_loading": {
+    "message": "正在检查已配置的模型…"
+  },
+  "assist_unavailable": {
+    "message": "没有可用的已配置模型。请手动输入短语或检查模型设置。"
+  },
+  "assist_retry": {
+    "message": "重试"
+  },
+  "assist_privacy": {
+    "message": "仅将下方的问题发送给所选模型。模型可能由外部服务商提供，使用时可能收费。请勿包含隐私信息。"
+  },
+  "assist_model": {
+    "message": "服务商和模型"
+  },
+  "assist_choose": {
+    "message": "选择模型"
+  },
+  "assist_question": {
+    "message": "你想关注什么？"
+  },
+  "assist_send": {
+    "message": "发送问题"
+  },
+  "assist_failed": {
+    "message": "没有可用的建议。请简化问题或自行输入短语。"
+  },
+  "assist_review": {
+    "message": "选择一个短语替换匹配模式，并使用“关键词”和“包含”。不支持排除、定时或组合条件。保存前请先测试。"
+  },
+  "assist_phrase": {
+    "message": "推荐短语 {{number}}"
+  },
+  "assist_use": {
+    "message": "使用短语"
+  },
+  "assist_remove": {
+    "message": "移除"
+  },
+  "assist_close": {
+    "message": "关闭建议"
+  },
+  "assist_open": {
+    "message": "让 AI 推荐短语"
+  },
+  "draft_unavailable": {
+    "message": "无法保存草稿。请保持编辑器打开以保留更改。"
+  },
+  "draft_unsafe": {
+    "message": "保存草稿前请移除凭据或私密链接。"
+  },
+  "draft_invalid": {
+    "message": "此草稿已过期或失效。"
+  },
+  "draft_restored": {
+    "message": "草稿已恢复。提交前请检查更改。"
+  },
+  "draft_notice": {
+    "message": "草稿在当前浏览器标签页中最多保留 24 小时。请勿包含机密信息。"
+  },
+  "draft_save": {
+    "message": "将草稿保存在此标签页"
+  },
+  "draft_resume": {
+    "message": "继续编辑草稿"
+  },
+  "draft_discard": {
+    "message": "舍弃草稿"
+  },
+  "draft_saved": {
+    "message": "草稿已于 {{date}} 保存。"
+  },
+  "draft_reportFields": {
+    "message": "保存标题和报告设置。重新打开此次运行或勾选相同的文章即可继续。生成前请检查当前输入。"
+  },
+  "draft_briefingFields": {
+    "message": "保存已选的现有订阅源、计划和写作设置。恢复后请检查订阅源。不会保存网址、投递设置、语音、服务商和测试结果。新建前，请在“监控器”中查看已测试的草稿。"
+  },
+  "reports_combined_one": {
+    "message": "共 {{count}} 次运行（{{runs}}）。保存到运行 #{{primary}} 下。仅包含勾选的文章。"
+  },
+  "reports_sourceChoice": {
+    "message": "此报告应包含哪些更新？"
+  },
+  "alerts_exactHint": {
+    "message": "匹配合并后的全部文本，区分大小写"
+  },
+  "alerts_caseHint": {
+    "message": "默认不区分大小写。"
+  },
+  "reports_fixedCount_one": {
+    "message": "已选择 {{count}} 条更新"
+  },
+  "filters_policyUnknown": {
+    "message": "Depends on inherited policy"
   }
 }

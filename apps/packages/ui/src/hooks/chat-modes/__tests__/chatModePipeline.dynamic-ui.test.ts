@@ -144,7 +144,7 @@ describe("runChatPipeline dynamic UI request mode", () => {
     ])
   })
 
-  it("does not tag plain text responses even when OpenUI was requested", async () => {
+  it("does not tag plain text responses as dynamic UI even when OpenUI was requested", async () => {
     mocks.pageAssistModel.mockResolvedValue({
       saveToDb: false,
       stream: async function* () {
@@ -169,7 +169,8 @@ describe("runChatPipeline dynamic UI request mode", () => {
       mocks.saveMessageOnSuccess.mock.calls as unknown[][]
     ).at(-1)?.[0] as { assistantMetadataExtra?: unknown } | undefined
     expect(payload).toBeDefined()
-    expect(payload?.assistantMetadataExtra).toBeUndefined()
+    // Only the request is recorded, so the answer can say it came back as plain text (Stage 4, Task 20).
+    expect(payload?.assistantMetadataExtra).toEqual({ interactiveRequested: true })
   })
 
   it("updates a reserved user message instead of appending a duplicate", async () => {

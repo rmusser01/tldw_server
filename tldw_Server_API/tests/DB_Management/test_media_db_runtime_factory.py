@@ -1,13 +1,14 @@
 import configparser
-from contextlib import contextmanager
 import inspect
-from types import ModuleType
+from contextlib import contextmanager
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, QueryResult
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import collections as runtime_collections
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import factory as runtime_factory
+from tldw_Server_API.app.core.DB_Management.media_db.schema.features.postgres_rls import postgres_policy_sets
 
 
 def _runtime_config(
@@ -145,6 +146,10 @@ def test_validate_postgres_content_backend_uses_factory_validator(monkeypatch):
     class StubBackend:
         backend_type = BackendType.POSTGRESQL
 
+        @staticmethod
+        def escape_identifier(name: str) -> str:
+            return f'"{name}"'
+
         def __init__(self):
             self.queries = []
 
@@ -190,15 +195,22 @@ def test_validate_postgres_content_backend_uses_factory_validator(monkeypatch):
     assert any("schema_version" in query for query in stub_backend.queries)
     assert StubMediaDatabase.instances
     assert StubMediaDatabase.instances[-1].checked_policies == [
-        ("media", "media_visibility_access"),
-        ("media", "media_tombstone_update"),
-        ("sync_log", "sync_scope_admin"),
-        ("sync_log", "sync_scope_personal"),
-        ("sync_log", "sync_scope_org"),
-        ("sync_log", "sync_scope_team"),
-        ("operationownedclonekeywords", "owned_clone_pending_keyword_access"),
+        (table, policy.name)
+        for table, policies in postgres_policy_sets(stub_backend).items()
+        for policy in policies
     ]
     assert StubMediaDatabase.instances[-1].closed is True
+
+
+def test_sqlite_startup_does_not_construct_postgres_validator(monkeypatch):
+    def unexpected_media_validator(*args, **kwargs):
+        pytest.fail("SQLite startup opened a PostgreSQL policy validator")
+
+    monkeypatch.setattr(runtime_factory, "create_media_database", unexpected_media_validator)
+    runtime_factory.validate_postgres_content_backend(
+        runtime=_runtime_config(postgres_content_mode=False, backend_loader=lambda: None),
+        get_content_backend_instance=lambda: SimpleNamespace(backend_type=BackendType.SQLITE),
+    )
 
 
 def test_validate_postgres_content_backend_reports_schema_version_probe_failure(monkeypatch):
@@ -242,6 +254,10 @@ def test_validate_postgres_content_backend_reports_schema_version_probe_failure(
 def test_validate_postgres_content_backend_reports_unreadable_policy_as_validation_failure(monkeypatch):
     class StubBackend:
         backend_type = BackendType.POSTGRESQL
+
+        @staticmethod
+        def escape_identifier(name: str) -> str:
+            return f'"{name}"'
 
         @contextmanager
         def transaction(self):

@@ -56,7 +56,7 @@ def test_owner_migrated_workflows_reopen_write_and_probe_without_ddl(migrated_wo
     owner, runtime = migrated_workflows
     before = snapshot(owner)
     db = WorkflowsDatabase(backend=runtime)
-    assert db.health_probe() == {"schema_version": 10, "expected_version": 10}  # nosec B101 -- actual read-only health.
+    assert db.health_probe() == {"schema_version": 11, "expected_version": 11}  # nosec B101 -- actual read-only health.
     workflow_id = db.create_definition(
         tenant_id="x01-tenant",
         name="x01-owned",
@@ -76,14 +76,17 @@ def test_owner_migrated_workflows_reopen_write_and_probe_without_ddl(migrated_wo
 @pytest.mark.parametrize(
     "drift",
     [
-        "UPDATE workflow_schema_version SET version=9",
-        "UPDATE workflow_schema_version SET version=11",
+        "UPDATE workflow_schema_version SET version=10",
+        "UPDATE workflow_schema_version SET version=12",
         "DROP TABLE workflow_webhook_dlq",
+        "DROP TABLE workflow_submission_reservations",
+        "ALTER TABLE workflow_submission_reservations DROP CONSTRAINT ux_workflow_submission_scope",
+        "ALTER TABLE workflow_submission_reservations DISABLE ROW LEVEL SECURITY",
         "ALTER TABLE workflow_webhook_dlq DROP COLUMN lease_token",
         "ALTER TABLE workflow_runs DROP COLUMN metadata_json",
         "DROP INDEX ux_events_run_seq",
         "DELETE FROM workflow_schema_version",
-        "INSERT INTO workflow_schema_version(version) VALUES (10)",
+        "INSERT INTO workflow_schema_version(version) VALUES (11)",
         "ALTER TABLE workflow_schema_version ALTER COLUMN version TYPE TEXT USING version::text",
         "DROP INDEX ux_events_run_seq; CREATE UNIQUE INDEX ux_events_run_seq ON workflow_events(event_id)",
         "DROP INDEX ux_events_run_seq; CREATE UNIQUE INDEX ux_events_run_seq ON workflow_events(run_id,event_seq) WHERE event_seq > 0",
@@ -95,6 +98,9 @@ def test_owner_migrated_workflows_reopen_write_and_probe_without_ddl(migrated_wo
         "older-version",
         "newer-version",
         "table",
+        "submission-table",
+        "submission-scope",
+        "submission-policy",
         "dlq-lease-column",
         "column",
         "unique-index",
@@ -164,3 +170,13 @@ def test_nonowner_workflows_research_wait_upsert_uses_canonical_arbiter(migrated
     row = db.get_research_wait_link(workflow_run_id="x01-wait-run", step_id="research")
     assert row["checkpoint_id"] == "second"  # nosec B101 -- real ON CONFLICT update must work under runtime privileges.
     assert snapshot(owner) == before  # nosec B101 -- serving must not change schema/version metadata.
+
+def test_submission_receipts_isolate_the_runtime_owner_and_tenant(migrated_workflows):
+    _, runtime = migrated_workflows
+    db = WorkflowsDatabase(backend=runtime)
+    receipt = db.reserve_submission("tenant-one", "11", "shared")
+    with db._submission_transaction("tenant-one", "11") as execute:
+        assert execute("SELECT run_id FROM workflow_submission_reservations", ())["run_id"] == receipt.run_id
+    for scope in (("tenant-two", "11"), ("tenant-one", "22")):
+        with db._submission_transaction(*scope) as execute:
+            assert not execute("SELECT run_id FROM workflow_submission_reservations", ())

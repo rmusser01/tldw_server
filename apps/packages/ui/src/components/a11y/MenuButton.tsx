@@ -1,6 +1,8 @@
 import React from "react"
 import { Dropdown, type DropdownProps } from "antd"
+import { ChevronRight } from "lucide-react"
 import { getFirstVisibleFocusableElement } from "@/utils/focus-return"
+import { dismissMenuOnKeyDown } from "@/utils/menu-keyboard"
 
 type MenuTriggerProps = {
   ref: React.RefCallback<HTMLElement>
@@ -44,7 +46,7 @@ export function MenuButton({
       const popup = document.getElementById(menuId)
       if (!popup) return
       const focusTarget = getFirstVisibleFocusableElement(
-        '[role="menuitem"]:not([aria-disabled="true"])',
+        ':is([role="menuitem"], [role="menuitemcheckbox"]):not([aria-disabled="true"])',
         popup
       ) ?? popup
       // Focusing during placement must not scroll the page to the portal.
@@ -68,6 +70,9 @@ export function MenuButton({
       trigger={["click"]}
       onOpenChange={changeOpen}
       menu={{
+        expandIcon: (
+          <ChevronRight aria-hidden="true" className="size-3 text-text-subtle rtl:rotate-180" />
+        ),
         ...menu,
         id: menuId,
         tabIndex: -1,
@@ -87,12 +92,10 @@ export function MenuButton({
         },
         onKeyDown: (event) => {
           menu.onKeyDown?.(event)
-          if (event.defaultPrevented || (event.key !== "Escape" && event.key !== "Tab")) return
-          event.stopPropagation()
-          // Tab continues from the trigger in document order, outside the portal.
-          if (event.key === "Escape") event.preventDefault()
-          focusTrigger()
-          changeOpen(false)
+          dismissMenuOnKeyDown(event, () => {
+            focusTrigger()
+            changeOpen(false)
+          })
         }
       }}>
       {children({

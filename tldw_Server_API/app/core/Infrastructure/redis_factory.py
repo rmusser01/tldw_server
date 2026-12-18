@@ -935,6 +935,11 @@ class InMemoryAsyncRedis:
         with self._lock:
             return self._core.get(key)
 
+    async def mget(self, keys: list[str]) -> list[str | None]:
+        """Read a batch in key order, keeping missing positions and repeated keys."""
+        with self._lock:
+            return [self._core.get(key) for key in keys]
+
     async def delete(self, *keys: str) -> int:
         with self._lock:
             return self._core.delete(*keys)
@@ -1039,6 +1044,15 @@ class InMemorySyncRedis:
     def xadd(self, name: str, fields: dict[str, Any]):
         with self._lock:
             return self._core.xadd(name, fields)
+
+    def xadd_once(self, stream: str, fields: dict[str, Any], *, marker: str, ttl: int) -> str | None:
+        """Publish and set a deduplication marker under the same stub lock."""
+        with self._lock:
+            if self._core.get(marker) is not None:
+                return None
+            entry = self._core.xadd(stream, fields)
+            self._core.set(marker, entry, ex=ttl)
+            return entry
 
     def xrange(self, name: str, *args, **kwargs):
         with self._lock:

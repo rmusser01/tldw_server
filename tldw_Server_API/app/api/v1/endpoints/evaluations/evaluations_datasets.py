@@ -7,6 +7,8 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from loguru import logger
 
+from .evaluations_creation import keyed_create
+
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth import (
     create_error_response,
@@ -70,35 +72,18 @@ async def create_dataset(
     try:
         identity = get_evaluation_identity(current_user)
         svc = _unified_evaluation_service.get_unified_evaluation_service_for_user(identity.user_scope)
+        payload = {
+            "name": dataset_request.name,
+            "samples": [model_dump_compat(s) for s in dataset_request.samples],
+            "description": dataset_request.description or "",
+            "metadata": model_dump_compat(dataset_request.metadata) if dataset_request.metadata else None,
+        }
         if idempotency_key:
-            try:
-                existing_id = svc.db.lookup_idempotency("dataset", idempotency_key, identity.created_by)
-                if existing_id:
-                    existing = await svc.get_dataset(existing_id, created_by=identity.created_by)
-                    if existing:
-                        try:
-                            if response is not None:
-                                response.headers["X-Idempotent-Replay"] = "true"
-                                response.headers["Idempotency-Key"] = idempotency_key
-                        except (AttributeError, TypeError, ValueError):
-                            logger.debug("Failed to set dataset idempotency replay headers")
-                        return DatasetResponse(**_normalize_dataset_payload(existing))
-            except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
-                logger.debug("Dataset idempotency lookup failed")
-        dataset_id = await svc.create_dataset(
-            name=dataset_request.name,
-            samples=[model_dump_compat(s) for s in dataset_request.samples],
-            description=dataset_request.description or "",
-            metadata=model_dump_compat(dataset_request.metadata) if dataset_request.metadata else None,
-            created_by=identity.created_by,
-        )
+            row = await keyed_create(svc, "dataset", idempotency_key, identity.created_by, payload, response)
+            return DatasetResponse(**_normalize_dataset_payload(row))
+        dataset_id = await svc.create_dataset(**payload, created_by=identity.created_by)
         row = await svc.get_dataset(dataset_id, created_by=identity.created_by)
         normalized = _normalize_dataset_payload(row)
-        try:
-            if idempotency_key:
-                svc.db.record_idempotency("dataset", idempotency_key, dataset_id, identity.created_by)
-        except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
-            logger.warning("Failed to record dataset idempotency key")
         return DatasetResponse(**normalized)
     except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Failed to create dataset")

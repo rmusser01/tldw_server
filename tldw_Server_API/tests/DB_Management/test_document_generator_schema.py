@@ -196,6 +196,7 @@ def test_postgres_unassigned_rows_survive_a_rejected_install_and_concurrent_retr
     backend = pg_restricted_backend
     with monkeypatch.context() as m:
         m.setattr(document_generator_schema, "ensure_document_schema", lambda db: None)
+        m.setattr(document_generator_schema, "ensure_postgres_in_transaction", lambda *args: None)
         old = CharactersRAGDB(":memory:", "101", backend=backend)
         old.close_connection()
     with backend.transaction() as conn:
