@@ -314,3 +314,37 @@ async def test_postgres_conflicting_snapshot_owner_rolls_back(pg_database_config
         finally:
             db.close_connection()
             backend.get_pool().close_all()
+
+
+@pytest.mark.parametrize("preview", [True, False], ids=["preview", "erase"])
+async def test_conflicting_chat_receipts_block_the_entire_category(store, tmp_path, preview):
+    """An owner cannot receive a successful partial result for a disputed conversation."""
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+    with scoped_context(user_id=7, is_admin=True), chacha_operation(independent=True):
+        db = CharactersRAGDB(tmp_path / "chat-7.db", client_id="7", backend=store)
+        try:
+            disputed = db.add_conversation({"title": "Disputed"})
+            owned = db.add_conversation({"title": "Owned"})
+            for cid in (disputed, owned):
+                db.add_message({"conversation_id": cid, "sender": "user", "content": "Keep"})
+            with db.transaction() as conn:
+                for owner in ("7", "8"):
+                    conn.execute(
+                        "INSERT INTO workspace_chat_startup_receipts "
+                        "(owner_user_id,key_digest,request_fingerprint,binding_digest,workspace_id,conversation_id) "
+                        "VALUES (?,?,?,?,?,?)",
+                        (owner, "a" * 64, "b" * 64, "c" * 64, "ws", disputed),
+                    )
+            if preview:
+                with pytest.raises(service.DataSubjectRequestCoverageUnavailableError):
+                    await service._count_chat_messages(7)
+            else:
+                with pytest.raises(RuntimeError, match="ownership"):
+                    await service._erase_chat_messages(7, require_existing=True)
+            with db.transaction() as conn:
+                for cid in (disputed, owned):
+                    assert conn.execute("SELECT 1 FROM messages WHERE conversation_id=?", (cid,)).fetchone()
+        finally:
+            db.close_connection()

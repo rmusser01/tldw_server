@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.data_subject_requests_repo import (
 )
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_privacy import (
+    AmbiguousChatOwnership,
     count_workspace_chat_startup_messages,
     erase_workspace_chat_startup_chats,
     has_workspace_chat_startup_receipts,
@@ -210,7 +211,7 @@ async def _count_chat_messages(user_id: int) -> int:
             return await asyncio.to_thread(count_workspace_chat_startup_messages, path, str(user_id))
         except FileNotFoundError as exc:
             raise DataSubjectRequestCoverageUnavailableError(f"DSR subject store missing for {path}") from exc
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, AmbiguousChatOwnership) as exc:
             raise DataSubjectRequestCoverageUnavailableError(f"DSR count query failed for {path}: {exc}") from exc
     return await _sqlite_count(
         path,
