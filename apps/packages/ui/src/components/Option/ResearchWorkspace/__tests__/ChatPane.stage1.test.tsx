@@ -1168,7 +1168,11 @@ describe("ChatPane Stage 1 reliability and controls", () => {
   it("keeps transcript as a scrollable flex region anchored above the composer", () => {
     renderChatPane()
 
-    const transcript = screen.getByRole("log", { name: "Chat messages" })
+    const log = screen.getByRole("log", { name: "Chat messages" })
+    expect(log).toBeEmptyDOMElement()
+    expect(log).not.toHaveAttribute("tabindex")
+    expect(screen.queryByRole("link", { name: "Skip to messages" })).toBeNull()
+    const transcript = log.closest("[data-chat-scroll-container]")
     expect((transcript as HTMLElement).className).toContain("overflow-y-auto")
     expect((transcript as HTMLElement).className).toContain("flex-1")
     expect((transcript as HTMLElement).className).toContain("min-h-0")

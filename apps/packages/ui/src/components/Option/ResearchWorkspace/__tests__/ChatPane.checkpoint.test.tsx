@@ -232,8 +232,11 @@ it.each(["current", "new selection", "selection ABA"])(
 
 it("keeps retained recovery controls in the transcript scroller outside the composer", () => {
   render(<MemoryRouter><ChatPane /></MemoryRouter>)
-  const transcript = screen.getByRole("log", { name: "Chat messages" })
-  expect(transcript).toContainElement(screen.getByRole("button", { name: "Explicit reprepare" }))
+  const log = screen.getByRole("log", { name: "Chat messages" })
+  const transcript = log.closest("[data-chat-scroll-container]")
+  const recoveryButton = screen.getByRole("button", { name: "Explicit reprepare" })
+  expect(transcript).toContainElement(recoveryButton)
+  expect(log).not.toContainElement(recoveryButton)
   expect(transcript).not.toContainElement(screen.getByRole("textbox", { name: "Chat message" }))
 })
 

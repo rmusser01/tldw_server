@@ -37,7 +37,11 @@ import {
 import { EvidenceDrawer, type EvidenceCitationTarget } from "../EvidenceDrawer"
 import { Modal, Tag, Tooltip, Input, Slider, Switch, Button, message } from "antd"
 import type { InputRef } from "antd"
-import { useVirtualizer } from "@tanstack/react-virtual"
+import { ChatReplyAnnouncerProvider } from "@/components/Common/Playground/ChatReplyAnnouncer"
+import { ChatTranscriptNavigation } from "@/components/Common/ChatTranscriptNavigation"
+import { VirtualChatTimeline, type ChatTimelineNavigation } from "../../Playground/VirtualChatTimeline"
+import { usePageAssist } from "@/context"
+import { isReplyRequestPending } from "@/hooks/chat/pending-reply"
 import {
   DEGRADED_STATE_LABEL,
   getDesignSystemState
@@ -118,12 +122,6 @@ import { WORKSPACE_TASK_SOURCE_CONTEXT_LIMIT } from "../workspace-task-prefill"
 
 const { TextArea } = Input
 const VISIBLE_SOURCE_TAG_COUNT = 5
-
-// Stage 3 (WP-04): windowed transcript rendering. Below this row count the
-// transcript keeps plain flow layout (matching the web Playground's
-// VirtualChatTimeline enable gate); above it only the visible window plus
-// overscan mounts.
-const CHAT_VIRTUALIZATION_MIN_MESSAGES = 100
 
 // Stable row identity for messages that reach the transcript without id or
 // serverMessageId (older persisted sessions): the fallback is keyed by
@@ -1391,46 +1389,19 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const {
     containerRef,
     isAutoScrollToBottom,
+    pauseAutoScroll,
     autoScrollToBottom,
     hasUnseenMessages
   } = useSmartScroll(messages, streaming, 120)
 
-  // Stage 3 (WP-04): windowed transcript rendering. Copies the proven
-  // Sidepanel/Chat/body.tsx useVirtualizer wiring (overscan 3,
-  // measureElement, stable getItemKey) onto the smart-scroll container, gated
-  // by the same >100-row threshold the web Playground's VirtualChatTimeline
-  // uses so short conversations keep plain flow layout. Stream
-  // stick-to-bottom behavior is preserved by useSmartScroll above (its
-  // messages-effect pins the container to the bottom during streaming, which
-  // slides the virtual window to the end index where the streaming row
-  // mounts).
-  const chatVirtualizationEnabled =
-    messages.length > CHAT_VIRTUALIZATION_MIN_MESSAGES
-  const chatRowVirtualizer = useVirtualizer({
-    count: messages.length,
-    enabled: chatVirtualizationEnabled,
-    getScrollElement: () => containerRef.current,
-    getItemKey: (index) => stableMessageId(messages[index]),
-    estimateSize: () => 120,
-    overscan: 3,
-    measureElement: (el) => el?.getBoundingClientRect().height || 120
-  })
-  const chatVirtualRows = chatVirtualizationEnabled
-    ? chatRowVirtualizer.getVirtualItems()
-    : null
-  // Flow-layout rows for the non-virtualized path share the virtual row
-  // shape so the transcript body below has a single render loop.
-  const chatRenderRows: Array<{
-    index: number
-    key: React.Key
-    start: number
-  }> =
-    chatVirtualRows ??
-    messages.map((message, index) => ({
-      index,
-      key: stableMessageId(message),
-      start: 0
-    }))
+  const { controller } = usePageAssist()
+  const requestPending = isReplyRequestPending(controller, messages)
+  const timeline = React.useRef<ChatTimelineNavigation | null>(null)
+  // Workspace turns are one-to-one with messages, even as the reply text changes.
+  const messageBlocks = React.useMemo(
+    () => new Map(Array.from({ length: messages.length }, (_, index) => [index, index] as const)),
+    [messages.length]
+  )
 
   // Per-message retrieval diagnostics cache (WP-04): buildRetrievalDiagnostics
   // walks every source object per bot row. Memoizing by message id and
@@ -1971,10 +1942,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     messages, saveOwnedChatSession, serverChatId, storeHydrated, workspaceId, workspaceSessionId
   ])
 
-  // Chat search focus targets may point at a row outside the virtualized
-  // window (WP-04): scroll its index into range first. The range change
-  // re-mounts the row and re-runs this effect (chatFocusTargetInRange flips),
-  // which then reveals and highlights the mounted element as before.
   const chatFocusTargetIndex = React.useMemo(() => {
     const messageId = chatFocusTarget?.messageId
     if (!messageId) return -1
@@ -1983,50 +1950,36 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         getWorkspaceChatSearchMessageId(message, index) === messageId
     )
   }, [chatFocusTarget?.messageId, messages])
-  const chatFocusTargetInRange =
-    !chatVirtualizationEnabled ||
-    (chatVirtualRows?.some((row) => row.index === chatFocusTargetIndex) ??
-      false)
 
   React.useEffect(() => {
-    const targetMessageId = chatFocusTarget?.messageId
-    if (!targetMessageId) return
-
-    if (chatFocusTargetIndex >= 0 && !chatFocusTargetInRange) {
-      chatRowVirtualizer.scrollToIndex(chatFocusTargetIndex, {
-        align: "center"
-      })
-      return
-    }
-
-    const targetElement = chatMessageItemRefs.current[targetMessageId]
-    if (!targetElement) {
+    const id = chatFocusTarget?.messageId
+    if (!id) return
+    let cancelled = false
+    const reveal = async () => {
+      if (chatFocusTargetIndex >= 0 && !chatMessageItemRefs.current[id]) {
+        await timeline.current?.reveal(chatFocusTargetIndex)
+      }
+      if (cancelled) return
+      const target = chatMessageItemRefs.current[id]
+      if (target) {
+        target.scrollIntoView({ behavior: smoothScrollBehavior(), block: "nearest" })
+        setHighlightedChatMessageId(id)
+      }
       clearChatFocusTarget()
-      return
     }
-
-    const revealTimer = window.setTimeout(() => {
-      targetElement.scrollIntoView({ behavior: smoothScrollBehavior(), block: "nearest" })
-      setHighlightedChatMessageId(targetMessageId)
-      clearChatFocusTarget()
-    }, 0)
-    const highlightTimer = window.setTimeout(() => {
-      setHighlightedChatMessageId((current) =>
-        current === targetMessageId ? null : current
-      )
-    }, 1800)
-
+    // Wait for the scroll parent to attach before asking for a virtual row.
+    const timer = window.setTimeout(() => void reveal(), 0)
     return () => {
-      window.clearTimeout(revealTimer)
-      window.clearTimeout(highlightTimer)
+      cancelled = true
+      window.clearTimeout(timer)
     }
-  }, [
-    chatFocusTarget,
-    chatFocusTargetIndex,
-    chatFocusTargetInRange,
-    chatRowVirtualizer,
-    clearChatFocusTarget
-  ])
+  }, [chatFocusTarget, chatFocusTargetIndex, clearChatFocusTarget, workspaceSessionId])
+
+  React.useEffect(() => {
+    if (!highlightedChatMessageId) return
+    const timer = window.setTimeout(() => setHighlightedChatMessageId(null), 1800)
+    return () => window.clearTimeout(timer)
+  }, [highlightedChatMessageId])
 
   const captureRequests = React.useRef(new Set<AbortController>())
   React.useEffect(
@@ -3471,7 +3424,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const contentMaxWidthClass = "max-w-none"
 
   return (
-    <div className="flex h-full w-full min-h-0 flex-1 flex-col">
+    <div className="relative flex h-full w-full min-h-0 flex-1 flex-col">
+      <ChatTranscriptNavigation onSkip={pauseAutoScroll}>
       {messageContextHolder}
 
       <header className="flex min-h-12 shrink-0 items-center gap-1.5 border-b border-border bg-surface px-4 py-1.5">
@@ -3619,10 +3573,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={containerRef}
-          role="log"
-          aria-live="polite"
-          aria-relevant="additions"
-          aria-label={t("playground:aria.chatTranscript", "Chat messages")}
+          data-chat-scroll-container=""
           className="custom-scrollbar flex-1 min-h-0 overflow-x-hidden overflow-y-auto px-4"
         >
           <div className={`mx-auto flex min-h-full w-full ${contentMaxWidthClass} flex-col pb-6`}>
@@ -3633,22 +3584,23 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 onOpenModelSettings={() => navigate("/settings/tldw")}
               />
             ) : null}
-            {hasMessages ? (
-              <div className="py-4">
-                <div
-                  style={
-                    chatVirtualRows
-                      ? {
-                          height: chatRowVirtualizer.getTotalSize(),
-                          width: "100%",
-                          position: "relative"
-                        }
-                      : undefined
-                  }
-                >
-                {chatRenderRows.map((virtualRow) => {
-                  const idx = virtualRow.index
-                  const msg = messages[idx]
+            <ChatReplyAnnouncerProvider>
+            <div className={hasMessages ? "py-4" : undefined}>
+              <VirtualChatTimeline
+                key={workspaceSessionId}
+                blocks={messages}
+                getKey={(index) => stableMessageId(messages[index])}
+                messageBlocks={messageBlocks}
+                scrollParentRef={containerRef}
+                navigationRef={timeline}
+                log={{
+                  label: t("playground:aria.chatTranscript", "Chat messages"),
+                  busy: streaming || requestPending,
+                  onNavigate: pauseAutoScroll,
+                  formatTurnLabel: (current, total) =>
+                    t("playground:aria.chatTurnPosition", "Chat item {{current}} of {{total}}", { current, total })
+                }}
+                renderBlock={(msg, idx) => {
                   const diagnostics = msg.isBot
                     ? getRowRetrievalDiagnostics(msg)
                     : null
@@ -3660,27 +3612,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     highlightedChatMessageId === chatSearchMessageId
 
                   return (
-                    <div
-                      key={virtualRow.key}
-                      ref={
-                        chatVirtualRows
-                          ? chatRowVirtualizer.measureElement
-                          : undefined
-                      }
-                      data-index={idx}
-                      style={
-                        chatVirtualRows
-                          ? {
-                              position: "absolute",
-                              top: 0,
-                              left: 0,
-                              transform: `translateY(${virtualRow.start}px)`,
-                              width: "100%"
-                            }
-                          : undefined
-                      }
-                      className="pb-4"
-                    >
+                    <div className="w-full min-w-0 pb-4">
                       <div
                         data-chat-message-id={chatSearchMessageId}
                         ref={(element) => {
@@ -3691,6 +3623,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         }`}
                       >
                       <PlaygroundMessage
+                        dynamicUISurface="workspace"
+                        headingOffset={1}
+                        isPending={requestPending && idx === messages.length - 1}
+                        onStopStreaming={handleStopStreaming}
                         isBot={msg.isBot}
                         role={msg.role}
                         message={msg.message}
@@ -3883,10 +3819,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       </div>
                     </div>
                   )
-                })}
-                </div>
-              </div>
-            ) : (
+                }}
+              />
+            </div>
+            </ChatReplyAnnouncerProvider>
+            {!hasMessages && (
               <div className="flex flex-1 flex-col justify-center">
                 <WorkspaceChatEmpty
                   usesSelectedSources={usesSelectedSources}
@@ -4281,6 +4218,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           }
         }}
       />
+      </ChatTranscriptNavigation>
     </div>
   )
 }

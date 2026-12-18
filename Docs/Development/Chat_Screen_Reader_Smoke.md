@@ -17,6 +17,12 @@ Use a test account and a streaming model. Start a screen reader such as VoiceOve
 
 8. **Rename a saved chat.** Open the title editor, change the title and press Escape. Check that the original title remains and no success cue plays. Repeat with Enter and listen for “Chat title updated” once after the save completes. In the side panel, also try **Rename** from the tab menu. If the server accepts a rename but the device copy fails, listen for the device warning alone. Check that switching chats during a pending rename keeps the next chat silent about the previous title.
 
+## Research Workspace Chat
+
+Repeat checks 1–6 in the **Chat** pane. Expect level-three speaker headings under the pane’s level-two heading, with Markdown headings starting at level four. In an empty chat, check that **Skip to messages** appears only after the first message arrives. If a recovery prompt appears above the messages, verify that its actions remain reachable without being announced as new replies.
+
+In a chat with more than 100 messages, use workspace search to open a result outside the visible range. Check that the matching message comes into view and the highlight fades. Return to **Skip to messages** and repeat the long-history keyboard check.
+
 ## Release evidence
 
 Record the build, client, OS, browser and screen reader versions, locale, input mode and any shortcut pass-through used. For each step record **pass**, **fail** or **untested**, the words heard, where focus landed and any defect link. Use synthetic text and omit private chat content.
