@@ -2,6 +2,24 @@
 
 This document describes vector store administration endpoints and advanced query filters.
 
+## Text queries and writes
+
+Use `embedding_model` at creation to choose a model. A qualified ID such as
+`openai:text-embedding-3-small` also fixes the provider. Otherwise, an empty
+store adopts the configured pair at its first automatic embedding request.
+Media ingestion, text upserts, queries and duplicates retain that choice
+across default changes. Wildcards are policy patterns only.
+
+- A model-only legacy store adopts the configured provider once. Verify that
+  provider before using or duplicating the store.
+- A policy exclusion returns 403. A conflicting media update or unknown model
+  on a populated store returns 409. Supply vectors directly or rebuild the
+  store using a known model. Metadata patches cannot change the embedding pair.
+- The caller is responsible for matching the space of supplied vectors,
+  including copied media embeddings. Keep the owner's `vector_store_meta.db`
+  with the vector data. An unavailable registry returns 503 on automatic
+  embedding requests.
+
 ## Endpoints
 
 - GET `/api/v1/vector_stores/{store_id}/vectors`

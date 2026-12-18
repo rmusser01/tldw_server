@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import pathlib
 import re
+import sqlite3
 import time
 import uuid
 from functools import partial
@@ -42,7 +43,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_import_s
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import (
     MediaDbSession,
 )
+from tldw_Server_API.app.core.DB_Management.vector_store_embedding_space import EmbeddingSpace, store_space
 from tldw_Server_API.app.core.Embeddings.chroma_results import vector_page_items
+from tldw_Server_API.app.core.Embeddings.provider_resolution import split_provider_model
 from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import (
     count_batches,
 )
@@ -62,7 +65,6 @@ from tldw_Server_API.app.core.RAG.rag_service.vector_stores.factory import (
     VectorStoreFactory,
     create_from_settings_for_user,
 )
-from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
@@ -134,11 +136,9 @@ def _get_embeddings_fn():
 
 async def _embed_texts(texts: list[str], provider: str, model_id: str, user: Any) -> list[list[float]]:
     """Embed through the runtime entry, so admin denials, the cache and the breaker apply (TASK-13950.222)."""
-    from tldw_Server_API.app.core.Embeddings.request_policy import _resolve_model_and_provider
-
-    model, resolved_provider = _resolve_model_and_provider(model_id, provider)
+    # The store has already resolved the provider. A remaining colon can be a model tag.
     uid = str(getattr(user, "id", settings.get("SINGLE_USER_FIXED_ID", "1")))
-    return await _get_embeddings_fn()(texts, resolved_provider, model, metadata={"user_id": uid})
+    return await _get_embeddings_fn()(texts, provider, model_id, metadata={"user_id": uid})
 
 
 router = APIRouter(
@@ -197,6 +197,77 @@ def _model_allowed(model: str, allowed: list[str]) -> bool:
     return False
 
 
+def _concrete_space(model: str | None = None, provider: str | None = None) -> EmbeddingSpace:
+    """Resolve a provider-qualified ID or the configured default, never a policy pattern."""
+    from tldw_Server_API.app.core.Embeddings.request_policy import _resolve_model_and_provider
+
+    cfg = settings.get("EMBEDDING_CONFIG") or {}
+    selected = model or cfg.get("default_model_id") or cfg.get("embedding_model") or "text-embedding-3-small"
+    if not isinstance(selected, str) or not selected.strip() or "*" in selected:
+        raise HTTPException(400, detail="A concrete embedding model is required")
+    prefix, _ = split_provider_model(selected.strip())
+    provider = provider or prefix or cfg.get("embedding_provider") or "openai"
+    if not isinstance(provider, str) or not provider.strip() or "*" in provider:
+        raise HTTPException(400, detail="A concrete embedding provider and model are required")
+    resolved, provider = _resolve_model_and_provider(selected.strip(), provider)
+    return EmbeddingSpace(provider, resolved)
+
+
+def _check_space(space: EmbeddingSpace) -> None:
+    """Apply current policy to the stored identity without changing its routing."""
+    models = _allowed_models()
+    if models is not None and not _model_allowed(space.model, models):
+        raise HTTPException(403, detail=f"Model '{space.model}' is not allowed for embeddings")
+    providers = _allowed_providers()
+    if providers is not None and space.provider not in providers:
+        raise HTTPException(403, detail=f"Provider '{space.provider}' is not allowed for embeddings")
+
+
+async def _binding(uid: str | int | None, sid: str, candidate: EmbeddingSpace | None = None) -> EmbeddingSpace | None:
+    """Never silently route to a default when the persistent registry is unavailable."""
+    if uid is None:
+        raise HTTPException(500, detail="Vector store owner unavailable")
+    try:
+        binding: EmbeddingSpace | None = await anyio.to_thread.run_sync(store_space, str(uid), sid, candidate)
+        return binding
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(503, detail="Vector store embedding identity unavailable") from exc
+
+
+async def _text_space(
+    user: User, sid: str, adapter: VectorStoreAdapter, requested: str | None = None,
+) -> EmbeddingSpace:
+    """Resolve a new or legacy store before text work, including media updates."""
+    uid = _auth_deps.resolve_user_id_for_request(user, error_status=500)
+    bound = await _binding(uid, sid)
+    if bound is None:
+        try:
+            stats = await adapter.get_collection_stats(sid)
+        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+            raise HTTPException(503, detail="Vector store embedding identity unavailable") from exc
+        md = stats.get("metadata") or {}
+        if md.get("embedding_model"):
+            candidate = _concrete_space(md["embedding_model"], md.get("embedding_provider"))
+        else:
+            count = stats.get("count")
+            manager = getattr(adapter, "manager", None)
+            if count is None and manager is not None:
+                count = manager.get_or_create_collection(sid).count()
+            if count != 0:
+                raise HTTPException(409, detail="Unknown embedding space. Supply vectors or rebuild this store.")
+            candidate = _concrete_space(requested)
+        _check_space(candidate)
+        bound = await _binding(uid, sid, candidate)
+        if bound is None:
+            raise HTTPException(503, detail="Vector store embedding identity unavailable")
+    if requested:
+        prefix, _ = split_provider_model(requested)
+        if _concrete_space(requested, prefix or bound.provider) != bound:
+            raise HTTPException(409, detail="Requested embedding space differs from this store")
+    _check_space(bound)
+    return bound
+
+
 def _get_model_max_tokens(provider: str, model: str) -> int:
     try:
         mapping = settings.get("EMBEDDING_MODEL_MAX_TOKENS", {}) or {}
@@ -244,7 +315,7 @@ class VectorStoreCreate(BaseModel):
     )
     embedding_model: str | None = Field(
         default=None,
-        description="Embedding model identifier for reference (optional).",
+        description="Concrete model or provider:model for automatic text embeddings.",
         examples=["text-embedding-3-small"]
     )
     dimensions: int = Field(
@@ -352,10 +423,13 @@ async def create_vector_store(
         current_user,
         error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
     )
+    try:
+        await anyio.to_thread.run_sync(_vector_store_meta_db.init_meta_db, uid)
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(503, detail="Vector store registry unavailable") from exc
     name_lower = (payload.name or "").strip().lower()
     if payload.name and payload.name.strip():
         try:
-            _vector_store_meta_db.init_meta_db(uid)
             existing = _vector_store_meta_db.find_store_by_name(uid, payload.name)
             if existing:
                 raise HTTPException(status_code=409, detail=f"A vector store named '{payload.name}' already exists for this user")
@@ -380,13 +454,15 @@ async def create_vector_store(
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
             pass
 
+    space = _concrete_space(payload.embedding_model) if payload.embedding_model else None
     # Use store_id as collection name for uniqueness; keep human name in metadata
     metadata = dict(payload.metadata or {})
     metadata.update({
         "openai_id": store_id,
         "name": name,
         "created_at": created,
-        "embedding_model": payload.embedding_model or "",
+        "embedding_model": space.model if space else "",
+        "embedding_provider": space.provider if space else "",
         "embedding_dimension": payload.dimensions,
         "owner": uid,
     })
@@ -408,6 +484,14 @@ async def create_vector_store(
     except AttributeError:
         # Very minimal fake: only manager API available
         adapter.manager.get_or_create_collection(store_id)
+
+    if space:
+        try:
+            if await _binding(uid, store_id, space) != space:
+                raise HTTPException(409, detail="Vector store embedding identity conflict")
+        except HTTPException:
+            await adapter.delete_collection(store_id)
+            raise
 
     # Register in meta DB
     try:
@@ -610,6 +694,8 @@ async def update_vector_store(
             raise
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
             pass
+    if payload.metadata and {"embedding_model", "embedding_provider"} & payload.metadata.keys():
+        raise HTTPException(400, detail="Vector store embedding identity is read-only")
     if payload.name:
         md["name"] = payload.name
     if payload.metadata:
@@ -738,7 +824,7 @@ async def upsert_vectors(
     # - If registry exists, use it
     # - Else if non-empty and stats gives a concrete dim (not generic), use stats
     # - Else prefer the provided first vector length (if given)
-    # - Else fall back to default 1536
+    # - For text-only writes use the adapter dimension even on empty stores
     # Resolve final dim with special-case for generic 1536 on empty stores
     if registry_dim is not None and registry_dim != 1536:
         dim = registry_dim
@@ -746,6 +832,8 @@ async def upsert_vectors(
         dim = stats_dim
     elif first_values_len is not None:
         dim = first_values_len
+    elif stats_dim is not None and stats_dim > 0:
+        dim = stats_dim
     else:
         dim = 1536
 
@@ -785,25 +873,8 @@ async def upsert_vectors(
             raise HTTPException(400, detail="Each record requires 'values' or 'content'")
 
     if texts_to_embed:
-        # Build app config for embedding create using default settings
-        embedding_settings = settings.get("EMBEDDING_CONFIG", {})
-        # Model/provider from settings; prefer explicit allowlists if provided
-        model_id = embedding_settings.get("default_model_id") or embedding_settings.get("embedding_model") or "text-embedding-3-small"
-        provider = embedding_settings.get("embedding_provider", "openai")
-        mods_hint = _allowed_models()
-        if mods_hint and len(mods_hint) > 0:
-            model_id = mods_hint[0]
-
-        # Token length checks first (do not block on allowlist). If policy lists exist,
-        # use the strictest max token value among configured provider and allowed providers.
+        provider, model_id = await _text_space(current_user, store_id, adapter)
         max_tokens = _get_model_max_tokens(provider, model_id)
-        provs = _allowed_providers()
-        if provs:
-            try:
-                candidates = [max_tokens] + [_get_model_max_tokens(p, model_id) for p in provs]
-                max_tokens = min([t for t in candidates if isinstance(t, int) and t > 0])
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                pass
         too_long: list[tuple[int, int]] = []
         for idx, tx in enumerate(texts_to_embed):
             tok = _count_tokens(tx, model_id)
@@ -818,15 +889,6 @@ async def upsert_vectors(
                     "details": [{"index": i, "tokens": tok} for (i, tok) in too_long]
                 }
             )
-        # Now enforce allowlist after token validation
-        # Choose provider from allowlist for this request to avoid policy failures on short content
-        if provs and len(provs) > 0:
-            provider = provs[0]
-        mods = _allowed_models()
-        if mods is not None and not _model_allowed(model_id, mods):
-            raise HTTPException(status_code=403, detail=f"Model '{model_id}' is not allowed for embeddings")
-        if provs is not None and provider.lower() not in provs:
-            raise HTTPException(status_code=403, detail=f"Provider '{provider}' is not allowed for embeddings")
         try:
             embedded = await _embed_texts(texts_to_embed, provider, model_id, current_user)
         except HTTPException:
@@ -886,8 +948,17 @@ async def duplicate_vector_store(
     src_dim = src_stats.get('dimension', 1536)
     dim = payload.dimensions or src_dim
 
-    # Create dest store
-    create_payload = VectorStoreCreate(name=payload.new_name, metadata={'duplicated_from': store_id}, embedding_model=src_stats.get('metadata',{}).get('embedding_model',''), dimensions=dim)
+    space = await _binding(uid, store_id)
+    source_md = src_stats.get("metadata") or {}
+    if not space and source_md.get("embedding_model"):
+        candidate = _concrete_space(source_md["embedding_model"], source_md.get("embedding_provider"))
+        space = await _binding(uid, store_id, candidate)
+        if space is None:
+            raise HTTPException(503, detail="Vector store embedding identity unavailable")
+    create_payload = VectorStoreCreate(
+        name=payload.new_name, metadata={"duplicated_from": store_id},
+        embedding_model=f"{space.provider}:{space.model}" if space else None, dimensions=dim,
+    )
     dest_vs = await create_vector_store(create_payload, current_user)
     dest_id = dest_vs.id
 
@@ -1319,30 +1390,8 @@ async def query_vectors(
             raise HTTPException(status_code=400, detail="Vector must be non-empty")
         qvec = payload.vector
     elif payload.query:
-        # Embed the text query
-        embedding_settings = settings.get("EMBEDDING_CONFIG", {})
-        model_id = embedding_settings.get("default_model_id") or embedding_settings.get("embedding_model") or "text-embedding-3-small"
-        provider = embedding_settings.get("embedding_provider", "openai")
-        # In test contexts, normalize provider baseline to 'openai' for predictable policy behavior
-        try:
-            import os as _os
-            if env_flag_enabled("TESTING"):
-                provider = "openai"
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-            pass
-        mods_hint = _allowed_models()
-        if mods_hint and len(mods_hint) > 0:
-            model_id = mods_hint[0]
-
-        # Token checks first; respect strictest policy across allowed providers when present
-        provs = _allowed_providers()
+        provider, model_id = await _text_space(current_user, store_id, adapter)
         max_tokens = _get_model_max_tokens(provider, model_id)
-        if provs:
-            try:
-                candidates = [max_tokens] + [_get_model_max_tokens(p, model_id) for p in provs]
-                max_tokens = min([t for t in candidates if isinstance(t, int) and t > 0])
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                pass
         token_len = _count_tokens(payload.query, model_id)
         if token_len > max_tokens:
             raise HTTPException(status_code=400, detail={
@@ -1350,12 +1399,6 @@ async def query_vectors(
                 "message": f"Query exceeds max tokens {max_tokens} for model {model_id}",
                 "details": [{"tokens": token_len}]
             })
-        # Enforce allowlist after token validation
-        mods = _allowed_models()
-        if mods is not None and not _model_allowed(model_id, mods):
-            raise HTTPException(status_code=403, detail=f"Model '{model_id}' is not allowed for embeddings")
-        if provs is not None and provider.lower() not in provs:
-            raise HTTPException(status_code=403, detail=f"Provider '{provider}' is not allowed for embeddings")
         try:
             embedded = await _embed_texts([payload.query], provider, model_id, current_user)
             qvec = embedded[0]
@@ -1762,16 +1805,20 @@ def _media_chunk_batches(
 async def _write_media_selection(
     payload: CreateFromMediaRequest, current_user: User, db: Any, selection: MediaImportSelection, item_count: int,
 ) -> dict[str, Any]:
-    # Determine dimension: use configured model if not given
-    embedding_settings = settings.get("EMBEDDING_CONFIG", {})
-    model_id = payload.embedding_model or embedding_settings.get("default_model_id") or embedding_settings.get("embedding_model") or "text-embedding-3-small"
-
-    # Create or use existing store
     created_store_id = payload.update_existing_store_id
     if not created_store_id:
-        request = VectorStoreCreate(name=payload.store_name, metadata={"created_from": "media", "requested_model": model_id},
-                                    embedding_model=model_id, dimensions=payload.dimensions or 1536)
-        vs = await create_vector_store(request, current_user=current_user)
+        model = payload.embedding_model
+        if not payload.use_existing_embeddings:
+            space = _concrete_space(model)
+            _check_space(space)
+            model = f"{space.provider}:{space.model}"
+        vs = await create_vector_store(
+            VectorStoreCreate(
+                name=payload.store_name, metadata={"created_from": "media", "requested_model": model or ""},
+                embedding_model=model, dimensions=payload.dimensions or 1536,
+            ),
+            current_user=current_user,
+        )
         created_store_id = vs.id
 
     # Create a batch record (for both paths) and initialize adapter
@@ -1800,10 +1847,10 @@ async def _write_media_selection(
     adapter = None
     upserted_total = 0
     batches = _media_chunk_batches(selection, payload)
-    provider = embedding_settings.get("embedding_provider", "openai")
     try:
         adapter = await _get_adapter_for_user(current_user, payload.dimensions or 1536)
         await adapter.initialize()
+        provider, model_id = await _text_space(current_user, created_store_id, adapter, payload.embedding_model)
         while True:
             # Never hold a worker token while the provider or destination awaits I/O.
             batch = await anyio.to_thread.run_sync(_media_db_worker, db, next, batches, None)
@@ -1861,12 +1908,7 @@ async def _close_media_import_adapter(adapter: VectorStoreAdapter | None) -> Non
 
 def _check_media_slice(texts: list[str], provider: str, model_id: str, start: int) -> None:
     """Check policy and tokenizer limits on the worker before sending this slice."""
-    providers = _allowed_providers()
-    if providers is not None and provider.lower() not in providers:
-        raise HTTPException(403, detail=f"Provider '{provider}' is not allowed for embeddings")
-    models = _allowed_models()
-    if models is not None and not _model_allowed(model_id, models):
-        raise HTTPException(403, detail=f"Model '{model_id}' is not allowed for embeddings")
+    _check_space(EmbeddingSpace(provider, model_id))
     max_tokens = _get_model_max_tokens(provider, model_id)
     too_long = []
     for index, text in enumerate(texts, start):
