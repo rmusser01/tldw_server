@@ -30,6 +30,22 @@ function observeAnnouncements(panel: Page) {
 
 type Surface = 'side panel' | 'full-page Chat'
 
+async function checkWorkspaceFit(panel: Page, surface: Surface) {
+  const sidePanel = surface === 'side panel'
+  const composer = panel.getByTestId(sidePanel ? 'sidepanel-composer-dock' : 'composer-toolbar')
+  await panel.evaluate(async () => { await document.fonts.ready })
+  for (const width of sidePanel ? [320, 390] : [1920, 1440, 1024, 768, 320, 390]) {
+    await panel.setViewportSize({ width, height: 780 })
+    await expect(composer).toBeVisible()
+    await expect(panel.getByRole('main')).toHaveCount(1)
+    await expect(panel.getByRole('heading', { level: 1 })).toHaveCount(1)
+    await expect.poll(() => composer.evaluate(el => ({
+      page: document.documentElement.scrollWidth - window.innerWidth,
+      composer: el.scrollWidth - el.clientWidth
+    })), { message: `${surface} horizontal overflow at ${width}px` }).toEqual({ page: 0, composer: 0 })
+  }
+}
+
 for (const surface of ['side panel', 'full-page Chat'] as const) {
   for (const theme of ['dark', 'light'] as const) {
     test(`${surface} preserves the keyboard reading position across a long saved chat in ${theme} mode`, async () => {
@@ -142,9 +158,15 @@ async function checkSavedChat(surface: Surface, theme: 'dark' | 'light') {
         }
       })
       await context.addInitScript(value => localStorage.setItem('theme', value), theme)
-      if (surface === 'full-page Chat') await page.reload()
+      const phone = { width: 390, height: 780 }
+      if (surface === 'full-page Chat') {
+        // Load into the mobile layout before dispatching the one-shot history event.
+        await page.setViewportSize(phone)
+        await page.reload()
+        await expect(page.getByRole('button', { name: 'Expand sidebar', exact: true })).toBeVisible()
+      }
       const panel = surface === 'side panel' ? await openSidepanel('/chat') : page
-      await panel.setViewportSize({ width: 390, height: 780 })
+      if (surface === 'side panel') await panel.setViewportSize(phone)
       await panel.emulateMedia({ reducedMotion: 'reduce' })
       await expect(panel.getByTestId('chat-input')).toBeEditable()
       await expect(panel.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
@@ -195,6 +217,7 @@ async function checkSavedChat(surface: Surface, theme: 'dark' | 'light') {
       await expect(last.getByTestId('message-fallback-audit')).toHaveText('Using: recorded')
       await expect(last.getByText('Generation failed', { exact: true })).toBeVisible()
       await expect(last.getByRole('heading', { level: 3, name: 'Answer 119' })).toBeVisible()
+      await checkWorkspaceFit(panel, surface)
       await checkAccessibility(panel)
       expect(await announcements.evaluate(({ messages, observer }) => {
         observer.disconnect()
