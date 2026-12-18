@@ -5205,23 +5205,65 @@ describe("PlaygroundForm role-play starter", () => {
     expect(screen.getByTestId("knowledge-ask")).toBeVisible()
   })
 
-  // The Tools picker is gone: the starter event opens Character & scene with its picker (Stage 4, Task 18).
-  it("opens Character & scene with its picker for the character starter event", async () => {
+  const preparePickerScene = () => {
+    const { target } = prepareQualifiedSceneSource("native")
+    sceneBucket.records.set(`actorSettings:owned:${target.key}`, {
+      value: createDefaultActorSettings(),
+      updatedAt: 1730000000000
+    })
+    nativeSetupFixture.realDrawer = true
+  }
+
+  it("keeps the scene load error accessible instead of opening a disabled character picker", async () => {
+    preparePickerScene()
+    sceneBucket.get.mockRejectedValueOnce(new Error("physical Scene storage unavailable"))
+    const user = userEvent.setup()
+    render(<PlaygroundForm droppedFiles={[]} />)
+    act(() => window.dispatchEvent(new CustomEvent("tldw:open-assistant-select", { detail: { tab: "character" } })))
+    await screen.findByText(/Scene settings could not be loaded/)
+    expect(screen.getByTestId("character-select")).toBeDisabled()
+    expect(screen.queryByTestId("assistant-select-panel")).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(screen.getByTestId("character-select")).toBeEnabled())
+    expect(screen.queryByTestId("assistant-select-panel")).not.toBeInTheDocument()
+  })
+
+  it.each(["wait", "navigate"])("waits for an editable scene before opening the character picker (%s)", async action => {
+    preparePickerScene()
+    const held = sceneSelectionGate<void>()
+    sceneBucket.get.mockImplementationOnce(async key => {
+      await held.promise
+      return structuredClone(sceneBucket.records.get(key))
+    })
     viewportState.mode = "casual"
     viewportState.realToolbar = true
-    nativeSetupFixture.realDrawer = true
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
     const trigger = screen.getByTestId("composer-options-toggle")
     await waitFor(() => expect(trigger).toBeEnabled())
     act(() => window.dispatchEvent(new CustomEvent("tldw:open-assistant-select", { detail: { tab: "character" } })))
     const sheet = await screen.findByTestId("role-play-setup-drawer")
+    await waitFor(() => expect(sceneBucket.get).toHaveBeenCalledOnce())
+    const picker = screen.getByTestId("character-select")
+    expect(picker).toBeDisabled()
+    expect(screen.queryByTestId("assistant-select-panel")).not.toBeInTheDocument()
+    const cancel = screen.getByRole("button", { name: "Cancel" })
+    if (action === "navigate") cancel.focus()
+    await act(async () => { held.resolve(); await held.promise })
+    await waitFor(() => expect(picker).toBeEnabled())
+    if (action === "navigate") {
+      expect(cancel).toHaveFocus()
+      expect(screen.queryByTestId("assistant-select-panel")).not.toBeInTheDocument()
+      return
+    }
     const tab = await screen.findByRole("tab", { name: "Characters" })
     expect(tab).toHaveAttribute("aria-selected", "true")
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Search characters and personas" })).toHaveFocus())
     tab.focus()
     await user.keyboard("{Escape}")
     // The picker takes Escape first; the sheet stays, and Tools never opened.
     await waitFor(() => expect(screen.queryByTestId("assistant-select-panel")).not.toBeInTheDocument())
+    await waitFor(() => expect(picker).toHaveFocus())
     expect(sheet).toBeInTheDocument()
     expect(trigger).toHaveAttribute("aria-expanded", "false")
     expect(selectedAssistantMock.setSelectedAssistant).not.toHaveBeenCalled()

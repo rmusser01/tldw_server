@@ -163,14 +163,14 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   const [savedSetupsOpen, setSavedSetupsOpen] = React.useState(false)
   // Opened to start a character chat (a request with applyAs): the first pick applies at once,
   // through Apply. Opened from its row, picks stay staged until Apply.
-  const applyOnPickRef = React.useRef(Boolean(openPickerRequest?.applyAs))
+  const applyOnPickRef = React.useRef(false)
   const [applyPick, setApplyPick] = React.useState(false)
   const applyIfRequested = React.useCallback(() => {
     if (!applyOnPickRef.current) return
     applyOnPickRef.current = false
     setApplyPick(true)
   }, [])
-  const initialPickerRequest = React.useRef(openPickerRequest)
+  const [dialogReady, setDialogReady] = React.useState(false)
   React.useEffect(() => {
     // Consume the request even if the sheet closes before its motion ends.
     if (openPickerRequest) onPickerRequestHandled?.()
@@ -389,7 +389,8 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     t
   ])
 
-  React.useEffect(() => {
+  // A newly enabled editor can receive Escape before passive effects replace the old scene's handler.
+  React.useLayoutEffect(() => {
     if (!open || saving) return
     const handleEscape = (event: KeyboardEvent) => {
       if (!isPanelDismissKey(event)) return
@@ -1119,6 +1120,23 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   const draft = getDraft(sceneDraft)
   // The character and scene draft lock while loading, saving or after a failed scene read; Avatar, Behavior and the Scene Director don't edit it.
   const draftLocked = saving || loading || Boolean(sceneLoadError) || !isDraftCurrent()
+  const pendingPicker = React.useRef({ request: openPickerRequest, view: renderedSceneView })
+  React.useEffect(() => {
+    const { request, view } = pendingPicker.current
+    if (!request) return
+    if (!open || view !== renderedSceneView || sceneLoadError) {
+      pendingPicker.current.request = null
+      return
+    }
+    // Escape must be able to return to the picker trigger after the scene read.
+    if (!dialogReady || draftLocked) return
+    pendingPicker.current.request = null
+    const dialog = contentRef.current?.closest('[role="dialog"]')
+    const active = document.activeElement
+    if (!dialog || (active !== dialog && active !== dialog.querySelector(".ant-modal-close"))) return
+    applyOnPickRef.current = Boolean(request.applyAs)
+    dispatchOpenAssistantSelect(request)
+  }, [dialogReady, draftLocked, open, renderedSceneView, sceneLoadError])
   const hiddenSceneDetails = countHiddenSceneDetails(draft)
   const selectedIdentity: AssistantSelection | null = clearIdentity
     ? null
@@ -1139,16 +1157,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       closeIcon={<X className="h-4 w-4 text-text-muted" aria-hidden="true" />}
       width={600}
       open={open}
-      afterOpenChange={(visible) => {
-        const request = initialPickerRequest.current
-        if (!visible || !request) return
-        initialPickerRequest.current = null
-        // Wait for the modal's focus trap, but respect navigation during the opening motion.
-        const dialog = contentRef.current?.closest('[role="dialog"]')
-        const active = document.activeElement
-        if (active !== dialog && active !== dialog?.querySelector(".ant-modal-close")) return
-        dispatchOpenAssistantSelect(request)
-      }}
+      afterOpenChange={setDialogReady}
       onCancel={() => requestClose()}
       maskClosable={false}
       keyboard={!saving}
