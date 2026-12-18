@@ -47,6 +47,18 @@ python -m Helper_Scripts.Evals.pdf_corpus score --out "$WORK/trial" --grades "$W
 
 Use the [Mandate rubric](MANDATE_15_REVIEW.md). Enter one five-digit score per original answer in the grades section. Keep the fingerprints. The digits cover factual accuracy, answer completeness, citation completeness, citation correctness and usability. Missing answers receive 00000. The last digit may be 1 only if all four preceding checks pass and explicit constraints are met.
 
+## Three passes with short summaries
+
+Use [the ten cross-domain questions](../../Helper_Scripts/Evals/configs/pdf_cross_domain_10.v1.json) for a regression check on risk.pdf, postal.pdf, space.pdf, households.pdf and solar.pdf. Use different sources for the next held-out test. The first live review consumes a held-out panel. For a new bank, an optional `evidence_anchors` list on each question accepts short literal phrases from the designated pages. Freeze checks them before any search. Reference answers, anchor phrases and expected page numbers are for review only.
+
+For the evidence selection and correction trial, set `brief_pipeline` to `true` at the top level of each private corpus settings file. A single-PDF config instead uses `qa.brief_pipeline`. Both require strict verification. The extra operations are off by default. With one generator and these ten questions, the plan allows ten answers, ten checks, five selection calls, at most five revisions and at most five revision checks. A check can use multiple provider calls.
+
+The planner proposes verbatim spans for each actor, action and condition. The writer sees the original selected passages. If no valid plan survives, the original prompt runs with all the passages and the failed plan stays in the journal. After a complete check, a length, citation placement or support problem allows one separately recorded proposal. An incomplete receipt cannot authorize a rewrite. Never replace the first answer when scoring.
+
+For a repeated trial, prepare separate settings for each model and use the same workspace bindings, retrieval parameters and verifier. Run the plan command for each settings file. Change the output directory on every run. Preserve exit codes and inspect journals before continuing if any result is missing. Keep the PDFs, models and questions fixed throughout. Report each run’s usable total, the questions that pass three times and those with mixed decisions. A prompt that changed after evidence selection belongs in a separate comparison from changes on identical writer inputs.
+
+Read `anchor_hits.retrieved` and `anchor_hits.writer` in each review row in the order of `evidence_anchors`. Each match stays inside one passage, ignoring case and whitespace. Spans split across passages, different extraction of hyphens and equivalent wording can produce misses. Read the actual cited spans before deciding whether the required fact was available and whether the answer used it correctly.
+
 ## Audit the first attempt
 
 A live run checks every document before generation. An incorrect original, missing navigation, failed hybrid vector check or invalid enrollment blocks the entire panel. Look at stderr and each document’s report. Exit 1 can also mean a missed page or failed verification after generation. Exit 2 signals invalid inputs or an interrupted operation. Do not automatically retry paid work. Rebuild a review from intact journals with the following command.

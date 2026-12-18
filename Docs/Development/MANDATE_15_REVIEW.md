@@ -36,6 +36,12 @@ python -m Helper_Scripts.Evals.run_political_pdf_eval run --config trial.json --
 python -m Helper_Scripts.Evals.paired_pdf_review trial > packet.json
 ```
 
+### Optional short-summary trial
+
+Enable `qa.brief_pipeline` for strict runs to record selection, a first answer and an optional independently verified revision. Keep the same word range and first-attempt rubric. Review the `qa_plan` request for initial retrieval and the `qa` request for evidence retained by the writer. Only the first `qa` and `qa_verification` count toward the baseline comparison. Review `qa_repair` and `qa_repair_verification` separately. See the [three-pass workflow](PDF_CORPUS_REVIEW.md#three-passes-with-short-summaries) for costs and scoring.
+
+A single-section workspace summary uses its existing source-bound extraction and synthesis. For an explicit short request it may offer one checked revision of the overview if a complete assessment identifies a problem and the length pass did not already change the draft. The original stays visible. Only a supported alternative that passes the citation, coverage and length checks is shown for review.
+
 ## Review and compare
 
 Review the first answer, the cited passages in the request and the PDF. Check omissions even when Claims passes. `review_parts_not_found` highlights concepts whose common phrasings were absent from answer prose. Inspect paraphrases and negation manually. The hints never grant a pass. Strict QA separately records `citation_review` offsets for missing or unknown IDs, orphan citations and independent assertions sharing one trailing citation. A format warning does not cancel the semantic Claims check.

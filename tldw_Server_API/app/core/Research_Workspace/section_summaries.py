@@ -47,12 +47,6 @@ from tldw_Server_API.app.core.Research_Workspace.section_attribution import (
     render_overview_author_notes,
 )
 from tldw_Server_API.app.core.Research_Workspace.section_overview_coverage import overview_coverage
-from tldw_Server_API.app.core.Research_Workspace.source_briefs import (
-    brief_requested,
-    correction_prompt,
-    repair_issues,
-    writing_rules,
-)
 from tldw_Server_API.app.core.Research_Workspace.section_verification import (
     batch_claim_lines,
     can_resume_verification,
@@ -64,6 +58,12 @@ from tldw_Server_API.app.core.Research_Workspace.section_verification import (
     verify_section_batches,
     verify_section_text,
     without_echoed_passages,
+)
+from tldw_Server_API.app.core.Research_Workspace.source_briefs import (
+    brief_requested,
+    correction_prompt,
+    repair_issues,
+    writing_rules,
 )
 
 BATCH_CHARS = 24_000
@@ -1234,10 +1234,12 @@ async def _review_short_overview(
         return
     # Checkpoint before dispatch. Never repeat an interrupted writer call on resume.
     review = analysis.get("brief_review")
+    dispatch = review is None
+    if review is None:
+        review = analysis["brief_review"] = {"status": "requested"}
+        checkpoint()
     try:
-        if review is None:
-            review = analysis["brief_review"] = {"status": "requested"}
-            checkpoint()
+        if dispatch:
             text = await complete(prompt, supplied_parts=list(sources), call_context={"stage": "brief_review"})
             review.update(text=text, status="checking")
         if review["status"] != "checking":
