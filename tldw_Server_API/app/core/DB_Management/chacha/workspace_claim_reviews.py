@@ -228,59 +228,67 @@ class ClaimReviewStore:
             checked.validate_table(content)
             now, run_id = self.db.ctx.utc_now_iso(), str(uuid4())
             self._record(conn, base, checked.operation_id, fingerprint, run_id, current, now, job_uuid=checked.job_uuid)
+            return self._insert_run(conn, checked, run_id, now, {})
+
+    def _insert_run(self, conn: Any, checked: CheckedRun, run_id: str, now: str, origins: dict[int, dict]) -> str:
+        """Publish all rows with explicit provenance for unchanged units, then advance once."""
+        base, current = checked.base, checked.inputs
+        conn.execute(
+            """INSERT INTO workspace_claim_runs
+               (owner_id, workspace_id, artifact_id, ledger_id, run_id, operation_id, parent_run_id,
+                version, artifact_version_id, content_digest, parser_version, policy_digest, source_revision,
+                sources_json, verdict, expected_units, checked_units, issues_json, checked_at, attempt_id, completion_digest)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                *base.key,
+                run_id,
+                checked.operation_id,
+                base.run_id,
+                base.version,
+                base.artifact_version_id,
+                base.content_digest,
+                checked.parser_version,
+                current.policy_digest,
+                base.source_revision,
+                current.manifest,
+                checked.verdict,
+                checked.expected_units,
+                sum(not f.issues for f in checked.findings),
+                canonical(checked.issues),
+                now,
+                checked.attempt_id,
+                checked.completion_digest,
+            ),
+        )
+        for item in checked.findings:
+            origin = origins.get(item.ordinal, {})
+            evidence = canonical([asdict(p) for p in item.evidence])
             conn.execute(
-                """INSERT INTO workspace_claim_runs
-                   (owner_id, workspace_id, artifact_id, ledger_id, run_id, operation_id, parent_run_id,
-                    version, artifact_version_id, content_digest, parser_version, policy_digest, source_revision,
-                    sources_json, verdict, expected_units, checked_units, issues_json, checked_at, attempt_id, completion_digest)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                """INSERT INTO workspace_claim_occurrences
+                   (owner_id, workspace_id, artifact_id, ledger_id, run_id, occurrence_id, unit_key,
+                    unit_ordinal, claim_id, claim_ordinal, assertion_digest, context_digest, machine_status,
+                    issues_json, evidence_json, evidence_digest, checked_at, origin_run_id, origin_occurrence_id)
+                   VALUES (?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?)""",
                 (
                     *base.key,
                     run_id,
-                    checked.operation_id,
-                    base.run_id,
-                    base.version,
-                    base.artifact_version_id,
-                    base.content_digest,
-                    checked.parser_version,
-                    current.policy_digest,
-                    base.source_revision,
-                    current.manifest,
-                    checked.verdict,
-                    checked.expected_units,
-                    sum(not f.issues for f in checked.findings),
-                    canonical(checked.issues),
-                    now,
-                    checked.attempt_id,
-                    checked.completion_digest,
+                    str(uuid4()),
+                    item.unit_key,
+                    item.ordinal,
+                    item.claim_id,
+                    item.assertion_digest,
+                    item.context_digest,
+                    item.status,
+                    canonical(item.issues),
+                    evidence,
+                    digest(evidence),
+                    origin.get("checked_at", now),
+                    origin.get("run_id"),
+                    origin.get("occurrence_id"),
                 ),
             )
-            for item in checked.findings:
-                evidence = canonical([asdict(p) for p in item.evidence])
-                conn.execute(
-                    """INSERT INTO workspace_claim_occurrences
-                       (owner_id, workspace_id, artifact_id, ledger_id, run_id, occurrence_id, unit_key,
-                        unit_ordinal, claim_id, claim_ordinal, assertion_digest, context_digest, machine_status,
-                        issues_json, evidence_json, evidence_digest, checked_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?)""",
-                    (
-                        *base.key,
-                        run_id,
-                        str(uuid4()),
-                        item.unit_key,
-                        item.ordinal,
-                        item.claim_id,
-                        item.assertion_digest,
-                        item.context_digest,
-                        item.status,
-                        canonical(item.issues),
-                        evidence,
-                        digest(evidence),
-                        now,
-                    ),
-                )
-            self._advance(conn, base, run_id)
-            return run_id
+        self._advance(conn, base, run_id)
+        return run_id
 
     @staticmethod
     def _run(conn: Any, base: Head, current: Inputs) -> dict:
@@ -308,7 +316,7 @@ class ClaimReviewStore:
     def _rows(conn: Any, base: Head, occurrence: str | None = None) -> list[dict]:
         """Resolve the most recent event per occurrence without changing verifier status."""
         rows = conn.execute(
-            """SELECT o.occurrence_id, o.unit_key, o.unit_ordinal, o.claim_id, o.machine_status, o.issues_json,
+            """SELECT o.occurrence_id, o.origin_run_id, o.origin_occurrence_id, o.context_digest, o.assertion_digest, o.unit_key, o.unit_ordinal, o.claim_id, o.machine_status, o.issues_json,
                       o.evidence_json, o.evidence_digest, o.checked_at, d.event_id, d.actor, d.reason, d.decided_at,
                       COALESCE(d.review_version, 0) AS review_version,
                       CASE WHEN d.action IS NULL OR d.action='reopen' THEN 'pending' ELSE d.action END AS action
@@ -323,7 +331,21 @@ class ClaimReviewStore:
                ORDER BY o.unit_ordinal, o.occurrence_id""",
             (*base.key, base.run_id, occurrence),
         ).fetchall()
-        return [dict(row) for row in rows]
+        result = [dict(row) for row in rows]
+        for item in result:
+            if item["review_version"] or not item["origin_run_id"]:
+                continue
+            inherited = conn.execute(
+                """SELECT event_id, actor, reason, decided_at, action
+                   FROM workspace_claim_decisions WHERE owner_id=? AND workspace_id=? AND artifact_id=?
+                     AND ledger_id=? AND run_id=? AND occurrence_id=? ORDER BY review_version DESC LIMIT 1""",
+                (*base.key, item["origin_run_id"], item["origin_occurrence_id"]),
+            ).fetchone()
+            if inherited:
+                item.update(dict(inherited))
+                if item["action"] == "reopen":
+                    item["action"] = "pending"
+        return result
 
     @owns_chacha_checkouts
     def occurrences(self, base: Head, *, current: Inputs) -> list[dict]:

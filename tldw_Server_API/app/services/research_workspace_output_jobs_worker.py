@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.exceptions import ResearchWorkspaceOutputJobError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int, jobs_manager_from_env
+from tldw_Server_API.app.core.Research_Workspace.claim_recheck_jobs import JOB_TYPE as CLAIM_RECHECK
 from tldw_Server_API.app.core.Research_Workspace.output_jobs import (
     RESEARCH_WORKSPACE_OUTPUT_JOB_DOMAIN,
     RESEARCH_WORKSPACE_OUTPUT_JOB_TYPE,
@@ -45,6 +46,7 @@ def _build_worker_config(*, worker_id: str, queue: str) -> WorkerConfig:
         backoff_base_seconds=coerce_int(os.getenv("RESEARCH_WORKSPACE_OUTPUT_JOBS_BACKOFF_BASE_SECONDS"), 2),
         backoff_max_seconds=coerce_int(os.getenv("RESEARCH_WORKSPACE_OUTPUT_JOBS_BACKOFF_MAX_SECONDS"), 30),
         retry_on_exception=True,
+        bind_completion_token=True,
         retry_backoff_seconds=coerce_int(os.getenv("RESEARCH_WORKSPACE_OUTPUT_JOBS_RETRY_BACKOFF_SECONDS"), 10),
     )
 
@@ -130,12 +132,22 @@ async def run_research_workspace_output_jobs_worker(stop_event: asyncio.Event | 
     async def _handle_job(job: dict[str, Any]) -> dict[str, Any]:
         progress.percent = None
         progress.message = None
+        if job.get("job_type") == CLAIM_RECHECK:
+            from .workspace_claim_recheck_worker import run_attempt
+
+            return await run_attempt(job, jm) or {}
         return await process_research_workspace_output_job(
             job,
             job_manager=jm,
             worker_id=worker_id,
             progress=progress,
         )
+
+    async def _on_completed(job: dict[str, Any], _result: dict[str, Any]) -> None:
+        if job.get("job_type") == CLAIM_RECHECK:
+            from .workspace_claim_recheck_worker import run_attempt
+
+            await run_attempt(job, jm, completed=True)
 
     def _progress_cb() -> dict[str, Any]:
         update: dict[str, Any] = {}
@@ -151,15 +163,22 @@ async def run_research_workspace_output_jobs_worker(stop_event: asyncio.Event | 
         await stop_event.wait()
         sdk.stop()
 
+    from .workspace_claim_recheck_worker import recover_completions
+
+    recovery = asyncio.create_task(recover_completions(jm, research_workspace_output_jobs_queue()))
     logger.info("Starting Research Workspace Output Jobs worker")
     stop_task = asyncio.create_task(_watch_stop()) if stop_event is not None else None
     try:
         await sdk.run(
             handler=_handle_job,
             progress_cb=_progress_cb,
-            job_type=RESEARCH_WORKSPACE_OUTPUT_JOB_TYPE,
+            job_types=(RESEARCH_WORKSPACE_OUTPUT_JOB_TYPE, CLAIM_RECHECK),
+            on_completed=_on_completed,
         )
     finally:
+        recovery.cancel()
+        with suppress(asyncio.CancelledError):
+            await recovery
         if stop_task is not None:
             stop_task.cancel()
             with suppress(asyncio.CancelledError):

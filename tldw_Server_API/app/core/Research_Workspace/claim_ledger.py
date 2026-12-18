@@ -84,6 +84,7 @@ class Source:
     document_revision: Identifier
     content_digest: Digest
     field: Literal["content", "summary"] = "content"
+    source_type: Identifier = "media"
 
     def association(self) -> ResearchStudySource:
         """Use the existing selected-source lock and compare contract."""
@@ -91,7 +92,7 @@ class Source:
             source_id=self.source_id,
             association_version=self.association_version,
             catalog_item_id=str(self.media_id),
-            source_type="media",
+            source_type=self.source_type,
         )
 
 

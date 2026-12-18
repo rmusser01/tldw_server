@@ -1,0 +1,481 @@
+"""Full owner routes with an isolated native library and actual Jobs leases and completions."""
+
+import asyncio
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+
+from tldw_Server_API.app.api.v1.API_Deps import auth_deps, jobs_deps
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.endpoints import workspaces
+from tldw_Server_API.app.core.Claims_Extraction import artifact_verification as verifier
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime  # noqa: F401
+from tldw_Server_API.tests.Research_Workspace.test_claim_review_store import VERSION, _create, _scope
+
+pytest_plugins = ["tldw_Server_API.tests._plugins.postgres"]
+
+ROOT = "/api/v1/workspaces/real/artifacts/table/ledger"
+QUERY = {"artifact_version_id": VERSION}
+JOB_TYPE = "research_workspace.claim_recheck"
+
+
+class Media:
+    """Only authenticated non-trash Media reads are available."""
+
+    def __init__(self):
+        self.row = {"id": 7, "uuid": str(uuid4()), "version": 1, "content": "Observed output was 13% today."}
+
+    def get_media_by_id(self, media_id, *, include_deleted, include_trash):
+        assert media_id == 7 and not include_deleted and not include_trash
+        return self.row
+
+
+@pytest.fixture
+def env(request, tmp_path, monkeypatch):
+    app = FastAPI()
+    app.include_router(workspaces.router, prefix="/api/v1/workspaces")
+    jobs = JobManager(tmp_path / "jobs.db", backend="sqlite", enforce_leases=True)
+    actor = SimpleNamespace(id=101, user_id=101, roles=[], permissions=["media.read"])
+    calls = []
+    media = Media()
+
+    async def verify(**kwargs):
+        assert kwargs["artifact_type"] == "data_table"
+        (doc,) = kwargs["source_documents"]
+        assert doc.id == f"media:{media.row['id']}" and doc.content == media.row["content"]
+        calls.append([unit.unit_id for unit in kwargs["units"]])
+        rows, results = [], []
+        for unit in kwargs["units"]:
+            uid = unit.unit_id + ":c1"
+            rows.append(
+                {
+                    "claim_id": uid,
+                    "claim_text": unit.text,
+                    "status": "verified",
+                    "rationale": "private model explanation",
+                    "evidence": [{"doc_id": doc.id, "snippet": "13%"}],
+                }
+            )
+            results.append(verifier.ArtifactUnitResult(unit.unit_id, "grounded", [uid], ["verified"]))
+        return verifier.ArtifactVerificationResult("grounded", {"claims": rows}, results, {})
+
+    monkeypatch.setattr(verifier, "verify_generated_artifact_against_sources", verify)
+    with _scope():
+        backend = (
+            request.getfixturevalue("migrated_runtime").backend
+            if getattr(request, "param", None) == "postgres"
+            else None
+        )
+        db = CharactersRAGDB(tmp_path / "lib.db", "101", backend=backend)
+        try:
+            _create(db)
+            app.dependency_overrides.update(
+                {
+                    auth_deps.get_auth_principal: lambda: actor,
+                    workspaces.get_request_user: lambda: actor,
+                    workspaces.get_chacha_db_for_user: lambda: db,
+                    workspaces.WORKSPACES_READ_RATE_LIMIT: lambda: None,
+                    workspaces.WORKSPACES_WRITE_RATE_LIMIT: lambda: None,
+                    get_media_db_for_user: lambda: media,
+                    jobs_deps.get_job_manager: lambda: jobs,
+                }
+            )
+            with TestClient(app) as client:
+                yield SimpleNamespace(client=client, db=db, jobs=jobs, user=actor, media=media, calls=calls)
+        finally:
+            db.close_all_connections()
+
+
+def _post(env, path, body, expected=200):
+    response = env.client.post(ROOT + path, json=body)
+    assert response.status_code == expected, response.text
+    if expected < 300:
+        assert "no-store" in response.headers["cache-control"]
+    return response.json()
+
+
+def _snapshot(env):
+    response = env.client.get(ROOT, params=QUERY)
+    assert response.status_code == 200, response.text
+    assert "no-store" in response.headers["cache-control"]
+    return response.json()
+
+
+def _command(view):
+    return dict(
+        QUERY,
+        ledger_id=view["ledger_id"],
+        expected_ledger_revision=view["revision"],
+        run_id=view["run_id"],
+        operation_id=str(uuid4()),
+    )
+
+
+def _admit(env):
+    base = _post(env, "", QUERY)
+    body = dict(_command(base), scope="full")
+    ref = _post(env, "/rechecks", body, 202)
+    assert _post(env, "/rechecks", body, 202)["job_uuid"] == ref["job_uuid"]
+    return body, ref
+
+
+def _acquire(env):
+    row = env.jobs.acquire_next_job(
+        domain="research_workspace", queue="default", job_type=JOB_TYPE, worker_id="worker", lease_seconds=180
+    )
+    assert row
+    assert "real" not in str(row["payload"]) and "13%" not in str(row["payload"])
+    return row
+
+
+def _stage(env, row):
+    from tldw_Server_API.app.core.Research_Workspace.claim_recheck_jobs import execute
+
+    result = asyncio.run(execute(row, env.jobs, env.db, env.media))
+    assert "13%" not in str(result) and "private" not in str(result)
+    return result
+
+
+def _complete(env, row, result):
+    assert env.jobs.complete_job(
+        row["id"],
+        result=result,
+        worker_id="worker",
+        lease_id=row["lease_id"],
+        expected_uuid=row["uuid"],
+        completion_token=row["lease_id"],
+        enforce=True,
+    )
+
+
+def _status(env, body):
+    result = env.client.get(ROOT + "/rechecks/" + body["operation_id"], params={"ledger_id": body["ledger_id"]})
+    assert result.status_code == 200, result.text
+    return result.json()
+
+
+def test_ledger_requires_authentication_matching_owner_and_media_access(env):
+    assert _snapshot(env)["state"] == "uninitialized"
+    assert env.db.workspace_store.claim_reviews.head("real", "table") is None
+    assert env.client.get(ROOT, params=QUERY, headers={"X-TLDW-Expected-User-ID": "202"}).status_code == 412
+    env.user.id = 202
+    _post(env, "", QUERY, 403)
+    env.user.id = 101
+    env.user.permissions.clear()
+    assert env.client.get(ROOT, params=QUERY).status_code == 403
+
+    def unauthorized():
+        raise HTTPException(status_code=401)
+
+    env.client.app.dependency_overrides[auth_deps.get_auth_principal] = unauthorized
+    assert env.client.get(ROOT, params=QUERY).status_code == 401
+    assert not env.calls
+
+
+def test_completed_exact_attempt_recovery_owner_decisions_and_evidence_drift(env):
+    body, ref = _admit(env)
+    _post(env, "/rechecks", dict(body, expected_ledger_revision=99), 409)
+    row = _acquire(env)
+    assert row["uuid"] == ref["job_uuid"]
+    result = _stage(env, row)
+    assert not _snapshot(env)["run_id"]
+    _complete(env, row, result)
+    # A retry of the same request can repair a lost callback without another verifier call.
+    _post(env, "/rechecks", body, 202)
+    assert _status(env, body)["state"] == "installed"
+    view = _snapshot(env)
+    first, second = view["occurrences"]
+    assert first["evidence"][0]["snippet"] == "13%"
+    assert first["evidence"][0]["source_id"] == "s"
+    assert "private model" not in str(view)
+    assert first["occurrence_id"] != second["occurrence_id"]
+    path = "/" + first["occurrence_id"]
+    command = dict(_command(view), action="approve", expected_review_version=0)
+    _post(env, path + "/decisions", dict(command, actor="202"), 422)
+    event = _post(env, path + "/decisions", command)
+    assert event["event_id"] == _post(env, path + "/decisions", command)["event_id"]
+    _post(env, path + "/decisions", dict(command, operation_id=str(uuid4())), 409)
+    params = dict(QUERY, run_id=view["run_id"], ledger_id=view["ledger_id"])
+    history = env.client.get(ROOT + path + "/history", params=params)
+    assert history.status_code == 200 and history.json()["events"][0]["actor"] == "101"
+    assert _snapshot(env)["occurrences"][0]["action"] == "approve"
+    env.media.row["content"] = "New version with 31%."
+    stale = _snapshot(env)
+    assert stale["state"] == "stale" and "13%" not in str(stale)
+    _post(env, path + "/decisions", command, 409)
+    env.media.row = None
+    assert env.client.get(ROOT + path + "/history", params=params).status_code == 404
+    assert len(env.calls) == 1
+
+
+def test_trashing_real_selected_media_hides_the_installed_passage(env, tmp_path):
+    from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+    from tldw_Server_API.app.core.Research_Workspace.claim_recheck_jobs import reconcile
+
+    with managed_media_database(client_id="101", db_path=str(tmp_path / "Media_DB_v2.db")) as library:
+        mid, _, _ = library.add_media_with_keywords(
+            title="Output",
+            media_type="text",
+            content=env.media.row["content"],
+            keywords=None,
+            owner_user_id=101,
+            visibility="personal",
+        )
+        env.media.row["id"] = mid
+        env.client.app.dependency_overrides[get_media_db_for_user] = lambda: library
+        env.media = library
+        env.db.workspace_store.delete_workspace_source("real", "s")
+        env.db.workspace_store.add_workspace_source("real", {"id": "live", "media_id": mid, "selected": True})
+        _admit(env)
+        job = _acquire(env)
+        _complete(env, job, _stage(env, job))
+        assert reconcile(job, env.jobs, env.db, library)
+        passage = _snapshot(env)["occurrences"][0]["evidence"][0]
+        assert passage["source_id"] == "live" and passage["snippet"] == "13%"
+        assert library.mark_as_trash(mid)
+        snapshot = _snapshot(env)
+        assert snapshot["state"] == "stale" and not snapshot["occurrences"]
+
+
+def test_cancel_and_stale_completion_never_publish(env):
+    from tldw_Server_API.app.core.Research_Workspace.claim_recheck_jobs import reconcile
+
+    body, _ = _admit(env)
+    row = _acquire(env)
+    _stage(env, row)
+    env.jobs.cancel_job(row["id"])
+    assert reconcile(row, env.jobs, env.db, env.media) is None
+    assert not _snapshot(env)["run_id"]
+    body["operation_id"] = str(uuid4())
+    _post(env, "/rechecks", body, 202)
+    row = _acquire(env)
+    result = _stage(env, row)
+    _complete(env, row, result)
+    env.media.row["version"] += 1
+    assert reconcile(row, env.jobs, env.db, env.media) is None
+    assert _status(env, body)["state"] == "superseded"
+    assert not _snapshot(env)["run_id"]
+
+
+def test_duplicate_snippet_is_document_only_and_cannot_be_approved(env):
+    from tldw_Server_API.app.core.Research_Workspace.claim_recheck_jobs import reconcile
+
+    # Studio stores the individual Media type, not a generic resource category.
+    env.db.workspace_store.delete_workspace_source("real", "s")
+    env.db.workspace_store.add_workspace_source(
+        "real", {"id": "s", "media_id": 7, "selected": True, "source_type": "pdf"}
+    )
+    env.media.row["content"] = "13% repeated 13%"
+    _admit(env)
+    row = _acquire(env)
+    _complete(env, row, _stage(env, row))
+    assert reconcile(row, env.jobs, env.db, env.media)
+    view = _snapshot(env)
+    first = view["occurrences"][0]
+    assert not first["evidence"]
+    _post(
+        env,
+        "/" + first["occurrence_id"] + "/decisions",
+        dict(_command(view), expected_review_version=0, action="approve"),
+        422,
+    )
+
+
+@pytest.mark.parametrize("env", ["sqlite", "postgres"], indirect=True)
+def test_targeted_recheck_keeps_only_untouched_decisions_and_rejects_another_attempt(env):
+    from tldw_Server_API.app.core.Research_Workspace.claim_recheck_jobs import reconcile
+
+    _admit(env)
+    row = _acquire(env)
+    _complete(env, row, _stage(env, row))
+    run_id = reconcile(row, env.jobs, env.db, env.media)
+    first, second = _snapshot(env)["occurrences"]
+    for item in (first, second):
+        _post(
+            env,
+            "/" + item["occurrence_id"] + "/decisions",
+            dict(_command(_snapshot(env)), action="approve", expected_review_version=0),
+        )
+    command = dict(_command(_snapshot(env)), scope="targeted", occurrence_ids=[second["occurrence_id"]])
+    _post(env, "/rechecks", command, 202)
+    row = _acquire(env)
+    result = _stage(env, row)
+    _complete(env, row, result)
+    assert reconcile(row, env.jobs, env.db, env.media)
+    view = _snapshot(env)
+    assert env.calls[-1] == ["data_table:row:2"]
+    kept, reset = view["occurrences"]
+    assert kept["origin_run_id"] == run_id and kept["action"] == "approve"
+    assert reset["action"] == "pending"
+    assert kept["review_version"] == 0
+    _post(env, "/rechecks", dict(_command(view), scope="full"), 202)
+    row = _acquire(env)
+    result = _stage(env, row)
+    _complete(env, row, dict(result, attempt_id=str(uuid4())))
+    assert reconcile(row, env.jobs, env.db, env.media) is None
+    assert _snapshot(env)["run_id"] == view["run_id"]
+
+
+def test_verifier_cap_prevents_install_even_with_matching_claims(env, monkeypatch):
+    from tldw_Server_API.app.core.Research_Workspace.claim_ledger import InvalidReview
+
+    verify = verifier.verify_generated_artifact_against_sources
+
+    async def capped(**kwargs):
+        result = await verify(**kwargs)
+        result.metadata["cap_hit"] = ["claims"]
+        return result
+
+    monkeypatch.setattr(verifier, "verify_generated_artifact_against_sources", capped)
+    _admit(env)
+    with pytest.raises(InvalidReview):
+        _stage(env, _acquire(env))
+    assert _snapshot(env)["state"] == "pending"
+
+
+@pytest.mark.parametrize("locked,permitted", [(True, True), (False, False)])
+def test_worker_blocks_locked_or_revoked_owner_before_loading_private_inputs(monkeypatch, locked, permitted):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.exceptions import ResearchWorkspaceOutputJobError
+    from tldw_Server_API.app.services import workspace_claim_recheck_worker as worker
+
+    user = {"id": 101, "is_active": True, "security_locked_at": "2026-12-17" if locked else None}
+    repo = SimpleNamespace(get_user_by_id=AsyncMock(return_value=user))
+    monkeypatch.setattr(worker.AuthnzUsersRepo, "from_pool", AsyncMock(return_value=repo))
+    monkeypatch.setattr(worker, "user_has_permission", lambda uid, perm: permitted)
+    load = AsyncMock()
+    monkeypatch.setattr(worker, "get_chacha_db_for_user_id", load)
+    with pytest.raises(ResearchWorkspaceOutputJobError):
+        asyncio.run(worker.run_attempt({"owner_user_id": "101", "job_type": JOB_TYPE}, None, completed=True))
+    load.assert_not_awaited()
+
+
+def test_worker_revalidates_owner_and_installs_from_persisted_completion(env, monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.exceptions import ResearchWorkspaceOutputJobError
+    from tldw_Server_API.app.services import workspace_claim_recheck_worker as worker
+
+    repo = SimpleNamespace(get_user_by_id=AsyncMock(return_value={"id": 101, "is_active": True}))
+    monkeypatch.setattr(worker.AuthnzUsersRepo, "from_pool", AsyncMock(return_value=repo))
+    monkeypatch.setattr(worker, "get_chacha_db_for_user_id", AsyncMock(return_value=env.db))
+    monkeypatch.setattr(worker, "managed_media_db_for_owner", lambda uid: nullcontext(env.media))
+    monkeypatch.setattr(worker, "user_has_permission", lambda uid, perm: uid == 101 and perm == "media.read")
+    body, _ = _admit(env)
+    row = _acquire(env)
+    result = asyncio.run(worker.run_attempt(row, env.jobs))
+    _complete(env, row, result)
+    repo.get_user_by_id.return_value = {"is_active": False}
+    with pytest.raises(ResearchWorkspaceOutputJobError):
+        asyncio.run(worker.run_attempt(row, env.jobs, completed=True))
+    assert _status(env, body)["state"] == "awaiting_installation"
+    repo.get_user_by_id.return_value = {"is_active": True}
+    asyncio.run(worker.run_attempt(row, env.jobs, completed=True))
+    assert _status(env, body)["state"] == "installed"
+    assert _snapshot(env)["state"] == "current"
+    assert len(env.calls) == 1
+
+
+def test_quota_failure_and_admission_binding_crash_are_retry_safe(env, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_claim_rechecks import RecheckStore
+
+    body = dict(_command(_post(env, "", QUERY)), scope="full")
+    with monkeypatch.context() as m:
+
+        def reject(command):
+            raise ValueError("quota: internal details")
+
+        m.setattr(env.jobs, "admit_idempotent_operation", reject)
+        assert "internal details" not in str(_post(env, "/rechecks", body, 429))
+    with monkeypatch.context() as m:
+
+        def crash(*args):
+            raise RuntimeError("lost binding")
+
+        m.setattr(RecheckStore, "bind", crash)
+        with pytest.raises(RuntimeError, match="lost binding"):
+            env.client.post(ROOT + "/rechecks", json=body)
+    row = _acquire(env)
+    result = _stage(env, row)
+    _complete(env, row, result)
+    retry = _post(env, "/rechecks", body, 202)
+    assert retry["job_uuid"] == row["uuid"] and retry["state"] == "installed"
+    assert len(env.calls) == 1
+
+
+def test_retry_cannot_admit_an_obsolete_reservation(env, monkeypatch):
+    """An admission failure followed by a winning recheck must not queue obsolete work."""
+    from tldw_Server_API.app.core.Research_Workspace.claim_recheck_jobs import reconcile
+
+    abandoned = dict(_command(_post(env, "", QUERY)), scope="full")
+    with monkeypatch.context() as patch:
+
+        def unavailable(command):
+            raise OSError("Jobs unavailable")
+
+        patch.setattr(env.jobs, "admit_idempotent_operation", unavailable)
+        _post(env, "/rechecks", abandoned, 503)
+
+    _admit(env)
+    job = _acquire(env)
+    _complete(env, job, _stage(env, job))
+    assert reconcile(job, env.jobs, env.db, env.media)
+    _post(env, "/rechecks", abandoned, 409)
+    assert len(env.jobs.list_jobs(domain="research_workspace", job_type=JOB_TYPE)) == 1
+
+
+def test_real_verifier_report_and_long_excerpt_mapping(monkeypatch):
+    """Exercise the actual report and unit adapter while stubbing only the claims judge."""
+    from tldw_Server_API.app.core.Claims_Extraction import claims_engine as engine
+    from tldw_Server_API.app.core.RAG.rag_service.types import Document, VerificationStatus
+    from tldw_Server_API.app.core.Research_Workspace import claim_evidence
+    from tldw_Server_API.app.core.Research_Workspace.artifact_generation import _table_units
+    from tldw_Server_API.tests.Research_Workspace.test_claim_review_store import CARD, _inputs
+
+    doc = Document(id="media:7", content="Output 13% " + "z" * 800, metadata={})
+    evidence = claim_evidence.Evidence(_inputs(), {"s": doc}, "test", None)
+
+    async def verified(self, *, claims, documents, doc_only_mode, **kwargs):
+        assert doc_only_mode and documents == [doc]
+        snippets = engine._evidence_snippets(documents)
+        return engine.VerificationResult(
+            verifications=[
+                engine.ClaimVerification(
+                    claim=claim, status=VerificationStatus.VERIFIED, confidence=1.0, rationale="test", evidence=snippets
+                )
+                for claim in claims
+            ],
+            summary={"total": len(claims)},
+        )
+
+    monkeypatch.setattr(engine.ClaimsEngine, "verify_claims_only", verified)
+    results = asyncio.run(claim_evidence.check(_table_units(CARD["content"]), evidence))
+    assert results[0].evidence[0].end == 480
+    assert not evidence.passages([{"doc_id": "media:7", "snippet": "missing"}])
+    assert not evidence.passages([{"doc_id": "media:7", "snippet": "13%", "start_offset": 0, "end_offset": 3}])
+    assert evidence.passages([{"doc_id": "media:7", "snippet": "13%", "start_offset": 7, "end_offset": 10}])
+
+
+def test_recovery_pass_uses_existing_jobs_and_never_calls_verifier_twice(env, monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.services import workspace_claim_recheck_worker as worker
+
+    monkeypatch.setattr(worker, "_authorize", AsyncMock())
+    monkeypatch.setattr(worker, "get_chacha_db_for_user_id", AsyncMock(return_value=env.db))
+    monkeypatch.setattr(worker, "managed_media_db_for_owner", lambda uid: nullcontext(env.media))
+    body, _ = _admit(env)
+    job = _acquire(env)
+    _complete(env, job, _stage(env, job))
+    assert _status(env, body)["state"] == "awaiting_installation"
+    asyncio.run(worker.recover_page(env.jobs, "default"))
+    assert _status(env, body)["state"] == "installed"
+    assert len(env.calls) == 1

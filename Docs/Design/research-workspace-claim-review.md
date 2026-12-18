@@ -4,7 +4,7 @@
 
 **ADR check.** ADR required: yes. ADR path: [Docs/ADR/348-workspace-claim-review-authority.md](../ADR/348-workspace-claim-review-authority.md). Deciding which records can establish owner approval creates a durable persistence and access rule. The owner accepted ADR-348 for TASK-16538. No additional ADR is required for implementing this rule.
 
-**Recommendation.** Keep private verification runs and review history beside the native Studio card in ChaCha. Recheck the saved version on the server before enabling decisions. Preserve the existing [read-only ledger](../Guides/Research_Workspace_Claim_Ledger.md) when there is no trusted run. TASK-16538 implements the storage boundary. Endpoints, worker integration and review controls remain follow-up work.
+**Recommendation.** Keep private verification runs and review history beside the native Studio card in ChaCha. Recheck the saved version on the server before enabling decisions. Preserve the existing [read-only ledger](../Guides/Research_Workspace_Claim_Ledger.md) when there is no trusted run. TASK-16538 implements the storage boundary. TASK-16544 connects the owner API, live Media and Jobs. Studio review controls remain follow-up work.
 
 **Scope.** Standard owner-created Studio `data_table` outputs first. Exclude literature templates, the separate Data Tables product, unsaved drafts and recipient views. Sharing a workspace does not transfer owner rights. Disagreement Explorer, briefs and publication remain later phases. Requirements L4–L7 and the Phase 2 plan are in TASK-16534, local planning commit `af3b9e67d06`. The planning files are `Docs/Product/Research_Workspace_Evidence_and_Interactive_Briefs_PRD.md` and `Docs/superpowers/plans/2026-12-17-research-workspace-evidence-and-interactive-briefs.md` in that commit.
 
@@ -27,6 +27,32 @@
 
 The owner accepted these defaults for schema implementation. In particular, retaining event history without copying source text and requiring new review after edits are deliberate product choices.
 
+## Phase 2B backend plan · TASK-16544
+
+**ADR check.** ADR required: no new ADR. [ADR-348](../ADR/348-workspace-claim-review-authority.md) governs owner scope and rechecks. Use ADR-018 for request admission, ADR-058 for exact completion and ADR-080 for checkout ownership.
+
+| Stage | Goal and exit test | Status |
+| --- | --- | --- |
+| 1 | Exercise authenticated routes and live Media changes with failing tests and a real isolated Jobs store. | Complete |
+| 2 | Pin server inputs, stage bounded verification attempts and publish only exact current completions. Test replay, lost callbacks and stale work. | Complete |
+| 3 | Wire owner routes and worker, verify permissions, coverage and existing Studio and Jobs behavior. | Complete |
+
+### Operating the Phase 2B backend
+
+The [owner routes](../../tldw_Server_API/app/api/v1/endpoints/workspace_claim_ledger.py) use the workspace user and database dependencies, the optional `X-TLDW-Expected-User-ID` guard and `media.read`. The [command schemas](../../tldw_Server_API/app/api/v1/schemas/workspace_claim_ledger.py) reject extra fields, including actor, model, verdict and evidence. The Studio UI remains read-only. No client report is promoted on enrollment.
+
+1. Read or enroll the exact saved `artifact_version_id`. Take `ledger_id`, `run_id` and `revision` from the server. The first check requires `scope` set to `full` and a null `run_id`.
+2. For a recheck or decision, send those identifiers, the version, `expected_ledger_revision` equal to the returned revision, and a fresh lowercase canonical UUID in `operation_id`. Use the identical body to recover a lost response. A targeted recheck requires `scope` set to `targeted` and a nonempty list of distinct current `occurrence_ids`. Only untouched findings on the same version can retain a decision. Use the origin IDs on an inherited row to retrieve the original history.
+3. Poll using the operation ID and `ledger_id`. Only `installed` identifies a committed run. Refresh the ledger before acting. A decision takes `expected_review_version` from the row and one of `approve`, `reject`, `flag` or `reopen`. A flag requires a reason. After a conflict refresh and ask the owner to reevaluate the action.
+
+[Live evidence](../../tldw_Server_API/app/core/Research_Workspace/claim_evidence.py) uses all selected workspace Media documents, with at most 120 sources and 8 MiB of UTF-8 content in total. The saved Markdown must map to at most 120 whole-row assertions within the existing Claims limits. The verifier uses the server's Claims provider and model settings. Mismatched or truncated reports fail. Exact passages are rehydrated from authorized current content. An ambiguous excerpt without a verified locator cannot support approval. A stale snapshot omits all occurrences.
+
+[Recheck admission](../../tldw_Server_API/app/core/Research_Workspace/claim_recheck_jobs.py) requires enforced Jobs leases. Run the existing Research Workspace output worker with `RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED` enabled on the same `RESEARCH_WORKSPACE_OUTPUT_JOBS_QUEUE` as the API (default `default`). If using a Jobs type allowlist, include `research_workspace.claim_recheck` in `JOBS_ALLOWED_JOB_TYPES` or the research workspace domain list. Stopping the shared worker also stops output generation and leaves submissions queued. Block new ledger writes before draining the queue for rollback.
+
+The [worker](../../tldw_Server_API/app/services/workspace_claim_recheck_worker.py) checks account activity, security lock and Media permission before verification and installation. Recovery scans a page of up to 25 completed jobs per minute in the recent 24-hour window. An identical POST can also repair a missed callback. The [private store](../../tldw_Server_API/app/core/DB_Management/chacha/workspace_claim_rechecks.py) rejects installation 24 hours after reservation. Jobs admission receipts last another 30 days. Installation or supersession removes staged findings. The next staging write for that owner clears expired candidates. Hard deletion still cascades.
+
+[Route and worker tests](../../tldw_Server_API/tests/Research_Workspace/test_claim_ledger_api.py) exercise the Jobs lifecycle against real SQLite Jobs and both SQLite and PostgreSQL owner stores. A real SQLite Media test moves an installed source to trash and verifies that its passages disappear. The Claims report test uses the actual serializer and stubs the judge. No test calls an external model.
+
 ## Phase 2A implementation
 
 [SQLite 104 and PostgreSQL 110](../../tldw_Server_API/app/core/DB_Management/chacha/workspace_claim_review_schema.py) create six empty tables. Upgrading a database leaves existing reports read-only. The [workspace store](../../tldw_Server_API/app/core/DB_Management/chacha/workspace_claim_reviews.py) exposes these internal operations through `db.workspace_store.claim_reviews` under the authenticated owner scope.
@@ -38,7 +64,7 @@ The owner accepted these defaults for schema implementation. In particular, reta
 | `occurrences` and `history` | Require matching current inputs. Return a bounded current view or page events in review order. A stale mapping raises a conflict. |
 | `decide` | Record the event and receipt and advance the revision atomically. Return the original event ID on an exact authorized retry. Never write the native artifact or its portable snapshots. |
 
-**Trust boundary.** [CheckedRun and Inputs](../../tldw_Server_API/app/core/Research_Workspace/claim_ledger.py) are internal values. Never bind them from a request or deserialize them from Studio reports. The store checks the ChaCha associations and compares supplied fingerprints. The integrating service must independently authorize and resolve Media, verify unique passage offsets against the actual input, and authenticate the persisted successful Jobs attempt before calling the store. No route or worker supplies these values in 2A. Do not enable owner writes until those checks are connected. Targeted rechecks, admission, candidate recovery and the Studio controls remain in 2B. The candidate table is reserved for that work.
+**Trust boundary.** [CheckedRun and Inputs](../../tldw_Server_API/app/core/Research_Workspace/claim_ledger.py) are internal values. Never bind them from a request or deserialize them from Studio reports. The store checks the ChaCha associations and compares supplied fingerprints. The integrating service must independently authorize and resolve Media, verify unique passage offsets against the actual input, and authenticate the persisted successful Jobs attempt before calling the store. Phase 2B connects those checks through the private reservation and candidate tables.
 
 [Store tests](../../tldw_Server_API/tests/Research_Workspace/test_claim_review_store.py) use actual ChaCha transactions and synthetic server completions. [Rule tests](../../tldw_Server_API/tests/Research_Workspace/test_claim_review_rules.py) cover transitions and table agreement. Native saves and soft deletion invalidate the current pointer in the same transaction. Hard deletion removes the ledger and its dependents. The accepted lifecycle and rollout requirements below also apply to future integrations.
 
@@ -127,7 +153,7 @@ Approval requires a currently `verified` assertion, a fully checked unit, a reso
 
 Use a dedicated `research_workspace.claim_recheck` Jobs type, with a registered owner worker and startup hook. Reuse the [Jobs manager](../../tldw_Server_API/app/core/Jobs/manager.py), [receipt-backed admission contract](../../tldw_Server_API/app/core/Utils/jobs_operation_contracts.py), [worker SDK](../../tldw_Server_API/app/core/Jobs/worker_sdk.py) and [startup registration pattern](../../tldw_Server_API/app/services/startup_content_jobs_pollers.py). Follow [ADR-003](../ADR/003-jobs-vs-scheduler-default.md), [ADR-058](../ADR/058-jobs-completion-row-identity.md) and [ADR-080](../ADR/080-chacha-postgres-checkouts-owned-by-entry-points.md).
 
-[Jobs resource policy](../../tldw_Server_API/app/core/Jobs/resource_policy.py) currently registers the Claims cluster rebuild contract. This proposal uses ordinary owner-scoped, receipt-backed operations. Different requests may execute concurrently. Only one may install against a given base revision. If exclusive per-card admission becomes necessary, extend Jobs under [ADR-094](../ADR/094-jobs-resource-admission-and-domain-publication.md) in a separate decision. Do not implement a second queue in ChaCha.
+[Jobs resource policy](../../tldw_Server_API/app/core/Jobs/resource_policy.py) currently registers the Claims cluster rebuild contract. The ledger uses ordinary owner-scoped, receipt-backed operations. Different requests may execute concurrently. Only one may install against a given base revision. If exclusive per-card admission becomes necessary, extend Jobs under [ADR-094](../ADR/094-jobs-resource-admission-and-domain-publication.md) in a separate decision. Do not implement a second queue in ChaCha.
 
 | Step | Durable action | Recovery or refusal |
 | --- | --- | --- |
@@ -140,25 +166,25 @@ Use a dedicated `research_workspace.claim_recheck` Jobs type, with a registered 
 
 Validate a **successful verifier response** independently of its verdict. Refuted, contested or incomplete claims can be installed and reviewed, without accepting a rejected generation. Outages, unusable responses, lost leases and canceled attempts leave the head intact. Preserve a safe failure code on the operation for diagnosis. Cancellation cannot reverse committed Jobs completion. An owner action or edit that wins before installation can still prevent adoption.
 
-Proposed staging window is 24 hours after admission, bounded by authoritative Jobs receipt and result retention. Reject work outside the window, purge orphaned candidates and keep the operation outcome so an expired retry cannot create new work. Require a new operation ID for a deliberate restart. The Jobs store owns retries, cancellation and leases. Recovery never guesses completion from worker progress.
+The staging window is 24 hours after reservation, bounded by authoritative Jobs receipt and result retention. Reject work outside the window, purge orphaned candidates and keep the operation outcome so an expired retry cannot create new work. Require a new operation ID for a deliberate restart. The Jobs store owns retries, cancellation and leases. Recovery never guesses completion from worker progress.
 
 **Receipt details.** Use `IdempotentOperationCommand` with an opaque ledger-scoped `operation_scope` equal to the Job’s `batch_group`. Leave the ordinary Job idempotency key unset. Use lowercase SHA-256 digests, an explicit UTC expiry and exact payload matching. Keep only immutable references and fingerprints in the operation, sufficient to reproduce the same bounded admission payload. Check for an existing operation before recalculating new defaults. A recurring owner-scoped recovery pass may repair a missing Job reference from the matching receipt. If no admission exists, only an explicit owner retry can initiate paid work.
 
 ## Proposed API and UI contract
 
-All routes are relative to `/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}`. Use dedicated Pydantic schemas, owner dependencies, the expected-user guard, read/write rate limits, Media authorization and [route policy registration](../ADR/018-resource-governance-endpoint-policy-and-route-map.md). No new route is implemented in this change.
+All routes are relative to `/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}`. Use dedicated Pydantic schemas, owner dependencies, the expected-user guard, read/write rate limits, Media authorization and [route policy registration](../ADR/018-resource-governance-endpoint-policy-and-route-map.md). TASK-16544 implements the first six routes. The worksheet and interactive Studio controls remain planned.
 
 | Method and path | Inputs and result |
 | --- | --- |
-| `GET /ledger` | Exact native version. Return private, non-cacheable ledger identity, current version, revision, applicable run, original machine findings, checked time, freshness, expected coverage and paged occurrences with review versions and permitted actions. Missing run means recheck required. |
+| `GET /ledger` | Require the exact native version in the query. Return a private, non-cacheable snapshot with state `uninitialized`, `pending`, `current` or `stale`. A current snapshot includes the entire bounded table, findings, rehydrated passages, review versions, timestamps and coverage counts. Missing run means recheck required. |
 | `POST /ledger` | Enroll the expected version once. Return opaque ledger ID and revision. No generation, decision or job. |
-| `GET /ledger/{occurrence_id}/history` | Require ledger and run IDs, bind to the named version, paginate the original and later events including explicit continuity links. Filter unavailable evidence. |
-| `POST /ledger/{occurrence_id}/decisions` | Require ledger ID, saved version ID, run ID, expected ledger and review revisions, operation ID, action and optional reason. Return committed event identity and revision, with current applicability. |
-| `POST /ledger/rechecks` | Same ledger, version, run (nullable on first check), expected ledger revision and operation ID. Require full scope or bounded occurrence IDs. Return 202 with owner-scoped job reference and pinned input. On an exact replay return the original reference or outcome. |
-| `GET /ledger/rechecks/{operation_id}` | Authorize against the live ledger. Project safe Jobs status and a separate installation outcome, including superseded, failed or installed run ID. |
+| `GET /ledger/{occurrence_id}/history` | Require ledger and run IDs, bind to the named version, page events for that occurrence with the `after` review version. Follow the origin IDs separately for inherited decisions. |
+| `POST /ledger/{occurrence_id}/decisions` | Require ledger ID, saved version ID, run ID, expected ledger and review revisions, operation ID, action and optional reason. Return committed event ID and current ledger head. |
+| `POST /ledger/rechecks` | Same ledger, version, run (nullable on first check), expected ledger revision and operation ID. Require full scope or bounded occurrence IDs. Return 202 with the operation ID, job UUID, state and any installed run ID. On an exact replay return the original reference or outcome. |
+| `GET /ledger/rechecks/{operation_id}` | Require the ledger ID in the query. Return the Jobs state until completion, then the installation state, including awaiting installation, superseded, expired or installed with a run ID. |
 | `GET /ledger/worksheet` (2C) | Pin ledger, run, version and revision. Require explicit JSON, CSV or Markdown. Recheck freshness before sending. Preserve identifiers and statuses, neutralize CSV formulas, escape Markdown and mark incomplete sheets as drafts. Omit inaccessible text, secrets, provider configuration and reasons by default. No import or authorization path. |
 
-Return 409 for a stale snapshot, changed payload or superseded install and 422 for malformed scope or impossible transitions. Retain established authentication, owner-denial, missing-resource and quota behavior. Do not expose another user's job or object existence. Use `Cache-Control: private, no-store` for sensitive reads and responses. Refresh after conflicts without silently replaying an approval.
+Return 409 for a stale write or changed payload and 422 for malformed scope or impossible transitions. Retain established authentication, owner-denial, missing-resource and quota behavior. Do not expose another user's job or object existence. Use `Cache-Control: private, no-store` for sensitive reads and responses. Refresh after conflicts without silently replaying an approval.
 
 Corrections edit the native artifact through a new version with optimistic locking. The save path must validate Markdown and any structured representation together. Wording edits, removals and missed facts appear in the new draft. Evidence corrections select an authorized passage and trigger a new bound check. A client-selected excerpt alone cannot become support. Include manual assertions and proposed passage bindings in the validated input manifest before enabling those controls. Display added, removed, changed and unchecked units before review. L4–L6 depend on this storage contract. L7 consumes only an authorized projection. A completeness attestation and any later publication authorization belong to a separate phase.
 
@@ -181,7 +207,7 @@ Use per-owner SQLite with foreign keys enforced. On PostgreSQL enable and force 
 
 ## Implementation and verification gates
 
-Implementation plan for TASK-16538 under TASK-16534. Stages 2A.1 and 2A.2 are complete for the storage layer. Stages 2B and 2C have not started. The initial verification included 17 storage cases, 8 rule tests and 73 regression tests. The storage suite covered 94% of statements in the three new production modules. Exchange, clone and worksheet restrictions must be retested as those integrations are wired.
+Implementation plan for TASK-16538 under TASK-16534. Stages 2A.1 and 2A.2 are complete for the storage layer. TASK-16544 implements the Phase 2B backend. The Studio controls and Phase 2C remain separate. The initial verification included 17 storage cases, 8 rule tests and 73 regression tests. The storage suite covered 94% of statements in the three new production modules. Exchange, clone and worksheet restrictions must be retested as those integrations are wired.
 
 | Stage | Deliverable and tests to write first | Exit gate |
 | --- | --- | --- |

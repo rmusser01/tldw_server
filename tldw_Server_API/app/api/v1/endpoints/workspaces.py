@@ -185,7 +185,10 @@ from tldw_Server_API.app.core.Workspaces.workspace_artifact_exports import (
     export_workspace_artifact_version,
 )
 
+from .workspace_claim_ledger import router as claim_ledger_router
+
 router = APIRouter(route_class=NotesPublicationRoute)
+router.include_router(claim_ledger_router)
 
 WORKSPACE_ACTIVE_JOB_STATUSES = {"queued", "processing", "running", "retrying"}
 JOB_ERROR_CODE_ALLOWED_CHARS = frozenset(

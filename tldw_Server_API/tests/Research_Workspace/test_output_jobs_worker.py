@@ -1857,6 +1857,11 @@ async def test_worker_runner_filters_worker_sdk_to_research_output_jobs(
     config = captured["config"]
     assert config.worker_id == "rw-output-test"
     assert config.queue == "high"
-    assert captured["run_kwargs"]["job_type"] == output_jobs.RESEARCH_WORKSPACE_OUTPUT_JOB_TYPE
+    assert captured["run_kwargs"]["job_types"] == (
+        output_jobs.RESEARCH_WORKSPACE_OUTPUT_JOB_TYPE,
+        "research_workspace.claim_recheck",
+    )
+    assert config.bind_completion_token
+    assert callable(captured["run_kwargs"]["on_completed"])
     assert callable(captured["run_kwargs"]["handler"])
     assert callable(captured["run_kwargs"]["progress_cb"])
