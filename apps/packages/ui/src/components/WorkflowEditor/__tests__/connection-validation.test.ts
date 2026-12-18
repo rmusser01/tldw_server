@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest"
 import type { WorkflowNode } from "@/types/workflow-editor"
 import type { StepRegistry } from "../step-registry"
-import { validateWorkflowConnection } from "../connection-validation"
+import { refusedDragReason, validateWorkflowConnection } from "../connection-validation"
 
 const makeNode = (id: string, stepType: string): WorkflowNode => ({
   id,
@@ -126,5 +126,54 @@ describe("validateWorkflowConnection", () => {
     )
     expect(result.valid).toBe(true)
   })
-})
 
+  describe("refusedDragReason", () => {
+    const nodes = [makeNode("n1", "src_string"), makeNode("n2", "dst_audio")]
+    const handle = (type: "source" | "target", id: string) => ({ id, type })
+
+    it("explains a drag between two outputs", () => {
+      expect(
+        refusedDragReason(
+          { fromNode: nodes[0], fromHandle: handle("source", "out"), toNode: nodes[1], toHandle: handle("source", "x") },
+          nodes,
+          customRegistry
+        )
+      ).toBe("Connect an output to an input.")
+    })
+
+    it("orients a drag that starts on an input", () => {
+      const nodes2 = [makeNode("n1", "src_string"), makeNode("n3", "src_audio")]
+      const reg = {
+        ...customRegistry,
+        src_audio: {
+          ...customRegistry.src_string,
+          type: "src_audio",
+          outputs: [{ id: "out", label: "Out", dataType: "audio" as const }]
+        },
+        dst_string: {
+          ...customRegistry.dst_audio,
+          type: "dst_string",
+          inputs: [{ id: "in", label: "In", dataType: "string" as const, required: true }]
+        }
+      }
+      const nodes3 = [makeNode("t", "dst_string"), nodes2[1]]
+      expect(
+        refusedDragReason(
+          { fromNode: nodes3[0], fromHandle: handle("target", "in"), toNode: nodes3[1], toHandle: handle("source", "out") },
+          nodes3,
+          reg
+        )
+      ).toContain("Port type mismatch")
+    })
+
+    it("returns null when there is no target", () => {
+      expect(
+        refusedDragReason(
+          { fromNode: nodes[0], fromHandle: handle("source", "out"), toNode: null, toHandle: null },
+          nodes,
+          customRegistry
+        )
+      ).toBeNull()
+    })
+  })
+})

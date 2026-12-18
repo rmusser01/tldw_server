@@ -87,3 +87,33 @@ export const validateWorkflowConnection = (
   return { valid: true }
 }
 
+
+type DragEnd = {
+  fromNode: { id: string } | null
+  fromHandle: { id?: string | null; type: "source" | "target" } | null
+  toNode: { id: string } | null
+  toHandle: { id?: string | null; type: "source" | "target" } | null
+}
+
+/** Why a drag released on a handle was refused, or null when there is nothing to say. */
+export const refusedDragReason = (
+  state: DragEnd,
+  nodes: WorkflowNode[],
+  stepRegistry: StepRegistry
+): string | null => {
+  const { fromNode, fromHandle, toNode, toHandle } = state
+  if (!fromNode || !fromHandle || !toNode || !toHandle) return null
+  if (fromHandle.type === toHandle.type) return "Connect an output to an input."
+  const fromIsSource = fromHandle.type === "source"
+  const result = validateWorkflowConnection(
+    {
+      source: fromIsSource ? fromNode.id : toNode.id,
+      sourceHandle: (fromIsSource ? fromHandle.id : toHandle.id) ?? null,
+      target: fromIsSource ? toNode.id : fromNode.id,
+      targetHandle: (fromIsSource ? toHandle.id : fromHandle.id) ?? null
+    },
+    nodes,
+    stepRegistry
+  )
+  return result.valid ? null : (result.reason ?? null)
+}

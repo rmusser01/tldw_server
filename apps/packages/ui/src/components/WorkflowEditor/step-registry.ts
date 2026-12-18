@@ -1564,12 +1564,20 @@ export const getAllSteps = (
   registry: StepRegistry = BASE_STEP_REGISTRY
 ): StepTypeMetadata[] => Object.values(registry)
 
+/** Step types kept out of the palette though saved canvases may still use them. */
+export const PALETTE_HIDDEN_STEP_TYPES: ReadonlySet<string> = new Set<string>()
+
+/** True when the canvas can wire the step between Start and End and save it. */
+export const isPaletteStep = (step: StepTypeMetadata): boolean =>
+  step.type !== "start" &&
+  step.type !== "end" &&
+  !PALETTE_HIDDEN_STEP_TYPES.has(step.type) &&
+  step.inputs.some((p) => p.dataType !== "control") &&
+  step.outputs.some((p) => p.dataType !== "control")
+
 export const getAddableSteps = (
   registry: StepRegistry = BASE_STEP_REGISTRY
-): StepTypeMetadata[] =>
-  Object.values(registry).filter(
-    (step) => step.type !== "start" && step.type !== "end"
-  )
+): StepTypeMetadata[] => Object.values(registry).filter(isPaletteStep)
 
 export const getCategorizedSteps = (
   registry: StepRegistry = BASE_STEP_REGISTRY
@@ -1585,9 +1593,7 @@ export const getCategorizedSteps = (
       category: key as StepCategory,
       label: meta.label,
       color: meta.color,
-      steps: getStepsByCategory(key as StepCategory, registry).filter(
-        (s) => s.type !== "start" && s.type !== "end"
-      )
+      steps: getStepsByCategory(key as StepCategory, registry).filter(isPaletteStep)
     }))
     .filter((cat) => cat.steps.length > 0)
 

@@ -15,6 +15,7 @@ import {
   useReactFlow,
   type Connection,
   type OnConnect,
+  type OnConnectEnd,
   type OnNodesChange,
   type OnEdgesChange,
   type OnSelectionChangeFunc,
@@ -31,7 +32,7 @@ import type { WorkflowStepType, WorkflowNode, WorkflowNodeData } from "@/types/w
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
 import { buildWorkflowNodeTypes } from "./nodes/WorkflowNode"
 import { getStepMetadata } from "./step-registry"
-import { validateWorkflowConnection } from "./connection-validation"
+import { refusedDragReason, validateWorkflowConnection } from "./connection-validation"
 import { isEditableTarget } from "@/utils/editable-target"
 
 interface WorkflowCanvasProps {
@@ -106,6 +107,15 @@ const WorkflowCanvasInner = ({ className = "" }: WorkflowCanvasProps) => {
   const isValidConnection = useCallback(
     (connection: Connection) =>
       validateWorkflowConnection(connection, nodes, stepRegistry).valid,
+    [nodes, stepRegistry]
+  )
+
+  const handleConnectEnd: OnConnectEnd = useCallback(
+    (_, state) => {
+      if (state.isValid !== false) return
+      const reason = refusedDragReason(state, nodes, stepRegistry)
+      if (reason) message.warning(reason)
+    },
     [nodes, stepRegistry]
   )
 
@@ -218,6 +228,7 @@ const WorkflowCanvasInner = ({ className = "" }: WorkflowCanvasProps) => {
         onNodesChange={onNodesChange as OnNodesChange<WorkflowNode>}
         onEdgesChange={onEdgesChange as OnEdgesChange}
         onConnect={handleConnect}
+        onConnectEnd={handleConnectEnd}
         isValidConnection={isValidConnection}
         onSelectionChange={handleSelectionChange}
         onDragOver={handleDragOver}
