@@ -648,10 +648,10 @@
     "message": "Delete all older messages"
   },
   "historiesDeleted": {
-    "message": "{{count}} Histories Deleted"
+    "message": "Deleted {{count}} local chats."
   },
   "deleteHistoriesError": {
-    "message": "Error deleting histories"
+    "message": "Could not delete local chat history. Refresh the list and try again."
   },
   "pin": {
     "message": "Pin"
@@ -3163,5 +3163,71 @@
   },
   "chatSidebar_filter_archived": {
     "message": "Archived"
+  },
+  "table_copyCsvFailedHint": {
+    "message": "Use Download CSV to save the table."
+  },
+  "historiesDeleted_one": {
+    "message": "Deleted one local chat."
+  },
+  "historiesDeleted_other": {
+    "message": "Deleted {{count}} local chats."
+  },
+  "requestError_reviewRetryPrompt": {
+    "message": "Review the current model and instructions before trying again."
+  },
+  "requestError_syncDeviceRevoked": {
+    "message": "This device no longer has permission to sync. Check your Sync settings."
+  },
+  "requestError_syncDeviceNotRegistered": {
+    "message": "This device is not registered for sync. Check your Sync settings."
+  },
+  "requestError_syncSettingsChanged": {
+    "message": "Sync settings changed. Review them before trying again."
+  },
+  "requestError_syncDisabled": {
+    "message": "Sync is turned off. Review your Sync settings before trying again."
+  },
+  "requestError_syncConflictResolved": {
+    "message": "This conflict was already resolved. Refresh Chat and check the result."
+  },
+  "requestError_syncConflictMissing": {
+    "message": "This conflict is no longer available. Refresh Chat and check both copies."
+  },
+  "requestError_syncConflictUnconfirmed": {
+    "message": "Could not confirm which version was saved."
+  },
+  "requestError_reviewSyncCopies": {
+    "message": "Check both copies before trying again."
+  },
+  "requestError_researchResultsLoadFailed": {
+    "message": "Could not load the research results."
+  },
+  "requestError_reviewWorkspaces": {
+    "message": "Check your workspaces before trying again."
+  },
+  "requestError_reviewFleet": {
+    "message": "Check the subagent or worktree status before trying again."
+  },
+  "requestError_reviewTerminals": {
+    "message": "Check the terminal list before trying again."
+  },
+  "requestError_reviewNoteTasks": {
+    "message": "Check Tasks and the note before trying again."
+  },
+  "requestError_noteTaskChanged": {
+    "message": "The task changed. Refresh Tasks and check the note before trying again."
+  },
+  "requestError_reviewNoteAttachments": {
+    "message": "Check Active and Deleted before trying again."
+  },
+  "requestError_browseQuickChatGuides": {
+    "message": "Try again or switch to Browse Guides."
+  },
+  "error_friendlyLocalHistorySummary": {
+    "message": "Could not open this chat on this device. Refresh the chat list and try again."
+  },
+  "chatSidebar_chatFoldersUpdated": {
+    "message": "Chat folders updated."
   }
 }

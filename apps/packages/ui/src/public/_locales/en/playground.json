@@ -249,7 +249,7 @@
     "message": "Processing failed"
   },
   "sharedWorkspace_notQueryable": {
-    "message": "Not queryable"
+    "message": "This source can’t be used for answers."
   },
   "sharedWorkspace_empty": {
     "message": "This workspace has no shared sources yet."
@@ -6173,5 +6173,35 @@
   },
   "composer_historyPendingSend": {
     "message": "Your message wasn’t sent. Try again when chat history finishes loading."
+  },
+  "sharedWorkspace_sourcesFailed": {
+    "message": "Couldn’t update shared sources."
+  },
+  "sharedWorkspace_previewFailed": {
+    "message": "Couldn’t open the source preview."
+  },
+  "sharedWorkspace_requestChat": {
+    "message": "Ask the owner for permission to chat."
+  },
+  "sharedWorkspace_inspectionDisabled": {
+    "message": "You can’t open sources in this workspace."
+  },
+  "sharedWorkspace_actionUnavailable": {
+    "message": "This action is unavailable in this workspace."
+  },
+  "sharedWorkspace_historyUnavailable": {
+    "message": "Older messages are temporarily unavailable."
+  },
+  "sharedWorkspace_answerFailed": {
+    "message": "Couldn’t get an answer. Try again."
+  },
+  "sharedWorkspace_retryReady": {
+    "message": "You can try again now."
+  },
+  "sharedWorkspace_rateLimited_one": {
+    "message": "Try again in {{count}} second"
+  },
+  "sharedWorkspace_rateLimited_other": {
+    "message": "Try again in {{count}} seconds"
   }
 }

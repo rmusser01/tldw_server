@@ -8143,5 +8143,89 @@
   },
   "promptSelect_savedPrompts": {
     "message": "Saved prompts"
+  },
+  "header_renameChat": {
+    "message": "Rename chat"
+  },
+  "notesSearch_requestErrors_purgeNote": {
+    "message": "Could not confirm permanent deletion of the note."
+  },
+  "notesSearch_requestErrors_emptyTrash": {
+    "message": "Could not confirm whether Trash was emptied."
+  },
+  "notesSearch_requestErrors_purgeNoteConflict": {
+    "message": "The note changed. Refresh Trash before deleting it permanently."
+  },
+  "notesSearch_requestErrors_attachmentRenameUnconfirmed": {
+    "message": "Could not confirm the attachment was renamed."
+  },
+  "notesSearch_requestErrors_attachmentDeleteUnconfirmed": {
+    "message": "Could not confirm the attachment was deleted."
+  },
+  "notesSearch_requestErrors_attachmentRestoreUnconfirmed": {
+    "message": "Could not confirm the attachment was restored."
+  },
+  "notesSearch_requestErrors_loadMoreAttachments": {
+    "message": "Could not load more attachments."
+  },
+  "notesSearch_requestErrors_loadAttachments": {
+    "message": "Could not load attachments."
+  },
+  "notesSearch_requestErrors_compareNote": {
+    "message": "Could not load the server version for comparison."
+  },
+  "notesSearch_requestErrors_loadNotes": {
+    "message": "Could not load notes."
+  },
+  "notesSearch_requestErrors_noteSaveUnconfirmed": {
+    "message": "Could not confirm the note was saved."
+  },
+  "notesSearch_requestErrors_taskCreateUnconfirmed": {
+    "message": "Could not confirm the task was created."
+  },
+  "notesSearch_requestErrors_taskStatusUnconfirmed": {
+    "message": "Could not confirm the task status."
+  },
+  "notesSearch_requestErrors_taskUpdateUnconfirmed": {
+    "message": "Could not confirm the task update."
+  },
+  "notesSearch_requestErrors_taskDeleteUnconfirmed": {
+    "message": "Could not confirm the task was deleted."
+  },
+  "notesSearch_requestErrors_taskRelinkUnconfirmed": {
+    "message": "Could not confirm the task was linked again."
+  },
+  "notesSearch_requestErrors_taskRecheckUnconfirmed": {
+    "message": "Could not confirm the results of the task check."
+  },
+  "notesSearch_requestErrors_taskChoiceUnconfirmed": {
+    "message": "Could not confirm that your choice was applied."
+  },
+  "notesSearch_requestErrors_studioDiagramUnconfirmed": {
+    "message": "Could not confirm the diagram update."
+  },
+  "notesSearch_requestErrors_dismissActivityUnconfirmed": {
+    "message": "Could not confirm that the activity was dismissed."
+  },
+  "notesSearch_copiedMarkdown": {
+    "message": "Copied note as Markdown."
+  },
+  "notesSearch_copiedContent": {
+    "message": "Copied note content."
+  },
+  "notesSearch_copyMarkdownFailed": {
+    "message": "Couldn't copy the note. Choose Export → Markdown (.md) to save it with its title and tags."
+  },
+  "notesSearch_copyContentFailed": {
+    "message": "Couldn't copy the note. Select the text in the editor and use your browser's Copy command."
+  },
+  "notesSearch_editNoteTitle": {
+    "message": "Edit note title"
+  },
+  "notesSearch_notesStudioPreview": {
+    "message": "Studio preview"
+  },
+  "quickChatHelper_docsSearchFailed": {
+    "message": "Could not search the documentation."
   }
 }

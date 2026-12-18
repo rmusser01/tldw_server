@@ -2302,5 +2302,158 @@
   },
   "composer_imageProviderMissing": {
     "message": "Name the image provider: /generate-image:<provider> <prompt>."
+  },
+  "composer_imageTypeError": {
+    "message": "Please select an image file"
+  },
+  "composer_imageUploadError": {
+    "message": "This image could not be opened. Choose a valid image file."
+  },
+  "composer_imageUploaded": {
+    "message": "Image added: {{name}}"
+  },
+  "qaSearch_searchFailed": {
+    "message": "Could not search Knowledge."
+  },
+  "qaSearch_partialResults": {
+    "message": "Some search results may be missing."
+  },
+  "qaSearch_answerFailed": {
+    "message": "Couldn't generate an answer."
+  },
+  "fileSearch_searchFailed": {
+    "message": "Could not search files."
+  },
+  "characterSelect_searchPersonas": {
+    "message": "Search personas..."
+  },
+  "characterSelect_sortLabel": {
+    "message": "Sort characters"
+  },
+  "buddyManagement_defaultSaved": {
+    "message": "Workspace default saved. Could not confirm whether the avatar was attached."
+  },
+  "buddyManagement_saveFailed": {
+    "message": "Could not confirm the changes. Your selection is still here."
+  },
+  "buddyManagement_intro": {
+    "message": "Choose where to show the avatar. Changing the artwork doesn’t change who replies."
+  },
+  "buddyManagement_currentPersona": {
+    "message": "Chat character"
+  },
+  "buddyManagement_personaUnavailable": {
+    "message": "Character unavailable"
+  },
+  "buddyManagement_finishSelection": {
+    "message": "Apply or cancel your avatar changes before editing chat settings."
+  },
+  "buddyManagement_editConversation": {
+    "message": "Edit chat character and behavior"
+  },
+  "buddyManagement_artworkSavedRetry": {
+    "message": "Avatar saved to Your avatars."
+  },
+  "buddyManagement_scope": {
+    "message": "Use avatar in"
+  },
+  "buddyManagement_oneConversation": {
+    "message": "One chat"
+  },
+  "buddyManagement_location": {
+    "message": "Chat location"
+  },
+  "buddyManagement_conversation": {
+    "message": "Chat"
+  },
+  "buddyManagement_chooseConversation": {
+    "message": "Choose a chat"
+  },
+  "buddyManagement_moreConversations": {
+    "message": "Load more chats"
+  },
+  "buddyManagement_conversationPersona": {
+    "message": "This chat keeps its character. To change who replies or how they respond, open chat settings."
+  },
+  "buddyManagement_defaultPersona": {
+    "message": "Default character for new chats"
+  },
+  "buddyManagement_unavailablePersona": {
+    "message": "Saved character unavailable"
+  },
+  "buddyManagement_newOnly": {
+    "message": "Only new chats use this default. Existing chats and characters you choose stay the same. A new default can read memory but can’t update it. You can change this in workspace settings."
+  },
+  "buddyManagement_workspaceVoice": {
+    "message": "The avatar names each chat and can read replies aloud. To use the microphone, attach the avatar to one chat."
+  },
+  "buddyManagement_sendFailed": {
+    "message": "Could not confirm your reply. Your draft is still here."
+  },
+  "buddyManagement_loadFailed": {
+    "message": "Could not load the avatar chat."
+  },
+  "buddyManagement_stopFailed": {
+    "message": "Could not confirm that the reply stopped."
+  },
+  "buddyManagement_markReadFailed": {
+    "message": "Could not mark the reply as read."
+  },
+  "buddyManagement_interaction": {
+    "message": "Avatar chat"
+  },
+  "buddyManagement_newResults": {
+    "message": "New chat results"
+  },
+  "buddyManagement_turnFailed": {
+    "message": "The reply did not complete. Some changes may have been saved. Check the chat before trying again."
+  },
+  "buddyManagement_transcript": {
+    "message": "Chat history"
+  },
+  "buddyManagement_savedModel": {
+    "message": "Use chat setting"
+  },
+  "buddyManagement_savedProvider": {
+    "message": "Use chat setting"
+  },
+  "buddyManagement_selectToReply": {
+    "message": "Choose a chat above to read it or reply."
+  },
+  "buddyManagement_conversationScope": {
+    "message": "Attached to chat"
+  },
+  "buddyManagement_replyTarget": {
+    "message": "Reply to chat"
+  },
+  "buddyManagement_avatarsLoadFailed": {
+    "message": "Could not load avatars."
+  },
+  "buddyManagement_displayModeFailed": {
+    "message": "Could not confirm the display change."
+  },
+  "buddyManagement_detachFailed": {
+    "message": "Could not confirm whether the avatar was detached."
+  },
+  "buddyManagement_targetFailed": {
+    "message": "Could not find the selected chat."
+  },
+  "buddyManagement_choicesFailed": {
+    "message": "Could not load avatar settings."
+  },
+  "buddyManagement_chatsFailed": {
+    "message": "Could not load chats."
+  },
+  "buddyManagement_workspaceFailed": {
+    "message": "Could not load the workspace settings."
+  },
+  "buddyManagement_attachmentSaved": {
+    "message": "Avatar attached. Could not refresh the list."
+  },
+  "buddyManagement_artworkRecovery": {
+    "message": "Refresh and try attaching it again."
+  },
+  "buddyManagement_settingsRecovery": {
+    "message": "Check the avatar settings before trying again."
   }
 }
