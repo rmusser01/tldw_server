@@ -60,9 +60,9 @@ const CitationButton: React.FC<{
       )}
       disabled={disabled}
       onClick={(event) => activate(event.currentTarget)}
-      className="min-w-0 rounded-md border border-border bg-surface2 px-2.5 py-2 text-left outline-none transition-colors hover:border-primary/50 hover:bg-surface focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
+      className="min-h-10 min-w-0 rounded-lg border [@media(hover:none)]:min-h-11 border-border bg-surface2 px-2.5 py-2 text-left outline-none transition-colors hover:border-primary/50 hover:bg-surface focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
     >
-      <span className="block truncate text-xs font-semibold text-primary">
+      <span className="block truncate text-caption font-semibold text-primary">
         [{index + 1}] {citation.source_title}
       </span>
       <SharedWorkspaceSafeMarkdown compact content={citation.quote} />
@@ -352,17 +352,17 @@ export const SharedWorkspaceChatPane: React.FC<
     <section
       data-testid="shared-workspace-chat-pane"
       aria-labelledby="shared-workspace-chat-heading"
-      className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-bg"
+      className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-bg [overflow-wrap:anywhere]"
     >
-      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3">
+      <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1">
         <div className="min-w-0">
           <h2
             id="shared-workspace-chat-heading"
-            className="text-sm font-semibold"
+            className="text-body font-semibold"
           >
             {t("sharedWorkspace.chat", "Chat")}
           </h2>
-          <p className="truncate text-xs text-text-muted">
+          <p className="truncate text-caption text-text-muted">
             {t("sharedWorkspace.scopeCount", "{{count}} sources in scope", {
               count: sourceCount
             })}
@@ -399,12 +399,12 @@ export const SharedWorkspaceChatPane: React.FC<
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
           {state.errors.history ? (
-            <div className="mx-auto flex max-w-xl flex-wrap items-center justify-center gap-2 text-xs text-danger">
+            <div className="mx-auto flex max-w-xl flex-wrap items-center justify-center gap-2 text-caption text-danger">
               <span role="alert">{state.errors.history.message}</span>
               <button
                 type="button"
                 onClick={() => void loadOlderHistory()}
-                className="h-9 rounded-md px-3 font-medium text-primary outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus"
+                className="min-h-10 rounded-lg [@media(hover:none)]:min-h-11 px-3 font-medium text-primary outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus"
               >
                 {t("sharedWorkspace.retryOlder", "Retry older messages")}
               </button>
@@ -413,7 +413,7 @@ export const SharedWorkspaceChatPane: React.FC<
             <button
               type="button"
               onClick={() => void loadOlderHistory()}
-              className="mx-auto h-9 rounded-md px-3 text-xs font-medium text-primary outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus"
+              className="mx-auto min-h-10 rounded-lg [@media(hover:none)]:min-h-11 px-3 text-caption font-medium text-primary outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus"
               aria-label={t(
                 "sharedWorkspace.loadOlder",
                 "Load older messages"
@@ -430,7 +430,7 @@ export const SharedWorkspaceChatPane: React.FC<
                   (current) => current + SHARED_WORKSPACE_CHAT_RENDER_WINDOW
                 )
               }
-              className="mx-auto h-9 rounded-md px-3 text-xs font-medium text-primary outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus"
+              className="mx-auto min-h-10 rounded-lg [@media(hover:none)]:min-h-11 px-3 text-caption font-medium text-primary outline-none hover:bg-surface2 focus-visible:ring-2 focus-visible:ring-focus"
               aria-label={t(
                 "sharedWorkspace.showOlder",
                 "Show older messages"
@@ -446,8 +446,8 @@ export const SharedWorkspaceChatPane: React.FC<
               data-message-id={message.message_id}
               className={
                 message.role === "user"
-                  ? "ml-auto max-w-[85%] rounded-md bg-primary/10 px-3 py-2"
-                  : "max-w-[72ch] border-b border-border px-1 py-3"
+                  ? "ml-auto min-w-0 max-w-[85%] rounded-lg bg-primary/10 px-3 py-2"
+                  : "min-w-0 max-w-[min(100%,72ch)] border-b border-border px-1 py-3"
               }
             >
               <span className="sr-only">
@@ -480,7 +480,7 @@ export const SharedWorkspaceChatPane: React.FC<
       <div className="shrink-0 border-t border-border bg-surface px-3 py-3 sm:px-5">
         <div className="mx-auto w-full max-w-3xl space-y-2">
           {!generationDefault?.ready && !hasSelectedModel ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-warn">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-body text-warn">
               <span>
                 {t(
                   "sharedWorkspace.noProvider",
@@ -489,7 +489,7 @@ export const SharedWorkspaceChatPane: React.FC<
               </span>
               <Link
                 to="/settings/model"
-                className="rounded-md px-2 py-1 font-medium text-primary outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="inline-flex min-h-10 items-center rounded-lg px-2 py-1 font-medium [@media(hover:none)]:min-h-11 text-primary outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 {t(
                   "sharedWorkspace.openModelSettings",
@@ -499,16 +499,16 @@ export const SharedWorkspaceChatPane: React.FC<
             </div>
           ) : null}
           {!state.allowedActions.ask_grounded_questions.allowed && askReason ? (
-            <p className="text-sm text-warn">{askReason}</p>
+            <p className="text-body text-warn">{askReason}</p>
           ) : null}
           {directError ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-danger">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-body text-danger">
               <span>{directError}</span>
               {state.errors.submission?.code === "shared_source_changed" ? (
                 <button
                   type="button"
                   onClick={() => void controller.refreshSources()}
-                  className="h-9 rounded-md px-2 font-medium text-primary outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  className="min-h-10 rounded-lg [@media(hover:none)]:min-h-11 px-2 font-medium text-primary outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
                   {t("sharedWorkspace.refreshSources", "Refresh sources")}
                 </button>
@@ -518,14 +518,14 @@ export const SharedWorkspaceChatPane: React.FC<
                   type="button"
                   onClick={() => void retry()}
                   disabled={rateLimited}
-                  className="h-9 rounded-md px-2 font-medium text-primary outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-40"
+                  className="min-h-10 rounded-lg [@media(hover:none)]:min-h-11 px-2 font-medium text-primary outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-40"
                 >
                   {t("sharedWorkspace.retry", "Retry")}
                 </button>
               ) : null}
             </div>
           ) : null}
-          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_2.75rem] items-end gap-2">
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
             <label className="min-w-0">
               <span className="sr-only">
                 {t(
@@ -551,7 +551,7 @@ export const SharedWorkspaceChatPane: React.FC<
                   }
                 }}
                 rows={2}
-                className="max-h-32 min-h-[2.75rem] w-full resize-none rounded-md border border-border bg-surface2 px-3 py-2 text-sm outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-focus"
+                className="max-h-32 min-h-10 [@media(hover:none)]:min-h-11 w-full resize-none rounded-lg border border-border bg-surface2 px-3 py-2 text-body outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-focus"
               />
             </label>
             <button
@@ -569,7 +569,7 @@ export const SharedWorkspaceChatPane: React.FC<
               }
               disabled={!canSubmit}
               onClick={() => void submit()}
-              className="inline-flex h-11 w-11 items-center justify-center rounded-md bg-primary text-white outline-none transition-colors hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex h-10 w-10 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 items-center justify-center rounded-lg bg-primary text-white outline-none transition-colors hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {submitting ? (
                 <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
@@ -578,7 +578,7 @@ export const SharedWorkspaceChatPane: React.FC<
               )}
             </button>
           </div>
-          <div role="status" aria-live="polite" className="min-h-4 text-xs text-text-muted">
+          <div role="status" aria-live="polite" className="min-h-4 text-caption text-text-muted">
             {rateLimited
               ? t(
                   "sharedWorkspace.rateLimited",

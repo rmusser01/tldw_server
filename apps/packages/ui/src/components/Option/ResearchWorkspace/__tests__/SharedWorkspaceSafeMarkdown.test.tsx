@@ -37,6 +37,19 @@ describe("SharedWorkspaceSafeMarkdown", () => {
     }
   })
 
+  it("keeps links active in previews but renders inert text inside citation buttons", () => {
+    const content = "[Source](https://example.test/) and https://example.test/quote"
+    const { rerender } = render(<SharedWorkspaceSafeMarkdown content={content} />)
+    expect(screen.getAllByRole("link")).toHaveLength(2)
+    rerender(
+      <button type="button">
+        <SharedWorkspaceSafeMarkdown compact content={content} />
+      </button>
+    )
+    expect(screen.queryByRole("link")).toBeNull()
+    expect(screen.getByRole("button")).toHaveTextContent("Source and https://example.test/quote")
+  })
+
   it("renders fenced code as inert preformatted text without executable controls or external images", () => {
     render(
       <SharedWorkspaceSafeMarkdown

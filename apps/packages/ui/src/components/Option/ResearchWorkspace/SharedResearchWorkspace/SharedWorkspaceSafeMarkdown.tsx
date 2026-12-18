@@ -27,8 +27,8 @@ export const SharedWorkspaceSafeMarkdown: React.FC<
   <div
     className={
       compact
-        ? "min-w-0 break-words text-xs leading-5 text-text-muted"
-        : "min-w-0 break-words text-sm leading-6 text-text"
+        ? "min-w-0 [overflow-wrap:anywhere] text-caption leading-5 text-text-muted"
+        : "min-w-0 [overflow-wrap:anywhere] text-body leading-6 text-text"
     }
   >
     <ReactMarkdown
@@ -36,7 +36,7 @@ export const SharedWorkspaceSafeMarkdown: React.FC<
       skipHtml
       components={{
         a: ({ children, href }) => {
-          const safeHref = safeLinkHref(href)
+          const safeHref = compact ? undefined : safeLinkHref(href)
           return safeHref ? (
             <a
               href={safeHref}
@@ -56,7 +56,7 @@ export const SharedWorkspaceSafeMarkdown: React.FC<
           </blockquote>
         ),
         code: ({ children }) => (
-          <code className="break-words font-mono text-[0.9em]">{children}</code>
+          <code className="[overflow-wrap:anywhere] font-mono">{children}</code>
         ),
         h1: ({ children }) => (
           <h3 className="mb-2 mt-3 text-base font-semibold">{children}</h3>
@@ -65,16 +65,16 @@ export const SharedWorkspaceSafeMarkdown: React.FC<
           <h3 className="mb-2 mt-3 text-base font-semibold">{children}</h3>
         ),
         h3: ({ children }) => (
-          <h3 className="mb-1.5 mt-3 text-sm font-semibold">{children}</h3>
+          <h3 className="mb-1.5 mt-3 text-body font-semibold">{children}</h3>
         ),
         h4: ({ children }) => (
-          <h4 className="mb-1.5 mt-2 text-sm font-semibold">{children}</h4>
+          <h4 className="mb-1.5 mt-2 text-body font-semibold">{children}</h4>
         ),
         h5: ({ children }) => (
-          <h5 className="mb-1.5 mt-2 text-sm font-semibold">{children}</h5>
+          <h5 className="mb-1.5 mt-2 text-body font-semibold">{children}</h5>
         ),
         h6: ({ children }) => (
-          <h6 className="mb-1.5 mt-2 text-sm font-semibold">{children}</h6>
+          <h6 className="mb-1.5 mt-2 text-body font-semibold">{children}</h6>
         ),
         img: () => null,
         li: ({ children }) => <li className="my-0.5">{children}</li>,
@@ -85,13 +85,13 @@ export const SharedWorkspaceSafeMarkdown: React.FC<
           <p className="my-1.5 first:mt-0 last:mb-0">{children}</p>
         ),
         pre: ({ children }) => (
-          <pre className="my-2 max-w-full overflow-x-auto rounded-md border border-border bg-surface2 p-3 font-mono text-xs leading-5">
+          <pre className="my-2 max-w-full whitespace-pre-wrap rounded-lg border border-border bg-surface2 p-3 font-mono text-caption leading-5">
             {children}
           </pre>
         ),
         table: ({ children }) => (
           <div className="my-2 max-w-full overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table className="w-full border-collapse text-left text-caption">
               {children}
             </table>
           </div>
