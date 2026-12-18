@@ -197,7 +197,11 @@ function setup({ empty = false, adapter = "fate" } = {}) {
           snapshot: {
             scene: { title: "Foggy harbor" },
             table_messages: [
-              { actor_id: "a", text: "Can you see the ship?", message_id: "m1" }
+              {
+                actor_id: "a",
+                text: "Can you see the ship?",
+                message_id: "m1"
+              }
             ],
             actors: { a: { name: "Morgan", hp: 9 } }
           }
@@ -773,6 +777,30 @@ describe("RPG session workspace", () => {
     await screen.findByText(/can’t be resumed/)
     expect(await button("Link to session")).toBeDisabled()
     expect(writes).toEqual([])
+  })
+
+  it("retries an unconfirmed continuation with its original checkpoint and key", async () => {
+    const { advance, mount, user, writes, failNext } = setup()
+    await mount()
+    await user.click(await button("Continue in new session"))
+    await user.type(await screen.findByLabelText("Session title"), "Westward")
+    failNext("POST /campaigns/9/sessions", new Error("lost response"))
+    await user.click(await button("Create session"))
+    await button("Retry save")
+    const original = request.mock.calls.find(
+      ([input]) =>
+        input.method === "POST" && input.path.endsWith("/campaigns/9/sessions")
+    )![0]
+    advance()
+    await user.click(screen.getByLabelText("Refresh workspace"))
+    expect(screen.queryByText("Use latest snapshot")).toBeNull()
+    await user.click(await button("Retry save"))
+    expect(writes[0]?.key).toBe(original.headers["Idempotency-Key"])
+    expect(writes[0]?.body).toEqual(original.body)
+    expect(writes[0]?.body.continue_from).toEqual({
+      session_id: 2,
+      expected_snapshot_version: 3
+    })
   })
 
   it("refreshes a stale checkpoint only when the player confirms the newer version", async () => {

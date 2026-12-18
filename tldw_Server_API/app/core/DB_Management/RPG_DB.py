@@ -654,6 +654,24 @@ class RPGRepository:
                 raise RPGNotFoundError("rpg_snapshot_not_found")
             return self._snapshot_from_row(row)
 
+    def get_party_snapshot(self, owner_user_id: int, session_id: int) -> tuple[dict[str, Any], RPGSnapshotRecord]:
+        """Read the grant list and its snapshot together, including under READ COMMITTED."""
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT c.settings_json, snap.*
+                FROM rpg_sessions AS s
+                JOIN rpg_campaigns AS c ON c.id = s.campaign_id AND c.owner_user_id = s.owner_user_id
+                JOIN rpg_session_snapshots AS snap ON snap.session_id = s.id
+                    AND snap.owner_user_id = s.owner_user_id AND snap.snapshot_version = s.current_snapshot_version
+                WHERE s.owner_user_id = ? AND s.id = ? AND s.status = 'active' AND c.status = 'active'
+                """,
+                (owner_user_id, session_id),
+            ).fetchone()
+            if row is None:
+                raise RPGNotFoundError("shared_session_unavailable")
+            return self._from_json(self._row_value(row, "settings_json"), {}), self._snapshot_from_row(row)
+
     def create_proposal(
         self,
         owner_user_id: int,

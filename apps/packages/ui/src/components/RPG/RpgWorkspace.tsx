@@ -506,7 +506,9 @@ function SessionForm({
 }) {
   const [title, setTitle] = useState("")
   const write = useRpgWrite()
+  // Until the original save is reconciled, keep its checkpoint and retry key.
   const newer =
+    !write.busy &&
     source &&
     latest?.id === source.id &&
     latest.current_snapshot_version !== source.current_snapshot_version

@@ -201,17 +201,42 @@ describe("GM party access", () => {
 })
 
 describe("Shared session", () => {
+  const board = {
+    board_id: "river",
+    name: "River",
+    width: 3,
+    height: 3,
+    terrain: ["...", "...", "..."],
+    tokens: [{ actor_id: "a", label: "Alba", x: 0, y: 0, hidden: false }]
+  }
+
+  it.each([401, 403, 404])(
+    "hides the old projection after a %i move until a fresh read succeeds",
+    async (status) => {
+      const view = { ...shared, current: "a", board }
+      request.mockResolvedValueOnce(view)
+      await join(true)
+      request
+        .mockRejectedValueOnce({ status })
+        .mockRejectedValueOnce({ status: 503 })
+      fireEvent.click(button("Move Alba"))
+      fireEvent.click(screen.getByRole("gridcell", { name: /^B1/ }))
+      await screen.findByText(/Could not load shared session/)
+      expect(screen.queryByText("You reach the bridge.")).toBeNull()
+      expect(screen.queryByLabelText("Visible characters")).toBeNull()
+      expect(screen.queryByLabelText("Public action")).toBeNull()
+      expect(screen.queryByRole("grid")).toBeNull()
+
+      request.mockResolvedValueOnce({ ...view, messages: [] })
+      fireEvent.click(button("Retry"))
+      await screen.findByRole("button", { name: "Move Alba" })
+      expect(screen.queryByText("You reach the bridge.")).toBeNull()
+    }
+  )
+
   it.each(["pending", "committed", "rejected", "abandoned"])(
     "coordinates movement with a %s action while the shared read is delayed",
     async (state) => {
-      const board = {
-        board_id: "river",
-        name: "River",
-        width: 3,
-        height: 3,
-        terrain: ["...", "...", "..."],
-        tokens: [{ actor_id: "a", label: "Alba", x: 0, y: 0, hidden: false }]
-      }
       request.mockResolvedValueOnce({ ...shared, current: "a", board })
       await join(true)
       let confirm!: () => void

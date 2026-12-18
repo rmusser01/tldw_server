@@ -50,32 +50,38 @@ class PartyService:
     def _member(self, sid: int, uid: int) -> dict[str, Any]:
         session = self.gm.repo.get_session(self.owner, sid)
         campaign = self.gm.repo.get_campaign(self.owner, session.campaign_id)
-        member = campaign.settings.get("party", {}).get(str(sid), {}).get(str(uid))
-        if not isinstance(member, dict) or not member or campaign.status != "active" or session.status != "active":
+        if campaign.status != "active" or session.status != "active":
+            raise RPGNotFoundError("shared_session_unavailable")
+        return self._grant(campaign.settings, sid, uid)
+
+    @staticmethod
+    def _grant(settings: dict[str, Any], sid: int, uid: int) -> dict[str, Any]:
+        """Require the caller's explicit grant for this session."""
+        member = settings.get("party", {}).get(str(sid), {}).get(str(uid))
+        if not isinstance(member, dict) or not member:
             raise RPGNotFoundError("shared_session_unavailable")
         return member
 
     def view(self, sid: int, uid: int) -> dict[str, Any]:
         """Project just the assigned characters, public table messages and visible turn."""
-        with self.gm.repo.db.transaction():
-            member = self._member(sid, uid)
-            current = self.gm.get_snapshot(sid)
-            state = current.snapshot
-            public = [token for token in state.board.get("tokens", []) if token["hidden"] is False]
-            actors = {token["actor_id"]: {"name": token["label"]} for token in public}
-            authors = {m["actor_id"] for m in state.table_messages if m["actor_id"] != "GM"}
-            for key in (set(member["actor_ids"]) | authors) - actors.keys():
-                name = state.actors.get(key, {}).get("name")
-                actors[key] = {"name": name if isinstance(name, str) else key}
-            encounter = state.encounter if state.encounter.get("active") else {}
-            turn = encounter.get("current")
-            return {
-                "owner_id": self.owner, "session_id": sid, "role": member["role"],
-                "actor_ids": member["actor_ids"], "actors": actors,
-                "board": {**state.board, "tokens": public} if state.board else None,
-                "messages": state.table_messages, "last_event_sequence": current.last_event_sequence,
-                "round": encounter.get("round"), "current": turn if turn in actors else None,
-            }
+        settings, current = self.gm.repo.get_party_snapshot(self.owner, sid)
+        member = self._grant(settings, sid, uid)
+        state = RPGSnapshotState(**current.snapshot_json)
+        public = [token for token in state.board.get("tokens", []) if token["hidden"] is False]
+        actors = {token["actor_id"]: {"name": token["label"]} for token in public}
+        authors = {m["actor_id"] for m in state.table_messages if m["actor_id"] != "GM"}
+        for key in (set(member["actor_ids"]) | authors) - actors.keys():
+            name = state.actors.get(key, {}).get("name")
+            actors[key] = {"name": name if isinstance(name, str) else key}
+        encounter = state.encounter if state.encounter.get("active") else {}
+        turn = encounter.get("current")
+        return {
+            "owner_id": self.owner, "session_id": sid, "role": member["role"],
+            "actor_ids": member["actor_ids"], "actors": actors,
+            "board": {**state.board, "tokens": public} if state.board else None,
+            "messages": state.table_messages, "last_event_sequence": current.last_event_sequence,
+            "round": encounter.get("round"), "current": turn if turn in actors else None,
+        }
 
     def action(self, sid: int, uid: int, actor_id: str, text: str, sequence: int, key: str) -> dict[str, Any]:
         """Serialize revocation with admission, and namespace player retries by identity."""

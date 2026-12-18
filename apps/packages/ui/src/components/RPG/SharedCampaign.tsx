@@ -1,5 +1,5 @@
 import React, { useState } from "react"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Button } from "@/components/Common/Button"
 import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
 import {
@@ -284,8 +284,16 @@ function SharedView({
   const refresh = useRpgRefresh()
   const [denied, setDenied] = useState(false)
   const [action, setAction] = useState<ReturnType<typeof rpg.action>>()
+  const client = useQueryClient()
+  const queryKey = [
+    "rpg",
+    getAuthConnectionRevision(),
+    "shared",
+    owner,
+    session
+  ]
   const query = useQuery({
-    queryKey: ["rpg", getAuthConnectionRevision(), "shared", owner, session],
+    queryKey,
     queryFn: async ({ signal }) => {
       try {
         return await rpg.shared(owner, session, signal)
@@ -382,7 +390,13 @@ function SharedView({
           />
         )}
       </TableConversation>
-      {renderBoard?.(view, () => void query.refetch(), action)}
+      {renderBoard?.(
+        view,
+        // A denied move may mean revocation. Discard the old projection and
+        // cancel any earlier poll before checking whether we can still read.
+        () => void client.resetQueries({ queryKey, exact: true }),
+        action
+      )}
     </PlayColumns>
   )
 }
