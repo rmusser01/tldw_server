@@ -35,6 +35,7 @@ from ..chatterbox_catalog import (
     resolve_chatterbox_model_family,
 )
 from ..tts_exceptions import (
+    TTSInvalidVoiceReferenceError,
     TTSModelLoadError,
 )
 from ..utils import parse_bool, run_tts_blocking_call
@@ -487,6 +488,10 @@ class ChatterboxAdapter(TTSAdapter):
         voice_reference_path = None
         if request.voice_reference:
             voice_reference_path = await self._prepare_voice_reference(request.voice_reference)
+            if not voice_reference_path:
+                raise TTSInvalidVoiceReferenceError(
+                    "Voice reference preparation failed", provider=self.provider_name,
+                )
 
         # Compute exaggeration from emotion + intensity
         exaggeration = self._map_emotion_to_exaggeration(
