@@ -13,9 +13,10 @@ export const DEFERRED_OVERLAP_DOMAINS = [
 ] as const
 
 /**
- * Names defined on both `TldwApiClientBase` and a domain mixin. The ownership
- * guard (`tldw-api-client.ownership-guard.test.ts`) fails when this list and
- * the code disagree.
+ * Names defined on both `TldwApiClientBase` and a domain mixin. One row per
+ * mixin the composition root applies. The ownership guard
+ * (`tldw-api-client.ownership-guard.test.ts`) fails when this list and the
+ * code disagree, and checks that it watches every mixin that is applied.
  *
  * One name is left, and it is a keep. `createChatCompletion` is on the base
  * class and on the chat-rag mixin, and the composition root pins the composed
@@ -41,7 +42,13 @@ export const TRANSITIONAL_DOMAIN_OVERLAPS = {
   "media": [],
   "chat-rag": [
     "createChatCompletion"
-  ]
+  ],
+  "prototype-workspace": [],
+  "setup-onboarding": [],
+  "web-clipper": [],
+  "visual-identity": [],
+  "service-prompt": [],
+  "personal-context": []
 } as const
 
 export type TransitionalOverlapDomain = keyof typeof TRANSITIONAL_DOMAIN_OVERLAPS
