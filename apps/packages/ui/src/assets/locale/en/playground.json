@@ -18,6 +18,8 @@
     "clear": "Clear summary",
     "applied": "Summary applied to this chat.",
     "cleared": "Chat summary cleared.",
+    "saveFailed": "Couldn’t save the chat summary.",
+    "clearFailed": "Couldn’t clear the saved chat summary.",
     "createdAt": "Created on {{date}}"
   },
   "inspector": {

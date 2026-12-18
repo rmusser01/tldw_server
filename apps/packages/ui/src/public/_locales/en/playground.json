@@ -53,6 +53,12 @@
   "compaction_cleared": {
     "message": "Chat summary cleared."
   },
+  "compaction_saveFailed": {
+    "message": "Couldn’t save the chat summary."
+  },
+  "compaction_clearFailed": {
+    "message": "Couldn’t clear the saved chat summary."
+  },
   "compaction_createdAt": {
     "message": "Created on {{date}}"
   },

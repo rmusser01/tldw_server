@@ -45,6 +45,7 @@ import {
   type InspectorContextCapacity,
 } from "./PlaygroundConversationInspector";
 import { PlaygroundInspectorContextAddons } from "./PlaygroundInspectorContextAddons";
+import { useSummarySave } from "./useSummarySave";
 import { CompactionPreviewModal } from "./CompactionPreviewModal";
 import { PlaygroundReviewAnnotationsContainer } from "./PlaygroundReviewAnnotationsContainer";
 import { ConnectedSyncConflictDrawer } from "./SyncConflictDrawer";
@@ -861,8 +862,10 @@ const PlaygroundContent = () => {
   const {
     settings: ordinarySettings,
     updateSettings: updateOrdinarySettings,
+    isCurrent: settingsAreCurrent,
     target: ordinarySettingsTarget,
   } = useChatSettingsRecord({ historyId: stableHistoryId, serverChatId });
+  const saveSummary = useSummarySave(updateOrdinarySettings, settingsAreCurrent);
   const [compactionModalOpen, setCompactionModalOpen] = React.useState(false);
   const [localCompactionBoundary, setLocalCompactionBoundary] =
     React.useState<ChatCompactionBoundary | null>(null);
@@ -4743,9 +4746,7 @@ const PlaygroundContent = () => {
                       compactionBoundary={activeCompactionBoundary}
                       onClearCompactionBoundary={() => {
                         setLocalCompactionBoundary(null);
-                        void updateOrdinarySettings({ compactionBoundary: null }).catch(
-                          () => undefined
-                        );
+                        void saveSummary(null);
                       }}
                       onDismissReturnedResearchRun={() => {
                         if (!pendingReturnedResearchRunId) {
@@ -4943,10 +4944,7 @@ const PlaygroundContent = () => {
             createdAt: payload.createdAt,
           };
           setLocalCompactionBoundary(nextBoundary);
-          void updateOrdinarySettings({
-            compactionBoundary: nextBoundary,
-            auxiliaryCompactionModel: payload.auxiliaryModel,
-          }).catch(() => undefined);
+          void saveSummary(nextBoundary);
           setCompactionModalOpen(false);
         }}
       />
