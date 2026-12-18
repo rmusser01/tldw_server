@@ -39,6 +39,41 @@ async function setup(page: Page, content = 'Recall the evidence', title = 'Workb
 }
 
 for (const mode of ['Markdown', 'Rich']) {
+  test(`${mode} returns from Create note when a late exact title arrives`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await setup(page);
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/v1/notes/search/**', async route => {
+      const params = new URL(route.request().url()).searchParams;
+      if (params.get('title_only') !== 'true') return route.fallback();
+      const exact = params.get('query') === 'weekly';
+      if (exact) await pending;
+      const items = exact ? [{ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', title: 'Weekly' }] : [];
+      await route.fulfill({ json: { items, total: items.length } });
+    });
+    await page.goto('/notes', { waitUntil: 'domcontentloaded' });
+    if (mode === 'Rich') await page.getByTestId('notes-input-mode-wysiwyg').click();
+    const editor = page.getByRole('textbox', { name: 'Note content' });
+    const create = page.getByTestId('notes-wikilink-suggestion-create');
+    try {
+      await editor.pressSequentially('See [[weekly');
+      await expect(create).toBeVisible();
+      await editor.press('Tab');
+      await expect(create).toBeFocused();
+    } finally {
+      release();
+    }
+    await expect(create).toHaveCount(0);
+    await expect(editor).toBeFocused();
+    const match = page.getByRole('option', { name: 'Weekly', exact: true });
+    await expect(match).toHaveAttribute('aria-selected', 'true');
+    await expect(editor).toHaveAttribute('aria-activedescendant', await match.evaluate(el => el.id));
+    await page.keyboard.press('Enter');
+    if (mode === 'Rich') await expect(editor).toHaveText('See [[Weekly]]');
+    else await expect(editor).toHaveValue('See [[Weekly]]');
+  });
+
   test(`${mode} reaches Create note by keyboard and closes the source wikilink`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await setup(page);

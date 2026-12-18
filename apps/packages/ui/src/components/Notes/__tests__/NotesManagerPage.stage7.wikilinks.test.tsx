@@ -387,6 +387,26 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
     else expect(editor).toHaveTextContent("[[Linked note]]")
   })
 
+  it.each(["Markdown", "Rich"])("%s restores the editor only when the focused Create note action disappears", async mode => {
+    const client = new QueryClient()
+    const editor = await openWikilink(mode, "[[weekly", client)
+    const list = await screen.findByTestId("notes-wikilink-suggestions")
+    await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(2))
+    const create = screen.getByTestId("notes-wikilink-suggestion-create")
+    create.focus()
+    const update = (title: string) => client.setQueriesData({ queryKey: ["notes-wikilink-suggest"] }, [
+      { id: FAR_NOTE_ID, title }
+    ])
+    update("Weekly agenda")
+    await within(list).findByRole("option", { name: "Weekly agenda" })
+    expect(create).toHaveFocus()
+    update("Weekly")
+    await waitFor(() => expect(create).not.toBeInTheDocument())
+    expect(editor).toHaveFocus()
+    if (mode === "Markdown") expect(editor).toHaveValue("[[weekly")
+    else expect(editor).toHaveTextContent("[[weekly")
+  })
+
   it.each(["Markdown", "Rich"])("%s reaches Create note after the last match without accepting it", async mode => {
     const editor = await openWikilink(mode, "[[Li")
     const list = await screen.findByTestId("notes-wikilink-suggestions")

@@ -76,6 +76,18 @@ export const WikilinkSuggestionList = ({
   const optionRefs = React.useRef<Array<HTMLDivElement | null>>([])
   const containerRef = React.useRef<HTMLDivElement>(null)
   const [placement, setPlacement] = React.useState<React.CSSProperties | null>(null)
+  const [focusedCreate, setFocusedCreate] = React.useState<HTMLButtonElement | null>(null)
+
+  // A late exact match replaces Create note. Return focus before removing the button.
+  React.useLayoutEffect(() => {
+    if (!focusedCreate || (showList && canCreateNew)) return
+    if (showList && hasExactMatch && focusedCreate.ownerDocument.activeElement === focusedCreate) {
+      containerRef.current?.parentElement
+        ?.querySelector<HTMLElement>('textarea, [contenteditable="true"]')
+        ?.focus({ preventScroll: true })
+    }
+    setFocusedCreate(null)
+  }, [canCreateNew, focusedCreate, hasExactMatch, showList])
 
   // Re-measured as the query changes; scrolling the editor while the list is open does not move it.
   React.useLayoutEffect(() => {
@@ -157,10 +169,12 @@ export const WikilinkSuggestionList = ({
               )
             })}
           </div>
-          {canCreateNew && onCreateNote && (
+          {(canCreateNew || focusedCreate) && onCreateNote && (
             <button
               ref={createButtonRef}
               type="button"
+              onFocus={event => setFocusedCreate(event.currentTarget)}
+              onBlur={() => setFocusedCreate(null)}
               className="mt-0.5 block w-full cursor-pointer rounded-lg border-t border-border/60 px-2 py-1 text-left text-xs text-primary hover:bg-surface2"
               onMouseDown={(event) => {
                 event.preventDefault()
