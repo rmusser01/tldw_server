@@ -118,6 +118,11 @@ const CATEGORY_STYLES: Record<string, { border: string; bg: string; header: stri
 export const WorkflowNode = memo(({ id, data, selected }: WorkflowNodeProps) => {
   const nodeStates = useWorkflowEditorStore((s) => s.nodeStates)
   const stepRegistry = useWorkflowEditorStore((s) => s.stepRegistry)
+  // Primitive selectors, so a validate pass re-renders only the nodes it changes.
+  const issueMessage = useWorkflowEditorStore(
+    (s) => s.issues.find((i) => i.nodeId === id && i.severity === "error")?.message
+  )
+  const namedBySaveError = useWorkflowEditorStore((s) => s.saveErrorStepIds.includes(id))
   const executionState = nodeStates[id]
 
   const metadata = useMemo(
@@ -145,7 +150,9 @@ export const WorkflowNode = memo(({ id, data, selected }: WorkflowNodeProps) => 
   const isWaiting =
     executionState?.status === "waiting_human" ||
     executionState?.status === "waiting_approval"
-  const hasError = executionState?.status === "failed"
+  const hasError =
+    executionState?.status === "failed" || issueMessage !== undefined || namedBySaveError
+  const errorMessage = executionState?.error || issueMessage
 
   return (
     <div
@@ -198,10 +205,10 @@ export const WorkflowNode = memo(({ id, data, selected }: WorkflowNodeProps) => 
         )}
 
         {/* Error message */}
-        {executionState?.error && (
+        {errorMessage && (
           <div className="mt-2 p-2 bg-danger/10 rounded text-xs text-danger flex items-start gap-1">
             <AlertCircle className="w-3 h-3 mt-0.5 shrink-0" />
-            <span className="line-clamp-2">{executionState.error}</span>
+            <span className="line-clamp-2">{errorMessage}</span>
           </div>
         )}
 

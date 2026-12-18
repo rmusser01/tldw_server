@@ -109,3 +109,20 @@ export const workflowInputSchema = (canvas: ServerWorkflowDefinition): Record<st
   if (!object(schema)) throw new Error("Start input schema must be a JSON object.")
   return schema
 }
+
+/**
+ * Name the canvas steps a server message quotes by id: each `'<id>'` or `"<id>"`
+ * becomes `"<label>"`. Ids come from reopened or imported canvases and may hold
+ * any character, so matching is literal (split/join, never RegExp or replace).
+ */
+export const nameStepsInMessage = (text: string, nodes: WorkflowNode[]): { message: string; stepIds: string[] } => {
+  const quote = (id: string) => [`'${id}'`, `"${id}"`]
+  const hits = nodes
+    .map((node) => ({ node, at: Math.min(...quote(node.id).map((quoted) => text.indexOf(quoted)).filter((at) => at >= 0)) }))
+    .filter(({ at }) => Number.isFinite(at))
+    .sort((a, b) => a.at - b.at)
+  const pairs = hits.flatMap(({ node }) => quote(node.id).map((quoted) => [quoted, `"${node.data.label}"`]))
+  // Replace only inside the original text, never inside a label already put in.
+  const name = (part: string, rest: string[][]): string => rest.length ? part.split(rest[0][0]).map((piece) => name(piece, rest.slice(1))).join(rest[0][1]) : part
+  return { message: name(text, pairs), stepIds: [...new Set(hits.map(({ node }) => node.id))] }
+}

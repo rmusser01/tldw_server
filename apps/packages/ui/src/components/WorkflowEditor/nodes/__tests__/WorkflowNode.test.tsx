@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { cleanup, render, screen } from "@testing-library/react"
 import { ReactFlowProvider } from "@xyflow/react"
 import { WorkflowNode } from "../WorkflowNode"
+import { useWorkflowEditorStore, type WorkflowEditorState } from "@/store/workflow-editor"
 
 if (!(globalThis as any).ResizeObserver) {
   ;(globalThis as any).ResizeObserver = class ResizeObserver {
@@ -11,20 +12,30 @@ if (!(globalThis as any).ResizeObserver) {
   }
 }
 
-const renderNode = (data: { label: string; stepType: string }) =>
-  render(
+const initial = useWorkflowEditorStore.getState()
+
+const renderNode = (
+  data: { label: string; stepType: string },
+  { id = "n1", state = {} }: { id?: string; state?: Partial<WorkflowEditorState> } = {}
+) => {
+  useWorkflowEditorStore.setState(state)
+  return render(
     <ReactFlowProvider>
       <WorkflowNode
         {...({
-          id: "n1",
+          id,
           data: { config: {}, ...data },
           selected: false
         } as any)}
       />
     </ReactFlowProvider>
   )
+}
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  useWorkflowEditorStore.setState(initial, true)
+})
 
 describe("WorkflowNode type badge", () => {
   it("is hidden when the title already says the step type", () => {
@@ -36,5 +47,39 @@ describe("WorkflowNode type badge", () => {
     renderNode({ label: "Greet", stepType: "log" })
     expect(screen.getByText("Greet")).toBeInTheDocument()
     expect(screen.getByText("Log")).toBeInTheDocument()
+  })
+})
+
+describe("WorkflowNode errors", () => {
+  it("rings a node with an error issue and shows the message", () => {
+    const { container } = renderNode(
+      { label: "Log", stepType: "log" },
+      {
+        id: "n1",
+        state: {
+          issues: [
+            { id: "required-n1-message", nodeId: "n1", field: "message", severity: "error", message: "Log: Message is required" }
+          ]
+        }
+      }
+    )
+    expect(container.querySelector(".ring-danger")).not.toBeNull()
+    expect(screen.getByText("Log: Message is required")).toBeInTheDocument()
+  })
+
+  it("rings a node that a failed save named", () => {
+    const { container } = renderNode(
+      { label: "Log", stepType: "log" },
+      { id: "n1", state: { saveErrorStepIds: ["n1"] } }
+    )
+    expect(container.querySelector(".ring-danger")).not.toBeNull()
+  })
+
+  it("leaves other nodes unringed", () => {
+    const { container } = renderNode(
+      { label: "Log", stepType: "log" },
+      { id: "n2", state: { saveErrorStepIds: ["n1"] } }
+    )
+    expect(container.querySelector(".ring-danger")).toBeNull()
   })
 })

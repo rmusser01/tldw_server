@@ -17,6 +17,7 @@ import {
   Badge,
   Drawer,
   Modal,
+  Popover,
   Select,
   message
 } from "antd"
@@ -97,6 +98,8 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
   const status = useWorkflowEditorStore((s) => s.status)
   const stepTypesStatus = useWorkflowEditorStore((s) => s.stepTypesStatus)
   const stepTypesError = useWorkflowEditorStore((s) => s.stepTypesError)
+  const stepSchemas = useWorkflowEditorStore((s) => s.stepSchemas)
+  const saveErrorStepIds = useWorkflowEditorStore((s) => s.saveErrorStepIds)
 
   // Store actions
   const setWorkflowMeta = useWorkflowEditorStore((s) => s.setWorkflowMeta)
@@ -112,6 +115,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
   const validate = useWorkflowEditorStore((s) => s.validate)
   const clearCanvas = useWorkflowEditorStore((s) => s.clearCanvas)
   const loadStepTypes = useWorkflowEditorStore((s) => s.loadStepTypes)
+  const selectNode = useWorkflowEditorStore((s) => s.selectNode)
 
   const [isEditing, setIsEditing] = useState(false)
   const [editName, setEditName] = useState(workflowName)
@@ -141,7 +145,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
       validate()
     }, 120)
     return () => window.clearTimeout(timeoutId)
-  }, [nodes, edges, validate])
+  }, [nodes, edges, stepSchemas, validate])
 
   const handleSave = async () => {
     if (nameChanged) {
@@ -205,6 +209,14 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
       setIsMobilePanelsOpen(true)
     }
   }, [isDesktop, setSidebarPanel])
+
+  // Select a step and open its settings, wherever the panels are.
+  const focusStep = useCallback((nodeId: string) => {
+    selectNode(nodeId)
+    if (!isDesktop) {
+      setIsMobilePanelsOpen(true)
+    }
+  }, [isDesktop, selectNode])
 
   const handleNameEdit = useCallback(() => {
     if (isEditing) {
@@ -421,16 +433,32 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
 
         {/* Validation status */}
         {(errorCount > 0 || warningCount > 0) && (
-          <Tooltip
-            title={
-              <div className="space-y-1">
+          <Popover
+            trigger="click"
+            placement="bottomRight"
+            content={
+              <ul className="max-w-xs space-y-1">
                 {issues.map((issue) => (
-                  <div key={issue.id} className="flex items-start gap-1">
-                    <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
-                    <span>{issue.message}</span>
-                  </div>
+                  <li key={issue.id} className="flex items-start gap-1 text-xs">
+                    <AlertCircle
+                      className={`w-3 h-3 shrink-0 mt-0.5 ${
+                        issue.severity === "error" ? "text-danger" : "text-warn"
+                      }`}
+                    />
+                    <span className="flex-1">{issue.message}</span>
+                    {issue.nodeId && (
+                      <Button
+                        type="link"
+                        size="small"
+                        className="h-auto p-0"
+                        onClick={() => focusStep(issue.nodeId!)}
+                      >
+                        Show step
+                      </Button>
+                    )}
+                  </li>
                 ))}
-              </div>
+              </ul>
             }
           >
             <Badge
@@ -451,7 +479,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
                 }
               />
             </Badge>
-          </Tooltip>
+          </Popover>
         )}
 
         {/* Save button */}
@@ -540,7 +568,19 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
         </div>
       </section>
 
-      {api.error && sidebarPanel !== "execution" && <div role="alert" className="px-3 py-2 text-danger">{api.error}</div>}
+      {api.error && sidebarPanel !== "execution" && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 px-3 py-2 text-danger">
+          <span>{api.error}</span>
+          {saveErrorStepIds.map((id) => {
+            const node = nodes.find((n) => n.id === id)
+            return node ? (
+              <Button key={id} size="small" onClick={() => focusStep(id)}>
+                {`Show "${node.data.label}"`}
+              </Button>
+            ) : null
+          })}
+        </div>
+      )}
       <Modal title="Open saved workflow" open={isOpenPickerVisible} onCancel={() => setIsOpenPickerVisible(false)} okText="Open" confirmLoading={api.pending} okButtonProps={{ "aria-label": "Open selected workflow", disabled: selectedWorkflow === undefined || api.pending }} onOk={async () => {
         if (selectedWorkflow === undefined || (hasUnsavedChanges && !confirm("Discard unsaved changes and open this saved workflow?"))) return
         if (await api.open(selectedWorkflow)) setIsOpenPickerVisible(false)

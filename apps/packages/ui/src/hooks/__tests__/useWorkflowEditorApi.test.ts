@@ -173,3 +173,81 @@ it("retains an unknown server submission across remount and refuses different in
   expect(requests[1].body.idempotency_key).toBe(original.body.idempotency_key)
   expect(useWorkflowEditorStore.getState().runId).toBe("recovered-after-remount")
 })
+
+const logCanvas = (id = "n1", label = "Log") => useWorkflowEditorStore.setState({
+  nodes: [
+    { id: "s", type: "start", position: { x: 0, y: 0 }, data: { label: "Start", stepType: "start", config: {} } },
+    { id, type: "log", position: { x: 200, y: 0 }, data: { label, stepType: "log", config: {} } },
+    { id: "e", type: "end", position: { x: 400, y: 0 }, data: { label: "End", stepType: "end", config: {} } }
+  ],
+  edges: [{ id: "e1", source: "s", target: id }, { id: "e2", source: id, target: "e" }],
+  isDirty: true
+})
+const refuseStep = (id: string) => io.request.mockImplementation(async ({ path }: { path: string }) => {
+  if (path === "/api/v1/workflows/preflight") return { valid: false, errors: [{ code: "definition_invalid", message: `Invalid config for step '${id}': missing required field 'message'`, step_id: null }], warnings: [] }
+  if (path === "/api/v1/workflows") return []
+  throw new Error(`Unexpected request: ${path}`)
+})
+const saveErrorStepIds = () => useWorkflowEditorStore.getState().saveErrorStepIds
+
+it("names the refused step in a failed save and clears it only when the content changes", async () => {
+  logCanvas()
+  refuseStep("n1")
+  const { result } = renderHook(() => useWorkflowEditorApi())
+  await waitFor(() => expect(result.current.ready).toBe(true))
+  await act(async () => { await result.current.save() })
+  expect(result.current.error).toContain('"Log"')
+  expect(result.current.error).not.toContain("'n1'")
+  expect(saveErrorStepIds()).toEqual(["n1"])
+  act(() => useWorkflowEditorStore.setState({ nodes: useWorkflowEditorStore.getState().nodes.map((node) => node.id === "n1" ? { ...node, selected: true } : node) }))
+  act(() => useWorkflowEditorStore.getState().updateNodePosition("n1", { x: 260, y: 40 }))
+  expect(result.current.error).toContain('"Log"')
+  expect(saveErrorStepIds()).toEqual(["n1"])
+  act(() => useWorkflowEditorStore.getState().updateNode("n1", { config: { message: "x" } }))
+  expect(result.current.error).toBeNull()
+  expect(saveErrorStepIds()).toEqual([])
+})
+
+it("clears a failed save's error once the workflow name is fixed", async () => {
+  logCanvas()
+  useWorkflowEditorStore.setState({ workflowName: " " })
+  const { result } = renderHook(() => useWorkflowEditorApi())
+  await waitFor(() => expect(result.current.ready).toBe(true))
+  await act(async () => { await result.current.save() })
+  expect(result.current.error).toMatch(/workflow name/)
+  act(() => useWorkflowEditorStore.getState().setWorkflowMeta("Named workflow", ""))
+  expect(result.current.error).toBeNull()
+})
+
+it.each(["successful save", "list", "remount"])("clears a failed save's error and step rings after a %s", async (kind) => {
+  logCanvas()
+  refuseStep("n1")
+  const first = renderHook(() => useWorkflowEditorApi())
+  await waitFor(() => expect(first.result.current.ready).toBe(true))
+  await act(async () => { await first.result.current.save() })
+  expect(saveErrorStepIds()).toEqual(["n1"])
+  let current = first.result
+  if (kind === "successful save") {
+    io.request.mockImplementation(async ({ path, body }: { path: string; body?: { name: string } }) => path.endsWith("/preflight") ? { valid: true, errors: [], warnings: [] } : { id: 17, name: body!.name, version: 1, is_active: true })
+    await act(async () => { await first.result.current.save() })
+  } else if (kind === "list") {
+    await act(async () => { await first.result.current.list() })
+  } else {
+    first.unmount()
+    current = renderHook(() => useWorkflowEditorApi()).result
+    await waitFor(() => expect(current.current.ready).toBe(true))
+  }
+  expect(current.current.error).toBeNull()
+  expect(saveErrorStepIds()).toEqual([])
+})
+
+it("matches step ids and inserts step names literally", async () => {
+  const id = "n1.*+?(x)[0]"
+  logCanvas(id, "Log $& $1 more")
+  refuseStep(id)
+  const { result } = renderHook(() => useWorkflowEditorApi())
+  await waitFor(() => expect(result.current.ready).toBe(true))
+  await act(async () => { await result.current.save() })
+  expect(result.current.error).toBe(`Invalid config for step "Log $& $1 more": missing required field 'message'`)
+  expect(saveErrorStepIds()).toEqual([id])
+})

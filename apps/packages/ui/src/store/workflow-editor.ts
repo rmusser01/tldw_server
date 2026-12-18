@@ -56,6 +56,13 @@ import {
   humanizeStepType,
   type StepRegistry
 } from "@/components/WorkflowEditor/step-registry"
+// eslint-disable-next-line no-restricted-imports -- validate() and addNode() must resolve fields exactly as NodeConfigPanel does; same folder as the frozen step-registry import above
+import {
+  isConfigFieldVisible,
+  isEmptyConfigValue,
+  resolveStepConfigFields,
+  withRequiredDefaults
+} from "@/components/WorkflowEditor/schema-utils"
 import {
   getWorkflowInvestigation,
   getWorkflowStepTypes
@@ -98,6 +105,8 @@ interface ExecutionState extends WorkflowRunState {
   runInvestigation: WorkflowRunInvestigation | null
   runInvestigationLoading: boolean
   runInvestigationError: string | null
+  /** Steps the last failed save named; their nodes are ringed while its error shows. */
+  saveErrorStepIds: string[]
 }
 
 interface HistoryState {
@@ -192,6 +201,7 @@ interface ExecutionActions {
   clearRunInvestigation: () => void
   resetExecution: () => void
   setConnected: (connected: boolean) => void
+  setSaveErrorStepIds: (ids: string[]) => void
 }
 
 interface HistoryActions {
@@ -278,7 +288,8 @@ const initialExecutionState: ExecutionState = {
   isConnected: false,
   runInvestigation: null,
   runInvestigationLoading: false,
-  runInvestigationError: null
+  runInvestigationError: null,
+  saveErrorStepIds: []
 }
 
 const initialHistoryState: HistoryState = {
@@ -399,11 +410,21 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
           if (!step?.name) continue
           schemas[step.name] = step.schema || {}
         }
-        set({
+        set((state) => ({
           stepRegistry: registry,
           stepSchemas: schemas,
-          stepTypesStatus: "ready"
-        })
+          stepTypesStatus: "ready",
+          // Nodes added before the schemas arrived get their required defaults now.
+          nodes: state.nodes.map((node) => {
+            const config = withRequiredDefaults(
+              node.data.config,
+              schemas[node.data.stepType]
+            )
+            return config === node.data.config
+              ? node
+              : { ...node, data: { ...node.data, config } }
+          })
+        }))
       } catch (error) {
         console.warn("Failed to load workflow step types", error)
         set({
@@ -422,12 +443,15 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
 
     addNode: ({ type, position, data }) => {
       const id = generateId()
-      const defaultData = createDefaultStepData(type, get().stepRegistry)
+      const nodeData = { ...createDefaultStepData(type, get().stepRegistry), ...data }
       const newNode: WorkflowNode = {
         id,
         type,
         position,
-        data: { ...defaultData, ...data }
+        data: {
+          ...nodeData,
+          config: withRequiredDefaults(nodeData.config, get().stepSchemas[type])
+        }
       }
 
       get().pushHistory(`Add ${type} node`)
@@ -662,6 +686,11 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
         selectedNodeIds: addToSelection
           ? [...state.selectedNodeIds, nodeId]
           : [nodeId],
+        // The canvas draws selection from node.selected, not selectedNodeIds.
+        nodes: state.nodes.map((node) => {
+          const selected = node.id === nodeId || (addToSelection && Boolean(node.selected))
+          return Boolean(node.selected) === selected ? node : { ...node, selected }
+        }),
         sidebarPanel: "config"
       }))
     },
@@ -891,6 +920,10 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
       set({ isConnected: connected })
     },
 
+    setSaveErrorStepIds: (ids) => {
+      set({ saveErrorStepIds: ids })
+    },
+
     // ─────────────────────────────────────────────────────────────────────────
     // History Actions
     // ─────────────────────────────────────────────────────────────────────────
@@ -950,7 +983,7 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
     // ─────────────────────────────────────────────────────────────────────────
 
     validate: () => {
-      const { nodes, edges } = get()
+      const { nodes, edges, stepRegistry, stepSchemas } = get()
       const issues: ValidationIssue[] = []
 
       // Check for start node
@@ -1010,6 +1043,37 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
             nodeId: node.id,
             severity: "warning",
             message: `Node "${node.data.label}" has no outgoing connections`
+          })
+        }
+      })
+
+      // Empty required fields. Save stays enabled: the server remains authoritative.
+      nodes.forEach((node) => {
+        const schema = stepSchemas[node.data.stepType]
+        // ponytail: only the server schema's `required` keys count, so steps that accept
+        // alternative keys (input_path or image_uri) are not understood; the schema
+        // would need anyOf to say so.
+        const required = schema?.required ?? []
+        if (required.length === 0) return
+        const fields = resolveStepConfigFields(
+          getStepMetadata(node.data.stepType, stepRegistry),
+          schema
+        )
+        for (const key of required) {
+          const field = fields.find((f) => f.key === key)
+          if (
+            !field ||
+            !isConfigFieldVisible(field, node.data.config) ||
+            !isEmptyConfigValue(node.data.config[key])
+          ) {
+            continue
+          }
+          issues.push({
+            id: `required-${node.id}-${key}`,
+            nodeId: node.id,
+            field: key,
+            severity: "error",
+            message: `${node.data.label}: ${field.label} is required`
           })
         }
       })

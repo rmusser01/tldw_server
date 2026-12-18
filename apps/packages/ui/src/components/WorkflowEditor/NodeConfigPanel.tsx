@@ -31,7 +31,7 @@ import type { ConfigFieldSchema } from "./step-registry"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
 import { Alert } from "@/components/ui/primitives"
 import { getStepMetadata } from "./step-registry"
-import { schemaHasProperties, schemaToConfigFields } from "./schema-utils"
+import { isConfigFieldVisible, resolveStepConfigFields } from "./schema-utils"
 import { useWorkflowDynamicOptions } from "./dynamic-options"
 
 const { TextArea } = Input
@@ -48,6 +48,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
   const duplicateNodes = useWorkflowEditorStore((s) => s.duplicateNodes)
   const stepRegistry = useWorkflowEditorStore((s) => s.stepRegistry)
   const stepSchemas = useWorkflowEditorStore((s) => s.stepSchemas)
+  const issues = useWorkflowEditorStore((s) => s.issues)
 
   const selectedNode = useMemo(
     () =>
@@ -69,38 +70,10 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
     ? stepSchemas[selectedNode.data.stepType]
     : undefined
 
-  const serverFields = useMemo(
-    () => schemaToConfigFields(serverSchema),
-    [serverSchema]
+  const configFields = useMemo(
+    () => resolveStepConfigFields(metadata ?? undefined, serverSchema),
+    [metadata, serverSchema]
   )
-
-  const mergedServerFields = useMemo(() => {
-    if (!metadata || serverFields.length === 0) return serverFields
-    const overrides = new Map(metadata.configSchema.map((field) => [field.key, field]))
-    return serverFields.map((field) => {
-      const override = overrides.get(field.key)
-      if (!override) return field
-      return {
-        ...field,
-        ...override,
-        description: override.description ?? field.description,
-        required: field.required ?? override.required,
-        default: field.default ?? override.default,
-        options: override.options ?? field.options
-      }
-    })
-  }, [metadata, serverFields])
-
-  const configFields = useMemo(() => {
-    if (!metadata) return []
-    if (schemaHasProperties(serverSchema)) {
-      return mergedServerFields
-    }
-    if (metadata.configSchema.length > 0) {
-      return metadata.configSchema
-    }
-    return serverFields
-  }, [metadata, serverSchema, serverFields, mergedServerFields])
 
   const { optionsByKey, loadingByKey } = useWorkflowDynamicOptions({
     fields: configFields,
@@ -215,14 +188,15 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
     )
   }
 
-  const shouldShowField = (field: ConfigFieldSchema): boolean => {
-    if (!field.showWhen) return true
-    const dependentValue = selectedNode.data.config[field.showWhen.field]
-    return dependentValue === field.showWhen.value
+  const fieldIssueProps = (key: string) => {
+    const issue = issues.find(
+      (i) => i.nodeId === selectedNode.id && i.field === key && i.severity === "error"
+    )
+    return issue ? { validateStatus: "error" as const, help: issue.message } : {}
   }
 
   const renderField = (field: ConfigFieldSchema) => {
-    if (!shouldShowField(field)) return null
+    if (!isConfigFieldVisible(field, selectedNode.data.config)) return null
 
     const value = selectedNode.data.config[field.key] ?? field.default
     const isLoading = loadingByKey[field.key] === true
@@ -243,7 +217,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
       case "text":
       case "url":
         return (
-          <Form.Item key={field.key} label={label} className="mb-3">
+          <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <Input
               value={value as string}
               onChange={(e) => handleConfigChange(field.key, e.target.value)}
@@ -256,7 +230,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
       case "textarea":
       case "template-editor":
         return (
-          <Form.Item key={field.key} label={label} className="mb-3">
+          <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <TextArea
               value={value as string}
               onChange={(e) => handleConfigChange(field.key, e.target.value)}
@@ -275,7 +249,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
       case "number":
       case "duration":
         return (
-          <Form.Item key={field.key} label={label} className="mb-3">
+          <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <InputNumber
               value={value as number}
               onChange={(val) => handleConfigChange(field.key, val)}
@@ -290,7 +264,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
 
       case "select":
         return (
-          <Form.Item key={field.key} label={label} className="mb-3">
+          <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <Select
               value={value as string}
               onChange={(val) => handleConfigChange(field.key, val)}
@@ -308,7 +282,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
 
       case "multiselect":
         return (
-          <Form.Item key={field.key} label={label} className="mb-3">
+          <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <Select
               mode="multiple"
               value={value as string[]}
@@ -327,7 +301,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
 
       case "checkbox":
         return (
-          <Form.Item key={field.key} className="mb-3">
+          <Form.Item key={field.key} {...fieldIssueProps(field.key)} className="mb-3">
             <div className="flex items-center justify-between">
               {label}
               <Switch
@@ -340,7 +314,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
 
       case "json-editor":
         return (
-          <Form.Item key={field.key} label={label} className="mb-3">
+          <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <TextArea
               value={
                 typeof value === "string"
@@ -364,7 +338,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
 
       case "model-picker":
         return (
-          <Form.Item key={field.key} label={label} className="mb-3">
+          <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <Select
               value={value as string}
               onChange={(val) => handleConfigChange(field.key, val)}
@@ -382,7 +356,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
 
       case "collection-picker":
         return (
-          <Form.Item key={field.key} label={label} className="mb-3">
+          <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <Select
               value={value as string}
               onChange={(val) => handleConfigChange(field.key, val)}
@@ -400,7 +374,7 @@ export const NodeConfigPanel = ({ className = "" }: NodeConfigPanelProps) => {
 
       default:
         return (
-          <Form.Item key={field.key} label={label} className="mb-3">
+          <Form.Item key={field.key} {...fieldIssueProps(field.key)} label={label} className="mb-3">
             <Input
               value={value as string}
               onChange={(e) => handleConfigChange(field.key, e.target.value)}

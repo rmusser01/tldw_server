@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { compileWorkflowCanvas, reopenWorkflowDefinition } from "../workflow-editor-definition"
-import type { ServerWorkflowDefinition } from "@/types/workflow-editor"
+import { compileWorkflowCanvas, nameStepsInMessage, reopenWorkflowDefinition } from "../workflow-editor-definition"
+import type { ServerWorkflowDefinition, WorkflowNode } from "@/types/workflow-editor"
 
 const canvas = (count = 2): ServerWorkflowDefinition => {
   const ids = ["start", ...Array.from({ length: count }, (_, index) => `step-${index}`), "end"]
@@ -44,5 +44,15 @@ describe("workflow canvas definition boundary", () => {
     if (kind === "tags") Object.assign(definition, { tags: ["research"] })
     if (kind === "future editor metadata") definition.metadata = { editor: { version: 2, canvas: canvas() } }
     expect(() => reopenWorkflowDefinition({ id: 4, name: definition.name, version: 1, is_active: true, definition })).toThrow(/cannot preserve|unsupported editor metadata/)
+  })
+})
+
+describe("nameStepsInMessage", () => {
+  it("replaces a quoted step id with the step's name", () => {
+    const nodes = [{ id: "node-1-abc", data: { label: "Log" } }] as WorkflowNode[]
+    expect(nameStepsInMessage("Invalid config for step 'node-1-abc': missing required field 'message'", nodes)).toEqual({
+      message: `Invalid config for step "Log": missing required field 'message'`,
+      stepIds: ["node-1-abc"]
+    })
   })
 })
