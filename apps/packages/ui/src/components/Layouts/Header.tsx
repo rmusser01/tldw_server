@@ -137,6 +137,10 @@ export const Header: React.FC<Props> = ({
     [location.pathname, location.search]
   )
   const isChatRoute = headerActionPolicy.showChatSessionActions
+  const titleVisible = React.useRef(headerActionPolicy.showChatTitle)
+  React.useLayoutEffect(() => {
+    titleVisible.current = headerActionPolicy.showChatTitle
+  }, [headerActionPolicy.showChatTitle])
   // CM-12: a branch leads back to the chat it came from. Opening it through
   // the chat's address adds a history entry, so Back returns to the branch.
   const forkParent = useForkParentChat(isChatRoute && !temporaryChat ? serverChatId : null)
@@ -278,14 +282,18 @@ export const Header: React.FC<Props> = ({
       setTitleFailure(null)
       try {
         const result = await renameTitle(value)
-        if (result?.deviceCopyFailed && titleIsCurrent()) message.warning(describeChatTitleDeviceCopyFailure(t))
+        if (!result || !titleIsCurrent()) return
+        if (result.deviceCopyFailed) message.warning(describeChatTitleDeviceCopyFailure(t))
+        else if (titleVisible.current && result.title !== activeTitle) {
+          announce(t("common:chatTitleUpdated", "Chat title updated."))
+        }
       } catch (error) {
         if (titleIsCurrent()) {
           setTitleFailure({ owner: titleOwner, value, feedback: describeChatTitleRequestError(error, t, Boolean(titleOwner.serverChatId)) })
         }
       }
     },
-    [message, renameTitle, t, titleIsCurrent, titleOwner]
+    [activeTitle, announce, message, renameTitle, t, titleIsCurrent, titleOwner]
   )
 
   const startSavedChat = React.useCallback(() => {

@@ -1,3 +1,4 @@
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 /**
  * XS-01 (#3105): opening a past chat from side-panel search must open it in
  * its own tab and leave every other tab's conversation alone.
@@ -774,7 +775,7 @@ describe("side-panel header rename (XS-07)", () => {
   afterEach(() => vi.restoreAllMocks())
 
   it("renames the active tab's server chat and local copy, not just the tab", async () => {
-    render(<SidepanelChat />)
+    render(<SidepanelChat />, { wrapper: LiveAnnouncer })
     await screen.findByText("chat-1 answer")
     fireEvent.click(screen.getByRole("button", { name: "Rename from header" }))
     await waitFor(() =>
@@ -788,14 +789,16 @@ describe("side-panel header rename (XS-07)", () => {
       { requestScope: expect.objectContaining({ userId: "alice" }) }
     )
     expect(io.updateHistory).toHaveBeenCalledWith("local-chat-1", "Renamed in header")
+    expect(screen.getByTestId("live-announcer-polite").textContent).toBe("Chat title updated.")
   })
 
   it("returns a recoverable outcome for a current server rename failure", async () => {
     io.updateChat.mockRejectedValue(Object.assign(new Error("private timeout detail"), { status: 504 }))
-    render(<SidepanelChat />)
+    render(<SidepanelChat />, { wrapper: LiveAnnouncer })
     await screen.findByText("chat-1 answer")
     fireEvent.click(screen.getByRole("button", { name: "Rename from header" }))
     await waitFor(() => expect(io.renameResult).toBe(false))
+    expect(screen.getByTestId("live-announcer-polite")).toBeEmptyDOMElement()
     expect(io.renameError).toHaveBeenCalledWith(expect.objectContaining({
       description: "Could not confirm the chat title change. Refresh Chat history and check the saved chat before trying again."
     }))
@@ -805,11 +808,12 @@ describe("side-panel header rename (XS-07)", () => {
 
   it("keeps the acknowledged title and warns when the device copy cannot be changed", async () => {
     io.updateHistory.mockRejectedValue(new Error("Device storage unavailable"))
-    render(<SidepanelChat />)
+    render(<SidepanelChat />, { wrapper: LiveAnnouncer })
     await screen.findByText("chat-1 answer")
     fireEvent.click(screen.getByRole("button", { name: "Rename from header" }))
 
     await waitFor(() => expect(io.renameResult).toBe(true))
+    expect(screen.getByTestId("live-announcer-polite")).toBeEmptyDOMElement()
     expect(io.renameWarning).toHaveBeenCalledWith(expect.objectContaining({
       message: "Chat title saved. The copy on this device could not be updated."
     }))

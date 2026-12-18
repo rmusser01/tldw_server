@@ -77,12 +77,8 @@ import {
   writeProSidebarCollapsed,
 } from '~/components/Sidepanel/Chat/sidepanel-sidebar-layout';
 import { sidepanelScrollToLatestBottom } from '~/components/Sidepanel/Chat/sidepanel-scroll-latest';
-import {
-  isSameTabConversation,
-  readTabConversationTitle,
-  renameTabConversation,
-} from '~/components/Sidepanel/Chat/tab-conversation-actions';
-import { describeChatHistoryLoadError, describeChatTitleDeviceCopyFailure, describeChatTitleRequestError } from '@/utils/server-error-message';
+import { useSidepanelChatTitle } from "@/components/Sidepanel/Chat/hooks/useSidepanelChatTitle"
+import { describeChatHistoryLoadError } from '@/utils/server-error-message';
 import { isExplicitRequestCancellation } from '@/services/request-events';
 import { useMessage } from '~/hooks/useMessage';
 import { useSidepanelChatTabsStore } from '@/store/sidepanel-chat-tabs';
@@ -673,9 +669,9 @@ const SidepanelChatContent = ({
   const activeTabId = useSidepanelChatTabsStore((state) => state.activeTabId)
   const activeTab = tabs.find((tab) => tab.id === activeTabId)
   const titleTargetKey = JSON.stringify([activeTabId, activeTab?.serverChatId, activeTab?.historyId])
-  const activeTitleTarget = React.useMemo(() => ({ titleTargetKey }), [titleTargetKey])
-  const activeTitleTargetRef = React.useRef(activeTitleTarget)
-  activeTitleTargetRef.current = activeTitleTarget
+  const { loadActiveTabTitle, handleRenameActiveTab } = useSidepanelChatTitle(
+    activeTab, titleTargetKey, owner, isRestoringChat
+  )
   const modelSettingsSnapshot = useStoreChatModelSettings((state) =>
     pickChatModelSettings(state)
   )
@@ -1554,45 +1550,6 @@ const SidepanelChatContent = ({
     newChatLabel,
     truncateTabLabel
   ])
-
-  // The header shows the truncated tab label; a rename starts from the full title.
-  const activeTitleTargetIsCurrent = React.useCallback((tab: SidepanelChatTab) => {
-    const store = useSidepanelChatTabsStore.getState()
-    return activeTitleTargetRef.current === activeTitleTarget &&
-      owner.isCurrent() && store.activeTabId === tab.id &&
-      store.tabs.some((current) => isSameTabConversation(tab, current))
-  }, [activeTitleTarget, owner])
-
-  const loadActiveTabTitle = React.useCallback(async () => {
-    if (!activeTab || !activeTitleTargetIsCurrent(activeTab)) return null
-    const title = await readTabConversationTitle(activeTab, owner.snapshot.requestScope)
-    return activeTitleTargetIsCurrent(activeTab) ? title : null
-  }, [activeTab, activeTitleTargetIsCurrent, owner])
-
-  const handleRenameActiveTab = React.useCallback(
-    async (nextLabel: string): Promise<boolean> => {
-      const trimmed = nextLabel.trim()
-      if (!activeTab || !trimmed) return true
-      const isCurrent = () => activeTitleTargetIsCurrent(activeTab)
-      if (!isCurrent()) return true
-      if (isRestoringChat) return false
-      try {
-        const result = await renameTabConversation(activeTab, trimmed, owner.snapshot.requestScope, isCurrent)
-        if (!result || !isCurrent()) return true
-        useSidepanelChatTabsStore.getState().renameTab(activeTab.id, result.title)
-        if (result.deviceCopyFailed) notification.warning({ message: describeChatTitleDeviceCopyFailure(t) })
-        return true
-      } catch (error) {
-        if (!isCurrent()) return true
-        notification.error({
-          message: t("common:error", "Error"),
-          description: describeChatTitleRequestError(error, t, Boolean(activeTab.serverChatId))
-        })
-        return false
-      }
-    },
-    [activeTab, activeTitleTargetIsCurrent, owner, isRestoringChat, notification, t]
-  )
 
   React.useEffect(() => {
     if (isRestoringChat) return

@@ -8,6 +8,9 @@
   "titles_sidepanel": {
     "message": "tldw"
   },
+  "chatTitleUpdated": {
+    "message": "Chat title updated."
+  },
   "dismiss": {
     "message": "Dismiss"
   },

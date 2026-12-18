@@ -757,6 +757,7 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     await waitFor(() => expect(io.renameTab).toHaveBeenCalledWith("tab-server", "Q4 plan"))
     expect(io.updateChat).toHaveBeenCalledWith("chat-1", { title: "Q4 plan" }, { requestScope: owner.snapshot.requestScope })
     expect(io.updateHistory).toHaveBeenCalledWith("mirror-1", "Q4 plan")
+    expect(screen.getByTestId("live-announcer-polite").textContent).toBe("Chat title updated.")
   })
 
   it("keeps the draft editable when the server rename is unconfirmed", async () => {
@@ -802,6 +803,7 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
       "Chat title saved. The copy on this device could not be updated."
     ))
     expect(io.renameTab).toHaveBeenCalledWith(serverTab.id, "Q4 plan")
+    expect(screen.getByTestId("live-announcer-polite").children).toHaveLength(1)
     expect(io.messageError).not.toHaveBeenCalled()
   })
 
@@ -825,6 +827,7 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     )
 
     await act(async () => acknowledge({ title: "Retired draft" }))
+    expect(screen.getByTestId("live-announcer-polite")).toBeEmptyDOMElement()
     expect(io.updateHistory).not.toHaveBeenCalled()
     expect(io.renameTab).not.toHaveBeenCalled()
     expect(io.messageWarning).not.toHaveBeenCalled()
@@ -878,6 +881,7 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
 
     await waitFor(() => expect(io.renameTab).toHaveBeenCalledWith("tab-local", "Ideas"))
     expect(io.updateHistory).toHaveBeenCalledWith("local-1", "Ideas")
+    expect(screen.getByTestId("live-announcer-polite").textContent).toBe("Chat title updated.")
     expect(io.updateChat).not.toHaveBeenCalled()
   })
 

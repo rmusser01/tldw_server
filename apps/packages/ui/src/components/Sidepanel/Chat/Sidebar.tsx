@@ -518,6 +518,7 @@ export const SidepanelChatSidebar = ({
         if (!result || !isCurrent()) return true
         renameTab(tabId, result.title)
         if (result.deviceCopyFailed) message.warning(describeChatTitleDeviceCopyFailure(t))
+        else announce(t("common:chatTitleUpdated", "Chat title updated."))
         return true
       } catch (error) {
         if (!isCurrent()) return true
@@ -529,7 +530,7 @@ export const SidepanelChatSidebar = ({
         }
       }
     },
-    [message, owner, queryClient, renameTab, t, tabIsCurrent, tabs, unverifiedAccountMessage]
+    [announce, message, owner, queryClient, renameTab, t, tabIsCurrent, tabs, unverifiedAccountMessage]
   )
 
   const handleDeleteTab = React.useCallback(

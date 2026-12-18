@@ -114,7 +114,7 @@ export const frozenUiFiles = {
   "components/Sidepanel/Chat/form.tsx": [4738, 4490],
   "hooks/chat/useChatActions.ts": [5795, 5307],
   "hooks/useMessage.tsx": [3985, 3848],
-  "routes/sidepanel-chat.tsx": [3241, 2729]
+  "routes/sidepanel-chat.tsx": [3202, 2694]
 }
 export const frozenUiFilePaths = Object.keys(frozenUiFiles).map((file) => `${ui}/${file}`)
 

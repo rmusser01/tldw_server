@@ -15,6 +15,8 @@ Use a test account and a streaming model. Start a screen reader such as VoiceOve
 
 7. **Chat summary.** In clients that offer **Summarize**, apply a summary of earlier messages. Listen for “Summary applied to this chat” once. Switch away and reopen the chat. Loading the saved summary should stay silent. Tab to **Clear summary** and press Enter. Check that focus returns to **Chat messages** and listen for “Chat summary cleared” once when the summary disappears.
 
+8. **Rename a saved chat.** Open the title editor, change the title and press Escape. Check that the original title remains and no success cue plays. Repeat with Enter and listen for “Chat title updated” once after the save completes. In the side panel, also try **Rename** from the tab menu. If the server accepts a rename but the device copy fails, listen for the device warning alone. Check that switching chats during a pending rename keeps the next chat silent about the previous title.
+
 ## Release evidence
 
 Record the build, client, OS, browser and screen reader versions, locale, input mode and any shortcut pass-through used. For each step record **pass**, **fail** or **untested**, the words heard, where focus landed and any defect link. Use synthetic text and omit private chat content.
