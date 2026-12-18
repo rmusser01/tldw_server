@@ -175,3 +175,24 @@ def test_blocked_recipe_backfill_retries_after_repair(tmp_path: Path) -> None:
         conn.execute("DROP TRIGGER reject_backfill")
     with EvaluationsDatabase(str(path)).get_connection() as conn:
         assert conn.execute("SELECT updated_at FROM evaluation_recipe_runs").fetchone()[0] is not None
+
+
+def test_warm_open_repairs_missing_score_input_evidence_table(tmp_path: Path) -> None:
+    """A restored database can have scoring runs but predate input evidence."""
+    path = tmp_path / "score_inputs.db"
+    with EvaluationsDatabase(str(path)).get_connection() as conn, conn:
+        conn.execute("DROP TABLE embedding_abtest_score_inputs")
+    with EvaluationsDatabase(str(path)).get_connection() as conn:
+        assert conn.execute("SELECT identity_json FROM embedding_abtest_score_inputs").fetchall() == []
+
+
+def test_warm_open_repairs_older_catalog_even_with_same_version(tmp_path: Path) -> None:
+    """A restored file can have the same version counter but lack an unrelated table."""
+    path = tmp_path / "catalog.db"
+    with EvaluationsDatabase(str(path)).get_connection() as conn, conn:
+        cookie = int(conn.execute("PRAGMA schema_version").fetchone()[0])
+        conn.execute("DROP TABLE datasets")
+        conn.execute(f"PRAGMA schema_version = {cookie}")
+        assert conn.execute("PRAGMA schema_version").fetchone()[0] == cookie
+    with EvaluationsDatabase(str(path)).get_connection() as conn:
+        assert conn.execute("SELECT * FROM datasets").fetchall() == []
