@@ -2220,26 +2220,31 @@ def test_sqlite_fair_share_rejection_replays_concurrent_generation_winner(
 
 
 def test_sqlite_generation_idempotency_never_returns_wrong_owner_or_legacy_null_uuid(tmp_path):
+    """Same-key replays stay with their owner and reject an unidentified winner."""
     db_path = ensure_jobs_tables(tmp_path / "slides-create-authority.db")
     jm = JobManager(db_path)
-    first = jm.create_job(
-        domain="slides",
-        queue="default",
-        job_type="presentation.generate",
-        payload={},
-        owner_user_id="owner-1",
-        idempotency_key="idem-owner",
-    )
-    assert first["uuid"]
-    with pytest.raises(ValueError):
-        jm.create_job(
+
+    def submit(owner: str) -> dict:
+        """Submit the same presentation key under the supplied owner."""
+        return jm.create_job(
             domain="slides",
             queue="default",
             job_type="presentation.generate",
             payload={},
-            owner_user_id="owner-2",
+            owner_user_id=owner,
             idempotency_key="idem-owner",
         )
+
+    first = submit("owner-1")
+    second = submit("owner-2")
+    assert first["id"] != second["id"]
+    assert first["uuid"] != second["uuid"]
+    for owner, job in (("owner-1", first), ("owner-2", second)):
+        assert job["uuid"]
+        assert job["owner_user_id"] == owner
+        replay = submit(owner)
+        assert replay["owner_user_id"] == owner
+        assert (replay["id"], replay["uuid"]) == (job["id"], job["uuid"])
 
     with sqlite3.connect(db_path) as conn:
         conn.execute("DROP TRIGGER trg_jobs_slides_generation_uuid_required")

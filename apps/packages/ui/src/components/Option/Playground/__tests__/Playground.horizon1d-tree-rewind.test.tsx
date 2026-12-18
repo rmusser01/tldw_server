@@ -112,6 +112,7 @@ describe("Horizon 1.4: Non-Destructive Tree, Sibling Branch Pagers, Rewind & 409
         isBot={false}
         name="You"
         role="user"
+        ariaLabel="User message 1 of 2"
         currentMessageIndex={0}
         totalMessages={2}
         onRegenerate={vi.fn()}

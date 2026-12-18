@@ -241,16 +241,31 @@ class TestMimeTypeDetection:
 
         validator = FileValidator()
         validator.magic_available = False
+        validator.python_magic_available = True
+        detector = Mock()
+        detector.from_file.return_value = "application/xml"
+        validator._python_magic_mime = detector
+
+        result = validator.validate_file(upload_path, media_type_key="html")
+
+        detector.from_file.assert_called_once_with(str(upload_path))
+        assert result.is_valid, result.issues
+        assert result.detected_mime_type == "application/xml"
+
+    @pytest.mark.unit
+    def test_xhtml_requires_more_than_an_extension_guess(self, tmp_path: Path) -> None:
+        """A filename guess alone cannot establish HTML content."""
+        upload_path = tmp_path / "page.xhtml"
+        upload_path.write_text("<html><body>ok</body></html>", encoding="utf-8")
+        validator = FileValidator()
+        validator.magic_available = False
         validator.python_magic_available = False
 
         with patch("mimetypes.guess_type", return_value=("application/xml", None)):
-            result = validator.validate_file(
-                upload_path,
-                original_filename=upload_path.name,
-                media_type_key="html",
-            )
+            result = validator.validate_file(upload_path, media_type_key="html")
 
-        assert result.is_valid, result.issues
+        assert not result.is_valid
+        assert "Unable to determine MIME type from HTML file content." in result.issues
 
     @pytest.mark.unit
     def test_legacy_doc_not_advertised_as_supported_document_upload(self, tmp_path):

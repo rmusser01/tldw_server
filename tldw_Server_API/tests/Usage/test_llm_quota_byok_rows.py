@@ -139,15 +139,11 @@ def test_sqlite_migrations_add_the_column_to_new_and_upgraded_databases(tmp_path
     assert "credential_source" in _columns(fresh)
 
     legacy = tmp_path / "legacy.db"
-    with sqlite3.connect(legacy) as conn:
-        conn.execute(
-            "CREATE TABLE llm_usage_log "
-            "(id INTEGER PRIMARY KEY, ts TIMESTAMP, user_id INTEGER, request_id TEXT, operation TEXT)"
-        )
-        conn.execute(
-            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMP NOT NULL)"
-        )
-        conn.execute("INSERT INTO schema_migrations VALUES (103, 'before credential_source', CURRENT_TIMESTAMP)")
+    # Build the real earlier schema so later migrations see their prerequisites.
+    apply_authnz_migrations(legacy, target_version=103)
+    assert "credential_source" not in _columns(legacy)
+    apply_authnz_migrations(legacy, target_version=104)
+    assert "credential_source" in _columns(legacy)
     apply_authnz_migrations(legacy)
     apply_authnz_migrations(legacy)
     assert "credential_source" in _columns(legacy)

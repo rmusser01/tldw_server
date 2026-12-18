@@ -214,9 +214,10 @@ describe("createCharacterChatMode stream-inactivity watchdog", () => {
     expect(saveMessageOnError).toHaveBeenCalledTimes(1)
     const errorArg = saveMessageOnError.mock.calls[0][0]?.e
     expect((errorArg as any)?.name).toBe("StreamInactivityTimeout")
-    expect(notification.error).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "Stream timed out" })
-    )
+    expect(notification.error).toHaveBeenCalledWith({
+      message: "Stream timed out",
+      description: "The server stopped streaming responses. Try again, or open Health & diagnostics to check server status."
+    })
     expect(setters.setStreaming).toHaveBeenLastCalledWith(false)
   })
 })

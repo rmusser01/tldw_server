@@ -423,6 +423,7 @@ async def flaky_webhook_receiver_server(monkeypatch):
                 await runner.cleanup()
                 pytest.skip(f"Local HTTP connections blocked in sandbox; skipping webhook tests ({e})")
         received.clear()
+        call_count["n"] = 0
     except Exception:
         _ = None
 
@@ -1078,12 +1079,29 @@ def auto_mock_llm_for_unit_tests(request, monkeypatch):
 
 
 @pytest.fixture
-def offline_webhook_validation():
+def local_webhook_target(monkeypatch):
+    """Admit only the loopback receiver fixture for real in-process delivery tests."""
+    from urllib.parse import urlsplit
+
+    from tldw_Server_API.app.core.Evaluations.webhook_security import webhook_validator
+    from tldw_Server_API.app.core.Evaluations.webhook_transport import WebhookTarget
+
+    async def resolve(url):
+        if urlsplit(url).hostname != "127.0.0.1":
+            raise ValueError("Expected a local webhook fixture")
+        return WebhookTarget(url, ("127.0.0.1",))
+
+    monkeypatch.setattr(webhook_validator, "resolve_safe_delivery_target_async", resolve)
+
+
+@pytest.fixture
+def offline_webhook_validation(monkeypatch):
     """example.com resolves to a public address and answers the reachability probe; nothing leaves the machine."""
     from unittest.mock import AsyncMock, patch
 
     from tldw_Server_API.app.core.Evaluations.webhook_security import WebhookSecurityValidator
 
+    monkeypatch.setenv("WORKFLOWS_WEBHOOK_ALLOWLIST", "example.com")
     with patch("socket.getaddrinfo", return_value=[(None, None, None, None, ("93.184.216.34", 0))]), patch.object(
         WebhookSecurityValidator,
         "_test_connectivity",
@@ -1153,3 +1171,32 @@ def mock_llm_for_requires_llm(request, monkeypatch):
             "tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib.analyze",
             mock_analyze
         )
+
+
+@pytest.fixture(
+    params=[
+        "sqlite-repo",
+        "sqlite-legacy",
+        pytest.param("postgres-repo", marks=pytest.mark.postgres),
+        pytest.param("postgres-legacy", marks=pytest.mark.postgres),
+    ]
+)
+def abtest_database(request, tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+    from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+
+    engine, mode = request.param.split("-")
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setenv("EVALS_ABTEST_PERSISTENCE", mode)
+    backend = None
+    if engine == "postgres":
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    db = EvaluationsDatabase(str(tmp_path / "evals.db"), backend=backend)
+    assert (db._abtest_store is not None) == (mode == "repo")  # nosec B101
+    try:
+        yield db
+    finally:
+        if db._abtest_store:
+            db._abtest_store._repo._engine.dispose()
+        if backend:
+            backend.get_pool().close_all()

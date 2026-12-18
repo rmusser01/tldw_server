@@ -64,19 +64,15 @@ class TestTTSGenerateEndpoint:
         assert len(response.content) > 0
 
     @pytest.mark.streaming
-    @patch('tldw_Server_API.app.core.TTS.adapters.openai_adapter.apost')
-    async def test_generate_basic_audio_streaming(self, mock_post, test_client, auth_headers):
+    @patch('tldw_Server_API.app.core.TTS.adapters.openai_adapter.astream_bytes')
+    async def test_generate_basic_audio_streaming(self, mock_stream_bytes, test_client, auth_headers):
         """Test basic TTS generation endpoint in streaming mode (OpenAI)."""
 
-        async def mock_iter_bytes(chunk_size=1024):
+        async def mock_iter_bytes(*args, **kwargs):
             for chunk in [b"chunk1", b"chunk2"]:
                 yield chunk
 
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.aiter_bytes = mock_iter_bytes
-        mock_response.raise_for_status = MagicMock()
-        mock_post.return_value = mock_response
+        mock_stream_bytes.side_effect = mock_iter_bytes
 
         response = test_client.post(
             "/api/v1/audio/speech",
@@ -447,6 +443,56 @@ class TestTTSGenerateEndpoint:
         assert response.status_code == status.HTTP_200_OK
         assert seen["model"] == "omnivoice"
         assert seen["voice"] == "auto"
+
+    @pytest.mark.parametrize("voice", ["af_nicole+af_aoede(0.2)", "mix:starter-grace"])
+    async def test_generate_kokoro_recipe_and_mix_reach_adapter_as_recipe(
+        self, test_client, auth_headers, monkeypatch, voice
+    ):
+        """A recipe, or a mix: id resolved to one, reaches the Kokoro adapter as a recipe."""
+        seen: dict[str, Any] = {}
+
+        class _FakeAdapter:
+            provider_name = "kokoro"
+            provider_key = "kokoro"
+
+            async def generate(self, request):
+                seen["voice"] = request.voice
+                return TTSResponse(audio_data=b"kokoro-audio", format=request.format, sample_rate=24000)
+
+        class _FakeFactory:
+            def get_provider_for_model(self, _model):
+                return "kokoro"
+
+        service = TTSServiceV2()
+        service._ensure_factory = AsyncMock(return_value=_FakeFactory())
+        service._get_adapter = AsyncMock(return_value=_FakeAdapter())
+
+        async def _fake_get_tts_service_v2():
+            return service
+
+        test_client.app.dependency_overrides[audio_endpoints.get_tts_service] = _fake_get_tts_service_v2
+        try:
+            response = test_client.post(
+                "/api/v1/audio/speech",
+                json={"input": "Hello", "model": "kokoro", "voice": voice,
+                      "response_format": "wav", "stream": False},
+                headers=auth_headers,
+            )
+        finally:
+            test_client.app.dependency_overrides.pop(audio_endpoints.get_tts_service, None)
+
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert seen["voice"] == "af_nicole+af_aoede(0.2)"
+
+    async def test_generate_unknown_mix_id_is_400_without_echoing_id(self, test_client, auth_headers):
+        response = test_client.post(
+            "/api/v1/audio/speech",
+            json={"input": "Hello", "model": "kokoro", "voice": "mix:nosuchmix123",
+                  "response_format": "wav", "stream": False},
+            headers=auth_headers,
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.text
+        assert "nosuchmix123" not in response.text
 
     async def test_chatterbox_voice_conversion_endpoint_returns_audio(self, test_client, auth_headers):
         """Chatterbox VC endpoint should materialize uploads and return converted audio bytes."""

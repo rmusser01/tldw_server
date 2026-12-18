@@ -11,6 +11,7 @@ import tempfile
 import time
 from pathlib import Path as PathLib
 from typing import Any, Optional
+from uuid import uuid4
 
 import soundfile as sf
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
@@ -185,6 +186,14 @@ def _resolve_audio_upload_suffix(
         return _AUDIO_UPLOAD_SUFFIX_NORMALIZATION.get(guessed_suffix, guessed_suffix)
 
     return ".audio"
+
+
+async def _upload_stt_policy(principal: AuthPrincipal, user_id: int | None) -> _stt_policy.STTPolicy:
+    """Resolve policy before starting a job, saving any audio or holding a transcription slot."""
+    try:
+        return await _stt_policy.resolve_effective_stt_policy(principal=principal, user_id=user_id)
+    except _stt_policy.STTPolicyUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
 
 def _max_upload_bytes(limits: dict[str, Any]) -> int:
@@ -448,6 +457,7 @@ async def create_transcription(
     Transcribes audio into the input language.
     """
     rid = ensure_request_id(request)
+    transcription_op_id = f"audio-transcription:{uuid4().hex}"
     request_started_at = time.perf_counter()
     metrics_provider = "other"
     metrics_model = str(model or "").strip()
@@ -580,6 +590,13 @@ async def create_transcription(
     ok_job, msg_job = await _audio_quota.can_start_job(current_user.id)
     if not ok_job:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=msg_job)
+    temp_audio_path = None
+    canonical_path = None
+    try:
+        effective_stt_policy = await _upload_stt_policy(principal, getattr(current_user, "id", None))
+    except Exception:
+        _emit_error_metrics(status_label="internal_error", reason="policy_resolution_failed")
+        raise
     # Record job start (best-effort)
     acquired_job_slot = False
     try:
@@ -593,18 +610,6 @@ async def create_transcription(
             rid,
         )
 
-    # Save uploaded file to temporary location and proceed with processing
-    temp_audio_path = None
-    canonical_path = None
-    try:
-        # pattern 1: the policy is the route's only AuthNZ read; no transaction held across the transcription.
-        effective_stt_policy = await _stt_policy.resolve_effective_stt_policy(
-            principal=principal,
-            user_id=int(current_user.id) if getattr(current_user, "id", None) is not None else None,
-        )
-    except Exception:
-        _emit_error_metrics(status_label="internal_error", reason="policy_resolution_failed")
-        raise
     # One of the user's direct-transcription slots, held until the finally below (TASK-13435).
     try:
         transcription_slot = await concurrency_quota.acquire_slot(
@@ -1108,6 +1113,7 @@ async def create_transcription(
                     entity_scope="org",
                     entity_value=str(billing_org_id),
                     minutes=float(_billed_minutes),
+                    op_id=transcription_op_id,
                 )
             except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
                 pass  # fail-open

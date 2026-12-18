@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.AuthNZ.user_provider_secrets import (
     encrypt_byok_payload,
     loads_envelope,
 )
+from tldw_Server_API.app.core.exceptions import MembershipReadError
 
 
 def _b64_key(byte_char: bytes) -> str:
@@ -2158,7 +2159,8 @@ async def test_shared_repository_outage_does_not_advance_precedence(
 
 
 @pytest.mark.asyncio
-async def test_membership_lookup_outage_raises_sanitized_typed_failure(monkeypatch):
+@pytest.mark.parametrize("error", [TimeoutError("membership backend timed out with cookie=do-not-leak"), MembershipReadError()])
+async def test_membership_lookup_outage_raises_sanitized_typed_failure(monkeypatch, error):
     from tldw_Server_API.app.core.AuthNZ import byok_runtime
 
     class _FakeUserRepo:
@@ -2171,10 +2173,10 @@ async def test_membership_lookup_outage_raises_sanitized_typed_failure(monkeypat
         return _FakeUserRepo()
 
     async def _fail_membership_lookup(user_id: int):
-        raise TimeoutError("membership backend timed out with cookie=do-not-leak")
+        raise error
 
     monkeypatch.setattr(byok_runtime, "_get_user_repo", _fake_get_user_repo)
-    monkeypatch.setattr(byok_runtime, "list_memberships_for_user", _fail_membership_lookup)
+    monkeypatch.setattr(byok_runtime, "list_active_scope_memberships_for_user", _fail_membership_lookup)
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: True)
     monkeypatch.setattr(byok_runtime, "is_provider_allowlisted", lambda _provider: True)
 
@@ -2612,7 +2614,7 @@ async def test_sqlite_errors_respect_operational_boundary(
         raise error_type("sqlite membership failure with token=do-not-leak")
 
     monkeypatch.setattr(byok_runtime, "_get_user_repo", _get_user_repo)
-    monkeypatch.setattr(byok_runtime, "list_memberships_for_user", _list_memberships)
+    monkeypatch.setattr(byok_runtime, "list_active_scope_memberships_for_user", _list_memberships)
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: True)
     monkeypatch.setattr(byok_runtime, "is_provider_allowlisted", lambda _provider: True)
 
@@ -2668,7 +2670,7 @@ async def test_authnz_database_errors_respect_operational_boundary(
         raise _error()
 
     monkeypatch.setattr(byok_runtime, "_get_user_repo", _get_user_repo)
-    monkeypatch.setattr(byok_runtime, "list_memberships_for_user", _list_memberships)
+    monkeypatch.setattr(byok_runtime, "list_active_scope_memberships_for_user", _list_memberships)
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: True)
     monkeypatch.setattr(byok_runtime, "is_provider_allowlisted", lambda _provider: True)
 
@@ -4743,7 +4745,7 @@ def authoritative_repos(monkeypatch):
 
     monkeypatch.setattr(byok_runtime, "_get_user_repo", user_repo)
     monkeypatch.setattr(byok_runtime, "_get_org_repo", shared_repo)
-    monkeypatch.setattr(byok_runtime, "list_memberships_for_user", no_membership_guess)
+    monkeypatch.setattr(byok_runtime, "list_active_scope_memberships_for_user", no_membership_guess)
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: True)
     monkeypatch.setattr(byok_runtime, "is_provider_allowlisted", lambda _provider: True)
     return states, calls

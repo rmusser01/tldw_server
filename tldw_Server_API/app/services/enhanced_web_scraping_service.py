@@ -45,7 +45,6 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import (
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.core.testing import is_truthy
-from tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib import is_content_page
 from tldw_Server_API.app.core.Web_Scraping.content import ContentMetadataHandler
 from tldw_Server_API.app.core.Web_Scraping.contracts.conversion import to_legacy_crawl
 from tldw_Server_API.app.core.Web_Scraping.contracts.execution import CrawlReport, successful_article
@@ -58,6 +57,7 @@ from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import (
     ScrapingJob,
     create_enhanced_scraper,
 )
+from tldw_Server_API.app.core.Web_Scraping.filters import is_content_page
 from tldw_Server_API.app.core.Web_Scraping.jobs.projections import public_crawl_outcome, public_job
 from tldw_Server_API.app.core.Web_Scraping.runtime.controls import PhysicalWork, owned_to_thread, physical_work
 from tldw_Server_API.app.core.Web_Scraping.summary_execution import record_web_summary, run_web_summary

@@ -5,6 +5,7 @@
 import asyncio
 import contextlib
 import copy
+import inspect
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -29,6 +30,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.storage_quotas_repo import (
     DEFAULT_HARD_LIMIT_PCT,
     DEFAULT_SOFT_LIMIT_PCT,
     AuthnzStorageQuotasRepo,
+    evaluate_storage_allocation,
 )
 
 #
@@ -91,17 +93,29 @@ async def resolved_storage_quota_mb(
     return None if value is None else int(value)
 
 
-async def with_resolved_storage_quota(user: dict[str, Any]) -> dict[str, Any]:
+async def with_resolved_storage_quotas(users: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep export order and per-user quota resolution while reading the native ledger in batches."""
+    ids = [uid for user in users if (uid := quota_checks.as_quota_user_id(user.get("id"))) is not None]
+    usage = await (await get_storage_service()).native_usage_by_user(ids) if ids else {}
+    return [await with_resolved_storage_quota(user, native_by_user=usage) for user in users]
+
+
+async def with_resolved_storage_quota(
+    user: dict[str, Any], *, native_by_user: dict[int, dict[str, int]] | None = None
+) -> dict[str, Any]:
     """A copy of a users row whose storage_quota_mb is the enforced value, not the legacy column."""
     row = dict(user)
     row["storage_quota_mb"] = await resolved_storage_quota_mb(row.get("id"))
-    uid = quota_checks.as_quota_user_id(row.get('id'))
+    uid = quota_checks.as_quota_user_id(row.get("id"))
     if uid is not None:
-        native = await (await get_storage_service()).native_usage(uid)
-        legacy = float(row.get('legacy_storage_used_mb', row.get('storage_used_mb', 0.0)) or 0.0)
-        row['legacy_storage_used_mb'] = legacy
-        row['native_storage_used_mb'] = native['bytes'] / 1048576
-        row['storage_used_mb'] = legacy + row['native_storage_used_mb']
+        if native_by_user is None:
+            native = await (await get_storage_service()).native_usage(uid)
+        else:
+            native = native_by_user[uid]
+        legacy = float(row.get("legacy_storage_used_mb", row.get("storage_used_mb", 0.0)) or 0.0)
+        row["legacy_storage_used_mb"] = legacy
+        row["native_storage_used_mb"] = native["bytes"] / 1048576
+        row["storage_used_mb"] = legacy + row["native_storage_used_mb"]
     return row
 
 
@@ -169,6 +183,12 @@ class StorageQuotaService:
         if not self._initialized:
             await self.initialize()
         return await NativeQuotaReservationStore(self.db_pool).usage(user_id=user_id)
+
+    async def native_usage_by_user(self, user_ids: list[int]) -> dict[int, dict[str, int]]:
+        """Read fresh native usage for an export without populating the legacy usage cache."""
+        if not self._initialized:
+            await self.initialize()
+        return await NativeQuotaReservationStore(self.db_pool).usage_by_user(user_ids)
 
     async def reserve_native_bytes(
         self, owner: NativeQuotaOwner, candidate_key: str, bytes_count: int,
@@ -929,11 +949,8 @@ class StorageQuotaService:
         has_team_quota = True
         if team_id:
             repo = await self.get_storage_quotas_repo()
-            can_allocate, reason = await repo.can_allocate(
-                new_bytes, team_id=team_id
-            )
-            has_team_quota = can_allocate
             team_info = await repo.check_quota_status(team_id=team_id)
+            has_team_quota, reason = evaluate_storage_allocation(team_info, new_bytes)
             team_info["reason"] = reason
 
         # Check org quota if applicable
@@ -941,11 +958,8 @@ class StorageQuotaService:
         has_org_quota = True
         if org_id:
             repo = await self.get_storage_quotas_repo()
-            can_allocate, reason = await repo.can_allocate(
-                new_bytes, org_id=org_id
-            )
-            has_org_quota = can_allocate
             org_info = await repo.check_quota_status(org_id=org_id)
+            has_org_quota, reason = evaluate_storage_allocation(org_info, new_bytes)
             org_info["reason"] = reason
 
         # Combined check
@@ -1111,7 +1125,7 @@ class StorageQuotaService:
 
     async def discard_vn_import_file(
         self, *, user_id: int, source_ref: str, storage_path: str,
-        require_owned_file: Callable[[dict[str, Any]], None],
+        require_owned_file: Callable[[dict[str, Any]], Awaitable[None] | None],
         remove_bytes: Callable[[], None],
         require_delivery: Callable[[], None] | None = None,
     ) -> int | None:
@@ -1132,7 +1146,9 @@ class StorageQuotaService:
                     record = locked[0]
                     if record["storage_path"] != storage_path:
                         raise StorageError("VN import file registration changed")
-                    require_owned_file(record)
+                    verified = require_owned_file(record)
+                    if inspect.isawaitable(verified):
+                        await verified
                     if not await bound._unregister_generated_file_record(repo, record, hard_delete=True):
                         raise StorageError("VN import file registration could not be removed")
                 else:
@@ -1338,14 +1354,18 @@ class StorageQuotaService:
     ) -> list[dict[str, Any]]:
         """Reread the same authorized IDs after locking all quota owners in stable order."""
         selected = {int(record["id"]): record for record in file_records if record.get("id")}
-        current = {}
-        for file_id, selected_record in sorted(selected.items()):
-            record = await files_repo.get_file_by_id(file_id)
-            if record is None:
-                continue
-            if record["user_id"] != selected_record["user_id"]:
+
+        async def read_records(ids: list[int]) -> dict[int, dict[str, Any]]:
+            """Fetch each snapshot in one query, including the single-record paths."""
+            if len(ids) == 1:
+                record = await files_repo.get_file_by_id(ids[0])
+                return {ids[0]: record} if record is not None else {}
+            return {row["id"]: row for row in await files_repo.get_files_by_ids(ids)}
+
+        current = await read_records(sorted(selected))
+        for file_id, record in current.items():
+            if record["user_id"] != selected[file_id]["user_id"]:
                 raise StorageError("generated_file_owner_changed")
-            current[file_id] = record
         if not current:
             return []
         users = sorted({int(record["user_id"]) for record in current.values()})
@@ -1358,10 +1378,9 @@ class StorageQuotaService:
         for team_id in teams:
             await files_repo.lock_quota_scopes(user_id=users[0], org_id=None, team_id=team_id)
         locked = []
-        for file_id, previous in current.items():
-            record = await files_repo.get_file_by_id(file_id)
-            if record is None:
-                continue
+        refreshed = await read_records(sorted(current))
+        for file_id, record in sorted(refreshed.items()):
+            previous = current[file_id]
             if any(record.get(field) != previous.get(field) for field in ("user_id", "org_id", "team_id")):
                 raise StorageError("generated_file_quota_scope_changed")
             locked.append(record)

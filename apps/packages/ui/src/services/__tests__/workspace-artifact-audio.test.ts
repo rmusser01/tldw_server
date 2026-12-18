@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GeneratedArtifact } from "@/types/workspace";
 import { bindWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec";
+import { mapServerArtifactToLocal } from "@/store/workspace-api";
 import { isServicePromptRequestPath } from "@/services/tldw/service-prompt-scope-error";
 import {
   getStoredWorkspaceAudioRef,
-  readStoredWorkspaceAudio,
+  readStoredWorkspaceFile,
 } from "../workspace-artifact-audio";
 
 const io = vi.hoisted(() => ({
@@ -48,7 +49,7 @@ const response = () => ({
   headers: { "Content-Type": "audio/wav" },
 });
 const read = (signal?: AbortSignal) =>
-  readStoredWorkspaceAudio(artifact, {
+  readStoredWorkspaceFile(artifact, {
     workspaceId: "owned",
     isCurrent: () => true,
     signal,
@@ -256,4 +257,82 @@ describe("owned stored Workspace audio", () => {
       }
     },
   );
+});
+
+describe("synced Studio file downloads", () => {
+  const stamp = {
+    display_name: "Saved lesson.wav",
+    mime_type: "audio/wav",
+    size_bytes: 3,
+    sha256: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
+  };
+  const path = "/api/v1/workspaces/owned/artifacts/saved-audio/file?version=1";
+  it.each([
+    ["audio_overview", "audio/wav", "Lecture.wav"],
+    ["video_overview", "video/mp4", "Lesson.mp4"],
+    ["slides", "application/json", "Talk.json"],
+    ["infographic", "image/webp", "Diagram.webp"],
+  ] as const)("reads a hydrated %s with no specialist handles", async (type, mime, name) => {
+    const row = mapServerArtifactToLocal({
+      id: "saved-file", workspace_id: "owned", version: 7,
+      title: "Class", artifact_type: type, status: "completed", content: "",
+      created_at: "2026-10-30T00:00:00Z", completed_at: null, total_tokens: null, total_cost_usd: null,
+      version_metadata: {
+        workspaceClient: { schemaVersion: 1, id: "display", data: {} },
+        studioFile: { ...stamp, display_name: name, mime_type: mime },
+      },
+    });
+    artifact = bindWorkspaceArtifactOrigin(row, "server:alice", "owned");
+    io.state.generatedArtifacts = [artifact];
+    io.request.mockResolvedValue({ ...response(), headers: { "Content-Type": mime } });
+    expect(row.type).toBe(type);
+    expect((await read()).type).toBe(mime);
+    expect(io.request.mock.calls[0][0].path).toBe("/api/v1/workspaces/owned/artifacts/saved-file/file?version=7");
+  });
+  it("binds the download to the canonical version even with a stale storage reference", async () => {
+    artifact.versionMetadata = { studioFile: stamp };
+    artifact.id = "display-id";
+    const blob = await read();
+    expect(blob.type).toBe(stamp.mime_type);
+    expect(io.request).toHaveBeenCalledTimes(1);
+    expect(io.request.mock.calls[0][0]).toMatchObject({
+      path,
+      method: "GET",
+      maxResponseBytes: stamp.size_bytes,
+      responseType: "arrayBuffer",
+      headers: { "X-TLDW-Expected-User-ID": "alice" },
+    });
+    expect(isServicePromptRequestPath(path, "GET")).toBe(true);
+    expect(isServicePromptRequestPath(path, "PUT")).toBe(false);
+    expect(isServicePromptRequestPath(path.replace("owned", ".."), "GET")).toBe(false);
+  });
+  it.each([
+    { display_name: "../unsafe.wav" },
+    { display_name: "fake.html" },
+    { mime_type: "text/html" },
+    { sha256: "missing" },
+    { size_bytes: 134217729 },
+  ])("refuses a malformed marker before requesting bytes %j", async (change) => {
+    artifact.versionMetadata = { studioFile: { ...stamp, ...change } };
+    await expect(read()).rejects.toThrow();
+    expect(io.request).not.toHaveBeenCalled();
+  });
+  it.each([
+    { data: Uint8Array.from([1, 2, 4]).buffer },
+    { data: Uint8Array.from([1, 2]).buffer },
+    { headers: { "Content-Type": "audio/mpeg" } },
+  ])("refuses a changed or incomplete version", async (change) => {
+    artifact.versionMetadata = { studioFile: stamp };
+    io.request.mockResolvedValue({ ...response(), ...change });
+    await expect(read()).rejects.toThrow();
+    expect(io.request).toHaveBeenCalledTimes(1);
+  });
+  it("discards a response if its canonical version changed in place", async () => {
+    artifact.versionMetadata = { studioFile: stamp };
+    io.request.mockImplementationOnce(async () => {
+      artifact.workspaceArtifactVersion = 2;
+      return response();
+    });
+    await expect(read()).rejects.toThrow();
+  });
 });

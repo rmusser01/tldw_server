@@ -16,8 +16,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from io import BufferedReader
 from pathlib import Path as FilePath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -2802,7 +2803,7 @@ def determine_add_media_final_status(results: list[dict[str, Any]]) -> int:
 
 
 async def cleanup_superseded_original_files(
-    db: Any, storage: Any, media_id: int, *, user_id: str | None = None,
+    db: Any, storage: Any, media_id: int, *, user_id: str | None = None, owner_uuid: str | None = None,
 ) -> list[str]:
     """Retire older originals after a replacement commits, preserving plaintext history.
 
@@ -2840,7 +2841,11 @@ async def cleanup_superseded_original_files(
             )
             if path and not shared_path:
                 delete_storage = storage
-                if path.startswith("imported_media/"):
+                if owner_uuid is not None:
+                    from tldw_Server_API.app.core.Sync.v2.media_originals import storage_for
+
+                    delete_storage = storage_for(str(user_id), media_id, owner_uuid, path)
+                elif path.startswith("imported_media/"):
                     # Chatbook originals are relative to this user's data directory.
                     parts = FilePath(path).parts
                     if user_id is None or len(parts) != 3 or parts[:2] != ("imported_media", f"media_{media_id}"):
@@ -2863,6 +2868,44 @@ async def cleanup_superseded_original_files(
     return warnings
 
 
+class _OriginalFileReader:
+    """Digest the sequential copy made by the storage backend, including short reads."""
+
+    def __init__(self, source: BufferedReader) -> None:
+        self._source = source
+        self.digest = hashlib.sha256()
+        self._rewound = False
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        """Reset on the next copy, keeping the digest after a final rewind."""
+        position = self._source.seek(offset, whence)
+        self._rewound = position == 0
+        return position
+
+    def _record(self, data: bytes | memoryview) -> None:
+        if data:
+            if self._rewound:
+                self.digest = hashlib.sha256()
+                self._rewound = False
+            self.digest.update(data)
+
+    def read(self, size: int = -1) -> bytes:
+        """The filesystem backend calls this on its existing reader thread."""
+        chunk = self._source.read(size)
+        self._record(chunk)
+        return chunk
+
+    def readinto(self, buffer: bytearray) -> int:
+        """Support backends that reuse a buffer for the copy."""
+        count = self._source.readinto(buffer)
+        self._record(memoryview(buffer)[:count])
+        return count
+
+    def __getattr__(self, name: str) -> Any:
+        """Forward other file attributes to the validated source."""
+        return getattr(self._source, name)
+
+
 async def _hash_and_store_original_file(
     storage: Any,
     source_file: FilePath,
@@ -2877,29 +2920,17 @@ async def _hash_and_store_original_file(
     if handle is None:
         raise InputError("Original file path rejected outside temp directory.")
     try:
-        # Compute checksum without loading the entire file into memory
-        hasher = hashlib.sha256()
-        while True:
-            chunk = handle.read(1024 * 1024)
-            if not chunk:
-                break
-            hasher.update(chunk)
-        checksum = hasher.hexdigest()
-        try:
-            handle.seek(0)
-        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-            raise InputError("Original file stream is not seekable for storage.") from None
-
-        # Store in permanent storage
+        # The safe opener uses open/fdopen with default buffering in binary read mode.
+        reader = _OriginalFileReader(cast(BufferedReader, handle))
         storage_path = await storage.store(
             user_id=user_id,
             media_id=media_id,
             # Each registration owns its blob, including concurrent reuploads.
             filename=f"original-{uuid4().hex}{source_file.suffix}",
-            data=handle,
+            data=reader,
             mime_type=mime_type,
         )
-        return storage_path, checksum
+        return storage_path, reader.digest.hexdigest()
     except PublishedFileCancelled as cancelled:
         from anyio import CancelScope
 
@@ -3061,8 +3092,8 @@ async def add_media_orchestrate(
 
     results: list[dict[str, Any]] = []
     temp_dir_manager = TempDirManagerCls(  # type: ignore[call-arg]
-        # Document originals are stored permanently; their staging copies are disposable.
-        cleanup=not form_data.keep_original_file or form_data.media_type in {"pdf", "document", "ebook"},
+        # Kept uploads are registered in permanent storage before their staging directory closes.
+        cleanup=True,
     )
     temp_dir_path: FilePath | None = None
     loop = asyncio.get_running_loop()
@@ -3478,8 +3509,8 @@ async def add_media_orchestrate(
                         results.append(result)
 
             # --- 6a. Store Original Files if Requested ---
-            # For PDFs, documents, and ebooks, save originals to permanent storage when keep_original_file=True
-            if form_data.keep_original_file and form_data.media_type in ["pdf", "document", "ebook"]:
+            # A retained upload is registered in the normal native file reader for every supported input type.
+            if form_data.keep_original_file:
                 try:
                     from tldw_Server_API.app.core.Storage import get_storage_backend
 
@@ -3487,16 +3518,25 @@ async def add_media_orchestrate(
                     user_id_str = str(current_user.id) if hasattr(current_user, "id") else "anonymous"
 
                     for result in results:
-                        if result.get("status") != "Success" or not result.get("db_id"):
+                        if str(result.get("status")).lower() not in {"success", "warning"} or not result.get("db_id"):
                             continue
 
                         media_id = result["db_id"]
                         input_ref = result.get("input_ref")
                         source_path = result.get("original_processing_source") or result.get("processing_source")
 
-                        # Only store uploaded files, not URLs
-                        if not source_path or input_ref in url_list:
+                        # Only file handles selected by the multipart receiver can establish custody.
+                        # Some processors report the converted file: pair its exact original upload by
+                        # name only when the request supplied exactly one candidate of that name.
+                        if input_ref in url_list:
                             continue
+                        if source_path not in uploaded_file_paths:
+                            candidates = [str(item["path"]) for item in saved_files_info
+                                          if item["original_filename"] == input_ref]
+                            if len(candidates) != 1:
+                                _ensure_warnings_list(result).append("Original not stored: uploaded source unavailable")
+                                continue
+                            source_path = candidates[0]
 
                         # Check if the source file exists and is within temp_dir
                         safe_source = resolve_safe_local_path(
@@ -3521,13 +3561,16 @@ async def add_media_orchestrate(
                         try:
                             # Get file info
                             file_size = source_file.stat().st_size
-                            original_filename = input_ref or source_file.name
+                            import mimetypes
+
+                            upload_name = next(
+                                item["original_filename"] for item in saved_files_info if str(item["path"]) == source_path
+                            )
+                            original_filename = FilePath(str(upload_name).replace("\\", "/")).name
                             if form_data.media_type == "pdf":
                                 mime_type = "application/pdf"
-                            elif form_data.media_type == "ebook":
-                                mime_type = "application/epub+zip"
                             else:
-                                mime_type = "application/octet-stream"
+                                mime_type = mimetypes.guess_type(original_filename)[0] or "application/octet-stream"
 
                             # Check storage quota before storing
                             try:

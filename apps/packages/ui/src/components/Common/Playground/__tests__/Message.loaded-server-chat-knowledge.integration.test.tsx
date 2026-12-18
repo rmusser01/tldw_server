@@ -32,6 +32,7 @@ import { PlaygroundChat } from "@/components/Option/Playground/PlaygroundChat"
 import { PlaygroundMessage } from "../Message"
 import { SidePanelBody } from "@/components/Sidepanel/Chat/body"
 import { FeedbackButtons } from "@/components/Sidepanel/Chat/FeedbackButtons"
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 
 const saveChatKnowledgeMock = vi.hoisted(() => vi.fn(async () => undefined))
 const createNoteMock = vi.hoisted(() => vi.fn(async (_content: string, _metadata: unknown): Promise<{ id: number }> => ({ id: 41 })))
@@ -459,7 +460,7 @@ describe.each(surfaces)("$surface Save to Notes in a temporary chat (XP-01)", { 
   })
 
   it("offers Save to Notes and saves the answer as a tagged note", async () => {
-    renderChat()
+    renderChat(LiveAnnouncer)
     const assistant = messageCard("assistant")
     openMoreActions(assistant)
     expect(within(assistant).queryByRole("menuitem", { name: "Save to Flashcards" })).toBeNull()
@@ -474,19 +475,25 @@ describe.each(surfaces)("$surface Save to Notes in a temporary chat (XP-01)", { 
     expect(saveChatKnowledgeMock).not.toHaveBeenCalled()
     // The toast offers the new note (review fix): its id is what createNote returned.
     await waitFor(() => expect(messageApiMock.success).toHaveBeenCalledOnce())
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("Saved to Notes. Open note")
     const toast = (messageApiMock.success.mock.calls[0] as unknown as [{ content: React.ReactNode }])[0]
     const rendered = render(<>{toast.content}</>)
     expect(within(rendered.container).getByText(/Saved to Notes/)).toBeInTheDocument()
     expect(within(rendered.container).getByRole("link", { name: "Open note" })).toHaveAttribute("href", "/notes?note=41")
   })
 
-  it("says why a save failed and keeps the answer", async () => {
+  it("gives recovery for an unconfirmed note save and keeps the answer", async () => {
     createNoteMock.mockRejectedValueOnce(new Error("Notes storage is full"))
-    renderChat()
+    renderChat(LiveAnnouncer)
     const assistant = messageCard("assistant")
     openMoreActions(assistant)
     fireEvent.click(within(assistant).getByRole("menuitem", { name: "Save to Notes" }))
-    await waitFor(() => expect(messageApiMock.error).toHaveBeenCalledWith("Notes storage is full"))
+    await waitFor(() => expect(messageApiMock.error).toHaveBeenCalledWith(
+      "Could not confirm the save to Notes. Check Notes before trying again."
+    ))
+    expect(screen.getByTestId("live-announcer-assertive")).toHaveTextContent(
+      "Could not confirm the save to Notes. Check Notes before trying again."
+    )
     expect(messageApiMock.success).not.toHaveBeenCalled()
     expect(assistant).toHaveTextContent(ANSWER)
   })
@@ -1049,7 +1056,11 @@ describe("TASK-13279 Casual last-reply action reachability", { timeout: 20_000 }
         { id: "later-reply", isBot: true, name: "Assistant", message: "Later answer", sources: [] }]
       renderChat()
       const older = messageCard("assistant")
-      expect(within(older).queryByRole("button", { name: "copyToClipboard" })).toBeNull()
+      // Older actions are visually hidden until hover or focus but stay keyboard accessible.
+      const copy = within(older).getByRole("button", { name: "copyToClipboard" })
+      expect(copy).not.toBeVisible()
+      copy.focus()
+      expect(copy).toHaveFocus()
       fireEvent.click(within(older).getByRole("button", { name: "More actions" }))
       expect(within(await activeMenu()).getByRole("menuitem", { name: "Save to Notes" })).toBeVisible()
     })
@@ -1073,13 +1084,14 @@ describe("TASK-13279 Casual last-reply action reachability", { timeout: 20_000 }
         await waitFor(() => expect(actions[0]).toHaveFocus())
       })
 
-      it(`${surface} ${role} Tab ${role === "assistant" ? "closes the menu onto its trigger" : "reaches the next real overflow action"} before later composer controls`, async () => {
+      it(`${surface} ${role} handles Tab from its overflow`, async () => {
         const { user, trigger, menu, actions } = await openKeyboardMenu(renderChat, role)
         // Qualify Tab independently of the first-focus assertion above.
         actions[0].focus()
-        await user.tab()
+        if (role === "user") await user.tab()
         if (role === "assistant") {
-          // The reply's overflow is a menu: Tab leaves it (AX-02).
+          // Check the trigger before the browser performs Tab navigation.
+          expect(fireEvent.keyDown(actions[0], { key: "Tab" })).toBe(true)
           await expectClosedMenu(menu)
           expect(trigger).toHaveFocus()
         } else {

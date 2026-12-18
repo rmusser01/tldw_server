@@ -33,18 +33,18 @@ async def test_jobs_crypto_rotate_worker_invokes_rotate(monkeypatch, tmp_path):
             t.cancel()
             raise
 
-    def fake_rotate(self, *, domain=None, queue=None, job_type=None, old_key_b64=None, new_key_b64=None, fields=None, limit=1000, dry_run=False):
+    def fake_rotate(self, *, domain=None, queue=None, job_type=None, old_key_b64=None, new_key_b64=None, fields=None, limit=1000, dry_run=False, after_id=None):
 
         calls["n"] += 1
-        return 3
+        return 3, None
 
-    # Monkeypatch the rotate_encryption_keys method on JobManager
-    monkeypatch.setattr(mgr_mod.JobManager, "rotate_encryption_keys", fake_rotate, raising=False)
+    # Monkeypatch the rotate_encryption_keys_page method on JobManager
+    monkeypatch.setattr(mgr_mod.JobManager, "rotate_encryption_keys_page", fake_rotate, raising=False)
 
     stop = asyncio.Event()
     await _run_once_and_stop(stop)
 
-    assert calls["n"] >= 1, "rotate_encryption_keys should be invoked at least once by the worker"
+    assert calls["n"] >= 1, "rotate_encryption_keys_page should be invoked at least once by the worker"
 
 
 @pytest.mark.asyncio
@@ -62,9 +62,9 @@ async def test_jobs_crypto_rotate_worker_repeats_on_timeout(monkeypatch, tmp_pat
     def fake_rotate(self, **kwargs):
 
         calls["n"] += 1
-        return 1
+        return 1, None
 
-    monkeypatch.setattr(mgr_mod.JobManager, "rotate_encryption_keys", fake_rotate, raising=False)
+    monkeypatch.setattr(mgr_mod.JobManager, "rotate_encryption_keys_page", fake_rotate, raising=False)
 
     stop = asyncio.Event()
     t = asyncio.create_task(run_jobs_crypto_rotate(stop))
@@ -76,12 +76,12 @@ async def test_jobs_crypto_rotate_worker_repeats_on_timeout(monkeypatch, tmp_pat
         t.cancel()
         raise
 
-    assert calls["n"] >= 2, "rotate_encryption_keys should run on multiple intervals"
+    assert calls["n"] >= 2, "rotate_encryption_keys_page should run on multiple intervals"
 
 
 @pytest.mark.asyncio
 async def test_jobs_crypto_rotate_worker_noop_when_keys_missing(monkeypatch, tmp_path):
-    # No keys provided → worker should not invoke rotate_encryption_keys
+    # No keys provided → worker should not invoke rotate_encryption_keys_page
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("JOBS_DB_PATH", os.path.join(str(tmp_path), "jobs.db"))
     monkeypatch.setenv("JOBS_CRYPTO_ROTATE_INTERVAL_SEC", "0.05")
@@ -93,8 +93,8 @@ async def test_jobs_crypto_rotate_worker_noop_when_keys_missing(monkeypatch, tmp
     from tldw_Server_API.app.core.Jobs import manager as mgr_mod
     def fake_rotate(self, **kwargs):
         calls["n"] += 1
-        return 1
-    monkeypatch.setattr(mgr_mod.JobManager, "rotate_encryption_keys", fake_rotate, raising=False)
+        return 1, None
+    monkeypatch.setattr(mgr_mod.JobManager, "rotate_encryption_keys_page", fake_rotate, raising=False)
 
     stop = asyncio.Event()
     t = asyncio.create_task(run_jobs_crypto_rotate(stop))
@@ -104,7 +104,7 @@ async def test_jobs_crypto_rotate_worker_noop_when_keys_missing(monkeypatch, tmp
         await asyncio.wait_for(t, timeout=2.0)
     except asyncio.TimeoutError:
         t.cancel(); raise
-    assert calls["n"] == 0, "rotate_encryption_keys should not be invoked when keys are missing"
+    assert calls["n"] == 0, "rotate_encryption_keys_page should not be invoked when keys are missing"
 
 
 @pytest.mark.asyncio
@@ -122,15 +122,16 @@ async def test_jobs_crypto_rotate_worker_pg_backend_and_invocation(monkeypatch):
     monkeypatch.setenv("JOBS_CRYPTO_ROTATE_FIELDS", "payload")
 
     class FakeJM:
+        scoped_rls_context = svc.JobManager.scoped_rls_context
         last_backend = None
         last_db_url = None
         calls = 0
         def __init__(self, *args, **kwargs):
             FakeJM.last_backend = kwargs.get("backend")
             FakeJM.last_db_url = kwargs.get("db_url")
-        def rotate_encryption_keys(self, **kwargs):
+        def rotate_encryption_keys_page(self, **kwargs):
             FakeJM.calls += 1
-            return 2
+            return 2, None
 
     # Patch the JobManager symbol used inside the service module
     monkeypatch.setattr(svc, "JobManager", FakeJM, raising=False)
