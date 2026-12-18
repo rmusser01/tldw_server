@@ -38,7 +38,14 @@ keeps only its own part, in its previous key order.
 and the test options resolve to the same values as before, and `vitest list --filesOnly` prints
 the same files. There is no red test for a move like this; the proof is equality.
 **Tests**: a before-and-after dump of what each config resolves to, and the three file lists.
-**Status**: Not Started.
+**Status**: Complete.
+
+- What each config resolves to, dumped before and after: identical for all three, with one
+  intended difference. The extension variant's `include` now takes the two patterns the WebUI's
+  config uses instead of its own one-pattern spelling of the same files.
+- `vitest list --filesOnly`, before and after: the shared package's config 3,268 files, the same
+  list; the WebUI's config 3,499 and 3,500, the one added file being the contract test; the
+  extension variant 3,268, the same list.
 
 ## Stage 2 — Keep them agreeing
 **Goal**: a small contract test, `apps/tldw-frontend/__tests__/vitest-configs-contract.test.ts`,
@@ -46,7 +53,8 @@ the same files. There is no red test for a move like this; the proof is equality
   the shared UI test files.
 **Success Criteria**: it passes before and after Stage 1 (it records an existing agreement).
 **Tests**: that suite.
-**Status**: Not Started.
+**Status**: Complete. Two tests. It runs under the node environment: loading the configs brings Vite's own
+globals, and under jsdom the two disagree about what a Uint8Array is.
 
 ## Stage 3 — Run what CI runs, and what the third config runs
 **Goal**: Confirm the CI ratchet config still loads on top of each package's config, and run a
@@ -54,7 +62,18 @@ sample of suites under each of the three configs.
 **Success Criteria**: the ratchet config lists the same files as the package config beside it;
 the sample suites give the same results before and after.
 **Tests**: listed in the PR.
-**Status**: Not Started.
+**Status**: Complete.
+
+- CI's ratchet config, copied beside each package config as the unit-test job copies it, loads on
+  top of the new configs and lists the same files as each package's own: 3,268 and 3,500.
+- Sample suites, old configs against new:
+  - shared package's config: 4 files, 115 tests, both times;
+  - WebUI's config: 4 files, 135 tests before; 5 files, 137 after, the two being the contract test;
+  - extension variant: 3 files, 27 tests, both times.
+- The six static gates pass from `apps/tldw-frontend`: WebUI typecheck and the strict typecheck,
+  0 errors each; shared-UI lint and hook enforcement, 6,988 files, 0 failures; import-cycle
+  ratchet, 6,817 files, 4 cycles against 4 baselined, 2 boundaries, 0 violations; WebUI lint,
+  0 errors, 198 warnings, unchanged; `lint:ui`.
 
 ## Out of scope
 - The three setup files. They prepare genuinely different environments.
