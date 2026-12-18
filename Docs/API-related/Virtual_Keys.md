@@ -143,6 +143,28 @@ Response 200 (application/json):
 ]
 ```
 
+## Admin API-key usage
+
+`GET /api/v1/admin/api-keys/{key_id}/usage` returns retained totals and up to
+90 active UTC dates in chronological order. The numeric registration ID and
+the embedded identifier resolve to the same registered key. Unknown,
+ambiguous and out-of-scope identifiers return HTTP 404.
+
+Platform administrators can use `GET /api/v1/admin/api-keys/usage/top` to
+rank keys with activity by total tokens, breaking ties by ascending numeric
+key ID. The default limit is 10 and the maximum is 100.
+
+Request counts include retained HTTP requests recorded by `USAGE_LOG_ENABLED`.
+A zero count can mean request logging was disabled. Tokens and USD costs
+come from retained provider usage. A single request can produce several
+model calls. Both logs must match the registered key and its owner.
+The latest activity in either log determines `last_used_at`.
+
+A missing model price makes `estimated_cost_usd` and the affected daily
+`cost_usd` null. A recorded zero price remains zero. Unused keys have zero
+totals and no snapshots. If an accounting table is unavailable, both
+reports return HTTP 503.
+
 ## Enforcement
 
 - Endpoint allowlists: enforced for LLM endpoints (`/api/v1/chat/completions`, `/api/v1/embeddings`). Requests to disallowed endpoints receive 403.

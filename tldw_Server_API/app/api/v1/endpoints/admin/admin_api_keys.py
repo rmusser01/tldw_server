@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import sqlite3
 from datetime import date, datetime
 from typing import Any
@@ -11,7 +10,6 @@ import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query
 from loguru import logger
 
-import tldw_Server_API.app.services.admin_system_ops_service as _admin_system_ops_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
     get_db_read_transaction,
@@ -40,11 +38,9 @@ from tldw_Server_API.app.api.v1.schemas.org_team_schemas import VirtualKeyCreate
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos import api_key_inventory_repo
 from tldw_Server_API.app.services import admin_api_keys_service, admin_scope_service
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    get_api_key_usage as svc_get_api_key_usage,
-)
 
 router = APIRouter()
+_USAGE_READ_ERRORS = (sqlite3.Error, asyncpg.PostgresError, asyncpg.InterfaceError, ValueError)
 
 
 @router.get("/api-keys/inventory", response_model=ApiKeyInventoryPage)
@@ -71,7 +67,7 @@ async def admin_api_key_inventory(
                 db, is_postgres=is_postgres, key_ids=[row["id"] for row in result["items"]],
             )
             result["usage"] = {str(row["key_id"]): ApiKeyInventoryUsage.model_validate(row) for row in usage}
-        except (sqlite3.Error, asyncpg.PostgresError, asyncpg.InterfaceError, ValueError) as exc:
+        except _USAGE_READ_ERRORS as exc:
             logger.bind(error_type=type(exc).__name__).warning("API key inventory usage unavailable")
             result["usage"] = None
     return ApiKeyInventoryPage(**result)
@@ -202,30 +198,30 @@ async def admin_list_virtual_keys(
     )
 
 
-@router.get("/api-keys/usage/top", response_model=ApiKeyUsageTopResponse)
+@router.get(
+    "/api-keys/usage/top", response_model=ApiKeyUsageTopResponse,
+    responses={503: {"description": "API key usage unavailable."}},
+)
 async def admin_get_top_api_key_usage(
     limit: int = Query(10, ge=1, le=100, description="Max keys to return"),
     principal: AuthPrincipal = Depends(get_auth_principal),
+    db: Any = Depends(get_db_read_transaction),
 ) -> ApiKeyUsageTopResponse:
     """Return top API keys ranked by total token consumption (admin)."""
     admin_scope_service.require_platform_admin(principal)
-    items_raw = await asyncio.to_thread(_admin_system_ops_service.list_api_key_usage, limit=limit)
-    items = [
-        ApiKeyUsageTopItem(
-            key_id=str(item.get("key_id", "")),
-            request_count=int(item.get("request_count", 0)),
-            total_tokens=int(item.get("total_tokens", 0)),
-            estimated_cost_usd=float(item.get("estimated_cost_usd", 0.0)),
-            last_used_at=item.get("last_used_at"),
-        )
-        for item in items_raw
-    ]
-    return ApiKeyUsageTopResponse(items=items)
+    try:
+        items = await api_key_inventory_repo.top_key_usage(db, is_postgres=await _get_is_pg_fn()(), limit=limit)
+    except _USAGE_READ_ERRORS as exc:
+        raise HTTPException(status_code=503, detail="API key usage unavailable") from exc
+    return ApiKeyUsageTopResponse(items=[ApiKeyUsageTopItem(**row) for row in items])
 
 
 @router.get(
     "/api-keys/{key_id}/usage", response_model=ApiKeyUsageSummary,
-    responses={404: {"description": "No visible key uniquely matches this identifier."}},
+    responses={
+        404: {"description": "No visible key uniquely matches this identifier."},
+        503: {"description": "API key usage unavailable."},
+    },
 )
 async def admin_get_api_key_usage(
     key_id: str,
@@ -233,14 +229,19 @@ async def admin_get_api_key_usage(
     db: Any = Depends(get_db_read_transaction),
 ) -> ApiKeyUsageSummary:
     """Return attribution for a registered key in the operator's readable scope."""
-    visible = await api_key_inventory_repo.can_read_key_usage(
-        db, is_postgres=await _get_is_pg_fn()(), key_id=key_id, actor_user_id=principal.user_id,
-        platform_admin=admin_scope_service.is_platform_admin(principal),
-    )
-    if not visible:
-        raise HTTPException(status_code=404, detail="API key not found")
-    data = await asyncio.to_thread(svc_get_api_key_usage, key_id)
-    return ApiKeyUsageSummary(**data)
+    is_postgres = await _get_is_pg_fn()()
+    try:
+        owner = await api_key_inventory_repo.resolve_key_usage_owner(
+            db, is_postgres=is_postgres, key_id=key_id, actor_user_id=principal.user_id,
+            platform_admin=admin_scope_service.is_platform_admin(principal),
+        )
+        if owner is None:
+            raise HTTPException(status_code=404, detail="API key not found")
+        row_id, owner_id = owner
+        data = await api_key_inventory_repo.key_usage(db, is_postgres=is_postgres, key_id=row_id, owner_id=owner_id)
+    except _USAGE_READ_ERRORS as exc:
+        raise HTTPException(status_code=503, detail="API key usage unavailable") from exc
+    return ApiKeyUsageSummary(key_id=key_id, **data)
 
 
 @router.delete("/users/{user_id}/virtual-keys/{key_id}", response_model=MessageResponse)

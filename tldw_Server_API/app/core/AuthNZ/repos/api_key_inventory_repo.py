@@ -34,12 +34,12 @@ async def page_usage(conn: Any, *, is_postgres: bool, key_ids: list[int]) -> lis
         )
 
 
-async def can_read_key_usage(
+async def resolve_key_usage_owner(
     conn: Any, *, is_postgres: bool, key_id: str, actor_user_id: int | None, platform_admin: bool,
-) -> bool:
+) -> tuple[int, int] | None:
     """Resolve a registered identifier and its active owner scope in one metadata-only read."""
     if "\x00" in key_id:
-        return False
+        return None
     # Keep both indexed lookup paths. Embedded identifiers can also contain only digits.
     row_id = None
     if len(key_id) <= 19 and key_id.isascii() and key_id.isdecimal():
@@ -48,7 +48,7 @@ async def can_read_key_usage(
             row_id = number
     rows = await fetch_all(
         conn, is_postgres, """
-        SELECT (? OR EXISTS (
+        SELECT k.id, k.user_id, (? OR EXISTS (
             SELECT 1 FROM org_members actor
             JOIN org_members target ON target.org_id = actor.org_id
             WHERE actor.user_id = ? AND actor.status = 'active'
@@ -58,10 +58,95 @@ async def can_read_key_usage(
         WHERE k.id = CAST(? AS BIGINT) OR k.key_id = ?
         LIMIT 2
         """,
-        [platform_admin, actor_user_id, row_id, key_id], ("visible",),
+        [platform_admin, actor_user_id, row_id, key_id], ("id", "user_id", "visible"),
     )
     # A legacy embedded identifier that aliases another row's numeric ID has no unique owner.
-    return len(rows) == 1 and bool(rows[0]["visible"])
+    if len(rows) != 1 or not rows[0]["visible"]:
+        return None
+    return rows[0]["id"], rows[0]["user_id"]
+
+
+def _utc_timestamp(stamp: datetime | str) -> str:
+    """The usage writers persist UTC, including on timestamp-without-time-zone columns."""
+    parsed = datetime.fromisoformat(stamp) if isinstance(stamp, str) else stamp
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
+async def top_key_usage(conn: Any, *, is_postgres: bool, limit: int) -> list[dict[str, Any]]:
+    """Rank retained usage, counting HTTP requests independently of provider calls."""
+    rows = await fetch_all(
+        conn, is_postgres, """
+        WITH totals AS (
+            SELECT key_id, user_id, COUNT(*) AS requests, 0 AS tokens,
+                   0 AS cost, MAX(ts) AS last_used
+            FROM usage_log WHERE key_id IS NOT NULL
+            GROUP BY key_id, user_id
+            UNION ALL
+            SELECT key_id, user_id, 0, SUM(COALESCE(total_tokens, 0)),
+                   CASE WHEN COUNT(total_cost_usd) = COUNT(*) THEN SUM(total_cost_usd) END, MAX(ts)
+            FROM llm_usage_log WHERE key_id IS NOT NULL
+            GROUP BY key_id, user_id
+        )
+        SELECT k.id AS key_id, SUM(t.requests) AS request_count, SUM(t.tokens) AS total_tokens,
+               CASE WHEN COUNT(t.cost) = COUNT(*) THEN SUM(t.cost) END AS estimated_cost_usd,
+               MAX(t.last_used) AS last_used_at
+        FROM totals t
+        JOIN api_keys k ON k.id = t.key_id AND k.user_id = t.user_id
+        JOIN users u ON u.id = k.user_id
+        GROUP BY k.id ORDER BY total_tokens DESC, k.id LIMIT ?
+        """,
+        [limit], ("key_id", "request_count", "total_tokens", "estimated_cost_usd", "last_used_at"),
+    )
+    for row in rows:
+        row["key_id"] = str(row["key_id"])
+        row["last_used_at"] = _utc_timestamp(row["last_used_at"])
+    return rows
+
+
+async def key_usage(conn: Any, *, is_postgres: bool, key_id: int, owner_id: int) -> dict[str, Any]:
+    """Compute retained totals before limiting snapshots to the latest 90 active UTC dates."""
+    rows = await fetch_all(
+        conn, is_postgres, """
+        WITH events AS (
+            SELECT ts, 1 AS requests, 0 AS prompt, 0 AS completion, 0 AS tokens, 0 AS cost
+            FROM usage_log WHERE key_id = ? AND user_id = ?
+            UNION ALL
+            SELECT ts, 0, COALESCE(prompt_tokens, 0), COALESCE(completion_tokens, 0),
+                   COALESCE(total_tokens, 0), total_cost_usd
+            FROM llm_usage_log WHERE key_id = ? AND user_id = ?
+        ), daily AS (
+            SELECT DATE(ts) AS day, SUM(requests) AS requests, SUM(prompt) AS prompt,
+                   SUM(completion) AS completion, SUM(tokens) AS tokens, MAX(ts) AS last_used,
+                   CASE WHEN COUNT(cost) = COUNT(*) THEN SUM(cost) END AS cost
+            FROM events GROUP BY DATE(ts)
+        )
+        SELECT day, requests, tokens, cost, last_used,
+               SUM(requests) OVER () AS request_count, SUM(tokens) OVER () AS total_tokens,
+               SUM(prompt) OVER () AS prompt_tokens, SUM(completion) OVER () AS completion_tokens,
+               CASE WHEN COUNT(cost) OVER () = COUNT(*) OVER () THEN SUM(cost) OVER () END AS estimated_cost_usd
+        FROM daily ORDER BY day DESC LIMIT 90
+        """,
+        [key_id, owner_id, key_id, owner_id],
+        ("day", "requests", "tokens", "cost", "last_used", "request_count", "total_tokens",
+         "prompt_tokens", "completion_tokens", "estimated_cost_usd"),
+    )
+    if not rows:
+        return {}
+    latest = rows[0]
+    return {
+        "request_count": latest["request_count"],
+        "total_tokens": latest["total_tokens"],
+        "prompt_tokens": latest["prompt_tokens"],
+        "completion_tokens": latest["completion_tokens"],
+        "estimated_cost_usd": latest["estimated_cost_usd"],
+        "last_used_at": _utc_timestamp(latest["last_used"]),
+        "daily_snapshots": [
+            {"date": str(row["day"]), "requests": row["requests"], "tokens": row["tokens"], "cost_usd": row["cost"]}
+            for row in reversed(rows)
+        ],
+    }
 
 
 async def inventory_page(conn: Any, *, is_postgres: bool, org_ids: list[int] | None, owner_id: int | None,
