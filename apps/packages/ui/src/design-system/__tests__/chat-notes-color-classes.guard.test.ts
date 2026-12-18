@@ -403,6 +403,25 @@ it("checks shorthand style properties without confusing CSS values and utility c
   ])
 })
 
+it("checks conditional control styles without applying the scale to nested icons", () => {
+  const source = [
+    'const view = <>',
+    '<button className="[@media(pointer:coarse)]:min-h-9 [@media(pointer:coarse)]:[&_svg]:size-4" />',
+    '<input className="md:[@supports(display:grid)]:!h-[30px] [@media(hover:hover)]:rounded-md" />',
+    '<textarea className="[@container(min-width:24rem)]:[border-radius:6px] min-h-9" />',
+    '<button className="[@media(pointer:coarse)]:min-h-11 [@media(hover:hover)]:rounded-lg" />',
+    '<button className="[@media(hover:hover){&>svg}]:size-4 [@media(hover:hover)]:before:rounded-full" />',
+    '</>'
+  ].join("\n")
+  const file = "packages/ui/src/fixture.tsx"
+  expect(collectCandidates(source, file).scaleViolations.sort()).toEqual([
+    file + ":2 [@media(pointer:coarse)]:min-h-9",
+    file + ":3 md:[@supports(display:grid)]:!h-[30px]",
+    file + ":3 rounded-md",
+    file + ":4 [@container(min-width:24rem)]:[border-radius:6px]"
+  ])
+})
+
 it("checks explicit compact heights against the same scale as spacing utilities", () => {
   const source = [
     'const action = "min-h-[26px]"',

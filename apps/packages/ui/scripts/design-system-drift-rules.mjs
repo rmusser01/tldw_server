@@ -104,6 +104,12 @@ export function controlHeightPx(value) {
   return fixedLengthPx(value) ?? utilityHeightPx(base)
 }
 
+function targetsControlRoot({ value }) {
+  // A standalone at-rule keeps the utility on the control unless it wraps a selector.
+  if (value.startsWith("[")) return /^\[@[^{}&]+\]$/.test(value)
+  return !/^(?:\*|before$|after$|file$)/.test(value)
+}
+
 function isNamedColor(value) {
   if (!namedColors.has(value)) {
     colorProbe.color = ""
@@ -317,8 +323,7 @@ export function analyzeDriftSource({ path, source, authority, onUtility }) {
       const offset = offsetAt(part.start)
       const variants = split(raw, /:/)
       const base = variants.at(-1)?.value.replace(/^!|!$/g, "") ?? ""
-      const control = Boolean(controlContext) &&
-        !variants.slice(0, -1).some(part => /^(?:\[|\*|before$|after$|file$)/.test(part.value))
+      const control = Boolean(controlContext) && variants.slice(0, -1).every(targetsControlRoot)
       onUtility?.(base, location(offset).line, control, parts, raw.slice(0, variants.at(-1)?.start ?? 0))
       if (control && controlContext === "single") checkControlHeight(utilityHeightPx(base), raw, offset, owner)
       if (layoutUtility.test(base)) {
