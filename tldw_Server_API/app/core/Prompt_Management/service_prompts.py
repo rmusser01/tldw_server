@@ -81,7 +81,7 @@ ANSWER_QUALIFICATIONS = (
     "Retain the exact comparison metric. Mentioning another quantity nearby does not compare it. "
     "Preserve the words 'aimed at' or 'intended to' in prose and evidence. An expansion of a "
     "program establishes its growth. The goal may remain unmet. Cite outcomes separately. "
-    "Keep office initials exactly as written. Do not expand them from memory or transfer a director's "
+    "If using office initials, keep them exactly as written. Do not expand them from memory or transfer a director's "
     "duties to a similar office. "
     "Keep the source's conditional wording. Do not turn 'if' or 'provided' into 'only if'. "
     "For numbered provisions, cite the complete provision including the end of the sentence. "
@@ -93,6 +93,10 @@ ANSWER_QUALIFICATIONS = (
 
 FOCUSED_QA_COVERAGE = (
     "Answer in question order. Include only points needed to answer the question. "
+    "Prefer the passage that states the answer directly. Among equally direct passages use the first "
+    "in source order. Keep additional passages needed for context or disagreement. "
+    "An organization and its members have distinct powers. Keep the exact actor allowed to act. "
+    "Retain verbs such as 'attempts' or 'should' without implying success. "
     "Plan one row per actor and requested issue. Distinguish the speaker, decision maker and implementer. "
     "Name each responsible actor in the answer itself. Excluding an actor never names a replacement. "
     "Bind one verb and its own object to its actor, population, condition and source ID. "

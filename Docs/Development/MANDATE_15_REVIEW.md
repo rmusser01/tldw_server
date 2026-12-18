@@ -76,3 +76,15 @@ Run the offline tests with the project environment active.
 ```bash
 python -m pytest -q tldw_Server_API/tests/Evaluations/test_paired_context_and_scope.py
 ```
+
+## Check usability across two full passes
+
+Use a new output directory per model and pass. Use the same model settings, verifier, PDF, index, retrieval settings and questions for both passes. Keep every first attempt, including unavailable or malformed answers. For each directory, generate a review packet with `paired_pdf_review`, copy the grades object into a separate file and review the exact returned answer and passages before comparing totals. Keep model order hidden during review when possible.
+
+```bash
+python -m Helper_Scripts.Evals.qa_stability first repeat --grades first-grades.json repeat-grades.json
+```
+
+The two grade files must match their respective recorded fingerprints and cover the same full panel. The command rejects changed inputs and reused attempts. The `usability` lists report which answers passed both reviews, lost usability, gained it, or failed both. Count losses even when gains offset them. A loss, incomplete verification or change in approval produces a nonzero exit. The existing ungraded form still works for a planned subset. Report wording and inline citation changes separately from changes to the meaning of an answer.
+
+In a short brief, check that each qualification stays with the person, action or group it restricts. A body that acts on behalf of its members can have different authority from the members themselves. A plain-language request also requires readable prose without unexplained shorthand. Check these points against the original even when every automatic finding passes.

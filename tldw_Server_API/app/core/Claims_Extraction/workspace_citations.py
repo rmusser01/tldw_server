@@ -155,6 +155,10 @@ def _continuation_hints(evidence: dict[str, Any]) -> str:
 
 _ANSWER_CUES = (
     *SOURCE_RELATIONSHIPS,
+    (re.compile(r"\b(?:allow(?:s|ed|ing)?|permit(?:s|ted|ting)?|authori[sz](?:e[sd]?|ing))\s+"
+                r"[^.!?;\n]{1,120}?\s+to\s+[a-z]", re.I),
+     "Keep the exact person or authorized group between the permission verb and the action, "
+     "including eligibility. Do not substitute beneficiaries or individual members."),
     (re.compile(r"\b(?:ability|capacity|inability)\s+to\b", re.I),
      "Keep the exact ability and what it enables. A change in capacity does not prove a change in results."),
     (re.compile(r"\b[A-Z]{2,8} [Dd]irector\b"),

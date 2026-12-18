@@ -71,6 +71,24 @@ def draft_identity(submitted: dict) -> str:
     return _fingerprint([submitted["text"], evidence])
 
 
+def compare_usability(
+    first_rows: list[dict], first_grades: dict, repeat_rows: list[dict], repeat_grades: dict,
+) -> dict[str, list[str]]:
+    """Count paired review transitions without substituting a repeat for a first answer."""
+    from Helper_Scripts.Evals.paired_pdf_review import compare_grades
+
+    compare_grades(first_rows, first_grades)
+    compare_grades(repeat_rows, repeat_grades)
+    if first_grades.keys() != repeat_grades.keys():
+        raise ValueError("Both reviews must cover the same cases")
+    labels = {"11": "both", "10": "lost", "01": "gained", "00": "neither"}
+    result: dict[str, list[str]] = {label: [] for label in labels.values()}
+    for case in sorted(first_grades):
+        pair = first_grades[case]["score"][-1] + repeat_grades[case]["score"][-1]
+        result[labels[pair]].append(case)
+    return result
+
+
 def observations(root: Path) -> Observations:
     """Read verified model receipts and hash the full prompt including canonical passage order."""
     manifest, cases, _, records = _load(root)
@@ -115,10 +133,22 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("first", type=Path)
     parser.add_argument("repeat", type=Path)
+    parser.add_argument("--grades", type=Path, nargs=2, metavar=("FIRST", "REPEAT"),
+                        help="Compare two complete paired_pdf_review grade files on matched inputs")
     args = parser.parse_args()
     result = compare(observations(args.first.resolve()), observations(args.repeat.resolve()))
+    if args.grades:
+        from Helper_Scripts.Evals.paired_pdf_review import review_rows
+
+        if result["different_input"]:
+            parser.error("Cannot compare usability on different generation inputs")
+        result["usability"] = compare_usability(
+            review_rows(args.first.resolve()), _read_json(args.grades[0]),
+            review_rows(args.repeat.resolve()), _read_json(args.grades[1]),
+        )
     print(json.dumps(result, indent=2))
-    return int(result["agreement"] != 1 or bool(result["different_input"] or result["incomplete"]))
+    return int(result["agreement"] != 1 or bool(result["different_input"] or result["incomplete"])
+               or bool(result.get("usability", {}).get("lost")))
 
 
 if __name__ == "__main__":

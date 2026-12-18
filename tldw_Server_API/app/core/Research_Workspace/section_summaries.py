@@ -198,10 +198,10 @@ def build_section_overview_instruction(artifact_type: str, summary_instruction: 
             "Keep each explicitly requested topic, then choose only the central points. "
             "Do not repeat the chapter brief point by point. "
         )
-        if bounds := requested_word_range(summary_instruction):
-            length += brief_plan(bounds)
-        else:
+        bounds = requested_word_range(summary_instruction)
+        if not bounds:
             length += "Unless a different length is requested, use 120–200 words in total. "
+        length += brief_plan(bounds, instruction=summary_instruction)
     return (
         ("Compare positions, agreements and disagreements" if artifact_type == "compare_sources" else "Synthesize the completed selected sections")
         + ". " + summary_instruction
@@ -302,18 +302,22 @@ def build_section_extraction_prompt(
             f"The summary field alone must contain {low}–{high} words of prose. Please aim for {(low + high) // 2}. "
             "Exclude citations, list numbers and the evidence array from the count. Count before returning "
             "and revise within the range using supported details only. Keep evidence claims concise. "
-            + brief_plan(budget)
         )
     # A focused question needs a small set of evidenced answers. Chapter extraction
     # also covers unrelated points and references, which can distract a QA response.
     if focused_qa:
+        plan = brief_plan(budget, instruction=instruction)
+        length += plan
+        draft = "Draft a complete answer at the requested length" if budget or plan else "Draft the shortest complete answer"
         task = (
             'Return valid JSON only: {"evidence":[{"claim":"one assertion",'
             '"source_span_ids":["P1"]}],'
             '"summary":"One assertion [P1]."}\n'
-            "Draft the shortest complete answer as evidence rows first. Each row is one standalone "
+            f"{draft} as evidence rows first. Each row is one standalone "
             "answer sentence including the responsible actor and any necessary qualification. "
-            "In the summary reuse the same factual wording and IDs from those rows. "
+            "Write the claim without citation labels and put its IDs in source_span_ids. "
+            "In the summary reuse the same factual wording and IDs from those rows in the same order. "
+            "Do not merge rows or introduce a new paraphrase. "
             "Cite every summary sentence, including limitations. Use separate bracketed IDs "
             "before the final punctuation. Copy exact IDs, never ranges. "
             "Use verified headings only to identify contributors. Never infer a position from a title. "

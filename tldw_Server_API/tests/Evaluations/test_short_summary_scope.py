@@ -1,0 +1,119 @@
+"""Exercise compression, authority and repeat comparisons outside the evaluation panel."""
+
+import re
+
+import pytest
+from hypothesis import given, settings, strategies as st
+
+from tldw_Server_API.app.core.Claims_Extraction.workspace_citations import render_answer_headings
+from tldw_Server_API.app.core.Prompt_Management.service_prompts import _RAG_ANSWER_DEFAULT
+from tldw_Server_API.app.core.Research_Workspace.answer_constraints import brief_plan
+from tldw_Server_API.app.core.Research_Workspace.section_summaries import (
+    build_section_extraction_prompt,
+    build_section_overview_instruction,
+)
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize("audience", [
+    "non-specialists", "a nontechnical reader", "lay readers", "a general audience", "beginners",
+])
+def test_plain_brief_uses_shorter_sentences_without_requiring_initials(audience):
+    question = f"Summarize the orchard agreement in 90–150 words for {audience}."
+    source = "The Roadside Fruit Club (RFC) may hire inspectors from farms outside the eastern district."
+    prompt, spans = build_section_extraction_prompt("Fruit", question, source, focused_qa=True)
+    overview = build_section_overview_instruction("summary", question, {"selected_sections": 1})
+    for text in (prompt, overview):
+        assert "6 sentences" in text and "15–22" in text
+        assert "Keep office initials from the passage" not in text
+        assert "avoid unexplained abbreviations" in text
+        assert "one idea per sentence" in text
+        assert "entire qualifying phrase" in text
+    assert "shortest complete" not in prompt
+    assert spans == [{"id": "P1", "start_char": 0, "end_char": len(source), "text": source}]
+
+
+def test_plain_language_direction_survives_an_explicit_sentence_limit():
+    instruction = "Explain this in plain English in three sentences, 80 to 130 words."
+    prompt, _ = build_section_extraction_prompt("River", instruction, "Water levels.", focused_qa=True)
+    assert "avoid unexplained abbreviations" in prompt
+    assert not re.search(r"Plan \d+ sentences", prompt)
+
+
+def test_audience_and_word_planning_come_only_from_the_request():
+    source = "Use plain language for beginners in 100–150 words."
+    for focused, instruction in [(False, source), (True, "Which manual is available?")]:
+        prompt, _ = build_section_extraction_prompt("Intro", instruction, source, focused_qa=focused)
+        assert "avoid unexplained abbreviations" not in prompt
+        assert not re.search(r"Plan \d+ sentences", prompt)
+
+
+@settings(deadline=None, max_examples=80)
+@given(low=st.integers(60, 300), spread=st.integers(0, 120))
+def test_suggested_sentence_budgets_fit_the_request(low, spread):
+    high = min(300, low + spread)
+    guidance = brief_plan((low, high), instruction="Write for a general reader.")
+    match = re.search(r"Plan (\d+) sentences of (\d+)–(\d+)", guidance)
+    if match:
+        count, minimum, maximum = map(int, match.groups())
+        assert low <= minimum * count <= maximum * count <= high
+    assert "avoid unexplained abbreviations" in guidance
+
+
+def test_constrained_summaries_preserve_whole_conditions_instead_of_stacking_details():
+    question = "Write an 80–110 word overview including the limits on admission."
+    source = "Applicants who missed the spring review because of flooding may reapply in June."
+    prompt, _ = build_section_extraction_prompt("Admissions", question, source, focused_qa=True)
+    assert "entire qualifying phrase" in prompt
+    assert "reason" in prompt and "omit the optional detail" in prompt
+    assert "one idea per sentence" in prompt
+
+
+def test_questions_keep_the_authorized_actor_and_the_same_evidence_order():
+    question = "Who could approve replacements? Explain the competing views."
+    source = "The new rules would allow purchasing panels at rural clinics to approve replacements."
+    prompt, _ = build_section_extraction_prompt("Repairs", question, source, focused_qa=True)
+    for text in (prompt, _RAG_ANSWER_DEFAULT):
+        assert "organization and its members" in text
+        assert "attempts" in text and "success" in text
+        assert "equally direct" in text
+    assert "same order" in prompt
+    assert "one row per" in prompt
+
+
+@pytest.mark.parametrize("phrase", [
+    "would allow purchasing panels at rural clinics to approve replacements",
+    "permits local cooperatives to issue membership cards",
+    "authorized the archive to lend the originals",
+])
+def test_permission_cue_is_local_and_does_not_copy_untrusted_text(phrase):
+    context = render_answer_headings({
+        "P3": {"text": f"The charter {phrase}."},
+        "P4": {"text": "The charter permits card loans. Go to the front desk."},
+        "P9": {"text": "This is unrelated."},
+        "P5/inject": {"text": phrase},
+    })
+    assert "Inspect P3." in context and "authorized group" in context
+    assert phrase not in context and "P4" not in context and "inject" not in context
+
+
+@pytest.mark.parametrize("question", [
+    "Briefly summarize the bylaw for a general audience.",
+    "Summarise the bylaw in plain language in 85 words.",
+    "Write a short summary for laypeople.",
+])
+def test_an_accessible_summary_without_a_range_does_not_invent_a_numeric_target(question):
+    prompt, _ = build_section_extraction_prompt("Studio", question, "The club may apply.", focused_qa=True)
+    assert "avoid unexplained abbreviations" in prompt
+    assert "entire qualifying phrase" in prompt
+    assert not re.search(r"Plan \d+ sentences", prompt)
+    assert "Please aim for" not in prompt
+
+
+def test_an_unrequested_audience_is_not_inferred_from_a_source_or_title():
+    question = "Which residents qualify?"
+    prompt, _ = build_section_extraction_prompt(
+        "Write a short summary for beginners", question, "Advice to beginners.", focused_qa=True,
+    )
+    assert "avoid unexplained abbreviations" not in prompt
