@@ -9,6 +9,17 @@ import {
 import { forceConnected, waitForConnectionStore } from './utils/connection'
 import { launchWithBuiltExtension } from './utils/extension-build'
 
+type RejectedDraft = { content: string; key: string | null }
+type ChatWindow = typeof window & {
+  __tldw_useStoreMessageOption: {
+    getState(): {
+      chatDraftRevision: number
+      messages: { message: string }[]
+      setMessages(messages: { id: string; role: 'user'; isBot: false; name: string; message: string; sources: [] }[]): void
+    }
+  }
+}
+
 const NOTE_ID = 'extension-source-note'
 const NOW = '2026-08-28T12:00:00Z'
 const SOURCE_FINGERPRINT = `sha256:${'a'.repeat(64)}`
@@ -43,7 +54,7 @@ const installNotesGraphMocks = async (
         let semanticConverted = false
         const suggestionRequests: SuggestionRequest[] = []
         const apiRequests: string[] = []
-        const rejectedDrafts: string[] = []
+        const rejectedDrafts: RejectedDraft[] = []
         Object.assign(globalThis, { __rejectedNoteDrafts: rejectedDrafts })
         const semanticGraphUrls: string[] = []
         let graphRequests = 0
@@ -438,7 +449,8 @@ const installNotesGraphMocks = async (
           if (path === '/api/v1/notes' || path === '/api/v1/notes/') {
             if (constants.rejectCreate && method === 'POST') {
               const body = typeof init?.body === 'string' ? JSON.parse(init.body) : await request?.clone().json()
-              rejectedDrafts.push(body?.content)
+              const headers = new Headers(init?.headers ?? request?.headers)
+              rejectedDrafts.push({ content: body?.content, key: headers.get('Idempotency-Key') })
               return Response.json({ detail: 'Read only' }, { status: 403 })
             }
             return ok({
@@ -743,10 +755,12 @@ test.describe('Notes workspace UX', () => {
       await page.keyboard.press('Enter')
       const dialog = page.getByRole('dialog', { name: 'Your latest edits are not saved' })
       await expect(dialog).toBeVisible()
-      const rejectedDrafts = await worker.evaluate(() =>
-        (globalThis as typeof globalThis & { __rejectedNoteDrafts: string[] }).__rejectedNoteDrafts
+      const rejectedDrafts = () => worker.evaluate(() =>
+        (globalThis as typeof globalThis & { __rejectedNoteDrafts: RejectedDraft[] }).__rejectedNoteDrafts
       )
-      expect(rejectedDrafts).toContain('Keep this extension draft')
+      const [original] = await rejectedDrafts()
+      expect(original.content).toBe('Keep this extension draft')
+      expect(original.key).toMatch(UUID)
       await dialog.getByRole('button', { name: 'Stay on this note' }).press('Enter')
       await expect(dialog).toBeHidden()
       await expect(page).toHaveURL(/#\/notes$/)
@@ -754,6 +768,48 @@ test.describe('Notes workspace UX', () => {
       await page.keyboard.press('End')
       await page.keyboard.type('!')
       await expect(editor).toHaveValue('Keep this extension draft!')
+
+      const revision = await page.evaluate(() => {
+        const chat = (window as ChatWindow).__tldw_useStoreMessageOption.getState()
+        chat.setMessages([
+          { id: 'prior', role: 'user', isBot: false, name: 'You', message: 'Keep this conversation', sources: [] }
+        ])
+        return chat.chatDraftRevision
+      })
+      const conversation = () => page.evaluate(() => {
+        const chat = (window as ChatWindow).__tldw_useStoreMessageOption.getState()
+        return { revision: chat.chatDraftRevision, messages: chat.messages.map(turn => turn.message) }
+      })
+      const prior = { revision, messages: ['Keep this conversation'] }
+      const requestNewChat = async () => {
+        const attempts = (await rejectedDrafts()).length
+        expect(await conversation()).toEqual(prior)
+        await opener.press('Enter')
+        await trigger.press('ArrowUp')
+        await expect(items.last()).toHaveAccessibleName('New Chat')
+        await expect(items.last()).toBeFocused()
+        await page.keyboard.press('Enter')
+        await expect(dialog).toBeVisible()
+        // A 403 leaves the original create unresolved. Retry it without losing newer edits.
+        const retries = (await rejectedDrafts()).slice(attempts)
+        expect(retries.length).toBeGreaterThan(0)
+        for (const retry of retries) expect(retry).toEqual(original)
+        await expect(page).toHaveURL(/#\/notes$/)
+        expect(await conversation()).toEqual(prior)
+      }
+      await requestNewChat()
+      await dialog.getByRole('button', { name: 'Stay on this note' }).press('Enter')
+      await expect(dialog).toBeHidden()
+      await expect(editor).toBeFocused()
+      await expect(editor).toHaveValue('Keep this extension draft!')
+      await expect(page).toHaveURL(/#\/notes$/)
+      expect(await conversation()).toEqual(prior)
+
+      await requestNewChat()
+      await dialog.getByRole('button', { name: 'Discard changes', exact: true }).press('Enter')
+      await expect(page).toHaveURL(/#\/chat$/)
+      await expect(page.getByTestId('chat-input')).toBeEditable()
+      expect(await conversation()).toEqual({ revision: revision + 1, messages: [] })
     } finally {
       await context.close()
     }
