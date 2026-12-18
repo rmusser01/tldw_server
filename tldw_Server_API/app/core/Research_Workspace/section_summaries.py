@@ -30,7 +30,11 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
     ProviderCallCredentials,
 )
-from tldw_Server_API.app.core.Research_Workspace.answer_constraints import brief_plan, requested_word_range
+from tldw_Server_API.app.core.Research_Workspace.answer_constraints import (
+    brief_plan,
+    is_plain_brief,
+    requested_word_range,
+)
 from tldw_Server_API.app.core.Research_Workspace.research_workspace_outputs import (
     ResearchWorkspaceOutputSettings,
     ResearchWorkspaceSectionSelection,
@@ -316,6 +320,19 @@ def build_section_extraction_prompt(
         plan = brief_plan(budget, instruction=instruction)
         length += plan
         draft = "Draft a complete answer at the requested length" if budget or plan else "Draft the answer"
+        # An exhaustive actor-by-actor inventory crowds out explanations in a short brief.
+        coverage = FOCUSED_QA_COVERAGE + ANSWER_QUALIFICATIONS
+        if is_plain_brief(instruction, budget):
+            coverage = (
+                "Read all passages. Select the central ideas that directly answer the request. "
+                "Distinguish proposals from current practice and each speaker's position from "
+                "other views. Explain the reason for each idea and what it would mean in practice. "
+                "Use only details stated in the evidence. Keep each duty with its exact actor, "
+                "affected group, conditions and limits. An intention alone cannot prove a result. "
+                "Cite the passage naming the subject together with any continuation. "
+                "If a detail depends on jargon or cannot be explained accurately in the space, "
+                "leave it out unless requested. "
+            )
         task = (
             'Return valid JSON only: {"evidence":[{"claim":"one assertion",'
             '"source_span_ids":["P1"]}],'
@@ -328,7 +345,7 @@ def build_section_extraction_prompt(
             "Cite every summary sentence, including limitations. Use separate bracketed IDs "
             "before the final punctuation. Copy exact IDs, never ranges. "
             "Use verified headings only to identify contributors. Never infer a position from a title. "
-            + FOCUSED_QA_COVERAGE + ANSWER_QUALIFICATIONS
+            + coverage
         )
         if re.search(r"\b(?:compare|contrast|agree|disagree|agreement|difference|differ|alternative)\b"
                      r"|(?:^|:\s*|\band\s+)(?:do|does|did|is|are|can|has|have)\b", instruction, re.I):

@@ -7,6 +7,14 @@ _PLAIN_LANGUAGE = re.compile(
     r"\b(?:non[- ]?(?:specialists?|experts?|technical)|lay(?:people|persons?| readers?| audience)|"
     r"general (?:audience|readers?|public)|beginners?|plain (?:english|language))\b", re.I,
 )
+_BRIEF = re.compile(r"\b(?:summari[sz]e|summary|brief|overview)\b", re.I)
+
+
+def is_plain_brief(instruction: str, bounds: tuple[int, int] | None) -> bool:
+    """Use the general-reader outline only for a requested short summary."""
+    return (bounds is None or bounds[1] <= 300) and bool(
+        _PLAIN_LANGUAGE.search(instruction) and _BRIEF.search(instruction)
+    )
 
 
 def requested_word_range(instruction: str) -> tuple[int, int] | None:
@@ -27,10 +35,8 @@ def prose_words(summary: str) -> int:
 def brief_plan(bounds: tuple[int, int] | None, *, instruction: str = "") -> str:
     """Choose a feasible sentence budget and preserve conditions even in a tight brief."""
     plain = bool(_PLAIN_LANGUAGE.search(instruction))
-    if bounds is None:
-        if not plain or not re.search(r"\b(?:summari[sz]e|summary|brief|overview)\b", instruction, re.I):
-            return ""
-    elif bounds[1] > 300:
+    outline = is_plain_brief(instruction, bounds)
+    if (bounds is None and not outline) or (bounds and bounds[1] > 300):
         return ""
     guidance = (
         "Build the brief around the central points. Use one idea per sentence. Explain each point, "
@@ -45,6 +51,17 @@ def brief_plan(bounds: tuple[int, int] | None, *, instruction: str = "") -> str:
             "For a general reader, avoid unexplained abbreviations. Use the source's full name or "
             "a clear role instead. Skip peripheral examples, technical lists and metaphors unless "
             "requested. Keep relationships in full words, including both sides of a boundary. "
+        )
+    if outline:
+        guidance += (
+            "Outline one block per requested point. Divide the sentences among those blocks, "
+            "reserving room for any requested qualification. Stay with those points until the end. "
+            "Use spare words to explain why a point matters, without introducing a new topic. "
+            "Name the contributor once when clear. Use familiar words and remove unexplained initials. "
+            "Keep the whole noun phrase that defines a subgroup or a relationship, even if another "
+            "detail must go. Avoid invented compound labels that can change which noun a phrase "
+            "modifies. Check each sentence against "
+            "its own cited text, then check the total prose length. "
         )
     if bounds is None or bounds[0] < 60 or re.search(r"\bsentences?\b", instruction, re.I):
         return guidance

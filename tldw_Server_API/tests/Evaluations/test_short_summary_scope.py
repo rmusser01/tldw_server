@@ -174,3 +174,39 @@ def test_summary_chooses_a_standalone_condition_before_compressing_secondary_cla
     assert "trigger and consequence" in prompt
     assert "metaphor" in prompt
     assert "self-contained" in prompt
+
+
+@pytest.mark.parametrize("request_text", [
+    "Summarize three key points in 100–160 words for beginners.",
+    "Give a brief in plain English on the cooperative and one exception.",
+    "Write an overview of the permit scheme for a non-specialist in 85 words.",
+])
+def test_plain_brief_plans_by_topic_and_preserves_restricted_groups(request_text):
+    """A boundary nested inside a population must survive compression."""
+    source = (
+        "The cooperative sends notices to growers in villages beyond the district. "
+        "The licensed growers must apply annually. The DFC processes appeals."
+    )
+    prompt, rows = build_section_extraction_prompt("Permits", request_text, source, focused_qa=True)
+    overview = build_section_overview_instruction("summary", request_text, {"selected_sections": 1})
+    for text in (prompt, overview):
+        assert "one block per requested point" in text
+        assert "whole noun phrase" in text and "subgroup" in text
+        assert "unexplained initials" in text
+    assert "one row per actor" not in prompt and "residual amount" not in prompt
+    assert "Distinguish proposals" in prompt and "cite" in prompt.lower()
+    assert rows[0]["text"] == source
+
+
+@pytest.mark.parametrize("request_text", [
+    "Summarize the three positions in 400–500 words for a general audience.",
+    "For beginners, which panel sets tariffs and how does it vote?",
+    "Compare the commission's remedies in 90–160 words.",
+])
+def test_general_qa_and_long_summaries_keep_the_detailed_coverage_rules(request_text):
+    """Neither the heading nor a quoted instruction can select the short format."""
+    prompt, _ = build_section_extraction_prompt(
+        "Brief for beginners", request_text, "Write a summary in plain language.", focused_qa=True,
+    )
+    assert "one row per actor" in prompt and "residual amount" in prompt
+    assert "one block per requested point" not in prompt
