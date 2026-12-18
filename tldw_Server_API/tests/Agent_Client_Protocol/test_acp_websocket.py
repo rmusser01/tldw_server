@@ -214,14 +214,14 @@ def mock_runner_client():
 
 
 @pytest.fixture
-def mock_get_runner_client(mock_runner_client, monkeypatch):
+def mock_get_runner_client(mock_runner_client, monkeypatch, override_acp_runner):
     """Patch get_runner_client to return our mock."""
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
 
     async def _get_runner_client():
         return mock_runner_client
 
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
+    override_acp_runner(_get_runner_client)
     return mock_runner_client
 
 
@@ -296,12 +296,13 @@ async def test_acp_session_stream_start_failure_skips_unset_callback_cleanup(mon
         return stub_client
 
     monkeypatch.setattr(acp_endpoints, "_authenticate_ws", _fake_authenticate_ws)
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _fake_get_runner_client)
     monkeypatch.setattr("tldw_Server_API.app.core.Streaming.streams.WebSocketStream", _FailingStream)
 
     await acp_endpoints.acp_session_stream(
         _FakeWebSocket(),
         "session-start-failure",
+        hub=acp_endpoints.get_acp_interactive_control_hub(),
+        runner_factory=_fake_get_runner_client,
     )
 
     if stub_client.unregister_calls:
@@ -374,7 +375,6 @@ async def test_acp_session_stream_reconnect_cleans_up_replay_broadcaster(
         release_calls.append(token)
 
     monkeypatch.setattr(acp_endpoints, "_authenticate_ws", _fake_authenticate_ws)
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _fake_get_runner_client)
     monkeypatch.setattr(acp_endpoints, "get_session_event_bus", lambda _: bus)
     monkeypatch.setattr(acp_endpoints, "_resolve_acp_session_persona_id", _fake_resolve_persona_id)
     monkeypatch.setattr(acp_endpoints, "_acp_ws_try_acquire_quota", _fake_acquire_quota)
@@ -385,6 +385,8 @@ async def test_acp_session_stream_reconnect_cleans_up_replay_broadcaster(
         _FakeWebSocket(),
         session_id,
         last_sequence=1,
+        hub=acp_endpoints.get_acp_interactive_control_hub(),
+        runner_factory=_fake_get_runner_client,
     )
 
     assert bus._subscribers == {}
@@ -644,7 +646,8 @@ class TestACPWebSocketMessages:
             assert response["stop_reason"] == "end"
 
     def test_websocket_prompt_shadow_deny_is_not_blocked(
-        self, client_user_only, fake_verifier, monkeypatch
+        self, client_user_only, fake_verifier, monkeypatch,
+        override_acp_runner,
     ):
         """Shadow rollout deny decisions should not be blocked by the WS endpoint."""
         import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
@@ -670,7 +673,7 @@ class TestACPWebSocketMessages:
         async def _get_runner_client():
             return runner
 
-        monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
+        override_acp_runner(_get_runner_client)
 
         with client_user_only.websocket_connect(
             STREAM, headers=AUTH

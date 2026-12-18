@@ -73,7 +73,7 @@ class StubRunnerClient:
 
 
 @pytest.fixture()
-def stub_runner_client(monkeypatch):
+def stub_runner_client(monkeypatch, override_acp_runner):
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
 
     stub = StubRunnerClient()
@@ -81,7 +81,7 @@ def stub_runner_client(monkeypatch):
     async def _get_runner_client():
         return stub
 
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
+    override_acp_runner(_get_runner_client)
     return stub
 
 
