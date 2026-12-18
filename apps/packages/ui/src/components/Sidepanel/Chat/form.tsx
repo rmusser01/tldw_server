@@ -112,7 +112,7 @@ import { PromptAssistComposerAction } from "@/components/Chat/composer/PromptAss
 import { ContextChips } from "@/components/Sidepanel/Chat/ContextChips"
 import { SlashCommandMenu } from "@/components/Sidepanel/Chat/SlashCommandMenu"
 import { MentionsMenu, type MentionMenuItem } from "@/components/Sidepanel/Chat/MentionsMenu"
-import { handleSuggestionKey, isComposerComposing, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
+import { handleSuggestionKey, isComposerComposing, leftSuggestionArea, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
 import {
   shouldEnableOptionalResource,
   useChatSurfaceCoordinatorStore
@@ -1654,6 +1654,7 @@ export const SidepanelForm = ({
     filteredSlashCommands,
     showSlashMenu,
     handleSlashKeyDown,
+    dismissSlashMenu,
     openSlashMenu,
     slashActiveIndex,
     setSlashActiveIndex,
@@ -1905,6 +1906,9 @@ export const SidepanelForm = ({
     return [...filteredStatic, ...tabItems]
   }, [filteredTabs, mentionQuery, staticMentionItems, tabMentionsEnabled])
 
+  const syncTabMention = (input: HTMLTextAreaElement) => {
+    if (tabMentionsEnabled) handleTextChange(input.value, input.selectionStart)
+  }
   const showMentionMenu = Boolean(mentionPosition) && tabMentionsEnabled
   const [mentionActiveIndex, setMentionActiveIndex] = useSuggestionSelection(
     mentionItems, showMentionMenu ? `${mentionPosition?.start}:${mentionQuery}` : null,
@@ -3783,23 +3787,16 @@ export const SidepanelForm = ({
                             }}
                             placeholder={debouncedPlaceholder || `${t("playground:composer.calmPlaceholder", "Write a message…")} (${composerShortcutHint(t, false)})`}
                             {...messageInputProps}
-                            onChange={(event) => {
+                            onBlur={event => {
+                              if (!leftSuggestionArea(event)) return
+                              if (showSlashMenu) dismissSlashMenu()
+                              if (showMentionMenu) closeMentions()
+                            }}
+                            onChange={event => {
                               messageInputProps.onChange(event)
-                              if (tabMentionsEnabled && textareaRef.current) {
-                                handleTextChange(
-                                  event.target.value,
-                                  textareaRef.current.selectionStart || 0
-                                )
-                              }
+                              syncTabMention(event.currentTarget)
                             }}
-                            onSelect={() => {
-                              if (tabMentionsEnabled && textareaRef.current) {
-                                handleTextChange(
-                                  textareaRef.current.value,
-                                  textareaRef.current.selectionStart || 0
-                                )
-                              }
-                            }}
+                            onSelect={event => syncTabMention(event.currentTarget)}
                           />
                         </div>
                       )}

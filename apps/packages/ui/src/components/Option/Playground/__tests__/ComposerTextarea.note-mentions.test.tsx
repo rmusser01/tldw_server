@@ -73,6 +73,7 @@ const props = (overrides: Record<string, unknown> = {}) => ({
   slashCommands: [],
   slashActiveIndex: 0,
   onSlashSelect: vi.fn(),
+  onSlashDismiss: vi.fn(),
   onSlashActiveIndexChange: vi.fn(),
   slashEmptyLabel: "No results found",
   showMentions: false,

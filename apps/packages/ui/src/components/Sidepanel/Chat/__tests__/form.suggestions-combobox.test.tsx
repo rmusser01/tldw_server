@@ -32,6 +32,11 @@ describe("Sidepanel composer suggestions (AX-12)", () => {
         expect(textarea).toHaveAttribute("aria-activedescendant", options[1].id),
       );
       expect(options[1]).toHaveAttribute("aria-selected", "true");
+      fireEvent.blur(textarea, { relatedTarget: document.body });
+      expect(textarea).toHaveValue("/");
+      expect(textarea).not.toHaveAttribute("aria-controls");
+      expect(textarea).not.toHaveAttribute("aria-activedescendant");
+      expect(listbox).not.toBeInTheDocument();
     } finally {
       await fixture.cleanup();
     }

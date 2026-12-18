@@ -4179,23 +4179,15 @@ export const PlaygroundForm = ({
   }, [closeComposerPopoversExcept, setOpenModelSettings]);
   // `/new` takes the header's New chat path (CC-11).
   const startNewChat = React.useCallback(() => void startSavedChat({ clearChat, setTemporaryChat, setSelectedCharacter }), [clearChat, setSelectedCharacter, setTemporaryChat]);
-  const {
-    showSlashMenu,
-    handleSlashKeyDown,
-    openSlashMenu,
-    slashActiveIndex,
-    setSlashActiveIndex,
-    filteredSlashCommands,
-    resolveSubmissionIntent,
-    confirmOrRejectUnknownSlash,
-    activeImageCommand,
-    handleSlashCommandSelect: slashHandleSelect,
-    runStandaloneCommand,
-  } = useSlashCommands({
+  const slash = useSlashCommands({
     chatMode, setChatMode, webSearch, setWebSearch, handleImageUpload, imageBackendDefaultTrimmed, imageBackendLabel,
     currentMessage: form.values.message, onNewChat: startNewChat, clearSourceDraft: composerInput.clearDraft,
   });
 
+  const {
+    resolveSubmissionIntent, confirmOrRejectUnknownSlash, activeImageCommand,
+    handleSlashCommandSelect: slashHandleSelect, runStandaloneCommand,
+  } = slash;
   const handleSlashCommandSelect = React.useCallback(
     (command: SlashCommandItem) => {
       slashHandleSelect(command, form.setFieldValue.bind(form), textareaRef);
@@ -5029,7 +5021,7 @@ export const PlaygroundForm = ({
 
   const composerDraftSendable = hasSendableDraft({ message: form.values.message, image: form.values.image, attachmentCount: selectedDocuments.length + uploadedFiles.length, hasImportedContext: Boolean(importedSidepanelContext), pinnedResultCount: sendablePins(ragPinnedResults, { fileRetrievalEnabled }).length });
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (showSlashMenu && handleSlashKeyDown(e, handleSlashCommandSelect)) return;
+    if (slash.showSlashMenu && slash.handleSlashKeyDown(e, handleSlashCommandSelect)) return;
     if (
       showMentions &&
       (e.key === "ArrowDown" ||
@@ -5456,7 +5448,7 @@ export const PlaygroundForm = ({
   const shouldCompactComposerTextarea =
     !composerTextareaExpanded &&
     !contextToolsOpen &&
-    !showSlashMenu &&
+    !slash.showSlashMenu &&
     !showMentions &&
     !isSending &&
     !isMessageCollapsed &&
@@ -6856,11 +6848,12 @@ export const PlaygroundForm = ({
                                     isCollapsed={isMessageCollapsed}
                                     compactWhenInactive={shouldCompactComposerTextarea}
                                     formInputProps={form.getInputProps("message")}
-                                    showSlashMenu={showSlashMenu}
-                                    slashCommands={filteredSlashCommands}
-                                    slashActiveIndex={slashActiveIndex}
+                                    showSlashMenu={slash.showSlashMenu}
+                                    onSlashDismiss={slash.dismissSlashMenu}
+                                    slashCommands={slash.filteredSlashCommands}
+                                    slashActiveIndex={slash.slashActiveIndex}
                                     onSlashSelect={handleSlashCommandSelect}
-                                    onSlashActiveIndexChange={setSlashActiveIndex}
+                                    onSlashActiveIndexChange={slash.setSlashActiveIndex}
                                     slashEmptyLabel={t(
                                       "common:commandPalette.noResults",
                                       "No results found",
@@ -7246,7 +7239,7 @@ export const PlaygroundForm = ({
                                 stopStreaming={stopStreamingFromUi}
                                 tokens={tokensProp}
                                 onPaletteTrigger={() => {
-                                  openSlashMenu(value => form.setFieldValue("message", value));
+                                  slash.openSlashMenu(value => form.setFieldValue("message", value));
                                   textareaRef.current?.focus();
                                 }}
                                 textareaSlot={composerTextareaNode}

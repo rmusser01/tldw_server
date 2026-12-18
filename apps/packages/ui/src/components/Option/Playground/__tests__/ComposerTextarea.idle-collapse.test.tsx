@@ -39,6 +39,7 @@ const createProps = (overrides: Record<string, unknown> = {}) => ({
   slashCommands: [],
   slashActiveIndex: 0,
   onSlashSelect: vi.fn(),
+  onSlashDismiss: vi.fn(),
   onSlashActiveIndexChange: vi.fn(),
   slashEmptyLabel: "No results found",
   showMentions: false,
@@ -297,6 +298,43 @@ describe("ComposerTextarea browser-tab suggestions", () => {
     view.rerender(<ComposerTextarea {...props} filteredTabs={refreshed}
       mentionPosition={{ start: 4, end: 5, query: "" }} />)
     expect(input).toHaveAttribute("aria-activedescendant", screen.getAllByRole("option")[0].id)
+  })
+
+  it("keeps pointer selection in the editor and still forwards an outside blur", async () => {
+    const user = userEvent.setup()
+    const onBlur = vi.fn()
+    const command = { id: "slash-search", command: "search", label: "Search" }
+    const props = createProps()
+    render(<>
+      <ComposerTextarea {...props} showSlashMenu slashCommands={[command]} formInputProps={{ onBlur }} />
+      <button>Outside</button>
+    </>)
+    const input = screen.getByRole("textbox", { name: "Message input" })
+    input.focus()
+    await user.click(screen.getByRole("option"))
+    expect(input).toHaveFocus()
+    expect(props.onSlashSelect).toHaveBeenCalledExactlyOnceWith(command)
+    expect(props.onSlashDismiss).not.toHaveBeenCalled()
+    await user.click(screen.getByRole("button", { name: "Outside" }))
+    expect(props.onSlashDismiss).toHaveBeenCalledOnce()
+    expect(onBlur).toHaveBeenCalledOnce()
+  })
+
+  it("dismisses tab suggestions only after leaving the editor and picker controls", async () => {
+    const user = userEvent.setup()
+    const props = tabProps()
+    render(<><ComposerTextarea {...props} /><button>Outside</button></>)
+    const input = screen.getByRole("textbox", { name: "Message input" })
+    input.focus()
+    await user.tab()
+    expect(screen.getByRole("button", { name: "Refresh tabs" })).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus()
+    expect(props.onMentionsClose).not.toHaveBeenCalled()
+    await user.tab()
+    expect(screen.getByRole("button", { name: "Outside" })).toHaveFocus()
+    expect(props.onMentionsClose).toHaveBeenCalledOnce()
+    expect(props.onMentionSelect).not.toHaveBeenCalled()
   })
 
   it("activates Refresh and Close from their buttons without selecting a tab", async () => {

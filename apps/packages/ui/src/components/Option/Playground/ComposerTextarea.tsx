@@ -5,7 +5,7 @@ import {
   type SlashCommandItem
 } from "@/components/Sidepanel/Chat/SlashCommandMenu"
 import { MentionsDropdown, type TabMentionGroup } from "./MentionsDropdown"
-import { handleSuggestionKey, isComposerComposing, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
+import { handleSuggestionKey, isComposerComposing, leftSuggestionArea, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import type { MentionPosition, TabInfo, TabNotice } from "@/hooks/useTabMentions"
 import { useNoteMentions } from "./hooks/useNoteMentions"
@@ -39,6 +39,7 @@ export type ComposerTextareaProps = {
   showSlashMenu: boolean
   slashCommands: SlashCommandItem[]
   slashActiveIndex: number
+  onSlashDismiss: () => void
   onSlashSelect: (cmd: SlashCommandItem) => void
   onSlashActiveIndexChange: (idx: number) => void
   slashEmptyLabel: string
@@ -96,6 +97,7 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
   showSlashMenu,
   slashCommands,
   slashActiveIndex,
+  onSlashDismiss,
   onSlashSelect,
   onSlashActiveIndexChange,
   slashEmptyLabel,
@@ -185,7 +187,12 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
 
   // A little tighter in short viewports (AX-04): the row must fit the dock.
   return (
-    <div className="relative min-w-0 px-1 pb-2 pt-1 [@media(max-height:500px)]:pb-1">
+    <div
+      className="relative min-w-0 px-1 pb-2 pt-1 [@media(max-height:500px)]:pb-1"
+      onBlur={event => {
+        // Tab can move through Refresh and Close before leaving the picker.
+        if (tabMentionsOpen && leftSuggestionArea(event)) onMentionsClose()
+      }}>
       <SlashCommandMenu
         open={showSlashMenu}
         commands={slashCommands}
@@ -263,6 +270,7 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
         onBlur={(event) => {
           composing.current = false
           formInputProps.onBlur?.(event)
+          if (showSlashMenu && leftSuggestionArea(event)) onSlashDismiss()
           noteMentions.clearCaret()
         }}
       />

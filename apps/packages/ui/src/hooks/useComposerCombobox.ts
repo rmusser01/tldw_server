@@ -44,6 +44,14 @@ export const useComposerCombobox = ({
   }
 }
 
+/** Moving to another browser tab preserves the picker for a later tab refresh. */
+export function leftSuggestionArea(event: React.FocusEvent<HTMLElement>) {
+  const next = event.relatedTarget
+  return next instanceof Node
+    ? !event.currentTarget.contains(next)
+    : event.currentTarget.ownerDocument.hasFocus()
+}
+
 /** Check before editing a collapsed draft, navigating suggestions or submitting. */
 export const isComposerComposing = (event: React.KeyboardEvent | KeyboardEvent, typing = false) => {
   const native = "nativeEvent" in event ? event.nativeEvent : event
