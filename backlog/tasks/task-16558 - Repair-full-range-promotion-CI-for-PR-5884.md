@@ -1,0 +1,43 @@
+---
+id: TASK-16558
+title: Repair full-range promotion CI for PR 5884
+status: In Progress
+labels:
+- release
+- ci
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Reproduce main-only failures on the 0.1.48 release branch and resolve them without weakening checks. Re-verify the reviewed release and source records.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Resolve static gate regressions against the main baseline and add coverage for runtime failures.
+- [ ] #2 Address review findings and remote CI failures and document the validation results.
+- [ ] #3 Confirm the merged promotion and qualification against the actual main tip.
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+ADR required: no. This repair enforces the existing ADR-324 and ADR-335 checks against the full promotion range. Reproduced 191 failing path and rule pairs on Python 3.12 with Ruff 0.17.2 and 190 with the pinned dev tools, including an undefined ACP fallback helper and duplicate flashcard deletion method. Backlog format passed against the actual main baseline. No changes to the gates or protected source.
+Requester waived the local Change summary for #5884 and reviewed and approved the exact 0.1.48 record on edad142b8c9. Qodo confirmed billing-blocked on #5884. Superpowers review reproduced a stale attempt race (all six regression cases failed before repair). Re-read both workflow attempts after collecting jobs. All 95 release helper tests passed. Updated the recovery instructions for pre-bumped checkouts. Reproduced clean-index guard no-op and verified committed-range checks. The full Python 3.12 comparison to c786f6fdd819 flagged 2,704 additional mypy diagnostics in 544 files, 272 Ruff findings in 169 files and 1,642 comment findings in 216 files before repairs. These are local results while GitHub is queued.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Acceptance criteria completed
+- [ ] #2 Tests or verification recorded
+- [ ] #3 Documentation updated when relevant
+- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [ ] #5 Final summary added
+- [ ] #6 Known skips or blockers documented
+<!-- DOD:END -->
