@@ -1,3 +1,4 @@
+import { isComposerComposing } from "@/hooks/useComposerCombobox";
 import React from "react";
 import { Tooltip } from "antd";
 import {
@@ -304,7 +305,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
         if (
           event.key === "Escape" &&
           !event.defaultPrevented &&
-          !event.nativeEvent.isComposing &&
+          !isComposerComposing(event) &&
           !nestedDisclosureOpen &&
           !(event.target as HTMLElement).closest(
             '[role="dialog"], [role="listbox"], [role="menu"]',

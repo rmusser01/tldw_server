@@ -1,3 +1,4 @@
+import { isComposerComposing } from "@/hooks/useComposerCombobox"
 import React from "react"
 import { ConfigProvider, Dropdown, type DropdownProps } from "antd"
 import { ChevronRight } from "lucide-react"
@@ -9,7 +10,7 @@ const enabledItem = ':is([role="menuitem"], [role="menuitemcheckbox"], [role="me
 // Ant handles Enter. Route Space on action rows through the same selection path.
 function activateOnSpace(event: React.KeyboardEvent) {
   if (
-    event.key !== " " || event.defaultPrevented || event.nativeEvent.isComposing ||
+    event.key !== " " || event.defaultPrevented ||
     event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
   ) return
   const item = event.target
@@ -104,6 +105,14 @@ export function MenuButton({
             event.domEvent.preventDefault()
           }
           if (focusInMenu) focusTrigger()
+        },
+        onKeyDownCapture: (event) => {
+          // Ant handles Enter on the item before the menu's bubbling handler.
+          if (isComposerComposing(event)) {
+            event.stopPropagation()
+            return
+          }
+          menu.onKeyDownCapture?.(event)
         },
         onKeyDown: (event) => {
           menu.onKeyDown?.(event)

@@ -494,6 +494,8 @@ describe("SidePanelBody keyboard reading (N23)", () => {
     fireEvent.click(link)
     expect(location.href).toBe(url)
     expect(log).toHaveFocus()
+    expect(fireEvent.keyDown(log, { key: "ArrowDown", altKey: true, keyCode: 229 })).toBe(true)
+    expect(log).toHaveFocus()
     fireEvent.keyDown(log, { key: "ArrowDown", altKey: true })
     expect(first).toHaveFocus()
     fireEvent.keyDown(first, { key: "ArrowDown", altKey: true })

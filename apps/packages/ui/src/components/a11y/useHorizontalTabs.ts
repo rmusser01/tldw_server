@@ -1,3 +1,4 @@
+import { isComposerComposing } from "@/hooks/useComposerCombobox"
 import React from "react"
 
 const enabledTab = 'button[role="tab"]:enabled:not([aria-disabled="true"])'
@@ -5,7 +6,7 @@ const enabledTab = 'button[role="tab"]:enabled:not([aria-disabled="true"])'
 /** Automatic activation in rendered order, including optional tabs. */
 function handleTabKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
   if (
-    event.defaultPrevented || event.nativeEvent.isComposing ||
+    event.defaultPrevented || isComposerComposing(event) ||
     event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
     !(event.target instanceof HTMLButtonElement) || !event.target.matches(enabledTab)
   ) return

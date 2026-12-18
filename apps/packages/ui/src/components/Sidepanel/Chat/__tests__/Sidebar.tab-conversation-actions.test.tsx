@@ -964,6 +964,7 @@ describe("side-panel tab menu: visible button and server export (CS-09)", () => 
   it("leaves ordinary F10 and bulk-selection rows alone", () => {
     renderSidebar()
     const tab = () => screen.getByRole("button", { name: "Scratch notes" })
+    expect(fireEvent.keyDown(tab(), { key: "ContextMenu", keyCode: 229 })).toBe(true)
     expect(fireEvent.keyDown(tab(), { key: "F10" })).toBe(true)
     fireEvent.click(screen.getByRole("button", { name: "Select chats" }))
     expect(fireEvent.keyDown(tab(), { key: "ContextMenu" })).toBe(true)

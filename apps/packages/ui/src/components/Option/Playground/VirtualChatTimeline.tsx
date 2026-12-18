@@ -1,4 +1,4 @@
-import { retainTranscriptRows, useRetainedReplyRow, useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
+import { isTranscriptNavigationKey, retainTranscriptRows, useRetainedReplyRow, useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
 import React from "react"
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual"
 import { isEditableTarget } from "@/utils/editable-target"
@@ -173,12 +173,7 @@ export function VirtualChatTimeline<T>({
   const navigableLog = turnIndices.length > 0
   const transcriptId = useTranscriptSkipTarget(Boolean(log && navigableLog))
   const handleTurnKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (
-      event.defaultPrevented ||
-      !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey ||
-      event.nativeEvent.isComposing ||
-      (event.key !== "ArrowUp" && event.key !== "ArrowDown")
-    ) return
+    if (!isTranscriptNavigationKey(event)) return
 
     const transcript = event.currentTarget
     const origin = event.target

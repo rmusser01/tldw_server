@@ -323,6 +323,7 @@ describe("Chat turn keyboard navigation", () => {
 
     const turn = screen.getByRole("group", { name: "Chat turn 1 of 3" })
     turn.focus()
+    expect(fireEvent.keyDown(turn, { altKey: true, keyCode: 229, key: "ArrowDown" })).toBe(true)
     expect(fireEvent.keyDown(turn, { altKey: true, shiftKey: true, key: "ArrowDown" })).toBe(true)
     expect(turn).toHaveFocus()
   })

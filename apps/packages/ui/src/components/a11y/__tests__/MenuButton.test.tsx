@@ -74,6 +74,35 @@ describe("MenuButton", () => {
     expect(moves ? screen.getByRole("textbox") : trigger).toHaveFocus()
   })
 
+  it("leaves candidate keys to the IME before Ant can activate or dismiss a menu", async () => {
+    const select = vi.fn()
+    render(
+      <MenuButton menu={{ ...menu, onClick: select }}>
+        {props => <button {...props} type="button">Actions</button>}
+      </MenuButton>
+    )
+    const trigger = screen.getByRole("button")
+    trigger.focus()
+    expect(fireEvent.keyDown(trigger, { key: "ArrowDown", keyCode: 229 })).toBe(true)
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(trigger)
+    const row = await screen.findByRole("menuitem", { name: "Available" })
+    await waitFor(() => expect(row).toHaveFocus())
+    for (const event of [
+      { key: " ", keyCode: 229 },
+      { key: "Enter", keyCode: 13, which: 13, isComposing: true },
+      { key: "Escape", keyCode: 229 },
+      { key: "ArrowDown", keyCode: 40, which: 40, isComposing: true }
+    ]) {
+      expect(fireEvent.keyDown(row, event)).toBe(true)
+      expect(trigger).toHaveAttribute("aria-expanded", "true")
+      expect(row).toHaveFocus()
+      expect(select).not.toHaveBeenCalled()
+    }
+    fireEvent.keyDown(row, { key: " ", keyCode: 32 })
+    expect(select).toHaveBeenCalledOnce()
+  })
+
   it("only handles plain, uncanceled Space on focused menu rows", async () => {
     const change = vi.fn()
     const select = vi.fn()

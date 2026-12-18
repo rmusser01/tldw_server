@@ -207,7 +207,10 @@ describe("calm composer", () => {
 
   it("closes Tools with Escape and restores focus to its trigger", () => {
     render(<ToolbarHarness optionsExpanded />);
-    fireEvent.keyDown(screen.getByRole("region", { name: "Composer tools" }), {
+    const tools = screen.getByRole("region", { name: "Composer tools" });
+    expect(fireEvent.keyDown(tools, { key: "Escape", keyCode: 229 })).toBe(true);
+    expect(tools).toBeVisible();
+    fireEvent.keyDown(tools, {
       key: "Escape",
     });
     expect(screen.queryByRole("region", { name: "Composer tools" })).toBeNull();

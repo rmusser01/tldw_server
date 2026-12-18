@@ -132,6 +132,7 @@ describe("message More actions menu", () => {
     const items = within(menu).getAllByRole("menuitem")
     await waitFor(() => expect(items[0]).toHaveFocus())
 
+    expect(fireEvent.keyDown(items[0], { key: "ArrowDown", keyCode: 229 })).toBe(true)
     expect(fireEvent.keyDown(items[0], { key: "ArrowDown", altKey: true })).toBe(true)
     expect(items[0]).toHaveFocus()
     fireEvent.keyDown(items[0], { key: "ArrowDown" })

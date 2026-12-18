@@ -165,7 +165,7 @@ export function preventPickerReopen(event: KeyboardEvent<HTMLElement>): void {
 /** Native result buttons use the same movement keys as menu rows, skipping secondary actions. */
 export function handlePickerResultKeyDown(event: KeyboardEvent<HTMLElement>): void {
   if (
-    event.defaultPrevented || event.nativeEvent.isComposing ||
+    event.defaultPrevented || isComposerComposing(event) ||
     event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
     !(event.target instanceof HTMLButtonElement) || !event.target.hasAttribute("data-picker-result")
   ) return

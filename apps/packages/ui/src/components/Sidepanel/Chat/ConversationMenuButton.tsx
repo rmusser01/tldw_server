@@ -1,3 +1,4 @@
+import { isComposerComposing } from "@/hooks/useComposerCombobox"
 import React from "react"
 import type { MenuProps } from "antd"
 import { MoreHorizontal } from "lucide-react"
@@ -33,7 +34,7 @@ export function ConversationMenuRow({
       className={className}
       onContextMenu={openMenu}
       onKeyDown={event => {
-        if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
+        if (isComposerComposing(event) || event.altKey || event.ctrlKey || event.metaKey) return
         if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openMenu(event)
       }}
     >

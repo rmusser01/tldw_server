@@ -280,6 +280,7 @@ describe("NotesGraphInspector", () => {
     expect(details).toHaveAttribute("tabindex", "0")
     expect(suggestions).toHaveAttribute("tabindex", "-1")
     details.focus()
+    expect(fireEvent.keyDown(details, { key: "ArrowRight", keyCode: 229 })).toBe(true)
     expect(fireEvent.keyDown(details, { key: "ArrowRight", ctrlKey: true })).toBe(true)
     expect(details).toHaveFocus()
     expect(document.getElementById(suggestions.getAttribute("aria-controls")!)).toHaveAttribute("role", "tabpanel")

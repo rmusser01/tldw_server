@@ -1,4 +1,4 @@
-import { retainTranscriptRows, useRetainedReplyRow, useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
+import { isTranscriptNavigationKey, retainTranscriptRows, useRetainedReplyRow, useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
 import { useExplicitStopFocus } from "@/hooks/useExplicitStopFocus"
 import { resolveCharacterMessageType } from "@/utils/character-greetings"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
@@ -447,11 +447,7 @@ export const SidePanelBody = ({
   })
 
   const handleTranscriptKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (
-      event.defaultPrevented || !event.altKey ||
-      event.shiftKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing ||
-      (event.key !== "ArrowUp" && event.key !== "ArrowDown")
-    ) return
+    if (!isTranscriptNavigationKey(event)) return
 
     const transcript = event.currentTarget
     const origin = event.target

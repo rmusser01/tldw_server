@@ -1,3 +1,4 @@
+import { isTranscriptNavigationKey } from "./ChatTranscriptNavigation"
 import React, { useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { formatChatMessageAuthorName, usableReplyModel } from "@/utils/chat-model-label"
@@ -14,11 +15,7 @@ type Props = {
 }
 
 const navigateTurns = (event: React.KeyboardEvent<HTMLDivElement>) => {
-  if (
-    event.defaultPrevented || !event.altKey || event.shiftKey || event.ctrlKey ||
-    event.metaKey || event.nativeEvent.isComposing ||
-    (event.key !== "ArrowUp" && event.key !== "ArrowDown")
-  ) return
+  if (!isTranscriptNavigationKey(event)) return
 
   const log = event.currentTarget
   const origin = event.target

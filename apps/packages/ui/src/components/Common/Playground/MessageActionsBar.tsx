@@ -1,3 +1,4 @@
+import { isComposerComposing } from "@/hooks/useComposerCombobox"
 import type { ChatMessageView } from "@/services/settings/ui-settings"
 import React from "react"
 import { useMenuTriggerKeys } from "@/components/a11y/useMenuTriggerKeys"
@@ -722,7 +723,7 @@ export function MessageActionsBar({
                 }}
                 onKeyDown={event => {
                   // Arrow, Home and End move between actions (AX-02).
-                  if (event.defaultPrevented || event.nativeEvent.isComposing) return
+                  if (event.defaultPrevented || isComposerComposing(event)) return
                   if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
                       moveMenuFocus(event.currentTarget, event.key)) {
                     event.stopPropagation()

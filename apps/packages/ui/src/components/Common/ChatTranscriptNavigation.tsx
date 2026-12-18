@@ -1,7 +1,14 @@
+import { isComposerComposing } from "@/hooks/useComposerCombobox"
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { WorkspaceSkipLink } from "./WorkspaceFrame"
 import { ANNOUNCEMENT_CLEAR_MS } from "./Playground/ChatReplyAnnouncer"
+
+export function isTranscriptNavigationKey(event: React.KeyboardEvent) {
+  return !event.defaultPrevented && event.altKey && !event.shiftKey && !event.ctrlKey &&
+    !event.metaKey && !isComposerComposing(event) &&
+    (event.key === "ArrowUp" || event.key === "ArrowDown")
+}
 
 const TranscriptTarget = React.createContext<React.Dispatch<React.SetStateAction<string | null>> | null>(null)
 

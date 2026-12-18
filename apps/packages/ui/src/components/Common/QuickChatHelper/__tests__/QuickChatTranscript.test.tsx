@@ -58,6 +58,8 @@ it("offers one log tab stop, both directions, explicit bounds and nested control
   const up = { key: "ArrowUp", altKey: true }
   const down = { key: "ArrowDown", altKey: true }
   log.focus()
+  expect(fireEvent.keyDown(log, { ...up, keyCode: 229 })).toBe(true)
+  expect(log).toHaveFocus()
   fireEvent.keyDown(log, up)
   expect(last).toHaveFocus()
   fireEvent.keyDown(last, down)
