@@ -19,7 +19,12 @@ from fastapi import (
 from loguru import logger
 
 import tldw_Server_API.app.core.DB_Management.media_db.api as _api
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    RequirePermission,
+    User,
+    get_request_user,
+    rbac_rate_limit,
+)
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.media_request_models import (
     AdvancedVersionUpsertRequest,
@@ -34,6 +39,7 @@ from tldw_Server_API.app.api.v1.schemas.media_response_models import (
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 import tldw_Server_API.app.api.v1.utils.media_analysis as _media_analysis
 from tldw_Server_API.app.api.v1.utils.media_analysis import media_source_sha256
+from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_DELETE, MEDIA_UPDATE
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_active_document_version_uuid,
     get_document_version,
@@ -51,6 +57,12 @@ from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
 
 router = APIRouter(tags=["Media Versioning"])
+
+# Creating a version changes an existing item, just like updating content through PUT.
+_VERSION_UPDATE_DEPENDENCIES = [
+    Depends(RequirePermission(MEDIA_UPDATE)),
+    Depends(rbac_rate_limit("media.update")),
+]
 
 _MEDIA_VERSIONS_COERCE_EXCEPTIONS = (
     AttributeError,
@@ -335,6 +347,7 @@ async def get_version(
     summary="Create Media Version",
     status_code=status.HTTP_201_CREATED,
     response_model=MediaDetailResponse,
+    dependencies=_VERSION_UPDATE_DEPENDENCIES,
 )
 async def create_version(
     media_id: int,
@@ -344,7 +357,7 @@ async def create_version(
     current_user: User = Depends(get_request_user),
 ) -> MediaDetailResponse:
     """
-    Create a new document version for an active media item.
+    Create a new document version for an active media item. Requires ``media.update``.
     """
     logger.debug("Attempting to create version for media_id: {}", media_id)
 
@@ -468,6 +481,10 @@ async def create_version(
     summary="Soft Delete Media Version",
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
+    dependencies=[
+        Depends(RequirePermission(MEDIA_DELETE)),
+        Depends(rbac_rate_limit("media.delete")),
+    ],
 )
 async def delete_version(
     media_id: int = Path(..., description="The ID of the media item"),
@@ -475,7 +492,7 @@ async def delete_version(
     db: Any = Depends(get_media_db_for_user),
 ) -> Response:
     """
-    Soft delete a specific active version for an active media item.
+    Soft delete a specific active version for an active media item. Requires ``media.delete``.
     """
     logger.debug(
         "Attempting to soft delete version {} for media_id: {}",
@@ -572,6 +589,7 @@ async def delete_version(
     "/{media_id:int}/versions/rollback",
     summary="Rollback to Media Version",
     response_model=MediaDetailResponse,
+    dependencies=_VERSION_UPDATE_DEPENDENCIES,
 )
 async def rollback_version(
     media_id: int,
@@ -579,7 +597,7 @@ async def rollback_version(
     db: Any = Depends(get_media_db_for_user),
 ) -> MediaDetailResponse:
     """
-    Roll back an active media item to a specified previous version.
+    Roll back an active media item to a specified previous version. Requires ``media.update``.
     """
     target_version_number = request_body.version_number
     logger.debug(
@@ -699,6 +717,7 @@ async def rollback_version(
     summary="Update safe metadata for the latest version",
     responses={409: {"description": "The selected document version changed during the update."}},
     response_model=MediaDetailResponse,
+    dependencies=_VERSION_UPDATE_DEPENDENCIES,
 )
 async def patch_metadata(
     media_id: int = Path(..., description="The ID of the media item"),
@@ -706,7 +725,7 @@ async def patch_metadata(
     db: Any = Depends(get_media_db_for_user),
 ) -> MediaDetailResponse:
     """
-    Update safe_metadata on the latest active version or create a new version.
+    Update safe_metadata on the latest active version or create a new version. Requires ``media.update``.
     """
     try:
         return _apply_version_metadata(db, media_id, body)
@@ -728,6 +747,7 @@ async def patch_metadata(
     summary="Set safe metadata for a specific version",
     responses={409: {"description": "The selected document version changed during the update."}},
     response_model=MediaDetailResponse,
+    dependencies=_VERSION_UPDATE_DEPENDENCIES,
 )
 async def put_version_metadata(
     media_id: int = Path(..., description="The ID of the media item"),
@@ -736,7 +756,7 @@ async def put_version_metadata(
     db: Any = Depends(get_media_db_for_user),
 ) -> MediaDetailResponse:
     """
-    Set or merge safe_metadata JSON on a specific active version.
+    Set or merge safe_metadata JSON on a specific active version. Requires ``media.update``.
     """
     try:
         return _apply_version_metadata(db, media_id, body, version_number=version_number)
@@ -759,6 +779,7 @@ async def put_version_metadata(
     summary="Create or update version with content + safe metadata",
     responses={409: {"description": "The selected document version changed during the update."}},
     response_model=MediaDetailResponse,
+    dependencies=_VERSION_UPDATE_DEPENDENCIES,
 )
 async def create_or_update_version_advanced(
     media_id: int,
@@ -766,7 +787,7 @@ async def create_or_update_version_advanced(
     db: Any = Depends(get_media_db_for_user),
 ) -> MediaDetailResponse:
     """
-    Convenience endpoint to create a new version or update latest metadata.
+    Convenience endpoint to create a new version or update latest metadata. Requires ``media.update``.
     """
     try:
         return _apply_version_metadata(db, media_id, body)
