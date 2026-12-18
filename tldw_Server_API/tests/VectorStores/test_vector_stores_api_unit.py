@@ -268,3 +268,85 @@ def test_query_with_an_admin_denied_default_model_is_a_403(client, monkeypatch):
     r = _query_text(client, monkeypatch)
     assert r.status_code == 403, r.text
     assert r.json()['detail']['error_code'] == 'model_denied'
+
+
+@pytest.mark.parametrize("column", ["ids", "embeddings", "documents", "metadatas", "duplicate_id", "invalid_doc", "empty_row", "unreadable"])
+def test_duplicate_rejects_misaligned_chroma_page(client, monkeypatch, tmp_path, column):
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores.chromadb_adapter import ChromaDBAdapter
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    # Use the real adapter reader on the test collection.
+    monkeypatch.setattr(FakeAdapter, "_require_manager", lambda self: self.manager, raising=False)
+    monkeypatch.setattr(FakeAdapter, "list_vectors_with_embeddings_paginated",
+                        ChromaDBAdapter.list_vectors_with_embeddings_paginated, raising=False)
+    original_get = FakeCollection.get
+    offsets = []
+
+    def read(collection, **kwargs):
+        kwargs.pop("where", None)
+        page = original_get(collection, **kwargs)
+        if "embeddings" in kwargs["include"]:
+            offsets.append(kwargs["offset"])
+            if not page["ids"]:
+                return page
+            if column == "duplicate_id":
+                page["ids"][1] = page["ids"][0]
+            elif column == "invalid_doc":
+                page["documents"][0] = 5
+            elif column == "empty_row":
+                page["embeddings"][0] = []
+            elif column == "unreadable":
+                def fail_conversion():
+                    raise ValueError("internal conversion failure")
+                page["embeddings"] = types.SimpleNamespace(tolist=fail_conversion)
+            else:
+                page[column] = []
+        return page
+
+    src = client.post("/api/v1/vector_stores", json={"name": f"Invalid {column}", "dimensions": 3}).json()["id"]
+    records = [{"id": str(i), "values": [1., 2., 3.], "content": "source", "metadata": {"tag": "row"}} for i in range(2)]
+    assert client.post(f"/api/v1/vector_stores/{src}/vectors", json={"records": records}).status_code == 200
+    monkeypatch.setattr(FakeCollection, "get", read)
+    response = client.post(f"/api/v1/vector_stores/{src}/duplicate", json={"new_name": f"Copy {column}"})
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Could not read source vector page"
+    assert offsets == [0]
+
+
+@pytest.mark.parametrize("shape", ["absent", "none", "null-rows"])
+def test_legacy_duplicate_accepts_absent_optional_columns(client, monkeypatch, tmp_path, shape):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    src = client.post("/api/v1/vector_stores", json={"name": "Legacy", "dimensions": 3}).json()["id"]
+    url = f"/api/v1/vector_stores/{src}"
+    records = [{"id": "v", "values": [1., 2., 3.]}]
+    assert client.post(url + "/vectors", json={"records": records}).status_code == 200
+    original = FakeCollection.get
+    reads = []
+
+    def read(collection, **kwargs):
+        data = original(collection, **kwargs)
+        if collection.name == src and "embeddings" in kwargs.get("include", []):
+            reads.append(kwargs["offset"])
+            for key in ("documents", "metadatas"):
+                if shape == "absent":
+                    data.pop(key)
+                else:
+                    data[key] = None if shape == "none" else [None]
+        return data
+
+    monkeypatch.setattr(FakeCollection, "get", read)
+    response = client.post(url + "/duplicate", json={"new_name": "Legacy copy"})
+    assert response.status_code == 200, response.text
+    assert reads == [0]
+    dest = response.json()["destination_id"]
+    items = client.get(f"/api/v1/vector_stores/{dest}/vectors").json()["data"]
+    assert [(item["id"], item["content"], item["metadata"]) for item in items] == [("v", "", {})]
+
+
+def test_chroma_copy_rejects_a_scalar_conversion():
+    import numpy as np
+
+    from tldw_Server_API.app.core.Embeddings.chroma_results import vector_page_items
+
+    with pytest.raises(ValueError, match="Invalid Chroma vector row"):
+        vector_page_items({"ids": ["one"], "embeddings": np.array([2.0]), "documents": [None], "metadatas": [None]})

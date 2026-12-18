@@ -9,6 +9,8 @@ import secrets
 import shutil
 import stat
 import string
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -901,6 +903,36 @@ class RegistrationService:
 
             return code_info
 
+    @asynccontextmanager
+    async def _optional_registration_write(self, conn: Any, operation: str) -> AsyncIterator[None]:
+        """Recover a failed optional insert only after restoring the account transaction.
+
+        A nested asyncpg transaction is a savepoint. SQLite's guarded connection
+        requires explicit rollback and release. Any savepoint management failure
+        must reach the outer rollback and directory cleanup.
+        """
+        savepoint = conn.transaction() if self._is_postgres_backend() else None
+        if savepoint is None:
+            await conn.create_savepoint(operation)
+        else:
+            await savepoint.start()
+        try:
+            yield
+        except Exception as exc:
+            if savepoint is None:
+                await conn.rollback_savepoint(operation)
+                await conn.release_savepoint(operation)
+            else:
+                await savepoint.rollback()
+            logger.bind(operation=operation, error_type=type(exc).__name__).warning(
+                "Optional registration write failed"
+            )
+        else:
+            if savepoint is None:
+                await conn.release_savepoint(operation)
+            else:
+                await savepoint.commit()
+
     async def _add_password_to_history(
         self,
         user_id: int,
@@ -908,7 +940,7 @@ class RegistrationService:
         conn
     ):
         """Add password to user's password history"""
-        try:
+        async with self._optional_registration_write(conn, "registration_password_history"):
             if self._is_postgres_backend():
                 # PostgreSQL
                 await conn.execute(
@@ -927,9 +959,6 @@ class RegistrationService:
                     """,
                     (user_id, password_hash)
                 )
-        except Exception as e:
-            logger.error(f"Failed to add password to history: {e}")
-            # Don't fail registration for this
 
     async def _log_registration(
         self,
@@ -947,7 +976,7 @@ class RegistrationService:
         source_request_id: str | None = None,
     ):
         """Log registration in audit log"""
-        try:
+        async with self._optional_registration_write(conn, "registration_audit"):
             details = {
                 "username": username,
                 "email": email,
@@ -989,9 +1018,6 @@ class RegistrationService:
                     (user_id, 'user_registered', 'user', user_id,
                      'success', json.dumps(details))
                 )
-        except Exception as e:
-            logger.error(f"Failed to log registration: {e}")
-            # Don't fail registration for this
 
     async def create_registration_code(
         self,

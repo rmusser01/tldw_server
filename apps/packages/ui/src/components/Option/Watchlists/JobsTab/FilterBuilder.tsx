@@ -614,7 +614,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
             </div>
           </div>
           <div className="text-xs text-text-muted">
-            When enabled, items must match at least one Include rule to be collected. Precedence: Job override &gt; Organization default &gt; Server default. Exclude rules always take precedence over include rules; higher priority numbers evaluate first.
+            {t("watchlists:filters.policyHelp", "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ.")}
           </div>
         </div>
       )}
@@ -806,25 +806,27 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
           >
             <Badge
               variant={
-                sampleTestResult.preview_decision === "ingest"
-                  ? sampleTestResult.preview_flagged
-                    ? "warning"
-                    : "success"
-                  : "danger"
+                sampleTestResult.preview_decision === "depends"
+                  ? "info"
+                  : sampleTestResult.preview_decision === "filtered"
+                    ? "danger"
+                    : sampleTestResult.preview_flagged ? "warning" : "success"
               }
             >
-              {sampleTestResult.preview_decision === "ingest"
-                ? sampleTestResult.preview_flagged
-                  ? "Ingest (Flagged)"
-                  : "Ingest"
-                : "Filtered"}
+              {sampleTestResult.preview_decision === "depends"
+                ? t("watchlists:filters.policyUnknown", "Depends on inherited policy")
+                : sampleTestResult.preview_decision === "filtered"
+                  ? "Filtered"
+                  : sampleTestResult.preview_flagged ? "Ingest (Flagged)" : "Ingest"}
             </Badge>
             <span className="text-text-muted">
               {sampleTestResult.preview_filter_key
                 ? `Matched ${sampleTestResult.preview_action ?? "rule"} (${sampleTestResult.preview_filter_type}: ${sampleTestResult.preview_filter_key})`
                 : sampleTestResult.preview_decision === "filtered"
                   ? "Excluded: did not match any Include rule"
-                  : "No rule matched (default ingest)"}
+                  : sampleTestResult.preview_decision === "depends"
+                    ? t("watchlists:filters.noMatch", "No matching rule")
+                    : "No rule matched (default ingest)"}
             </span>
           </div>
         )}
@@ -850,7 +852,10 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
           ) : preview.outcome ? (
             <div className="mt-2 space-y-2">
               <div className="text-xs text-text-muted">
-                {t(
+                {preview.outcome.dependent ? t("watchlists:filters.conditionalSummary",
+                  "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
+                  { ingestable: preview.outcome.ingestable, filtered: preview.outcome.filtered, count: preview.outcome.dependent }
+                ) : t(
                   "watchlists:filters.preview.summary",
                   "Found {{ingestable}} articles ({{filtered}} skipped) out of {{total}} sample items.",
                   {
@@ -861,9 +866,11 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                 )}
               </div>
               {preview.outcome.total > 0 ? (
-                <div className="space-y-1">
-                  {preview.outcome.items.slice(0, 4).map((item) => {
-                    const reason = item.preview_filter_key || item.preview_filter_type || "-"
+                <div className="max-h-64 space-y-1 overflow-auto">
+                  {preview.outcome.items.map((item) => {
+                    const reason = item.preview_filter_key
+                      ? [item.preview_action, item.preview_filter_key].join(" ")
+                      : t("watchlists:filters.noMatch", "No matching rule")
                     return (
                       <div
                         key={`${item.source_id}-${item.url || item.title || ""}`}
@@ -873,7 +880,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                           {item.title || item.url || t("watchlists:runs.detail.itemsUntitled", "Untitled")}
                         </div>
                         <div className="shrink-0 flex items-center gap-1">
-                          <Tag color={item.preview_decision === "ingest" ? "green" : "red"} className="m-0">
+                          <Tag color={item.preview_decision === "depends" ? "gold" : item.preview_decision === "ingest" ? "green" : "red"} className="m-0">
                             {item.preview_decision}
                           </Tag>
                           <span className="text-text-subtle">{reason}</span>

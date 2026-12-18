@@ -14,6 +14,8 @@ from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import (
 from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 from tldw_Server_API.app.core.testing import is_test_mode
 
+from ._common import build_query, truncate_snippet
+
 _SOURCE_TO_DB_KEY = {
     "media_db": "media_db",
     "notes": "notes_db",
@@ -27,17 +29,6 @@ _SOURCE_TO_DATA_SOURCE = {
     "prompts": DataSource.PROMPTS,
     "kanban": DataSource.KANBAN,
 }
-
-
-def _build_query(query: str, focus_area: str) -> str:
-    return " ".join(part.strip() for part in (query, focus_area) if part and part.strip())
-
-
-def _truncate_text(text: str, *, max_len: int = 400) -> str:
-    value = str(text or "").strip()
-    if len(value) <= max_len:
-        return value
-    return value[: max_len - 3].rstrip() + "..."
 
 
 class LocalResearchProvider:
@@ -96,7 +87,7 @@ class LocalResearchProvider:
         )
         try:
             documents = await retriever.retrieve(
-                _build_query(query, focus_area),
+                build_query(query, focus_area),
                 sources=[_SOURCE_TO_DATA_SOURCE[name] for name in sources if name in _SOURCE_TO_DATA_SOURCE],
                 config=retrieval_config,
             )
@@ -121,7 +112,7 @@ class LocalResearchProvider:
             "id": str(document.id),
             "title": title,
             "url": metadata.get("url"),
-            "snippet": _truncate_text(content),
+            "snippet": truncate_snippet(content),
             "content": content,
             "provider": "local_corpus",
             "score": float(document.score),

@@ -369,6 +369,95 @@ class PostGenerationVerifier:
             return await await_owned_worker(operation)
         return await operation
 
+    async def _recheck_repaired_answer(
+        self,
+        query: str,
+        new_answer: str,
+        new_docs: list[Document],
+        outcome: VerificationOutcome,
+    ) -> tuple[bool, bool]:
+        """Re-verify a regenerated answer; returns ``(fixed, should_break)``."""
+        recheck_claims: list[dict[str, Any]] | None = None
+        recheck_summary: dict[str, Any] = {}
+        try:
+            if self._claims_runner is not None:
+                run2 = await _maybe_await(self._claims_runner(
+                    query=query,
+                    answer=new_answer,
+                    documents=new_docs,
+                    claims_max=max(5, min(10, self._max_claims)),
+                ))
+                recheck_claims = (run2 or {}).get("claims")
+                recheck_summary = (run2 or {}).get("summary") or {}
+            elif _resolve_claims_engine() is not None:
+                eng2, claims_handle, claims_state = await self._build_claims_engine()
+                run2 = await self._run_claims_engine_owned(
+                    eng2,
+                    claims_handle,
+                    claims_state,
+                    answer=new_answer,
+                    query=query,
+                    documents=new_docs,
+                    claim_extractor="auto",
+                    claim_verifier="hybrid",
+                    claims_top_k=5,
+                    claims_conf_threshold=0.7,
+                    claims_max=max(5, min(10, self._max_claims)),
+                    retrieve_fn=None,
+                    nli_model=os.getenv("RAG_NLI_MODEL")
+                    or os.getenv("RAG_NLI_MODEL_PATH"),
+                    claims_concurrency=4,
+                )
+                recheck_claims = (run2 or {}).get("claims")
+                recheck_summary = (run2 or {}).get("summary") or {}
+            else:
+                recheck_summary = {}
+        except LLMPolicyRefusal:
+            logger.warning("Adaptive recheck refused by moderation policy")
+            outcome.verification_available = False
+            outcome.failure_code = "llm_policy_refused"
+            outcome.reason = "verification_unavailable"
+            return False, True
+        except (ByokResolutionError, SummaryProviderError) as exc:
+            logger.warning("Adaptive recheck provider unavailable")
+            outcome.verification_available = False
+            outcome.failure_code = (
+                exc.code if isinstance(exc, ByokResolutionError) else "provider_unavailable"
+            )
+            outcome.reason = "verification_unavailable"
+            return False, True
+        except Exception as e:  # noqa: BLE001 - recheck best-effort
+            if self._credential_runtime is not None:
+                logger.warning("Adaptive recheck provider unavailable")
+                outcome.verification_available = False
+                outcome.failure_code = "provider_unavailable"
+                outcome.reason = "verification_unavailable"
+                return False, True
+            logger.debug(f"Adaptive recheck failed: {_safe_exception_label(e)}")
+            recheck_summary = {}
+
+        try:
+            s2_supported = int(recheck_summary.get("supported") or 0)
+            s2_refuted = int(recheck_summary.get("refuted") or 0)
+            s2_nei = int(recheck_summary.get("nei") or 0)
+            s2_total = max(0, s2_supported + s2_refuted + s2_nei)
+            s2_unsupported = max(0, s2_refuted + s2_nei)
+            # ADR-145: Empty/failed recheck must never silently pass as 0% unsupported.
+            s2_ratio = (s2_unsupported / s2_total) if s2_total > 0 else 1.0
+        except (TypeError, ValueError):
+            s2_total = 0
+            s2_unsupported = 0
+            s2_ratio = 1.0
+
+        if s2_total > 0 and s2_ratio <= self._threshold:
+            outcome.claims = recheck_claims
+            outcome.summary = recheck_summary
+            outcome.total_claims = s2_total
+            outcome.unsupported_count = s2_unsupported
+            outcome.unsupported_ratio = s2_ratio
+            return True, True
+        return False, False
+
     async def verify_and_maybe_fix(
         self,
         query: str,
@@ -427,14 +516,25 @@ class PostGenerationVerifier:
                 elif _resolve_claims_engine() is not None:
                     engine, claims_handle, claims_state = await self._build_claims_engine()
 
-                    # Build a claim-level retrieval function
-                    async def _retrieve_for_claim(c_text: str, top: int = 5):
+                    # Build a claim-level retrieval function accepting both top_k and legacy top
+                    allowed_base_ids = {
+                        str(getattr(d, "id", ""))
+                        for d in (base_documents or [])
+                        if getattr(d, "id", None) is not None
+                    }
+
+                    async def _retrieve_for_claim(
+                        c_text: str,
+                        top_k: int = 5,
+                        top: int | None = None,
+                    ):
                         nonlocal retrieval_provider_failed
+                        limit = top if top is not None else top_k
                         if retrieval_provider_failed:
                             return []
                         try:
                             if MultiDatabaseRetriever is None:
-                                return base_documents[:top]
+                                return base_documents[:limit]
                             db_paths = {}
                             if media_db_path:
                                 db_paths["media_db"] = media_db_path
@@ -455,16 +555,20 @@ class PostGenerationVerifier:
                                     docs.extend(await rh(query=c_text, alpha=hybrid_alpha))
                                 else:
                                     docs.extend(await med.retrieve(query=c_text))
-                            # Other sources could be added similarly
+                            if allowed_base_ids:
+                                scoped_docs = [
+                                    d for d in docs if str(getattr(d, "id", "")) in allowed_base_ids
+                                ]
+                                docs = scoped_docs or list(base_documents)
                             docs = sorted(docs, key=lambda d: getattr(d, 'score', 0.0), reverse=True)
-                            return docs[:top]
+                            return docs[:limit]
                         except (ByokResolutionError, ChatAPIError) as exc:
                             retrieval_provider_failed = True
                             _record_embedding_degradation(outcome, exc)
                             return []
                         except Exception as exc:  # noqa: BLE001 - retrieval fallback should be safe
                             _record_embedding_degradation(outcome, exc)
-                            return base_documents[:top]
+                            return base_documents[:limit]
 
                     run = await self._run_claims_engine_owned(
                         engine,
@@ -698,77 +802,16 @@ class PostGenerationVerifier:
                 break
 
             # Re-check quickly with limited claims
-            try:
-                # Use same runner to compute a small verification sample
-                if self._claims_runner is not None:
-                    run2 = await _maybe_await(self._claims_runner(
-                        query=query,
-                        answer=new_answer,
-                        documents=new_docs,
-                        claims_max=max(5, min(10, self._max_claims)),
-                    ))
-                    sum2 = (run2 or {}).get("summary") or {}
-                elif _resolve_claims_engine() is not None:
-                    eng2, claims_handle, claims_state = await self._build_claims_engine()
-                    run2 = await self._run_claims_engine_owned(
-                        eng2,
-                        claims_handle,
-                        claims_state,
-                        answer=new_answer,
-                        query=query,
-                        documents=new_docs,
-                        claim_extractor="auto",
-                        claim_verifier="hybrid",
-                        claims_top_k=5,
-                        claims_conf_threshold=0.7,
-                        claims_max=max(5, min(10, self._max_claims)),
-                        retrieve_fn=None,
-                        nli_model=os.getenv("RAG_NLI_MODEL")
-                        or os.getenv("RAG_NLI_MODEL_PATH"),
-                        claims_concurrency=4,
-                    )
-                    sum2 = (run2 or {}).get("summary") or {}
-                else:
-                    sum2 = {}
-            except LLMPolicyRefusal:
-                logger.warning("Adaptive recheck refused by moderation policy")
-                outcome.verification_available = False
-                outcome.failure_code = "llm_policy_refused"
-                outcome.reason = "verification_unavailable"
+            fixed, should_break = await self._recheck_repaired_answer(
+                query=query,
+                new_answer=new_answer,
+                new_docs=new_docs,
+                outcome=outcome,
+            )
+            if should_break:
                 break
-            except (ByokResolutionError, SummaryProviderError) as exc:
-                logger.warning("Adaptive recheck provider unavailable")
-                outcome.verification_available = False
-                outcome.failure_code = (
-                    exc.code if isinstance(exc, ByokResolutionError) else "provider_unavailable"
-                )
-                outcome.reason = "verification_unavailable"
-                break
-            except Exception as e:  # noqa: BLE001 - recheck best-effort
-                if self._credential_runtime is not None:
-                    logger.warning("Adaptive recheck provider unavailable")
-                    outcome.verification_available = False
-                    outcome.failure_code = "provider_unavailable"
-                    outcome.reason = "verification_unavailable"
-                    break
-                logger.debug(f"Adaptive recheck failed: {_safe_exception_label(e)}")
-                sum2 = {}
-
-            try:
-                s2_supported = int(sum2.get("supported") or 0)
-                s2_refuted = int(sum2.get("refuted") or 0)
-                s2_nei = int(sum2.get("nei") or 0)
-                s2_total = max(0, s2_supported + s2_refuted + s2_nei)
-                s2_ratio = ((s2_refuted + s2_nei) / s2_total) if s2_total else 0.0
-            except (TypeError, ValueError):
-                s2_ratio = 0.0
-
-            if s2_ratio <= self._threshold:
-                fixed = True
-                break
-            else:
-                # Try next retry if allowed
-                continue
+            # Try next retry if allowed
+            continue
 
         outcome.fixed = fixed
         if fixed and new_answer:

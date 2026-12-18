@@ -49,9 +49,10 @@ async def _row(repo, uid, tag, *, access_in, refresh_in) -> int:
 
 async def _revoke(pool, repo, sid, reason, minutes_ago=0) -> None:
     await repo.revoke_session_record(session_id=sid, revoked_by=None, reason=reason)
+    # Backdate the local wall time produced by the repository.
     await pool.execute(
-        "UPDATE sessions SET revoked_at = $1 WHERE id = $2",
-        (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).replace(tzinfo=None),
+        "UPDATE sessions SET revoked_at = revoked_at - $1::interval WHERE id = $2",
+        timedelta(minutes=minutes_ago),
         sid,
     )
 
@@ -465,3 +466,21 @@ async def test_cap_evicted_session_gets_session_replaced_over_http_postgres(
 
     rr = client.post("/api/v1/auth/refresh", json={"refresh_token": first["refresh_token"]})
     assert rr.status_code == 401 and rr.json()["detail"]["code"] == "session_replaced"
+
+
+@pytest.mark.asyncio
+async def test_scheduled_cleanup_keeps_refreshable_login(isolated_test_environment, monkeypatch) -> None:
+    import secrets
+
+    from tldw_Server_API.tests.helpers.session_cleanup import verify_refresh_after_cleanup
+
+    client, _db_name = isolated_test_environment
+    username = "pgretention"
+    password = secrets.token_urlsafe(18) + "Aa9!"
+    registration = client.post(
+        "/api/v1/auth/register",
+        json={"username": username, "email": "pgretention@example.com", "password": password},
+    )
+    assert registration.status_code == 200
+    assert registration.json()["user_id"] > 0
+    verify_refresh_after_cleanup(client, username, password, monkeypatch)

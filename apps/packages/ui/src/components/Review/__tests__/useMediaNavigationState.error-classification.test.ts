@@ -16,6 +16,14 @@ describe('media detail error reporting', () => {
     ).toBe(false)
   })
 
+  it('does not report a transport outage as a runtime error', () => {
+    expect(
+      shouldReportMediaDetailFetchError(
+        Object.assign(new Error('Failed to fetch (GET /api/v1/media/1)'), { status: 0 })
+      )
+    ).toBe(false)
+  })
+
   it('continues reporting unexpected detail failures', () => {
     expect(
       shouldReportMediaDetailFetchError(

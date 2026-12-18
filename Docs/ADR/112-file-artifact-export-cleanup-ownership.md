@@ -4,7 +4,7 @@
 **Date:** 2026-11-30
 **Decision owner:** File artifacts maintainers
 **Related tasks:** TASK-15721.1307 and TASK-15721.1308
-**Related runbook:** [File artifact exports](../Operations/File_Artifacts_Exports_Runbook.md)
+**Related runbook:** [File artifact exports](https://github.com/rmusser01/tldw_server/blob/dev/Docs/Operations/File_Artifacts_Exports_Runbook.md)
 
 ## Decision
 

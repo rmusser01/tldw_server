@@ -257,10 +257,12 @@ export async function completeMfaLogin(
   mfaToken: string
 ): Promise<AuthenticatedLoginResult | null> {
   try {
+    const challenge = getCookieValue('admin_mfa_csrf');
     const response = await fetch('/api/auth/mfa/login', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        ...(challenge ? { 'X-CSRF-Token': challenge } : {}),
       },
       body: JSON.stringify({
         session_token: sessionToken,

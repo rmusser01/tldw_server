@@ -1733,14 +1733,14 @@ def test_b02_existing_question_retry_keeps_input_policy(history_api, monkeypatch
 def test_b02_existing_question_obeys_payload_text_limit(history_api, monkeypatch, text, instruction):
     from unittest.mock import Mock
 
-    from tldw_Server_API.app.api.v1.endpoints import chat
+    from tldw_Server_API.app.core.Chat import completion_settings
 
     client, db, cid, headers = history_api
     question = db.add_message({"id": "b02-sized-question", "conversation_id": cid,
                                "sender": "user", "content": text})
     captured = capture(client, cid, headers, cursor={"kind": "after_message", "message_id": question}).json()
     selection = resolve_history_selection(captured["snapshot"], captured["view"], "send", "b02-input-size")["selection"]
-    monkeypatch.setattr(chat, "MAX_TEXT_LENGTH", 4)
+    monkeypatch.setattr(completion_settings, "MAX_TEXT_LENGTH", 4)
     provider = Mock(side_effect=AssertionError("oversized canonical input must not reach provider"))
     monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json={

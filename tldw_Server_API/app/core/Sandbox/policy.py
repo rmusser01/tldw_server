@@ -6,9 +6,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.config_sections.sandbox import lima_fake_execution
 from tldw_Server_API.app.core.testing import is_truthy
 
 from .exceptions import SANDBOX_CONFIG_NONCRITICAL_EXCEPTIONS
+from .lima_image import resolve_lima_image
 from .models import RunSpec, RuntimeType, SessionSpec, TrustLevel
 from .runtime_capabilities import (
     RuntimePreflightResult,
@@ -316,6 +318,17 @@ class SandboxPolicy:
         )
         return self.cfg.default_runtime
 
+    def _admit_lima_image(self, spec: RunSpec | SessionSpec) -> None:
+        """Store the selected source before creating any real Lima run or session."""
+        if (spec.runtime or self.cfg.default_runtime) != RuntimeType.lima or lima_fake_execution():
+            return
+        try:
+            spec.base_image = resolve_lima_image(spec.base_image)["location"]
+        except ValueError as exc:
+            raise SandboxPolicy.PolicyUnsupported(
+                RuntimeType.lima, requirement="base_image", reasons=[str(exc)]
+            ) from exc
+
     def apply_to_session(
         self,
         spec: SessionSpec,
@@ -323,6 +336,7 @@ class SandboxPolicy:
         lima_available: bool = False,
         runtime_preflights: Mapping[RuntimeType, RuntimePreflightResult] | None = None,
     ) -> SessionSpec:
+        self._admit_lima_image(spec)
         spec.runtime = self.select_runtime(
             spec.runtime,
             firecracker_available,
@@ -394,6 +408,7 @@ class SandboxPolicy:
         runtime_preflights: Mapping[RuntimeType, RuntimePreflightResult] | None = None,
     ) -> RunSpec:
         # Always go through selection to enforce availability on defaults
+        self._admit_lima_image(spec)
         spec.runtime = self.select_runtime(
             spec.runtime,
             firecracker_available,

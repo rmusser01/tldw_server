@@ -302,15 +302,20 @@ export function NotificationLifecycleProvider({
 
     let unreadRevision = 0
     let unreadRequest: Promise<void> | undefined
+    // Set once a count read sent after the stream cursor was taken succeeds.
+    // Any row that count missed has a later ID, so the stream replays it.
+    let countFollowsCursor = false
     const readCurrentCount = async () => {
       try {
         while (isCurrent()) {
           const revision = unreadRevision
+          const sentAfterCursor = cursorCurrentRef.current
           try {
             const result = await getUnreadCount({ signal: requestAbort.signal })
             if (!isCurrent()) return
             if (revision !== unreadRevision) continue
             unreadCurrentRef.current = true
+            if (sentAfterCursor) countFollowsCursor = true
             const unreadCount = Math.max(0, Number(result?.unread_count) || 0)
             const active = canBeActive()
             updateCurrent(generation, (current) => {
@@ -352,12 +357,14 @@ export function NotificationLifecycleProvider({
         return
       }
       let lastNotificationId = cursor
-      let awaitingOpeningHeartbeat = true
+      let hadStreamAttempt = false
+      let awaitingOpeningHeartbeat = false
       const unsubscribe = subscribeNotificationsStream({
         after: cursor,
         onOpen: () => {
           if (!isCurrent()) return
-          awaitingOpeningHeartbeat = true
+          awaitingOpeningHeartbeat = hadStreamAttempt || !countFollowsCursor || !unreadCurrentRef.current
+          hadStreamAttempt = true
           streamOpenRef.current = true
           updateCurrent(generation, (current) => ({
             ...current,
@@ -374,6 +381,7 @@ export function NotificationLifecycleProvider({
         },
         onError: (error) => {
           if (!isCurrent()) return
+          hadStreamAttempt = true
           streamOpenRef.current = false
           const outcome = applyFailure(error, generation)
           // WP-41: a degraded stream falls back to the poll cadence again.
@@ -382,8 +390,8 @@ export function NotificationLifecycleProvider({
         onEvent: (event) => {
           if (!isCurrent()) return
           if (isHeartbeat(event)) {
-            // Count and cursor are separate bootstrap reads. Confirm at the
-            // server's opening frame, and ignore its periodic data keepalives.
+            // The initial count already follows the replay cursor. Confirm
+            // after a reconnect or a failed count, not on routine keepalives.
             if (event.event === "heartbeat" && awaitingOpeningHeartbeat) {
               awaitingOpeningHeartbeat = false
               void refreshUnread()
@@ -424,7 +432,7 @@ export function NotificationLifecycleProvider({
       if (pollInFlight) return
       pollInFlight = true
       try {
-        await readUnread()
+        let nextCursor: number | undefined
         if (isCurrent() && !cursorCurrentRef.current) {
           try {
             const latest = await listNotifications({
@@ -434,16 +442,23 @@ export function NotificationLifecycleProvider({
               signal: requestAbort.signal
             })
             if (!isCurrent()) return
-            const nextCursor = latest.items.reduce(
+            nextCursor = latest.items.reduce(
               (maximum, item) => Math.max(maximum, Number(item.id) || 0),
               0
             )
             cursorCurrentRef.current = true
-            openStream(nextCursor)
           } catch (error) {
             if (!isCurrent()) return
             if (applyFailure(error, generation) === "terminal") return
           }
+        }
+        if (!isCurrent()) return
+        // A count started before the cursor could miss notifications that
+        // won't be replayed. Invalidate any such in-flight manual refresh.
+        if (nextCursor !== undefined) await refreshUnread()
+        else await readUnread()
+        if (isCurrent() && nextCursor !== undefined) {
+          openStream(nextCursor)
         }
       } finally {
         pollInFlight = false

@@ -710,8 +710,9 @@ def test_commercial_provider_with_template_and_char_data_openai_integration(
 
     mock_chat_db_inst.get_character_card_by_name.side_effect = specific_char_by_name_lookup
 
-    # Patch `load_template` within the endpoint's module scope
-    with patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template", return_value=test_pirate_template_obj):
+    with patch(
+        "tldw_Server_API.app.core.Chat.chat_service.load_template", return_value=test_pirate_template_obj
+    ) as load_template:
         chosen_model = resolve_test_model_from_catalog(provider_name)
         request_body = {
             "api_provider": provider_name,
@@ -730,6 +731,7 @@ def test_commercial_provider_with_template_and_char_data_openai_integration(
         )
 
         assert response.status_code == status.HTTP_200_OK, f"{provider_name} with template failed: {response.text}"
+        load_template.assert_called_once_with(test_template_name)
         data = response.json()
 
         assert data.get("id") is not None
@@ -836,6 +838,10 @@ def test_local_provider_non_streaming_no_template(
 
 # --- Invalid Key Test (for a commercial provider that needs a key) ---
 @patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "invalid_key"}))
+@patch(
+    "tldw_Server_API.app.core.AuthNZ.provider_credential_runtime.load_server_config_snapshot",
+    lambda: {"openai_api": {"api_key": "invalid_key"}},
+)
 @patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')  # Mock the shim
 def test_chat_integration_invalid_key_for_commercial_provider_standalone(
     mock_chat_api_call_shim, client, valid_auth_token, mock_db_dependencies_for_integration
@@ -861,6 +867,7 @@ def test_chat_integration_invalid_key_for_commercial_provider_standalone(
     )
 
     detail = response.json()["detail"]
+    mock_chat_api_call_shim.assert_called_once()
     assert detail["error_code"] == "provider_authentication_failed"
     assert "simulated" not in str(detail).lower()
     print(f"\nInvalid Key Response Detail ({provider_to_test_invalid_key}): {response.json().get('detail')}")
@@ -886,6 +893,10 @@ def test_chat_integration_bad_request_missing_messages_standalone(
 
 @pytest.mark.integration
 @patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "sk-test"}))
+@patch(
+    "tldw_Server_API.app.core.AuthNZ.provider_credential_runtime.load_server_config_snapshot",
+    lambda: {"openai_api": {"api_key": "sk-test"}},
+)
 @patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')
 def test_chat_completions_response_shape_unchanged(
     mock_chat_api_call_shim, client, valid_auth_token, mock_db_dependencies_for_integration

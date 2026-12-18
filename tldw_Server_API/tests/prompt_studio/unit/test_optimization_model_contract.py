@@ -76,6 +76,14 @@ class _RuntimeHandle:
         return _RUNTIME_SENTINEL
 
 
+def _seed_measured_compare(db: PromptStudioDatabase, owner: str) -> tuple[int, list[int]]:
+    project = db.create_project("Comparison", user_id=owner)
+    prompt = db.create_prompt(project["id"], "Review", user_prompt="Review {{q}}")
+    cases = [db.create_test_case(project["id"], name=str(i), inputs={"q": str(i)},
+                                 expected_outputs={"response": "approved"}) for i in range(3)]
+    return prompt["id"], [case["id"] for case in cases]
+
+
 class _CapturingDb:
     client_id = "optimization-contract"
 
@@ -317,9 +325,11 @@ async def test_simple_submission_uses_prompt_project_not_compatibility_project_i
 @pytest.mark.parametrize("entrypoint", ["simple", "compare"])
 async def test_admin_submission_tenants_core_job_to_project_owner_and_keeps_actor_audit(
     entrypoint: str,
+    isolated_db,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = _CapturingDb()
+    db = isolated_db
+    prompt_id, case_ids = _seed_measured_compare(db, "owner-a")
     jobs = _capture_jobs(monkeypatch)
     monkeypatch.setattr(
         "tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_write_access",
@@ -332,8 +342,8 @@ async def test_admin_submission_tenants_core_job_to_project_owner_and_keeps_acto
         await optimization_endpoint.create_optimization_simple(
             payload=OptimizationSimpleCreateRequest.model_validate(
                 {
-                    "prompt_id": 12,
-                    "test_case_ids": [3],
+                    "prompt_id": prompt_id,
+                    "test_case_ids": case_ids,
                     "config": {
                         "optimizer_type": "mipro",
                         "max_iterations": 1,
@@ -348,8 +358,8 @@ async def test_admin_submission_tenants_core_job_to_project_owner_and_keeps_acto
         await optimization_endpoint.compare_strategies(
             request=CompareStrategiesRequest.model_validate(
                 {
-                    "prompt_id": 12,
-                    "test_case_ids": [3],
+                    "prompt_id": prompt_id,
+                    "test_case_ids": case_ids,
                     "strategies": ["mipro", "bootstrap"],
                 }
             ),
@@ -1062,9 +1072,11 @@ async def test_full_create_endpoint_persists_the_same_canonical_config_to_db_and
 
 @pytest.mark.asyncio
 async def test_compare_endpoint_persists_the_same_canonical_config_to_db_and_jobs(
+    isolated_db,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = _CapturingDb()
+    db = isolated_db
+    prompt_id, case_ids = _seed_measured_compare(db, "owner-a")
     jobs = _capture_jobs(monkeypatch)
 
     async def _allow_write(*_args: Any, **_kwargs: Any) -> None:
@@ -1077,8 +1089,8 @@ async def test_compare_endpoint_persists_the_same_canonical_config_to_db_and_job
     )
     request_model = CompareStrategiesRequest.model_validate(
         {
-            "prompt_id": 12,
-            "test_case_ids": [3],
+            "prompt_id": prompt_id,
+            "test_case_ids": case_ids,
             "strategies": ["mipro", "bootstrap"],
             "model_configuration": _legacy_model_aliases(),
         }
@@ -1092,8 +1104,12 @@ async def test_compare_endpoint_persists_the_same_canonical_config_to_db_and_job
         user_context={"user_id": "owner-a"},
     )
 
-    db_config = db.created[0]["optimization_config"]
-    job_config = jobs[0]["payload"]["optimization_config"]
+    assert len(jobs) == 2
+    for job in jobs:
+        saved = db.get_optimization(job["payload"]["optimization_id"])
+        assert saved["optimization_config"] == job["payload"]["optimization_config"]
+    db_config = saved["optimization_config"]
+    job_config = jobs[-1]["payload"]["optimization_config"]
     assert db_config == job_config
     assert db_config["model_config"] == _BEDROCK_MODEL_CONFIG
     assert "model_configuration" not in db_config

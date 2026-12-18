@@ -1,3 +1,4 @@
+import { researchQuickNotesPath, researchQuickNoteTagBase, type ResearchQuickNoteLinkFields } from "@/services/research-quick-notes";
 import { projectWorkspaceRagSources, readWorkspaceRagSourceProvenance, WORKSPACE_RAG_SOURCES_KEY } from "@/utils/workspace-rag-sources";
 import { formatToMessage } from "@/db/dexie/helpers";
 import { readWorkspaceServerChatMirror, serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror";
@@ -18,7 +19,7 @@ import { normalizeNoteKeyword } from "@/services/note-keywords";
 import { resolveKnowledgeNoteProvenance, knowledgeNoteHead, retainKnowledgeNoteProvenance, type KnowledgeNoteHead } from "@/utils/knowledge-note-provenance";
 import { bgRequest } from "@/services/background-proxy";
 import { loadServicePromptSnapshot } from "@/services/service-prompts";
-import { requestScopeFields } from "@/services/tldw/domains/service-prompts";
+import { requestScopeFields, servicePromptAuthorityKey } from "@/services/tldw/domains/service-prompts";
 import type {
   WorkspaceArtifactApiResponse,
   WorkspaceContextResponse,
@@ -390,7 +391,7 @@ export const restoreMigratedResearchWorkspace = async (options: {
       title: workspace.banner_title || "",
       subtitle: workspace.banner_subtitle || "",
     };
-    const note = notes[0];
+    const note = notes.find((row) => !row.canonical_note_id);
     if (note) {
       let keywords: unknown = [];
       try {
@@ -399,7 +400,7 @@ export const restoreMigratedResearchWorkspace = async (options: {
         // Keywords are optional metadata; retain the note's title and content.
       }
       snapshot.currentNote = {
-        id: note.id,
+        // An independent integer Workspace row has no canonical Notes identity.
         title: note.title,
         content: note.content,
         keywords: Array.isArray(keywords)
@@ -408,51 +409,51 @@ export const restoreMigratedResearchWorkspace = async (options: {
             )
           : [],
         isDirty: false,
-        version: note.version,
       };
       snapshot.notes = note.content;
     }
     // Canonical Quick Notes survive the legacy snapshot tombstone. The marker is
     // descriptive evidence only; server membership and selection stay authoritative.
-    const found = await bgRequest<{
-      notes?: Array<KnowledgeNoteHead & {
-        id: string;
-        title: string;
-        content: string;
-        keywords?: unknown[];
-        version: number;
-      }>;
+    const supportsLinks = context.capabilities?.versioned_quick_note_unlink === true;
+    type RestoredNote = KnowledgeNoteHead & ResearchQuickNoteLinkFields & {
+      id: string; title: string; content: string; keywords?: unknown[]; version: number;
+      workspace_note_id?: number | null;
+    };
+    const found = await bgRequest<RestoredNote[] | {
+      notes?: RestoredNote[];
     }>({
       ...request,
-      path: `/api/v1/notes/search/?tokens=${encodeURIComponent(`workspace:${workspaceId}`)}&limit=100&include_keywords=true`,
+      path: supportsLinks ? researchQuickNotesPath(workspaceId, snapshot.workspaceTag, 100)
+        : `/api/v1/notes/search/?tokens=${encodeURIComponent(`workspace:${workspaceId}`)}&limit=100&include_keywords=true`,
     });
     assertCurrent();
-    let canonical: NonNullable<typeof found.notes>[number] | undefined;
+    let canonical: RestoredNote | undefined;
     const seenNotes = new Set<string>();
-    for (const candidate of found.notes || []) {
+    for (const candidate of Array.isArray(found) ? found : found.notes || []) {
       if (typeof candidate.id !== "string" || seenNotes.has(candidate.id)) continue;
       seenNotes.add(candidate.id);
       // Search rows may omit metadata or truncate content. Resolve the exact owned head.
-      const full = await bgRequest<NonNullable<typeof found.notes>[number]>({
+      const full = await bgRequest<RestoredNote>({
         ...request, path: `/api/v1/notes/${encodeURIComponent(candidate.id)}`,
       });
       assertCurrent();
       if (full.id !== candidate.id) throw new Error("Research note identity changed");
       const belongsToWorkspace = (full.keywords || []).map(normalizeNoteKeyword).includes(`workspace:${workspaceId}`);
-      if (belongsToWorkspace || resolveKnowledgeNoteProvenance(full).provenance?.research?.workspace_id === workspaceId) {
+      if (candidate.workspace_note_id != null || belongsToWorkspace || resolveKnowledgeNoteProvenance(full).provenance?.research?.workspace_id === workspaceId) {
         // Several associated Notes require the visible Load choice.
         if (canonical) { canonical = undefined; break; }
-        canonical = full;
+        canonical = { ...full, workspace_tags: candidate.workspace_tags, workspace_link_version: candidate.workspace_link_version };
       }
     }
     if (canonical) {
       const provenance = resolveKnowledgeNoteProvenance(canonical).provenance;
+      const workspaceTagBase = researchQuickNoteTagBase(workspaceId, canonical, servicePromptAuthorityKey(scope.requestScope));
       snapshot.currentNote = {
         id: canonical.id,
         title: canonical.title,
         content: retainKnowledgeNoteProvenance(canonical.content, canonical),
         ...knowledgeNoteHead(canonical),
-        keywords: (canonical.keywords || [])
+        keywords: workspaceTagBase?.tags ?? (canonical.keywords || [])
           .map(normalizeNoteKeyword)
           .filter(
             (keyword): keyword is string =>
@@ -461,6 +462,7 @@ export const restoreMigratedResearchWorkspace = async (options: {
               keyword !== `workspace:${workspaceId}`,
           ),
         version: canonical.version,
+        workspaceTagBase,
         isDirty: false,
       };
       snapshot.notes = snapshot.currentNote.content;

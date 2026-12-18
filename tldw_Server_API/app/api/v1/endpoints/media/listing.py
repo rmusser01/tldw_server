@@ -16,6 +16,7 @@ from fastapi import (
     status,
 )
 from loguru import logger
+from starlette.concurrency import run_in_threadpool
 
 import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, User, get_request_user, rbac_rate_limit
@@ -31,10 +32,10 @@ from tldw_Server_API.app.api.v1.schemas.media_response_models import (
 )
 from tldw_Server_API.app.api.v1.utils.cache import generate_etag, is_not_modified
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.media_collections import resolve_collection_media_ids
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_DELETE
 from tldw_Server_API.app.core.config import settings
-from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     count_trashed_media,
     fetch_keywords_for_media_batch,
@@ -44,6 +45,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
 
@@ -231,8 +233,17 @@ async def list_media_keywords(
     db: Any = Depends(get_media_db_for_user),
 ) -> dict[str, list[str]]:
     normalized_query = str(query or "").strip()
+
+    def read_in_worker() -> list[str]:
+        with db.worker_connection_scope():
+            return _api.search_keywords(db, query=normalized_query, limit=limit)
+
     try:
-        keywords = _api.search_keywords(db, query=normalized_query, limit=limit)
+        if isinstance(db, MediaDbSession) and db.can_offload_read():
+            keywords = await run_in_threadpool(read_in_worker)
+        else:
+            # Preserve the caller's transaction, private SQLite anchor, or injected reader.
+            keywords = _api.search_keywords(db, query=normalized_query, limit=limit)
     except (DatabaseError, InputError) as exc:
         logger.error("Failed to search media keywords" if normalized_query else "Failed to list media keywords")
         raise map_db_error_to_http(
@@ -358,32 +369,6 @@ def _media_listing_response(
     return payload
 
 
-def resolve_collection_media_ids(current_user: User, collection_id: int) -> list[int]:
-    """Resolve ordered unique saved media IDs belonging to a user-owned Media Collection."""
-    user_id = getattr(current_user, "id", None)
-    if user_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User identification required for collection filtering.",
-        )
-    try:
-        collections_db = CollectionsDatabase.for_user(user_id=user_id)
-        collection = collections_db.get_media_collection(int(collection_id), include_items=True)
-    except KeyError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Media collection not found",
-        ) from exc
-    seen: set[int] = set()
-    ordered_ids: list[int] = []
-    for item in collection.items or []:
-        mid = getattr(item, "media_id", None)
-        if isinstance(mid, int) and mid > 0 and mid not in seen:
-            seen.add(mid)
-            ordered_ids.append(mid)
-    return ordered_ids
-
-
 _resolve_collection_media_ids = resolve_collection_media_ids
 
 
@@ -459,6 +444,7 @@ async def list_media_endpoint(
                     results_per_page=results_per_page,
                     include_trash=False,
                     include_deleted=False,
+                    picker_only=True,
                 )
                 total_pages = ceil(total_items / results_per_page) if results_per_page > 0 and total_items > 0 else 0
                 current_page = page
@@ -674,18 +660,18 @@ async def search_by_metadata(
     ),
     field: Optional[str] = Query(
         None,
-        description="Single filter field",
+        description="Literal scalar metadata key, indexed identifier, or discovery provider identifier",
     ),
     op: Optional[str] = Query(
         "icontains",
-        description="Operator: eq|contains|icontains|startswith|endswith",
+        description="eq|contains|icontains|startswith|endswith. Named metadata uses literal text. icontains ignores case.",
     ),
     value: Optional[str] = Query(
         None,
         description="Single filter value",
     ),
     match_mode: str = Query("all", description="all|any"),
-    group_by_media: bool = Query(True),
+    group_by_media: bool = Query(True, description="Return the latest matching version for each media item"),
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=100),
     q: Optional[str] = Query(
@@ -1162,6 +1148,7 @@ async def search_media_items(
                 results_per_page=results_per_page,
                 include_trash=False,
                 include_deleted=False,
+                picker_only=True,
             )
 
         formatted_items = [

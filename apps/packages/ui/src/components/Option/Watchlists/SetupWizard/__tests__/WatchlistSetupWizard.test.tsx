@@ -98,6 +98,13 @@ beforeEach(() => {
 })
 
 describe("WatchlistSetupWizard", () => {
+  it("starts a daily briefing directly at source choice", async () => {
+    const props = renderWizard()
+    fireEvent.click(screen.getByRole("button", { name: "Start a daily briefing" }))
+    expect(await screen.findByLabelText("Feed URL")).toBeInTheDocument()
+    expect(props.onCreateWatchlist).not.toHaveBeenCalled()
+  })
+
   it("continues in the canonical wizard at Feeds without saving anything and supports going Back", async () => {
     const props = renderWizard()
 
@@ -251,6 +258,29 @@ describe("WatchlistSetupWizard", () => {
       sourceIds: [301],
       job: expect.objectContaining({ id: 77, active: true })
     }))
+  }, 20_000)
+
+  it("clears a tested schedule before saving the same monitor for manual use", async () => {
+    const props = renderWizard()
+    fireEvent.click(screen.getByRole("button", { name: "Start a daily briefing" }))
+    const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
+    fireEvent.change(pipeline.getByLabelText("Feed URL"), { target: { value: "example.com/feed.xml" } })
+    for (const step of ["Cadence", "Briefing", "Delivery", "Test"]) {
+      fireEvent.click(pipeline.getByRole("button", { name: `Next: ${step}` }))
+    }
+    fireEvent.click(pipeline.getByRole("button", { name: "Generate test report" }))
+    await pipeline.findByText(/Test completed/)
+    fireEvent.click(pipeline.getByRole("button", { name: "Cadence" }))
+    fireEvent.mouseDown(pipeline.getByLabelText("Schedule"))
+    fireEvent.click(await screen.findByText("Manual only"))
+    for (const step of ["Briefing", "Delivery", "Test"]) {
+      fireEvent.click(pipeline.getByRole("button", { name: `Next: ${step}` }))
+    }
+    fireEvent.click(pipeline.getByRole("button", { name: "Save for manual use" }))
+    await waitFor(() => expect(props.onUpdateJob).toHaveBeenNthCalledWith(
+      1, 77, expect.objectContaining({ active: false, schedule_expr: null })
+    ))
+    expect(services.triggerRun).toHaveBeenCalledTimes(1)
   }, 20_000)
 
   it("updates a changed wizard-owned source and keeps the same inactive job scope", async () => {

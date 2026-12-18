@@ -13,6 +13,7 @@ import type {
   NotesNotebookSetting,
 } from "@/services/settings/ui-settings";
 import { createSafeStorage } from "@/utils/safe-storage";
+import { capSavedFilterKeywords } from "@/services/notes-filter-tokens";
 import {
   withRecordLock,
   type LocalRegistryRecord,
@@ -1081,6 +1082,9 @@ export const quickNotesDraftMatchesWrite = (
           ) === index,
       )
       .sort();
+  const workspaceTags = Array.isArray(body.research_workspace_tags) ? body.research_workspace_tags : undefined;
+  const currentTags = workspaceTags ? draft.keywords : keywords;
+  const writtenTags = workspaceTags ?? (Array.isArray(body.keywords) ? body.keywords : []);
   const pending = draft.metadata?.pendingKnowledgeProvenance;
   if (pending) {
     const written = body.knowledge_provenance;
@@ -1117,10 +1121,7 @@ export const quickNotesDraftMatchesWrite = (
     (draft.title || "Untitled Note") === body.title &&
     retainKnowledgeNoteProvenance(draft.content, contentHead) ===
       body.content &&
-    JSON.stringify(normalized(keywords)) ===
-      JSON.stringify(
-        normalized(Array.isArray(body.keywords) ? body.keywords : []),
-      )
+    JSON.stringify(normalized(currentTags)) === JSON.stringify(normalized(writtenTags))
   );
 };
 
@@ -1260,17 +1261,21 @@ export type ExportProgressState = {
   /** Matching notes the server reported, once the first page has arrived. */
   totalNotes?: number | null
 }
-export type NotesListViewMode = 'list' | 'timeline' | 'inbox' | 'moodboard' | 'graph' | 'tasks'
+export type NotesListViewMode = 'list' | 'timeline' | 'moodboard' | 'graph' | 'tasks'
 export const resolveNotesGraphFocusNoteId = <
   TRecent extends { id: string | number },
   TVisible extends { id: string | number; deleted?: boolean | null }
 >(
   selectedId: string | number | null,
   recentNotes: TRecent[],
-  visibleNotes: TVisible[]
+  visibleNotes: TVisible[],
+  // The server's most-linked note, so the graph opens on a neighbourhood (R2-LNK-04).
+  hubNoteId: string | null = null
 ): string | null => {
   const selected = normalizeGraphNoteId(selectedId)
   if (selected) return selected
+  const hub = normalizeGraphNoteId(hubNoteId)
+  if (hub) return hub
 
   const activeVisibleNotes = visibleNotes.filter((note) => note.deleted !== true)
   const activeIds = new Set(
@@ -1441,18 +1446,19 @@ export const KEYWORD_FREQUENCY_DOT_CLASS: Record<KeywordFrequencyTone, string> =
 export const toKeywordTestIdSegment = (keyword: string) =>
   keyword.toLowerCase().replace(/[^a-z0-9_-]/g, '_')
 
-export const normalizeNotebookKeywords = (value: unknown): string[] => {
-  if (!Array.isArray(value)) return []
-  const deduped: string[] = []
-  const seen = new Set<string>()
-  for (const keyword of value) {
-    const normalized = String(keyword || '').trim().toLowerCase()
-    if (!normalized || seen.has(normalized)) continue
-    seen.add(normalized)
-    deduped.push(normalized)
-    if (deduped.length >= 25) break
-  }
-  return deduped
+/** A saved filter's tags: at most the 20 a notes search takes (W7-4). */
+export const normalizeNotebookKeywords = (value: unknown): string[] =>
+  Array.isArray(value) ? capSavedFilterKeywords(value).keywords : []
+
+/** A saved filter with its tags capped at 20, keeping the names it left out (W7-4). */
+const toNotebookOption = (
+  id: number,
+  name: string,
+  rawKeywords: unknown[],
+  droppedEarlier?: unknown
+): NotebookFilterOption => {
+  const { keywords, droppedKeywords } = capSavedFilterKeywords(rawKeywords, droppedEarlier)
+  return { id, name, keywords, ...(droppedKeywords.length > 0 ? { droppedKeywords } : {}) }
 }
 
 export const normalizeNotebookName = (value: unknown): string => String(value || '').trim()
@@ -1472,11 +1478,10 @@ export const normalizeNotebookOptions = (value: unknown): NotebookFilterOption[]
     if (seenIds.has(id) || seenNames.has(key)) continue
     seenIds.add(id)
     seenNames.add(key)
-    out.push({
-      id,
-      name,
-      keywords: normalizeNotebookKeywords((entry as any).keywords)
-    })
+    const keywords = (entry as any).keywords
+    out.push(
+      toNotebookOption(id, name, Array.isArray(keywords) ? keywords : [], (entry as any).droppedKeywords)
+    )
     if (out.length >= 100) break
   }
   return out
@@ -1485,39 +1490,28 @@ export const normalizeNotebookOptions = (value: unknown): NotebookFilterOption[]
 export const NOTEBOOK_COLLECTION_PAGE_SIZE = 200
 export const NOTEBOOK_COLLECTION_MAX_PAGES = 5
 
-export const normalizeNotebookKeywordsFromServer = (value: unknown): string[] => {
-  if (!Array.isArray(value)) return []
-  const deduped: string[] = []
-  const seen = new Set<string>()
-  for (const raw of value) {
-    const keyword =
-      typeof raw === 'string'
-        ? raw
-        : String(
-            (raw as any)?.keyword ??
-              (raw as any)?.keyword_text ??
-              (raw as any)?.text ??
-              ''
-          )
-    const normalized = keyword.trim().toLowerCase()
-    if (!normalized || seen.has(normalized)) continue
-    seen.add(normalized)
-    deduped.push(normalized)
-    if (deduped.length >= 25) break
-  }
-  return deduped
-}
+const readServerKeyword = (raw: unknown): string =>
+  typeof raw === 'string'
+    ? raw
+    : String(
+        (raw as any)?.keyword ??
+          (raw as any)?.keyword_text ??
+          (raw as any)?.text ??
+          ''
+      )
 
+/** A saved filter from the server; one with more than 20 tags is trimmed on load (W7-4). */
 export const normalizeNotebookCollectionFromServer = (value: unknown): NotebookFilterOption | null => {
   if (!value || typeof value !== 'object') return null
   const idRaw = Number((value as any).id)
   const name = normalizeNotebookName((value as any).name)
   if (!Number.isFinite(idRaw) || idRaw <= 0 || !name) return null
-  return {
-    id: Math.floor(idRaw),
+  const keywords = (value as any).keywords
+  return toNotebookOption(
+    Math.floor(idRaw),
     name,
-    keywords: normalizeNotebookKeywordsFromServer((value as any).keywords)
-  }
+    Array.isArray(keywords) ? keywords.map(readServerKeyword) : []
+  )
 }
 
 export const normalizeNotebookCollectionsResponse = (value: unknown): NotebookFilterOption[] => {
@@ -1548,8 +1542,9 @@ export const buildNotebookDefaultName = (keywords: string[]): string => {
     .map((keyword) => keyword.replace(/\s+/g, ' ').trim())
     .filter(Boolean)
     .map((keyword) => keyword.charAt(0).toUpperCase() + keyword.slice(1))
-  if (pretty.length === 0) return 'Notebook'
-  return `${pretty.join(' + ')} Notebook`
+  // A saved filter is named after its tags; "Notebook" was a third name for it (R2-ORG-03).
+  if (pretty.length === 0) return 'Saved filter'
+  return pretty.join(' + ')
 }
 
 export const stripInlineMarkdownForToc = (value: string): string =>
@@ -1799,6 +1794,38 @@ export const wysiwygHtmlToMarkdown = (html: string): string => {
     .filter(Boolean)
 
   return blocks.join('\n\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+/**
+ * A Rich edit re-serializes the whole note through wysiwygHtmlToMarkdown, so it is
+ * only lossless (ADR-031) when that round trip reproduces the Markdown. Tables, code
+ * fences and hard line breaks don't survive it yet. Outer blank lines and harmless
+ * spacing (see withoutHarmlessRichSpacing) are ignored.
+ */
+export const richEditKeepsMarkdown = (markdown: string): boolean => {
+  // Indentation on the first content line can mark a code block.
+  const source = String(markdown || '').replace(/\r\n/g, '\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd()
+  const roundTrip = wysiwygHtmlToMarkdown(markdownToWysiwygHtml(source))
+  return withoutHarmlessRichSpacing(roundTrip) === withoutHarmlessRichSpacing(source)
+}
+
+/**
+ * The two spacing changes the Rich round trip makes that don't change what the
+ * Markdown means: a blank line after an ATX heading, and a dropped single trailing
+ * space (two or more is a hard break and still counts). Code fences are compared as is.
+ */
+const withoutHarmlessRichSpacing = (markdown: string): string => {
+  const out: string[] = []
+  let inFence = false
+  let afterHeading = false
+  for (const line of markdown.split('\n')) {
+    const fence = /^\s*(```|~~~)/.test(line)
+    if (!inFence && afterHeading && line.trim() !== '') out.push('')
+    afterHeading = !inFence && /^#{1,6}\s/.test(line)
+    out.push(inFence || fence ? line : line.replace(/(\S) $/, '$1'))
+    if (fence) inFence = !inFence
+  }
+  return out.join('\n')
 }
 
 /** Characters of text before the selection's end inside `root`, or null when the selection is elsewhere. */

@@ -21,6 +21,7 @@ from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
 from tldw_Server_API.app.core.Chat_Macros.branch_runner import ChatMacroLLMBranchRunner
 from tldw_Server_API.app.core.Chat_Macros.context_snapshot import snapshot_from_mapping
 from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
+from tldw_Server_API.app.core.Chat_Macros.service import ChatMacrosService
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.tests.chat_macros_test_helpers import FakeJobManager
 
@@ -65,9 +66,7 @@ def chat_commands_env(monkeypatch):
 @pytest.fixture
 def implicit_model_selection(monkeypatch):
     """Provider fallback on and strict model selection off, so a request may omit its model."""
-    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-
-    monkeypatch.setattr(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True)
+    monkeypatch.setenv("CHAT_ENABLE_PROVIDER_FALLBACK", "1")
     monkeypatch.setenv("CHAT_ENFORCE_STRICT_MODEL_SELECTION", "0")
 
 
@@ -504,8 +503,6 @@ class TestChatCompletionsEndpoint:
         monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
         db = _install_isolated_chat_db(test_client, tmp_path, monkeypatch)
 
-        from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-
         calls = []
 
         def fake_call(**kwargs):
@@ -516,7 +513,7 @@ class TestChatCompletionsEndpoint:
             raise RuntimeError("api_key=secret should not leak")
 
         monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fake_call)
-        monkeypatch.setattr(chat_endpoint.ChatMacrosService, "list_macros", fail_list)
+        monkeypatch.setattr(ChatMacrosService, "list_macros", fail_list)
 
         try:
             response = test_client.post(
@@ -1101,8 +1098,13 @@ class TestParameterValidation:
 
 @pytest.mark.integration
 @pytest.mark.parametrize("window, stream, source_length, prompt, completion_cap, expected_status, error_code", [
-    (1_000_000, False, 1_405_967, "", None, 200, None),
-    (1_000_000, True, 1_405_967, "", None, 200, None),
+    # A model's context may be larger than the moderation worker's input ceiling.
+    (1_000_000, False, 1_000_000, "", None, 200, None),
+    (1_000_000, True, 1_000_000, "", None, 200, None),
+    (1_000_000, False, 1_000_001, "", None, 503, "moderation_unavailable"),
+    (1_000_000, True, 1_000_001, "", None, 503, "moderation_unavailable"),
+    (1_000_000, False, 1_405_967, "", None, 503, "moderation_unavailable"),
+    (1_000_000, True, 1_405_967, "", None, 503, "moderation_unavailable"),
     (16_384, True, 1_405_967, "", None, 413, "media_analysis_context_too_large"),
     (1_000_000, True, 0, "", None, 422, "media_analysis_no_content"),
     (1_000_000, False, 100, "/time", None, 200, None),
@@ -1156,7 +1158,8 @@ def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
         )
         assert metadata["tldw_media_source_sha256"] == chat_endpoint.media_source_sha256(text)
     else:
-        assert response.json()["detail"]["code"] == error_code
+        error_field = "error_code" if expected_status == 503 else "code"
+        assert response.json()["detail"][error_field] == error_code
         assert dispatched == []
 
 
