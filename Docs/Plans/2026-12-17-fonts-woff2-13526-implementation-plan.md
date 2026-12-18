@@ -27,9 +27,8 @@ references; it sets no rule about boundaries, APIs or workflow.
   file the shared stylesheet names exists in the shared public directory. Nothing checks the
   WebUI's copy.
 - `apps/tldw-frontend/scripts/shared-research-workspace-cdp-uat.mjs` declares four font requests
-  in lower case (`/fonts/arimo.ttf`, `/fonts/inter-semibold.ttf`, …). A browser asks for the path
-  the stylesheet spells, `/fonts/Arimo.ttf`, so those declarations cannot match a real request
-  today. Its test fixtures use the same lower-case paths.
+  under `/fonts/` as `.ttf` paths, in lower case. That is its convention: it lower-cases the
+  declared paths and the request paths before comparing. Its test fixtures use the same paths.
 - Converter available in the project virtual environment: fontTools 4.59.1 with brotli 1.2.0
   (`fontTools.ttLib.woff2.compress`).
 - Measured on the nine shared files, before any change:
@@ -40,22 +39,30 @@ references; it sets no rule about boundaries, APIs or workflow.
 ## Stage 1 — Test first (red)
 **Goal**: State the font contract from the WebUI side, where nothing checks it today.
 **Changes**: new `apps/tldw-frontend/__tests__/fonts-contract.test.ts`.
-**Success Criteria**: one case fails today, because TrueType files ship; two pass today and become
-the regression guard. The cases: every `/fonts/` file the shared stylesheet names exists in both
+**Success Criteria**: two cases fail today, because TrueType files ship and the third copy exists;
+two pass today and become the regression guard. The cases: every `/fonts/` file the shared stylesheet names exists in both
 public directories; the WebUI's copy of each is byte-identical to the shared package's; only WOFF2
 ships (no `.ttf`, `.otf` or `.woff` under either public fonts directory); the unreferenced
 `packages/ui/src/assets/fonts` directory is gone.
 **Tests**: that suite.
-**Status**: Not Started.
+**Status**: Complete. Two cases failed before the conversion ("ships WOFF2 only", "keeps no third copy
+under the shared package's source") and two passed; all four pass after Stage 2.
 
 ## Stage 2 — Convert
 **Goal**: Replace the 18 public TTFs with WOFF2 made without subsetting, point the nine
-`@font-face` rules at them, delete `packages/ui/src/assets/fonts`, correct the CDP UAT script's
-four declared paths and its fixtures, and correct the design guide line.
+`@font-face` rules at them, delete `packages/ui/src/assets/fonts`, move the CDP UAT script's four
+declared paths and its fixtures to `.woff2`, and correct the design guide line.
 **Success Criteria**: Stage 1 green; `wxt-config-public-dir.test.ts` green; the CDP UAT suite and
 the shared-token checks green.
 **Tests**: those suites.
-**Status**: Not Started.
+**Status**: Complete.
+
+- WebUI: `fonts-contract.test.ts` with `shared-research-workspace-cdp-uat.test.ts`, 106 tests pass
+  (4 new, 102 existing).
+- Extension: `wxt-config-public-dir.test.ts`, 3 tests pass.
+- One claim in "Read of the current code" was corrected while implementing: the UAT script's
+  lower-case font paths are its convention, not a defect. It lower-cases both sides before
+  comparing.
 
 - Why no subsetting: dropping glyphs changes which characters the three pickable interface fonts
   can show. It would save another 709,344 bytes per shell and take Cyrillic, Greek, Vietnamese and
@@ -70,7 +77,26 @@ the shared-token checks green.
 **Success Criteria**: both builds pass; the browser requests each font once as `.woff2` with
 status 200; the three faces load; no request for a `.ttf`.
 **Tests**: the builds and the browser run, below.
-**Status**: Not Started.
+**Status**: Complete.
+
+- WebUI, `bun run build:prod`: exit 0; the token check passes against the built CSS
+  (`.next/static/chunks/05ce33d22f11ce8b.css`); bundle budget ok, shared `_app` 599.3 KB gzip of
+  604.0 KB.
+- WebUI in headless Chromium (`next start`, `/login`): nine font requests, each
+  `/fonts/<Name>.woff2` with status 200 and `font/woff2`; no request for a `.ttf`; none failed;
+  all nine faces loaded and `document.fonts.check` true for each.
+- Extension, `bun run build:chrome:prod`: exit 0, WXT total 45.53 MB (47.08 MB on the commit
+  below); the exported package holds 1,254 files, 45,530,798 bytes (43.23 MiB) where it held
+  47,075,812 (44.89 MiB); `fonts/` holds the nine WOFF2 files, 885,572 bytes.
+- The exported extension package loaded unpacked in headless Chromium: nine `/fonts/*.woff2`
+  responses, each 200; the same nine faces loaded.
+- The six static gates pass from `apps/tldw-frontend`: WebUI typecheck and the strict typecheck, 0
+  errors each; shared-UI lint and hook enforcement, 6,988 files, 0 failures; import-cycle ratchet,
+  6,817 files, 4 cycles against 4 baselined, 2 boundaries, 0 violations; WebUI lint, 0 errors,
+  198 warnings, unchanged; `lint:ui`.
+- Found while listing the package, recorded on the task and not changed: KaTeX's stylesheet brings
+  59 font files, 1,072,948 bytes, the same 20 faces as TTF, WOFF and WOFF2. The TTF and WOFF
+  copies are 816,780 bytes that a browser able to run the extension never requests.
 
 ## Out of scope
 - A Latin-only or per-script subset.
