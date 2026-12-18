@@ -37,13 +37,19 @@ rule changes.
 `packages/ui/tsconfig.json` and fails if any `paths` target ends in `.d.ts`, saying why.
 **Success Criteria**: red today on the two targets.
 **Tests**: that suite.
-**Status**: Not Started.
+**Status**: Complete. Red on the two mappings; green after Stage 2.
 
 ## Stage 2 — Remove the two mappings
 **Goal**: Delete the two `paths` entries from `apps/packages/ui/tsconfig.json`.
 **Success Criteria**: Stage 1 green; `resolve-api-path.test.ts` 3 of 3 under `bun test`.
 **Tests**: both suites.
-**Status**: Not Started.
+**Status**: Complete.
+
+- `resolve-api-path.test.ts`: 3 of 3 under `bun test`.
+- `cd apps/extension && bun test tests/unit`: 134 pass, 23 fail (159 tests, 35 files); before,
+  on this branch, 130 pass, 26 fail (158 tests, 34 files). The one added file is the guard.
+- The 23 that still fail all come from three calls: `vi.doUnmock` (13 error lines), `vi.doMock`
+  (9) and `vi.resetModules` (6).
 
 ## Stage 3 — Prove TypeScript needs nothing back
 **Goal**: The shared UI typecheck error list is identical before and after; the WebUI typechecks
@@ -51,7 +57,15 @@ pass.
 **Success Criteria**: error lists equal, line for line.
 **Tests**: `cd apps/packages/ui && bun run typecheck`, diffed against the run made before the
 change; the two WebUI typechecks.
-**Status**: Not Started.
+**Status**: Complete.
+
+- `cd apps/packages/ui && bun run typecheck`: 69 error lines before and after, and the sorted
+  error lists are identical. TypeScript reads both packages through their `exports`.
+- The two vitest configs that alias `wxt/browser` never used these mappings. Two suites run through
+  `vitest.extension.config.ts` four times, twice with the mappings and twice without: 15 of 15
+  each time. An earlier run under load had failed two of them on that config's default 5 s timeout;
+  that is load, not the mappings.
+- WebUI typechecks: see the PR; `frontend-required` runs them too.
 
 ## Out of scope
 - The 23 failures under `bun test` that come from vitest-only `vi` APIs.
