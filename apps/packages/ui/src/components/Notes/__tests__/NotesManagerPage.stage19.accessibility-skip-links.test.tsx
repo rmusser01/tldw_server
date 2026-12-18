@@ -206,15 +206,19 @@ describe("NotesManagerPage stage 19 accessibility skip links and labels", () => 
     expect(listRegion).toHaveAttribute("tabindex", "-1")
     expect(editorRegion).toHaveAttribute("tabindex", "-1")
 
-    fireEvent.click(skipToList)
-    await waitFor(() => {
-      expect(listRegion).toHaveFocus()
-    })
+    const original = window.location.href
+    window.history.replaceState(null, "", "#/notes?note=coast")
+    try {
+      fireEvent.click(skipToList)
+      await waitFor(() => expect(listRegion).toHaveFocus())
+      expect(window.location.hash).toBe("#/notes?note=coast")
 
-    fireEvent.click(skipToEditor)
-    await waitFor(() => {
-      expect(editorRegion).toHaveFocus()
-    })
+      fireEvent.click(skipToEditor)
+      await waitFor(() => expect(editorRegion).toHaveFocus())
+      expect(window.location.hash).toBe("#/notes?note=coast")
+    } finally {
+      window.history.replaceState(null, "", original)
+    }
   })
 
   it("exposes an explicit note content label in edit and split editor modes", () => {

@@ -65,3 +65,37 @@ export async function checkWorkspaceHistory(page: Page, workspace: 'Notes' | 'Ch
   await expectItem(items[1])
   await expect(composer).toHaveValue(draft)
 }
+
+export async function checkWorkspaceLandmarks(page: Page, notes: boolean, theme: 'light' | 'dark', savedUrl?: string) {
+  const panel = page.getByTestId(notes ? 'notes-sidebar-results' : 'composer-toolbar')
+  await expect(panel).toBeVisible()
+  await expect.poll(() => page.locator('html').evaluate(el => el.classList.contains('dark'))).toBe(theme === 'dark')
+  await page.evaluate(async () => { await document.fonts.ready; })
+  await expect(page.getByRole('main')).toHaveCount(1)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1)
+
+  for (const width of [1920, 1440, 1024, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+    if (notes && width === 390) await page.getByRole('button', { name: 'Browse notes' }).click()
+    await expect(panel).toBeVisible()
+    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+    await expect.poll(() => panel.evaluate(el => ({
+      page: document.documentElement.scrollWidth - window.innerWidth,
+      panel: el.scrollWidth - el.clientWidth,
+    })), { message: `Horizontal overflow at ${width}px`, timeout: 4000 }).toEqual({ page: 0, panel: 0 })
+  }
+
+  if (notes) {
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('button', { name: 'Browse notes' })).toBeFocused()
+  }
+  for (const name of notes ? ['Skip to main content', 'Skip to editor', 'Skip to notes list'] : ['Skip to main content', 'Skip to chat']) {
+    const link = page.getByRole('link', { name, exact: true })
+    const id = (await link.getAttribute('href'))?.slice(1)
+    await link.press('Enter')
+    await expect.poll(() => page.evaluate(target =>
+      Boolean(target && document.getElementById(target)?.contains(document.activeElement)), id
+    )).toBe(true)
+    if (savedUrl) await expect(page).toHaveURL(savedUrl)
+  }
+}

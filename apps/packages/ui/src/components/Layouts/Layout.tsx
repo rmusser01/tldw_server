@@ -9,6 +9,7 @@ import React, { lazy, Suspense, useContext, useState } from "react"
 
 import { Drawer, Tooltip } from "antd"
 import { EraserIcon, XIcon } from "lucide-react"
+import { WorkspaceSkipLink } from "../Common/WorkspaceFrame"
 import { IconButton } from "../Common/IconButton"
 import { useLocation, useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
@@ -377,12 +378,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
       >
         {/* A bypass link is only useful as the FIRST focusable element -
             before the sidebar and header it exists to skip (#2889). */}
-        <a
-          href="#main-content"
-          className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-lg focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:text-text focus:shadow"
-        >
-          Skip to main content
-        </a>
+        <WorkspaceSkipLink targetId="main-content" label="Skip to main content" />
         {/* Persistent ChatSidebar when feature flag enabled */}
         {shouldRenderChatSidebar && (
           <ChatSidebar

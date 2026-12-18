@@ -98,18 +98,20 @@ In WebUI, full-page extension Chat and the Pro side panel, open Tools with Enter
 For TASK-16781, run the following from `apps/tldw-frontend` with all five trials enabled by the test.
 
 ```sh
-./node_modules/.bin/playwright test e2e/smoke/workspace-trials.spec.ts --project=chromium --workers=1 --retries=0 -g 'keeps saved item'
+./node_modules/.bin/playwright test e2e/smoke/workspace-trials.spec.ts --project=chromium --workers=1 --retries=0 -g 'keeps saved item|workspace landmarks'
 ```
 
 For TASK-16784, run the same checks from `apps/extension` against the packaged options page. Both clients use a local server with a sample account, notes and chats.
 
 ```sh
-TLDW_E2E_EXTENSION_HEADLESS=1 ./node_modules/.bin/playwright test tests/e2e/sidepanel-chat-reading.spec.ts --grep 'keeps saved item' --workers=1 --retries=0
+TLDW_E2E_EXTENSION_HEADLESS=1 ./node_modules/.bin/playwright test tests/e2e/sidepanel-chat-reading.spec.ts --grep 'keeps saved item|skip links preserve' --workers=1 --retries=0
 ```
 
 At 1440 px, open a saved note or server chat by link. Choose a second item from the list with Enter. Reload, go Back to the first item and go Forward to the second. Check the browser address, tab title and editor or transcript content at each step. The extension keeps the route after the hash and uses the chat title alone. The WebUI appends the site name to the chat title. These checks exclude live account switching, temporary chats and chats saved only on this device.
 
 For TASK-16796, type a two-line reply in the second chat without sending it. Open **New…** with Arrow Up and choose **New note** with Enter. The note should be empty, with focus in the title field. Go Back to the second chat and check that the reply is editable. Go Back again and check that the first chat has an empty composer. Forward should restore both lines in the second chat.
+
+For TASK-16797, check both themes at 1920, 1440, 1024, 768, 390 and 320 px. Check for horizontal overflow. On phones, open **Browse notes** and press Escape to return focus to the button. Use Enter on each skip link and check that focus reaches its target. In the extension, the full saved item address should stay unchanged.
 
 ## Companion trial for editable titles
 

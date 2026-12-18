@@ -3578,7 +3578,8 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         const target = document.getElementById(targetId) as HTMLElement | null
         if (!target) return
         if (targetId !== NOTES_LIST_REGION_ID || !focusActiveNotesListRow(target)) target.focus()
-        if (typeof window !== 'undefined') window.location.hash = targetId
+        // The extension stores its route and saved note ID in the fragment.
+        if (!window.location.hash.startsWith('#/')) window.location.hash = targetId
       })
     },
     [isMobileViewport, mobileSidebarOpen, sidebarCollapsed]

@@ -1,4 +1,4 @@
-import { checkWorkspaceHistory, workspaceItems } from './utils/workspace-history'
+import { checkWorkspaceHistory, checkWorkspaceLandmarks, workspaceItems } from './utils/workspace-history'
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 import path from 'node:path'
@@ -118,28 +118,49 @@ test('side panel Compact rows preserves the current chat and search at phone wid
   }
 })
 
+async function withSavedWorkspace(theme: 'light' | 'dark', run: (page: Page, optionsUrl: string) => Promise<void>) {
+  const server = await startHistoryServer({ native: true, workspaceItems })
+  try {
+    const { context, extensionId, page, optionsUrl } = await launchWithExtension(
+      path.resolve('build/chrome-mv3'), {
+        seedConfig: {
+          ...historySeedConfig(server.url), theme: JSON.stringify(theme), ff_workspaceTitle: true, ff_workspaceSaveDetails: true,
+          ff_workspaceFilterChips: true, ff_workspaceListDensity: true, ff_workspaceNewMenu: true
+        }
+      }
+    )
+    try {
+      expect(await grantHostPermission(context, extensionId, server.url + '/*')).toBe(true)
+      await run(page, optionsUrl)
+    } finally {
+      await context.close()
+    }
+  } finally {
+    await server.close()
+  }
+}
+
 for (const workspace of ['Notes', 'Chat'] as const) {
   test(`${workspace} keeps saved item links and titles through reload, Back and Forward`, async () => {
-    const server = await startHistoryServer({ native: true, workspaceItems })
-    try {
-      const { context, extensionId, page, optionsUrl } = await launchWithExtension(
-        path.resolve('build/chrome-mv3'), {
-          seedConfig: {
-            ...historySeedConfig(server.url), ff_workspaceTitle: true, ff_workspaceSaveDetails: true,
-            ff_workspaceFilterChips: true, ff_workspaceListDensity: true, ff_workspaceNewMenu: true
-          }
-        }
-      )
-      try {
-        expect(await grantHostPermission(context, extensionId, server.url + '/*')).toBe(true)
-        await checkWorkspaceHistory(page, workspace, optionsUrl)
-      } finally {
-        await context.close()
-      }
-    } finally {
-      await server.close()
-    }
+    await withSavedWorkspace('light', (page, url) => checkWorkspaceHistory(page, workspace, url))
   })
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`${workspace} skip links preserve the saved route in ${theme} mode`, async () => {
+      await withSavedWorkspace(theme, async (page, url) => {
+        const notes = workspace === 'Notes'
+        const savedUrl = url + (notes ? '#/notes?note=coast' : '#/chat?chat=coast')
+        await page.addInitScript(value => localStorage.setItem('theme', value), theme)
+        await page.goto(savedUrl)
+        if (notes) {
+          await expect(page.getByRole('textbox', { name: 'Note content' })).toHaveValue('Measure the tide')
+        } else {
+          await expect(page.getByRole('article').filter({ hasText: 'Measure the tide' })).toBeVisible()
+        }
+        await checkWorkspaceLandmarks(page, notes, theme, savedUrl)
+      })
+    })
+  }
 }
 
 for (const surface of ['casual', 'pro', 'full page'] as const) {

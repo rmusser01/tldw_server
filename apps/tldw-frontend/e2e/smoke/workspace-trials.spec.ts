@@ -1,4 +1,4 @@
-import { checkWorkspaceHistory, workspaceItems } from '../../../extension/tests/e2e/utils/workspace-history';
+import { checkWorkspaceHistory, checkWorkspaceLandmarks, workspaceItems } from '../../../extension/tests/e2e/utils/workspace-history';
 import { expect, test, type Page } from '@playwright/test';
 import { seedWebStorage, startHistoryServer } from '../../../extension/tests/e2e/utils/history-selection';
 import { checkNarrowDraft } from '../../../extension/tests/e2e/utils/workspace-composer';
@@ -683,7 +683,7 @@ test('Notes keeps the current page selected after matching selection is rate lim
   await expect(page.locator('body')).not.toContainText('private_selection_diagnostic');
 });
 
-for (const theme of ['light', 'dark']) {
+for (const theme of ['light', 'dark'] as const) {
   test(`Notes load failure and keyboard recovery in ${theme} mode`, async ({ page }) => {
     test.slow(); // Initial workspace load, request retries and two full-page axe scans.
     await setup(page);
@@ -740,33 +740,7 @@ for (const theme of ['light', 'dark']) {
       await setup(page);
       await page.addInitScript(value => localStorage.setItem('theme', value), theme);
       await page.goto('/' + workspace.toLowerCase(), { waitUntil: 'domcontentloaded' });
-      const panel = page.getByTestId(notes ? 'notes-sidebar-results' : 'composer-toolbar');
-      await expect(panel).toBeVisible();
-      await expect.poll(() => page.locator('html').evaluate(el => el.classList.contains('dark'))).toBe(theme === 'dark');
-      await page.evaluate(async () => { await document.fonts.ready; });
-      await expect(page.getByRole('main')).toHaveCount(1);
-      await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
-
-      for (const width of [1920, 1440, 1024, 768, 390, 320]) {
-        await page.setViewportSize({ width, height: 900 });
-        if (notes && width === 390) await page.getByRole('button', { name: 'Browse notes' }).click();
-        await expect(panel).toBeVisible();
-        await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-        await expect.poll(() => panel.evaluate(el => ({
-          page: document.documentElement.scrollWidth - window.innerWidth,
-          panel: el.scrollWidth - el.clientWidth,
-        })), { message: `Horizontal overflow at ${width}px`, timeout: 4000 }).toEqual({ page: 0, panel: 0 });
-      }
-
-      if (notes) await page.keyboard.press('Escape');
-      for (const name of notes ? ['Skip to main content', 'Skip to editor', 'Skip to notes list'] : ['Skip to main content', 'Skip to chat']) {
-        const link = page.getByRole('link', { name, exact: true });
-        const id = (await link.getAttribute('href'))?.slice(1);
-        await link.press('Enter');
-        await expect.poll(() => page.evaluate(target =>
-          Boolean(target && document.getElementById(target)?.contains(document.activeElement)), id
-        )).toBe(true);
-      }
+      await checkWorkspaceLandmarks(page, notes, theme);
     });
   }
 }
