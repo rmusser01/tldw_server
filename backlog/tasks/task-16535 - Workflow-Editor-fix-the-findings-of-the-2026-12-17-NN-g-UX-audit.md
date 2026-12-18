@@ -27,6 +27,14 @@ The /workflow-editor page (nav label 'Workflows') scored 14/40 in a live NN/g he
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. The fixes change the editor and add fields to existing Workflows API responses (TASK-16535.20); no new module, store or endpoint. Recommended order is in the audit doc.
 Renumbered from TASK-16534 before the first push: two open PRs (#5853, #5854) took that id first.
+2026-12-18 close-out of the six quick wins:
+- #5861 closes .2 and .9.
+- #5866 closes .1, .7 and .15.
+- #5874 closes .13.
+Their reviews produced follow-ups:
+- .22 through .26, filed here;
+- notes on .14, .18 and .21.
+Plan: Docs/superpowers/plans/2026-12-17-workflow-editor-ux-quick-wins.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

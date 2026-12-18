@@ -210,7 +210,7 @@ TLDW_SKIP_INSTALL=1 TLDW_API_PORT=8031 TLDW_WEBUI_PORT=8091 TLDW_WEBUI_DEV=1 ./q
 
 **Not available in this environment:**
 - **An LLM provider:** the failure case is therefore a provider credential error.
-- **`@axe-core/playwright`:** the repo's axe smoke spec imports it, but it is not installed in `apps/node_modules`, so no automated axe scan was run. The accessibility findings above were measured directly.
+- **`@axe-core/playwright`:** no automated axe scan was run during the audit, and the accessibility findings above were measured directly. *Correction (2026-12-18):* the package is installed, in `apps/tldw-frontend/node_modules` (4.11.1), not `apps/node_modules`, which is where the audit looked. The scan was simply not run. `stage4-axe-high-risk-routes.spec.ts -g "Workflow Editor"` passes after #5874.
 
 **Not judged:**
 - **Live-only figures:** the 130 step types, 23 "LLM" hits and 546 px width depend on the server's step list and the theme at this commit.
