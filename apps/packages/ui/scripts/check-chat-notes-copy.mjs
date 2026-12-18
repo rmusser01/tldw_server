@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
+import { toChromeMessageKey } from "../../../extension/scripts/sync-public-locales.js"
+
 const sourceDirectory = "apps/packages/ui/src/assets/locale/en"
 const otherPlaygroundSections = new Set(["acp", "modelPlayground", "studio", "workspace"])
 const chatAndNotesSections = {
@@ -131,7 +133,7 @@ function resolveBase(baseRef, repo) {
   }
 }
 
-function checkCopy(baseRef) {
+function checkCopy(baseRef, checkMirrors) {
   const repo = git(["rev-parse", "--show-toplevel"]).trim()
   const base = resolveBase(baseRef, repo)
   const baseFiles = base && new Set(git([
@@ -149,6 +151,9 @@ function checkCopy(baseRef) {
       continue
     }
     const current = JSON.parse(readFileSync(file, "utf8"))
+    const mirrorPath = "apps/packages/ui/src/public/_locales/en/" + namespace + ".json"
+    const mirrorFile = join(repo, mirrorPath)
+    const mirror = checkMirrors && existsSync(mirrorFile) ? JSON.parse(readFileSync(mirrorFile, "utf8")) : {}
     const previous = baseFiles?.has(path) ? JSON.parse(git(["show", base + ":" + path], repo)) : {}
     for (const [keys, value] of changedStrings(current, previous)) {
       // i18next catalogs use both nested objects and dotted keys.
@@ -159,7 +164,15 @@ function checkCopy(baseRef) {
       const inScope = sections
         ? sections.includes(section) || sections.some(prefix => keyPath.startsWith(prefix + "."))
         : !otherPlaygroundSections.has(section)
-      if (!inScope || segments.some((segment, index) =>
+      if (!inScope) continue
+      if (checkMirrors) {
+        const messageKey = keys.map(toChromeMessageKey).join("_")
+        if (mirror[messageKey]?.message !== value) {
+          console.error(mirrorPath + ":" + messageKey + " — Sync from " + path + ":" + keyPath)
+          process.exitCode = 1
+        }
+      }
+      if (segments.some((segment, index) =>
         supportCopy.test(segment) || (segment.endsWith("Details") && index < segments.length - 1)
       )) continue
       const hint = copyHint(value, namespace, section)
@@ -171,7 +184,7 @@ function checkCopy(baseRef) {
 }
 
 try {
-  checkCopy(process.argv[2])
+  checkCopy(process.argv[2], process.argv.includes("--check-mirrors"))
 } catch (error) {
   console.error(error.message)
   process.exitCode = 1

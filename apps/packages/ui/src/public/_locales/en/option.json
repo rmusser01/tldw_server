@@ -7593,7 +7593,7 @@
     "message": "View"
   },
   "notesSearch_listModeGroupLabel": {
-    "message": "Notes or Trash"
+    "message": "Notes, Inbox or Trash"
   },
   "notesSearch_headerLabelWithView": {
     "message": "Notes · {{view}}"
@@ -8227,5 +8227,32 @@
   },
   "quickChatHelper_docsSearchFailed": {
     "message": "Could not search the documentation."
+  },
+  "header_activeSessions": {
+    "message": "Active sessions"
+  },
+  "header_explainerDesc": {
+    "message": "Explore topics and sources through branching explanations"
+  },
+  "notesSearch_toolbarHeading1": {
+    "message": "Heading 1"
+  },
+  "notesSearch_toolbarHeading2": {
+    "message": "Heading 2"
+  },
+  "notesSearch_toolbarHeading3": {
+    "message": "Heading 3"
+  },
+  "notesSearch_toolbarNumberedTooltip": {
+    "message": "Numbered list"
+  },
+  "notesSearch_toolbarChecklistTooltip": {
+    "message": "Checklist"
+  },
+  "notesSearch_graphPermissionUnavailable": {
+    "message": "Notes graph is unavailable for this account. Ask an administrator for access."
+  },
+  "notesSearch_inboxHeaderLabelWithView": {
+    "message": "Inbox · {{view}}"
   }
 }

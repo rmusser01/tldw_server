@@ -14,18 +14,6 @@ const localeMap = {
   zh_TW: 'zh-TW',
   zh_CN: 'zh',
 };
-const defaultLocaleForFiles = 'en';
-// Default to all JSON locale files from assets; pass filenames as args to limit scope.
-const defaultFiles = fs
-  .readdirSync(path.join(assetsBase, defaultLocaleForFiles))
-  .filter((file) => file.endsWith('.json'))
-  .sort();
-
-const args = process.argv.slice(2);
-const dryRun = args.includes('--dry-run');
-const backup = args.includes('--backup');
-const targetFiles = args.filter((arg) => arg !== '--dry-run' && arg !== '--backup');
-const files = targetFiles.length ? targetFiles : defaultFiles;
 
 function normalizeMessage(value, key, invalid) {
   if (typeof value === 'string') {
@@ -77,6 +65,19 @@ function flatten(obj, prefix = '', out = {}, invalid = [], origins = {}, sourceP
 }
 
 function syncPublicLocales() {
+  const defaultLocaleForFiles = 'en';
+  // Default to all JSON locale files from assets; pass filenames as args to limit scope.
+  const defaultFiles = fs
+    .readdirSync(path.join(assetsBase, defaultLocaleForFiles))
+    .filter((file) => file.endsWith('.json'))
+    .sort();
+
+  const args = process.argv.slice(2);
+  const dryRun = args.includes('--dry-run');
+  const backup = args.includes('--backup');
+  const targetFiles = args.filter((arg) => arg !== '--dry-run' && arg !== '--backup');
+  const files = targetFiles.length ? targetFiles : defaultFiles;
+
   const locales = fs
     .readdirSync(publicBase, { withFileTypes: true })
     .filter((dirent) => dirent.isDirectory())

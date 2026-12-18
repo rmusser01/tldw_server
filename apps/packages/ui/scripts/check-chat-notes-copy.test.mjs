@@ -31,7 +31,7 @@ function setup(t, catalogs = {}) {
   for (const [name, values] of Object.entries(catalogs)) writeCatalog(name, values)
   commit("Add base catalogs")
   const base = git("rev-parse", "HEAD").trim()
-  const lint = (revision = base) => spawnSync(process.execPath, [script, revision], {
+  const lint = (revision = base, ...options) => spawnSync(process.execPath, [script, revision, ...options], {
     cwd, env, encoding: "utf8"
   })
   return { writeCatalog, lint, git, commit }
@@ -437,8 +437,37 @@ test("checks unchanged labels and requires each English catalog in a full scan",
   assert.match(result.stderr, /sidepanel\.json/)
 })
 
-test("the complete English Chat and Notes catalogs follow the glossary", () => {
-  const result = spawnSync(process.execPath, [script, "--all"], {
+test("checks extension copy for scoped keys, including nested, dotted and plural messages", t => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("common", {
+    historiesDeleted_one: "Deleted one chat.",
+    "chatSidebar.search-label": "Find chats",
+    requestError: { retryHelp: "Try again." },
+    unrelated: { missing: "Outside the scope" }
+  })
+  const mirror = {
+    historiesDeleted_one: { message: "Deleted one chat." },
+    chatSidebar_search_label: { message: "Find chats" },
+    requestError_retryHelp: { message: "Try again." },
+    extensionOnly: { message: "Keep me" }
+  }
+  const check = () => lint(undefined, "--check-mirrors")
+  const missing = check()
+  assert.equal(missing.status, 1)
+  assert.match(missing.stderr, /public\/_locales\/en\/common\.json:historiesDeleted_one/)
+  assert.doesNotMatch(missing.stderr, /unrelated/)
+  writeCatalog("common", { ...mirror, chatSidebar_search_label: { message: "Old label" } }, mirrorDirectory)
+  const stale = check()
+  assert.equal(stale.status, 1)
+  assert.match(stale.stderr, /common\.json:chatSidebar_search_label/)
+  assert.doesNotMatch(stale.stderr, /historiesDeleted_one|requestError_retryHelp|extensionOnly/)
+  writeCatalog("common", mirror, mirrorDirectory)
+  const synced = check()
+  assert.equal(synced.status, 0, synced.stderr)
+})
+
+test("the complete English Chat and Notes catalogs follow the glossary and match extension copy", () => {
+  const result = spawnSync(process.execPath, [script, "--all", "--check-mirrors"], {
     cwd: dirname(script), encoding: "utf8"
   })
   assert.equal(result.status, 0, result.stderr)

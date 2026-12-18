@@ -2455,5 +2455,260 @@
   },
   "buddyManagement_settingsRecovery": {
     "message": "Check the avatar settings before trying again."
+  },
+  "chat_verificationFailed": {
+    "message": "We couldn’t verify the chat connection"
+  },
+  "chat_verificationHelp": {
+    "message": "Retry or open server settings."
+  },
+  "chat_verifying": {
+    "message": "Checking the chat connection…"
+  },
+  "chat_serverSettings": {
+    "message": "Server settings"
+  },
+  "composer_sendAfterReplyTitle": {
+    "message": "Sends your message after the current reply finishes."
+  },
+  "composer_sendAfterReplyAria": {
+    "message": "Send after this reply"
+  },
+  "composer_waitingForModel": {
+    "message": "Waiting for {{model}}…"
+  },
+  "composer_waitingForReply": {
+    "message": "Waiting for the reply…"
+  },
+  "buddyManagement_title": {
+    "message": "Avatar settings"
+  },
+  "buddyManagement_cancel": {
+    "message": "Cancel"
+  },
+  "buddyManagement_apply": {
+    "message": "Apply"
+  },
+  "buddyManagement_none": {
+    "message": "None"
+  },
+  "buddyManagement_retry": {
+    "message": "Retry"
+  },
+  "buddyManagement_loading": {
+    "message": "Loading available choices…"
+  },
+  "buddyManagement_searchBuddies": {
+    "message": "Find an avatar"
+  },
+  "buddyManagement_yourBuddies": {
+    "message": "Your avatars"
+  },
+  "buddyManagement_use": {
+    "message": "Use"
+  },
+  "buddyManagement_loadMoreBuddies": {
+    "message": "Load more avatars"
+  },
+  "buddyManagement_gallery": {
+    "message": "Choose a ready-made avatar"
+  },
+  "buddyManagement_importAvatarPack": {
+    "message": "Import an avatar pack"
+  },
+  "buddyManagement_chooseAvatarPack": {
+    "message": "Choose avatar pack"
+  },
+  "buddyManagement_importAvatarHelp": {
+    "message": "Choose a .tldw-persona-vpack file, review it, then select Apply."
+  },
+  "buddyManagement_reviewingArchive": {
+    "message": "Checking avatar pack…"
+  },
+  "buddyManagement_reviewFailed": {
+    "message": "Could not review the avatar pack."
+  },
+  "buddyManagement_importAvatarContents": {
+    "message": "{{assets}} artwork files · {{states}} states"
+  },
+  "buddyManagement_artworkCreator": {
+    "message": "Creator"
+  },
+  "buddyManagement_artworkLicense": {
+    "message": "Licence"
+  },
+  "buddyManagement_artworkSource": {
+    "message": "Source"
+  },
+  "buddyManagement_artworkNotices": {
+    "message": "Artwork notices"
+  },
+  "buddyManagement_clearAvatarPack": {
+    "message": "Remove pack selection"
+  },
+  "buddyManagement_attachment": {
+    "message": "Attach to"
+  },
+  "buddyManagement_workspace": {
+    "message": "Workspace"
+  },
+  "buddyManagement_global": {
+    "message": "Outside a workspace"
+  },
+  "buddyManagement_noConversations": {
+    "message": "Start a chat, then return here to attach your avatar. You can choose Workspace to attach it before starting a chat."
+  },
+  "buddyManagement_chooseWorkspace": {
+    "message": "Choose a workspace"
+  },
+  "buddyManagement_selected": {
+    "message": "Selected"
+  },
+  "buddyManagement_useBuddy": {
+    "message": "Use this avatar"
+  },
+  "buddyManagement_licenceInfo": {
+    "message": "Artwork licence"
+  },
+  "buddyManagement_entry": {
+    "message": "Avatar"
+  },
+  "buddyManagement_dictationFailed": {
+    "message": "Dictation unavailable. Check audio settings or type your reply."
+  },
+  "buddyManagement_changedTarget": {
+    "message": "Attachment changed. Refresh before replying."
+  },
+  "buddyManagement_queued": {
+    "message": "Queued"
+  },
+  "buddyManagement_working": {
+    "message": "Working"
+  },
+  "buddyManagement_stop": {
+    "message": "Stop"
+  },
+  "buddyManagement_newResult": {
+    "message": "New response"
+  },
+  "buddyManagement_markRead": {
+    "message": "Mark read"
+  },
+  "buddyManagement_olderTurns": {
+    "message": "Load older reply status"
+  },
+  "buddyManagement_you": {
+    "message": "You"
+  },
+  "buddyManagement_assistant": {
+    "message": "Assistant"
+  },
+  "buddyManagement_emptyTranscript": {
+    "message": "No messages loaded yet."
+  },
+  "buddyManagement_replyTo": {
+    "message": "Reply to"
+  },
+  "buddyManagement_stopDictation": {
+    "message": "Finish dictation"
+  },
+  "buddyManagement_dictate": {
+    "message": "Dictate a reply"
+  },
+  "buddyManagement_send": {
+    "message": "Send"
+  },
+  "buddyManagement_replySettings": {
+    "message": "Reply model settings"
+  },
+  "buddyManagement_modelOverride": {
+    "message": "Model override (optional)"
+  },
+  "buddyManagement_providerOverride": {
+    "message": "Provider override (optional)"
+  },
+  "buddyManagement_readResponses": {
+    "message": "Read new responses aloud"
+  },
+  "buddyManagement_resumeSpeech": {
+    "message": "Resume speech"
+  },
+  "buddyManagement_pauseSpeech": {
+    "message": "Pause speech"
+  },
+  "buddyManagement_skipSpeech": {
+    "message": "Skip"
+  },
+  "buddyManagement_speechQueued": {
+    "message": "queued"
+  },
+  "buddyManagement_targetUnavailable": {
+    "message": "Target unavailable"
+  },
+  "buddyManagement_open": {
+    "message": "Open"
+  },
+  "buddyManagement_newResponses": {
+    "message": "new responses"
+  },
+  "buddyManagement_move": {
+    "message": "Move avatar with arrow keys"
+  },
+  "buddyManagement_moveHint": {
+    "message": "Drag to move, or focus and use arrow keys. Home resets position."
+  },
+  "buddyManagement_repair": {
+    "message": "Avatar attachment needs attention"
+  },
+  "buddyManagement_workspaceScope": {
+    "message": "Attached to workspace"
+  },
+  "buddyManagement_options": {
+    "message": "Avatar options"
+  },
+  "buddyManagement_expressions": {
+    "message": "Expressions"
+  },
+  "buddyManagement_dynamic": {
+    "message": "Dynamic"
+  },
+  "buddyManagement_static": {
+    "message": "Static"
+  },
+  "buddyManagement_reducedMotion": {
+    "message": "Reduced motion is on; expressions remain static."
+  },
+  "buddyManagement_resetPosition": {
+    "message": "Reset position"
+  },
+  "buddyManagement_manage": {
+    "message": "Manage avatar"
+  },
+  "buddyManagement_detach": {
+    "message": "Detach avatar"
+  },
+  "firstRun_retryNow": {
+    "message": "Retry now"
+  },
+  "firstRun_openDiagnostics": {
+    "message": "Open diagnostics"
+  },
+  "firstRun_retryingAutomatically": {
+    "message": "Retrying automatically every few seconds…"
+  },
+  "modelParams_default": {
+    "message": "Default"
+  },
+  "modelParams_defaultWithValue": {
+    "message": "Default ({{value}})"
+  },
+  "modelParams_allModelsValue": {
+    "message": "{{value}} (all models)"
+  },
+  "modelParams_allModelsHint": {
+    "message": "Set for all models. Move the slider to change it for this model only."
+  },
+  "modelParams_resetToDefault": {
+    "message": "Reset {{label}} to default"
   }
 }
