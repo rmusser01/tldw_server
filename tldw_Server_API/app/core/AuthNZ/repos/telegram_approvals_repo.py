@@ -4,10 +4,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from loguru import logger
-
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import row_dict
+from tldw_Server_API.app.core.DB_Management.telegram_retention import TelegramRetention
 
 
 def _normalize_scope_type(scope_type: str) -> str:
@@ -29,65 +28,8 @@ class TelegramApprovalsRepo:
     db_pool: DatabasePool
 
     async def ensure_tables(self) -> None:
-        try:
-            if getattr(self.db_pool, "pool", None) is not None:
-                await self.db_pool.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS telegram_pending_approvals (
-                        id BIGSERIAL PRIMARY KEY,
-                        approval_token TEXT NOT NULL UNIQUE,
-                        scope_type TEXT NOT NULL,
-                        scope_id BIGINT NOT NULL,
-                        approval_policy_id INTEGER NULL,
-                        context_key TEXT NOT NULL,
-                        conversation_id TEXT NULL,
-                        tool_name TEXT NOT NULL,
-                        scope_key TEXT NOT NULL,
-                        initiating_auth_user_id BIGINT NOT NULL,
-                        expires_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
-                        consumed_at TIMESTAMP WITHOUT TIME ZONE NULL,
-                        created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL
-                    )
-                    """,
-                )
-                await self.db_pool.execute(
-                    """
-                    CREATE INDEX IF NOT EXISTS idx_telegram_pending_approvals_active
-                    ON telegram_pending_approvals (approval_token, consumed_at, expires_at)
-                    """,
-                )
-                return
-
-            await self.db_pool.execute(
-                """
-                CREATE TABLE IF NOT EXISTS telegram_pending_approvals (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    approval_token TEXT NOT NULL UNIQUE,
-                    scope_type TEXT NOT NULL,
-                    scope_id INTEGER NOT NULL,
-                    approval_policy_id INTEGER NULL,
-                    context_key TEXT NOT NULL,
-                    conversation_id TEXT NULL,
-                    tool_name TEXT NOT NULL,
-                    scope_key TEXT NOT NULL,
-                    initiating_auth_user_id INTEGER NOT NULL,
-                    expires_at TEXT NOT NULL,
-                    consumed_at TEXT NULL,
-                    created_at TEXT NOT NULL
-                )
-                """,
-                (),
-            )
-            await self.db_pool.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_telegram_pending_approvals_active
-                ON telegram_pending_approvals (approval_token, consumed_at, expires_at)
-                """,
-                (),
-            )
-        except Exception as exc:
-            logger.error("TelegramApprovalsRepo.ensure_tables failed: {}", exc)
-            raise
+        """Initialize the owning pool for callers constructing this repository directly."""
+        await self.db_pool.initialize()
 
     @staticmethod
     def _normalize_datetime_for_postgres(value: datetime) -> datetime:
@@ -115,6 +57,7 @@ class TelegramApprovalsRepo:
         created_at = now or datetime.now(timezone.utc)
         scope_type_value = _normalize_scope_type(scope_type)
         conversation_value = _normalize_optional_text(conversation_id)
+        await TelegramRetention.APPROVALS.prune_expired(self.db_pool, created_at)
         if getattr(self.db_pool, "pool", None) is not None:
             row = await self.db_pool.fetchone(
                 """
@@ -277,7 +220,5 @@ class TelegramApprovalsRepo:
 
 
 async def get_telegram_approvals_repo() -> TelegramApprovalsRepo:
-    pool = await get_db_pool()
-    repo = TelegramApprovalsRepo(pool)
-    await repo.ensure_tables()
-    return repo
+    """Use the installation schema provisioned by AuthNZ pool startup."""
+    return TelegramApprovalsRepo(await get_db_pool())

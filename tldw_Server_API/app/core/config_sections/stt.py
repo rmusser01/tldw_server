@@ -1,15 +1,95 @@
 from __future__ import annotations
 
 import json
+import math
 import os
-from dataclasses import dataclass
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 from .precedence import resolve
 from .types import ConfigParserLike
 
 _TRUE_VALUES = {"1", "true", "yes", "y", "on"}
 _FALSE_VALUES = {"0", "false", "no", "n", "off"}
+
+
+@dataclass
+class ExternalProviderConfig:
+    """Settings for an OpenAI-compatible transcription provider."""
+
+    base_url: str
+    api_key: str | None = field(default=None, repr=False)
+    model: str = "whisper-1"
+    timeout: float = 300.0
+    max_retries: int = 3
+    verify_ssl: bool = True
+    custom_headers: dict[str, str] | None = field(default=None, repr=False)
+    response_format: str = "json"
+    temperature: float = 0.0
+    language: str | None = None
+    prompt: str | None = field(default=None, repr=False)
+
+
+def load_external_stt_config(
+    config_parser: ConfigParserLike,
+    provider_name: str,
+    env: Mapping[str, str] | None = None,
+) -> ExternalProviderConfig | None:
+    """Resolve a named provider per field, reporting invalid options without their values."""
+    prefix = f"EXTERNAL_TRANSCRIPTION_{provider_name.upper()}_"
+    section = f"external_providers.{provider_name}"
+
+    def setting(key: str, default: str = "") -> str:
+        value = resolve(
+            (prefix + key.upper(),),
+            ((section, key),),
+            config_parser=config_parser,
+            env=env,
+            default=default,
+        ).value
+        return str(value).strip()
+
+    base_url = setting("base_url")
+    if not base_url:
+        return None
+
+    def number(key: str, default: str) -> float:
+        try:
+            value = float(setting(key, default))
+        except ValueError:
+            raise ValueError(f"Invalid external STT {key}") from None
+        if not math.isfinite(value):
+            raise ValueError(f"Invalid external STT {key}")
+        return value
+
+    timeout = number("timeout", "300")
+    if timeout <= 0:
+        raise ValueError("Invalid external STT timeout")
+    temperature = number("temperature", "0")
+    if not 0 <= temperature <= 2:
+        raise ValueError("Invalid external STT temperature")
+    try:
+        max_retries = int(setting("max_retries", "3"))
+    except ValueError:
+        raise ValueError("Invalid external STT max_retries") from None
+    if max_retries < 0:
+        raise ValueError("Invalid external STT max_retries")
+    verify = setting("verify_ssl", "true").lower()
+    if verify not in _TRUE_VALUES and verify not in _FALSE_VALUES:
+        raise ValueError("Invalid external STT verify_ssl")
+
+    return ExternalProviderConfig(
+        base_url=base_url,
+        api_key=setting("api_key") or None,
+        model=setting("model", "whisper-1"),
+        timeout=timeout,
+        max_retries=max_retries,
+        verify_ssl=verify in _TRUE_VALUES,
+        response_format=setting("response_format", "json"),
+        temperature=temperature,
+        language=setting("language") or None,
+        prompt=setting("prompt") or None,
+    )
 
 
 @dataclass(frozen=True)

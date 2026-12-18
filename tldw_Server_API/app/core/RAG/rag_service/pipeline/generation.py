@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import re
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional
@@ -12,6 +13,24 @@ from .run_config import RagRunConfig
 
 if TYPE_CHECKING:
     from .run_state import PipelineState
+
+
+def extract_answer(query: str, documents: list[Any]) -> str:
+    """Select one distinct sentence per top source, preferring query terms."""
+    terms = [word.lower() for word in re.findall(r"[A-Za-z0-9_-]{3,}", query or "")][:10]
+    chosen: list[str] = []
+    for doc in (documents or [])[:5]:
+        text = (getattr(doc, "content", "") or "").strip()
+        if not text:
+            continue
+        sentences = re.split(r"(?<=[.!?])\s+", text)
+        hit = next(
+            (sentence for sentence in sentences if any(term in sentence.lower() for term in terms)),
+            sentences[0],
+        )
+        if hit not in chosen:
+            chosen.append(hit)
+    return " ".join(chosen)
 
 
 def prepare_generation(rcfg: RagRunConfig, state: "PipelineState") -> None:
@@ -495,31 +514,7 @@ async def run_generation(rcfg: RagRunConfig, state: "PipelineState") -> None:
             # Strict extractive path: assemble answer from retrieved spans only
             if bool(state.strict_extractive):
                 try:
-                    # Simple extractive assembly: pick top sentences from top documents
-                    max_sents = 6
-                    chosen: list[str] = []
-                    import re as _re
-
-                    q_terms = [t.lower() for t in _re.findall(r"[A-Za-z0-9_-]{3,}", state.query or "")][:10]
-                    for doc in (state.result.documents or [])[: min(5, len(state.result.documents or []))]:
-                        text = (getattr(doc, "content", "") or "").strip()
-                        if not text:
-                            continue
-                        sents = [s.strip() for s in _re.split(r"(?<=[\.!?])\s+", text) if s.strip()]
-                        # prefer a sentence containing a query term
-                        hit = None
-                        for s in sents:
-                            low = s.lower()
-                            if any(t in low for t in q_terms):
-                                hit = s
-                                break
-                        if not hit and sents:
-                            hit = sents[0]
-                        if hit and hit not in chosen:
-                            chosen.append(hit)
-                            if len(chosen) >= max_sents:
-                                break
-                    state.result.generated_answer = " ".join(chosen).strip()
+                    state.result.generated_answer = extract_answer(state.query, state.result.documents)
                 except (AttributeError, TypeError, ValueError) as _se:
                     state.result.errors.append(f"Strict extractive assembly failed: {_se}")
                     state.result.generated_answer = None

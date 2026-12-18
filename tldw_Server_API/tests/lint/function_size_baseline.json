@@ -154,11 +154,6 @@
     "params": 5,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.sandbox:stream_run_logs": {
-    "lines": 355,
-    "params": 2,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.sync:_safe_sync_v2_http_error": {
     "lines": 372,
     "params": 2,
@@ -419,11 +414,6 @@
     "params": 9,
     "reason": null
   },
-  "tldw_Server_API.app.core.DB_Management.media_db.runtime.email_query_ops:search_email_messages": {
-    "lines": 370,
-    "params": 7,
-    "reason": null
-  },
   "tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_claims_collection_structures:ensure_postgres_claims_extensions": {
     "lines": 475,
     "params": 2,
@@ -450,9 +440,9 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Files:process_audio_files": {
-    "lines": 755,
-    "params": 28,
-    "reason": null
+    "lines": 756,
+    "params": 29,
+    "reason": "TASK-15721.2087 passes the caller's event loop to run the download quota check on its owning loop before transcription."
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified:handle_unified_websocket": {
     "lines": 817,
@@ -492,11 +482,6 @@
   "tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib:process_pdf": {
     "lines": 965,
     "params": 27,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink:FileValidator.validate_archive_contents": {
-    "lines": 319,
-    "params": 3,
     "reason": null
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib:process_single_video": {
@@ -618,11 +603,6 @@
     "lines": 554,
     "params": 2,
     "reason": "TASK-13950.27 PR H: a moderation refusal is an IGNORE ExpectedToolFailure like a quota refusal (+5 lines)"
-  },
-  "tldw_Server_API.app.core.MCP_unified.tool_execution.security:ToolExecutionSecurity.prepare_tool_call": {
-    "lines": 381,
-    "params": 5,
-    "reason": null
   },
   "tldw_Server_API.app.core.Metrics.metrics_manager:MetricsRegistry._register_standard_metrics": {
     "lines": 1596,
@@ -762,11 +742,6 @@
   "tldw_Server_API.app.core.Sync.v2.service:SyncV2Service.restore_preview": {
     "lines": 646,
     "params": 10,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.TTS.tts_jobs_worker:_handle_tts_job": {
-    "lines": 412,
-    "params": 1,
     "reason": null
   },
   "tldw_Server_API.app.core.TTS.tts_service_v2:TTSServiceV2.generate_speech": {

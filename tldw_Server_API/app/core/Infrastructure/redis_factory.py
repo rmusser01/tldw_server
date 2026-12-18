@@ -8,6 +8,7 @@ import inspect
 import os
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -811,15 +812,21 @@ class InMemoryAsyncRedis:
         with self._lock:
             return self._core.xlen(name)
 
-    async def xadd(self, name: str, fields: dict[str, Any]):
+    def run_atomic(self, operation: Callable[[Any], Any], *, notify_stream: str | None = None) -> Any:
+        """Run a synchronous stub operation under the client lock, notifying readers on append."""
         with self._lock:
-            entry_id = self._core.xadd(name, fields)
-            for event, (loop, streams) in list(self._stream_waiters.items()):
-                if name in streams:
-                    del self._stream_waiters[event]
-                    with contextlib.suppress(RuntimeError):
-                        loop.call_soon_threadsafe(event.set)
-            return entry_id
+            before = self._core.xlen(notify_stream) if notify_stream else 0
+            result = operation(self._core)
+            if notify_stream and self._core.xlen(notify_stream) > before:
+                for event, (loop, streams) in list(self._stream_waiters.items()):
+                    if notify_stream in streams:
+                        del self._stream_waiters[event]
+                        with contextlib.suppress(RuntimeError):
+                            loop.call_soon_threadsafe(event.set)
+            return result
+
+    async def xadd(self, name: str, fields: dict[str, Any]):
+        return self.run_atomic(lambda core: core.xadd(name, fields), notify_stream=name)
 
     async def xrange(self, name: str, *args, **kwargs):
         with self._lock:

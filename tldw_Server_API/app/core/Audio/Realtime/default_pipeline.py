@@ -350,13 +350,13 @@ def build_default_realtime_pipeline(
 
     async def transcribe(audio: bytes, *, sample_rate_hz: int, language: str | None) -> str:
         """Enforce daily usage and redact before any transcript reaches the session or LLM."""
+        policy = await resolve_effective_stt_policy(principal=principal, user_id=resolved_user_id, db=None)
         allowed, _remaining = await consume_daily_minutes(
             resolved_user_id,
             len(audio) / (2 * sample_rate_hz * 60),
         )
         if not allowed:
             raise RealtimePipelineError(stage="stt", message="Realtime transcription quota exceeded")
-        policy = await resolve_effective_stt_policy(principal=principal, user_id=resolved_user_id, db=None)
         text = await default_stt_transcribe_pcm16(audio, sample_rate_hz=sample_rate_hz, language=language)
         return await apply_transcript_text_policy_async(text, policy=policy, is_partial=False)
 

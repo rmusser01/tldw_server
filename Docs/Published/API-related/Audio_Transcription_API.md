@@ -184,7 +184,8 @@ Notes:
 
 ### Retention and Redaction Policy
 
-- REST transcription resolves an effective STT policy before persistence and response emission.
+- REST transcription resolves policy before starting a transcription job or retaining audio. If the server cannot read organization membership or policy settings, retry the request after HTTP 503.
+- A policy lookup outage on `/audio/stream/transcribe` or `/audio/chat/stream` sends an error with code `stt_policy_unavailable` and closes the socket with code 1013. Reconnect when the service recovers. A successful lookup with no organization override uses the global defaults.
 - In multi-user mode, effective policy is `org override -> global STT defaults`.
 - In single-user mode, only the global STT defaults apply.
 - Request-level overrides may only be stricter than the effective policy:
@@ -429,7 +430,7 @@ When the quota backing store is unavailable, the server allows a bounded amount 
 Use these to build dashboards/alerts on fail-open frequency and potential quota-store outages.
 
   - Metadata fields (`segment_id`, `segment_start`, `segment_end`, `chunk_start`, `chunk_end`, `overlap`) allow clients to align transcripts on a timeline or build diarization overlays.
-  - WS final/full transcript frames follow the same effective redaction policy as REST responses. Partial frames are only allowed to bypass redaction when the effective policy explicitly permits unredacted partials.
+  - WebSocket `final`, `transcription` and `full_transcript` events use the same redaction policy as REST. The unredacted partials option applies only to interim `partial` text. Timed segment text remains subject to policy even when a frame lacks top-level text.
 
 #### WS Protocol Contract
 
@@ -484,13 +485,18 @@ Send an `insights` object inside the initial `{ "type": "config" }` message to e
 }
 ```
 
-- `summary_interval_seconds`: cadence for live summaries (set to `0` for “every segment”).
-- `context_window_segments`: how many recent finalized segments are considered in each update.
+- `summary_interval_seconds` sets the cadence for live summaries. Zero makes each final segment eligible. When a request is in progress, new work is combined into one pending update using the latest eligible segments.
+- `context_window_segments` sets the number of recent finalized segments in a live update. The default is 6 and the maximum is 256.
+- `max_context_chars` limits live transcript input to 6,000 characters by default, up to 24,000. `final_summary_max_chars` defaults to 12,000 and accepts up to 48,000. Nonpositive or malformed context limits use defaults and larger limits are capped.
 - `live_updates`: toggle real-time `{"type":"insight","stage":"live"}` messages.
 - `final_summary`: emit a final `{"type":"insight","stage":"final"}` after commit.
 - Provider/model values fall back to the server’s default chat provider when omitted.
 
-The insight payload mirrors granola-style UX:
+The server applies the stream’s final transcript redaction policy before sending text to the model and checks all returned note fields, including owners. Permission to send unredacted partial transcripts does not extend to meeting notes.
+
+Final notes describe the text actually sent in `source.coverage`. A value of `full` means the entire authorized transcript fit. A value of `partial` means the model summarized a tail excerpt. `source.included_chars` and `source.omitted_chars` count authorized transcript characters. Prior live summaries are excluded. When a clipped backend transcript cannot be mapped to segment boundaries, the server omits the range and timestamps. Without a backend transcript, final notes use the bounded suffix of up to 256 finalized segments. `source.total_segments` counts finalized segments across the session.
+
+Example live update
 
 ```json
 {
