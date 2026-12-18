@@ -9,6 +9,33 @@ and this project adheres to Some kind of Versioning
 
 ### Added
 
+
+### Changed
+
+
+### Security
+
+
+### Fixed
+
+
+### Removed
+
+## [0.1.48] - 2026-12-18
+
+This release includes [development through PR #5873](Docs/Development/releases/0.1.48-change-inventory.md)
+and validation of the reviewed release tree and main commit.
+
+**Before upgrading** back up persistent data and pause API and worker writes during migration.
+Use Python 3.12 or newer and reinstall dependencies from the release. Review model allowlists
+and denials for both server and personal keys. Clients should handle HTTP 401 for an inactive
+account and supply the current password for email changes and two-factor enrollment.
+
+### Added
+
+- **Persona Buddy** supports transparent video packs with reviewed raster fallbacks. Shared emotes can drive Buddy states, and users can opt into visual state tools or link a character chat to a Persona view.
+- **Release verification** checks the reviewed PR tree and the exact main push with `python Helper_Scripts/release.py --verify-main`.
+
 - **Lock your own account (multi-user mode, server side).** `POST /api/v1/auth/account/lock` signs every session out and refuses every token of the account with 423 `account_locked` until the link mailed to the account's address is followed (`POST /api/v1/auth/magic-link/verify`); `GET /api/v1/auth/account/lock-availability` says whether locking is possible (it needs `EMAIL_PROVIDER=smtp`, `PUBLIC_WEB_BASE_URL` and a verified email). API keys of a locked account stop working and keys created in the week before the lock stay suspended after the unlock; `POST /api/v1/users/api-keys/{key_id}/unsuspend` restores one and API-key metadata gains `suspended_at`. For 7 days after an email change, the lock mail also goes to the previous address and that link takes the account back. An administrator unlocks with `POST /api/v1/admin/users/{user_id}/security-unlock`; admin user listings gain `security_locked_at`. Slack, Discord, ACP trigger and Telegram requests of a locked owner are refused. The AuthNZ database gains `users.security_locked_at`, `users.credentials_valid_after` and `api_keys.suspended_at` (SQLite migration 109; PostgreSQL adds them at startup). ADR-104, TASK-15679. **Before upgrading:** on PostgreSQL where the schema owner migrates the schema and the API runs as another role, the API refuses to start with `AUTHNZ_CORE_SCHEMA_NOT_READY` until the two `users` columns exist, and API-key requests fail until `api_keys.suspended_at` exists. Run the owner migration (`python -m tldw_Server_API.app.core.AuthNZ.initialize`, or one start, as the owner role) or add them by hand: `ALTER TABLE public.users ADD COLUMN IF NOT EXISTS security_locked_at TIMESTAMPTZ`, `ALTER TABLE public.users ADD COLUMN IF NOT EXISTS credentials_valid_after TIMESTAMPTZ` and `ALTER TABLE public.api_keys ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ`.
 - **An account take-back undoes what may have been set up to act later (multi-user mode).** The link to the previous address now also pauses the account's workflow schedules, scheduled tasks and agent triggers, cancels its active workflow runs, removes Telegram links bound since its window opened, drops its pending webhook retries and fails its open meetings dispatches (`queued`, `retrying` and `processing`), revokes the share links and prototype collaborators made in the window and the workspace shares made or changed in it, and tells the owner in an inbox notification what it did; share links to single chat conversations are not revoked (the notification says so); a plain unlock does none of this. Public share links and prototype collaborator tokens of a locked or deactivated owner are refused. Rolling back: a server from before this change answers 500 on `GET /notifications` for a user who holds a notice of the new kind `account_taken_back` (ADR-104, TASK-15683).
 - **Account lock in the WebUI (multi-user mode).** The Active sessions page locks the account (where the server can mail the unlock link, otherwise it says why), lists API keys the lock suspended with Restore, and right after an unlock says what happened. Sign-in and unlock links open `/auth/magic-link`, which says which address the link is for and signs in when the button is pressed; `/auth/reset-password` sets a new password from the reset mail and the sign-in page has Forgot password. A locked account's browsers are signed out with a notice and Send me a new link. Server Admin shows locked accounts and unlocks them. `/auth/*` pages send `Referrer-Policy: no-referrer`, and browser Sentry events drop `token=` values in the webpack builds that load Sentry (ADR-104, TASK-15698).
