@@ -19,4 +19,21 @@ The Studio host can pass `claimLedgerEnabled={false}` to `StudioPane` to use the
 
 See TASK-16535 and the Phase 1 plan in TASK-16534 at commit `af3b9e67d06`. The UI consumes `claim_verification.report.claims` and joins `claim_id` to `unitResults[].claim_ids`. It also reads flat legacy reports. The workspace source preview is the only source-content request the ledger makes. There is no global Media fallback.
 
+### Run the desktop and mobile browser checks
+
+Start from the repository root with Node 24, Bun and Playwright Chromium available. Install dependencies inside this checkout so Next.js can resolve them under its configured Turbopack root. Use the default `dev` command and choose an unused loopback port so Playwright starts this checkout.
+
+```sh
+cd apps
+bun install --frozen-lockfile
+cd tldw-frontend
+TLDW_WEB_URL=http://localhost:18139 \
+TLDW_WEB_CMD='bun run dev -- -H 127.0.0.1 -p 18139' \
+bun run e2e:research-workspace:ledger
+```
+
+This command sets `TLDW_WEB_READY_CHECK=research-workspace`. Playwright requests `/research-workspace` during server startup, giving Next.js up to six minutes to compile it before either browser test starts. Each test retains its three-minute limit. Other suites keep the default two-minute startup check on the home page.
+
+Both tests open `/research-workspace` at their initial viewport size (1440 × 900 and 360 × 800). The mobile case selects the Studio tab. Each test seeds a saved table in the workspace store, checks that the ledger fits, filters the table and ledger separately, and verifies that Enter reveals and focuses row 12 on the second page. These tests exercise the UI with fixture data. They do not call a model or test server persistence.
+
 ADR check — ADR required: no. [ADR-145](../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md), [ADR-165](../ADR/165-studio-artifact-history.md) and [ADR-166](../ADR/166-studio-text-history.md) govern the existing shell, verification integrity and portable history. This view adds no review authority, server API or storage contract.
