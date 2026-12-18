@@ -99,7 +99,7 @@ describe("independent Buddy authority", () => {
       status: 403,
       json: async () => ({ detail: "Access revoked" })
     })
-    await expect(getBuddyAttachment()).rejects.toThrow("Access revoked")
+    await expect(getBuddyAttachment()).rejects.toMatchObject({ status: 403, message: "Access revoked" })
   })
   it("rechecks workspace membership before reading a cached transcript", async () => {
     mocks.getChat.mockResolvedValue({

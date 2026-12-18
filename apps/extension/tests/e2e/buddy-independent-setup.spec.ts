@@ -286,13 +286,13 @@ async function exerciseBuddy(
   ).toBeVisible()
   await management.getByRole("button", { name: "Use Fixture Buddy" }).click()
   await management
-    .getByLabel("Scope", { exact: true })
+    .getByLabel("Use avatar in", { exact: true })
     .selectOption("conversation")
   await management
-    .getByLabel("Conversation location", { exact: true })
+    .getByLabel("Chat location", { exact: true })
     .selectOption("")
   await management
-    .getByLabel("Conversation", { exact: true })
+    .getByLabel("Chat", { exact: true })
     .selectOption(CONVERSATION)
   await management.getByRole("button", { name: "Apply", exact: true }).click()
   await expect(management).toHaveCount(0)
@@ -326,13 +326,13 @@ async function exerciseBuddy(
     .first()
     .click()
   await management
-    .getByLabel("Scope", { exact: true })
+    .getByLabel("Use avatar in", { exact: true })
     .selectOption("workspace")
   await management
     .getByLabel("Workspace", { exact: true })
     .selectOption(WORKSPACE)
   const defaults = management.getByLabel(
-    "Default Persona for new conversations",
+    "Default character for new chats",
     { exact: true }
   )
   await expect(defaults).toHaveValue(upgraded ? "research_assistant" : "")
@@ -346,7 +346,7 @@ async function exerciseBuddy(
     .first()
     .click()
   await management
-    .getByLabel("Scope", { exact: true })
+    .getByLabel("Use avatar in", { exact: true })
     .selectOption("workspace")
   await management
     .getByLabel("Workspace", { exact: true })

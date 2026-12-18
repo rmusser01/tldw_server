@@ -36,7 +36,7 @@ const chatAndNotesSections = {
     "notification", "saveStatus", "errors", "temporaryBadge", "tabs", "multiSelect",
     "contextMenu", "chatWithPage", "characterSelect", "modelParams", "conversationContext",
     "emptyChat", "connectionBanner", "firstRun", "folderPicker", "greetingPicker", "freshness",
-    "knowledge", "qaSearch", "fileSearch", "rag"
+    "knowledge", "qaSearch", "fileSearch", "rag", "buddyManagement"
   ]
 }
 
@@ -99,6 +99,11 @@ function copyHint(value, namespace, section) {
   const label = text.replace(/[.!…]+$/, "")
   if (namespace === "playground" && section === "historySelection" && /\b(?:interpretations?|boundar(?:y|ies))\b/i.test(label)) {
     return "Name the selected messages or where to continue the chat."
+  }
+  const avatarSettings = (namespace === "sidepanel" && section === "buddyManagement") ||
+    (namespace === "playground" && section === "buddyReactions")
+  if (avatarSettings && /\b(?:budd(?:y|ies)|personas?)\b/i.test(label)) {
+    return "Use “avatar” for the artwork and “character” for who replies."
   }
   const hint = terminology.find(([pattern]) => pattern.test(label))?.[1]
   if (hint) return hint

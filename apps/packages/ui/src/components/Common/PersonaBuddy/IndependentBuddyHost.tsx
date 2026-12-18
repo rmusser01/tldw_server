@@ -1,3 +1,4 @@
+import { useAvatarError } from "./useAvatarError"
 import React from "react"
 import { BuddyCharacterArtwork } from "./BuddyCharacterArtwork"
 import type { TldwConfig } from "@/services/tldw/TldwApiClient"
@@ -88,7 +89,7 @@ export const IndependentBuddySession = ({
     () => ({ drafts, setDrafts, requestKeys }),
     [drafts]
   )
-  const [error, setError] = React.useState<string | null>(null)
+  const [error, setError] = useAvatarError()
   const [revision, setRevision] = React.useState(0)
   const [attention, setAttention] = React.useState(0)
   const [visualState, setVisualState] =
@@ -241,7 +242,7 @@ export const IndependentBuddySession = ({
       } catch (e) {
         if (active) {
           const message = e instanceof Error ? e.message : "Avatar unavailable"
-          setError(message)
+          setError("avatarsLoadFailed", e)
           setConversations([])
           // The same failure again (Buddies disabled, forbidden, server down)
           // backs off like an unchanged read instead of polling every 5 s.
@@ -262,7 +263,7 @@ export const IndependentBuddySession = ({
       active = false
       poll?.stop()
     }
-  }, [revision, profilePages, conversationPages, setAttached])
+  }, [revision, profilePages, conversationPages, setAttached, setError])
   React.useEffect(() => {
     useBuddyManagementStore.getState().setHostReady(true)
     return () => {
@@ -335,7 +336,7 @@ export const IndependentBuddySession = ({
       if (alive.current) refresh()
     } catch (e) {
       if (alive.current)
-        setError(e instanceof Error ? e.message : "Could not save display mode")
+        setError("displayModeFailed", e)
     }
   }
   const detach = async () => {
@@ -348,7 +349,7 @@ export const IndependentBuddySession = ({
       refresh()
     } catch (e) {
       if (alive.current)
-        setError(e instanceof Error ? e.message : "Could not detach avatar")
+        setError("detachFailed", e)
     }
   }
   return (
@@ -532,7 +533,7 @@ export const IndependentBuddySession = ({
             <p className="text-sm text-text-muted">
               {binding.scope_type === "workspace"
                 ? label("workspaceScope", "Attached to workspace")
-                : label("conversationScope", "Attached to conversation")}
+                : label("conversationScope", "Attached to chat")}
               : {targetName}
             </p>
             {error ? (
@@ -546,7 +547,7 @@ export const IndependentBuddySession = ({
                   htmlFor={replyTargetId}
                   className="block text-sm text-text"
                 >
-                  {label("replyTarget", "Reply to conversation")}
+                  {label("replyTarget", "Reply to chat")}
                 </label>
                 <select
                   id={replyTargetId}
@@ -555,7 +556,7 @@ export const IndependentBuddySession = ({
                   onChange={(e) => setSelectedId(e.target.value)}
                 >
                   <option value="">
-                    {label("chooseConversation", "Choose a conversation")}
+                    {label("chooseConversation", "Choose a chat")}
                   </option>
                   {conversations.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -569,7 +570,7 @@ export const IndependentBuddySession = ({
                     loading={fetching}
                     onClick={() => setConversationPages((pages) => pages + 1)}
                   >
-                    {label("moreConversations", "Load more conversations")}
+                    {label("moreConversations", "Load more chats")}
                   </Button>
                 ) : null}
               </div>

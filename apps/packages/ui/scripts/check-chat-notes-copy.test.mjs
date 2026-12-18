@@ -443,3 +443,23 @@ test("the complete English Chat and Notes catalogs follow the glossary", () => {
   })
   assert.equal(result.status, 0, result.stderr)
 })
+
+test("checks avatar controls and errors but keeps pack help and unrelated settings out of scope", (t) => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("sidepanel", {
+    buddyManagement: {
+      scope: "Scope", replyTarget: "Reply to conversation", loadFailed: "request_config_scope_changed",
+      identity: "Default Persona for new chats", importAvatarHelp: "Choose a .tldw-persona-vpack file."
+    },
+    "buddyManagement.moreConversations": "Load more conversations",
+    unrelated: { scope: "Scope" }
+  })
+  writeCatalog("playground", { buddyReactions: { link: "Link Persona" } })
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /playground\.json:buddyReactions\.link /)
+  for (const key of ["scope", "replyTarget", "moreConversations", "loadFailed", "identity"]) {
+    assert.ok(result.stderr.includes("sidepanel.json:buddyManagement." + key + " "), result.stderr)
+  }
+  assert.doesNotMatch(result.stderr, /importAvatarHelp|unrelated/)
+})
