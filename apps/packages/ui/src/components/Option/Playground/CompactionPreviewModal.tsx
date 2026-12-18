@@ -1,6 +1,7 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { Layers, X } from "lucide-react"
+import { toChatTurnPreview } from "@/utils/plain-text-preview"
 
 export interface CompactionCandidateMessage {
   id?: string
@@ -31,17 +32,16 @@ const estimateTokens = (text: string): number =>
   Math.max(1, Math.ceil(text.trim().length / 4))
 
 const buildDraftSummary = (messages: CompactionCandidateMessage[]): string => {
-  const lines = messages
-    .map((msg) => {
-      const role = msg.role || (msg.isBot ? "Assistant" : "User")
-      const snippet = String(msg.message || "")
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 140)
-      return snippet ? `- ${role}: ${snippet}` : null
-    })
-    .filter((line): line is string => Boolean(line))
-  return lines.slice(0, 8).join("\n")
+  const lines: string[] = []
+  for (const msg of messages) {
+    const role = msg.role || (msg.isBot ? "Assistant" : "User")
+    const snippet = toChatTurnPreview(
+      String(msg.message || ""), msg.isBot ? "assistant" : role.toLowerCase(), 140
+    )
+    if (snippet) lines.push(`- ${role}: ${snippet}`)
+    if (lines.length === 8) break
+  }
+  return lines.join("\n")
 }
 
 export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
@@ -67,20 +67,15 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
   )
   const boundaryMessage = compactedMessages[compactedMessages.length - 1]
 
-  const [summaryText, setSummaryText] = React.useState(() =>
-    initialSummary && initialSummary.trim().length > 0
-      ? initialSummary
-      : buildDraftSummary(messages.slice(0, compactableCount))
-  )
+  const draft = React.useMemo(() => {
+    if (!open) return ""
+    return initialSummary?.trim() ? initialSummary : buildDraftSummary(compactedMessages)
+  }, [compactedMessages, initialSummary, open])
+  const [summaryText, setSummaryText] = React.useState(draft)
 
   React.useEffect(() => {
-    if (!open) return
-    if (initialSummary && initialSummary.trim().length > 0) {
-      setSummaryText(initialSummary)
-    } else {
-      setSummaryText(buildDraftSummary(compactedMessages))
-    }
-  }, [compactedMessages, initialSummary, open])
+    setSummaryText(draft)
+  }, [draft, open, boundaryMessage?.id])
 
   React.useEffect(() => {
     if (!open) return

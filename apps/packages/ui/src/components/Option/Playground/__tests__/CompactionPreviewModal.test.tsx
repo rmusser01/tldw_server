@@ -26,6 +26,39 @@ describe("Horizon 2.2: CompactionPreviewModal & CompactionBoundaryRule (C09)", (
     cleanup()
   })
 
+  it("drafts only visible excerpts and keeps the original message boundary", () => {
+    const onApply = vi.fn()
+    const messages = [
+      { id: "q", role: "user", message: "# Plan\n- [x] **Read** [[Spec|the spec]]" },
+      { id: "a", isBot: true, message: "<think>internal</think>Use `grep`." },
+      { id: "error", role: "assistant", message: '__tldw_error__:{"summary":"Failed.","hint":"Retry.","detail":"private"}' },
+      { id: "hidden", role: "bot", isBot: true, message: "<think>unfinished" },
+      { id: "recent", message: "Keep as written" },
+      { id: "last", message: "Last reply" }
+    ]
+    render(<CompactionPreviewModal open messages={messages} onApply={onApply} onClose={vi.fn()} />)
+    const draft = "- user: Plan Read the spec\n- Assistant: Use grep.\n- assistant: Failed. Retry."
+    expect(screen.getByTestId("compaction-summary-input")).toHaveValue(draft)
+    fireEvent.click(screen.getByTestId("compaction-apply-button"))
+    expect(onApply).toHaveBeenCalledWith(expect.objectContaining({
+      summaryText: draft, archivedCount: 4, boundaryMessageId: "hidden"
+    }))
+  })
+
+  it("leaves a supplied Markdown summary intact", () => {
+    const summary = "**Keep** this [link](https://example.org)\n\n`code`"
+    const modal = () => (
+      <CompactionPreviewModal open messages={[{ id: "a", message: "Earlier" }]}
+        initialSummary={summary} onApply={vi.fn()} onClose={vi.fn()} />
+    )
+    const { rerender } = render(modal())
+    const input = screen.getByTestId("compaction-summary-input")
+    expect(input).toHaveValue(summary)
+    fireEvent.change(input, { target: { value: "**Edited** by me" } })
+    rerender(modal())
+    expect(input).toHaveValue("**Edited** by me")
+  })
+
   it("previews non-destructive compaction scope, allows auxiliary model selection, and applies boundary", () => {
     const onApply = vi.fn()
     const onClose = vi.fn()

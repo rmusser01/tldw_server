@@ -1,6 +1,7 @@
 import React from "react"
 import { Tooltip, Popover, Modal, Radio } from "antd"
 import { useTranslation } from "react-i18next"
+import { toChatTurnPreview } from "@/utils/plain-text-preview"
 import {
   GitBranch,
   GitFork,
@@ -54,13 +55,9 @@ export const ConversationBranching: React.FC<Props> = ({
 
   const branchableMessages = React.useMemo(() => {
     return messages
-      .map((msg, index) => ({
-        ...msg,
-        index,
-        preview:
-          msg.message.slice(0, 100) + (msg.message.length > 100 ? "..." : "")
-      }))
+      .map((msg, index) => ({ ...msg, index }))
       .filter((msg) => msg.role === "user" || msg.isBot === false)
+      .map((msg) => ({ ...msg, preview: toChatTurnPreview(msg.message, msg.role, 100) }))
   }, [messages])
 
   const handleBranchFromMessage = (index: number) => {
