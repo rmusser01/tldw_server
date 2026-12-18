@@ -196,23 +196,34 @@ def test_safe_read_file_prioritizes_detected_encoding_over_utf16(monkeypatch, tm
     assert result == text
 
 
-def test_download_file_checksum_mismatch_cleans_up(monkeypatch, tmp_path):
+@pytest.mark.parametrize("existing", [False, True])
+def test_download_file_checksum_mismatch_cleans_up(monkeypatch, tmp_path, existing):
+    from functools import partial
+
+    import httpx
+
     dest = tmp_path / "file.bin"
+    if existing:
+        dest.write_bytes(b"previous")
 
-    def fake_download(*, url, dest, resume=False, retry=None, **_kwargs):
-        Path(dest).write_bytes(b"bad-content")
-        return Path(dest)
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"bad-content")
 
-    monkeypatch.setattr(Utils, "download", fake_download)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        monkeypatch.setattr(Utils, "download", partial(Utils.download, client=client))
+        with pytest.raises(ValueError, match="checksum"):
+            Utils.download_file(
+                "https://93.184.216.34/file.bin",
+                str(dest),
+                expected_checksum="0" * 64,
+                max_retries=1,
+            )
 
-    with pytest.raises(ValueError):
-        Utils.download_file(
-            "https://example.com/file.bin",
-            str(dest),
-            expected_checksum="0" * 64,
-        )
-
-    assert not dest.exists()
+    assert not dest.with_suffix(".bin.part").exists()
+    if existing:
+        assert dest.read_bytes() == b"previous"
+    else:
+        assert not dest.exists()
 
 
 def test_zip_validator_rejects_windows_traversal(tmp_path):

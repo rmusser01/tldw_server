@@ -3,7 +3,7 @@
 import json
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -867,3 +867,73 @@ async def test_assignment_readback_preserves_existing_override_activity(repo, ac
     assert fetched["has_override"] is True
     assert fetched["override_active"] is active
     assert await repo.list_policy_assignments(target_type="default") == [fetched]
+
+
+async def test_approval_lookup_bounds_history_and_preserves_one_shot_claims(repo, monkeypatch):
+    """Only the latest usable decision may cross the database boundary."""
+    now = datetime(2031, 1, 1, tzinfo=timezone.utc)
+    keys = {
+        "approval_policy_id": None,
+        "context_key": "account",
+        "conversation_id": None,
+        "tool_name": "search",
+        "scope_key": "docs",
+    }
+    reusable = await repo.create_approval_decision(**keys, decision="approved")
+    denied = await repo.create_approval_decision(**keys, decision="denied")
+    for n in range(32):
+        await repo.create_approval_decision(
+            **keys, decision="approved", expires_at=now - timedelta(seconds=n),
+        )
+        consumed = await repo.create_approval_decision(**keys, decision="approved", consume_on_match=True)
+        claimed = await repo.consume_active_approval_decision(**keys, now=now)
+        assert claimed["id"] == consumed["id"]
+    await repo.create_approval_decision(**{**keys, "conversation_id": "other"}, decision="approved")
+    await repo.create_approval_decision(**{**keys, "context_key": "other"}, decision="approved")
+
+    if repo.db_pool.pool is None:
+        for value in ("not-a-timeZ", "2032-01-01T00:00:00"):
+            await repo.create_approval_decision(**keys, decision="approved", expires_at=value)
+
+    transferred = []
+    fetchall = repo.db_pool.fetchall
+    fetchone = repo._conn_fetchone
+
+    async def record_many(*args, **kwargs):
+        rows = await fetchall(*args, **kwargs)
+        transferred.extend(rows)
+        return rows
+
+    async def record_one(conn, query, params):
+        # Materialize the actual SQL result to catch a missing LIMIT even if
+        # the driver's fetch-one API would hide the extra rows.
+        rows = await repo._conn_fetchall(conn, query, params)
+        assert len(rows) <= 1
+        row = await fetchone(conn, query, params)
+        if row:
+            transferred.append(row)
+        return row
+
+    monkeypatch.setattr(repo.db_pool, "fetchall", record_many)
+    monkeypatch.setattr(repo, "_conn_fetchone", record_one)
+    match = await repo.find_active_approval_decision(**keys, decision=" Approved ", now=now)
+    assert match["id"] == reusable["id"]
+    assert len(transferred) == 1
+    latest = await repo.find_active_approval_decision(**keys, now=now)
+    assert latest["id"] == denied["id"]
+    await repo.expire_approval_decision(reusable["id"], expires_at=now)
+    transferred.clear()
+    assert await repo.find_active_approval_decision(**keys, decision="approved", now=now) is None
+    assert not transferred
+    offset = timezone(timedelta(hours=-7))
+    one_shot = await repo.create_approval_decision(
+        **keys, decision="approved", consume_on_match=True,
+        expires_at=(now + timedelta(microseconds=1)).astimezone(offset),
+    )
+    pending = await repo.find_active_approval_decision(**keys, now=now)
+    assert pending["id"] == one_shot["id"]
+    assert pending["consume_on_match"] and pending["consumed_at"] is None
+    claimed = await repo.consume_active_approval_decision(**keys, now=now)
+    assert claimed["id"] == one_shot["id"]
+    assert await repo.consume_active_approval_decision(**keys, now=now) is None
+    assert await repo.find_active_approval_decision(**keys, decision="approved", now=now) is None
