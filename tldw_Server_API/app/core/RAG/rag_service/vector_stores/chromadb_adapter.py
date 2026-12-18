@@ -242,13 +242,14 @@ class ChromaDBAdapter(VectorStoreAdapter):
 
         def delete_matching() -> int:
             collection = manager.get_collection(collection_name)
-            if not callable(getattr(collection, "delete", None)):
+            delete = getattr(collection, "delete", None)
+            if not callable(delete):
                 raise RuntimeError("Collection does not support deletion")
             # Older clients return None. Capture only IDs to measure their outcome.
             before = set(collection.get(where=filter, include=[])["ids"])
             if not before:
                 return 0
-            result = collection.delete(where=filter)
+            result = delete(where=filter)
             deleted = result.get("deleted") if isinstance(result, dict) else None
             if isinstance(deleted, int):
                 return deleted
