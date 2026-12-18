@@ -50,8 +50,9 @@ def _skip_if_unavailable():
         pytest.skip("TEST_QWEN_GGUF_MODEL or RAG_LLAMA_RERANKER_MODEL not set to a readable GGUF file")
 
 
-def test_public_reranking_real_integration(client: TestClient):
+def test_public_reranking_real_integration(client: TestClient, monkeypatch):
     _skip_if_unavailable()
+    monkeypatch.setenv("RAG_LLAMA_RERANKER_MODEL", _model_path())
     model = _model_path()
     payload = {
         "model": model,
@@ -69,8 +70,9 @@ def test_public_reranking_real_integration(client: TestClient):
     assert all(0.0 <= float(s) <= 1.0 for s in scores)
 
 
-def test_llamacpp_reranking_real_integration(client: TestClient):
+def test_llamacpp_reranking_real_integration(client: TestClient, monkeypatch):
     _skip_if_unavailable()
+    monkeypatch.setenv("RAG_LLAMA_RERANKER_MODEL", _model_path())
     model = _model_path()
     payload = {
         "query": "What do llamas eat?",

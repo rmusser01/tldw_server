@@ -1420,9 +1420,8 @@ class LlamaCppRerankRequest(BaseModel):
     top_k: Optional[int] = Field(
         default=None, ge=1, le=100, description="Top-K results to return (defaults to len(passages))"
     )
-    # Optional overrides for llama.cpp and model selection
-    model: Optional[str] = Field(default=None, description="GGUF model path (overrides config)")
-    binary: Optional[str] = Field(default=None, description="llama-embedding binary name or path")
+    model: Optional[str] = Field(default=None, description="llamacpp or the configured GGUF model ID")
+    binary: Optional[str] = Field(default=None, description="Server managed. Omit this field.")
     ngl: Optional[int] = Field(default=None, ge=0, description="n_gpu_layers (-ngl)")
     separator: Optional[str] = Field(default=None, description="Text separator between query and passages")
     output_format: Optional[str] = Field(default=None, description="Embedding output format (e.g., json+)")
@@ -1441,7 +1440,7 @@ class LlamaCppRerankRequest(BaseModel):
                         {"id": "c", "text": "A bowl of fruit salad"},
                     ],
                     "top_k": 2,
-                    "model": "/models/Qwen3-Embedding-0.6B_f16.gguf",
+                    "model": "llamacpp",
                     "ngl": 99,
                     "separator": "<#sep#>",
                     "output_format": "json+",
@@ -1506,13 +1505,26 @@ async def llamacpp_reranker_endpoint(payload: LlamaCppRerankRequest, current_use
     try:
         # Lazy imports to avoid extra startup cost
         from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import (
-            RerankingConfig,
-            RerankingStrategy,
             create_reranker,
+            resolve_request_reranker,
         )
         from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
     except Exception as e:
         raise HTTPException(status_code=500, detail="Failed to initialize reranking") from e
+
+    if payload.binary is not None:
+        raise HTTPException(status_code=400, detail="The reranking executable is server managed.")
+    try:
+        cfg = await run_in_threadpool(
+            resolve_request_reranker,
+            backend="llamacpp",
+            model=payload.model,
+            top_k=min(payload.top_k or len(payload.passages), len(payload.passages)),
+        )
+    except (OSError, RuntimeError, ValueError, TypeError):
+        raise HTTPException(status_code=500, detail="Failed to initialize reranking") from None
+    if cfg is None:
+        raise HTTPException(status_code=400, detail="Unsupported reranking model or backend.")
 
     # Build documents from passages
     documents: list[Document] = []
@@ -1527,14 +1539,6 @@ async def llamacpp_reranker_endpoint(payload: LlamaCppRerankRequest, current_use
             )
         )
 
-    # Config and overrides
-    cfg = RerankingConfig(
-        strategy=RerankingStrategy.LLAMA_CPP,
-        top_k=min(payload.top_k or len(documents), len(documents)) if documents else 0,
-        model_name=payload.model,
-    )
-    if payload.binary is not None:
-        cfg.llama_binary = payload.binary
     if payload.ngl is not None:
         cfg.llama_ngl = payload.ngl
     if payload.separator is not None:
@@ -1548,10 +1552,8 @@ async def llamacpp_reranker_endpoint(payload: LlamaCppRerankRequest, current_use
     if payload.max_doc_chars is not None:
         cfg.llama_max_doc_chars = payload.max_doc_chars
 
-    reranker = await run_in_threadpool(create_reranker, RerankingStrategy.LLAMA_CPP, cfg)
-
-    # Execute reranking
     try:
+        reranker = await run_in_threadpool(create_reranker, cfg.strategy, cfg)
         # Support both async and sync reranker implementations
         rerank_fn = getattr(reranker, "rerank", None)
         if rerank_fn is None:
@@ -1571,17 +1573,18 @@ public_router = APIRouter()
 
 class PublicRerankRequest(BaseModel):
     model: Optional[str] = Field(
-        default=None, description="Reranker model id/path (GGUF for llama.cpp or HF id for transformers)"
+        default=None, description="Configured model ID or backend alias (llamacpp, transformers, flashrank)"
     )
+    binary: Optional[str] = Field(default=None, description="Server managed. Omit this field.")
     query: str = Field(..., min_length=1)
     documents: list[str] = Field(..., min_length=1, description="Documents (plain text) to rank")
     top_n: Optional[int] = Field(default=None, ge=1, le=100)
-    backend: Optional[str] = Field(default="auto", description="Reranker backend: auto|llamacpp|transformers")
+    backend: Optional[str] = Field(default="auto", description="Reranker backend: auto|llamacpp|transformers|flashrank")
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
                 {
-                    "model": "/models/Qwen3-Embedding-0.6B_f16.gguf",
+                    "model": "llamacpp",
                     "query": "What is panda?",
                     "top_n": 3,
                     "documents": [
@@ -1611,9 +1614,8 @@ async def _run_public_rerank(
     query: str, docs: list[str], model_override: Optional[str], top_k: Optional[int], backend: str
 ) -> list[LlamaCppRerankResult]:
     from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import (
-        RerankingConfig,
-        RerankingStrategy,
         create_reranker,
+        resolve_request_reranker,
     )
     from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
@@ -1622,30 +1624,15 @@ async def _run_public_rerank(
         for i, txt in enumerate(docs)
     ]
 
-    # Select backend
-    strategy = RerankingStrategy.FLASHRANK
-    model_name = model_override
-    b = (backend or "auto").lower()
-    is_gguf = bool(model_override and model_override.strip().lower().endswith(".gguf"))
-    looks_hf_id = bool(model_override and "/" in model_override and not is_gguf)
-    if b == "llamacpp" or is_gguf:
-        strategy = RerankingStrategy.LLAMA_CPP
-    elif b == "transformers" or looks_hf_id:
-        strategy = RerankingStrategy.CROSS_ENCODER
-    else:
-        # Auto fallback: prefer transformers if it looks like HF id, else llama if gguf
-        strategy = (
-            RerankingStrategy.LLAMA_CPP
-            if is_gguf
-            else (RerankingStrategy.CROSS_ENCODER if looks_hf_id else RerankingStrategy.FLASHRANK)
-        )
-
-    cfg = RerankingConfig(
-        strategy=strategy,
-        top_k=min(top_k or len(documents), len(documents)) if documents else 0,
-        model_name=model_name,
+    cfg = await run_in_threadpool(
+        resolve_request_reranker,
+        backend=backend,
+        model=model_override,
+        top_k=min(top_k or len(documents), len(documents)),
     )
-    reranker = await run_in_threadpool(create_reranker, strategy, cfg)
+    if cfg is None:
+        raise HTTPException(status_code=400, detail="Unsupported reranking model or backend.")
+    reranker = await run_in_threadpool(create_reranker, cfg.strategy, cfg)
     # Support both async and sync reranker implementations
     rerank_fn = getattr(reranker, "rerank", None)
     if rerank_fn is None:
@@ -1670,6 +1657,8 @@ async def _run_public_rerank(
     dependencies=[Depends(check_rate_limit)],
 )
 async def public_reranking_endpoint(payload: PublicRerankRequest, current_user: User = Depends(get_request_user)):
+    if payload.binary is not None:
+        raise HTTPException(status_code=400, detail="The reranking executable is server managed.")
     try:
         results = await _run_public_rerank(
             query=payload.query,

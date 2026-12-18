@@ -45,8 +45,9 @@ def _skip_if_unavailable():
         pytest.skip("TEST_XFORMERS_RERANKER_MODEL or RAG_TRANSFORMERS_RERANKER_MODEL not set")
 
 
-def test_public_reranking_transformers_real_integration(client: TestClient):
+def test_public_reranking_transformers_real_integration(client: TestClient, monkeypatch):
     _skip_if_unavailable()
+    monkeypatch.setenv("RAG_TRANSFORMERS_RERANKER_MODEL", _xformer_model())
     payload = {
         "backend": "transformers",
         "model": _xformer_model(),

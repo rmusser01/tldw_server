@@ -104,9 +104,22 @@ Acquisition is intentionally not a launch workflow. Registering, importing, or d
 Remote download policy is conservative by default:
 
 - download URLs must use `http` or `https`, must not embed credentials, and must not include known secret query keys;
-- local/private-network hosts are rejected unless the operator explicitly enables private downloads for the deployment;
+- The worker checks the current server egress policy on every hop, including redirects. Configure the allowed hosts and ports for both the download source and any content delivery network. The worker connects to approved addresses and preserves the original HTTP host and TLS identity.
+- Private hosts require both `[LlamaCpp] allow_private_downloads=true` and a server egress policy permitting the destination. If the server blocks private addresses, import a local file instead.
 - destination paths must resolve under configured llama.cpp roots such as `models_dir` or `allowed_paths`;
 - destination filenames must be simple `.gguf` filenames.
+
+## Reranking
+
+Use `POST /api/v1/llamacpp/rerank` for GGUF passage scoring or `POST /v1/rerank` for document scoring. Both also accept the `reranking` route suffix. An operator selects the executable and models in `[RAG]` or through the corresponding environment variables.
+
+| Backend and model alias | RAG setting | Environment variable |
+|---|---|---|
+| `llamacpp` | `llama_reranker_model` | `RAG_LLAMA_RERANKER_MODEL` |
+| `transformers` | `transformers_reranker_model` | `RAG_TRANSFORMERS_RERANKER_MODEL` |
+| `flashrank` | `flashrank_model_name` | `RAG_FLASHRANK_MODEL_NAME` |
+
+Set `llama_reranker_binary` or `RAG_LLAMA_RERANKER_BIN` to change the default `llama-embedding` executable. Omit `binary` in requests. Omit `model` to use the selected backend's default, or send its alias or exact configured model identifier. The document API defaults to `backend=auto`, which chooses FlashRank when no model is supplied. The GGUF API only accepts llama.cpp models. Both APIs return HTTP 400 for binary overrides, unknown model selections and incompatible backend choices. Existing passage limits, document limits and scoring options still apply.
 
 ## Common Misconfigurations
 

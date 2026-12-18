@@ -106,6 +106,7 @@ def probe(monkeypatch, tmp_path):
 
     monkeypatch.setenv("RAG_FLASHRANK_CACHE_DIR", str(tmp_path))
     monkeypatch.setenv("RAG_FLASHRANK_MODEL_NAME", "local-test")
+    monkeypatch.setenv("RAG_TRANSFORMERS_RERANKER_MODEL", "local/test")
     monkeypatch.setitem(sys.modules, "flashrank", SimpleNamespace(Ranker=Ranker, RerankRequest=SimpleNamespace))
     monkeypatch.setitem(sys.modules, "sentence_transformers", SimpleNamespace(CrossEncoder=CrossEncoder))
     return observed
@@ -560,6 +561,7 @@ async def test_qwen_specialization_loads_once_and_scores_offloop(client, probe, 
             return self
 
     model_name = "Qwen/Qwen3-Reranker-0.6B"
+    monkeypatch.setenv("RAG_TRANSFORMERS_RERANKER_MODEL", model_name)
     monkeypatch.setitem(
         sys.modules, "transformers", SimpleNamespace(AutoTokenizer=Tokenizer, AutoModelForCausalLM=Model)
     )

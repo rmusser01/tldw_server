@@ -51,6 +51,7 @@ class _FakeProc:
 
 @pytest.mark.unit
 def test_bge_prefix_applied(monkeypatch, client: TestClient):
+    monkeypatch.setenv("RAG_LLAMA_RERANKER_MODEL", "/models/bge-small-en-v1.5.gguf")
     captured = {"args": None, "n_docs": 3}
 
     async def fake_cpe(*args, **kwargs):

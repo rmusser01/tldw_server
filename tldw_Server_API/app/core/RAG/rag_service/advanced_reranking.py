@@ -24,12 +24,12 @@ from typing import Any, Optional
 import numpy as np
 from loguru import logger
 
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
     SYNC_ADAPTER_CALL_POOL,
     await_bounded_daemon_with_timeout,
 )
 from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.RAG.exceptions import RAGConfigurationError, RAGError
 
 from .reranker_model_cache import CachedRerankerModel, LoadedRerankerModel
@@ -376,6 +376,45 @@ class RerankingConfig:
     # Two-tier gating overrides (optional per-request)
     min_relevance_prob: Optional[float] = None
     sentinel_margin: Optional[float] = None
+
+
+def resolve_request_reranker(
+    *, backend: str, model: str | None, top_k: int
+) -> RerankingConfig | None:
+    """Resolve a scoring request exclusively from the server's RAG configuration."""
+    from tldw_Server_API.app.core.config import load_and_log_configs
+
+    settings = load_and_log_configs() or {}
+    flashrank, _ = _load_flashrank_defaults_from_config()
+    gguf = os.getenv("RAG_LLAMA_RERANKER_MODEL") or settings.get("RAG_LLAMA_RERANKER_MODEL")
+    transformers = os.getenv("RAG_TRANSFORMERS_RERANKER_MODEL") or settings.get("RAG_TRANSFORMERS_RERANKER_MODEL")
+    models = {
+        "flashrank": (RerankingStrategy.FLASHRANK, flashrank),
+        "llamacpp": (RerankingStrategy.LLAMA_CPP, gguf),
+        "transformers": (RerankingStrategy.CROSS_ENCODER, transformers),
+    }
+    selected = backend.lower()
+    if selected == "auto":
+        if model is None:
+            selected = "flashrank"
+        elif model in models:
+            selected = model
+        else:
+            matches = [key for key, (_, configured) in models.items() if configured and configured == model]
+            if len(matches) != 1:
+                return None
+            selected = matches[0]
+    if selected not in models:
+        return None
+    strategy, configured_model = models[selected]
+    if model is not None and (not configured_model or model not in (selected, configured_model)):
+        return None
+    config = RerankingConfig(strategy=strategy, model_name=configured_model, top_k=top_k)
+    if strategy == RerankingStrategy.LLAMA_CPP:
+        config.llama_binary = (
+            os.getenv("RAG_LLAMA_RERANKER_BIN") or settings.get("RAG_LLAMA_RERANKER_BIN") or "llama-embedding"
+        )
+    return config
 
 
 @dataclass
@@ -879,10 +918,10 @@ def _load_cross_encoder_model(
             revision=revision,
             local_files_only=local_files_only,
         )
-        logger.info(f"Loaded CrossEncoder model via sentence-transformers: {model_id}")
+        logger.info("Loaded cross-encoder model via sentence-transformers")
         return ce, None, None, None
-    except Exception:  # noqa: BLE001 - fallback to transformers
-        pass
+    except Exception as exc:  # noqa: BLE001 - optional backend failures use the same configured model
+        logger.debug("CrossEncoder unavailable ({}), using transformers", type(exc).__name__)
     # Fallback: raw transformers pipeline if provided
     import torch
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
@@ -902,7 +941,7 @@ def _load_cross_encoder_model(
     model.eval()
     if device != "auto":
         model.to(device)
-    logger.info(f"Loaded cross-encoder model via transformers: {model_id}")
+    logger.info("Loaded cross-encoder model via transformers")
     return None, tokenizer, model, torch
 
 
