@@ -2481,9 +2481,33 @@ async def test_native_ack_uses_only_owner_saved_id_with_metadata_disabled(monkey
         assert "owner-result" not in wire
 
 
+@pytest.mark.parametrize("provider_fields", [{}, {"tldw_user_message_id": "provider-forged"}])
+def test_stream_receipt_follows_conversation_and_system_ids(monkeypatch, provider_fields):
+    """The server owns the receipt and its position in the stream metadata."""
+    monkeypatch.setattr(streaming_utils, "CHAT_STREAM_INCLUDE_METADATA", True)
+    handler = StreamingResponseHandler("conv", "model")
+    handler.system_message_id = "system"
+    handler.user_message_id = "owner-input"
+    handler.saved_message_id = "saved"
+
+    payload = handler._attach_stream_metadata({**provider_fields, "choices": []})
+
+    assert list(payload) == [
+        "choices",
+        "conversation_id",
+        "tldw_conversation_id",
+        "tldw_system_message_id",
+        "tldw_user_message_id",
+        "tldw_message_id",
+    ]
+    assert payload["tldw_user_message_id"] == "owner-input"
+
+
 @pytest.mark.asyncio
-async def test_durable_user_receipt_is_authoritative_with_metadata_disabled(monkeypatch):
-    monkeypatch.setattr(streaming_utils, "CHAT_STREAM_INCLUDE_METADATA", False)
+@pytest.mark.parametrize("include_metadata", [True, False])
+async def test_durable_user_receipt_is_authoritative(monkeypatch, include_metadata):
+    """Provider receipts cannot replace the admitted user ID on the wire."""
+    monkeypatch.setattr(streaming_utils, "CHAT_STREAM_INCLUDE_METADATA", include_metadata)
 
     async def provider():
         yield "data: " + json.dumps({
