@@ -3622,7 +3622,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       ]}
     >
       <h1 className="sr-only">{t('option:notesSearch.headerLabel', { defaultValue: 'Notes' })}</h1>
-      {LeaveGuard ? <LeaveGuard when={ed.leaveGuard.when} onLeave={ed.leaveGuard.onLeave} /> : null}
+      {LeaveGuard ? <LeaveGuard when={ed.leaveGuard.when} onLeave={() => ed.leaveGuard.onLeave(listKeyboard.focusEditorBody)} /> : null}
       <p id={NOTES_SHORTCUTS_SUMMARY_ID} className="sr-only">
         {t('option:notesSearch.shortcutSummaryText', { defaultValue: 'Keyboard shortcuts: Ctrl or Command plus S to save, question mark to open keyboard shortcuts help, Escape to close dialogs.' })}
       </p>

@@ -1,3 +1,4 @@
+import { RouteLeaveScope } from '@/context/route-leave-actions';
 import { useAnnouncingMessage } from '@/hooks/useAntdMessage';
 import { captureChatDraftSource } from '@/hooks/chat/chat-draft-transition';
 import { HistorySelectionProvider, useHistorySelectionContext } from '@/hooks/chat/useHistorySelection';
@@ -923,11 +924,13 @@ function RootLayoutShell({
     <DemoModeProvider>
       <NotificationRuntimeOwner enabled={notificationsEnabled}>
         <LayoutShellContext.Provider value={shellContextValue}>
-          <OptionLayoutInner
-            {...props}
-            hideHeader={effectiveHideHeader}
-            hideSidebar={effectiveHideSidebar}
-          />
+          <RouteLeaveScope>
+            <OptionLayoutInner
+              {...props}
+              hideHeader={effectiveHideHeader}
+              hideSidebar={effectiveHideSidebar}
+            />
+          </RouteLeaveScope>
         </LayoutShellContext.Provider>
       </NotificationRuntimeOwner>
     </DemoModeProvider>

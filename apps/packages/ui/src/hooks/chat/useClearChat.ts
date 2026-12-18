@@ -1,3 +1,5 @@
+import { RouteLeaveActions } from "@/context/route-leave-actions"
+import { normalizeRoutePath } from "@/routes/route-path-normalization"
 import React from "react"
 import { useLocation, useNavigate } from "react-router-dom"
 import { captureChatDraftSource, confirmTemporaryChatDiscard } from "./chat-draft-transition"
@@ -40,6 +42,7 @@ type ResettableChatBase = {
 }
 
 export const useClearChat = ({ textareaRef, fromAddress = false }: UseClearChatOptions = {}) => {
+  const leaveScope = React.useContext(RouteLeaveActions)
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const historySelection = useHistorySelectionContext()
@@ -102,19 +105,11 @@ export const useClearChat = ({ textareaRef, fromAddress = false }: UseClearChatO
     shallow
   )
 
-  return React.useCallback((options?: { discardTemporaryConfirmed: true } | React.SyntheticEvent) => {
-    const source = captureChatDraftSource(captureSelectionFence?.())
-    const destination = resolveClearChatPath()
+  const resetChat = React.useCallback((destination: string, navigationStarted: boolean) => {
     const workspace = pathname === CHAT_WORKSPACE_PATH || pathname === RESEARCH_WORKSPACE_PATH
       ? useWorkspaceStore.getState() : null
     const workspaceId = workspace?.workspaceId
     const referenceId = workspace?.workspaceChatReferenceId
-    if (!requestSettingsNavigation(destination) || !source.isCurrent()) return false
-    const confirmed = options &&
-      "discardTemporaryConfirmed" in options &&
-      options.discardTemporaryConfirmed === true
-    if (!confirmed && !confirmTemporaryChatDiscard()) return false
-    if (!source.isCurrent()) return false
     useStoreMessageOption.getState().startNewChatDraft()
     resetHistorySelection?.()
     const current = useStoreMessageOption.getState()
@@ -128,7 +123,7 @@ export const useClearChat = ({ textareaRef, fromAddress = false }: UseClearChatO
       cleanupAntOverlays()
     }
     // New chat is a navigation of its own: Back returns to the chat it left (#3119).
-    if (!fromAddress) {
+    if (!fromAddress && !navigationStarted) {
       const target = destination === "/chat" ? planServerChatNavigation(null) : { to: destination, replace: false }
       if (target.replace) navigate(target.to, { replace: true })
       else navigate(target.to)
@@ -191,14 +186,12 @@ export const useClearChat = ({ textareaRef, fromAddress = false }: UseClearChatO
   }, [
     clearQueuedMessages,
     clearReplyTarget,
-    captureSelectionFence,
     currentChatModelSettings,
     defaultInternetSearchOn,
     fromAddress,
     navigate,
     pathname,
     resetHistorySelection,
-    resolveClearChatPath,
     setActionInfo,
     setCompareMode,
     setCompareSelectedModels,
@@ -219,4 +212,32 @@ export const useClearChat = ({ textareaRef, fromAddress = false }: UseClearChatO
     setWebSearch,
     textareaRef
   ])
+
+  return React.useCallback((options?: { discardTemporaryConfirmed: true } | React.SyntheticEvent) => {
+    const source = captureChatDraftSource(captureSelectionFence?.())
+    const destination = resolveClearChatPath()
+    if (!requestSettingsNavigation(destination) || !source.isCurrent()) return false
+    const confirmed = options &&
+      "discardTemporaryConfirmed" in options &&
+      options.discardTemporaryConfirmed === true
+    if (!confirmed && !confirmTemporaryChatDiscard()) return false
+    if (!source.isCurrent()) return false
+    const leaveActions = leaveScope?.current
+    if (fromAddress || normalizeRoutePath(pathname) !== "/notes" || !leaveActions) return resetChat(destination, false)
+
+    // The router holds this navigation until the editor has resolved its save prompt.
+    if (leaveActions.pending || leaveActions.settling) return false
+    if (!leaveActions.guarding) return resetChat(destination, false)
+    leaveActions.pending = {
+      destination,
+      commit: () => source.isCurrent() && resetChat(destination, true)
+    }
+    try {
+      navigate(destination)
+      return true
+    } catch (error) {
+      leaveActions.pending = null
+      throw error
+    }
+  }, [captureSelectionFence, fromAddress, leaveScope, navigate, pathname, resetChat, resolveClearChatPath])
 }

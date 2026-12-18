@@ -1,3 +1,4 @@
+import { RouteLeaveScope } from "@/context/route-leave-actions"
 import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { useModelSettingsOverlayState } from "@/hooks/useModelSettingsOverlayState"
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
@@ -780,11 +781,13 @@ function RootLayoutShell({
   const content = (
     <DemoModeProvider>
       <LayoutShellContext.Provider value={shellContextValue}>
-        <OptionLayoutInner
-          {...props}
-          hideHeader={effectiveHideHeader}
-          hideSidebar={effectiveHideSidebar}
-        />
+        <RouteLeaveScope>
+          <OptionLayoutInner
+            {...props}
+            hideHeader={effectiveHideHeader}
+            hideSidebar={effectiveHideSidebar}
+          />
+        </RouteLeaveScope>
       </LayoutShellContext.Provider>
     </DemoModeProvider>
   )

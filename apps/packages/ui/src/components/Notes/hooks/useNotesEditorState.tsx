@@ -205,7 +205,7 @@ export type NotesLeaveGuardState = {
   /** Unsaved or in-flight edits exist. */
   when: boolean
   /** Flush them; resolve true to continue the navigation, false to stay. */
-  onLeave: () => Promise<boolean>
+  onLeave: (onStay?: () => void) => Promise<boolean>
 }
 
 /**
@@ -3341,7 +3341,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
 
   // ---- leave guard (NS-01) ----
   const flushBeforeLeave = React.useCallback(
-    () => confirmDiscardIfDirtyRef.current(undefined, { trigger: 'leave' }),
+    (onStay?: () => void) => confirmDiscardIfDirtyRef.current(undefined, { trigger: 'leave', onStay }),
     []
   )
   const leaveGuard = React.useMemo<NotesLeaveGuardState>(

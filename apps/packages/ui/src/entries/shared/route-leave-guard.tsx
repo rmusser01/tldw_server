@@ -1,3 +1,4 @@
+import { RouteLeaveActions } from "@/context/route-leave-actions"
 import React from "react"
 import { UNSAFE_DataRouterContext, useBlocker } from "react-router-dom"
 
@@ -22,14 +23,29 @@ const nextRouterShimCanBlock =
   (useBlocker as unknown as { tldwNextRouterShim?: boolean }).tldwNextRouterShim === true
 
 const ActiveRouteLeaveGuard: React.FC<RouteLeaveGuardProps> = ({ when, onLeave }) => {
+  const scope = React.useContext(RouteLeaveActions)
+  React.useLayoutEffect(() => {
+    if (scope) scope.current.guarding = when
+  }, [scope, when])
+  React.useLayoutEffect(() => {
+    const actions = scope?.current
+    return () => {
+      if (actions) {
+        actions.pending = null
+        actions.guarding = false
+        actions.settling = false
+      }
+    }
+  }, [scope])
+
   const whenRef = React.useRef(when)
   whenRef.current = when
   const onLeaveRef = React.useRef(onLeave)
   onLeaveRef.current = onLeave
   const shouldBlock = React.useCallback(
     ({ currentLocation, nextLocation }: BlockerArgs) =>
-      whenRef.current && currentLocation.pathname !== nextLocation.pathname,
-    []
+      (whenRef.current || Boolean(scope?.current.pending)) && currentLocation.pathname !== nextLocation.pathname,
+    [scope]
   )
   const blocker = useBlocker(shouldBlock)
   const blockerRef = React.useRef(blocker)
@@ -39,6 +55,9 @@ const ActiveRouteLeaveGuard: React.FC<RouteLeaveGuardProps> = ({ when, onLeave }
   React.useEffect(() => {
     if (blocker.state !== "blocked" || settlingRef.current) return
     settlingRef.current = true
+    const actions = scope?.current
+    const pending = actions?.pending
+    if (actions) actions.settling = true
     void (async () => {
       let leave = false
       try {
@@ -48,8 +67,21 @@ const ActiveRouteLeaveGuard: React.FC<RouteLeaveGuardProps> = ({ when, onLeave }
       } finally {
         settlingRef.current = false
       }
+      if (actions) {
+        if (pending && actions.pending !== pending) return
+        actions.pending = null
+        actions.settling = false
+      }
       const current = blockerRef.current
       if (current.state !== "blocked") return
+      if (leave && pending) {
+        try {
+          leave = current.location?.pathname === pending.destination &&
+            !current.location.search && !current.location.hash && pending.commit()
+        } catch {
+          leave = false
+        }
+      }
       try {
         if (leave) current.proceed?.()
         else current.reset?.()
@@ -57,7 +89,7 @@ const ActiveRouteLeaveGuard: React.FC<RouteLeaveGuardProps> = ({ when, onLeave }
         // A newer navigation or router disposal already retired this blocker.
       }
     })()
-  }, [blocker])
+  }, [scope, blocker])
 
   React.useEffect(
     () => () => {

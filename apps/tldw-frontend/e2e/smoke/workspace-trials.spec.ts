@@ -112,6 +112,43 @@ for (const flag of trials) {
   });
 }
 
+test('New Chat waits for the note save before resetting the conversation once', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setup(page);
+  let release!: () => void;
+  const saving = new Promise<void>(resolve => { release = resolve; });
+  let written = '';
+  await page.route('**/api/v1/notes/test-note**', async route => {
+    if (!['PUT', 'PATCH'].includes(route.request().method())) return route.fallback();
+    written = route.request().postDataJSON().content;
+    await saving;
+    return route.fulfill({ json: { id: 'test-note', title: 'Workbench note', content: written, version: 2 } });
+  });
+  await page.goto('/notes', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Open note Workbench note' }).press('Enter');
+  const editor = page.getByRole('textbox', { name: 'Note content' });
+  await expect(editor).toBeFocused();
+  const revision = () => page.evaluate(() => {
+    const store = (window as unknown as { __tldw_useStoreMessageOption: typeof useStoreMessageOption }).__tldw_useStoreMessageOption;
+    return store.getState().chatDraftRevision;
+  });
+  const before = await revision();
+  try {
+    await editor.fill('Save before leaving');
+    await page.getByRole('button', { name: 'New…', exact: true }).press('ArrowUp');
+    await expect(page.getByRole('menuitem', { name: 'New Chat', exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => written).toBe('Save before leaving');
+    await expect(page).toHaveURL(/note=test-note/);
+    expect(await revision()).toBe(before);
+  } finally {
+    release();
+  }
+  await expect(page).toHaveURL(/\/chat$/);
+  await expect(page.getByTestId('chat-input')).toBeEditable();
+  expect(await revision()).toBe(before + 1);
+});
+
 test('Chat keeps a long draft through Tools and phone reflow', async ({ page }) => {
   await setup(page);
   await page.goto('/chat', { waitUntil: 'domcontentloaded' });
@@ -444,38 +481,55 @@ for (const width of [1440, 390]) {
     await expect(page.getByTestId('chat-header-persistence-badge')).toHaveAttribute('data-persistence-kind', 'temporary');
   });
 
-  test(`cancelling New note preserves the open note after a failed save at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await setup(page);
-    const writes: string[] = [];
-    await page.route('**/api/v1/notes/test-note**', route => {
-      if (!['PUT', 'PATCH'].includes(route.request().method())) return route.fallback();
-      writes.push(route.request().postDataJSON().content);
-      return route.fulfill({ status: 403, json: { detail: 'Read only' } });
+  for (const action of ['New note', 'New Chat']) {
+    test(`cancelling ${action} preserves the open note after a failed save at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await setup(page);
+      const writes: string[] = [];
+      await page.route('**/api/v1/notes/test-note**', route => {
+        if (!['PUT', 'PATCH'].includes(route.request().method())) return route.fallback();
+        writes.push(route.request().postDataJSON().content);
+        return route.fulfill({ status: 403, json: { detail: 'Read only' } });
+      });
+      await page.goto('/notes', { waitUntil: 'domcontentloaded' });
+      if (width === 390) await page.getByRole('button', { name: 'Browse notes' }).click();
+      await page.getByRole('button', { name: 'Open note Workbench note' }).press('Enter');
+      const editor = page.getByRole('textbox', { name: 'Note content' });
+      await expect(editor).toHaveValue('Recall the evidence');
+      await expect(page).toHaveURL(/note=test-note/);
+      await expect(editor).toBeFocused();
+      if (action === 'New Chat') {
+        await page.evaluate(() => {
+          const store = (window as unknown as { __tldw_useStoreMessageOption: typeof useStoreMessageOption }).__tldw_useStoreMessageOption;
+          store.getState().setMessages([
+            { id: 'first', role: 'user', isBot: false, name: 'You', message: 'Keep this conversation', sources: [] },
+          ]);
+        });
+      }
+      await editor.fill('Keep this edit');
+      if (width === 390) await page.getByRole('button', { name: 'Expand sidebar' }).click();
+      await page.getByRole('button', { name: 'New…', exact: true }).press(action === 'New Chat' ? 'ArrowUp' : 'ArrowDown');
+      await expect(page.getByRole('menuitem', { name: action, exact: true })).toBeFocused();
+      await page.keyboard.press('Enter');
+      const dialog = page.getByRole('dialog', { name: 'Your latest edits are not saved' });
+      await expect(dialog).toBeVisible();
+      expect(writes).toContain('Keep this edit');
+      await dialog.getByRole('button', { name: 'Stay on this note' }).press('Enter');
+      await expect(dialog).toBeHidden();
+      await expect(page).toHaveURL(/note=test-note/);
+      if (action === 'New Chat') {
+        expect(await page.evaluate(() => {
+          const store = (window as unknown as { __tldw_useStoreMessageOption: typeof useStoreMessageOption }).__tldw_useStoreMessageOption;
+          return store.getState().messages.map(turn => turn.message);
+        })).toEqual(['Keep this conversation']);
+      }
+      await expect(editor).toHaveValue('Keep this edit');
+      await expect(editor).toBeFocused();
+      await page.keyboard.press('End');
+      await page.keyboard.type('!');
+      await expect(editor).toHaveValue('Keep this edit!');
     });
-    await page.goto('/notes', { waitUntil: 'domcontentloaded' });
-    if (width === 390) await page.getByRole('button', { name: 'Browse notes' }).click();
-    await page.getByRole('button', { name: 'Open note Workbench note' }).press('Enter');
-    const editor = page.getByRole('textbox', { name: 'Note content' });
-    await expect(editor).toHaveValue('Recall the evidence');
-    await expect(page).toHaveURL(/note=test-note/);
-    await editor.fill('Keep this edit');
-    if (width === 390) await page.getByRole('button', { name: 'Expand sidebar' }).click();
-    await page.getByRole('button', { name: 'New…', exact: true }).press('ArrowDown');
-    await expect(page.getByRole('menuitem', { name: 'New note', exact: true })).toBeFocused();
-    await page.keyboard.press('Enter');
-    const dialog = page.getByRole('dialog', { name: 'Your latest edits are not saved' });
-    await expect(dialog).toBeVisible();
-    expect(writes).toContain('Keep this edit');
-    await dialog.getByRole('button', { name: 'Stay on this note' }).press('Enter');
-    await expect(dialog).toBeHidden();
-    await expect(page).toHaveURL(/note=test-note/);
-    await expect(editor).toHaveValue('Keep this edit');
-    await expect(editor).toBeFocused();
-    await page.keyboard.press('End');
-    await page.keyboard.type('!');
-    await expect(editor).toHaveValue('Keep this edit!');
-  });
+  }
 
   test(`saved Chat keeps the current result through filter and density changes at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });

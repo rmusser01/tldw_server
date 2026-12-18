@@ -123,6 +123,8 @@ Before a session, run `./node_modules/.bin/playwright test e2e/smoke/workspace-t
 
 TASK-16700 adds two keyboard checks at 390 and 1440 px with a simulated API. In a temporary chat, dismiss the discard prompt and check that the transcript and unsent reply remain. On a phone, Escape from **New…** should then close the drawer and return focus to its opener. In Notes, make an edit, request **New note** and choose **Stay on this note** after a rejected save. Check that the address still names the original note and that typing continues in the draft without another click.
 
+For TASK-16794, leave a sample conversation open and edit a note while writes are rejected. Choose **New…** → **New Chat**, then **Stay on this note**. Check that the original note address and edits remain, that typing continues in the editor, and that returning to Chat still shows the earlier conversation. Repeat at 390 and 1440 px.
+
 Ask participants to start a note and a chat from each page using the expanded rail, collapsed rail and narrow drawer. Observe whether they find both actions, understand why the current page’s action comes first and can dismiss the menu by keyboard. Check that Notes keeps chat history out of the rail. Try starting a second note with a draft in progress and cancelling a temporary chat reset. Confirm that cancellation keeps the drawer open and preserves the chat.
 
 Keep the menu off by default pending participant feedback.
