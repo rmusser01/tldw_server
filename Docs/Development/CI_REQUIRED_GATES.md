@@ -33,7 +33,7 @@ decision: [ADR-115](../ADR/115-single-required-check.md).
 - A push or dispatch run would report `All required checks pass (v1)` and the legacy names on the commit it ran
   for. A skipped check counts as passing, and that commit is also the head of the next release or back-merge PR,
   so such a run could satisfy a ruleset before the PR's own run.
-- `Helper_Scripts/release.py` reads the required names on `main`'s tip.
+- `Helper_Scripts/release.py` checks the reviewed PR jobs and the separate qualification on the exact main push.
 - Push-time work lives in `.github/workflows/post-merge.yml` instead. It runs pre-commit and saves its hook cache,
   and no ruleset requires its job names.
 - `test_no_run_outside_a_pull_request_reports_a_required_name` pins this for every workflow.
@@ -116,10 +116,11 @@ in this order.
 2. Add `All required checks pass (v1)` with integration `15368` to `main-full-ci` (27745295).
    Keep `Main PR release qualification`, strict enforcement and the independent
    `frontend-license-policy/trusted/main` status. To roll back, remove only the aggregate.
-3. After both switches, verify the aggregate on the exact `origin/main` SHA that
-   `Helper_Scripts/release.py` checks before bumping the version. A successful check on a
-   PR head can be absent on the resulting merge commit. If the aggregate is missing there,
-   keep the compatibility jobs and the numbered list until release validation can verify it.
+3. On the first promoted merge run [the release verifier](Release_Process.md#verify-a-promotion)
+   with `python Helper_Scripts/release.py --verify-main`. Confirm the returned SHA matches the
+   exact main merge. The PR-only aggregate attests to the reviewed tree and base. The main push
+   qualifies the resulting commit. Keep all compatibility jobs until both switches and live
+   verification succeed.
 4. Once verified, remove the seven compatibility jobs and their outputs in a follow-up PR.
    In that same PR change the numbered release list below and its contract tests to the aggregate.
 
@@ -144,7 +145,7 @@ false red, never a false green. The aggregate's job summary lists each lane's ve
 
 ## Required Check Names
 
-The release helper still reads this numbered list to validate the tip of `main` during the
+The release helper checks these compatibility jobs in the reviewed PR run during the
 [ruleset transition](#ruleset-transition). These names also serve as the rollback list for
 `dev-core-required-gates`. See [live enforcement](#live-dev-enforcement) for the current PR checks.
 
