@@ -4933,7 +4933,7 @@ describe("PlaygroundForm role-play starter", () => {
       await user.type(input, "Keep this exact persona draft  ")
       const before = { chatDraftAddress: f.source.chatDraftAddress, chatDraftRevision: f.source.chatDraftRevision,
         historyId: f.source.historyId, serverChatId: f.source.serverChatId, history: f.source.history, messages: f.source.messages }
-      expect(screen.getByText(/Tracked persona chat is unavailable here/)).toBeVisible()
+      expect(screen.getByText(/Persona chats are unavailable here/)).toBeVisible()
       const sends = screen.getAllByRole("button", { name: /send message/i })
       sends.forEach(send => expect(send).toBeDisabled())
       await user.click(sends[0])
@@ -4980,7 +4980,7 @@ describe("PlaygroundForm role-play starter", () => {
         else {
           expect(await apply()).toBe(false)
           expect(nativeSetupFixture.error).toHaveBeenCalledWith(expect.objectContaining({
-            description: expect.stringMatching(/persona.*not supported.*overlay/i)
+            description: expect.stringMatching(/persona.*not supported.*reply style/i)
           }))
         }
       })
@@ -7100,7 +7100,7 @@ describe("PlaygroundForm role-play starter", () => {
     const modelBefore = nativeSetupFixture.actualSettingsStore!.getState()
     try {
       await act(async () => { expect(await apply()).toBe(false) })
-      expect(nativeSetupFixture.error).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringMatching(/persona.*not supported.*overlay/i) }))
+      expect(nativeSetupFixture.error).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringMatching(/persona.*not supported.*reply style/i) }))
       expect(selectedAssistantMock.setSelectedAssistant).not.toHaveBeenCalled()
       expect(f.source.setChatDraftAddress).not.toHaveBeenCalled()
       expect(f.source.setHistoryId).not.toHaveBeenCalled()

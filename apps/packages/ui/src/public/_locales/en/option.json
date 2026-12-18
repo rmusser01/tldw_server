@@ -6879,13 +6879,13 @@
     "message": "Pages"
   },
   "assistant_trackedPersonaUnavailable": {
-    "message": "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat."
+    "message": "Persona chats are unavailable here. Use a persona as a reply style in a regular chat or choose a character to start a new chat."
   },
   "assistant_usePersonaOverlay": {
-    "message": "Use a persona prompt overlay"
+    "message": "Use a persona as a reply style"
   },
   "assistant_trackedModelsLoading": {
-    "message": "Loading models before tracked chat selection. Wait for discovery to finish, or retry in the model picker."
+    "message": "Loading models for the new chat. Wait for the models to load or try again in the model picker."
   },
   "notesSearch_controlsMoreBelow": {
     "message": "More filters below"

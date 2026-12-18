@@ -1458,7 +1458,7 @@ const selectAssistantFromContextRail = async (
   await expect(assistantButton).toBeVisible({ timeout: 30_000 });
   if (options.applyAsOverlay) {
     await expect(assistantButton).toBeDisabled();
-    await panel.getByRole('button', { name: 'Use a persona prompt overlay' }).click();
+    await panel.getByRole('button', { name: 'Use a persona as a reply style' }).click();
     await expect(assistantButton).toBeEnabled();
   }
   await assistantButton.click();
@@ -3198,8 +3198,8 @@ test.describe('/chat cockpit real-server parity', () => {
         const choice = panel.getByRole('button', { name: persona.name, exact: true });
         await expect(choice).toBeVisible({ timeout: 30_000 });
         await expect(choice).toBeDisabled();
-        await expect(choice).toHaveAccessibleDescription(/tracked persona chat.*unavailable.*overlay/i);
-        await expect(panel.getByRole('status')).toContainText('choose a character for tracked chat');
+        await expect(choice).toHaveAccessibleDescription(/persona chats.*unavailable.*reply style/i);
+        await expect(panel.getByRole('status')).toContainText('choose a character to start a new chat');
         await choice.evaluate((element: HTMLButtonElement) => element.click());
         await expect(choice).toBeDisabled();
         await expect(panel).toBeVisible();
@@ -3208,8 +3208,10 @@ test.describe('/chat cockpit real-server parity', () => {
         expect(await page.getByRole('log', { name: /chat messages/i }).textContent()).toBe(originalMessages);
         await assertAssistantCleared(assistant);
         expect(writes).toEqual([]);
-        await panel.getByRole('button', { name: 'Use a persona prompt overlay' }).click();
+        await panel.getByRole('button', { name: 'Use a persona as a reply style' }).press('Enter');
         await expect(choice).toBeEnabled();
+        await expect(panel.locator('[data-picker-result]:enabled').first()).toBeFocused();
+        expect(writes).toEqual([]);
         await choice.click();
         await expect(panel).toBeHidden();
       } finally {

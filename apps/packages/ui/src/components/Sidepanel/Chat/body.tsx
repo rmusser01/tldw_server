@@ -100,7 +100,7 @@ export const SidePanelBody = ({
   const regenerateDisabledReason = isProtectedTrackedPersonaUnavailable(
     Boolean(historySelection), effectiveAssistantState?.kind,
     effectiveAssistantState?.mode === "overlay" ? "overlay" : "tracked"
-  ) ? t("assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.") : null
+  ) ? t("assistant.trackedPersonaUnavailable", "Persona chats are unavailable here. Use a persona as a reply style in a regular chat or choose a character to start a new chat.") : null
   // CM-03: Continue and a saved reply's recorded-status actions follow the
   // full page's rules: a saved server chat's reply continues through the
   // server, and a reply the server refused to continue no longer offers it.

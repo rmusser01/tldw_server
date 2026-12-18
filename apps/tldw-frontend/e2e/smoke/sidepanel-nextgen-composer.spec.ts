@@ -172,10 +172,10 @@ test.describe("sidepanel · nextgen composer wire-up", () => {
       page.locator('[data-testid="chat-character-controls-sheet"]')
     ).toBeVisible()
     await expect(
-      page.getByRole("button", { name: "Start tracked character chat" })
+      page.getByRole("button", { name: "Start character chat" })
     ).toBeVisible()
     await expect(
-      page.getByRole("button", { name: "Start tracked persona chat" })
+      page.getByRole("button", { name: "Start persona chat" })
     ).toBeVisible()
   })
 })

@@ -923,6 +923,9 @@
   "actions_streamErrorTitle": {
     "message": "Live captions unavailable"
   },
+  "composer_native_history_persona_unsupported": {
+    "message": "Persona chats are not supported with saved history on this server. Your message was not sent. Use the persona as a reply style or choose a character. Your chat and draft are unchanged."
+  },
   "composer_toolsButton": {
     "message": "+Tools"
   },
@@ -4466,8 +4469,59 @@
   "composer_queue_dispatchFailed": {
     "message": "Could not run this queued request. Review it and try again."
   },
+  "characterRail_modeStyle": {
+    "message": "Custom reply style"
+  },
+  "characterRail_modeCharacter": {
+    "message": "Character chat"
+  },
+  "characterRail_modePersona": {
+    "message": "Persona chat"
+  },
+  "characterRail_modePlain": {
+    "message": "Plain chat"
+  },
+  "characterRail_personaSession": {
+    "message": "Persona profile"
+  },
+  "characterRail_characterSession": {
+    "message": "Character"
+  },
+  "characterRail_changeOverlay": {
+    "message": "Change reply style"
+  },
+  "characterRail_applyOverlay": {
+    "message": "Choose reply style"
+  },
+  "characterRail_editExpressions": {
+    "message": "Edit character expressions"
+  },
+  "characterRail_overlayHeading": {
+    "message": "Reply style"
+  },
+  "characterRail_overlayUnavailableTracked": {
+    "message": "This chat uses the reply style of its character or persona. To choose a different style, start a regular chat."
+  },
+  "characterRail_overlayBody": {
+    "message": "Use a character or persona to change how the assistant replies in this chat."
+  },
+  "characterRail_clearOverlay": {
+    "message": "Clear reply style"
+  },
+  "characterRail_trackedHeading": {
+    "message": "Start a new chat"
+  },
+  "characterRail_trackedBody": {
+    "message": "Choose a character or persona to keep for the whole chat."
+  },
+  "characterRail_startTrackedCharacter": {
+    "message": "Start character chat"
+  },
+  "characterRail_startTrackedPersona": {
+    "message": "Start persona chat"
+  },
   "characterRail_nativePersonaUnavailable": {
-    "message": "Saved persona chats cannot start in this view. Use an overlay personality instead; your current chat and draft are still here."
+    "message": "Persona chats are unavailable here. You can still choose a reply style. Your current chat and draft are unchanged."
   },
   "characterRail_selectionError": {
     "message": "The assistant could not be selected. Your current chat and draft are still here; try choosing again."

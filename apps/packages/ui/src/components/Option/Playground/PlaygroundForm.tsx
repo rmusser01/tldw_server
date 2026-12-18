@@ -1743,7 +1743,7 @@ export const PlaygroundForm = ({
   const personaHistoryUnavailable = isProtectedTrackedPersonaUnavailable(Boolean(historySelection),
     effectiveAssistantState?.mode === "tracked_persona" ? "persona" : null, "tracked");
   const personaSubmitDisabledReason = personaHistoryUnavailable
-    ? t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.") : null;
+    ? t("option:assistant.trackedPersonaUnavailable", "Persona chats are unavailable here. Use a persona as a reply style in a regular chat or choose a character to start a new chat.") : null;
   personaSubmitDisabledReasonRef.current = personaSubmitDisabledReason;
   const captureSelectionFence = historySelection?.fence;
   const resetSelectedHistory = historySelection?.reset;

@@ -226,7 +226,7 @@ describe("CharacterControlsSheet", () => {
   it("forwards model discovery readiness only to the tracked picker", async () => {
     const user = userEvent.setup()
     const f = render(<CharacterControlsSheet onTrackedSelection={mocks.onTrackedSelection} trackedSelectionLoading />)
-    await user.click(screen.getByRole("button", { name: "Start tracked character chat" }))
+    await user.click(screen.getByRole("button", { name: "Start character chat" }))
     expect(mocks.assistantSelect.mock.lastCall?.[0]).toMatchObject({ selectionModePreference: "tracked", trackedSelectionLoading: true })
     f.rerender(<CharacterControlsSheet onTrackedSelection={mocks.onTrackedSelection} trackedSelectionLoading={false} />)
     expect(mocks.assistantSelect.mock.lastCall?.[0]).toMatchObject({ selectionModePreference: "tracked", trackedSelectionLoading: false })
@@ -243,13 +243,13 @@ describe("CharacterControlsSheet", () => {
 
     expect(screen.getByTestId("chat-character-controls-sheet")).toBeInTheDocument()
     expect(screen.getByText("Plain chat")).toHaveClass("text-body")
-    expect(screen.getByText("Overlay")).toHaveClass("text-label")
-    expect(screen.getByText("Tracked chats")).toHaveClass("text-label")
+    expect(screen.getByText("Reply style")).toHaveClass("text-label")
+    expect(screen.getByText("Start a new chat")).toHaveClass("text-label")
     expect(screen.getByText("Character chats")).toHaveClass("text-label")
     expect(screen.getByText("Captain Mira")).toHaveClass("text-body")
-    expect(screen.getByRole("button", { name: "Apply overlay" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Start tracked character chat" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Start tracked persona chat" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Choose reply style" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Start character chat" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Start persona chat" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Captain Mira" })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Plain chat" })).toBeNull()
   })
@@ -366,8 +366,8 @@ describe("CharacterControlsSheet", () => {
 
     render(<CharacterControlsSheet />)
 
-    expect(screen.getByRole("button", { name: "Change overlay" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Clear overlay" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Change reply style" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Clear reply style" })).toBeInTheDocument()
   })
 
   it.each(["tracked choice", "close", "source changes"])("retires an older held overlay clear after %s", async intent => {
@@ -376,9 +376,9 @@ describe("CharacterControlsSheet", () => {
     mocks.updateSettings.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     const user = userEvent.setup()
     const mounted = render(<CharacterControlsSheet onTrackedSelection={mocks.onTrackedSelection} />)
-    await user.click(screen.getByRole("button", { name: "Clear overlay" }))
+    await user.click(screen.getByRole("button", { name: "Clear reply style" }))
     if (intent === "tracked choice") {
-      await user.click(screen.getByRole("button", { name: "Start tracked character chat" }))
+      await user.click(screen.getByRole("button", { name: "Start character chat" }))
       await user.click(screen.getByRole("button", { name: "Choose tracked assistant" }))
       expect(mocks.onTrackedSelection).toHaveBeenCalledOnce()
     } else if (intent === "source changes") state.option = { ...state.option, historyId: "new-source" }
@@ -413,18 +413,18 @@ describe("CharacterControlsSheet", () => {
 
     render(<CharacterControlsSheet />)
 
-    expect(screen.getByText("Tracked character chat")).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Apply overlay" })).toBeNull()
-    expect(screen.queryByRole("button", { name: "Change overlay" })).toBeNull()
-    expect(screen.queryByRole("button", { name: "Clear overlay" })).toBeNull()
-    expect(screen.getByRole("button", { name: "Start tracked character chat" })).toBeInTheDocument()
+    expect(screen.getByText("Character chat")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Choose reply style" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Change reply style" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Clear reply style" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Start character chat" })).toBeInTheDocument()
   })
 
   it("opens a tracked picker without changing the source assistant or overlay", async () => {
     const user = userEvent.setup()
     state.settings = { assistantOverlay: { kind: "persona", id: "persona-1", name: "Guide Persona" } }
     render(<CharacterControlsSheet onTrackedSelection={mocks.onTrackedSelection} onRequestClose={mocks.onRequestClose} />)
-    await user.click(screen.getByRole("button", { name: "Start tracked character chat" }))
+    await user.click(screen.getByRole("button", { name: "Start character chat" }))
     expect(mocks.updateSettings).not.toHaveBeenCalled()
     expect(mocks.setSelectedAssistant).not.toHaveBeenCalled()
     expect(mocks.beforeTrackedStart).not.toHaveBeenCalled()
@@ -442,7 +442,7 @@ describe("CharacterControlsSheet", () => {
     const user = userEvent.setup()
     mocks.onTrackedSelection.mockResolvedValue(false)
     render(<CharacterControlsSheet onTrackedSelection={mocks.onTrackedSelection} onRequestClose={mocks.onRequestClose} />)
-    await user.click(screen.getByRole("button", { name: "Start tracked persona chat" }))
+    await user.click(screen.getByRole("button", { name: "Start persona chat" }))
     await user.click(screen.getByRole("button", { name: "Choose tracked assistant" }))
     expect(screen.getByTestId("tracked-assistant-picker")).toBeInTheDocument()
     expect(mocks.onRequestClose).not.toHaveBeenCalled()

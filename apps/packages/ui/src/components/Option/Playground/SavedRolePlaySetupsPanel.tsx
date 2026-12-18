@@ -117,7 +117,7 @@ export const SavedRolePlaySetupsPanel: React.FC<SavedRolePlaySetupsPanelProps> =
 
       {rolePlaySetups.some(personaSetupUnavailable) && (
         <p id={personaGuidanceId} role="status" className="text-body text-text-muted">
-          {t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.")}
+          {t("option:assistant.trackedPersonaUnavailable", "Persona chats are unavailable here. Use a persona as a reply style in a regular chat or choose a character to start a new chat.")}
         </p>
       )}
       {rolePlaySetups.length === 0 ? (

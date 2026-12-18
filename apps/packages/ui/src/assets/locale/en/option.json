@@ -5,9 +5,9 @@
     }
   },
   "assistant": {
-    "trackedPersonaUnavailable": "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.",
-    "usePersonaOverlay": "Use a persona prompt overlay",
-    "trackedModelsLoading": "Loading models before tracked chat selection. Wait for discovery to finish, or retry in the model picker."
+    "trackedPersonaUnavailable": "Persona chats are unavailable here. Use a persona as a reply style in a regular chat or choose a character to start a new chat.",
+    "usePersonaOverlay": "Use a persona as a reply style",
+    "trackedModelsLoading": "Loading models for the new chat. Wait for the models to load or try again in the model picker."
   },
   "newChat": "New Chat",
   "selectAPrompt": "Select a Prompt",

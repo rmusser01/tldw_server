@@ -362,7 +362,7 @@ describe("conversation setup identity", () => {
     rerender()
     const apply = screen.getByRole("button", { name: "Apply" })
     expect(apply).toBeDisabled()
-    expect(apply).toHaveAccessibleDescription(/tracked persona.*unavailable.*overlay/i)
+    expect(apply).toHaveAccessibleDescription(/persona chats.*unavailable.*reply style/i)
     expect(screen.getByTestId("character-select")).toHaveAccessibleName("Guide Persona")
     await user.click(apply)
     expect(onApply).not.toHaveBeenCalled()

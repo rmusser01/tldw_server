@@ -37,7 +37,7 @@ describe.each(cases)("$label setup choices", ({ protectedHistory, kind, unavaila
     const action = screen.getByRole("button", { name: "Apply Saved setup" })
     if (unavailable) {
       expect(action).toBeDisabled()
-      expect(action).toHaveAccessibleDescription(/tracked persona.*unavailable.*overlay/i)
+      expect(action).toHaveAccessibleDescription(/persona chats.*unavailable.*reply style/i)
     } else expect(action).toBeEnabled()
     await user.click(action)
     if (unavailable) expect(apply).not.toHaveBeenCalled()
@@ -62,10 +62,10 @@ describe.each(cases)("$label setup choices", ({ protectedHistory, kind, unavaila
     ).toBeInTheDocument()
     if (unavailable) {
       expect(action).toBeDisabled()
-      expect(action).toHaveAccessibleDescription(/tracked persona.*unavailable.*overlay/i)
+      expect(action).toHaveAccessibleDescription(/persona chats.*unavailable.*reply style/i)
       expect(
         screen
-          .getByText(/Tracked persona chat is unavailable here/)
+          .getByText(/Persona chats are unavailable here/)
           .closest(".text-body")
       ).toBeInTheDocument()
     } else expect(action).toBeEnabled()

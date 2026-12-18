@@ -243,7 +243,7 @@ describe("AssistantSelect behavior", () => {
     search.focus()
     await user.keyboard("{ArrowDown}")
     expect(search).toHaveFocus()
-    expect(screen.getByRole("status")).toHaveTextContent("Loading models before tracked chat selection")
+    expect(screen.getByRole("status")).toHaveTextContent("Loading models for the new chat")
     expect(tracked).not.toHaveBeenCalled()
     f.rerenderAssistantSelect({ onTrackedSelection: tracked, trackedSelectionLoading: false })
     await waitFor(() => expect(card).toBeEnabled())
@@ -260,7 +260,7 @@ describe("AssistantSelect behavior", () => {
     await user.click(screen.getByTestId("character-select"))
     const choice = await screen.findByRole("button", { name: "Alpha" })
     expect(choice).toBeDisabled()
-    expect(screen.getByRole("status")).toHaveTextContent("Loading models before tracked chat selection")
+    expect(screen.getByRole("status")).toHaveTextContent("Loading models for the new chat")
     expect(stage).not.toHaveBeenCalled()
     picker.rerenderAssistantSelect({ onSelectionChange: stage, trackedSelectionLoading: false })
     await waitFor(() => expect(choice).toBeEnabled())
@@ -276,11 +276,15 @@ describe("AssistantSelect behavior", () => {
     await user.click(screen.getByRole("button", { name: "Select character or persona" }))
     expect(await screen.findByRole("button", { name: "Persona Loading" })).toBeDisabled()
     expect(screen.getAllByRole("status")).toHaveLength(1)
-    expect(screen.getByRole("status")).toHaveTextContent("Tracked persona chat is unavailable here")
-    const overlay = screen.getByRole("button", { name: "Use a persona prompt overlay" })
+    expect(screen.getByRole("status")).toHaveTextContent("Persona chats are unavailable here")
+    const overlay = screen.getByRole("button", { name: "Use a persona as a reply style" })
     expect(overlay).toBeEnabled()
-    await user.click(overlay)
-    expect(screen.getByRole("button", { name: "Persona Loading" })).toBeEnabled()
+    overlay.focus()
+    await user.keyboard("{Enter}")
+    const choice = screen.getByRole("button", { name: "Persona Loading" })
+    expect(choice).toBeEnabled()
+    await waitFor(() => expect(choice).toHaveFocus())
+    expect(mocks.setSelectedAssistant).not.toHaveBeenCalled()
   })
 
   it("keeps an ordinary overlay selectable while tracked model discovery is loading", async () => {
@@ -299,7 +303,7 @@ describe("AssistantSelect behavior", () => {
     const close = vi.fn()
     const user = userEvent.setup()
     const mounted = render(<CharacterControlsSheet onTrackedSelection={onTrackedSelection} onRequestClose={close} />)
-    await user.click(screen.getByRole("button", { name: "Start tracked character chat" }))
+    await user.click(screen.getByRole("button", { name: "Start character chat" }))
     expect(mocks.setSelectedAssistant).not.toHaveBeenCalled()
     expect(mocks.updateSettings).not.toHaveBeenCalled()
     await user.click(await screen.findByRole("button", { name: "Alpha" }))
@@ -323,9 +327,9 @@ describe("AssistantSelect behavior", () => {
     const close = vi.fn()
     const user = userEvent.setup()
     render(<CharacterControlsSheet onTrackedSelection={onTrackedSelection} onRequestClose={close} />)
-    await user.click(screen.getByRole("button", { name: "Start tracked character chat" }))
+    await user.click(screen.getByRole("button", { name: "Start character chat" }))
     await user.click(await screen.findByRole("button", { name: "Alpha" }))
-    await user.click(screen.getByRole("button", { name: intent === "persona" ? "Start tracked persona chat" : intent === "character" ? "Start tracked character chat" : "Apply overlay" }))
+    await user.click(screen.getByRole("button", { name: intent === "persona" ? "Start persona chat" : intent === "character" ? "Start character chat" : "Choose reply style" }))
     expect(current()).toBe(false)
     await act(async () => { decide(true) })
     expect(close).not.toHaveBeenCalled()
@@ -511,13 +515,13 @@ describe("AssistantSelect behavior", () => {
     const onTrackedSelection = vi.fn().mockResolvedValue(true)
     const user = userEvent.setup()
     render(<CharacterControlsSheet onTrackedSelection={onTrackedSelection} />)
-    const persona = screen.getByRole("button", { name: "Start tracked persona chat" })
+    const persona = screen.getByRole("button", { name: "Start persona chat" })
     expect(persona).toBeDisabled()
-    expect(persona).toHaveAccessibleDescription(/tracked persona chat.*unavailable.*overlay/i)
+    expect(persona).toHaveAccessibleDescription(/persona chats.*unavailable.*reply style/i)
     await user.click(persona)
     expect(screen.queryByTestId("tracked-assistant-picker")).toBeNull()
     expect(onTrackedSelection).not.toHaveBeenCalled()
-    await user.click(screen.getByRole("button", { name: "Start tracked character chat" }))
+    await user.click(screen.getByRole("button", { name: "Start character chat" }))
     await user.click(await screen.findByRole("button", { name: "Alpha" }))
     await waitFor(() => expect(onTrackedSelection).toHaveBeenCalledWith(expect.objectContaining({ kind: "character" }), expect.any(Function)))
     expect(mocks.setSelectedAssistant).not.toHaveBeenCalled()
@@ -533,7 +537,7 @@ describe("AssistantSelect behavior", () => {
     await user.click(screen.getByTestId("character-select"))
     await user.click(screen.getByRole("tab", { name: "Personas" }))
     expect(await screen.findByRole("button", { name: "Guide Persona" })).toBeDisabled()
-    expect(screen.queryByRole("button", { name: "Use a persona prompt overlay" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Use a persona as a reply style" })).toBeNull()
     expect(mocks.setSelectedAssistant).not.toHaveBeenCalled()
     expect(mocks.updateSettings).not.toHaveBeenCalled()
   })
@@ -546,7 +550,7 @@ describe("AssistantSelect behavior", () => {
     await user.click(screen.getByTestId("character-select"))
     await user.click(screen.getByRole("tab", { name: "Personas" }))
     expect(await screen.findByRole("button", { name: "Guide Persona" })).toBeDisabled()
-    await user.click(screen.getByRole("button", { name: "Use a persona prompt overlay" }))
+    await user.click(screen.getByRole("button", { name: "Use a persona as a reply style" }))
     expect(stage).not.toHaveBeenCalled()
     if (kind === "character") await user.click(screen.getByRole("tab", { name: "Characters" }))
     await user.click(await screen.findByRole("button", { name: kind === "character" ? "Alpha" : "Guide Persona" }))
@@ -565,7 +569,7 @@ describe("AssistantSelect behavior", () => {
     await user.click(screen.getByRole("tab", { name: "Personas" }))
     const choice = await screen.findByRole("button", { name: "Guide Persona" })
     expect(choice).toBeDisabled()
-    await user.click(screen.getByRole("button", { name: "Use a persona prompt overlay" }))
+    await user.click(screen.getByRole("button", { name: "Use a persona as a reply style" }))
     expect(mocks.setSelectedAssistant).not.toHaveBeenCalled()
     expect(choice).toBeEnabled()
     await user.click(choice)
@@ -585,7 +589,7 @@ describe("AssistantSelect behavior", () => {
     await user.click(screen.getByRole("button", { name: "Select character or persona" }))
     const choice = await screen.findByRole("button", { name: "Guide Persona" })
     expect(choice).toBeDisabled()
-    expect(choice).toHaveAccessibleDescription(/tracked persona chat.*unavailable.*overlay/i)
+    expect(choice).toHaveAccessibleDescription(/persona chats.*unavailable.*reply style/i)
     await user.click(choice)
     expect(onTrackedSelection).not.toHaveBeenCalled()
     expect(mocks.getPersonaProfile).not.toHaveBeenCalled()
@@ -1653,11 +1657,11 @@ describe("AssistantSelect behavior", () => {
     const user = userEvent.setup()
     renderAssistantSelect({
       selectionModePreference: "overlay",
-      labelOverride: "Apply overlay"
+      labelOverride: "Choose reply style"
     })
 
     await user.click(
-      await screen.findByRole("button", { name: "Apply overlay" })
+      await screen.findByRole("button", { name: "Choose reply style" })
     )
     await user.click(await screen.findByRole("tab", { name: "Personas" }))
     await user.click(
@@ -1705,11 +1709,11 @@ describe("AssistantSelect behavior", () => {
 
     renderAssistantSelect({
       selectionModePreference: "overlay",
-      labelOverride: "Apply overlay"
+      labelOverride: "Choose reply style"
     })
 
     await user.click(
-      await screen.findByRole("button", { name: "Apply overlay" })
+      await screen.findByRole("button", { name: "Choose reply style" })
     )
     await user.click(await screen.findByRole("tab", { name: "Personas" }))
     await user.click(

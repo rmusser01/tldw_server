@@ -37,6 +37,23 @@ function setup(t, catalogs = {}) {
   return { writeCatalog, lint, git, commit }
 }
 
+test("checks character chat choices and reply styles without merging distinct profile types", (t) => {
+  const { writeCatalog, lint } = setup(t)
+  writeCatalog("option", { assistant: {
+    action: "Use a persona prompt overlay", waiting: "Loading models before tracked chat selection.",
+    available: "Choose a character or persona", help: "Apply an overlay"
+  } })
+  writeCatalog("playground", { characterRail: {
+    start: "Start tracked character chat", mode: "Overlay personality", picker: "Choose reply style"
+  } })
+  const result = lint()
+  assert.equal(result.status, 1, result.stderr)
+  for (const key of ["assistant.action", "assistant.waiting", "characterRail.start", "characterRail.mode"]) {
+    assert.ok(result.stderr.includes(key), result.stderr)
+  }
+  assert.doesNotMatch(result.stderr, /assistant\.available|assistant\.help|characterRail\.picker/)
+})
+
 test("checks scope jargon within labels while leaving help and interpolations alone", (t) => {
   const { writeCatalog, lint } = setup(t)
   writeCatalog("common", { chatSidebar: { cached: "Chat scope unknown", help: "Chat scope" } })

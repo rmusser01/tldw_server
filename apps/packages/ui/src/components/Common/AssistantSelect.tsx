@@ -25,7 +25,7 @@ import {
   personaToAssistantSelection,
   type AssistantSelection
 } from "@/types/assistant-selection"
-import { handlePickerKeyDownCapture, handlePickerResultKeyDown } from "@/utils/menu-keyboard"
+import { handlePickerKeyDownCapture, handlePickerResultKeyDown, PICKER_SEARCH_INPUT } from "@/utils/menu-keyboard"
 import { toolbar } from "@/styles/tokens/toolbar"
 import { focusFirstVisibleElement } from "@/utils/focus-return"
 import {
@@ -286,6 +286,16 @@ export const AssistantSelect: React.FC<Props> = ({
   )
 
   const popupRef = React.useRef<HTMLDivElement>(null)
+  const focusStyleChoice = React.useRef(false)
+  React.useLayoutEffect(() => {
+    if (!focusStyleChoice.current) return
+    focusStyleChoice.current = false
+    const panel = popupRef.current
+    if (!panel || activeTab !== "persona" || requestedSelectionMode !== "overlay") return
+    const choice = panel.querySelector<HTMLButtonElement>("[data-picker-result]:enabled")
+    const target = choice ?? panel.querySelector<HTMLInputElement>(PICKER_SEARCH_INPUT)
+    target?.focus()
+  }, [activeTab, requestedSelectionMode])
   const returnFrameRef = React.useRef<number | null>(null)
   const returnLifetimeRef = React.useRef(0)
   const retireReturnFocus = React.useCallback(() => {
@@ -886,21 +896,22 @@ export const AssistantSelect: React.FC<Props> = ({
       aria-busy={selectionPending || waitingForTrackedModels}
       className="max-h-80 overflow-y-auto px-2 py-2">
       {waitingForTrackedModels && <p role="status" className="px-2 pb-2 text-sm text-text-muted">
-        {t("option:assistant.trackedModelsLoading", "Loading models before tracked chat selection. Wait for discovery to finish, or retry in the model picker.")}
+        {t("option:assistant.trackedModelsLoading", "Loading models for the new chat. Wait for the models to load or try again in the model picker.")}
       </p>}
       {activeTab === "persona" && trackedPersonaUnavailable && (
         <div className="px-2 pb-2 text-sm text-text-muted">
           <p id={personaGuidanceId} role="status">
-            {t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.")}
+            {t("option:assistant.trackedPersonaUnavailable", "Persona chats are unavailable here. Use a persona as a reply style in a regular chat or choose a character to start a new chat.")}
           </p>
           {(!onSelectionChange || allowPersonaOverlay) && effectiveAssistantState.mode !== "tracked_character" && effectiveAssistantState.mode !== "tracked_persona" && (
             <button type="button" disabled={selectionPending} className="mt-2 min-h-[44px] rounded-lg border border-border px-3 text-text hover:bg-surface2"
               onClick={() => {
                 invalidateSelectionLifetime()
+                focusStyleChoice.current = true
                 pendingSelectionModeIntentRef.current = "overlay"
                 publishSelectionModeIntent("overlay")
               }}>
-              {t("option:assistant.usePersonaOverlay", "Use a persona prompt overlay")}
+              {t("option:assistant.usePersonaOverlay", "Use a persona as a reply style")}
             </button>
           )}
         </div>

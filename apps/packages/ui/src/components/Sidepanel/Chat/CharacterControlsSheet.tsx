@@ -34,15 +34,6 @@ const isTrackedSession = (item: ServerChatHistoryItem): boolean =>
 
 const SESSION_PAGE_SIZE = 6
 
-const resolveAssistantModeLabel = (
-  mode: ReturnType<typeof resolveEffectiveAssistantState>["mode"]
-) => {
-  if (mode === "overlay") return "Overlay personality"
-  if (mode === "tracked_character") return "Tracked character chat"
-  if (mode === "tracked_persona") return "Tracked persona chat"
-  return "Plain chat"
-}
-
 export const CharacterControlsSheet = ({
   trackedSelectionLoading = false,
   onTrackedSelection,
@@ -155,10 +146,16 @@ export const CharacterControlsSheet = ({
   const isTrackedMode =
     effectiveAssistantState.mode === "tracked_character" ||
     effectiveAssistantState.mode === "tracked_persona"
+  const modeLabels = {
+    overlay: t("playground:characterRail.modeStyle", "Custom reply style"),
+    tracked_character: t("playground:characterRail.modeCharacter", "Character chat"),
+    tracked_persona: t("playground:characterRail.modePersona", "Persona chat"),
+    plain: t("playground:characterRail.modePlain", "Plain chat")
+  }
   const overlayActionLabel =
     effectiveAssistantState.mode === "overlay"
-      ? t("playground:characterRail.changeOverlay", "Change overlay")
-      : t("playground:characterRail.applyOverlay", "Apply overlay")
+      ? t("playground:characterRail.changeOverlay", "Change reply style")
+      : t("playground:characterRail.applyOverlay", "Choose reply style")
   const expressionCharacterId =
     effectiveAssistantState.kind === "character"
       ? effectiveAssistantState.id
@@ -221,7 +218,7 @@ export const CharacterControlsSheet = ({
       <div className="space-y-2">
         <div className="space-y-1">
           <p className="text-body text-text">
-            {resolveAssistantModeLabel(effectiveAssistantState.mode)}
+            {modeLabels[effectiveAssistantState.mode]}
           </p>
           {effectiveAssistantState.displayName ? (
             <p className="text-text-subtle">
@@ -244,17 +241,17 @@ export const CharacterControlsSheet = ({
       <section className="space-y-2">
         <div>
           <p className="text-label font-semibold uppercase text-text-subtle">
-            {t("playground:characterRail.overlayHeading", "Overlay")}
+            {t("playground:characterRail.overlayHeading", "Reply style")}
           </p>
           <p className="text-body text-text-subtle">
             {isTrackedMode
               ? t(
                   "playground:characterRail.overlayUnavailableTracked",
-                  "Overlay is unavailable while this chat is already tracked to a character or persona."
+                  "This chat uses the reply style of its character or persona. To choose a different style, start a regular chat."
                 )
               : t(
                   "playground:characterRail.overlayBody",
-                  "Use a character or persona as the assistant personality without changing conversation ownership."
+                  "Use a character or persona to change how the assistant replies in this chat."
                 )}
           </p>
         </div>
@@ -273,7 +270,7 @@ export const CharacterControlsSheet = ({
               <Button
                 variant="outline"
                 onClick={() => void handleClearAssistantOverlay()}>
-                {t("playground:characterRail.clearOverlay", "Clear overlay")}
+                {t("playground:characterRail.clearOverlay", "Clear reply style")}
               </Button>
             ) : null}
           </div>
@@ -283,12 +280,12 @@ export const CharacterControlsSheet = ({
       <section className="space-y-2">
         <div>
           <p className="text-label font-semibold uppercase text-text-subtle">
-            {t("playground:characterRail.trackedHeading", "Tracked chats")}
+            {t("playground:characterRail.trackedHeading", "Start a new chat")}
           </p>
           <p className="text-body text-text-subtle">
             {t(
               "playground:characterRail.trackedBody",
-              "Start or open chats that stay attached to a specific character or persona."
+              "Choose a character or persona to keep for the whole chat."
             )}
           </p>
         </div>
@@ -298,7 +295,7 @@ export const CharacterControlsSheet = ({
             onClick={() => void handleStartTracked("character")}>
             {t(
               "playground:characterRail.startTrackedCharacter",
-              "Start tracked character chat"
+              "Start character chat"
             )}
           </Button>
           <Button
@@ -308,13 +305,13 @@ export const CharacterControlsSheet = ({
             onClick={() => void handleStartTracked("persona")}>
             {t(
               "playground:characterRail.startTrackedPersona",
-              "Start tracked persona chat"
+              "Start persona chat"
             )}
           </Button>
         </div>
         {trackedPersonaUnavailable && (
           <p id={personaGuidanceId} className="text-body text-text-muted">
-            {t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.")}
+            {t("option:assistant.trackedPersonaUnavailable", "Persona chats are unavailable here. Use a persona as a reply style in a regular chat or choose a character to start a new chat.")}
           </p>
         )}
         {trackedPickerTab ? (
@@ -388,11 +385,8 @@ export const CharacterControlsSheet = ({
                   {duplicate ? <span className="block break-all text-text-muted">{t("playground:characterRail.sessionReference", "Chat {{id}}", { id: item.id })}</span> : null}
                   <span className="mt-1 block text-text-muted">
                     {characterName || (item.assistant_kind === "persona"
-                      ? t("playground:characterRail.personaSession", "Persona")
-                      : t(
-                          "playground:characterRail.characterSession",
-                          "Character"
-                        ))}
+                      ? t("playground:characterRail.personaSession", "Persona profile")
+                      : t("playground:characterRail.characterSession", "Character"))}
                   </span>
                   {updatedAt ? <time dateTime={updatedAt} title={updatedAt} className="block text-text-muted">{formatRelativeTime(updatedAt, t, { compact: true })}</time> : null}
                 </span>

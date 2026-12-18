@@ -322,7 +322,7 @@ describe("sidebar model validation", () => {
     renderHarness(<Harness model="ready-model" busy={busy} protectedHistory personaMode="tracked" />)
     await waitForCatalog()
     fireEvent.click(screen.getByText("Send"))
-    await waitFor(() => expect(screen.getByText(/Tracked persona chat is unavailable here/)).toBeVisible())
+    await waitFor(() => expect(screen.getByText(/Persona chats are unavailable here/)).toBeVisible())
     expect(mocks.send).not.toHaveBeenCalled()
     expect(mocks.queue).not.toHaveBeenCalled()
     expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("keep my draft")
@@ -596,7 +596,7 @@ it.each(["compact", "full"].flatMap(surface => ["greeting", "persona"].map(reaso
   }).join("\n") + "\nreturn { onSubmit, handleRunQueuedRequest, handleRunNextQueuedRequest };"
   const transpiled = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
   let preparing = reason === "greeting"
-  const personaSubmitDisabledReasonRef = { current: reason === "persona" ? "Tracked persona chat is unavailable here" : null }
+  const personaSubmitDisabledReasonRef = { current: reason === "persona" ? "Persona chats are unavailable here" : null }
   const submitMessageAction = vi.fn(async () => ({ status: "submitted" })), run = vi.fn(), next = vi.fn()
   const actions = new Function("React", "greetingSubmitGateRef", "characterSubmitBlockerRef", "personaSubmitDisabledReasonRef", "submitMessageAction", "runQueuedRequest", "runNextQueuedRequest", "queue", "t", transpiled)(
     { useCallback: (callback: unknown) => callback }, { current: () => preparing }, { current: null }, personaSubmitDisabledReasonRef, submitMessageAction, run, next,

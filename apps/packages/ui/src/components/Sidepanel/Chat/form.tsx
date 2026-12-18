@@ -929,7 +929,7 @@ export const SidepanelForm = ({
   const personaHistoryUnavailable = isProtectedTrackedPersonaUnavailable(Boolean(greetingHistorySelection),
     effectiveAssistantState.mode === "tracked_persona" ? "persona" : null, "tracked")
   const personaSubmitDisabledReason = personaHistoryUnavailable
-    ? t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.") : null
+    ? t("option:assistant.trackedPersonaUnavailable", "Persona chats are unavailable here. Use a persona as a reply style in a regular chat or choose a character to start a new chat.") : null
   personaSubmitDisabledReasonRef.current = personaSubmitDisabledReason
   const getHandoffInputRevision = form.getRevision
   const handoffInputRevision = getHandoffInputRevision()
@@ -1265,7 +1265,7 @@ export const SidepanelForm = ({
               error.message === "native_history_persona_unsupported"
                 ? t(
                     "playground:characterRail.nativePersonaUnavailable",
-                    "Saved persona chats cannot start in this view. Use an overlay personality instead; your current chat and draft are still here."
+                    "Persona chats are unavailable here. You can still choose a reply style. Your current chat and draft are unchanged."
                   )
                 : nativeCharacterPreflightMessage(error, t) ??
                   t(
