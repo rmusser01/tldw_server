@@ -2065,6 +2065,7 @@ const PlaygroundMessageImpl = (props: Props) => {
       ])
     : null
   const completionKey = useChatReplyCompletion({
+    content: props,
     replyId: observedReplyId,
     variant: props.activeVariantIndex ?? 0,
     generating: responseStreaming || responseProcessing,

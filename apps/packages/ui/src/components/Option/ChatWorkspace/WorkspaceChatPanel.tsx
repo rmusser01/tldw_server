@@ -313,10 +313,11 @@ export const WorkspaceChatPanel = ({
     serverChatLoadError,
     serverChatLoadRecovery
   } = chat
+  const replyBusy = Boolean(streaming || isProcessing)
   const transcriptId = useTranscriptSkipTarget(messages.length > 0)
   const {
     containerRef, pauseAutoScroll, autoScrollToBottom, isAutoScrollToBottom, hasUnseenMessages
-  } = useSmartScroll(messages, Boolean(streaming), 1, { pinOnContentResize: true })
+  } = useSmartScroll(messages, replyBusy, 1, { pinOnContentResize: true })
   const returnToLatest = () => {
     // Move focus before the button disappears. Focusing the log pauses following.
     containerRef.current?.querySelector<HTMLElement>(':scope > [role="log"]')?.focus({ preventScroll: true })
@@ -807,7 +808,7 @@ export const WorkspaceChatPanel = ({
           <ScrollToLatestButton
             className="min-w-8"
             onClick={returnToLatest}
-            replyInProgress={streaming}
+            replyInProgress={replyBusy}
             hasUnseenMessages={hasUnseenMessages}
           />
         )}
@@ -826,7 +827,7 @@ export const WorkspaceChatPanel = ({
             preserveScroll
             label={transcriptLabel}
             messages={messages}
-            isStreaming={Boolean(streaming)}
+            isStreaming={replyBusy}
             className="flex flex-col gap-3 [&>*:focus-visible]:ring-2 [&>*:focus-visible]:ring-focus">
             {Array.isArray(messages) && messages.length > 0 ? (
               messages.map((message: WorkspacePanelMessage, index: number) => {
@@ -866,7 +867,7 @@ export const WorkspaceChatPanel = ({
                     isBot={role !== "user"}
                     name={message?.name ?? (role === "user" ? "You" : "Assistant")}
                     role={role}
-                    isProcessing={false}
+                    isProcessing={Boolean(isProcessing && role === "assistant" && index === messages.length - 1)}
                     isStreaming={Boolean(streaming && index === messages.length - 1)}
                     createdAt={message?.createdAt}
                     metadataExtra={message?.metadataExtra}

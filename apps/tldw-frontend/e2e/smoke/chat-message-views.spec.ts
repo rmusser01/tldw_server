@@ -333,6 +333,21 @@ test('only a settled answer announces completion and the draft keeps focus', asy
   await composer.fill('Keep this draft');
   const polite = page.getByTestId('live-announcer-polite');
   const cues = await observeCompletions(page);
+  // A request may end during preparation, while the saved answer is still last.
+  const setActivity = (streaming: boolean, isProcessing: boolean) =>
+    page.evaluate(flags => {
+      const store = (window as unknown as { __tldw_useStoreMessageOption: typeof useStoreMessageOption }).__tldw_useStoreMessageOption;
+      store.setState(flags);
+    }, { streaming, isProcessing });
+  await setActivity(true, false);
+  await expect(log).toHaveAttribute('aria-busy', 'true');
+  await setActivity(false, true);
+  await expect(log).toHaveAttribute('aria-busy', 'true');
+  await setActivity(false, false);
+  await expect(log).not.toHaveAttribute('aria-busy', 'true');
+  await expect(composer).toBeFocused();
+  expect(await cues.evaluate(state => state.messages)).toEqual([]);
+
   for (const outcome of ['empty', 'sources', 'stopped', 'answer'] as const) {
     await page.evaluate(id => {
       const store = (window as unknown as { __tldw_useStoreMessageOption: typeof useStoreMessageOption }).__tldw_useStoreMessageOption;

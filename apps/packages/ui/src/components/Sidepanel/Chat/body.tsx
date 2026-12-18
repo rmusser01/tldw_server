@@ -393,7 +393,7 @@ export const SidePanelBody = ({
   const rowKey = (index: number) => messages[index].id || messages[index].serverMessageId || String(index)
   const lastReply = messages.at(-1)?.isBot ? messages.length - 1 : undefined
   const replyIndex = useRetainedReplyRow(
-    streaming || requestPending, lastReply, lastReply === undefined ? undefined : JSON.stringify([owner, rowKey(lastReply)])
+    streaming || isProcessing || requestPending, lastReply, lastReply === undefined ? undefined : JSON.stringify([owner, rowKey(lastReply)])
   )
   const parentEl = scrollParentRef?.current || null
   const rowVirtualizer = useVirtualizer({
@@ -597,7 +597,7 @@ export const SidePanelBody = ({
           aria-label={t("playground:aria.chatTranscript", "Chat messages")}
           aria-live="polite"
           aria-relevant="additions"
-          aria-busy={streaming || requestPending || undefined}
+          aria-busy={streaming || isProcessing || requestPending || undefined}
           aria-keyshortcuts={messages.length > 0 ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
           tabIndex={messages.length > 0 ? 0 : undefined}
           onKeyDown={messages.length > 0 ? handleTranscriptKeyDown : undefined}

@@ -369,7 +369,7 @@ describe("SidePanelBody row memoization (WP-02/WP-03/WP-09)", () => {
 // AX-11: one polite log that holds only the messages, busy while a reply
 // streams; the finished reply's completion is announced beside it.
 describe("SidePanelBody transcript log (AX-11)", () => {
-  const renderBody = (state: { messages: any[]; streaming: boolean }) => {
+  const renderBody = (state: { messages: any[]; streaming: boolean; isProcessing?: boolean }) => {
     sidepanelMessageState.value = {
       ...sidepanelMessageState.value,
       isProcessing: false,
@@ -399,6 +399,11 @@ describe("SidePanelBody transcript log (AX-11)", () => {
     expect(log).toHaveAttribute("aria-busy", "true")
     expect(within(log).getAllByTestId("sidepanel-row")).toHaveLength(3)
     expect(log).not.toContainElement(screen.getByTestId("chat-reply-announcer"))
+  })
+
+  it("keeps the log busy until processing finishes after streaming", () => {
+    renderBody({ messages: buildMessages(4), streaming: false, isProcessing: true })
+    expect(screen.getByRole("log")).toHaveAttribute("aria-busy", "true")
   })
 
   it("is busy while a request waits for its first token (AX-11)", () => {

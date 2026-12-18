@@ -87,6 +87,7 @@ vi.mock("@/components/Common/Playground/Message", () => ({
   PlaygroundMessage: (props: {
     conversationInstanceId: string
     message: string
+    isProcessing?: boolean
     headingOffset?: number
     activeVariantIndex?: number
     isBot?: boolean
@@ -106,6 +107,7 @@ vi.mock("@/components/Common/Playground/Message", () => ({
       tabIndex={-1}
       data-testid="workspace-panel-message"
       data-conversation-instance-id={props.conversationInstanceId}
+      data-processing={props.isProcessing}
       data-heading-offset={props.headingOffset}
       data-active-variant={props.activeVariantIndex}
       data-message-role={props.role}
@@ -305,7 +307,14 @@ describe("WorkspaceChatPanel", () => {
     expect(cancel).toHaveFocus()
     log.scrollTo = vi.fn()
     chatHookState.value.streaming = false
+    chatHookState.value.isProcessing = true
     rerender(panel())
+    expect(log).toHaveAttribute("aria-busy", "true")
+    expect(question).toHaveAttribute("data-processing", "false")
+    expect(answer).toHaveAttribute("data-processing", "true")
+    chatHookState.value.isProcessing = false
+    rerender(panel())
+    expect(answer).toHaveAttribute("data-processing", "false")
     expect(log).not.toHaveAttribute("aria-busy")
     expect(cancel).toHaveFocus()
     expect(log.scrollTo).not.toHaveBeenCalled()

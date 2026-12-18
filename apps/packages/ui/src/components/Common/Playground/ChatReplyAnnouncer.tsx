@@ -19,12 +19,27 @@ const ChatReplyAnnouncerContext = React.createContext<ChatReplyAnnouncer | null>
 export const useChatReplyAnnouncer = () =>
   React.useContext(ChatReplyAnnouncerContext)
 
+type ReplyContent = {
+  message: string
+  images?: readonly string[]
+  toolCalls?: readonly { id: string }[]
+}
+
+const sameContent = (previous: ReplyContent, current: ReplyContent) =>
+  previous.message === current.message &&
+  (previous.images?.length ?? 0) === (current.images?.length ?? 0) &&
+  !previous.images?.some((image, index) => image !== current.images?.[index]) &&
+  (previous.toolCalls?.length ?? 0) === (current.toolCalls?.length ?? 0) &&
+  !previous.toolCalls?.some((call, index) => call.id !== current.toolCalls?.[index]?.id)
+
 export function useChatReplyCompletion({
+  content: { message, images, toolCalls },
   replyId,
   variant,
   generating,
   successful
 }: {
+  content: ReplyContent
   replyId: string | null
   variant: number
   generating: boolean
@@ -32,6 +47,7 @@ export function useChatReplyCompletion({
 }) {
   const instanceId = React.useId()
   const startedReply = React.useRef<{ replyId: string; variant: number } | null>(null)
+  const settled = React.useRef<(ReplyContent & { replyId: string; variant: number }) | null>(null)
   const sequence = React.useRef(0)
   const [completion, setCompletion] = React.useState<{
     replyId: string
@@ -49,16 +65,26 @@ export function useChatReplyCompletion({
 
     const originalReply = startedReply.current
     startedReply.current = null
-    if (originalReply?.replyId !== replyId || originalReply.variant !== variant || !successful) {
+    // Request preparation can mark the previous answer busy before a new row exists.
+    const previous = settled.current
+    settled.current = replyId !== null && successful ? { replyId, variant, message, images, toolCalls } : null
+    const sameTurn = previous?.replyId === replyId && previous.variant === variant
+    if (!originalReply && sameTurn && successful) return
+    if (originalReply?.replyId !== replyId || originalReply.variant !== variant || !successful ||
+        (sameTurn && sameContent(previous, { message, images, toolCalls }))) {
       setCompletion(null)
       return
     }
 
     sequence.current += 1
     setCompletion({ replyId, variant, key: `${instanceId}:${sequence.current}` })
+  }, [generating, instanceId, replyId, successful, variant, message, images, toolCalls])
+
+  React.useEffect(() => {
+    if (!completion) return
     const timer = setTimeout(() => setCompletion(null), ANNOUNCEMENT_CLEAR_MS)
     return () => clearTimeout(timer)
-  }, [generating, instanceId, replyId, successful, variant])
+  }, [completion])
 
   return !generating && successful && completion && completion.replyId === replyId && completion.variant === variant
     ? completion.key

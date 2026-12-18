@@ -3602,7 +3602,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 navigationRef={timeline}
                 log={{
                   label: t("playground:aria.chatTranscript", "Chat messages"),
-                  busy: streaming || requestPending,
+                  busy: streaming || isProcessing || requestPending,
                   onNavigate: pauseAutoScroll,
                   formatTurnLabel: (current, total) =>
                     t("playground:aria.chatTurnPosition", "Chat item {{current}} of {{total}}", { current, total })

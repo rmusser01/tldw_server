@@ -481,6 +481,57 @@ describe("PlaygroundMessage error recovery integration", () => {
     </ChatReplyAnnouncerProvider>
   )
 
+  it.each(["isStreaming", "isProcessing"] as const)("does not replay an existing reply when %s ends before a new turn", flag => {
+    const show = (busy: boolean, message = "Previous reply") => (
+      <ChatReplyAnnouncerProvider>
+        <PlaygroundMessage {...baseProps} messageId="existing" message={message} {...{ [flag]: busy }} />
+      </ChatReplyAnnouncerProvider>
+    )
+    const view = render(show(false))
+    const announcer = screen.getByTestId("chat-reply-announcer")
+    view.rerender(show(true))
+    view.rerender(show(false))
+    expect(announcer).toBeEmptyDOMElement()
+
+    view.rerender(show(true))
+    view.rerender(show(false, "Previous reply, continued"))
+    expect(announcer).toHaveTextContent("Response complete")
+  })
+
+  it("distinguishes unchanged image history from a newly generated image", () => {
+    const show = (busy: boolean, image: string) => (
+      <PlaygroundMessage {...baseProps} message="" images={[image]} isStreaming={busy} />
+    )
+    const view = render(show(false, "first.png"))
+    view.rerender(show(true, "first.png"))
+    view.rerender(show(false, "first.png"))
+    expect(screen.queryByText("Response complete")).not.toBeInTheDocument()
+    view.rerender(show(true, "first.png"))
+    view.rerender(show(false, "second.png"))
+    expect(screen.getByText("Response complete")).toBeInTheDocument()
+  })
+
+  it("announces a new variant even when its text matches the saved answer", () => {
+    const view = render(<TranscriptReply streaming={false} message="Same answer" />)
+    view.rerender(<TranscriptReply streaming message="▋" variant={1} />)
+    view.rerender(<TranscriptReply streaming={false} message="Same answer" variant={1} />)
+    expect(screen.getByTestId("chat-reply-announcer")).toHaveTextContent("Response complete")
+  })
+
+  it("only announces a fresh tool call when preparation leaves the reply text unchanged", () => {
+    const show = (busy: boolean, id: string) => (
+      <PlaygroundMessage {...baseProps} message="" isProcessing={busy}
+        toolCalls={[{ id, type: "function", function: { name: "lookup" } }]} />
+    )
+    const view = render(show(false, "old"))
+    view.rerender(show(true, "old"))
+    view.rerender(show(false, "old"))
+    expect(screen.queryByText("Response complete")).not.toBeInTheDocument()
+    view.rerender(show(true, "old"))
+    view.rerender(show(false, "new"))
+    expect(screen.getByText("Response complete")).toBeInTheDocument()
+  })
+
   it("announces a settled generation without replaying a reconciled reply or a saved variant", () => {
     const view = render(<TranscriptReply streaming message="Draft" />)
     const announcer = screen.getByTestId("chat-reply-announcer")

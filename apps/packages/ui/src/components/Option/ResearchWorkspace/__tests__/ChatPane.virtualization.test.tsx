@@ -405,6 +405,10 @@ describe("ChatPane virtualized transcript (Stage 3, WP-04)", () => {
     page.rerender(<MemoryRouter><ChatPane /></MemoryRouter>)
     expect(log).toHaveAttribute("aria-busy", "true")
     messageOptionState.streaming = false
+    messageOptionState.isProcessing = true
+    page.rerender(<MemoryRouter><ChatPane /></MemoryRouter>)
+    expect(log).toHaveAttribute("aria-busy", "true")
+    messageOptionState.isProcessing = false
     page.rerender(<MemoryRouter><ChatPane /></MemoryRouter>)
     expect(log).not.toHaveAttribute("aria-busy")
     expect(first).toHaveFocus()

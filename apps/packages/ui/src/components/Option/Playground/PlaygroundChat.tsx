@@ -1659,7 +1659,7 @@ export const PlaygroundChat = ({
         </React.Suspense>
         <VirtualChatTimeline key={`${historySelection?.view?.owner_key ?? ""}:${historySelection?.view?.conversation_id ?? historyId ?? ""}`} blocks={blocks} getKey={blockKey} messageBlocks={messageBlocks} scrollParentRef={scrollParentRef} navigationRef={navigationRef} log={{
           label: t("playground:aria.chatTranscript", "Chat messages"),
-          busy: streaming || requestPending,
+          busy: streaming || isProcessing || requestPending,
           formatTurnLabel: (position, total) => t("playground:aria.chatTurnPosition", "Chat item {{current}} of {{total}}", {
             current: position,
             total
