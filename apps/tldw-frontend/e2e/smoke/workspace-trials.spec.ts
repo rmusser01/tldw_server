@@ -347,6 +347,7 @@ for (const width of [1440, 390]) {
     await density.press('Space');
     await expect(density).toHaveAttribute('aria-pressed', 'true');
     const exportButton = button('Export');
+    await expect(exportButton).toBeEnabled();
     await exportButton.press('ArrowDown');
     const exportItem = page.getByRole('menuitem', { name: /Export matching notes as Markdown/ });
     await expect(exportItem).toBeFocused();
