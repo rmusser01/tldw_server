@@ -1,5 +1,5 @@
 ---
-id: TASK-16558
+id: TASK-16561
 title: Keep API imports available without fcntl and refuse unsupported recovery
 status: Done
 labels:
@@ -25,6 +25,7 @@ The offline recovery fence currently prevents the llama.cpp API from importing o
 ADR assessment. No new ADR. The existing offline recovery locking contract stays in force. Plan 1. Reproduce with the API import test and assert refusal in a clean subprocess. 2. Guard the module import and the locking entry points. 3. Verify API, snapshot and recovery behavior, run static and Bandit checks and open a separate PR.
 The existing runner API subprocess regression failed at recovery_fence.py on dev c95f1e5ef01 and in the #5664 integration.
 The import now records lock support. Controller initialization checks it before mkdir and all guarded reads and writes refuse entry without it. A fresh interpreter verifies ordinary API imports and unconfigured startup, snapshot refusal, controller and worker refusal and no directory creation. On dev, 411 checks passed. The #5246 and #5664 integration with this change passed 323 tests. No skips. Both the original trial and dev repair log existing Loguru closed capture errors at interpreter shutdown after the tests. Ruff and mypy ratchets passed. Bandit found no new issues. No configuration or documentation change required.
+Renumbered to avoid a collision with release #5884. Tracked by https://github.com/rmusser01/tldw_server/pull/5886.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
