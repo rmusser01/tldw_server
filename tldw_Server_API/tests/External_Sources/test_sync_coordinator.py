@@ -670,7 +670,7 @@ async def test_reconcile_restored_change_restores_media_and_binding(
 @pytest.mark.parametrize("mode", ["delta", "bootstrap", "legacy"])
 async def test_pdf_failure_retains_connector_state_until_successful_retry(mode, connectors_db, media_db, monkeypatch):
     import asyncio
-    from contextlib import asynccontextmanager
+    from contextlib import asynccontextmanager, nullcontext
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
 
@@ -741,6 +741,9 @@ async def test_pdf_failure_retains_connector_state_until_successful_retry(mode, 
     jm = Mock()
     args = {"jid": 17, "worker_id": "worker", "lease_id": "lease", "source_id": source_id, "user_id": 11}
 
+    jm.lock_live_lease.side_effect = lambda job_id, lease_id: nullcontext(
+        job_id == args["jid"] and lease_id == args["lease_id"]
+    )
     stop = asyncio.Event()
     jm.acquire_next_job.return_value = {
         "id": args["jid"],
@@ -750,7 +753,8 @@ async def test_pdf_failure_retains_connector_state_until_successful_retry(mode, 
     jm.fail_job.side_effect = lambda *a, **kw: stop.set()
     jm.complete_job.side_effect = lambda *a, **kw: stop.set()
     monkeypatch.setattr(worker, "JobManager", lambda: jm)
-    await worker.run_connectors_worker(stop)
+    await asyncio.wait_for(worker.run_connectors_worker(stop), timeout=15)
+    jm.lock_live_lease.assert_any_call(args["jid"], args["lease_id"])
     jm.complete_job.assert_not_called()
     assert jm.fail_job.call_args.kwargs["retryable"] is True
     binding = await svc.get_external_item_binding(connectors_db, **lookup)
