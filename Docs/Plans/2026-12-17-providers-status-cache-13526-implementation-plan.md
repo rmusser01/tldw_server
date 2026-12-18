@@ -22,14 +22,23 @@ ADR check: **ADR required: no.** A cache invalidation inside one module; sets no
 cache) and three fail today (a read after a key save, after a key delete, and after a
 `tldw:config-updated` event refetches). One more passes today: a failed save leaves the cache as it
 is.
-**Status**: Not Started
+**Status**: Complete. A suite for this cache already existed, `TldwApiClient.providers-status-cache.test.ts`, with
+ten cases on TTL, in-flight de-duplication and authority changes; the new cases are a third block in
+ that file. Two harness fixes were needed before the red was about the cache: a key write goes
+through `request()`, which needs a configured server and credential, so those cases configure the
+client first. Then three cases fail today on the stale answer and the failed-save case passes.
 
 ## Stage 2 — Invalidate on write
 **Goal**: The two base-class writers drop the cache after a successful request. The client module
 also drops it when `tldw:config-updated` fires, which covers `saveSetupProvider` and any other
 path that already announces a configuration change that way.
 **Success Criteria**: Stage 1 green; no signature changes; callers need no change.
-**Status**: Not Started
+**Status**: Complete. Four new cases pass with the ten existing ones.
+
+- UI package typecheck, error list diffed against the previous slice's: 69 before, 69 after, none new.
+- `bunx vitest run src/services`: 356 files, 7,777 tests, 7,774 pass; the 3 failures are the same
+  three that fail on the untouched base.
+- Six static gates pass.
 
 ## Out of scope
 - A narrower event than `tldw:config-updated`, and changing what the login page shows for rate
