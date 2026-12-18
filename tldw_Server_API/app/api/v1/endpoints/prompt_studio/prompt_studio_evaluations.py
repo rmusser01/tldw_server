@@ -150,9 +150,10 @@ def _prompt_studio_provider_auth_is_resolved(
                                 "prompt_id": 12,
                                 "name": "Baseline Eval",
                                 "test_case_ids": [1, 2, 3],
-                                "model_configs": [
-                                    {"model_name": "gpt-4o-mini", "temperature": 0.2, "max_tokens": 256}
-                                ]
+                                "config": {
+                                    "provider": "ollama", "model_name": "llama3.2",
+                                    "temperature": 0.2, "max_tokens": 256,
+                                }
                             }
                         },
                         "with_program_evaluator": {
@@ -234,9 +235,9 @@ async def create_evaluation(
             project_id,
         )
 
-        configs = evaluation.model_configs or ([evaluation.config] if evaluation.config else [])
+        configs = [EvaluationConfig.model_validate(config) for config in evaluation.configurations()]
         configs_list = [
-            EvaluationConfig.model_validate(config).model_dump(include=_PUBLIC_CONFIG_FIELDS, exclude_none=True)
+            config.model_dump(include=_PUBLIC_CONFIG_FIELDS, exclude_none=True)
             for config in configs
         ]
         name = evaluation.name or "Evaluation"
@@ -257,24 +258,12 @@ async def create_evaluation(
             )
             return EvaluationResponse(**_public_evaluation_response(record))
 
-        # Determine effective config to run with (first item if provided)
-        first_cfg = configs_list[0] if configs_list else {}
-        provider_name = canonical_provider_name(
-            (first_cfg.get("provider") or first_cfg.get("api_name") or "openai").strip() or "openai"
-        )
-        configured_model = first_cfg.get("model_name") or first_cfg.get("model")
-        if configured_model:
-            model_name = configured_model
-        elif provider_name == "openai":
-            model_name = "gpt-3.5-turbo"
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Model is required for an explicit non-OpenAI provider.",
-            )
-        temperature = first_cfg.get("temperature", 0.7)
-        max_tokens = first_cfg.get("max_tokens", 1000)
-        timeout_seconds = first_cfg.get("timeout_seconds")
+        settings = EvaluationConfig.for_execution(configs).effective_settings()
+        provider_name = settings["provider"]
+        model_name = settings["model"]
+        temperature = settings["temperature"]
+        max_tokens = settings["max_tokens"]
+        timeout_seconds = settings.get("timeout_seconds")
         if not configs_list:
             configs_list = [{
                 "provider": provider_name, "model": model_name,
@@ -858,7 +847,9 @@ async def run_evaluation_async(
                     raise ValueError("Invalid stored test case IDs")
                 if configs is not None and not isinstance(configs, list):
                     raise ValueError("Invalid stored model configuration")
-                validated_configs = [EvaluationConfig.model_validate(item) for item in (configs or [])]
+                config = EvaluationConfig.for_execution(
+                    [EvaluationConfig.model_validate(item) for item in (configs or [])]
+                )
             except ValueError:
                 # Validation errors can include private values from historical rows.
                 db.update_evaluation(evaluation_id, {
@@ -868,25 +859,20 @@ async def run_evaluation_async(
                 })
                 _log.warning("PS evaluation.async.invalid_inputs evaluation_id={}", evaluation_id)
                 return
-            cfg = validated_configs[0].model_dump(exclude_none=True) if validated_configs else {}
-            temperature = cfg.get("temperature", 0.7)
-            max_tokens = cfg.get("max_tokens", 1000)
-            provider_name = (
-                provider
-                if provider_credentials is not None
-                else (cfg.get("provider") or cfg.get("api_name") or provider or "openai")
+            settings = config.effective_settings()
+            temperature = settings["temperature"]
+            max_tokens = settings["max_tokens"]
+            # A transferred credential belongs to the request-time provider snapshot.
+            provider_name = canonical_provider_name(
+                provider if provider_credentials is not None else (config.provider or config.api_name or provider)
             )
-            provider_name = canonical_provider_name(str(provider_name).strip() or "openai")
-            configured_model = model or cfg.get("model_name") or cfg.get("model")
-            if configured_model:
-                model_name = configured_model
-            elif provider_name == "openai":
-                model_name = "gpt-3.5-turbo"
-            else:
+            configured_model = model or config.model_name or config.model
+            if not configured_model and provider_name != "openai":
                 raise RuntimeError("Model is required for the selected provider.")
+            model_name = configured_model or settings["model"]
             effective_timeout_seconds = timeout_seconds
             if effective_timeout_seconds is None and provider_credentials is None:
-                effective_timeout_seconds = cfg.get("timeout_seconds")
+                effective_timeout_seconds = config.timeout_seconds
             provider_key = provider_name
 
             if credential_runtime is None:
