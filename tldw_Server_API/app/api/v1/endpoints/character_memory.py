@@ -271,7 +271,7 @@ async def extract_character_memories_endpoint(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found")
     stored_client_id = conversation.get("client_id")
     request_user_id = current_user.id
-    if not _ids_match(stored_client_id, request_user_id):
+    if stored_client_id is None or not _ids_match(stored_client_id, request_user_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your chat session")
     conversation_character_id = conversation.get("character_id")
     requested_character_id = card.get("id") or character_id
