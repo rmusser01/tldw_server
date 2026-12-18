@@ -39,6 +39,32 @@ async function setup(page: Page, content = 'Recall the evidence', title = 'Workb
 }
 
 for (const mode of ['Markdown', 'Rich']) {
+  test(`${mode} reaches Create note by keyboard and closes the source wikilink`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await setup(page);
+    await page.route('**/api/v1/notes/search/**', route =>
+      route.fulfill({ json: { items: [], total: 0 } }));
+    await page.goto('/notes', { waitUntil: 'domcontentloaded' });
+    if (mode === 'Rich') await page.getByTestId('notes-input-mode-wysiwyg').click();
+    const editor = page.getByRole('textbox', { name: 'Note content' });
+    await editor.pressSequentially('[[Novel title');
+    const create = page.getByTestId('notes-wikilink-suggestion-create');
+    await expect(create).toBeVisible();
+    await editor.press('Tab');
+    await expect(create).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(editor).toBeFocused();
+    await expect(create).toHaveCount(0);
+    await page.keyboard.type(' A');
+    await expect(create).toContainText('Novel title A');
+    await editor.press('Tab');
+    await expect(create).toBeFocused();
+    const saved = page.waitForRequest(request => request.method() === 'POST' &&
+      new URL(request.url()).pathname === '/api/v1/notes/');
+    await page.keyboard.press('Enter');
+    expect((await saved).postDataJSON().content).toContain('[[Novel title A]]');
+  });
+
   test(`${mode} keeps the selected wikilink through a late title search`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await setup(page);

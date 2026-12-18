@@ -39,7 +39,7 @@ import {
 import { WikilinkSuggestionList } from '@/components/Notes/WikilinkSuggestionList'
 import NotesConflictDiffModal from '@/components/Notes/NotesConflictDiffModal'
 import NotesInspectorRail, { type NotesInspectorTab } from '@/components/Notes/NotesInspectorRail'
-import { handleSuggestionKey, isComposerComposing, useComposerCombobox, useSuggestionSelection } from '@/hooks/useComposerCombobox'
+import { handleSuggestionKey, hasSuggestionModifier, isComposerComposing, useComposerCombobox, useSuggestionSelection } from '@/hooks/useComposerCombobox'
 import type {
   NoteTask,
   NoteTaskActivityEvent,
@@ -251,6 +251,7 @@ export interface NotesEditorPaneProps {
   /** Server title matches for the current [[query, beyond the loaded list page. */
   wikilinkServerCandidates?: WikilinkCandidate[]
   onRichWikilinkQueryChange?: (query: string) => void
+  dismissWikilink?: () => void
   wikilinkSelectionIndex: number
   onCreateNoteFromWikilink?: (title: string) => void
 
@@ -472,6 +473,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   wikilinkCandidates = [],
   wikilinkServerCandidates,
   onRichWikilinkQueryChange,
+  dismissWikilink,
   wikilinkSelectionIndex,
   onCreateNoteFromWikilink,
   attachmentsSlot,
@@ -653,6 +655,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   const [richWikilinkQuery, setRichWikilinkQuery] = React.useState<ActiveWikilinkQuery | null>(null)
   const [richWikilinkDismissedKey, setRichWikilinkDismissedKey] = React.useState<string | null>(null)
 
+  const createButtonRef = React.useRef<HTMLButtonElement>(null)
+  const richLinkNode = React.useRef<Node | null>(null)
   const detectRichWikilink = React.useCallback(() => {
     if (editorDisabled || editorInputMode !== 'wysiwyg') {
       setRichWikilinkQuery(null)
@@ -671,6 +675,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     }
     const text = anchorNode.textContent || ''
     const query = getActiveWikilinkQuery(text, sel.anchorOffset)
+    richLinkNode.current = query ? anchorNode : null
     setRichWikilinkQuery(query)
     if (!query) {
       setRichWikilinkDismissedKey(null)
@@ -705,7 +710,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     (candidate: WikilinkCandidate) => {
       if (!activeRichWikilink) return
       const sel = window.getSelection?.()
-      const anchorNode = sel?.anchorNode
+      const anchorNode = richLinkNode.current
       const container = richEditorRef.current
       if (!sel || !anchorNode || anchorNode.nodeType !== Node.TEXT_NODE || !container?.contains(anchorNode)) {
         return
@@ -788,6 +793,38 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     count: richWikilinkSuggestions.length,
     activeIndex: richWikilinkIndex
   })
+  // Keep the query alive while focus moves between the editor and Create note.
+  const wikilinkArea = {
+    onBlur(event: React.FocusEvent<HTMLDivElement>) {
+      if (event.currentTarget.contains(event.relatedTarget)) return
+      setEditorCursorIndex(null)
+      setRichWikilinkQuery(null)
+    },
+    onKeyDownCapture(event: React.KeyboardEvent<HTMLDivElement>) {
+      const create = createButtonRef.current
+      if (!create || event.defaultPrevented || isComposerComposing(event) || hasSuggestionModifier(event)) return
+      const rich = editorInputMode === 'wysiwyg'
+      if (event.target === create) {
+        if (event.key !== 'Escape' && event.key !== 'ArrowUp') return
+        event.preventDefault()
+        event.stopPropagation()
+        const editor = rich ? richEditorRef.current : contentTextareaRef.current
+        editor?.focus()
+        if (event.key === 'Escape') {
+          if (rich) setRichWikilinkDismissedKey(richWikilinkKey)
+          else dismissWikilink?.()
+        }
+        return
+      }
+      const count = rich ? richWikilinkSuggestions.length : wikilinkSuggestions.length
+      const index = rich ? richWikilinkIndex : wikilinkSelectionIndex
+      if (event.key === 'ArrowDown' && index >= count - 1) {
+        event.preventDefault()
+        event.stopPropagation()
+        create.focus()
+      }
+    }
+  }
   const unavailableStateLabel =
     getDesignSystemState('unavailable')?.label ?? UNAVAILABLE_STATE_LABEL
   const manualLinkLabel = t('option:notesSearch.manualLinkTargetPlaceholder', {
@@ -1683,7 +1720,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                   })}
                 </MetaText>
                 {editorInputMode === 'wysiwyg' ? (
-                  <div className="relative flex min-h-0 flex-1 flex-col">
+                  <div className="relative flex min-h-0 flex-1 flex-col" {...wikilinkArea}>
                     <div
                       ref={richEditorRef}
                       role="textbox"
@@ -1709,10 +1746,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       onScroll={syncSplitScroll}
                       style={{ maxHeight: editorMaxHeight }}
                       onPaste={handleWysiwygPaste}
-                      onBlur={() => {
-                        setEditorCursorIndex(null)
-                        setRichWikilinkQuery(null)
-                      }}
                       aria-label={t('option:notesSearch.editorAriaLabel', {
                         defaultValue: 'Note content'
                       })}
@@ -1727,11 +1760,12 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       selectionIndex={richWikilinkIndex}
                       onApply={applyRichWikilinkSuggestion}
                       activeQuery={activeRichWikilink?.query}
+                      createButtonRef={createButtonRef}
                       onCreateNote={createNoteFromRichWikilink}
                     />
                   </div>
                 ) : (
-                  <div className="relative flex min-h-0 flex-1 flex-col">
+                  <div className="relative flex min-h-0 flex-1 flex-col" {...wikilinkArea}>
                     <textarea
                       ref={contentTextareaRef}
                       className="w-full min-h-[220px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text resize-none leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus"
@@ -1744,7 +1778,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       onClick={handleEditorSelectionUpdate}
                       onKeyUp={handleEditorSelectionUpdate}
                       onFocus={handleEditorSelectionUpdate}
-                      onBlur={() => setEditorCursorIndex(null)}
                       placeholder={t('option:notesSearch.editorPlaceholder', {
                         defaultValue: 'Write your note here... (Markdown supported)'
                       })}
@@ -1762,6 +1795,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       selectionIndex={wikilinkSelectionIndex}
                       onApply={applyWikilinkSuggestion}
                       activeQuery={activeWikilinkQuery?.query}
+                      createButtonRef={createButtonRef}
                       onCreateNote={createNoteFromMarkdownWikilink}
                     />
                   </div>
@@ -1833,7 +1867,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           ) : (
             <div className="flex h-full min-h-0 flex-col">
               {editorInputMode === 'wysiwyg' ? (
-                <div className="relative flex min-h-0 flex-1 flex-col">
+                <div className="relative flex min-h-0 flex-1 flex-col" {...wikilinkArea}>
                   <div
                     ref={richEditorRef}
                     role="textbox"
@@ -1858,10 +1892,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     onClick={detectRichWikilink}
                     style={{ maxHeight: editorMaxHeight }}
                     onPaste={handleWysiwygPaste}
-                    onBlur={() => {
-                      setEditorCursorIndex(null)
-                      setRichWikilinkQuery(null)
-                    }}
                     aria-label={t('option:notesSearch.editorAriaLabel', {
                       defaultValue: 'Note content'
                     })}
@@ -1876,11 +1906,12 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     selectionIndex={richWikilinkIndex}
                     onApply={applyRichWikilinkSuggestion}
                     activeQuery={activeRichWikilink?.query}
+                    createButtonRef={createButtonRef}
                     onCreateNote={createNoteFromRichWikilink}
                   />
                 </div>
               ) : (
-                <div className="relative flex min-h-0 flex-1 flex-col">
+                <div className="relative flex min-h-0 flex-1 flex-col" {...wikilinkArea}>
                   <textarea
                     ref={contentTextareaRef}
                     className="w-full min-h-[280px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text resize-none leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus"
@@ -1892,7 +1923,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     onClick={handleEditorSelectionUpdate}
                     onKeyUp={handleEditorSelectionUpdate}
                     onFocus={handleEditorSelectionUpdate}
-                    onBlur={() => setEditorCursorIndex(null)}
                     placeholder={t('option:notesSearch.editorPlaceholder', {
                       defaultValue: 'Write your note here... (Markdown supported)'
                     })}
@@ -1910,6 +1940,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     selectionIndex={wikilinkSelectionIndex}
                     onApply={applyWikilinkSuggestion}
                     activeQuery={activeWikilinkQuery?.query}
+                    createButtonRef={createButtonRef}
                     onCreateNote={createNoteFromMarkdownWikilink}
                   />
                 </div>

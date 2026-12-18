@@ -387,6 +387,36 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
     else expect(editor).toHaveTextContent("[[Linked note]]")
   })
 
+  it.each(["Markdown", "Rich"])("%s reaches Create note after the last match without accepting it", async mode => {
+    const editor = await openWikilink(mode, "[[Li")
+    const list = await screen.findByTestId("notes-wikilink-suggestions")
+    expect(list).toHaveTextContent("Linked note")
+    const create = screen.getByTestId("notes-wikilink-suggestion-create")
+    fireEvent.keyDown(editor, { key: "ArrowDown" })
+    expect(create).toHaveFocus()
+    fireEvent.keyDown(create, { key: "ArrowUp" })
+    expect(editor).toHaveFocus()
+    expect(create).toBeInTheDocument()
+    fireEvent.keyDown(editor, { key: "ArrowDown" })
+    expect(create).toHaveFocus()
+    fireEvent.keyDown(create, { key: "Escape" })
+    expect(editor).toHaveFocus()
+    expect(create).not.toBeInTheDocument()
+    if (mode === "Markdown") expect(editor).toHaveValue("[[Li")
+    else expect(editor).toHaveTextContent("[[Li")
+  })
+
+  it.each(["Markdown", "Rich"])("%s closes Create note when focus leaves the suggestions", async mode => {
+    const editor = await openWikilink(mode, "[[Novel title")
+    const create = await screen.findByTestId("notes-wikilink-suggestion-create")
+    fireEvent.keyDown(editor, { key: "ArrowDown" })
+    expect(create).toHaveFocus()
+    const title = screen.getByPlaceholderText("Title")
+    title.focus()
+    await waitFor(() => expect(create).not.toBeInTheDocument())
+    expect(title).toHaveFocus()
+  })
+
   it.each(["Markdown", "Rich"])("%s dismisses a create-only offer without editing", async (mode) => {
     const editor = await openWikilink(mode, "[[Novel title")
     const create = await screen.findByTestId("notes-wikilink-suggestion-create")

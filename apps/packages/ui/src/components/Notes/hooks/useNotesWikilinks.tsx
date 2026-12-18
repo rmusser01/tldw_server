@@ -378,6 +378,10 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
     [activeWikilinkQuery, content, contentTextareaRef, resizeEditorTextarea, setContentDirty, setEditorCursorIndex]
   )
 
+  const dismissWikilink = React.useCallback(() => {
+    if (rawWikilinkKey) setDismissedWikilinkKey(rawWikilinkKey)
+  }, [rawWikilinkKey])
+
   const handleEditorKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
       if (editorDisabled || event.currentTarget.readOnly || event.defaultPrevented || isComposerComposing(event)) return
@@ -389,9 +393,7 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
           activeIndex: wikilinkSelectionIndex,
           setActiveIndex: setWikilinkSelectionIndex,
           select: applyWikilinkSuggestion,
-          dismiss: () => {
-            if (rawWikilinkKey) setDismissedWikilinkKey(rawWikilinkKey)
-          }
+          dismiss: dismissWikilink
         })
       ) return
 
@@ -409,7 +411,7 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
         resizeEditorTextarea()
       })
     },
-    [activeWikilinkQuery, applyWikilinkSuggestion, content, contentTextareaRef, editorDisabled, rawWikilinkKey, resizeEditorTextarea, setContentDirty, setEditorCursorIndex, setWikilinkSelectionIndex, wikilinkSelectionIndex, wikilinkSuggestions]
+    [activeWikilinkQuery, applyWikilinkSuggestion, content, contentTextareaRef, dismissWikilink, editorDisabled, resizeEditorTextarea, setContentDirty, setEditorCursorIndex, setWikilinkSelectionIndex, wikilinkSelectionIndex, wikilinkSuggestions]
   )
 
   // Effects
@@ -436,7 +438,7 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
   }, [previewContent, usesLargePreviewGuardrails])
 
   return {
-    wikilinkSelectionIndex, setWikilinkSelectionIndex,
+    dismissWikilink, wikilinkSelectionIndex, setWikilinkSelectionIndex,
     wikilinkCandidates,
     wikilinkIndex,
     activeWikilinkQuery,

@@ -11,6 +11,7 @@ type WikilinkSuggestionListProps = {
   selectionIndex: number
   onApply: (candidate: WikilinkCandidate) => void
   activeQuery?: string
+  createButtonRef?: React.Ref<HTMLButtonElement>
   onCreateNote?: (title: string) => void
 }
 
@@ -59,6 +60,7 @@ export const WikilinkSuggestionList = ({
   selectionIndex,
   onApply,
   activeQuery,
+  createButtonRef,
   onCreateNote
 }: WikilinkSuggestionListProps) => {
   const { t } = useTranslation(['option'])
@@ -157,6 +159,7 @@ export const WikilinkSuggestionList = ({
           </div>
           {canCreateNew && onCreateNote && (
             <button
+              ref={createButtonRef}
               type="button"
               className="mt-0.5 block w-full cursor-pointer rounded-lg border-t border-border/60 px-2 py-1 text-left text-xs text-primary hover:bg-surface2"
               onMouseDown={(event) => {
