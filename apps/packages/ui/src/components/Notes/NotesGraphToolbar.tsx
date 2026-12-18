@@ -192,10 +192,8 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
   const controlsLabel = t("option:notesSearch.graphControls", {
     defaultValue: "Graph controls"
   })
-  const [edgeMenuOpen, setEdgeMenuOpen] = React.useState(false)
   const [searchMenuDismissed, setSearchMenuDismissed] = React.useState(false)
   const composing = React.useRef(false)
-  const edgeMenuRef = React.useRef<HTMLDivElement | null>(null)
   const searchContainerRef = React.useRef<HTMLDivElement | null>(null)
   const iconSize = 16
   const recencyLabel = t("option:notesSearch.graphFilterRecency", {
@@ -220,28 +218,6 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
   React.useEffect(() => {
     setSearchMenuDismissed(false)
   }, [search])
-
-  React.useEffect(() => {
-    if (!edgeMenuOpen) return
-    const handlePointerDown = (event: PointerEvent) => {
-      if (
-        edgeMenuRef.current &&
-        event.target instanceof Node &&
-        !edgeMenuRef.current.contains(event.target)
-      ) {
-        setEdgeMenuOpen(false)
-      }
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setEdgeMenuOpen(false)
-    }
-    document.addEventListener("pointerdown", handlePointerDown)
-    document.addEventListener("keydown", handleKeyDown)
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown)
-      document.removeEventListener("keydown", handleKeyDown)
-    }
-  }, [edgeMenuOpen])
 
   const searchMenuVisible = Boolean(search.trim()) && !searchMenuDismissed
   const expanded = searchMenuVisible && searchResults.length > 0
@@ -305,7 +281,6 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
         if (
           event.key === "Escape" &&
           controlsOpen &&
-          !edgeMenuOpen &&
           !searchMenuVisible &&
           controlsButton.current?.offsetWidth
         ) {
@@ -700,53 +675,43 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
             <Maximize2 size={iconSize} aria-hidden="true" />
           </IconButton>
 
-          <div ref={edgeMenuRef} className="relative">
-            <IconButton
-              size="toolbar"
-              ariaLabel={t("option:notesSearch.graphEdgeVisibility", {
-                defaultValue: "Edge visibility"
-              })}
-              className={iconButtonClassName}
-              ariaExpanded={edgeMenuOpen}
-              ariaControls={EDGE_MENU_ID}
-              onClick={() => setEdgeMenuOpen((open) => !open)}>
-              <SlidersHorizontal size={iconSize} aria-hidden="true" />
-            </IconButton>
-            {edgeMenuOpen ? (
-              <div
-                id={EDGE_MENU_ID}
-                role="group"
-                aria-label={t("option:notesSearch.graphEdgeVisibilityFilters", {
-                  defaultValue: "Edge visibility filters"
+          <NotesGraphToolbarPopover
+            title={t("option:notesSearch.graphEdgeVisibilityFilters", {
+              defaultValue: "Edge visibility filters"
+            })}
+            ariaLabel={t("option:notesSearch.graphEdgeVisibility", {
+              defaultValue: "Edge visibility"
+            })}
+            icon={<SlidersHorizontal size={iconSize} aria-hidden="true" />}
+            iconOnly
+            className="ml-auto"
+            panelId={EDGE_MENU_ID}
+            panelClassName="absolute right-0 top-full z-20 mt-1 w-[190px] border border-border bg-elevated p-3 shadow-lg">
+            {EDGE_OPTIONS.map(({ type, labelKey, defaultLabel }) => (
+              <label
+                key={type}
+                className={toolbar.toggle}>
+                <input
+                  type="checkbox"
+                  checked={visibleEdgeTypes.has(type)}
+                  onChange={() => onToggleEdgeType(type)}
+                />
+                {t(labelKey, { defaultValue: defaultLabel })}
+              </label>
+            ))}
+            {suggestionsAuthorized ? (
+              <label className={`${toolbar.toggle} border-t border-border pt-2`}>
+                <input
+                  type="checkbox"
+                  checked={showProvisional}
+                  onChange={onToggleProvisional}
+                />
+                {t("option:notesSearch.graphSuggestions", {
+                  defaultValue: "Suggestions"
                 })}
-                className="absolute right-0 top-full z-20 mt-1 min-w-[190px] border border-border bg-elevated p-3 shadow-lg">
-                {EDGE_OPTIONS.map(({ type, labelKey, defaultLabel }) => (
-                  <label
-                    key={type}
-                    className={toolbar.toggle}>
-                    <input
-                      type="checkbox"
-                      checked={visibleEdgeTypes.has(type)}
-                      onChange={() => onToggleEdgeType(type)}
-                    />
-                    {t(labelKey, { defaultValue: defaultLabel })}
-                  </label>
-                ))}
-                {suggestionsAuthorized ? (
-                  <label className={`${toolbar.toggle} border-t border-border pt-2`}>
-                    <input
-                      type="checkbox"
-                      checked={showProvisional}
-                      onChange={onToggleProvisional}
-                    />
-                    {t("option:notesSearch.graphSuggestions", {
-                      defaultValue: "Suggestions"
-                    })}
-                  </label>
-                ) : null}
-              </div>
+              </label>
             ) : null}
-          </div>
+          </NotesGraphToolbarPopover>
         </div>
       </div>
     </div>

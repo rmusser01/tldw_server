@@ -1,3 +1,4 @@
+import IconButton from "@/components/Common/IconButton"
 import { toolbar } from "@/styles/tokens/toolbar"
 import React from "react"
 
@@ -6,6 +7,8 @@ type NotesGraphToolbarPopoverProps = {
   /** The button's name when it says more than the title, e.g. how many filters are on. */
   ariaLabel?: string
   icon: React.ReactNode
+  iconOnly?: boolean
+  className?: string
   badge?: React.ReactNode
   panelId: string
   panelClassName: string
@@ -20,6 +23,8 @@ const NotesGraphToolbarPopover: React.FC<NotesGraphToolbarPopoverProps> = ({
   title,
   ariaLabel,
   icon,
+  iconOnly,
+  className,
   badge,
   panelId,
   panelClassName,
@@ -52,20 +57,34 @@ const NotesGraphToolbarPopover: React.FC<NotesGraphToolbarPopoverProps> = ({
     setOpen(false)
   }
 
+  const triggerProps = {
+    ref: buttonRef,
+    "aria-expanded": open,
+    "aria-controls": panelId,
+    onClick: () => setOpen((current) => !current)
+  }
+
   return (
-    <div ref={rootRef} className="relative" onKeyDown={closeOnEscape} onBlur={closeOnFocusOut}>
-      <button
-        ref={buttonRef}
-        type="button"
-        className={`${toolbar.textControl} border border-border bg-surface text-text hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
-        aria-label={ariaLabel}
-        aria-expanded={open}
-        aria-controls={panelId}
-        onClick={() => setOpen((current) => !current)}>
-        {icon}
-        {title}
-        {badge}
-      </button>
+    <div ref={rootRef} className={`relative ${className ?? ""}`} onKeyDown={closeOnEscape} onBlur={closeOnFocusOut}>
+      {iconOnly ? (
+        <IconButton
+          {...triggerProps}
+          size="toolbar"
+          ariaLabel={ariaLabel ?? title}
+          className="border border-border bg-surface text-text hover:bg-surface2">
+          {icon}
+        </IconButton>
+      ) : (
+        <button
+          {...triggerProps}
+          type="button"
+          className={`${toolbar.textControl} border border-border bg-surface text-text hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
+          aria-label={ariaLabel}>
+          {icon}
+          {title}
+          {badge}
+        </button>
+      )}
       {open ? (
         <div id={panelId} role="group" aria-label={title} className={panelClassName}>
           {children}

@@ -1101,6 +1101,40 @@ describe("NotesGraphToolbar controls", () => {
     expect(toolbarProps.onFit).toHaveBeenCalled()
   })
 
+  it("returns Escape from edge checkboxes to their trigger before closing graph controls", () => {
+    render(<NotesGraphToolbar {...toolbarProps} search="" />)
+    const controls = screen.getByRole("button", { name: "Graph controls" })
+    Object.defineProperty(controls, "offsetWidth", { value: 44 })
+    fireEvent.click(controls)
+    const edges = screen.getByRole("button", { name: "Edge visibility" })
+    fireEvent.click(edges)
+    const manual = screen.getByRole("checkbox", { name: "Manual links" })
+    manual.focus()
+    fireEvent.keyDown(manual, { key: "Escape" })
+    expect(edges).toHaveFocus()
+    expect(edges).toHaveAttribute("aria-expanded", "false")
+    expect(controls).toHaveAttribute("aria-expanded", "true")
+    fireEvent.keyDown(edges, { key: "Escape" })
+    expect(controls).toHaveFocus()
+    expect(controls).toHaveAttribute("aria-expanded", "false")
+  })
+
+  it("keeps edge checkboxes open for internal navigation and dismisses on exit", () => {
+    render(<NotesGraphToolbar {...toolbarProps} search="" />)
+    const edges = screen.getByRole("button", { name: "Edge visibility" })
+    const outside = screen.getByRole("button", { name: "Fit graph to view" })
+    fireEvent.click(edges)
+    screen.getByRole("checkbox", { name: "Manual links" }).focus()
+    screen.getByRole("checkbox", { name: "Suggestions" }).focus()
+    expect(edges).toHaveAttribute("aria-expanded", "true")
+    act(() => outside.focus())
+    expect(outside).toHaveFocus()
+    expect(edges).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(edges)
+    fireEvent.pointerDown(outside)
+    expect(edges).toHaveAttribute("aria-expanded", "false")
+  })
+
   it("uses bounded radius, node-limit, layout, and edge-filter controls", () => {
     render(<NotesGraphToolbar {...toolbarProps} />)
 

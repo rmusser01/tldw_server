@@ -531,6 +531,7 @@ const installFixture = async (page: Page, fixture: NotesGraphFixture) => {
 
 const openGraph = async (page: Page) => {
   await page.goto("/notes", { waitUntil: "domcontentloaded" })
+  await page.getByRole("button", { name: `Open note ${note.title}`, exact: true }).click()
   // The views live in the View select (NL-12).
   await page.getByTestId("notes-view-select").click()
   const graphEntry = page.getByTestId("notes-view-mode-graph")
@@ -1462,12 +1463,28 @@ test.describe("Notes graph suggestions", () => {
     await expect(controls).toBeFocused()
     expect(await toolbar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
     await page.setViewportSize({ width: 320, height: 840 })
+    await closeMobileNotesList(page)
     await expect(controls).toHaveCSS("height", "44px")
     await expect(search).toHaveCSS("height", "44px")
     await controls.press("Enter")
     await expect(refresh).toHaveCSS("height", "44px")
     await expect(refresh).toHaveCSS("width", "44px")
-    await controls.press("Escape")
+    const edges = toolbar.getByRole("button", { name: "Edge visibility" })
+    await edges.press("Enter")
+    const filters = toolbar.getByRole("group", { name: "Edge visibility filters" })
+    await expect(filters).toBeVisible()
+    await expect.poll(() => filters.evaluate(element => {
+      const panel = element.getBoundingClientRect()
+      const bounds = element.closest('[data-testid="notes-graph-toolbar"]')!.getBoundingClientRect()
+      return panel.left >= Math.max(0, bounds.left) && panel.right <= Math.min(innerWidth, bounds.right)
+    })).toBe(true)
+    await page.keyboard.press("Tab")
+    await expect(filters.getByRole("checkbox", { name: "Manual links" })).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(edges).toBeFocused()
+    await expect(filters).toBeHidden()
+    await page.keyboard.press("Escape")
+    await expect(controls).toBeFocused()
     expect(await toolbar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
   })
 
