@@ -541,22 +541,18 @@ class TestACPExecutionHealthSummary:
 
         _run(_run_test())
 
-    def test_execution_health_summary_uses_batched_session_loader(self, monkeypatch):
+    def test_execution_health_summary_uses_streaming_store(self, monkeypatch):
         """The summary does not perform per-session get_session detail loads."""
 
         class _FakeStore:
             called = False
 
-            async def list_sessions_with_messages_since(
-                self,
-                *,
-                since: datetime,
-                page_size: int = 1000,
-            ):
+            async def summarize_execution_health(self, *, since: datetime, agents):
+                from tldw_Server_API.app.core.Agent_Client_Protocol.execution_health import summarize_execution_health
+
                 self.called = True
-                assert page_size == 1000
                 assert since.tzinfo is not None
-                return [
+                sessions = [
                     SimpleNamespace(
                         session_id="s-batched",
                         status="error",
@@ -567,6 +563,7 @@ class TestACPExecutionHealthSummary:
                         messages=[],
                     )
                 ]
+                return summarize_execution_health(sessions=sessions, agents=agents)
 
             async def get_session(self, session_id: str):  # pragma: no cover - should not be called
                 raise AssertionError(f"unexpected per-session load for {session_id}")

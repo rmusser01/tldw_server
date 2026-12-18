@@ -163,6 +163,12 @@ class _StubSessionStore:
     def __init__(self) -> None:
         self.record = _StubSessionRecord()
 
+    async def get_event_page(self, session_id: str, *, user_id: int, limit: int, offset: int):
+        record = await self.get_session(session_id)
+        if record is None or record.user_id != user_id:
+            return None
+        return record.messages[offset:offset + limit], len(record.messages)
+
     async def get_session(self, session_id: str):
         if session_id != self.record.session_id:
             return None
