@@ -288,7 +288,7 @@ def test_registered_benchmark_runs_one_scored_sample(name, benchmark_client, mon
     row, reference, grade = _RUN_ROWS[get_registry().get(name).evaluation_type]
     dataset = {name: [row]}
     monkeypatch.setattr(
-        benchmark_loaders, "load_benchmark_dataset", lambda benchmark_name, limit: dataset[benchmark_name][:limit]
+        benchmark_loaders, "load_benchmark_dataset", lambda benchmark_name, limit, **kwargs: dataset[benchmark_name][:limit]
     )
     model_answer = "Candidate response to the fixture"
     llm = Mock(side_effect=[model_answer, grade])

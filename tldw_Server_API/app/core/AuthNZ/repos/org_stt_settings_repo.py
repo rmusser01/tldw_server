@@ -147,7 +147,7 @@ class AuthnzOrgSttSettingsRepo:
                     row = await cursor.fetchone()
             return self._row_to_dict(row) if row else None
         except Exception as exc:
-            logger.error(f"AuthnzOrgSttSettingsRepo.get_settings failed: {exc}")
+            logger.error("AuthnzOrgSttSettingsRepo.get_settings failed error_type={}", type(exc).__name__)
             raise
 
     async def upsert_settings(

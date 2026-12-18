@@ -214,6 +214,7 @@ _LIMIT_COUNTER_KEYS = (
     "artifact_skip_file_limit",
     "artifact_skip_total_limit",
     "artifact_skip_symlink",
+    "artifact_skip_nonregular",
     "artifact_skip_invalid",
     "artifact_skip_read_error",
 )

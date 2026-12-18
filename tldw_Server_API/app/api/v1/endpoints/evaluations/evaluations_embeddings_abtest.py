@@ -130,7 +130,7 @@ async def create_embeddings_abtest(
             response.headers["Idempotency-Key"] = idempotency_key
         return EmbeddingsABTestCreateResponse(test_id=test_id, status="created")
     logger.info(f"A/B test created: {test_id} by {identity.created_by}")
-    _audit_adapter.log_evaluation_created(
+    await _audit_adapter.log_evaluation_created_async(
         user_id=identity.user_scope,
         eval_id=test_id,
         name=payload.name,
@@ -212,7 +212,7 @@ async def run_embeddings_abtest(
                 stats_json={"progress": {"phase": 0.01}},
                 created_by=identity.created_by, score_run=score_run, admit_run=True,
             )
-        _audit_adapter.log_run_started(
+        await _audit_adapter.log_run_started_async(
             user_id=identity.user_scope,
             run_id=str(test_id),
             eval_id=test_id,
@@ -272,7 +272,7 @@ async def run_embeddings_abtest(
                     _embeddings_abtest_service.abtest_result_prefix(f"job:{job_ref}") if job_ref is not None else None
                 ),
             )
-        _audit_adapter.log_run_started(
+        await _audit_adapter.log_run_started_async(
             user_id=identity.user_scope,
             run_id=str(job_ref or test_id),
             eval_id=test_id,

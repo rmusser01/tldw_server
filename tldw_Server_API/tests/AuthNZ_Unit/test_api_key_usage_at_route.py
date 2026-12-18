@@ -104,7 +104,7 @@ def manager(monkeypatch):
     monkeypatch.setattr(user_mod, "get_api_key_manager", get_manager)
     monkeypatch.setattr(auth_deps, "get_api_key_manager", get_manager)
     monkeypatch.setattr(user_mod, "_enrich_user_with_rbac", lambda *_a, **_k: (["user"], ["media.read"], False))
-    monkeypatch.setattr(user_mod, "list_memberships_for_user", memberships)
+    monkeypatch.setattr(user_mod, "list_active_scope_memberships_for_user", memberships)
     monkeypatch.setattr(user_mod, "apply_scoped_permissions", scoped_permissions)
     monkeypatch.setattr(users_repo_mod.AuthnzUsersRepo, "from_pool", classmethod(from_pool))
     monkeypatch.setattr(user_mod, "get_db_pool", no_db_pool)
