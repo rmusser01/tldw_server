@@ -445,9 +445,9 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Files:process_audio_files": {
-    "lines": 755,
-    "params": 28,
-    "reason": null
+    "lines": 756,
+    "params": 29,
+    "reason": "TASK-15721.2087 passes the caller's event loop to run the download quota check on its owning loop before transcription."
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified:handle_unified_websocket": {
     "lines": 817,
