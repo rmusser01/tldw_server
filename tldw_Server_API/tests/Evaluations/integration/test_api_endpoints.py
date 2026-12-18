@@ -584,7 +584,7 @@ class TestWebhookEndpoints:
     @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_webhook_delivery_on_evaluation(
-        self, async_api_client, auth_headers, webhook_receiver_server, monkeypatch
+        self, async_api_client, auth_headers, webhook_receiver_server, local_webhook_target
     ):
         """Verify one signed completion for the stored evaluation at a real loopback receiver."""
         import hmac
@@ -593,12 +593,6 @@ class TestWebhookEndpoints:
         from tldw_Server_API.app.core.Evaluations import webhook_manager as wm
         from tldw_Server_API.app.core.http_client import shutdown_http_client
 
-        # Allow only this fixture's loopback target through the delivery-time resolver.
-        async def _loopback_target(url):
-            assert url == webhook_receiver_server["url"]
-            return url, {}
-
-        monkeypatch.setattr(wm.webhook_validator, "resolve_safe_delivery_target_async", _loopback_target)
         registration = await wm.webhook_manager.register_webhook(
             user_id=f"user_{DatabasePaths.get_single_user_id()}",
             url=webhook_receiver_server["url"],
@@ -619,7 +613,7 @@ class TestWebhookEndpoints:
                 headers=auth_headers,
             )
         finally:
-            # The ASGI test client does not run lifespan shutdown for afetch's session.
+            # The ASGI test client does not run lifespan shutdown for shared HTTP clients.
             await shutdown_http_client()
 
         assert response.status_code == 200

@@ -4,7 +4,6 @@ import asyncio
 import json
 import sys
 from collections import Counter
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -13,6 +12,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Evaluations import ms_g_eval
 from tldw_Server_API.app.core.Evaluations import unified_evaluation_service as service_module
 from tldw_Server_API.app.core.Evaluations import webhook_manager as hooks
+from tldw_Server_API.app.core.Evaluations.webhook_transport import WebhookResponse, WebhookTarget
 from tldw_Server_API.app.core.exceptions import ChatAPIError
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
@@ -50,14 +50,17 @@ async def deliveries(monkeypatch, override_unified_service):
     sent = []
 
     async def resolve(url):
-        return url, {}
+        assert url in _ENDPOINTS
+        return WebhookTarget(url, ("192.0.2.1",))
 
-    async def receive(*, url, data, **kwargs):
-        sent.append((url, json.loads(data)))
-        return SimpleNamespace(status_code=204, text="")
+    async def receive(target, *, method, payload, **kwargs):
+        assert method == "POST"
+        assert target.addresses == ("192.0.2.1",)
+        sent.append((target.url, json.loads(payload)))
+        return WebhookResponse(status_code=204, text="")
 
     monkeypatch.setattr(hooks.webhook_validator, "resolve_safe_delivery_target_async", resolve)
-    monkeypatch.setattr(hooks, "afetch", receive)
+    monkeypatch.setattr(hooks, "send_webhook_request", receive)
     owner = f"user_{DatabasePaths.get_single_user_id()}"
     manager = override_unified_service.webhook_manager
     for url in _ENDPOINTS:

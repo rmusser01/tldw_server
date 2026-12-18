@@ -4,12 +4,14 @@
 # Imports
 import asyncio
 import contextlib
+import math
 import os
 import shutil
 
 # Fixed ffmpeg/ffprobe probes resolve executables and do not use shell.
 import subprocess  # nosec B404
 import tempfile
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Optional
 
@@ -60,6 +62,81 @@ def _pcm_options(sample_rate: int, channels: int, codec: str) -> list[str]:
 _FFMETADATA_ESCAPES = str.maketrans({char: "\\" + char for char in "=;#\\\r\n"})
 
 
+_CAPTURE_LIMIT = 64 * 1024
+
+
+async def _drain_pipe(stream: asyncio.StreamReader | None, *, tail: bool = False) -> bytes:
+    """Drain to EOF, retaining the probe prefix or the final loudnorm diagnostics."""
+    if stream is None:
+        return b""
+    captured = bytearray()
+    while chunk := await stream.read(_CAPTURE_LIMIT):
+        if tail:
+            captured.extend(chunk)
+            del captured[:-_CAPTURE_LIMIT]
+        elif len(captured) < _CAPTURE_LIMIT:
+            captured.extend(chunk[:_CAPTURE_LIMIT - len(captured)])
+    return bytes(captured)
+
+
+async def _capture_output(process: asyncio.subprocess.Process) -> tuple[bytes, bytes]:
+    """Stop both readers on a pipe failure and propagate the original I/O error."""
+    stdout = asyncio.create_task(_drain_pipe(process.stdout))
+    stderr = asyncio.create_task(_drain_pipe(process.stderr, tail=True))
+    try:
+        await asyncio.gather(stdout, stderr)
+        return stdout.result(), stderr.result()
+    finally:
+        stdout.cancel()
+        stderr.cancel()
+        await asyncio.gather(stdout, stderr, return_exceptions=True)
+
+
+async def _kill_and_reap(launch: asyncio.Task[asyncio.subprocess.Process]) -> None:
+    """Own a late spawn and keep draining both pipes until the child is reaped."""
+    # A failed launch produced no child. Preserve the caller's original exception.
+    await asyncio.wait({launch})
+    if launch.cancelled() or launch.exception() is not None:
+        return
+    process = launch.result()
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+    try:
+        # A child may already have exited with a broken pipe or an inherited writer.
+        async with asyncio.timeout(1.0):
+            await asyncio.gather(_drain_pipe(process.stdout), _drain_pipe(process.stderr), return_exceptions=True)
+    except TimeoutError:
+        logger.warning("Audio child pipes remained open after termination")
+    await process.wait()
+
+
+@contextlib.asynccontextmanager
+async def _audio_process(cmd: list[str], *, capture_stderr: bool = True) -> AsyncIterator[asyncio.subprocess.Process]:
+    """Keep the child owned from launch through a successful wait or interrupted cleanup."""
+    launch = asyncio.create_task(asyncio.create_subprocess_exec(
+        *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE if capture_stderr else asyncio.subprocess.DEVNULL,
+    ))
+    try:
+        yield await asyncio.shield(launch)
+    except BaseException:
+        # Spawn may still be returning a live process when the request is cancelled.
+        # Shield cleanup from both level cancellation and additional task.cancel() calls.
+        with anyio.CancelScope(shield=True):
+            cleanup = asyncio.create_task(_kill_and_reap(launch))
+            interrupted = False
+            while not cleanup.done():
+                try:
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError:
+                    interrupted = True
+            cleanup.result()
+            if interrupted:
+                raise asyncio.CancelledError from None
+        raise
+
+
 class AudioConverter:
     """Audio conversion and processing utilities"""
 
@@ -90,9 +167,9 @@ class AudioConverter:
         """Return a positive subprocess timeout, falling back to the default."""
         try:
             timeout = float(timeout_seconds)
-        except (TypeError, ValueError):
+        except (OverflowError, TypeError, ValueError):
             timeout = AudioConverter.DEFAULT_SUBPROCESS_TIMEOUT_SECONDS
-        if timeout <= 0:
+        if isinstance(timeout_seconds, bool) or not math.isfinite(timeout) or timeout <= 0:
             return AudioConverter.DEFAULT_SUBPROCESS_TIMEOUT_SECONDS
         return timeout
 
@@ -104,22 +181,13 @@ class AudioConverter:
     ) -> tuple[int, bytes, bytes]:
         """Run an audio subprocess with bounded execution and cleanup on timeout."""
         timeout = AudioConverter._coerce_timeout(timeout_seconds)
-        process = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            cleanup_timeout = min(1.0, timeout)
-            with contextlib.suppress(Exception, asyncio.CancelledError):
-                await asyncio.wait_for(process.communicate(), timeout=cleanup_timeout)
+            async with asyncio.timeout(timeout), _audio_process(cmd) as process:
+                stdout, stderr = await _capture_output(process)
+                return await process.wait(), stdout, stderr
+        except TimeoutError:
             message = f"Subprocess timed out after {timeout:.1f}s: {cmd[0]}".encode()
             return -1, b"", message
-        return int(process.returncode or 0), stdout, stderr
 
     @staticmethod
     async def concat_audio_files(
@@ -155,7 +223,7 @@ class AudioConverter:
                 timeout_seconds=kwargs.get("timeout_seconds"),
             )
             if returncode != 0:
-                logger.error(f"Concat failed: {stderr.decode()}")
+                logger.error(f"Concat failed: {stderr.decode(errors='replace')}")
                 return False
             logger.info(f"Concatenated {len(input_paths)} files into {output_path.name}")
             return True
@@ -209,13 +277,14 @@ class AudioConverter:
                 timeout_seconds=timeout_seconds,
             )
             if returncode != 0:
-                logger.error(f"M4B packaging failed: {stderr.decode()}")
+                logger.error(f"M4B packaging failed: {stderr.decode(errors='replace')}")
                 return False
             logger.info(f"Packaged M4B with {len(input_paths)} chapters: {output_path.name}")
             return True
         finally:
             with contextlib.suppress(_AUDIO_CLEANUP_EXCEPTIONS):
                 os.unlink(list_path)
+            meta_file.close()
             with contextlib.suppress(_AUDIO_CLEANUP_EXCEPTIONS):
                 os.unlink(meta_file.name)
 
@@ -312,7 +381,7 @@ class AudioConverter:
             )
 
             if returncode != 0:
-                logger.error(f"FFmpeg conversion failed: {stderr.decode()}")
+                logger.error(f"FFmpeg conversion failed: {stderr.decode(errors='replace')}")
                 return False
 
             logger.info(f"Converted {input_path.name} to WAV ({sample_rate}Hz, {channels}ch, {bit_depth}bit)")
@@ -338,20 +407,15 @@ class AudioConverter:
         """Stream WAV input to a reserved file as bounded little-endian PCM."""
         timeout = AudioConverter._coerce_timeout(timeout_seconds)
         async with await anyio.open_file(output_path, "xb") as output:
-            try:
-                process = await asyncio.create_subprocess_exec(
-                    "ffmpeg", "-nostdin", "-v", "error", "-xerror",
-                    "-protocol_whitelist", "file,pipe", "-f", "wav", "-i", str(input_path),
-                    "-map", "0:a:0", *_pcm_options(sample_rate, channels, "pcm_s16le"),
-                    "-f", "s16le", "pipe:1",
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL,
-                )
-            except FileNotFoundError:
-                raise AudioConversionError("pcm_converter_unavailable") from None
+            cmd = [
+                "ffmpeg", "-nostdin", "-v", "error", "-xerror",
+                "-protocol_whitelist", "file,pipe", "-f", "wav", "-i", str(input_path),
+                "-map", "0:a:0", *_pcm_options(sample_rate, channels, "pcm_s16le"),
+                "-f", "s16le", "pipe:1",
+            ]
             written = 0
             try:
-                async with asyncio.timeout(timeout):
+                async with asyncio.timeout(timeout), _audio_process(cmd, capture_stderr=False) as process:
                     while chunk := await process.stdout.read(64 * 1024):
                         if written + len(chunk) > max_output_bytes:
                             raise AudioConversionLimitError("pcm_output_limit")
@@ -361,12 +425,8 @@ class AudioConverter:
                         raise AudioConversionError("pcm_conversion_failed")
             except TimeoutError:
                 raise AudioConversionError("pcm_conversion_timeout") from None
-            finally:
-                if process.returncode is None:
-                    with contextlib.suppress(ProcessLookupError):
-                        process.kill()
-                # Drain the bounded pipe after a failure so the subprocess can exit.
-                await process.communicate()
+            except FileNotFoundError:
+                raise AudioConversionError("pcm_converter_unavailable") from None
 
         if not written or written % (channels * 2):
             raise AudioConversionError("pcm_output_invalid")
@@ -423,7 +483,7 @@ class AudioConverter:
             )
 
             if returncode != 0:
-                logger.error(f"Format conversion failed: {stderr.decode()}")
+                logger.error(f"Format conversion failed: {stderr.decode(errors='replace')}")
                 return False
 
             logger.info(f"Converted {input_path.name} to {target_format}")
@@ -491,7 +551,7 @@ class AudioConverter:
             if returncode == 0 and stdout:
                 return float(stdout.decode().strip())
             else:
-                logger.error(f"Could not get duration: {stderr.decode()}")
+                logger.error(f"Could not get duration: {stderr.decode(errors='replace')}")
                 return 0.0
 
         except _AUDIO_CONVERSION_EXCEPTIONS:
@@ -589,7 +649,7 @@ class AudioConverter:
             import re
 
             # Extract JSON from stderr
-            json_match = re.search(r'\{[^}]+\}', stderr.decode())
+            json_match = re.search(r'\{[^}]+\}', stderr.decode(errors='replace'))
             if not json_match:
                 logger.error("Could not analyze audio loudness")
                 return False
@@ -609,7 +669,7 @@ class AudioConverter:
             )
 
             if returncode != 0:
-                logger.error(f"Normalization failed: {stderr.decode()}")
+                logger.error(f"Normalization failed: {stderr.decode(errors='replace')}")
                 return False
 
             logger.info(f"Normalized audio to {target_level} LUFS")
@@ -678,7 +738,7 @@ class AudioConverter:
                 timeout_seconds=timeout_seconds,
             )
             if returncode != 0:
-                logger.error(f"Time-stretch failed: {stderr.decode()}")
+                logger.error(f"Time-stretch failed: {stderr.decode(errors='replace')}")
                 return False
             logger.info(f"Time-stretch applied (ratio: {speed_ratio})")
             return True
@@ -725,7 +785,7 @@ class AudioConverter:
             )
 
             if returncode != 0:
-                logger.error(f"Silence trimming failed: {stderr.decode()}")
+                logger.error(f"Silence trimming failed: {stderr.decode(errors='replace')}")
                 return False
 
             logger.info(f"Trimmed silence from audio (threshold: {threshold}dB)")
@@ -775,7 +835,7 @@ class AudioConverter:
             )
 
             if returncode != 0:
-                logger.error(f"Segment extraction failed: {stderr.decode()}")
+                logger.error(f"Segment extraction failed: {stderr.decode(errors='replace')}")
                 return False
 
             logger.info(f"Extracted {duration}s segment starting at {start_time}s")
@@ -821,7 +881,7 @@ class AudioConverter:
             )
 
             if returncode != 0:
-                logger.error(f"Resampling failed: {stderr.decode()}")
+                logger.error(f"Resampling failed: {stderr.decode(errors='replace')}")
                 return False
 
             logger.info(f"Resampled audio to {target_sample_rate}Hz")
@@ -842,8 +902,7 @@ class AudioConverter:
             # Fixed executable and arguments, no shell.
             result = subprocess.run(  # nosec B603
                 [ffmpeg_path, '-version'],
-                capture_output=True,
-                text=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 timeout=5
             )
             return result.returncode == 0
@@ -861,8 +920,7 @@ class AudioConverter:
             # Fixed executable and arguments, no shell.
             result = subprocess.run(  # nosec B603
                 [ffprobe_path, '-version'],
-                capture_output=True,
-                text=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 timeout=5
             )
             return result.returncode == 0

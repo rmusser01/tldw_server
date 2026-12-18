@@ -66,6 +66,7 @@ from tldw_Server_API.app.core.testing import (
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.config_sections import ConfigSections
+    from tldw_Server_API.app.core.config_sections.stt import ExternalProviderConfig
 
 _CONFIG_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -925,6 +926,7 @@ def _get_default_tts_config() -> dict[str, Any]:
     }
 
 def load_openai_mappings() -> dict:
+    """Read the packaged TTS aliases on request, falling back to the minimal mapping."""
     # Determine path relative to this file.
     # config.py is in project_root/tldw_server_api/app/core/config.py
     # Config_Files is assumed to be in project_root/tldw_server_api/Config_Files/
@@ -944,8 +946,8 @@ def load_openai_mappings() -> dict:
             "voices": {"alloy": "alloy"}
         }
 
-_openai_mappings = load_openai_mappings()
 
+# Public compatibility aliases are fixed. Explicit JSON reads never override them.
 openai_tts_mappings = {
     "models": {
         "tts-1": "openai_official_tts-1",
@@ -976,6 +978,13 @@ class _RawConfigView:
 
 
 # --- Helper Function (Optional but can keep dictionary creation clean) ---
+def get_external_stt_config(provider_name: str) -> ExternalProviderConfig | None:
+    """Read named STT options literally, including percent signs in prompts, keys and URLs."""
+    from tldw_Server_API.app.core.config_sections.stt import load_external_stt_config
+
+    return load_external_stt_config(_RawConfigView(_load_config_parser()), provider_name)
+
+
 def _load_claims_review_metrics_settings(parser: configparser.ConfigParser | None) -> dict[str, Any]:
     """Load Claims production flags while leaving numeric bounds to consumers."""
     defaults = {

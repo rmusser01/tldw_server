@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from tldw_Server_API.app.core.AuthNZ.profile_version import (
@@ -92,6 +93,20 @@ async def update_user_email(
         parameters=(email, user_id, email),
         ownership=ownership,
     )
+
+
+async def replace_password_hash(
+    connection: Any, *, user_id: int, new_password_hash: str, now_utc: datetime,
+) -> None:
+    """Write the password on the caller's transaction, refusing a vanished account."""
+    result = await connection.execute(
+        "UPDATE users SET password_hash = $1, updated_at = $2 WHERE id = $3",
+        new_password_hash,
+        now_utc,
+        user_id,
+    )
+    if result != "UPDATE 1" and getattr(result, "rowcount", None) != 1:
+        raise RuntimeError("Password reset did not update one account")
 
 
 async def read_lock_state_for_identity_write(connection: Any, *, backend: str, user_id: int) -> dict[str, Any] | None:

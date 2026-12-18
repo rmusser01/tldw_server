@@ -479,7 +479,7 @@ def test_http_cleanup_survives_default_worker_reusing_endpoint_pid(pg_http, monk
     def hold_read(cursor, query, *args, **kwargs):
         """Hold maintenance's real SELECT open across the cleanup assertion."""
         result = original_execute(cursor, query, *args, **kwargs)
-        if threading.get_ident() == worker.get("thread") and "SELECT * FROM character_cards" in query:
+        if threading.get_ident() == worker.get("thread") and "SELECT id FROM character_cards" in query:
             worker["raw"] = cursor._connection
             read_entered.set()
             assert release.wait(5), "The cleanup assertion did not release maintenance"
@@ -1156,3 +1156,44 @@ def test_retained_connection_cannot_rebind_a_new_cursor_after_return(pg_http, mo
                 retained[0].cursor()
 
     asyncio.run(_run(f, operation))
+
+
+def test_cold_and_warm_notes_ignore_inactive_corrupt_sqlite(pg_http, monkeypatch):
+    """The selected PostgreSQL content store alone serves both mounted notes reads."""
+    from tldw_Server_API.app.core.DB_Management import sqlite_policy
+
+    f = pg_http
+    inactive = f.tmp_path / "inactive.db"
+    inactive.write_bytes(b"invalid sqlite")
+    monkeypatch.setattr(chacha_db_provider, "_get_chacha_db_path_for_user", lambda _: inactive)
+    runtime = get_chacha_runtime()
+    runtime._instances.clear()
+    statements = []
+    original_execute = f.backend.execute
+    original_quick_check = sqlite_policy.run_sqlite_quick_check
+    checked = []
+
+    def observe_query(query, *args, **kwargs):
+        statements.append(query.strip().upper())
+        return original_execute(query, *args, **kwargs)
+
+    def observe_check(path, *args, **kwargs):
+        checked.append(path)
+        return original_quick_check(path, *args, **kwargs)
+
+    monkeypatch.setattr(f.backend, "execute", observe_query)
+    monkeypatch.setattr(sqlite_policy, "run_sqlite_quick_check", observe_check)
+
+    async def operation(client):
+        for _ in range(2):
+            response = await client.get(NOTES_PATH)
+            assert response.status_code == 200
+            assert response.json()["notes"][0]["title"] == "Committed title"
+        await runtime._drain_tasks()
+        assert runtime.health_snapshot()["init_attempts"] == 1
+        assert runtime.health_snapshot()["default_char_ensures"] == 1
+
+    asyncio.run(_run(f, operation))
+    assert not checked
+    assert inactive.read_bytes() == b"invalid sqlite"
+    assert not any(statement.startswith("PRAGMA") for statement in statements)
