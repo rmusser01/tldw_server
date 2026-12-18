@@ -1,10 +1,14 @@
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
 import pytest
 from fastapi import HTTPException
-from unittest.mock import MagicMock
 
 from tldw_Server_API.app.api.v1.endpoints import media_embeddings
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.Embeddings import media_embeddings as core_media_embeddings
+from tldw_Server_API.app.core.Embeddings import media_vector_pages
 
 
 class _FakeMediaDB:
@@ -119,12 +123,8 @@ async def test_get_embeddings_status_sanitizes_backend_lookup_error(monkeypatch)
 async def test_get_embeddings_status_chroma_failure_log_is_sanitized(monkeypatch):
     logger_stub = MagicMock()
 
-    class _FailingChromaDBManager:
-        def __init__(self, *_args, **_kwargs):
-            return None
-
-        def get_or_create_collection(self, *_args, **_kwargs):
-            raise RuntimeError("chroma status backend exploded at /private/chroma")
+    def _unavailable(*_args):
+        raise RuntimeError("chroma status backend exploded at /private/chroma")
 
     monkeypatch.setattr(media_embeddings, "logger", logger_stub)
     monkeypatch.setattr(core_media_embeddings, "_user_embedding_config", lambda: {})
@@ -133,7 +133,7 @@ async def test_get_embeddings_status_chroma_failure_log_is_sanitized(monkeypatch
         "get_media_by_id",
         lambda *_args, **_kwargs: {"id": 123, "title": "Doc"},
     )
-    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.ChromaDB_Library.ChromaDBManager", _FailingChromaDBManager)
+    monkeypatch.setattr(media_vector_pages.chroma, "open_media_store", _unavailable)
 
     response = await media_embeddings.get_embeddings_status(
         media_id=123,
@@ -192,6 +192,15 @@ async def test_delete_embeddings_sanitizes_backend_lookup_error(monkeypatch):
     logger_stub.error.assert_called_once_with("Error deleting embeddings")
 
 
+def _install_store(monkeypatch, collection):
+    manager = SimpleNamespace(
+        storage_access=nullcontext,
+        get_existing_collection_strict=lambda _: collection,
+        client=SimpleNamespace(get_max_batch_size=lambda: 100),
+    )
+    monkeypatch.setattr(media_vector_pages.chroma, "open_media_store", lambda *_: nullcontext(manager))
+
+
 @pytest.mark.asyncio
 async def test_delete_embeddings_sanitizes_where_delete_fallback_log(monkeypatch):
     logger_stub = MagicMock()
@@ -212,19 +221,13 @@ async def test_delete_embeddings_sanitizes_where_delete_fallback_log(monkeypatch
                 return {"ids": ["embedding-123"]}
             return {"ids": []}
 
-    collection = _FallbackCollection()
+        def count(self):
+            return 1
 
-    class _ChromaDBManager:
-        def __init__(self, *_args, **_kwargs):
-            return None
-
-        def get_or_create_collection(self, *_args, **_kwargs):
-            return collection
-
-    monkeypatch.setattr(media_embeddings, "logger", logger_stub)
+    monkeypatch.setattr(media_vector_pages, "logger", logger_stub)
     monkeypatch.setattr(core_media_embeddings, "_user_embedding_config", lambda: {})
     monkeypatch.setattr(media_embeddings, "get_media_by_id", lambda *_args, **_kwargs: {"id": 123})
-    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.ChromaDB_Library.ChromaDBManager", _ChromaDBManager)
+    _install_store(monkeypatch, _FallbackCollection())
     monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.rag_cache.invalidate_rag_caches", lambda *_args, **_kwargs: None)
 
     response = await media_embeddings.delete_embeddings(
@@ -250,26 +253,20 @@ async def test_delete_embeddings_sanitizes_verify_failure_log(monkeypatch):
         def get(self, **_kwargs):
             raise RuntimeError("verify backend exploded at /private/chroma")
 
-    class _ChromaDBManager:
-        def __init__(self, *_args, **_kwargs):
-            return None
-
-        def get_or_create_collection(self, *_args, **_kwargs):
-            return _VerifyFailCollection()
+        def count(self):
+            return 1
 
     monkeypatch.setattr(media_embeddings, "logger", logger_stub)
     monkeypatch.setattr(core_media_embeddings, "_user_embedding_config", lambda: {})
     monkeypatch.setattr(media_embeddings, "get_media_by_id", lambda *_args, **_kwargs: {"id": 123})
-    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.ChromaDB_Library.ChromaDBManager", _ChromaDBManager)
+    _install_store(monkeypatch, _VerifyFailCollection())
     monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.rag_cache.invalidate_rag_caches", lambda *_args, **_kwargs: None)
 
-    response = await media_embeddings.delete_embeddings(
-        media_id=123,
-        db=object(),
-        current_user=_user(),
-    )
+    with pytest.raises(HTTPException) as error:
+        await media_embeddings.delete_embeddings(media_id=123, db=object(), current_user=_user())
 
-    assert response["status"] == "success"
+    assert error.value.status_code == 503
+    assert "/private" not in error.value.detail
     logger_stub.warning.assert_called_once_with("Failed to verify embeddings delete")
 
 
