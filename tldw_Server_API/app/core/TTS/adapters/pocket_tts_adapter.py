@@ -28,6 +28,7 @@ from ..tts_exceptions import (
 )
 from ..tts_validation import validate_tts_request
 from ..utils import hold_tts_engine, parse_bool, tts_model_load_lock
+from ..waveform_streamer import run_writer_io, stream_audio_chunks
 
 #
 # Local Imports
@@ -195,6 +196,8 @@ class PocketTTSOnnxAdapter(TTSAdapter):
             self.sample_rate = self.DEFAULT_SAMPLE_RATE
 
         self._capabilities = await self.get_capabilities()
+        if self._engine is not engine:
+            return False
         self._status = ProviderStatus.AVAILABLE
         self._initialized = True
         logger.info(
@@ -278,7 +281,8 @@ class PocketTTSOnnxAdapter(TTSAdapter):
                 provider=self.PROVIDER_KEY,
             )
 
-        if not self._engine:
+        engine = self._engine
+        if not engine:
             raise TTSProviderNotConfiguredError(
                 "PocketTTS engine not available",
                 provider=self.PROVIDER_KEY,
@@ -303,7 +307,7 @@ class PocketTTSOnnxAdapter(TTSAdapter):
         voice_path = self._write_temp_audio(voice_bytes)
         try:
             if request.stream:
-                audio_stream = self._stream_audio(request, voice_path, extras)
+                audio_stream = self._stream_audio(engine, request, voice_path, extras)
                 return TTSResponse(
                     audio_stream=audio_stream,
                     format=request.format,
@@ -317,7 +321,7 @@ class PocketTTSOnnxAdapter(TTSAdapter):
 
             async with hold_tts_engine(self._engine_lock) as run:
                 audio = await run(
-                    self._engine.generate,  # type: ignore[union-attr]
+                    engine.generate,
                     request.text,
                     voice_path,
                     self._resolve_max_frames(extras),
@@ -486,6 +490,7 @@ class PocketTTSOnnxAdapter(TTSAdapter):
 
     def _stream_audio(
         self,
+        engine: Any,
         request: TTSRequest,
         voice_path: str,
         extras: dict[str, Any],
@@ -521,7 +526,7 @@ class PocketTTSOnnxAdapter(TTSAdapter):
             sentinel = object()
             try:
                 async with hold_tts_engine(self._engine_lock) as run:
-                    generator = self._engine.stream(  # type: ignore[union-attr]
+                    generator = engine.stream(
                         request.text,
                         voice_path,
                         max_frames=max_frames,
@@ -533,12 +538,11 @@ class PocketTTSOnnxAdapter(TTSAdapter):
                         chunk = await run(next, generator, sentinel)
                         if chunk is sentinel:
                             break
-                        data = self._convert_stream_chunk(chunk, normalizer, writer)
-                        if data:
+                        pcm = await run_writer_io(self._convert_stream_chunk, chunk, normalizer)
+                        async for data in stream_audio_chunks(writer, pcm):
                             yield data
 
-                final_bytes = writer.write_chunk(finalize=True)
-                if final_bytes:
+                async for final_bytes in stream_audio_chunks(writer, finalize=True):
                     yield final_bytes
             except Exception as exc:
                 logger.error(
@@ -560,10 +564,9 @@ class PocketTTSOnnxAdapter(TTSAdapter):
         self,
         chunk: Any,
         normalizer: AudioNormalizer,
-        writer: StreamingAudioWriter,
-    ) -> bytes:
+    ) -> np.ndarray | None:
         if chunk is None:
-            return b""
+            return None
         try:
             audio_np = np.asarray(chunk).astype(np.float32)
         except Exception as exc:
@@ -571,14 +574,14 @@ class PocketTTSOnnxAdapter(TTSAdapter):
                 "PocketTTS stream chunk conversion error; exception_type={}",
                 _safe_exception_label(exc),
             )
-            return b""
+            return None
 
-        audio_np = np.squeeze(audio_np)
+        audio_np = np.atleast_1d(np.squeeze(audio_np))
         if audio_np.size == 0:
-            return b""
+            return None
 
         audio_i16 = normalizer.normalize(audio_np, target_dtype=np.int16)
-        return writer.write_chunk(audio_i16)
+        return audio_i16
 
     @staticmethod
     def _coerce_int(value: Any, default: int) -> int:

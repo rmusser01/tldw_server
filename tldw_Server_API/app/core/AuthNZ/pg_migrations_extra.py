@@ -37,6 +37,7 @@ from tldw_Server_API.app.core.exceptions import (
 from .database import DatabasePool, get_db_pool
 from .exceptions import DatabaseError as AuthNZDatabaseError
 from .exceptions import TransactionError
+from .pg_setup_scope import current_pg_setup
 from .postgres_profile_version_schema import (
     ensure_postgres_profile_version_on_connection,
     ensure_postgres_user_timestamp_timezones_on_connection,
@@ -2364,17 +2365,17 @@ _CREATE_ORG_STT_SETTINGS = [
 _CREATE_DATA_SUBJECT_REQUESTS_TABLES = [
     (
         """
-        CREATE TABLE IF NOT EXISTS data_subject_requests (
+        CREATE TABLE IF NOT EXISTS public.data_subject_requests (
             id SERIAL PRIMARY KEY,
             client_request_id TEXT NOT NULL UNIQUE,
             requester_identifier TEXT NOT NULL,
-            resolved_user_id INTEGER NULL REFERENCES users(id) ON DELETE SET NULL,
+            resolved_user_id INTEGER NULL REFERENCES public.users(id) ON DELETE SET NULL,
             request_type TEXT NOT NULL,
             status TEXT NOT NULL,
             selected_categories JSONB NOT NULL DEFAULT '[]'::jsonb,
             preview_summary JSONB NOT NULL DEFAULT '[]'::jsonb,
             coverage_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-            requested_by_user_id INTEGER NULL REFERENCES users(id) ON DELETE SET NULL,
+            requested_by_user_id INTEGER NULL REFERENCES public.users(id) ON DELETE SET NULL,
             requested_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
             notes TEXT NULL
         )
@@ -2383,27 +2384,27 @@ _CREATE_DATA_SUBJECT_REQUESTS_TABLES = [
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_data_subject_requests_requester "
-        "ON data_subject_requests(requester_identifier)",
+        "ON public.data_subject_requests(requester_identifier)",
         (),
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_data_subject_requests_resolved_user "
-        "ON data_subject_requests(resolved_user_id)",
+        "ON public.data_subject_requests(resolved_user_id)",
         (),
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_data_subject_requests_type "
-        "ON data_subject_requests(request_type)",
+        "ON public.data_subject_requests(request_type)",
         (),
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_data_subject_requests_status "
-        "ON data_subject_requests(status)",
+        "ON public.data_subject_requests(status)",
         (),
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_data_subject_requests_requested_at "
-        "ON data_subject_requests(requested_at)",
+        "ON public.data_subject_requests(requested_at)",
         (),
     ),
 ]
@@ -3892,8 +3893,15 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
     migration authority does not run or wait for owner migrations.
     """
     db_pool = pool or await get_db_pool()
-    if getattr(db_pool, "pool", None) is None:
+    physical_pool = getattr(db_pool, "pool", None)
+    if physical_pool is None:
         return False
+    setup = current_pg_setup()
+    if setup is not None:
+        if setup.ready_pool is physical_pool:
+            return True
+        setup.ready_pool = None
+
     try:
         async with db_pool.transaction() as conn:
             if not await conn.fetchval(POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL):
@@ -3939,6 +3947,9 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
 
     if not await ensure_mcp_prompt_read_permission_pg(db_pool):
         return False
+
+    if setup is not None and db_pool.pool is physical_pool:
+        setup.ready_pool = physical_pool
 
     logger.info(
         "Ensured PostgreSQL AuthNZ core tables "
@@ -4563,25 +4574,43 @@ async def ensure_generated_files_table_pg(pool: DatabasePool | None = None) -> b
 
 
 async def ensure_data_subject_requests_table_pg(pool: DatabasePool | None = None) -> bool:
-    """Ensure data_subject_requests table exists for PostgreSQL backends."""
-    try:
-        db_pool = pool or await get_db_pool()
-        if getattr(db_pool, "pool", None) is None:
-            return False
-        try:
-            await ensure_authnz_core_tables_pg(db_pool)
-        except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"PG ensure authnz core tables before data_subject_requests failed: {exc}")
-        for sql, params in _CREATE_DATA_SUBJECT_REQUESTS_TABLES:
-            try:
-                await db_pool.execute(sql, *params)
-            except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"PG ensure data_subject_requests DDL failed: {exc}")
-        logger.info("Ensured PostgreSQL data_subject_requests table (idempotent)")
-        return True
-    except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(f"Failed to ensure PostgreSQL data_subject_requests table: {exc}")
+    """Provision DSR storage atomically as owner, or check it without DDL as a serving role."""
+    from tldw_Server_API.app.core.AuthNZ.postgres_runtime_schema import POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL
+
+    db_pool = pool or await get_db_pool()
+    if db_pool.pool is None:
         return False
+    try:
+        async with db_pool.transaction() as conn:
+            authority = await conn.fetchval(POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL)
+            if authority is True:
+                await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('data_subject_requests', 0))")
+                for sql, params in _CREATE_DATA_SUBJECT_REQUESTS_TABLES:
+                    await conn.execute(sql, *params)
+            elif authority is not False:
+                raise SchemaReadinessError("PostgreSQL data_subject_requests migration authority is unavailable")
+
+            await conn.fetch(
+                """SELECT id, client_request_id, requester_identifier, resolved_user_id,
+                          request_type, status, selected_categories, preview_summary,
+                          coverage_metadata, requested_by_user_id, requested_at, notes
+                   FROM public.data_subject_requests LIMIT 0"""
+            )
+            unique = await conn.fetchval(
+                """SELECT EXISTS (
+                       SELECT 1 FROM pg_index i
+                       JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+                       WHERE i.indrelid = 'public.data_subject_requests'::regclass
+                         AND i.indisunique AND i.indisvalid AND i.indimmediate
+                         AND i.indpred IS NULL AND i.indnkeyatts = 1 AND a.attname = 'client_request_id'
+                   )"""
+            )
+            if not unique:
+                raise SchemaReadinessError("PostgreSQL data_subject_requests requires a unique client_request_id")
+    except (AuthNZDatabaseError, asyncpg.PostgresError, asyncpg.InterfaceError, SchemaReadinessError) as exc:
+        logger.bind(exception_type=type(exc).__name__).warning("PostgreSQL data_subject_requests setup failed")
+        return False
+    return True
 
 
 async def ensure_admin_monitoring_tables_pg(pool: DatabasePool | None = None) -> bool:

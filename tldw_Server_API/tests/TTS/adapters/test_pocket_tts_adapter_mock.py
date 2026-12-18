@@ -387,20 +387,14 @@ def test_pocket_tts_stream_chunk_conversion_log_sanitizes_exception_text():
             raise RuntimeError(raw_marker)
 
     adapter = PocketTTSOnnxAdapter({})
-    writer = pocket_mod.StreamingAudioWriter(
-        format=AudioFormat.PCM.value,
-        sample_rate=adapter.sample_rate,
-        channels=1,
-    )
     messages, sink_id = _capture_pocket_logs(level="WARNING")
 
     try:
-        result = adapter._convert_stream_chunk(BadArray(), adapter._audio_normalizer, writer)
+        result = adapter._convert_stream_chunk(BadArray(), adapter._audio_normalizer)
     finally:
-        writer.close()
         pocket_mod.logger.remove(sink_id)
 
-    assert result == b""
+    assert result is None
     rendered_logs = "\n".join(messages)
     assert "PocketTTS stream chunk conversion error" in rendered_logs
     assert "RAW_POCKET_STREAM_CHUNK_SECRET_MARKER" not in rendered_logs

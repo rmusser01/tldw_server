@@ -6,8 +6,10 @@ text readability, and context window sizes.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import sys
+from decimal import Decimal
 from typing import Any
 
 from loguru import logger
@@ -431,44 +433,92 @@ async def run_eval_readability_adapter(config: dict[str, Any], context: dict[str
     text = str(text).strip()
     if not text:
         prev = context.get("prev") or context.get("last") or {}
-        text = str(prev.get("text") or prev.get("content") or "") if isinstance(prev, dict) else ""
+        text = str(prev.get("text") or prev.get("content") or "").strip() if isinstance(prev, dict) else ""
 
     if not text:
         return {"error": "missing_text", "scores": {}}
 
-    words = text.split()
+    try:
+        options = EvalReadabilityConfig.model_validate({**config, "text": text})
+    except ValidationError:
+        return {"error": "invalid_readability_config", "scores": {}}
+
+    return await asyncio.to_thread(_readability_report, options)
+
+
+def _syllables(word: str) -> int:
+    """Retain the workflow's local vowel-group estimate for English syllables."""
+    word = word.lower()
+    if len(word) <= 3:
+        return 1
+    if word.endswith("e"):
+        word = word[:-1]
+    return max(1, len(re.findall(r"[aeiouy]+", word)))
+
+
+def _readability_report(options: EvalReadabilityConfig) -> dict[str, Any]:
+    """Preserve both Flesch outputs while scoring only the additional requested metrics."""
+    words = options.text.split()
     word_count = len(words)
-    sentences = [s for s in re.split(r'[.!?]+', text) if s.strip()]
-    sentence_count = len(sentences) or 1
+    sentence_count = sum(bool(s.strip()) for s in re.split(r"[.!?]+", options.text)) or 1
+    syllable_count = polysyllables = 0
+    for word in words:
+        count = _syllables(word)
+        syllable_count += count
+        polysyllables += count >= 3
 
-    def count_syllables(word: str) -> int:
-        word = word.lower()
-        if len(word) <= 3:
-            return 1
-        if word.endswith('e'):
-            word = word[:-1]
-        count, prev_vowel = 0, False
-        for c in word:
-            is_v = c in "aeiouy"
-            if is_v and not prev_vowel:
-                count += 1
-            prev_vowel = is_v
-        return max(1, count)
-
-    syllable_count = sum(count_syllables(w) for w in words)
-    scores: dict[str, float] = {}
-
-    if word_count > 0:
-        scores["flesch_reading_ease"] = 206.835 - 1.015 * (word_count / sentence_count) - 84.6 * (syllable_count / word_count)
-        scores["flesch_kincaid_grade"] = 0.39 * (word_count / sentence_count) + 11.8 * (syllable_count / word_count) - 15.59
-
-    return {
-        "scores": {k: round(v, 2) for k, v in scores.items()},
-        "grade_level": round(scores.get("flesch_kincaid_grade", 0), 1),
-        "reading_ease": round(scores.get("flesch_reading_ease", 50), 1),
+    per_sentence = word_count / sentence_count
+    per_word = syllable_count / word_count
+    ease = 206.835 - 1.015 * per_sentence - 84.6 * per_word
+    grade = 0.39 * per_sentence + 11.8 * per_word - 15.59
+    scores = {"flesch_reading_ease": ease, "flesch_kincaid_grade": grade}
+    report: dict[str, Any] = {
+        "grade_level": round(grade, 1),
+        "reading_ease": round(ease, 1),
         "word_count": word_count,
         "sentence_count": sentence_count,
     }
+    metrics = set(options.metrics)
+    if "flesch_kincaid" in metrics:
+        scores["flesch_kincaid"] = grade
+    if "gunning_fog" in metrics:
+        scores["gunning_fog"] = 0.4 * (per_sentence + 100 * polysyllables / word_count)
+    if "smog" in metrics:
+        scores["smog"] = 1.043 * (30 * polysyllables / sentence_count) ** 0.5 + 3.1291
+    if "ari" in metrics:
+        characters = sum(c.isalnum() for c in options.text)
+        scores["ari"] = 4.71 * characters / word_count + 0.5 * per_sentence - 21.43
+    if "coleman_liau" in metrics:
+        letters = sum(c.isalpha() for c in options.text)
+        scores["coleman_liau"] = 5.88 * letters / word_count - 29.6 * sentence_count / word_count - 15.8
+    if "dale_chall" in metrics:
+        # The familiar-word vocabulary is supplied by the optional evaluation extra.
+        try:
+            import textstat
+
+            scores["dale_chall"] = textstat.dale_chall_readability_score(options.text)
+        except (ImportError, LookupError, OSError, RuntimeError, ValueError):
+            report.update(error="readability_metric_unavailable", unavailable_metrics=["dale_chall"])
+    if options.target_grade_level is not None:
+        report["target_grade_level"] = options.target_grade_level
+        report["meets_target"] = report["grade_level"] <= options.target_grade_level
+    report["scores"] = {key: round(value, 2) for key, value in scores.items()}
+    return report
+
+
+def _count_context_tokens(text: str, model: str, encoding_name: str | None) -> tuple[int, str | None]:
+    """Prefer the requested encoding and keep the offline four-character estimate."""
+    try:
+        import tiktoken
+
+        if encoding_name is not None:
+            encoding = tiktoken.get_encoding(encoding_name.strip())
+        else:
+            encoding = resolve_tiktoken_encoding_or_default(model)
+        # A workflow document can contain literal special-token strings.
+        return len(encoding.encode(text, disallowed_special=())), encoding.name
+    except (ImportError, OSError):
+        return (max(1, len(text) // 4) if text else 0), None
 
 
 @registry.register(
@@ -485,7 +535,9 @@ async def run_context_window_check_adapter(config: dict[str, Any], context: dict
     Config:
       - text: str - Text to check
       - model: str - Model name (default: "gpt-4")
-      - reserve_tokens: int - Tokens to reserve for response (default: 1000)
+      - max_percentage: float - Maximum prompt share (default: 90)
+      - reserve_tokens: int - Optional minimum response headroom
+      - encoding: str - Optional tiktoken encoding name
     Output:
       - fits: bool
       - token_count: int
@@ -504,8 +556,12 @@ async def run_context_window_check_adapter(config: dict[str, Any], context: dict
         if isinstance(prev, dict):
             text = prev.get("text") or prev.get("content") or ""
 
-    model = config.get("model", "gpt-4")
-    reserve_tokens = int(config.get("reserve_tokens", 1000))
+    try:
+        options = ContextWindowCheckConfig.model_validate(
+            {**config, "text": text, "model": str(config.get("model") or "gpt-4").strip()}
+        )
+    except ValidationError:
+        return {"error": "invalid_context_window_config", "fits": False}
 
     # Model context limits (common models)
     context_limits = {
@@ -519,24 +575,22 @@ async def run_context_window_check_adapter(config: dict[str, Any], context: dict
         "llama-3": 8192,
         "mistral": 32768,
     }
-    context_limit = context_limits.get(model, 8192)
-
-    # Count tokens
-    token_count = 0
+    context_limit = context_limits.get(options.model, 8192)
+    # Decimal boundaries such as 16.15% of 128000 must not lose a token to binary rounding.
+    percentage_budget = int(context_limit * Decimal(str(options.max_percentage)) / 100)
+    available = max(0, min(percentage_budget, context_limit - options.reserve_tokens))
     try:
-        import tiktoken  # noqa: F401 - probe so a missing dep still hits except ImportError
-
-        encoding = resolve_tiktoken_encoding_or_default(model)
-        token_count = len(encoding.encode(text))
-    except ImportError:
-        token_count = int(len(text) / 4)
-
-    available = context_limit - reserve_tokens
-    fits = token_count <= available
+        token_count, encoding = await asyncio.to_thread(
+            _count_context_tokens, options.text, options.model, options.encoding
+        )
+    except (KeyError, ValueError):
+        return {"error": "invalid_encoding", "fits": False}
 
     return {
-        "fits": fits,
+        "fits": token_count <= available,
         "token_count": token_count,
+        "encoding": encoding,
+        "approximate": encoding is None,
         "context_limit": context_limit,
         "available_tokens": available,
         "excess_tokens": max(0, token_count - available),

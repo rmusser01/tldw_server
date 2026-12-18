@@ -952,6 +952,7 @@ class VibeVoiceAdapter(TTSAdapter):
 
         # Import StreamingAudioWriter
         from tldw_Server_API.app.core.TTS.streaming_audio_writer import AudioNormalizer, StreamingAudioWriter
+        from tldw_Server_API.app.core.TTS.waveform_streamer import stream_audio_chunks
 
         normalizer = AudioNormalizer()
         writer = StreamingAudioWriter(
@@ -1084,13 +1085,11 @@ class VibeVoiceAdapter(TTSAdapter):
                     normalized_chunk = normalizer.normalize(chunk, target_dtype=np.int16)
 
                     # Encode to target format
-                    encoded_bytes = writer.write_chunk(normalized_chunk)
-                    if encoded_bytes:
+                    async for encoded_bytes in stream_audio_chunks(writer, normalized_chunk):
                         yield encoded_bytes
 
             # Finalize stream
-            final_bytes = writer.write_chunk(finalize=True)
-            if final_bytes:
+            async for final_bytes in stream_audio_chunks(writer, finalize=True):
                 yield final_bytes
 
             logger.info(f"{self.provider_name}: Successfully generated audio with speaker={speaker_id}")

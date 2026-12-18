@@ -33,6 +33,7 @@ from ..tts_exceptions import (
     TTSValidationError,
 )
 from ..utils import hold_tts_engine, parse_bool, resolve_qwen3_runtime_name, tts_model_load_lock
+from ..waveform_streamer import stream_audio_chunks
 from .base import (
     AudioFormat,
     TTSAdapter,
@@ -993,11 +994,9 @@ class Qwen3TTSAdapter(TTSAdapter):
                     pcm = np.asarray(chunk)
                 if pcm.dtype != np.int16:
                     pcm = audio_normalizer.normalize(pcm, target_dtype=np.int16)
-                data = writer.write_chunk(pcm)
-                if data:
+                async for data in stream_audio_chunks(writer, pcm):
                     yield data
-            tail = writer.write_chunk(finalize=True)
-            if tail:
+            async for tail in stream_audio_chunks(writer, finalize=True):
                 yield tail
         finally:
             writer.close()
