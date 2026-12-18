@@ -18,6 +18,7 @@ import {
   ChevronUp
 } from "lucide-react"
 import type { PendingApproval } from "@/services/agent/types"
+import { clipPlainText } from "@/utils/plain-text-preview"
 
 interface ApprovalBannerProps {
   approvals: PendingApproval[]
@@ -452,14 +453,13 @@ function formatApprovalArgs(
       return Array.isArray(args.paths) ? args.paths.join(", ") : ""
     case "git.commit":
       return typeof args.message === "string"
-        ? `"${args.message.substring(0, 40)}${args.message.length > 40 ? "..." : ""}"`
+        ? `"${clipPlainText(args.message, 40)}"`
         : ""
     case "exec.run":
       return args.command_id ?? ""
     default:
       try {
-        const jsonStr = JSON.stringify(args)
-        return jsonStr.length > 50 ? `${jsonStr.substring(0, 50)}...` : jsonStr
+        return clipPlainText(JSON.stringify(args), 50)
       } catch {
         return t("complexArguments", "[Complex arguments]")
       }

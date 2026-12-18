@@ -20,6 +20,7 @@ import {
   FolderOpen
 } from "lucide-react"
 import type { ToolCall } from "@/services/agent/types"
+import { clipPlainText } from "@/utils/plain-text-preview"
 
 export interface ToolCallEntry {
   id: string
@@ -153,7 +154,9 @@ const formatArgs = (toolName: string, argsStr: string): string => {
       case "git_add":
         return Array.isArray(args.paths) ? args.paths.join(", ") : ""
       case "git_commit":
-        return args.message ? `"${args.message.substring(0, 50)}${args.message.length > 50 ? "..." : ""}"` : ""
+        return typeof args.message === "string" && args.message
+          ? `"${clipPlainText(args.message, 50)}"`
+          : ""
       case "exec_run":
         return args.command_id || ""
       default:
@@ -255,7 +258,7 @@ const formatResult = (result: unknown): string => {
       }
     }
 
-    return JSON.stringify(result).substring(0, 100)
+    return clipPlainText(JSON.stringify(result), 100)
   } catch {
     return ""
   }

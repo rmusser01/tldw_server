@@ -23,6 +23,7 @@ import { classNames } from "@/libs/class-name"
 import { RecipeCard } from "@/components/Common/RecipeCard/RecipeCard"
 import type { ToolCall, ToolCallResult } from "@/types/tool-calls"
 import { parseRecipeCardToolResult } from "@/utils/recipe-card-ui"
+import { clipPlainText } from "@/utils/plain-text-preview"
 
 interface ToolCallBlockProps {
   toolCalls: ToolCall[]
@@ -97,13 +98,11 @@ const formatArgsPreview = (
       case "search_glob":
         return args.pattern || ""
       case "git_commit":
-        return args.message
-          ? `"${args.message.substring(0, 40)}${args.message.length > 40 ? "..." : ""}"`
+        return typeof args.message === "string" && args.message
+          ? `"${clipPlainText(args.message, 40)}"`
           : ""
       case "exec_run":
-        return args.command
-          ? `${args.command.substring(0, 50)}${args.command.length > 50 ? "..." : ""}`
-          : ""
+        return typeof args.command === "string" ? clipPlainText(args.command, 50) : ""
       case "web_search":
         return args.query || ""
       case "web_fetch":
@@ -158,8 +157,7 @@ const formatResult = (content: string): string => {
     }
     return content
   } catch {
-    // Not JSON, return as-is (truncated if too long)
-    return content.length > 200 ? content.substring(0, 200) + "..." : content
+    return clipPlainText(content, 200)
   }
 }
 
