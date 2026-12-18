@@ -38,4 +38,30 @@ export async function checkWorkspaceHistory(page: Page, workspace: 'Notes' | 'Ch
   await expectItem(items[0])
   await page.goForward()
   await expectItem(items[1])
+  if (notes) return
+
+  const composer = page.getByTestId('chat-input')
+  const draft = 'Which canopy measurements are missing?\nCheck the survey notes.'
+  await expect(composer).toBeEditable()
+  await composer.fill(draft)
+  await page.getByRole('button', { name: 'New…', exact: true }).press('ArrowUp')
+  await expect(page.getByRole('menuitem', { name: 'New note', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL((optionsUrl ? optionsUrl + '#' : '') + '/notes')
+  const title = page.getByRole('textbox', { name: 'Note title' })
+  await expect(title).toBeFocused()
+  await expect(title).toHaveValue('')
+  await expect(page.getByRole('textbox', { name: 'Note content' })).toHaveValue('')
+
+  await page.goBack()
+  await expectItem(items[1])
+  await expect(composer).toBeEditable()
+  await expect(composer).toHaveValue(draft)
+  await page.goBack()
+  await expectItem(items[0])
+  await expect(composer).toBeEditable()
+  await expect(composer).toHaveValue('')
+  await page.goForward()
+  await expectItem(items[1])
+  await expect(composer).toHaveValue(draft)
 }

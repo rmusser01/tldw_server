@@ -109,6 +109,8 @@ TLDW_E2E_EXTENSION_HEADLESS=1 ./node_modules/.bin/playwright test tests/e2e/side
 
 At 1440 px, open a saved note or server chat by link. Choose a second item from the list with Enter. Reload, go Back to the first item and go Forward to the second. Check the browser address, tab title and editor or transcript content at each step. The extension keeps the route after the hash and uses the chat title alone. The WebUI appends the site name to the chat title. These checks exclude live account switching, temporary chats and chats saved only on this device.
 
+For TASK-16796, type a two-line reply in the second chat without sending it. Open **New…** with Arrow Up and choose **New note** with Enter. The note should be empty, with focus in the title field. Go Back to the second chat and check that the reply is editable. Go Back again and check that the first chat has an empty composer. Forward should restore both lines in the second chat.
+
 ## Companion trial for editable titles
 
 TASK-16554 · #3132 S6. Run `localStorage.setItem("ff_workspaceTitle", "true")` in the disposable WebUI profile and reload. To restore the usual headings, run `localStorage.removeItem("ff_workspaceTitle")` and reload.

@@ -450,6 +450,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   // A draft in progress, even an empty one, is not replaced by the last opened note.
   useNotesSelectionReport(onNoteSelectionChange, { selectedId: ed.selectedId, title: ed.title, authorityScope: notesGraphAuthorityScope, hasDraft: ed.isDirty || hasActiveDraft })
   const [preparingDraft, setPreparingDraft] = React.useState(false)
+  const [titleFocusRequest, requestTitleFocus] = React.useReducer((n: number) => n + 1, 0)
+  // A timer can fire while the previous render still has the title disabled.
+  React.useLayoutEffect(() => {
+    if (titleFocusRequest) ed.titleInputRef.current?.focus()
+  }, [titleFocusRequest, ed.titleInputRef])
   const preparingDraftRef = React.useRef<ReturnType<typeof ed.captureNoteMutation> | null>(null)
   const retireDraftTransition = React.useCallback(() => {
     preparingDraftRef.current = null
@@ -1112,9 +1117,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         ed.setSaveIndicator('dirty')
         message.success(`Applied template: ${template.label}`)
       }
-      setTimeout(() => {
-        ed.titleInputRef.current?.focus()
-      }, 0)
+      requestTitleFocus()
       return true
     } finally {
       if (preparingDraftRef.current === transition) retireDraftTransition()
@@ -1128,7 +1131,6 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     ed.setIsDirty,
     ed.setSaveIndicator,
     ed.setTitle,
-    ed.titleInputRef,
     isMobileViewport,
     list.listMode,
     list.listViewMode,
@@ -1153,9 +1155,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       if (list.listViewMode === 'graph') list.setListViewMode('list')
       if (isMobileViewport) setMobileSidebarOpen(false)
       startDraftSession()
-      window.setTimeout(() => {
-        ed.titleInputRef.current?.focus()
-      }, 0)
+      requestTitleFocus()
     } finally {
       if (preparingDraftRef.current === transition) retireDraftTransition()
     }
@@ -1163,7 +1163,6 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     ed.captureNoteMutation,
     retireDraftTransition,
     ed.saveNote,
-    ed.titleInputRef,
     isMobileViewport,
     list.listMode,
     list.setListMode,
@@ -1242,9 +1241,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     ed.setIsDirty(true)
     ed.setSaveIndicator('dirty')
     message.success('Created duplicate draft. Save to keep it.')
-    setTimeout(() => {
-      ed.titleInputRef.current?.focus()
-    }, 0)
+    requestTitleFocus()
   }, [
     ed.content,
     untitledNote,
@@ -1253,7 +1250,6 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     ed.setSaveIndicator,
     ed.setTitle,
     ed.title,
-    ed.titleInputRef,
     editorDisabled,
     isMobileViewport,
     kw.editorKeywords,
