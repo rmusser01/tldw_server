@@ -262,6 +262,7 @@ export const WorkflowNode = memo(({ id, data, selected }: WorkflowNodeProps) => 
                 className="absolute left-full ml-2 -translate-y-full text-[11px] text-text-muted whitespace-nowrap pointer-events-none"
                 style={{ top }}
               >
+                <span className="sr-only">Output </span>
                 {output.label}
               </span>
             )}

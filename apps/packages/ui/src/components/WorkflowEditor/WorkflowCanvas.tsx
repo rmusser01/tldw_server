@@ -29,15 +29,19 @@ import { message } from "antd"
 
 import { getComputedTokens } from "@/themes/runtime-tokens"
 import type { WorkflowStepType, WorkflowNode, WorkflowNodeData, WorkflowEdge } from "@/types/workflow-editor"
-import { useWorkflowEditorStore } from "@/store/workflow-editor"
+import { stepLabel, useWorkflowEditorStore } from "@/store/workflow-editor"
 import { buildWorkflowNodeTypes } from "./nodes/WorkflowNode"
-import { getStepMetadata } from "./step-registry"
+import { getStepMetadata, type StepRegistry } from "./step-registry"
 import { refusedDragReason, validateWorkflowConnection } from "./connection-validation"
 import { isEditableTarget } from "@/utils/editable-target"
 
 /** Gives each edge a screen-reader name from its end nodes' labels. */
-export const labelEdges = (edges: WorkflowEdge[], nodes: WorkflowNode[]): WorkflowEdge[] => {
-  const labels = new Map(nodes.map((n) => [n.id, n.data?.label || n.id]))
+export const labelEdges = (
+  edges: WorkflowEdge[],
+  nodes: WorkflowNode[],
+  registry: StepRegistry
+): WorkflowEdge[] => {
+  const labels = new Map(nodes.map((n) => [n.id, stepLabel(n, registry)]))
   return edges.map((e) => ({
     ...e,
     ariaLabel: `Connection from ${labels.get(e.source) ?? e.source} to ${labels.get(e.target) ?? e.target}`
@@ -45,10 +49,14 @@ export const labelEdges = (edges: WorkflowEdge[], nodes: WorkflowNode[]): Workfl
 }
 
 /** Memoised on the labels, not on `nodes`, which changes identity on every drag frame. */
-export const useLabelledEdges = (edges: WorkflowEdge[], nodes: WorkflowNode[]): WorkflowEdge[] => {
-  const labelSignature = nodes.map((n) => `${n.id}:${n.data?.label}`).join("\n")
+export const useLabelledEdges = (
+  edges: WorkflowEdge[],
+  nodes: WorkflowNode[],
+  registry: StepRegistry
+): WorkflowEdge[] => {
+  const labelSignature = nodes.map((n) => `${n.id}:${n.data?.stepType}:${n.data?.label}`).join("\n")
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => labelEdges(edges, nodes), [edges, labelSignature])
+  return useMemo(() => labelEdges(edges, nodes, registry), [edges, labelSignature, registry])
 }
 
 const CONTROLS_STYLE = {
@@ -60,7 +68,7 @@ const CONTROLS_STYLE = {
 } as React.CSSProperties
 
 // "\_\_" keeps xyflow's literal "__"; a bare "_" in an arbitrary variant becomes a space.
-export const FOCUS_CLASSES = String.raw`[&_.react-flow\_\_node:focus-visible]:!outline [&_.react-flow\_\_node:focus-visible]:!outline-2 [&_.react-flow\_\_node:focus-visible]:!outline-offset-2 [&_.react-flow\_\_node:focus-visible]:!outline-primary [&_.react-flow\_\_edge:focus-visible_.react-flow\_\_edge-path]:!stroke-primary [&_.react-flow\_\_edge:focus-visible_.react-flow\_\_edge-path]:!stroke-[3px]`
+export const FOCUS_CLASSES = String.raw`[&_.react-flow\_\_node:focus-visible]:!outline-dashed [&_.react-flow\_\_node:focus-visible]:!outline-2 [&_.react-flow\_\_node:focus-visible]:!outline-offset-4 [&_.react-flow\_\_node:focus-visible]:!outline-primary [&_.react-flow\_\_edge:focus-visible_.react-flow\_\_edge-path]:!stroke-primary [&_.react-flow\_\_edge:focus-visible_.react-flow\_\_edge-path]:!stroke-[3px]`
 
 interface WorkflowCanvasProps {
   className?: string
@@ -87,7 +95,7 @@ const WorkflowCanvasInner = ({ className = "" }: WorkflowCanvasProps) => {
   const setZoom = useWorkflowEditorStore((s) => s.setZoom)
   const setPanPosition = useWorkflowEditorStore((s) => s.setPanPosition)
 
-  const labelledEdges = useLabelledEdges(edges, nodes)
+  const labelledEdges = useLabelledEdges(edges, nodes, stepRegistry)
 
   const tokens = useMemo(() => getComputedTokens(), [])
 

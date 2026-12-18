@@ -73,6 +73,19 @@ const customRegistry: StepRegistry = {
 }
 
 describe("validateWorkflowConnection", () => {
+  it("refuses wiring from a Rejected output, which the saved workflow cannot route", () => {
+    const nodes = [makeNode("n1", "wait_for_human"), makeNode("n2", "dst_any")]
+    const result = validateWorkflowConnection(
+      { source: "n1", target: "n2", sourceHandle: "rejected", targetHandle: "in" },
+      nodes,
+      customRegistry
+    )
+    expect(result).toEqual({
+      valid: false,
+      reason: "A rejection stops the run. Connect the next step from Approved."
+    })
+  })
+
   it("rejects self-connections", () => {
     const nodes = [makeNode("n1", "src_string")]
     const result = validateWorkflowConnection(

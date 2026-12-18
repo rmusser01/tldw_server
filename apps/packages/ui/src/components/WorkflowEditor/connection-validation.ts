@@ -32,6 +32,9 @@ const resolvePort = (
   return ports.find((port) => port.id === portId) || ports[0]
 }
 
+export const REJECTED_REASON =
+  "A rejection stops the run. Connect the next step from Approved."
+
 export const validateWorkflowConnection = (
   connection: Connection,
   nodes: WorkflowNode[],
@@ -46,6 +49,11 @@ export const validateWorkflowConnection = (
       valid: false,
       reason: "Cannot connect a node to itself. Connect to a different node."
     }
+  }
+
+  // The saved workflow is one linear chain: it cannot route a rejection anywhere.
+  if (connection.sourceHandle === "rejected") {
+    return { valid: false, reason: REJECTED_REASON }
   }
 
   const sourceNode = nodes.find((node) => node.id === connection.source)

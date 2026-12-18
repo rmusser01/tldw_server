@@ -91,11 +91,12 @@ describe("WorkflowNode output labels", () => {
     renderNode({ label: "Human Approval", stepType: "wait_for_human" })
     expect(screen.getByText("Approved")).toBeInTheDocument()
     expect(screen.getByText("Rejected")).toBeInTheDocument()
+    // Announced as an output, not as a status next to the title.
+    expect(screen.getByText("Approved").parentElement).toHaveTextContent("Output Approved")
   })
 
   it("shows no output label on a single-output node", () => {
     renderNode({ label: "Log", stepType: "log" })
-    expect(screen.queryByText("Output")).toBeNull()
-    expect(screen.queryByText("Approved")).toBeNull()
+    expect(screen.queryByText("Passthrough")).toBeNull()
   })
 })

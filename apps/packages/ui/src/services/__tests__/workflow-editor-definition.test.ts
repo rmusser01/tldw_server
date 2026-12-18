@@ -15,6 +15,13 @@ describe("workflow canvas definition boundary", () => {
     expect(definition.steps.map((step) => step.id)).toEqual(Array.from({ length: count }, (_, index) => `step-${index}`))
     expect(reopenWorkflowDefinition({ id: 4, name: definition.name, version: 1, is_active: true, definition }).nodes).toEqual(original.nodes)
   })
+  it("refuses an edge wired from a Rejected handle but compiles one from Approved", () => {
+    const value = canvas(2)
+    value.edges[1].sourceHandle = "approved"
+    expect(() => compileWorkflowCanvas(value)).not.toThrow()
+    value.edges[1].sourceHandle = "rejected"
+    expect(() => compileWorkflowCanvas(value)).toThrow("A rejection stops the run. Connect the next step from Approved.")
+  })
   it("accepts actual server defaults without treating them as a changed canvas", () => {
     const definition = compileWorkflowCanvas(canvas())
     definition.steps = definition.steps.map((step) => ({ ...step, retry: 0, timeout_seconds: 300, on_success: null, on_failure: null, on_timeout: null }))

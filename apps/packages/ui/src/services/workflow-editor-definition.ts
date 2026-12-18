@@ -29,6 +29,7 @@ export const compileWorkflowCanvas = (canvas: ServerWorkflowDefinition, version 
   const incoming = new Map<string, number>()
   for (const edge of snapshot.edges) {
     if (!nodes.has(edge.source) || !nodes.has(edge.target)) throw new Error("A workflow connection refers to a missing node.")
+    if (edge.sourceHandle === "rejected") throw new Error("A rejection stops the run. Connect the next step from Approved.")
     if (outgoing.has(edge.source)) throw new Error("Multiple outgoing connections require unsupported graph routing.")
     if (edge.source === ends[0].id || edge.target === starts[0].id) throw new Error("Start and End connections have the wrong direction.")
     outgoing.set(edge.source, edge.target)
