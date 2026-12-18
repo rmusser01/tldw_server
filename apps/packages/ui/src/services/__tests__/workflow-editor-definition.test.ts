@@ -55,4 +55,12 @@ describe("nameStepsInMessage", () => {
       stepIds: ["node-1-abc"]
     })
   })
+
+  it("lets the longer of two overlapping ids name its own step", () => {
+    const nodes = [{ id: "a", data: { label: "First" } }, { id: "a'b", data: { label: "Second" } }] as WorkflowNode[]
+    expect(nameStepsInMessage("Invalid config for step 'a'b': missing required field 'message'", nodes)).toEqual({
+      message: `Invalid config for step "Second": missing required field 'message'`,
+      stepIds: ["a'b"]
+    })
+  })
 })

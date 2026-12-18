@@ -9,12 +9,14 @@ const terminal = (status: ServerWorkflowRun["status"]) => ["succeeded", "failed"
 const timestamp = (value: unknown): number | undefined => typeof value === "string" && Number.isFinite(Date.parse(value)) ? Date.parse(value) : undefined
 const message = (error: unknown) => error instanceof Error ? error.message : "Workflow request failed."
 
-/** A failed save, with the canvas steps its message names. */
+/** A failed save, with the canvas steps its message names and the content it failed on. */
 class SaveError extends Error {
   stepIds: string[]
-  constructor(text: string, stepIds: string[]) {
+  contentKey: string
+  constructor(text: string, stepIds: string[], failedContentKey: string) {
     super(text)
     this.stepIds = stepIds
+    this.contentKey = failedContentKey
   }
 }
 
@@ -69,7 +71,8 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
   const stopPolling = () => { clearTimeout(pollTimer.current); pollTimer.current = undefined }
   /** The banner and the rings on the steps it names live and die together. */
   const showError = (text: string | null, stepIds: string[] = []) => {
-    if (text === null) failedSaveKey.current = null
+    // Any new message ends the last save error's clear-on-edit; a save failure re-arms it.
+    failedSaveKey.current = null
     setError(text)
     useWorkflowEditorStore.getState().setSaveErrorStepIds(stepIds)
   }
@@ -160,7 +163,13 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
     setPending(true)
     showError(null)
     try { return await action(snapshot, view, requestOptions(snapshot, controller.signal), isCurrent) }
-    catch (failure) { if (isCurrent()) showError(message(failure), failure instanceof SaveError ? failure.stepIds : []); return undefined }
+    catch (failure) {
+      if (isCurrent()) {
+        showError(message(failure), failure instanceof SaveError ? failure.stepIds : [])
+        if (failure instanceof SaveError) failedSaveKey.current = failure.contentKey
+      }
+      return undefined
+    }
     finally {
       snapshot.scopeSignal.removeEventListener("abort", abort)
       if (operationController.current === controller) operationController.current = null
@@ -255,12 +264,11 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
       return { ...saved, clean }
     } catch (failure) {
       // Server messages quote step ids (preflight's step_id is often null): name the steps instead.
-      const nodes = useWorkflowEditorStore.getState().nodes
-      const named = nameStepsInMessage(message(failure), nodes)
-      const onCanvas = new Set(nodes.map((node) => node.id))
-      // A stale save shows no error, so it must not arm the clear-on-edit either.
-      if (isCurrent()) failedSaveKey.current = contentKey(state)
-      throw new SaveError(named.message, [...new Set([...named.stepIds, ...issueStepIds])].filter((id) => onCanvas.has(id)))
+      // The content is read now, not at the start: edits made while the save ran are already seen.
+      const current = useWorkflowEditorStore.getState()
+      const named = nameStepsInMessage(message(failure), current.nodes)
+      const onCanvas = new Set(current.nodes.map((node) => node.id))
+      throw new SaveError(named.message, [...new Set([...named.stepIds, ...issueStepIds])].filter((id) => onCanvas.has(id)), contentKey(current))
     }
   })
 

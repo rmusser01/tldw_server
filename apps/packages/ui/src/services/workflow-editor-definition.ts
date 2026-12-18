@@ -117,12 +117,20 @@ export const workflowInputSchema = (canvas: ServerWorkflowDefinition): Record<st
  */
 export const nameStepsInMessage = (text: string, nodes: WorkflowNode[]): { message: string; stepIds: string[] } => {
   const quote = (id: string) => [`'${id}'`, `"${id}"`]
-  const hits = nodes
-    .map((node) => ({ node, at: Math.min(...quote(node.id).map((quoted) => text.indexOf(quoted)).filter((at) => at >= 0)) }))
-    .filter(({ at }) => Number.isFinite(at))
-    .sort((a, b) => a.at - b.at)
-  const pairs = hits.flatMap(({ node }) => quote(node.id).map((quoted) => [quoted, `"${node.data.label}"`]))
+  const firstAt = (id: string) => Math.min(...quote(id).map((quoted) => text.indexOf(quoted)).filter((at) => at >= 0))
+  // Longest first, so an id that prefixes another cannot claim the other's match.
+  const pairs = nodes
+    .flatMap((node) => quote(node.id).map((quoted) => ({ quoted, node })))
+    .filter(({ quoted }) => text.includes(quoted))
+    .sort((a, b) => b.quoted.length - a.quoted.length)
+  const named = new Set<string>()
   // Replace only inside the original text, never inside a label already put in.
-  const name = (part: string, rest: string[][]): string => rest.length ? part.split(rest[0][0]).map((piece) => name(piece, rest.slice(1))).join(rest[0][1]) : part
-  return { message: name(text, pairs), stepIds: [...new Set(hits.map(({ node }) => node.id))] }
+  const name = (part: string, [pair, ...rest]: typeof pairs): string => {
+    if (!pair) return part
+    const pieces = part.split(pair.quoted)
+    if (pieces.length > 1) named.add(pair.node.id)
+    return pieces.map((piece) => name(piece, rest)).join(`"${pair.node.data.label}"`)
+  }
+  const message = name(text, pairs)
+  return { message, stepIds: [...named].sort((a, b) => firstAt(a) - firstAt(b)) }
 }

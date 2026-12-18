@@ -183,8 +183,9 @@ const logCanvas = (id = "n1", label = "Log") => useWorkflowEditorStore.setState(
   edges: [{ id: "e1", source: "s", target: id }, { id: "e2", source: id, target: "e" }],
   isDirty: true
 })
+const refusal = (id: string) => ({ valid: false, errors: [{ code: "definition_invalid", message: `Invalid config for step '${id}': missing required field 'message'`, step_id: null }], warnings: [] })
 const refuseStep = (id: string) => io.request.mockImplementation(async ({ path }: { path: string }) => {
-  if (path === "/api/v1/workflows/preflight") return { valid: false, errors: [{ code: "definition_invalid", message: `Invalid config for step '${id}': missing required field 'message'`, step_id: null }], warnings: [] }
+  if (path === "/api/v1/workflows/preflight") return refusal(id)
   if (path === "/api/v1/workflows") return []
   throw new Error(`Unexpected request: ${path}`)
 })
@@ -250,4 +251,70 @@ it("matches step ids and inserts step names literally", async () => {
   await act(async () => { await result.current.save() })
   expect(result.current.error).toBe(`Invalid config for step "Log $& $1 more": missing required field 'message'`)
   expect(saveErrorStepIds()).toEqual([id])
+})
+
+it("keeps a failed save's error when a step moves after an edit made during the save", async () => {
+  logCanvas()
+  let refuse: () => void = () => {}
+  io.request.mockImplementation(({ path }: { path: string }) => path === "/api/v1/workflows/preflight" ? new Promise((resolve) => { refuse = () => resolve(refusal("n1")) }) : Promise.reject(new Error(`Unexpected request: ${path}`)))
+  const { result } = renderHook(() => useWorkflowEditorApi())
+  await waitFor(() => expect(result.current.ready).toBe(true))
+  let saving: Promise<unknown> | undefined
+  act(() => { saving = result.current.save() })
+  await waitFor(() => expect(io.request).toHaveBeenCalled())
+  act(() => useWorkflowEditorStore.getState().updateNode("n1", { config: { level: "debug" } }))
+  await act(async () => { refuse(); await saving })
+  expect(result.current.error).toContain('"Log"')
+  act(() => useWorkflowEditorStore.getState().updateNodePosition("n1", { x: 260, y: 40 }))
+  expect(result.current.error).toContain('"Log"')
+  expect(saveErrorStepIds()).toEqual(["n1"])
+})
+
+it("does not clear a later run status error when the canvas changes", async () => {
+  logCanvas()
+  let failPoll: (failure: Error) => void = () => {}
+  const poll = new Promise((_resolve, reject) => { failPoll = reject })
+  io.request.mockImplementation(async ({ path }: { path: string }) => {
+    if (path === "/api/v1/workflows/preflight") return refusal("n1")
+    if (path.startsWith("/api/v1/workflows/runs/held-run")) return poll
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  useWorkflowEditorStore.setState({ ownerScopeKey: "owner-1", workflowId: "7", workflowVersion: 1, runId: "held-run", runWorkflowId: 7, runWorkflowVersion: 1, status: "running" })
+  const { result } = renderHook(() => useWorkflowEditorApi())
+  await waitFor(() => expect(io.request).toHaveBeenCalledWith(expect.objectContaining({ path: "/api/v1/workflows/runs/held-run" })))
+  await act(async () => { await result.current.save() })
+  expect(result.current.error).toContain('"Log"')
+  await act(async () => { failPoll(new Error("Workflow status is unavailable.")); await Promise.resolve() })
+  await waitFor(() => expect(result.current.error).toBe("Workflow status is unavailable."))
+  act(() => useWorkflowEditorStore.getState().updateNode("n1", { config: { message: "x" } }))
+  expect(result.current.error).toBe("Workflow status is unavailable.")
+})
+
+it("keeps a reopened workflow saved when the step schemas load", async () => {
+  const saved = { name: "Saved log", description: "", nodes: [
+    { id: "s", type: "start", position: { x: 0, y: 0 }, data: { label: "Start", stepType: "start", config: {} } },
+    { id: "n1", type: "log", position: { x: 200, y: 0 }, data: { label: "Log", stepType: "log", config: { message: "" } } },
+    { id: "e", type: "end", position: { x: 400, y: 0 }, data: { label: "End", stepType: "end", config: {} } }
+  ], edges: [{ id: "e1", source: "s", target: "n1" }, { id: "e2", source: "n1", target: "e" }] }
+  const definition = compileWorkflowCanvas(saved)
+  const run = { run_id: "reopened-run", workflow_id: 9, definition_version: 1, user_id: "1", status: "succeeded", inputs: {} }
+  io.request.mockImplementation(async ({ path }: { path: string }) => {
+    if (path === "/api/v1/workflows/9") return { id: 9, name: saved.name, version: 1, is_active: true, definition }
+    // A required key whose schema has a default: the saved "" must survive.
+    if (path === "/api/v1/workflows/step-types") return [{ name: "log", schema: { type: "object", properties: { message: { type: "string", default: "step reached" } }, required: ["message"] } }]
+    if (path.endsWith("/steps")) return { run_id: run.run_id, steps: [] }
+    if (path.includes("/run?") || path === `/api/v1/workflows/runs/${run.run_id}`) return run
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  const { result } = renderHook(() => useWorkflowEditorApi())
+  await waitFor(() => expect(result.current.ready).toBe(true))
+  await act(async () => { await result.current.open(9) })
+  await act(async () => { await useWorkflowEditorStore.getState().loadStepTypes(true) })
+  const state = useWorkflowEditorStore.getState()
+  expect(state.stepTypesStatus).toBe("ready")
+  expect(state.nodes.find((node) => node.id === "n1")!.data.config.message).toBe("")
+  expect(workflowCanvasKey(state.saveWorkflow())).toBe(state.savedCanvasKey)
+  await act(async () => { await result.current.run("{}") })
+  expect(result.current.error).toBeNull()
+  expect(useWorkflowEditorStore.getState().runId).toBe("reopened-run")
 })

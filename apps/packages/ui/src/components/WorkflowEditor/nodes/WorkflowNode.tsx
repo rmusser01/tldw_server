@@ -152,7 +152,12 @@ export const WorkflowNode = memo(({ id, data, selected }: WorkflowNodeProps) => 
     executionState?.status === "waiting_approval"
   const hasError =
     executionState?.status === "failed" || issueMessage !== undefined || namedBySaveError
-  const errorMessage = executionState?.error || issueMessage
+  // The node's title already names the step, so drop the "<label>: " the issue starts with.
+  const errorMessage =
+    executionState?.error ||
+    (issueMessage?.startsWith(`${data.label}: `)
+      ? issueMessage.slice(data.label.length + 2)
+      : issueMessage)
 
   return (
     <div

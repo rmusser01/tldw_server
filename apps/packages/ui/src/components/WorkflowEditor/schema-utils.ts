@@ -264,7 +264,10 @@ export const isEmptyConfigValue = (value: unknown): boolean =>
   (typeof value === "string" && value.trim() === "") ||
   (Array.isArray(value) && value.length === 0)
 
-/** Fill each empty server-required key that has a schema default; same object if none. */
+/**
+ * Fill each absent server-required key that has a schema default; same object if none.
+ * Only absent keys: a saved "" is the user's value, and rewriting it would unsave the canvas.
+ */
 export const withRequiredDefaults = (
   config: Record<string, unknown>,
   schema: WorkflowStepSchema | undefined
@@ -272,9 +275,9 @@ export const withRequiredDefaults = (
   let next = config
   for (const key of schema?.required ?? []) {
     const fallback = schema?.properties?.[key]?.default
-    if (fallback === undefined || !isEmptyConfigValue(config[key])) continue
+    if (fallback === undefined || config[key] !== undefined) continue
     if (next === config) next = { ...config }
-    next[key] = fallback
+    next[key] = structuredClone(fallback)
   }
   return next
 }

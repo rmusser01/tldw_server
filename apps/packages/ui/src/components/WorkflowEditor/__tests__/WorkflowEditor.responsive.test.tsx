@@ -252,11 +252,19 @@ describe("WorkflowEditor points errors at their step", () => {
       await user.keyboard("{Enter}")
     }
     expect(await screen.findByText("Log: Message is required")).toBeInTheDocument()
+    expect(button).toHaveAttribute("aria-expanded", "true")
+    const show = screen.getByRole("button", { name: 'Show step "Log"' })
+    expect(show).toHaveTextContent(/^Show step$/)
+    // The list sits right after its trigger, so Tab reaches it before Save.
+    expect(show.compareDocumentPosition(screen.getByRole("button", { name: "Save" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
-    await user.click(screen.getByRole("button", { name: "Show step" }))
+    await user.click(show)
     expect(useWorkflowEditorStore.getState().selectedNodeIds).toEqual(["n1"])
     expect(useWorkflowEditorStore.getState().sidebarPanel).toBe("config")
     expect(screen.getByText("Workflow panels")).toBeInTheDocument()
+    // The list leaves after antd's close animation, which jsdom ends at its deadline.
+    await waitFor(() => expect(screen.queryByText("Log: Message is required")).toBeNull(), { timeout: 3000 })
+    expect(button).toHaveAttribute("aria-expanded", "false")
   })
 
   it("offers to show the step a failed save names", async () => {
@@ -274,5 +282,8 @@ describe("WorkflowEditor points errors at their step", () => {
     fireEvent.click(show)
     expect(useWorkflowEditorStore.getState().selectedNodeIds).toEqual(["n1"])
     expect(useWorkflowEditorStore.getState().sidebarPanel).toBe("config")
+    // Selecting the step is not an edit: the error and its button stay.
+    expect(show).toBeInTheDocument()
+    expect(show.closest('[role="alert"]')).toHaveTextContent('Invalid config for step "Log"')
   })
 })

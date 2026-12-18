@@ -124,6 +124,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
   const hasUnsavedChanges = isDirty || nameChanged
   const [isMobilePanelsOpen, setIsMobilePanelsOpen] = useState(false)
   const [isOpenPickerVisible, setIsOpenPickerVisible] = useState(false)
+  const [isIssueListOpen, setIsIssueListOpen] = useState(false)
   const [selectedWorkflow, setSelectedWorkflow] = useState<number | undefined>()
 
   useEffect(() => {
@@ -433,53 +434,69 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
 
         {/* Validation status */}
         {(errorCount > 0 || warningCount > 0) && (
-          <Popover
-            trigger="click"
-            placement="bottomRight"
-            content={
-              <ul className="max-w-xs space-y-1">
-                {issues.map((issue) => (
-                  <li key={issue.id} className="flex items-start gap-1 text-xs">
+          // Its own container, so the list is inserted right after the trigger.
+          <span className="inline-flex">
+            <Popover
+              trigger="click"
+              placement="bottomRight"
+              open={isIssueListOpen}
+              onOpenChange={setIsIssueListOpen}
+              destroyOnHidden
+              // Next to its trigger, so the list follows it in tab order.
+              getPopupContainer={(trigger) => trigger.parentElement ?? document.body}
+              content={
+                <ul className="max-w-xs space-y-1">
+                  {issues.map((issue) => {
+                    const node = nodes.find((n) => n.id === issue.nodeId)
+                    return (
+                      <li key={issue.id} className="flex items-start gap-1 text-xs">
+                        <AlertCircle
+                          className={`w-3 h-3 shrink-0 mt-0.5 ${
+                            issue.severity === "error" ? "text-danger" : "text-warn"
+                          }`}
+                        />
+                        <span className="flex-1">{issue.message}</span>
+                        {node && (
+                          <Button
+                            type="link"
+                            size="small"
+                            className="h-auto p-0"
+                            aria-label={`Show step "${node.data.label}"`}
+                            onClick={() => {
+                              setIsIssueListOpen(false)
+                              focusStep(node.id)
+                            }}
+                          >
+                            Show step
+                          </Button>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              }
+            >
+              <Badge
+                count={errorCount || warningCount}
+                color={errorCount > 0 ? "red" : "orange"}
+                size="small"
+              >
+                <Button
+                  type="text"
+                  size="small"
+                  aria-label={validationIssuesAriaLabel}
+                  aria-expanded={isIssueListOpen}
+                  icon={
                     <AlertCircle
-                      className={`w-3 h-3 shrink-0 mt-0.5 ${
-                        issue.severity === "error" ? "text-danger" : "text-warn"
+                      className={`w-4 h-4 ${
+                        errorCount > 0 ? "text-danger" : "text-warn"
                       }`}
                     />
-                    <span className="flex-1">{issue.message}</span>
-                    {issue.nodeId && (
-                      <Button
-                        type="link"
-                        size="small"
-                        className="h-auto p-0"
-                        onClick={() => focusStep(issue.nodeId!)}
-                      >
-                        Show step
-                      </Button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            }
-          >
-            <Badge
-              count={errorCount || warningCount}
-              color={errorCount > 0 ? "red" : "orange"}
-              size="small"
-            >
-              <Button
-                type="text"
-                size="small"
-                aria-label={validationIssuesAriaLabel}
-                icon={
-                  <AlertCircle
-                    className={`w-4 h-4 ${
-                      errorCount > 0 ? "text-danger" : "text-warn"
-                    }`}
-                  />
-                }
-              />
-            </Badge>
-          </Popover>
+                  }
+                />
+              </Badge>
+            </Popover>
+          </span>
         )}
 
         {/* Save button */}

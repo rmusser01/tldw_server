@@ -410,12 +410,9 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
           if (!step?.name) continue
           schemas[step.name] = step.schema || {}
         }
-        set((state) => ({
-          stepRegistry: registry,
-          stepSchemas: schemas,
-          stepTypesStatus: "ready",
+        set((state) => {
           // Nodes added before the schemas arrived get their required defaults now.
-          nodes: state.nodes.map((node) => {
+          const nodes = state.nodes.map((node) => {
             const config = withRequiredDefaults(
               node.data.config,
               schemas[node.data.stepType]
@@ -424,7 +421,15 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
               ? node
               : { ...node, data: { ...node.data, config } }
           })
-        }))
+          return {
+            stepRegistry: registry,
+            stepSchemas: schemas,
+            stepTypesStatus: "ready",
+            nodes: nodes.some((node, index) => node !== state.nodes[index])
+              ? nodes
+              : state.nodes
+          }
+        })
       } catch (error) {
         console.warn("Failed to load workflow step types", error)
         set({

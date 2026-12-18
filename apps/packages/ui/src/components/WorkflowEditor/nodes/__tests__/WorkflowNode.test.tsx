@@ -51,7 +51,7 @@ describe("WorkflowNode type badge", () => {
 })
 
 describe("WorkflowNode errors", () => {
-  it("rings a node with an error issue and shows the message", () => {
+  it("rings a node with an error issue and shows the message without its name", () => {
     const { container } = renderNode(
       { label: "Log", stepType: "log" },
       {
@@ -64,7 +64,9 @@ describe("WorkflowNode errors", () => {
       }
     )
     expect(container.querySelector(".ring-danger")).not.toBeNull()
-    expect(screen.getByText("Log: Message is required")).toBeInTheDocument()
+    // The node's title already names the step.
+    expect(screen.getByText("Message is required")).toBeInTheDocument()
+    expect(screen.queryByText("Log: Message is required")).toBeNull()
   })
 
   it("rings a node that a failed save named", () => {

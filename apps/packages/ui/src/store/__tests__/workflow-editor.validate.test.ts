@@ -151,6 +151,17 @@ describe("workflow editor required config fields", () => {
     const delay = useWorkflowEditorStore.getState().nodes.find((n) => n.id === id)!
     expect(delay.data.config.milliseconds).toBe(1000)
   })
+
+  it("keeps the same nodes when the step types fill nothing", async () => {
+    const nodes = useWorkflowEditorStore.getState().nodes
+    vi.mocked(getWorkflowStepTypes).mockResolvedValue([
+      { name: "delay", description: "Pause", schema: DELAY_SCHEMA }
+    ])
+
+    await useWorkflowEditorStore.getState().loadStepTypes()
+
+    expect(useWorkflowEditorStore.getState().nodes).toBe(nodes)
+  })
 })
 
 describe("workflow editor selectNode", () => {
