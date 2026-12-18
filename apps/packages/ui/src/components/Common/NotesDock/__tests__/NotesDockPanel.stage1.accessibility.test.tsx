@@ -1,5 +1,5 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { NotesDockPanel } from "../NotesDockPanel"
 import type { ServicePromptSnapshot } from "@/services/service-prompts"
@@ -205,6 +205,47 @@ describe("NotesDockPanel stage 1 accessibility", () => {
     expect(body).toHaveValue(`See [[id:${chosen}]]`)
   })
 
+  it("cancels a pending title search before Escape reaches the dock", async () => {
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    mockBgRequest.mockImplementation(async ({ path }) => {
+      if (!String(path).includes("title_only=true")) return { items: [] }
+      await pending
+      return { items: [{ id: 77, title: "Launch plan" }] }
+    })
+    render(<NotesDockPanel />)
+    const body = screen.getByRole("textbox", { name: "Note content" })
+    body.focus()
+    fireEvent.change(body, { target: { value: "See [[Lau" } })
+    await waitFor(() => expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: expect.stringContaining("title_only=true")
+    })))
+    const unhandled = fireEvent.keyDown(body, { key: "Escape" })
+    await act(async () => {
+      finish()
+      await pending
+    })
+    expect(unhandled).toBe(false)
+    expect(body).toHaveFocus()
+    expect(body).toHaveValue("See [[Lau")
+    expect(body).not.toHaveAttribute("aria-controls")
+    expect(screen.queryByRole("dialog", { name: "Unsaved notes" })).not.toBeInTheDocument()
+    fireEvent.keyDown(body, { key: "Escape" })
+    expect(await screen.findByRole("dialog", { name: "Unsaved notes" })).toBeInTheDocument()
+  })
+
+  it("lets Escape reach the dock once a title search finishes without matches", async () => {
+    render(<NotesDockPanel />)
+    const body = screen.getByRole("textbox", { name: "Note content" })
+    body.focus()
+    fireEvent.change(body, { target: { value: "See [[Missing" } })
+    await waitFor(() => expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: expect.stringContaining("title_only=true")
+    })))
+    fireEvent.keyDown(body, { key: "Escape" })
+    expect(await screen.findByRole("dialog", { name: "Unsaved notes" })).toBeInTheDocument()
+  })
+
   it("keeps modified and IME keys out of link selection and dismisses only the suggestions", async () => {
     mockBgRequest.mockImplementation(async ({ path }) =>
       String(path).includes("title_only=true")
@@ -223,8 +264,8 @@ describe("NotesDockPanel stage 1 accessibility", () => {
       expect(body).toHaveAttribute("aria-activedescendant", plan.id)
       expect(body).toHaveValue("See [[Lau")
     }
-    for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
-      fireEvent.keyDown(body, { key: "Escape", ...flags })
+    for (const flags of [{ isComposing: true }, { keyCode: 229 }, { shiftKey: true }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      expect(fireEvent.keyDown(body, { key: "Escape", ...flags })).toBe(true)
       expect(body).toHaveFocus()
       expect(plan).toBeInTheDocument()
       expect(screen.queryByRole("dialog", { name: "Unsaved notes" })).not.toBeInTheDocument()

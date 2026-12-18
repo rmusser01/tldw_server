@@ -41,7 +41,7 @@ import TaskActivityNotice from "@/components/Notes/TaskActivityNotice"
 import { NotesConflictDiffModal } from "@/components/Notes/NotesConflictDiffModal"
 import { WikilinkSuggestionList } from "@/components/Notes/WikilinkSuggestionList"
 import { getActiveWikilinkQuery, getWikilinkSuggestions, insertWikilinkAtCursor, type WikilinkCandidate } from "@/components/Notes/wikilinks"
-import { handleSuggestionKey, isComposerComposing, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
+import { handleSuggestionKey, hasSuggestionModifier, isComposerComposing, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
 import { fetchNoteDetailSummary, searchNotesByTitle } from "@/services/notes-workspace"
 import { toggleChecklistItemMarker } from "@/components/Notes/task-markdown"
 import {
@@ -936,7 +936,7 @@ export const NotesDockPanel: React.FC = () => {
   const contentTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [editorCursor, setEditorCursor] = useState<number | null>(null)
   const [dismissedLinkKey, setDismissedLinkKey] = useState<string | null>(null)
-  const [linkMatches, setLinkMatches] = useState<WikilinkCandidate[]>([])
+  const [linkMatches, setLinkMatches] = useState<WikilinkCandidate[] | null>(null)
   const typedLink = activeNote && editorCursor != null && !editorDisabled
     ? getActiveWikilinkQuery(activeNote.content, editorCursor)
     : null
@@ -946,28 +946,40 @@ export const NotesDockPanel: React.FC = () => {
   const linkScope = activeNote?.requestScope
   if (dismissedLinkKey !== null && dismissedLinkKey !== linkKey) setDismissedLinkKey(null)
   useEffect(() => {
-    if (!linkQuery) { setLinkMatches([]); return }
+    // While the lookup is pending, Escape belongs to the picker. An empty result releases it.
+    setLinkMatches(null)
+    if (!linkQuery) return
     let cancelled = false
+    let operation: DockOperation | null = null
     const timer = window.setTimeout(async () => {
-      const operation = captureDockOperation(undefined, false, linkScope)
-      if (!operation) return
+      operation = captureDockOperation(undefined, false, linkScope)
+      let results: WikilinkCandidate[] = []
       try {
+        if (!operation) return
         const snapshot = await operation.ready
         const matches = await searchNotesByTitle(linkQuery, 20, dockRequestOptions(snapshot))
-        if (!cancelled && operation.isCurrent()) setLinkMatches(matches)
+        if (operation.isCurrent()) results = matches
       } catch {
         // Suggestions are optional; typing goes on without them.
-      } finally { operation.release() }
+      } finally {
+        operation?.release()
+        if (!cancelled) setLinkMatches(results)
+      }
     }, 200)
-    return () => { cancelled = true; window.clearTimeout(timer) }
-  }, [captureDockOperation, linkQuery, linkScope])
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+      operation?.release()
+    }
+  }, [captureDockOperation, linkKey, linkQuery, linkScope])
+  const linkPending = linkQuery ? linkMatches === null : loadingList
   const linkSuggestions = activeLink ? getWikilinkSuggestions(
-    linkQuery ? linkMatches : notesList.map(({ note }) => ({ id: String(note.id), title: String(note.title || "") })),
+    linkQuery ? linkMatches ?? [] : notesList.map(({ note }) => ({ id: String(note.id), title: String(note.title || "") })),
     linkQuery,
     activeNote?.id == null ? null : String(activeNote.id)
   ) : []
   const [linkIndex, setLinkIndex] = useSuggestionSelection(
-    linkSuggestions, activeLink ? linkKey : null, { loading: !linkQuery && loadingList }
+    linkSuggestions, activeLink ? linkKey : null, { loading: linkPending }
   )
   const linkCombobox = useComposerCombobox({
     open: linkSuggestions.length > 0,
@@ -985,7 +997,7 @@ export const NotesDockPanel: React.FC = () => {
     })
   }
   const handleContentKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (!linkSuggestions.length || event.defaultPrevented || isComposerComposing(event)) return
+    if (!activeLink || (!linkSuggestions.length && !linkPending) || event.defaultPrevented || isComposerComposing(event)) return
     handleSuggestionKey(event, {
       items: linkSuggestions,
       activeIndex: linkIndex,
@@ -1131,7 +1143,7 @@ export const NotesDockPanel: React.FC = () => {
       role="dialog"
       aria-label={t("option:notesDock.title", "Quick note")}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && !unsavedModalOpen && !event.defaultPrevented && !isComposerComposing(event)) {
+        if (event.key === "Escape" && !unsavedModalOpen && !event.defaultPrevented && !isComposerComposing(event) && !hasSuggestionModifier(event)) {
           event.stopPropagation()
           handleRequestClose()
         }

@@ -153,7 +153,7 @@ for (const mode of ['Markdown', 'Rich']) {
   });
 }
 
-test('Quick note distinguishes a duplicate beyond the wikilink menu', async ({ page }) => {
+test('Quick note cancels a pending search and distinguishes a duplicate beyond the wikilink menu', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await setup(page);
   await page.route('**/openapi.json', route => route.fulfill({ json: {
@@ -167,18 +167,38 @@ test('Quick note distinguishes a duplicate beyond the wikilink menu', async ({ p
     ...Array.from({ length: 7 }, (_, i) => ({ id: String(i + 1), title: `Launch task ${i}` })),
     { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', title: 'Launch plan' },
   ];
-  await page.route('**/api/v1/notes/search/**', route =>
-    route.request().url().includes('title_only=true')
-      ? route.fulfill({ json: { items, total: items.length } })
-      : route.fallback()
-  );
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/v1/notes/search/**', async route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('title_only') !== 'true') return route.fallback();
+    if (params.get('query') === 'Lau') await pending;
+    await route.fulfill({ json: { items, total: items.length } });
+  });
   await page.goto('/chat', { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'Quick note', exact: true }).click();
   const dock = page.getByRole('dialog', { name: 'Quick note' });
   await dock.getByRole('button', { name: 'New note' }).click();
   const editor = dock.getByRole('textbox', { name: 'Note content' });
-  await editor.pressSequentially('See [[Launch');
+  const lookup = page.waitForRequest(request => {
+    const params = new URL(request.url()).searchParams;
+    return params.get('title_only') === 'true' && params.get('query') === 'Lau';
+  });
+  try {
+    await editor.pressSequentially('See [[Lau');
+    await lookup;
+    await editor.press('Escape');
+  } finally {
+    release();
+  }
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue('See [[Lau');
+  await expect(page.getByRole('dialog', { name: 'Unsaved notes' })).toHaveCount(0);
+  await page.keyboard.type('nch');
   await expect(dock.getByRole('option')).toHaveCount(8);
+  await editor.press('Shift+Escape');
+  await expect(editor).toBeFocused();
+  await expect(page.getByRole('dialog', { name: 'Unsaved notes' })).toHaveCount(0);
   await expect(dock.getByRole('option', { selected: true })).toHaveAccessibleName(`Launch plan (${chosenId})`);
   await editor.press('Enter');
   await expect(editor).toHaveValue(`See [[id:${chosenId}]]`);
