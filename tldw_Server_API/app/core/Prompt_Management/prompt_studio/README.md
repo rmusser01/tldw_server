@@ -246,6 +246,16 @@ signature = {
 
 ### Test Case Management
 
+`PROMPT_STUDIO_MAX_TEST_CASES` limits active cases per project. Bulk creation
+and generation commit together or return an error. JSON and CSV imports instead
+commit each accepted row. The HTTP response reports `imported`, `errors` and
+`total_test_cases`. Duplicate, invalid and over-limit rows appear in `errors`
+with a zero-based JSON index or a CSV row number that includes the header.
+A storage failure stops the import. HTTP 500 `detail` includes the confirmed
+`imported` count, earlier `errors` and `stopped_at` (the interrupted position or
+`total_test_cases` for a failed final count). Check the interrupted row before
+retrying if its commit could not be confirmed.
+
 ```python
 # Import from CSV
 from prompt_studio.test_case_io import TestCaseIO
