@@ -46,7 +46,9 @@ def test_backend_structured_fallback():
     backend = DummyBackend()
     res = backend.ocr_image_structured(b"bytes", output_format="markdown")
     assert res.text == "hello"
-    assert res.format == "markdown"
+    assert res.format == "text"
+    assert res.meta["output_format"] == "markdown"
+    assert any("markdown" in warning.lower() for warning in res.warnings)
 
 
 def test_hunyuan_json_parse_builds_blocks():

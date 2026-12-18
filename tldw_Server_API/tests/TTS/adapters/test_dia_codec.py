@@ -108,7 +108,8 @@ async def test_waveform_uses_the_generated_codebooks(runtime, stream, format_):
         if stream:
             chunks = [chunk async for chunk in response.audio_stream]
             if format_ == AudioFormat.PCM:
-                assert len(chunks) == 2
+                # The half-second block of 22,050 samples crosses the 16,384-sample writer limit.
+                assert [len(chunk) for chunk in chunks] == [32768, 11332, 19900]
             data = b"".join(chunks)
         else:
             data = response.audio_data

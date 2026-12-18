@@ -30,6 +30,7 @@ from ..tts_exceptions import (
     TTSVoiceCloningError,
 )
 from ..utils import hold_tts_engine, parse_bool, tts_model_load_lock
+from ..waveform_streamer import run_writer_io, stream_audio_chunks
 
 #
 # Local Imports
@@ -428,11 +429,10 @@ class IndexTTS2Adapter(TTSAdapter):
                 chunk = await asyncio.shield(pending)
                 if chunk is sentinel:
                     break
-                data = self._convert_stream_chunk(chunk, normalizer, writer, stream_sample_rate)
-                if data:
+                pcm = await run_writer_io(self._convert_stream_chunk, chunk, normalizer, stream_sample_rate)
+                async for data in stream_audio_chunks(writer, pcm):
                     yield data
-            final_bytes = writer.write_chunk(finalize=True)
-            if final_bytes:
+            async for final_bytes in stream_audio_chunks(writer, finalize=True):
                 yield final_bytes
         except (TTSValidationError, TTSVoiceCloningError):
             raise
@@ -452,12 +452,11 @@ class IndexTTS2Adapter(TTSAdapter):
         self,
         chunk: Any,
         normalizer: AudioNormalizer,
-        writer: StreamingAudioWriter,
         target_sample_rate: int,
-    ) -> bytes:
-        """Convert a raw IndexTTS2 tensor chunk into encoded bytes."""
+    ) -> np.ndarray | None:
+        """Convert a raw IndexTTS2 tensor chunk into PCM samples."""
         if chunk is None:
-            return b""
+            return None
 
         try:
             np_chunk = chunk.detach().cpu().numpy() if hasattr(chunk, "detach") else np.asarray(chunk)
@@ -466,11 +465,11 @@ class IndexTTS2Adapter(TTSAdapter):
                 "IndexTTS2 streaming chunk conversion error; exception_type={}",
                 _safe_exception_label(exc),
             )
-            return b""
+            return None
 
-        np_chunk = np.squeeze(np_chunk)
+        np_chunk = np.atleast_1d(np.squeeze(np_chunk))
         if np_chunk.size == 0:
-            return b""
+            return None
 
         audio_float = np_chunk.astype(np.float32) / 32767.0
 
@@ -509,7 +508,7 @@ class IndexTTS2Adapter(TTSAdapter):
                     target_sample_rate = self.STREAM_SAMPLE_RATE
 
         audio_int16 = normalizer.normalize(audio_float, target_dtype=np.int16)
-        return writer.write_chunk(audio_int16)
+        return audio_int16
 
     def _build_infer_kwargs(
         self,
