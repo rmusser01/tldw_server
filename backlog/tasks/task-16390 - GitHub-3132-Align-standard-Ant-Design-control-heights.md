@@ -1,7 +1,7 @@
 ---
 id: TASK-16390
 title: 'GitHub #3132: Align standard Ant Design control heights'
-status: In Progress
+status: Done
 labels:
 - frontend
 - design-system
@@ -27,6 +27,7 @@ N25 sets the standard control heights. Both frontend shells consume buildAntdThe
 Issue: https://github.com/rmusser01/tldw_server/issues/3132. Verified 227 theme tests. Chromium measured real Ant Design Button, Input, and Select controls at 28/32/40 px in standard layouts, with compact dimensions identical to dev in light and dark modes. Scoped ESLint reported zero findings. Shared UI typecheck exactly matched the 12 pre-existing dev diagnostics. Bandit cannot scan TypeScript; this change contains no Python. The existing issue records the control scale.
 Draft PR: https://github.com/rmusser01/tldw_server/pull/4229.
 Rebased #4229 onto fefbdfe348. Renumbered from TASK-16013 because dev uses that ID for another task. New ID TASK-16390. Reviewed the Ant Design control height mapping and accessibility checks. 146 tests and scoped ESLint passed. No Python code changed.
+Confirmed PR #4229 merged into dev at ebb322ac6c0. Checked the compact exception and default controlHeightSM. From apps/packages/ui, ./node_modules/.bin/vitest run antd-theme.accessibility passed 153 tests as part of the 485-test #3132 rerun. ADR required: no. Retains the existing theme density contract.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
