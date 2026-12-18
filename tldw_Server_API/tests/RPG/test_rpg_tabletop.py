@@ -82,3 +82,50 @@ def test_board_constraints_and_continuation(board):
     next_session = gm.create_session(session.campaign_id, "Sea", "fate", "next",
                                      continue_from=(sid, session.current_snapshot_version))
     assert gm.get_snapshot(next_session.id).snapshot.board == scene
+
+
+@pytest.mark.parametrize("archive", ["campaign", "session"])
+def test_archived_tables_replay_but_refuse_new_events(board, archive: str) -> None:
+    """Archiving does not move the cursor, so an open host tab still has the old sequence."""
+    gm, _, sid, scene = board
+    event = {"event_type": "board.set", "event_payload": scene}
+    receipt = gm.record_events(sid, [event], "user", 3, "board")
+    session = gm.repo.get_session(1, sid)
+    if archive == "session":
+        gm.update_session(sid, status="archived", expected_version=session.version, idempotency_key="archive")
+    else:
+        campaign = gm.repo.get_campaign(1, session.campaign_id)
+        gm.update_campaign(campaign.id, status="archived", expected_version=campaign.version, idempotency_key="archive")
+    replay = gm.record_events(sid, [event], "user", 3, "board")
+    assert replay.committed_events == receipt.committed_events
+    message = {"event_type": "table.message", "event_payload": {"message_id": "1", "actor_id": "GM", "text": "Hi"}}
+    with pytest.raises(RPGConflictError, match="inactive_session"):
+        gm.record_events(sid, [message], "user", 4, "later")
+    with pytest.raises(RPGConflictError, match="inactive_session"):
+        gm.record_events(sid, [event], "user", 4, "edit")
+    with pytest.raises(RPGConflictError, match="inactive_session"):
+        gm.record_events(sid, [{"event_type": "quest.upserted", "event_payload": {"quest_id": "quest"}}],
+                         "model", 4, "proposal")
+    assert gm.repo.get_session(1, sid).last_event_sequence == 4
+
+
+def test_move_retry_survives_turn_change_but_not_revocation(board) -> None:
+    """A lost acknowledgement must not turn a completed move into a new move."""
+    gm, party, sid, scene = board
+    gm.record_events(sid, [
+        {"event_type": "board.set", "event_payload": scene},
+        {"event_type": "encounter.started", "event_payload": {"encounter_id": "reef", "order": ["pilot", "guide"]}},
+    ], "user", 3, "start")
+    receipt = party.move(sid, 2, "bay", "pilot", 3, 1, 5, "move")
+    gm.record_events(sid, [{"event_type": "encounter.advanced", "event_payload": {"encounter_id": "reef"}}],
+                     "user", 6, "next")
+    assert party.view(sid, 2)["current"] == "guide"
+    assert party.move(sid, 2, "bay", "pilot", 3, 1, 5, "move") == receipt
+    with pytest.raises(RPGConflictError):
+        party.move(sid, 2, "bay", "pilot", 2, 1, 5, "move")
+    with pytest.raises(RPGNotFoundError):
+        party.move(sid, 2, "bay", "pilot", 2, 1, 7, "other")
+    assert gm.repo.get_session(1, sid).last_event_sequence == 7
+    party.grant(sid, 2, "revoke", [], party.roster(sid)["version"], "remove")
+    with pytest.raises(RPGNotFoundError):
+        party.move(sid, 2, "bay", "pilot", 3, 1, 5, "move")

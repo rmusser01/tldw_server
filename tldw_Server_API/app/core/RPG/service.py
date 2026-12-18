@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -310,6 +311,7 @@ class RPGService:
         *,
         chat_reply: tuple[str, str] | None = None,
         participant_id: int | None = None,
+        validate_new: Callable[[RPGSnapshotState], None] | None = None,
     ) -> RecordEventsResult:
         self._require_idempotency_key(idempotency_key)
         if not events:
@@ -396,6 +398,7 @@ class RPGService:
             idempotency_key=idempotency_key,
             request_hash=request_hash,
             proposal_id=None,
+            validate_new=validate_new,
         )
 
     def apply_proposal(
@@ -802,6 +805,7 @@ class RPGService:
         request_hash: str,
         proposal_id: int | None,
         proposal_review_notes: str | None = None,
+        validate_new: Callable[[RPGSnapshotState], None] | None = None,
     ) -> RecordEventsResult:
         current = self.repo.get_latest_snapshot(
             owner_user_id=self.owner_user_id,
@@ -809,7 +813,10 @@ class RPGService:
         )
 
         def next_snapshot() -> dict[str, Any]:
-            return asdict(reduce_events(RPGSnapshotState(**current.snapshot_json), normalized))
+            state = RPGSnapshotState(**current.snapshot_json)
+            if validate_new is not None:
+                validate_new(state)
+            return asdict(reduce_events(state, normalized))
 
         committed = self.repo.commit_events_and_snapshot(
             owner_user_id=self.owner_user_id,

@@ -5,6 +5,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from tldw_Server_API.app.core.RPG.errors import RPGNotFoundError, RPGValidationError
 from tldw_Server_API.app.core.RPG.events import canonical_request_hash
+from tldw_Server_API.app.core.RPG.models import RPGSnapshotState
 from tldw_Server_API.app.core.RPG.service import RPGService
 
 
@@ -101,17 +102,22 @@ class PartyService:
             member = self._member(sid, uid)
             if member["role"] != "player" or actor_id not in member["actor_ids"]:
                 raise RPGNotFoundError("shared_session_unavailable")
-            state = self.gm.get_snapshot(sid).snapshot
-            if (
-                state.board.get("board_id") != board_id
-                or not any(t["actor_id"] == actor_id and not t["hidden"] for t in state.board["tokens"])
-                or (state.encounter.get("active") and state.encounter["current"] != actor_id)
-            ):
-                raise RPGNotFoundError("shared_session_unavailable")
+
+            def check_move(state: RPGSnapshotState) -> None:
+                """Check mutable board rules only after the repository rules out replay."""
+                if (
+                    state.board.get("board_id") != board_id
+                    or not any(t["actor_id"] == actor_id and not t["hidden"] for t in state.board["tokens"])
+                    or (state.encounter.get("active") and state.encounter["current"] != actor_id)
+                ):
+                    raise RPGNotFoundError("shared_session_unavailable")
+
             if not key.strip():
                 raise RPGValidationError("idempotency_key_required")
             event = {"event_type": "board.moved", "event_payload": {
                 "board_id": board_id, "actor_id": actor_id, "x": x, "y": y,
             }}
-            result = self.gm.record_events(sid, [event], "user", sequence, f"move:{uid}:{key}", participant_id=uid)
+            result = self.gm.record_events(
+                sid, [event], "user", sequence, f"move:{uid}:{key}", participant_id=uid, validate_new=check_move,
+            )
             return {"sequence_number": result.committed_events[0].sequence_number}

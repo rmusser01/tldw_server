@@ -687,7 +687,7 @@ class RPGRepository:
                 proposal_id = int(self._from_json(self._row_value(replay, "response_json"))["proposal_id"])
                 return self._get_proposal_with_conn(conn, owner_user_id, proposal_id)
 
-            session = self._get_session_with_conn(conn, owner_user_id, session_id)
+            session = self._active_session(conn, owner_user_id, session_id)
             if session.last_event_sequence != base_event_sequence:
                 raise RPGConflictError("stale_event_sequence")
             if session.current_snapshot_version != base_snapshot_version:
@@ -1145,11 +1145,13 @@ class RPGRepository:
                 cursor = conn.execute(
                     """
                     UPDATE rpg_sessions
-                    SET last_event_sequence = MAX(last_event_sequence, ?), current_snapshot_version = ?,
+                    SET last_event_sequence = CASE WHEN last_event_sequence < ? THEN ? ELSE last_event_sequence END,
+                        current_snapshot_version = ?,
                         version = version + 1, updated_at = ?
                     WHERE id = ? AND owner_user_id = ? AND current_snapshot_version = ?
                     """,
-                    (last_sequence, next_version, now, session_id, owner_user_id, session.current_snapshot_version),
+                    (last_sequence, last_sequence, next_version, now, session_id, owner_user_id,
+                     session.current_snapshot_version),
                 )
                 if cursor.rowcount != 1:
                     raise RPGConflictError("stale_session_cursor")
@@ -1269,7 +1271,7 @@ class RPGRepository:
                 if not isinstance(response, dict):
                     raise RPGError("invalid_roll_receipt")
                 return response
-            session = self._get_session_with_conn(conn, owner_user_id, session_id)
+            session = self._active_session(conn, owner_user_id, session_id)
             if session.last_event_sequence != expected_sequence:
                 raise RPGConflictError("stale_event_sequence")
             result = resolve(session)
@@ -1320,7 +1322,7 @@ class RPGRepository:
                         replayed=True,
                     )
 
-                session = self._get_session_with_conn(conn, owner_user_id, session_id)
+                session = self._active_session(conn, owner_user_id, session_id)
                 if session.last_event_sequence != expected_last_event_sequence:
                     raise RPGConflictError("stale_event_sequence")
                 if session.current_snapshot_version != base_snapshot_version:
@@ -1570,6 +1572,32 @@ class RPGRepository:
         if row is None:
             raise RPGNotFoundError("rpg_campaign_not_found")
         return self._campaign_from_row(row)
+
+    def _lock_gameplay_session(self, conn: Any, owner_user_id: int, session_id: int) -> tuple[RPGSession, str]:
+        """Lock campaign before session, matching party_write, until the transaction ends."""
+        postgres = self.db.backend_type == BackendType.POSTGRESQL
+        campaign_sql = """
+            SELECT status FROM rpg_campaigns
+            WHERE owner_user_id = ? AND id = (
+                SELECT campaign_id FROM rpg_sessions WHERE id = ? AND owner_user_id = ?
+            )
+        """
+        session_sql = "SELECT * FROM rpg_sessions WHERE id = ? AND owner_user_id = ?"
+        if postgres:
+            campaign_sql += " FOR SHARE"
+            session_sql += " FOR UPDATE"
+        campaign = conn.execute(campaign_sql, (owner_user_id, session_id, owner_user_id)).fetchone()
+        session = conn.execute(session_sql, (session_id, owner_user_id)).fetchone()
+        if campaign is None or session is None:
+            raise RPGNotFoundError("rpg_session_not_found")
+        return self._session_from_row(session), str(self._row_value(campaign, "status"))
+
+    def _active_session(self, conn: Any, owner_user_id: int, session_id: int) -> RPGSession:
+        """Admit new gameplay only while both records are active. Receipts survive archival."""
+        session, campaign_status = self._lock_gameplay_session(conn, owner_user_id, session_id)
+        if campaign_status != "active" or session.status != "active":
+            raise RPGConflictError("inactive_session")
+        return session
 
     def _get_session_with_conn(self, conn: Any, owner_user_id: int, session_id: int) -> RPGSession:
         row = conn.execute(

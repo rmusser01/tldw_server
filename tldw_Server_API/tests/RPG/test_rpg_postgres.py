@@ -87,6 +87,10 @@ def test_postgres_party_actions_and_continuation(
             campaign.id, "Dawn", "fate", "next", continue_from=(sid, session.current_snapshot_version)
         )
         assert gm.get_snapshot(second.id).snapshot.board["tokens"][0]["x"] == 1
+        rebuilt = gm.rebuild_snapshot(second.id, idempotency_key="repair")
+        assert rebuilt.snapshot.snapshot_json["board"]["tokens"][0]["x"] == 1
+        assert rebuilt.snapshot.last_event_sequence == 0
+        assert gm.rebuild_snapshot(second.id, idempotency_key="repair").replayed
         with pytest.raises(RPGNotFoundError):
             party.view(second.id, 2)
         party.grant(sid, 2, "revoke", [], party.roster(sid)["version"], "revoke")
