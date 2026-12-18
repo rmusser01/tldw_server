@@ -98,26 +98,30 @@ export const SharedWorkspaceChatPane: React.FC<
     messageId: string
     top: number
   } | null>(null)
-  // Newest-K render window (WP-07): grows downward in steps of K on "Show
-  // older messages"; new messages keep arriving inside the newest window
-  // without growing it (the window slides up once the transcript exceeds the
-  // limit).
   const [renderWindowLimit, setRenderWindowLimit] = React.useState(
     SHARED_WORKSPACE_CHAT_RENDER_WINDOW
   )
-  const visibleMessageCount = Math.min(
-    state.messages.length,
-    renderWindowLimit
-  )
-  const transcriptId = useTranscriptSkipTarget(visibleMessageCount > 0)
+  // A reply appends two turns. Keep the reading window contiguous until focus
+  // leaves so neither the active turn nor its next keyboard target is evicted.
+  const [readingStart, setReadingStart] = React.useState<string | null>(null)
+  const hiddenOlderMessageCount = React.useMemo(() => {
+    const start = Math.max(0, state.messages.length - renderWindowLimit)
+    if (!readingStart || !start) return start
+    const pinned = state.messages.findIndex(message => message.message_id === readingStart)
+    return pinned < 0 ? start : Math.min(start, pinned)
+  }, [readingStart, renderWindowLimit, state.messages])
+  const transcriptId = useTranscriptSkipTarget(state.messages.length > 0)
   const visibleMessages = React.useMemo(
-    () => state.messages.slice(state.messages.length - visibleMessageCount),
-    [state.messages, visibleMessageCount]
+    () => state.messages.slice(hiddenOlderMessageCount),
+    [state.messages, hiddenOlderMessageCount]
   )
-  const hiddenOlderMessageCount = Math.max(
-    0,
-    state.messages.length - visibleMessageCount
-  )
+
+  React.useLayoutEffect(() => {
+    if (renderWindowLimit > SHARED_WORKSPACE_CHAT_RENDER_WINDOW) {
+      messagesScrollRef.current?.querySelector<HTMLElement>("[data-message-id]")?.focus()
+    }
+  }, [renderWindowLimit])
+
   const generationDefault = state.bootstrap?.generation_default
 
   React.useEffect(() => {
@@ -424,6 +428,16 @@ export const SharedWorkspaceChatPane: React.FC<
       <div
         ref={messagesScrollRef}
         data-testid="shared-workspace-history-scroll"
+        onFocusCapture={(event) => {
+          if (event.target.closest('[role="log"]')) {
+            setReadingStart(visibleMessages[0]?.message_id ?? null)
+          }
+        }}
+        onBlurCapture={(event) => {
+          if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) {
+            setReadingStart(null)
+          }
+        }}
         className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5"
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">

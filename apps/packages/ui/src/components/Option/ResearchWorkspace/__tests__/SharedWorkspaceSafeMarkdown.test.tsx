@@ -59,6 +59,15 @@ describe("SharedWorkspaceSafeMarkdown", () => {
     expect(screen.getByText("Summary")).toBeVisible()
   })
 
+  it("keeps link focus when a transcript rerenders around an unchanged message", () => {
+    const content = "[Source](https://example.test/)"
+    const { rerender } = render(<SharedWorkspaceSafeMarkdown inChat content={content} />)
+    const link = screen.getByRole("link")
+    link.focus()
+    rerender(<SharedWorkspaceSafeMarkdown inChat content={content} />)
+    expect(link).toHaveFocus()
+  })
+
   it("renders fenced code as inert preformatted text without executable controls or external images", () => {
     render(
       <SharedWorkspaceSafeMarkdown

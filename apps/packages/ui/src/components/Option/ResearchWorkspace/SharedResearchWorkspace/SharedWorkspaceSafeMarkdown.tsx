@@ -22,9 +22,12 @@ export const safeLinkHref = (href: string | undefined): string | undefined => {
   }
 }
 
-export const SharedWorkspaceSafeMarkdown: React.FC<
-  SharedWorkspaceSafeMarkdownProps
-> = ({ compact = false, inChat = false, content }) => {
+// Inline Markdown renderers would otherwise remount a focused link on unrelated chat updates.
+export const SharedWorkspaceSafeMarkdown = React.memo(function SharedWorkspaceSafeMarkdown({
+  compact = false,
+  inChat = false,
+  content
+}: SharedWorkspaceSafeMarkdownProps) {
   const heading = (level: number, children: React.ReactNode) => {
     const depth = inChat ? Math.min(6, level + 3) : Math.max(3, level)
     const Tag = compact ? "strong" : (`h${depth}` as "h3" | "h4" | "h5" | "h6")
@@ -114,4 +117,4 @@ export const SharedWorkspaceSafeMarkdown: React.FC<
       </ReactMarkdown>
     </div>
   )
-}
+})

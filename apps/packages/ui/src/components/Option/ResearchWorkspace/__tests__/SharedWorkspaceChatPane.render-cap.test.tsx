@@ -2,7 +2,7 @@
 // pane caps rendered history to the newest K=200 messages with a client-side
 // "Show older messages" window reveal, alongside the existing server-side
 // "Load older messages" pagination.
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import React from "react"
 import { MemoryRouter } from "react-router-dom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -152,6 +152,50 @@ describe("SharedWorkspaceChatPane rendered-history cap (Stage 3, WP-07)", () => 
     expect(
       document.querySelector('article[data-message-id="sm-599"]')
     ).toBeNull()
+  })
+
+  it.each(["turn", "citation"])("keeps a focused %s and the next turn mounted until focus leaves", (target) => {
+    const messages = buildSharedMessages(1000)
+    messages[800].citations = [{
+      citation_id: "one",
+      source_id: "source",
+      source_title: "Source",
+      locator: {},
+      quote: "Evidence"
+    }]
+    const page = renderPane(buildController(messages))
+    const first = document.querySelector<HTMLElement>('article[data-message-id="sm-800"]')!
+    const focused = target === "turn" ? first : first.querySelector("button")!
+    act(() => focused.focus())
+    const appended = buildSharedMessages(1002).slice(-2)
+    page.rerender(
+      <MemoryRouter>
+        <SharedWorkspaceChatPane
+          controller={buildController([...messages, ...appended], {
+            lastCompletedAssistantMessageId: "sm-1001"
+          })}
+          onPreviewCitation={vi.fn()}
+        />
+      </MemoryRouter>
+    )
+
+    expect(focused).toHaveFocus()
+    expect(document.querySelector('[data-message-id="sm-1001"]')).toBeInTheDocument()
+    act(() => first.focus())
+    fireEvent.keyDown(first, { key: "ArrowDown", altKey: true })
+    expect(document.activeElement).toHaveAttribute("data-message-id", "sm-801")
+    act(() => screen.getByRole("textbox").focus())
+    expect(renderedArticleCount()).toBe(SHARED_WORKSPACE_CHAT_RENDER_WINDOW)
+    expect(first).not.toBeInTheDocument()
+  })
+
+  it("moves focus to the first newly revealed turn when Show older disappears", () => {
+    renderPane(buildController(buildSharedMessages(205)))
+    const show = screen.getByRole("button", { name: /show older messages/i })
+    act(() => show.focus())
+    fireEvent.click(show)
+    expect(show).not.toBeInTheDocument()
+    expect(document.activeElement).toHaveAttribute("data-message-id", "sm-0")
   })
 
   it("keeps the newest messages rendered as new answers arrive", () => {
