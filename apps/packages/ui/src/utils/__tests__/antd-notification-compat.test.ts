@@ -26,6 +26,25 @@ describe("antd notification compatibility helpers", () => {
     expect(info).toHaveBeenCalledWith({ title: code })
   })
 
+  it("maps only recognized error codes without applying action-specific advice to unrelated failures", () => {
+    const title = "server_chat_not_found"
+    const description = "notes_provenance_version_conflict"
+    const copy = common.requestError
+    expect(normalizeNotificationConfig({ title, description }, "error")).toEqual({
+      title: copy.checkChatAvailability, description: copy.reviewSyncCopies
+    })
+    expect(normalizeNotificationConfig({ type: "error", message: "sync_v2_chat_restore_not_supported" }))
+      .toEqual({ type: "error", title: copy.chatRestoreSyncUnavailable })
+    expect(normalizeNotificationConfig({ title, description }, "info")).toEqual({ title, description })
+    expect(normalizeNotificationConfig({ title: "sync_server_origin_materialization_failed" }, "error"))
+      .toEqual({ title: copy.reviewSyncCopies })
+    expect(normalizeNotificationConfig({ title: "chat_settings_device_save_failed" }, "error"))
+      .toEqual({ title: copy.settingsDeviceFailed })
+    for (const text of ["Save failed. Check the server.", "unknown_code", "Try again after rate_limited"]) {
+      expect(normalizeNotificationConfig({ title: text }, "error")).toEqual({ title: text })
+    }
+  })
+
   it("maps deprecated message field to title", () => {
     expect(
       normalizeNotificationConfig({

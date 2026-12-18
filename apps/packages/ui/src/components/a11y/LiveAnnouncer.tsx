@@ -1,4 +1,5 @@
 import React from "react"
+import { toastErrorCopy } from "@/utils/toast-error-copy"
 import type { MessageInstance } from "antd/es/message/interface"
 import { AnnounceContext, type Announce, type AnnouncementPriority } from "@/hooks/useAnnounce"
 
@@ -78,7 +79,8 @@ export function showAnnouncedMessage(
   content: MessageContent,
   announce?: Announce
 ) {
-  message[kind](content)
-  const text = typeof content === "string" ? content : content.content
+  const raw = typeof content === "string" ? content : content.content
+  const text = kind === "error" ? toastErrorCopy(raw) : raw
+  message[kind](typeof content === "string" ? text : { ...content, content: text })
   announce?.(text, kind === "error" ? "assertive" : "polite")
 }

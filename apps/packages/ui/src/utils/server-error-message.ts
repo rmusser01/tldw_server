@@ -1099,6 +1099,23 @@ export const describeChatRetryRefusal = (error: unknown, translate: RequestError
   }
 }
 
+const bareRecoveryByCode = new Map<string, RequestRecovery>([
+  ["notes_provenance_encryption_unsupported", "draftSourceHistoryUnavailable"],
+  ["notes_note_version_conflict", "reviewSyncCopies"],
+  ["notes_provenance_version_conflict", "reviewSyncCopies"],
+  ["notes_organization_version_conflict", "reviewSyncCopies"],
+  ["sync_server_origin_materialization_failed", "reviewSyncCopies"],
+  ["rate_limited", "rateLimited"]
+])
+
+/** A generic sync error alone cannot tell us that a move to Chat Trash succeeded. */
+export const describeBareRequestCode = (code: string, translate: RequestErrorTranslator): string | null => {
+  if (/^chat_settings_[a-z_]+$/.test(code)) return describeConversationSettingsFailure(code, "apply", translate)
+  const recovery = bareRecoveryByCode.get(code) ?? chatLoadRecoveryByCode.get(code) ??
+    (code.startsWith("sync_v2_chat_") ? chatHistoryRecoveryByCode.get(code) : undefined)
+  return recovery ? translateRequestRecovery(recovery, translate) : describeChatRetryRefusal(code, translate)
+}
+
 export const describeMacroRequestError = (
   action: "cancel" | "load",
   error: unknown,

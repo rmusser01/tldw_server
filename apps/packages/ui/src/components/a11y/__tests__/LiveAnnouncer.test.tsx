@@ -1,7 +1,7 @@
 import { StrictMode } from "react"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { LiveAnnouncer, LiveRegion, useAnnounce, useLiveAnnouncement } from "../LiveAnnouncer"
+import { LiveAnnouncer, LiveRegion, showAnnouncedMessage, useAnnounce, useLiveAnnouncement } from "../LiveAnnouncer"
 
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers() })
@@ -61,4 +61,13 @@ it("adds a fresh node when identical feedback replaces a cleared message in one 
   expect(screen.getByText("Link copied")).toBeTruthy()
   act(() => vi.advanceTimersByTime(2000))
   expect(screen.queryByText("Link copied")).toBeNull()
+})
+
+it("uses the same plain error for a keyed static toast and its announcement", () => {
+  const message = { error: vi.fn(), success: vi.fn(), warning: vi.fn() }
+  const announce = vi.fn()
+  const recovery = "Wait a moment and try again."
+  showAnnouncedMessage(message, "error", { key: "export", content: "rate_limited" }, announce)
+  expect(message.error).toHaveBeenCalledWith({ key: "export", content: recovery })
+  expect(announce).toHaveBeenCalledWith(recovery, "assertive")
 })
