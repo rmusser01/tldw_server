@@ -293,8 +293,11 @@ class TestResponseQualityEndpoint:
         assert "metrics" in result
         assert "overall_quality" in result
 
-        # Check that we have some metrics (may not match exact criteria names due to evaluation logic)
-        assert len(result["metrics"]) > 0
+        assert result["status"] == "completed"
+        assert result["unavailable_metrics"] == []
+        assert result["overall_quality"] == 0.75
+        assert result["format_compliance"] == {"compliant": True}
+        assert "custom_coherence" in result["metrics"]
 
     @pytest.mark.asyncio
     @pytest.mark.requires_llm
