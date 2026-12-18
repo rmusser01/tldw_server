@@ -177,16 +177,34 @@ describe("ChatSidebar coordinator integration", () => {
       (path: string) => useSidebarDrawerKind(path, true, true, setOpen),
       { initialProps: "/notes" }
     )
-    result.current.requestNewNote(start)
+    result.current.runAfterDrawerClose(start)
     expect(setOpen).toHaveBeenCalledWith(false)
     expect(start).not.toHaveBeenCalled()
     result.current.afterOpenChange(false)
     result.current.afterOpenChange(false)
     expect(start).toHaveBeenCalledOnce()
-    result.current.requestNewNote(start)
+    result.current.runAfterDrawerClose(start)
     rerender("/chat")
     result.current.afterOpenChange(false)
     expect(start).toHaveBeenCalledOnce()
+  })
+
+  it("waits for the Notes drawer to finish closing before New Chat can open the save prompt", async () => {
+    trial.enabled = true
+    const setOpen = vi.fn()
+    const { result } = renderHook(() => useSidebarDrawerKind("/notes", true, true, setOpen))
+    render(
+      <MemoryRouter initialEntries={["/notes?note=42"]}>
+        <ChatSidebar runAfterDrawerClose={result.current.runAfterDrawerClose} />
+      </MemoryRouter>
+    )
+    fireEvent.click(screen.getByRole("button", { name: "New…" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "New Chat" }))
+    expect(trial.clear).not.toHaveBeenCalled()
+    expect(setOpen).toHaveBeenCalledWith(false)
+    result.current.afterOpenChange(false)
+    result.current.afterOpenChange(false)
+    expect(trial.clear).toHaveBeenCalledOnce()
   })
 
   it("offers Chat first and keeps the drawer open on cancel", async () => {
@@ -196,7 +214,7 @@ describe("ChatSidebar coordinator integration", () => {
     trial.clear.mockReturnValueOnce(false)
     render(
       <MemoryRouter initialEntries={["/chat"]}>
-        <ChatSidebar onConversationSelected={close} onToggleCollapse={dismiss} onNewNoteRequest={vi.fn()} />
+        <ChatSidebar onConversationSelected={close} onToggleCollapse={dismiss} runAfterDrawerClose={vi.fn()} />
       </MemoryRouter>
     )
     const trigger = screen.getByRole("button", { name: "New…" })

@@ -153,7 +153,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   const isMobile = useMobile()
   useServerOnline()
   const location = useLocation()
-  const { drawerKind, requestNewNote, afterOpenChange } = useSidebarDrawerKind(location.pathname, showChatSidebar, isMobile, setSidebarOpen)
+  const { drawerKind, runAfterDrawerClose, afterOpenChange } = useSidebarDrawerKind(location.pathname, showChatSidebar, isMobile, setSidebarOpen)
   const sidebarRouteKey = JSON.stringify([
     location.key,
     location.pathname,
@@ -453,7 +453,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
                 collapsed={false}
                 openResetKey={chatSidebarOpenResetKey}
                 onToggleCollapse={() => setSidebarOpen(false)}
-                onNewNoteRequest={requestNewNote}
+                runAfterDrawerClose={runAfterDrawerClose}
                 onConversationSelected={() => setSidebarOpen(false)}
               />
             </Drawer>

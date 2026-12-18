@@ -81,7 +81,7 @@ interface ChatSidebarProps {
   openResetKey?: number
   /** Close the drawer after a conversation selection or workspace creation request. */
   onConversationSelected?: () => void
-  onNewNoteRequest?: (start: () => void) => void
+  runAfterDrawerClose?: (start: () => void) => void
 }
 
 type SidebarTab = "all" | "server" | "local" | "folders"
@@ -91,7 +91,7 @@ export function ChatSidebar({
   onToggleCollapse,
   className,
   openResetKey,
-  onNewNoteRequest,
+  runAfterDrawerClose,
   onConversationSelected
 }: ChatSidebarProps) {
   const { t } = useTranslation(["common", "sidepanel", "option", "settings"])
@@ -560,14 +560,15 @@ export function ChatSidebar({
       key={location.pathname}
       collapsed={collapsed}
       notesFirst={notesFirst}
-      onDismissDrawer={onNewNoteRequest ? onToggleCollapse : undefined}
+      onDismissDrawer={runAfterDrawerClose ? onToggleCollapse : undefined}
       onNewNote={() => {
         const start = () => navigate(buildNewNotePath())
-        if (onNewNoteRequest) return onNewNoteRequest(start)
+        if (runAfterDrawerClose) return runAfterDrawerClose(start)
         start()
         onConversationSelected?.()
       }}
       onNewChat={() => {
+        if (notesFirst && runAfterDrawerClose) return runAfterDrawerClose(() => clearChat())
         if (clearChat()) onConversationSelected?.()
       }}
     />

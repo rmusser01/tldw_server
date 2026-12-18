@@ -13,12 +13,12 @@ export function useSidebarDrawerKind(
     ? isMobile
     : normalizeRoutePath(pathname) === "/notes"
   const kind: SidebarDrawerKind = showNavigation ? "navigation" : persistentSidebarEnabled ? null : "legacy-chat"
-  const pendingNote = useRef<(() => void) | null>(null)
+  const pendingAction = useRef<(() => void) | null>(null)
   const previous = useRef({ pathname, kind })
 
   useEffect(() => {
     const last = previous.current
-    if (last.pathname !== pathname || last.kind !== kind) pendingNote.current = null
+    if (last.pathname !== pathname || last.kind !== kind) pendingAction.current = null
     previous.current = { pathname, kind }
     if (last.pathname !== pathname && (last.kind === "navigation" || kind === "navigation")) {
       setSidebarOpen(false)
@@ -26,14 +26,14 @@ export function useSidebarDrawerKind(
   }, [kind, pathname, setSidebarOpen])
 
   // Let the drawer return focus before Notes opens its save prompt or focuses a draft.
-  const requestNewNote = (start: () => void) => {
-    pendingNote.current = start
+  const runAfterDrawerClose = (start: () => void) => {
+    pendingAction.current = start
     setSidebarOpen(false)
   }
   const afterOpenChange = (open: boolean) => {
-    const start = pendingNote.current
-    pendingNote.current = null
+    const start = pendingAction.current
+    pendingAction.current = null
     if (!open) start?.()
   }
-  return { drawerKind: kind, requestNewNote, afterOpenChange }
+  return { drawerKind: kind, runAfterDrawerClose, afterOpenChange }
 }

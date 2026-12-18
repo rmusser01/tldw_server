@@ -167,7 +167,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   const shellCommandsEnabled = location.pathname !== '/__debug__/sidepanel-chat';
   const historyId = useStoreMessageOption((state) => state.historyId);
   const serverChatId = useStoreMessageOption((state) => state.serverChatId);
-  const { drawerKind, requestNewNote, afterOpenChange } = useSidebarDrawerKind(location.pathname, showChatSidebar, isMobileViewport, setSidebarOpen);
+  const { drawerKind, runAfterDrawerClose, afterOpenChange } = useSidebarDrawerKind(location.pathname, showChatSidebar, isMobileViewport, setSidebarOpen);
   const sidebarRouteKey = JSON.stringify([
     location.key,
     location.pathname,
@@ -639,7 +639,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
                 collapsed={false}
                 openResetKey={chatSidebarOpenResetKey}
                 onToggleCollapse={() => setSidebarOpen(false)}
-                onNewNoteRequest={requestNewNote}
+                runAfterDrawerClose={runAfterDrawerClose}
                 onConversationSelected={() => setSidebarOpen(false)}
               />
             </Drawer>
