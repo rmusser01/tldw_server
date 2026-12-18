@@ -31,7 +31,7 @@ from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_ant
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.Metrics import increment_counter
 
-from .llm_usage_normalizer import normalize_llm_usage
+from .llm_usage_normalizer import NormalizedLLMUsage, normalize_llm_usage
 from .pricing_catalog import get_pricing_catalog
 
 try:  # pragma: no cover - ledger optional during upgrades/tests
@@ -393,6 +393,7 @@ async def log_llm_usage(
     token_name: str | None = None,
     conversation_id: str | None = None,
     usage_metadata: Mapping[str, Any] | None = None,
+    normalized_usage: NormalizedLLMUsage | None = None,
     choice_count: int | None = None,
     estimate_source: str | None = None,
     prompt_fingerprint: str | None = None,
@@ -402,6 +403,9 @@ async def log_llm_usage(
 ) -> None:
     """
     Insert a single llm_usage_log row. Computes costs if needed.
+
+    Internal callers that already measured this response may pass the trusted
+    normalized_usage result alongside the corresponding usage_metadata.
 
     ``credential_source`` is whose provider key the call used (``user``,
     ``team``, ``org``, ``server_default``), or None when unknown; the LLM quota
@@ -420,7 +424,7 @@ async def log_llm_usage(
             resolved_estimate_source = "provider_usage" if usage_metadata is not None else "missing_usage"
         # Normalize provider cache/cost metadata without changing the legacy
         # prompt/completion/total token columns used by existing callers.
-        normalized_usage = normalize_llm_usage(
+        normalized_usage = normalized_usage or normalize_llm_usage(
             provider=provider,
             usage=usage_metadata,
             prompt_tokens=pt,
