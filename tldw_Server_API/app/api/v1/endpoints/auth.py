@@ -27,19 +27,19 @@ from fastapi.security import OAuth2PasswordRequestForm
 from loguru import logger
 from pydantic import BaseModel, EmailStr, Field, SecretStr
 
+import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
+import tldw_Server_API.app.core.AuthNZ.auth_governor as _auth_governor
+import tldw_Server_API.app.core.AuthNZ.identity_write_limits as _identity_write_limits
+import tldw_Server_API.app.core.AuthNZ.jwt_service as _jwt_service
+import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
+import tldw_Server_API.app.core.AuthNZ.password_service as _password_service
+import tldw_Server_API.app.core.AuthNZ.settings as __settings
+import tldw_Server_API.app.core.AuthNZ.single_user_session as _single_user_session
+import tldw_Server_API.app.core.AuthNZ.token_blacklist as _token_blacklist
+import tldw_Server_API.app.core.testing as _testing
+import tldw_Server_API.app.services.auth_service as _auth_service
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import (
     get_or_create_audit_service_for_user_id,
-)
-from tldw_Server_API.app.api.v1.API_Deps.interactive_session_deps import (
-    get_current_session_id,
-    require_interactive_session,
-)
-from tldw_Server_API.app.core.AuthNZ.device_label import device_label
-from tldw_Server_API.app.core.AuthNZ.interactive_session import (
-    InteractiveSession,
-    install_id_or_none,
-    interactive_required_http_exception,
-    resolve_current_session_id,
 )
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RateLimiter,
@@ -61,13 +61,17 @@ from tldw_Server_API.app.api.v1.API_Deps.federation_deps import (
     get_oidc_federation_service_dep,
     require_enterprise_federation,
 )
+from tldw_Server_API.app.api.v1.API_Deps.interactive_session_deps import (
+    get_current_session_id,
+    require_interactive_session,
+)
 
 #
 # Local imports
 from tldw_Server_API.app.api.v1.schemas.auth_schemas import (
     AccountLockResponse,
-    LockAvailabilityResponse,
     DeprecatedUserResponse,
+    LockAvailabilityResponse,
     MagicLinkRequest,
     MagicLinkVerifyRequest,
     MessageResponse,
@@ -81,8 +85,6 @@ from tldw_Server_API.app.api.v1.schemas.auth_schemas import (
     TokenResponse,
 )
 from tldw_Server_API.app.api.v1.utils.deprecation import build_deprecation_headers
-from tldw_Server_API.app.core.config_sections.auth import api_key_env, single_user_api_key_env
-from tldw_Server_API.app.core.exceptions import FederatedIdentityConflict
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditContext,
     AuditEventType,
@@ -91,14 +93,14 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import (
 from tldw_Server_API.app.core.AuthNZ.account_lock import (
     UNLOCK_PURPOSE,
     AccountSecurityLockedError,
-    lock_account,
-    lock_availability_for_user,
     StaleCredentialError,
     TakeBackUnavailableError,
     assert_account_not_locked,
     assert_identity_write_allowed,
     find_locked_user_by_previous_address,
     is_security_locked,
+    lock_account,
+    lock_availability_for_user,
     magic_link_email_allowed,
     magic_link_email_current,
     redeem_unlock,
@@ -110,6 +112,7 @@ from tldw_Server_API.app.core.AuthNZ.csrf_protection import (
     resolve_effective_csrf_enabled,
 )
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool, is_postgres_backend
+from tldw_Server_API.app.core.AuthNZ.device_label import device_label
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseConcurrencyConflict,
@@ -131,6 +134,12 @@ from tldw_Server_API.app.core.AuthNZ.federation.claim_mapping import preview_cla
 from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
 from tldw_Server_API.app.core.AuthNZ.federation.state_repo import FederationStateRepo
 from tldw_Server_API.app.core.AuthNZ.input_validation import get_input_validator
+from tldw_Server_API.app.core.AuthNZ.interactive_session import (
+    InteractiveSession,
+    install_id_or_none,
+    interactive_required_http_exception,
+    resolve_current_session_id,
+)
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import (
     is_single_user_ip_allowed,
     resolve_client_ip,
@@ -158,6 +167,8 @@ from tldw_Server_API.app.core.AuthNZ.single_user_session import (
 )
 from tldw_Server_API.app.core.AuthNZ.transaction_hooks import defer_until_after_commit
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import get_authnz_transaction_policy
+from tldw_Server_API.app.core.config_sections.auth import api_key_env, single_user_api_key_env
+from tldw_Server_API.app.core.exceptions import FederatedIdentityConflict
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor, RGRequest
 from tldw_Server_API.app.core.Resource_Governance.policy_loader import default_policy_loader
@@ -198,17 +209,6 @@ from tldw_Server_API.app.services.auth_service import (
 )
 from tldw_Server_API.app.services.registration_service import RegistrationService
 from tldw_Server_API.app.services.storage_quota_service import resolved_storage_quota_mb
-import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
-import tldw_Server_API.app.core.AuthNZ.auth_governor as _auth_governor
-import tldw_Server_API.app.core.AuthNZ.identity_write_limits as _identity_write_limits
-import tldw_Server_API.app.core.AuthNZ.jwt_service as _jwt_service
-import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
-import tldw_Server_API.app.core.AuthNZ.password_service as _password_service
-import tldw_Server_API.app.core.AuthNZ.settings as __settings
-import tldw_Server_API.app.core.AuthNZ.single_user_session as _single_user_session
-import tldw_Server_API.app.core.AuthNZ.token_blacklist as _token_blacklist
-import tldw_Server_API.app.core.testing as _testing
-import tldw_Server_API.app.services.auth_service as _auth_service
 
 _AUTH_NONCRITICAL_EXCEPTIONS = (
     AssertionError,

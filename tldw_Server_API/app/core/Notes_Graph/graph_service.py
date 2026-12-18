@@ -940,7 +940,7 @@ class NoteGraphService:
             return self._db.get_all_note_ids_for_graph(include_deleted=False, limit=max_nodes)
 
         if total <= cap:
-            raise InputError(  # noqa: TRY003
+            raise InputError(
                 f"max_nodes={max_nodes} is below this library's {total} notes. "
                 f"Ask for at least {total} nodes, or provide center_note_id, tag, or source filter."
             )

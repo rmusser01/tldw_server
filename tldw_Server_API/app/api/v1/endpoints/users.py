@@ -15,12 +15,15 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import BaseModel, Field, ValidationError
 
-from tldw_Server_API.app.api.v1.API_Deps.interactive_session_deps import (
-    get_current_session_id,
-    require_interactive_session,
-)
-from tldw_Server_API.app.core.AuthNZ import account_lock
-from tldw_Server_API.app.core.AuthNZ.interactive_session import InteractiveSession
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
+import tldw_Server_API.app.core.AuthNZ.database as _database
+import tldw_Server_API.app.core.AuthNZ.email_change as _email_change
+import tldw_Server_API.app.core.AuthNZ.identity_write_limits as _identity_write_limits
+import tldw_Server_API.app.core.AuthNZ.principal_model as _principal_model
+import tldw_Server_API.app.core.AuthNZ.repos.users_repo as _users_repo
+import tldw_Server_API.app.core.UserProfiles.command_service as _command_service
+import tldw_Server_API.app.services.storage_quota_service as _storage_quota_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequireRole,
     get_auth_principal,
@@ -30,6 +33,10 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_storage_service_dep,
     require_api_key_scope,
     require_expected_user,
+)
+from tldw_Server_API.app.api.v1.API_Deps.interactive_session_deps import (
+    get_current_session_id,
+    require_interactive_session,
 )
 from tldw_Server_API.app.api.v1.schemas.api_key_schemas import (
     APIKeyCreateRequest,
@@ -61,11 +68,13 @@ from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
 from tldw_Server_API.app.api.v1.utils.cache import generate_etag, is_not_modified
 from tldw_Server_API.app.api.v1.utils.deprecation import build_deprecation_headers
 from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
+from tldw_Server_API.app.core.AuthNZ import account_lock
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     DatabaseError,
     StorageError,
     WeakPasswordError,
 )
+from tldw_Server_API.app.core.AuthNZ.interactive_session import InteractiveSession
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import resolve_client_ip
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, fetch_password_hash
 from tldw_Server_API.app.core.AuthNZ.permissions import NOTIFICATIONS_READ, SYSTEM_LOGS, TASKS_READ
@@ -95,15 +104,6 @@ from tldw_Server_API.app.services.storage_quota_service import (
     quota_view,
     with_resolved_storage_quota,
 )
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
-import tldw_Server_API.app.core.AuthNZ.database as _database
-import tldw_Server_API.app.core.AuthNZ.email_change as _email_change
-import tldw_Server_API.app.core.AuthNZ.identity_write_limits as _identity_write_limits
-import tldw_Server_API.app.core.AuthNZ.principal_model as _principal_model
-import tldw_Server_API.app.core.AuthNZ.repos.users_repo as _users_repo
-import tldw_Server_API.app.core.UserProfiles.command_service as _command_service
-import tldw_Server_API.app.services.storage_quota_service as _storage_quota_service
 
 _USERS_AUDIT_EXCEPTIONS = (
     AttributeError,

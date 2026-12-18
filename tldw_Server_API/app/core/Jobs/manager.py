@@ -3527,7 +3527,7 @@ class JobManager:
                     raise IdempotentOperationPayloadRejectedError("Jobs secret policy rejected the exact payload")
                 if reject_secrets:
                     suffix = "..." if len(where) > 3 else ""
-                    raise ValueError(  # noqa: TRY003
+                    raise ValueError(
                         f"Payload appears to contain secrets at: {where[:3]}{suffix}"
                     )
                 payload = cleaned
@@ -6192,7 +6192,7 @@ class JobManager:
         if after_id is not None and (
             created_after is None or sort_col != "created_at" or sort_ord != "ASC"
         ):
-            raise BadRequestError("after_id requires created_after with created_at ASC ordering")  # noqa: TRY003
+            raise BadRequestError("after_id requires created_after with created_at ASC ordering")
         if before_id is not None and (
             created_before is None or sort_col != "created_at" or sort_ord != "DESC"
         ):

@@ -169,11 +169,11 @@ class TestCasesRepository:
             cursor = db._cursor_exec(conn, _INSERT_SQL, params)
         except (*DB_ERRORS, ConflictError) as exc:
             if is_unique_violation(exc):
-                raise ConflictError("Test case conflicts with an existing record") from exc  # noqa: TRY003
+                raise ConflictError("Test case conflicts with an existing record") from exc
             raise
         row = cursor.fetchone()
         if row is None:
-            raise ConflictError(f"Test case with name '{name}' already exists")  # noqa: TRY003
+            raise ConflictError(f"Test case with name '{name}' already exists")
         return self._format(cursor, row) or {}
 
     # --- writes --------------------------------------------------------------
@@ -438,7 +438,7 @@ class TestCasesRepository:
         try:
             return run_with_contention_retry(_read)
         except DB_ERRORS as exc:
-            raise DatabaseError(f"Failed to export test cases for project {project_id}: {exc}") from exc  # noqa: TRY003
+            raise DatabaseError(f"Failed to export test cases for project {project_id}: {exc}") from exc
 
     def list(
         self,

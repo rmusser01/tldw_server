@@ -997,14 +997,14 @@ class WebClipperService:
             raise InputError("Invalid attachment path.") from exc  # noqa: TRY003
 
         if legacy_attachment_has_ambiguous_sidecar(target_path):
-            raise InputError("Existing historical attachment metadata prevents updating this slot.")  # noqa: TRY003
+            raise InputError("Existing historical attachment metadata prevents updating this slot.")
         if safe_file_name.casefold().endswith(LEGACY_ATTACHMENT_META_SUFFIX):
             if not (
                 target_path.is_file()
                 and legacy_attachment_is_payload_name(target_path)
                 and self._read_attachment_metadata(target_path).get("slot") == attachment.slot
             ):
-                raise InputError("Attachment names ending in .meta.json are reserved for metadata.")  # noqa: TRY003
+                raise InputError("Attachment names ending in .meta.json are reserved for metadata.")
 
         resolved_media_type = attachment.media_type or mimetypes.guess_type(safe_file_name)[0]
         if any(suffix.lower() in _BLOCKED_ATTACHMENT_SUFFIXES for suffix in Path(safe_file_name).suffixes):

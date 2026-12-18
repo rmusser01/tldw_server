@@ -15,6 +15,11 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from loguru import logger
 from starlette import status
 
+import tldw_Server_API.app.core.Audio.tts_service as _tts_service
+import tldw_Server_API.app.core.Storage.generated_file_helpers as _generated_file_helpers
+import tldw_Server_API.app.core.TTS.gateway_preflight as _gateway_preflight
+import tldw_Server_API.app.core.TTS.tts_config as _tts_config
+import tldw_Server_API.app.core.TTS.utils as _utils
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequireRole,
     TokenScopeGuard,
@@ -36,17 +41,18 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError, Stora
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import derive_trusted_credential_scope
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
-from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.TTS.adapter_registry import canonicalize_tts_backend
 from tldw_Server_API.app.core.TTS.gateway_preflight import (
     gateway_route_provenance,
     reject_gateway_persistence_authority,
 )
+from tldw_Server_API.app.core.TTS.kokoro_starter_mixes import mix_catalog_entries
 from tldw_Server_API.app.core.TTS.tts_exceptions import (
     TTSAuthenticationError,
     TTSError,
@@ -61,7 +67,6 @@ from tldw_Server_API.app.core.TTS.tts_exceptions import (
     TTSTimeoutError,
     TTSValidationError,
 )
-from tldw_Server_API.app.core.TTS.kokoro_starter_mixes import mix_catalog_entries
 from tldw_Server_API.app.core.TTS.tts_service_v2 import TTSServiceV2, get_tts_service_v2
 from tldw_Server_API.app.core.TTS.utils import (
     build_tts_segments_payload,
@@ -71,11 +76,6 @@ from tldw_Server_API.app.core.TTS.utils import (
     tts_jobs_queue,
 )
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
-import tldw_Server_API.app.core.Audio.tts_service as _tts_service
-import tldw_Server_API.app.core.Storage.generated_file_helpers as _generated_file_helpers
-import tldw_Server_API.app.core.TTS.gateway_preflight as _gateway_preflight
-import tldw_Server_API.app.core.TTS.tts_config as _tts_config
-import tldw_Server_API.app.core.TTS.utils as _utils
 
 _AUDIO_TTS_NONCRITICAL_EXCEPTIONS = (
     OSError,

@@ -1330,16 +1330,16 @@ class NoteStore:
                 and self._normalized_text_hash(note["content"]) != expected_content_hash
             )
         ):
-            raise ConflictError("Studio companion changed concurrently.", entity="notes", entity_id=note_id)  # noqa: TRY003
+            raise ConflictError("Studio companion changed concurrently.", entity="notes", entity_id=note_id)
         document = self._fetch_note_studio_document_row(note_id, conn=conn, for_update=True)
         if document is None or document.get("deleted"):
-            raise ConflictError("Studio document is no longer live.", entity="note_studio_documents", entity_id=note_id)  # noqa: TRY003
+            raise ConflictError("Studio document is no longer live.", entity="note_studio_documents", entity_id=note_id)
         if document.get("source_diagnostic_code") is not None:
             raise ConflictError(
                 "Studio legacy data needs repair before generation.",
                 entity="note_studio_documents",
                 entity_id=note_id,
-            )  # noqa: TRY003
+            )
         return document
 
     @staticmethod
@@ -2353,7 +2353,7 @@ class NoteStore:
                     "Studio document changed concurrently.",
                     entity="note_studio_documents",
                     entity_id=normalized_note_id,
-                )  # noqa: TRY003
+                )
             if self._ctx.db.supports_notes_moodboard_studio_v61():
                 return self._write_note_studio_document(
                     note_id=normalized_note_id,
@@ -3089,7 +3089,7 @@ class NoteStore:
             if transaction_conn.execute(query, params).rowcount == 0:
                 current = self.get_note_by_id(note_id, include_deleted=True)
                 current_version = current.get("version") if current else None
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     f"Note ID {note_id} update failed: version mismatch (db has {current_version}, client expected {expected_version}).",
                     entity="notes",
                     entity_id=note_id,
@@ -3244,7 +3244,7 @@ class NoteStore:
             else:
                 found = self._unpin_active_note(conn, note_id)
             if not found:
-                raise ConflictError("Note not found", entity="notes", entity_id=note_id)  # noqa: TRY003
+                raise ConflictError("Note not found", entity="notes", entity_id=note_id)
             row = conn.execute(
                 f"SELECT id, pinned_at, version FROM notes WHERE id = ?{owner_clause}",  # nosec B608
                 (note_id,) + owner_params,
@@ -3633,13 +3633,13 @@ class NoteStore:
                 self._ctx.require_owner_row(conn, "notes", note_id, self._ctx.client_id, include_deleted=True)
                 cur_ver = int(row["version"])
                 if not bool(row["deleted"]):
-                    raise ConflictError(  # noqa: TRY003, TRY301
+                    raise ConflictError(
                         "Move the note to Trash before permanently deleting it.",
                         entity="notes",
                         entity_id=note_id,
                     )
                 if cur_ver != int(expected_version):
-                    raise ConflictError(  # noqa: TRY003, TRY301
+                    raise ConflictError(
                         f"Permanent delete for Note ID {note_id} failed: version mismatch (db has {cur_ver}, client expected {expected_version}).",
                         entity="notes",
                         entity_id=note_id,
@@ -3664,9 +3664,9 @@ class NoteStore:
         except ConflictError:
             raise
         except BackendDatabaseError as e:
-            raise CharactersRAGDBError(f"Failed to purge deleted note: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to purge deleted note: {e}") from e
         except sqlite3.Error as e:
-            raise CharactersRAGDBError(f"Failed to purge deleted note: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to purge deleted note: {e}") from e
 
     def empty_notes_trash(
         self,
@@ -3718,9 +3718,9 @@ class NoteStore:
                     purged_ids_out.extend(purged_ids)
                 return len(rows)
         except BackendDatabaseError as e:
-            raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e
         except sqlite3.Error as e:
-            raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e
 
     def list_trash_purge_candidates(
         self,

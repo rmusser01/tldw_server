@@ -17,6 +17,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from loguru import logger
 from pydantic import BaseModel, Field, field_validator
 
+import tldw_Server_API.app.core.Agent_Orchestration.artifact_promotion as _artifact_promotion
+import tldw_Server_API.app.core.Agent_Orchestration.db_factory as _db_factory
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import TokenScopeGuard, User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.core.Agent_Orchestration.artifact_promotion import (
@@ -44,8 +46,6 @@ from tldw_Server_API.app.core.DB_Management.Orchestration_DB import (
     OrchestrationDB,
     OrchestrationNotFoundError,
 )
-import tldw_Server_API.app.core.Agent_Orchestration.artifact_promotion as _artifact_promotion
-import tldw_Server_API.app.core.Agent_Orchestration.db_factory as _db_factory
 
 router = APIRouter(prefix="/agent-orchestration", tags=["agent-orchestration"])
 

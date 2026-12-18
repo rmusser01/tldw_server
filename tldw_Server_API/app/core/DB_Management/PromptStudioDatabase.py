@@ -97,7 +97,7 @@ def _read_prompt_studio_migrations(filenames: Iterable[str]) -> dict[str, str]:
         try:
             scripts[filename] = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
-            raise SchemaError(f"Cannot read required Prompt Studio migration {path}: {exc}") from exc  # noqa: TRY003
+            raise SchemaError(f"Cannot read required Prompt Studio migration {path}: {exc}") from exc
     return scripts
 
 
@@ -782,7 +782,7 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
                     connection=conn,
                 )
             except BackendDatabaseError as exc:
-                raise SchemaError(f"Failed to ensure Prompt Studio job and optimization columns: {exc}") from exc  # noqa: TRY003
+                raise SchemaError(f"Failed to ensure Prompt Studio job and optimization columns: {exc}") from exc
         self._ensure_postgres_fts()
 
     def _ensure_extensions(self, conn) -> None:
@@ -1039,7 +1039,7 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
             and hasattr(self._local, "write_task")
             and self._local.write_task is not _current_write_task()
         ):
-            raise ConflictError("Another operation owns this SQLite write transaction")  # noqa: TRY003
+            raise ConflictError("Another operation owns this SQLite write transaction")
         return conn
 
     @property
@@ -1251,7 +1251,7 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
                 try:
                     execute_sqlite_script(conn, sql)
                 except sqlite3.Error as exc:
-                    raise SchemaError(f"Migration {filename} failed: {exc}") from exc  # noqa: TRY003
+                    raise SchemaError(f"Migration {filename} failed: {exc}") from exc
 
     # --- Idempotency helpers (SQLite) ---
     ####################################################################################################################

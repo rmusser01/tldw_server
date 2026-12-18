@@ -10,6 +10,11 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from fastapi.encoders import jsonable_encoder
 from fastapi.security import HTTPAuthorizationCredentials
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _DB_Deps
+import tldw_Server_API.app.core.AuthNZ.database as _database
+import tldw_Server_API.app.core.RAG.rag_service.database_retrievers as _database_retrievers
+import tldw_Server_API.app.core.Usage.llm_budget_guard as _llm_budget_guard
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -62,11 +67,6 @@ from tldw_Server_API.app.core.RPG.rules.lookup import RulesLookupService
 from tldw_Server_API.app.core.RPG.rules.retrieval import RulesRetrievalAdapter
 from tldw_Server_API.app.core.RPG.rules.source_validation import RPGRulesSourceValidator
 from tldw_Server_API.app.core.RPG.service import RPGService
-import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _DB_Deps
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.core.AuthNZ.database as _database
-import tldw_Server_API.app.core.RAG.rag_service.database_retrievers as _database_retrievers
-import tldw_Server_API.app.core.Usage.llm_budget_guard as _llm_budget_guard
 
 router = APIRouter(prefix="/rpg", tags=["rpg"])
 

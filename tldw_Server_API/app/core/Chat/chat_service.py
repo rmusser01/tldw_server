@@ -4096,6 +4096,6 @@ async def execute_non_stream_call(**kwargs: Any) -> dict[str, Any]:
 
 
 # This export follows the helper definitions used to build history.
-from tldw_Server_API.app.core.Chat.history_context import (  # noqa: E402
+from tldw_Server_API.app.core.Chat.history_context import (
     build_context_and_messages as build_context_and_messages,
 )

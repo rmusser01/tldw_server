@@ -171,7 +171,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
                     sqlite_schema._self_heal_character_cards_fts_sqlite(ctx, conn)
                     return
             if current_db_version > target_version:
-                raise SchemaError(  # noqa: TRY003, TRY301
+                raise SchemaError(
                     f"Database schema '{ctx.schema_name}' version ({current_db_version}) is newer than supported by code ({target_version}). Aborting.")
 
             if current_db_version == 0:
@@ -689,7 +689,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
                         )
                     current_db_version = fallback_version
             else: # Should not be reached due to prior checks
-                raise SchemaError(f"Unexpected schema state: current {current_initial_version}, target {target_version}")  # noqa: TRY003, TRY301
+                raise SchemaError(f"Unexpected schema state: current {current_initial_version}, target {target_version}")
 
             if target_version >= 12 and current_db_version == 11:
                 sqlite_steps._migrate_from_v11_to_v12(ctx, conn)
@@ -923,7 +923,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
 
             final_version_check = sqlite_schema._get_db_version(ctx, conn)
             if final_version_check != target_version:
-                raise SchemaError(  # noqa: TRY003, TRY301
+                raise SchemaError(
                     f"Schema migration process completed, but final DB version is {final_version_check}, expected {target_version}. Manual check required.")
             if final_version_check >= 63:
                 sqlite_schema._verify_notes_moodboard_studio_schema_sqlite(ctx, conn)
@@ -960,10 +960,10 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
 
     except (SchemaError, sqlite3.Error) as e:
         logger.error(f"Schema initialization/migration failed for '{ctx.schema_name}': {e}", exc_info=True)
-        raise SchemaError(f"Schema initialization/migration for '{ctx.schema_name}' failed: {e}") from e  # noqa: TRY003
+        raise SchemaError(f"Schema initialization/migration for '{ctx.schema_name}' failed: {e}") from e
     except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Unexpected error during schema initialization for '{ctx.schema_name}': {e}", exc_info=True)
-        raise CharactersRAGDBError(f"Unexpected error applying schema for '{ctx.schema_name}': {e}") from e  # noqa: TRY003
+        raise CharactersRAGDBError(f"Unexpected error applying schema for '{ctx.schema_name}': {e}") from e
 
 
 def _postgres_has_receipt_owner_authority(backend: Any, conn: Any) -> bool:
@@ -1101,7 +1101,7 @@ def _postgres_schema_is_current(
         return False
     current_version = postgres_schema._get_schema_version_postgres(ctx, conn)
     if current_version > ctx.postgres_schema_version:
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             f"Database schema version ({current_version}) is newer than supported by code "
             f"({ctx.postgres_schema_version})."
         )
@@ -1167,7 +1167,7 @@ def _postgres_schema_is_current(
             connection=conn,
         ).scalar
         if writable_version or postgres_schema._get_schema_version_postgres(ctx, conn) != ctx.postgres_schema_version:
-            raise SchemaError("Notes PostgreSQL runtime migration-version authority is unsafe.")  # noqa: TRY003
+            raise SchemaError("Notes PostgreSQL runtime migration-version authority is unsafe.")
     else:
         require_moodboard_migration_complete(postgres_schema._postgres_v61_progress_row(ctx, conn, "migration"))
     if not ctx.backend.execute(
@@ -1268,7 +1268,7 @@ def _initialize_schema_postgres(ctx):
         current_version = postgres_schema._get_schema_version_postgres(ctx, conn, lock=True)
 
         if current_version > target_version:
-            raise SchemaError(  # noqa: TRY003
+            raise SchemaError(
                 f"Database schema version ({current_version}) is newer than supported by code ({target_version})."
             )
         if target_version >= 99 and 93 <= current_version <= 99:
@@ -1591,7 +1591,7 @@ def _initialize_schema_postgres(ctx):
         ctx.db.runtime_schema_version = current_version
 
         if current_version > target_version:
-            raise SchemaError(  # noqa: TRY003
+            raise SchemaError(
                 f"Database schema version ({current_version}) is newer than supported by code ({target_version})."
             )
 
@@ -1637,7 +1637,7 @@ def _initialize_schema_postgres(ctx):
             except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
                 logger.warning("Failed to ensure ChaChaNotes PostgreSQL indexes: {}", exc)
         except BackendDatabaseError as exc:
-            raise SchemaError(f"Failed to ensure PostgreSQL FTS structures: {exc}") from exc  # noqa: TRY003
+            raise SchemaError(f"Failed to ensure PostgreSQL FTS structures: {exc}") from exc
 
         ctx.db.ensure_message_metadata_table(connection=conn)
         ctx.db._ensure_persona_live_voice_session_summaries_table(connection=conn)

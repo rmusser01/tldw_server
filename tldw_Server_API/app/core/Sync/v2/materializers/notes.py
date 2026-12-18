@@ -10,8 +10,8 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, NoteAlreadyExistsError
 from tldw_Server_API.app.core.DB_Management.chacha.note_store import CapturedNoteSourceChanged, NoteAdoptionRequired
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, NoteAlreadyExistsError
 
 from ..errors import SyncMaterializationContractError, SyncNoteAlreadyExistsError
 from ..models import (

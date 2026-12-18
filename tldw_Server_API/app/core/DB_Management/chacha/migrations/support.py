@@ -34,14 +34,14 @@ def _web_clipper_v56_rekey_plan(
         clip_id = str(row["clip_id"])
         note_id = str(row["note_id"])
         if row["existing_note_id"] is None:
-            raise SchemaError(f"WebClipper mapping '{clip_id}' references a missing note.")  # noqa: TRY003
+            raise SchemaError(f"WebClipper mapping '{clip_id}' references a missing note.")
         if clip_id != note_id and not allow_separate_ids:
-            raise SchemaError(f"WebClipper v55 mapping '{clip_id}' has inconsistent identities.")  # noqa: TRY003
+            raise SchemaError(f"WebClipper v55 mapping '{clip_id}' has inconsistent identities.")
         try:
             parsed = uuid.UUID(note_id)
         except ValueError:
             if clip_id != note_id:
-                raise SchemaError(  # noqa: TRY003
+                raise SchemaError(
                     f"WebClipper mapping '{clip_id}' requires a canonical note ID."
                 ) from None
             digest = hashlib.sha256(
@@ -49,12 +49,12 @@ def _web_clipper_v56_rekey_plan(
             ).hexdigest()
             replacement = str(uuid.UUID(digest[:32], version=4))
             if replacement in targets:
-                raise SchemaError("WebClipper note rekey collision detected.") from None  # noqa: TRY003
+                raise SchemaError("WebClipper note rekey collision detected.") from None
             targets.add(replacement)
             plan.append((clip_id, note_id, replacement))
             continue
         if parsed.version != 4 or str(parsed) != note_id:
-            raise SchemaError(  # noqa: TRY003
+            raise SchemaError(
                 f"WebClipper note '{note_id}' is a noncanonical UUID; explicit migration is required."
             )
     return plan
@@ -73,19 +73,19 @@ def _notes_link_v58_transform_row(
         source_note_id = validate_notes_link_object_id(str(row["from_note_id"]))
         target_note_id = validate_notes_link_object_id(str(row["to_note_id"]))
     except (KeyError, NotesLinkValidationError) as exc:
-        raise SchemaError(f"Notes link v58 requires canonical UUIDv4 identity: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Notes link v58 requires canonical UUIDv4 identity: {exc}") from exc
 
     owner = str(row.get("user_id") or "")
     if not owner:
-        raise SchemaError("Notes link v58 requires a non-empty owner.")  # noqa: TRY003
+        raise SchemaError("Notes link v58 requires a non-empty owner.")
     if source_owner is None or target_owner is None:
-        raise SchemaError("Notes link v58 requires both note endpoints to exist.")  # noqa: TRY003
+        raise SchemaError("Notes link v58 requires both note endpoints to exist.")
     if str(source_owner) != owner or str(target_owner) != owner:
-        raise SchemaError("Notes link v58 requires both endpoints to have the same owner.")  # noqa: TRY003
+        raise SchemaError("Notes link v58 requires both endpoints to have the same owner.")
     if source_note_id == target_note_id:
-        raise SchemaError("Notes link v58 endpoints must differ.")  # noqa: TRY003
+        raise SchemaError("Notes link v58 endpoints must differ.")
     if row.get("type") != "manual":
-        raise SchemaError("Notes link v58 supports only manual explicit links.")  # noqa: TRY003
+        raise SchemaError("Notes link v58 supports only manual explicit links.")
 
     directed_value = row.get("directed")
     if isinstance(directed_value, bool):
@@ -93,20 +93,20 @@ def _notes_link_v58_transform_row(
     elif isinstance(directed_value, int) and directed_value in (0, 1):
         directed = bool(directed_value)
     else:
-        raise SchemaError("Notes link v58 directed must be a strict boolean.")  # noqa: TRY003
+        raise SchemaError("Notes link v58 directed must be a strict boolean.")
     if not directed and source_note_id > target_note_id:
-        raise SchemaError("Notes link v58 undirected endpoints must use canonical order.")  # noqa: TRY003
+        raise SchemaError("Notes link v58 undirected endpoints must use canonical order.")
 
     raw_weight = row.get("weight")
     weight_value = 1.0 if raw_weight is None else raw_weight
     if isinstance(weight_value, bool):
-        raise SchemaError("Notes link v58 weight is invalid.")  # noqa: TRY003
+        raise SchemaError("Notes link v58 weight is invalid.")
     try:
         weight = float(weight_value)
     except (TypeError, ValueError) as exc:
-        raise SchemaError("Notes link v58 weight is invalid.") from exc  # noqa: TRY003
+        raise SchemaError("Notes link v58 weight is invalid.") from exc
     if not math.isfinite(weight) or not 0 <= weight <= NOTES_LINK_WEIGHT_MAX:
-        raise SchemaError("Notes link v58 weight is outside the supported range.")  # noqa: TRY003
+        raise SchemaError("Notes link v58 weight is outside the supported range.")
 
     raw_metadata = row.get("metadata")
     if raw_metadata is None:
@@ -115,32 +115,32 @@ def _notes_link_v58_transform_row(
         try:
             properties = json.loads(raw_metadata)
         except json.JSONDecodeError as exc:
-            raise SchemaError("Notes link v58 metadata must be valid JSON.") from exc  # noqa: TRY003
+            raise SchemaError("Notes link v58 metadata must be valid JSON.") from exc
     elif isinstance(raw_metadata, Mapping):
         properties = dict(raw_metadata)
     else:
-        raise SchemaError("Notes link v58 metadata must be a JSON object.")  # noqa: TRY003
+        raise SchemaError("Notes link v58 metadata must be a JSON object.")
     if not isinstance(properties, dict):
-        raise SchemaError("Notes link v58 metadata must be a JSON object.")  # noqa: TRY003
+        raise SchemaError("Notes link v58 metadata must be a JSON object.")
 
     raw_label = properties.get("label")
     if raw_label is not None and not isinstance(raw_label, str):
-        raise SchemaError("Notes link v58 metadata.label must be a string or null.")  # noqa: TRY003
+        raise SchemaError("Notes link v58 metadata.label must be a string or null.")
     label = raw_label
     if label is not None:
         if len(label) > NOTES_LINK_LABEL_MAX_CHARS:
-            raise SchemaError("Notes link v58 label exceeds the supported bound.")  # noqa: TRY003
+            raise SchemaError("Notes link v58 label exceeds the supported bound.")
         properties = dict(properties)
         properties.pop("label")
     try:
         canonical_properties = validate_notes_link_properties(properties)
     except NotesLinkValidationError as exc:
-        raise SchemaError(f"Notes link v58 properties are invalid: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Notes link v58 properties are invalid: {exc}") from exc
 
     created_at = row.get("created_at")
     created_by = str(row.get("created_by") or "")
     if created_at is None or not created_by:
-        raise SchemaError("Notes link v58 requires stable creation provenance.")  # noqa: TRY003
+        raise SchemaError("Notes link v58 requires stable creation provenance.")
     return {
         "edge_id": edge_id,
         "user_id": owner,
@@ -175,7 +175,7 @@ def _validate_notes_link_v58_unique(rows: Sequence[Mapping[str, Any]]) -> None:
             str(row["to_note_id"]),
         )
         if edge_id in edge_ids or identity in identities:
-            raise SchemaError("Notes link v58 found a duplicate logical edge.")  # noqa: TRY003
+            raise SchemaError("Notes link v58 found a duplicate logical edge.")
         edge_ids.add(edge_id)
         identities.add(identity)
 
@@ -189,7 +189,7 @@ def _legacy_sync_timestamp_v61(value: object) -> str:
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except (TypeError, ValueError, OverflowError) as exc:
-        raise SchemaError("Notes moodboard/Studio v61 migration found an invalid timestamp.") from exc  # noqa: TRY003
+        raise SchemaError("Notes moodboard/Studio v61 migration found an invalid timestamp.") from exc
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     utc = parsed.astimezone(timezone.utc)
@@ -265,5 +265,5 @@ def _native_fork_schema_is_installed(ctx, conn: Any) -> bool:
     if not present_tables and not any(present_columns.values()):
         return False
     if present_tables != set(NATIVE_CHAT_TABLES) or present_columns != required_columns:
-        raise SchemaError("Incomplete native fork schema; manual repair is required.")  # noqa: TRY003
+        raise SchemaError("Incomplete native fork schema; manual repair is required.")
     return True

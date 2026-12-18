@@ -26,10 +26,11 @@ from typing import Any, Callable, Optional, Union
 import pymupdf
 import pymupdf4llm
 
+from tldw_Server_API.app.core.config import loaded_config_data
+
 #
 # Import Local
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
-from tldw_Server_API.app.core.config import loaded_config_data
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry import get_backend as _get_ocr_backend
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.runtime_support import (
     effective_page_concurrency as _effective_ocr_page_concurrency,

@@ -4,6 +4,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 
+import tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry as _registry
+import tldw_Server_API.app.core.Utils.Utils as _Utils
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     RequireRole,
@@ -12,8 +14,6 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 )
 from tldw_Server_API.app.api.v1.schemas.ocr_schemas import OCRBackendsResponse
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
-import tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry as _registry
-import tldw_Server_API.app.core.Utils.Utils as _Utils
 
 # Applied at the router rather than per route: both routes need it, and a
 # route added here later inherits it instead of being public by omission.

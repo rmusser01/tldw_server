@@ -7,7 +7,7 @@ import contextlib
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -24,7 +24,8 @@ from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
     sqlite_note_search_match,
     uses_search_operators,
 )
-from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+from tldw_Server_API.app.core.DB_Management.chacha.flashcard_cloze import validate_cloze_front
+from tldw_Server_API.app.core.DB_Management.chacha.flashcard_export_formats import csv_chunks
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     _CHACHA_NONCRITICAL_EXCEPTIONS,
     _FLASHCARD_REVIEW_MODES,
@@ -44,12 +45,11 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     _normalize_scheduler_settings_envelope,
     _simulate_scheduler_review_transition,
 )
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.Flashcards.asset_refs import (
     extract_flashcard_asset_uuids,
     sanitize_flashcard_text_for_search,
 )
-from tldw_Server_API.app.core.DB_Management.chacha.flashcard_cloze import validate_cloze_front
-from tldw_Server_API.app.core.DB_Management.chacha.flashcard_export_formats import csv_chunks
 from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import (
     MATURE_INTERVAL_DAYS,
     coerce_queue_state,
@@ -135,6 +135,18 @@ if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
 
 
+def _decode_study_pack_job_result(raw: str | None) -> dict[str, Any]:
+    if raw is None:
+        raise CharactersRAGDBError("Missing committed study pack job result")
+    try:
+        result = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise CharactersRAGDBError("Invalid committed study pack job result") from exc
+    if not isinstance(result, dict):
+        raise CharactersRAGDBError("Invalid committed study pack job result")
+    return result
+
+
 class FlashcardStore:
     def __init__(self, ctx: ChaChaContext) -> None:
         self._ctx = ctx
@@ -184,20 +196,20 @@ class FlashcardStore:
             (workspace_id, self._ctx.client_id),
         ).fetchone()
         if not row:
-            raise InputError("Workspace not found")  # noqa: TRY003
+            raise InputError("Workspace not found")
 
     @staticmethod
     def _normalize_deck_parent_id(parent_deck_id: Any) -> int | None:
         if parent_deck_id is None:
             return None
         if isinstance(parent_deck_id, bool):
-            raise InputError("parent_deck_id must be a positive integer")  # noqa: TRY003
+            raise InputError("parent_deck_id must be a positive integer")
         try:
             normalized = int(parent_deck_id)
         except (TypeError, ValueError) as exc:
-            raise InputError("parent_deck_id must be a positive integer") from exc  # noqa: TRY003
+            raise InputError("parent_deck_id must be a positive integer") from exc
         if normalized <= 0:
-            raise InputError("parent_deck_id must be a positive integer")  # noqa: TRY003
+            raise InputError("parent_deck_id must be a positive integer")
         return normalized
 
     def _validate_deck_parent_locked(
@@ -213,7 +225,7 @@ class FlashcardStore:
 
         target_deck_id = int(deck_id) if deck_id is not None else None
         if target_deck_id is not None and parent_id == target_deck_id:
-            raise InputError("Deck cannot be its own parent")  # noqa: TRY003
+            raise InputError("Deck cannot be its own parent")
 
         owner_params: tuple[str, ...]
         if self._ctx.backend_type == BackendType.POSTGRESQL:
@@ -233,7 +245,7 @@ class FlashcardStore:
             ).fetchone()
         )
         if not parent_row:
-            raise InputError("Parent deck not found")  # noqa: TRY003
+            raise InputError("Parent deck not found")
 
         if target_deck_id is None and self._ctx.backend_type != BackendType.POSTGRESQL:
             return parent_id
@@ -242,7 +254,7 @@ class FlashcardStore:
         current_parent_id: int | None = parent_id
         while current_parent_id is not None:
             if current_parent_id == target_deck_id or current_parent_id in seen:
-                raise InputError("Deck parent would create a cycle")  # noqa: TRY003
+                raise InputError("Deck parent would create a cycle")
             seen.add(current_parent_id)
             row = self._ctx.db.coerce_mapping_row(
                 conn.execute(
@@ -252,7 +264,7 @@ class FlashcardStore:
             )
             if not row:
                 if self._ctx.backend_type == BackendType.POSTGRESQL:
-                    raise InputError("Parent deck ancestry is not available to this owner")  # noqa: TRY003
+                    raise InputError("Parent deck ancestry is not available to this owner")
                 return parent_id
             raw_parent_id = row.get("parent_deck_id")
             current_parent_id = None if raw_parent_id is None else self._normalize_deck_parent_id(raw_parent_id)
@@ -346,7 +358,7 @@ class FlashcardStore:
                         tuple(params),
                     ).rowcount
                     if rc == 0:
-                        raise ConflictError(  # noqa: TRY003
+                        raise ConflictError(
                             "Failed to undelete deck due to version mismatch",
                             entity="decks",
                             identifier=name,
@@ -382,19 +394,19 @@ class FlashcardStore:
                     inserted_deck_id = cursor.lastrowid
 
                 if inserted_deck_id is None:
-                    raise CharactersRAGDBError("Failed to determine deck ID after insert")  # noqa: TRY003
+                    raise CharactersRAGDBError("Failed to determine deck ID after insert")
                 inserted_deck_id = int(inserted_deck_id)
                 return inserted_deck_id
         except sqlite3.IntegrityError as e:
             if "UNIQUE constraint failed: decks.name" in str(e):
-                raise ConflictError("Deck name already exists", entity="decks", identifier=name) from e  # noqa: TRY003
-            raise CharactersRAGDBError(f"Failed to create deck: {e}") from e  # noqa: TRY003
+                raise ConflictError("Deck name already exists", entity="decks", identifier=name) from e
+            raise CharactersRAGDBError(f"Failed to create deck: {e}") from e
         except BackendDatabaseError as e:
             if self._ctx.is_unique_violation(e):
-                raise ConflictError("Deck name already exists", entity="decks", identifier=name) from e  # noqa: TRY003
-            raise CharactersRAGDBError(f"Failed to create deck: {e}") from e  # noqa: TRY003
+                raise ConflictError("Deck name already exists", entity="decks", identifier=name) from e
+            raise CharactersRAGDBError(f"Failed to create deck: {e}") from e
         except sqlite3.Error as e:
-            raise CharactersRAGDBError(f"Failed to create deck: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to create deck: {e}") from e
 
     def _owned_deck_filter(
         self, include_deleted: bool, workspace_id: str | None, include_workspace_items: bool
@@ -536,11 +548,11 @@ class FlashcardStore:
         target_user_id = int(user_id)
         sharing_user_id = int(shared_by)
         if target_user_id <= 0:
-            raise InputError("user_id must be a positive integer")  # noqa: TRY003
+            raise InputError("user_id must be a positive integer")
         if sharing_user_id <= 0:
-            raise InputError("shared_by must be a positive integer")  # noqa: TRY003
+            raise InputError("shared_by must be a positive integer")
         if target_user_id == sharing_user_id:
-            raise InputError("Cannot share a deck with its owner")  # noqa: TRY003
+            raise InputError("Cannot share a deck with its owner")
 
         normalized_role = _normalize_deck_share_role(role)
         now = self._ctx.utc_now_iso()
@@ -553,7 +565,7 @@ class FlashcardStore:
                     (int(deck_id), *owner_params),
                 ).fetchone()
                 if deck is None:
-                    raise ConflictError("Deck not found", entity="decks", identifier=deck_id)  # noqa: TRY003
+                    raise ConflictError("Deck not found", entity="decks", identifier=deck_id)
 
                 insert_sql = """
                     INSERT INTO deck_shares(
@@ -593,12 +605,12 @@ class FlashcardStore:
                     (int(deck_id), target_user_id),
                 ).fetchone()
                 if row is None:
-                    raise CharactersRAGDBError("Failed to read deck share after upsert")  # noqa: TRY003
+                    raise CharactersRAGDBError("Failed to read deck share after upsert")
                 return dict(row)
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to share deck: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to share deck: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to share deck: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to share deck: {exc}") from exc
 
     def list_deck_shares(self, deck_id: int) -> list[dict[str, Any]]:
         """List all per-user share records for a deck owned by this DB."""
@@ -657,11 +669,11 @@ class FlashcardStore:
                     "DELETE FROM deck_shares WHERE deck_id = ? AND user_id = ?" + owner_filter,  # nosec B608 -- Fixed owner clauses; all data values are bound.
                     (int(deck_id), int(user_id), *owner_params),
                 ).rowcount
-                return rowcount > 0
+                return int(rowcount) > 0
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to remove deck share: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to remove deck share: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to remove deck share: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to remove deck share: {exc}") from exc
 
     def update_deck(
         self,
@@ -710,9 +722,9 @@ class FlashcardStore:
                 return True
             deck = self.get_deck(deck_id)
             if not deck:
-                raise ConflictError("Deck not found", entity="decks", identifier=deck_id)  # noqa: TRY003
+                raise ConflictError("Deck not found", entity="decks", identifier=deck_id)
             if expected_version is not None and int(deck["version"]) != expected_version:
-                raise ConflictError("Version mismatch updating deck", entity="decks", identifier=deck_id)  # noqa: TRY003
+                raise ConflictError("Version mismatch updating deck", entity="decks", identifier=deck_id)
             return True
 
         now = self._ctx.utc_now_iso()
@@ -726,10 +738,10 @@ class FlashcardStore:
                     (deck_id, *owner_params),
                 ).fetchone()
                 if not row:
-                    raise ConflictError("Deck not found", entity="decks", identifier=deck_id)  # noqa: TRY003
+                    raise ConflictError("Deck not found", entity="decks", identifier=deck_id)
                 current_version = int(row["version"])
                 if expected_version is not None and current_version != expected_version:
-                    raise ConflictError("Version mismatch updating deck", entity="decks", identifier=deck_id)  # noqa: TRY003
+                    raise ConflictError("Version mismatch updating deck", entity="decks", identifier=deck_id)
                 if workspace_id is not ...:
                     self._validate_flashcard_workspace_locked(conn, workspace_id)
                 if parent_deck_id is not ...:
@@ -742,28 +754,28 @@ class FlashcardStore:
                 params_final = params + [deck_id, *owner_params]
                 query = f"UPDATE decks SET {', '.join(set_parts)} WHERE id = ? AND deleted = 0{owner_filter}"  # nosec B608
                 rc = conn.execute(query, tuple(params_final)).rowcount
-                return rc > 0
+                return int(rc) > 0
         except sqlite3.IntegrityError as exc:
             if "UNIQUE constraint failed: decks.name" in str(exc):
-                raise ConflictError("Deck name already exists", entity="decks", identifier=name or deck_id) from exc  # noqa: TRY003
-            raise CharactersRAGDBError(f"Failed to update deck: {exc}") from exc  # noqa: TRY003
+                raise ConflictError("Deck name already exists", entity="decks", identifier=name or deck_id) from exc
+            raise CharactersRAGDBError(f"Failed to update deck: {exc}") from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to update deck: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to update deck: {exc}") from exc
         except BackendDatabaseError as exc:
             if self._ctx.is_unique_violation(exc):
-                raise ConflictError("Deck name already exists", entity="decks", identifier=name or deck_id) from exc  # noqa: TRY003
-            raise CharactersRAGDBError(f"Failed to update deck: {exc}") from exc  # noqa: TRY003
+                raise ConflictError("Deck name already exists", entity="decks", identifier=name or deck_id) from exc
+            raise CharactersRAGDBError(f"Failed to update deck: {exc}") from exc
 
     def _flashcard_template_default_placeholders(self, raw_definitions: Any) -> list[dict[str, Any]]:
         if raw_definitions in (None, ""):
             return []
         if not isinstance(raw_definitions, list):
-            raise InputError("placeholder_definitions must be a list")  # noqa: TRY003
+            raise InputError("placeholder_definitions must be a list")
         normalized: list[dict[str, Any]] = []
         seen_keys: set[str] = set()
         for raw_definition in raw_definitions:
             if not isinstance(raw_definition, Mapping):
-                raise InputError("placeholder_definitions items must be objects")  # noqa: TRY003
+                raise InputError("placeholder_definitions items must be objects")
             key = str(raw_definition.get("key") or "").strip()
             label = str(raw_definition.get("label") or "").strip()
             help_text = self._ctx.normalize_nullable_text(raw_definition.get("help_text"))
@@ -771,20 +783,20 @@ class FlashcardStore:
             required = bool(raw_definition.get("required", False))
             targets_raw = raw_definition.get("targets") or []
             if not key:
-                raise InputError("Placeholder definitions require a non-empty key")  # noqa: TRY003
+                raise InputError("Placeholder definitions require a non-empty key")
             if key in seen_keys:
-                raise InputError(f"Duplicate placeholder definition: {key}")  # noqa: TRY003
+                raise InputError(f"Duplicate placeholder definition: {key}")
             if not label:
-                raise InputError(f"Placeholder definition '{key}' requires a non-empty label")  # noqa: TRY003
+                raise InputError(f"Placeholder definition '{key}' requires a non-empty label")
             if not isinstance(targets_raw, list) or not targets_raw:
-                raise InputError(f"Placeholder definition '{key}' requires at least one target")  # noqa: TRY003
+                raise InputError(f"Placeholder definition '{key}' requires at least one target")
             targets: list[str] = []
             for target in targets_raw:
                 target_name = str(target or "").strip()
                 if target_name not in _FLASHCARD_TEMPLATE_FIELD_NAMES:
                     raise InputError(
                         f"Placeholder definition '{key}' has unsupported target '{target_name}'"
-                    )  # noqa: TRY003
+                    )
                 if target_name not in targets:
                     targets.append(target_name)
             seen_keys.add(key)
@@ -821,15 +833,15 @@ class FlashcardStore:
     ) -> tuple[str, str, str | None, str | None, str | None, list[dict[str, Any]]]:
         normalized_model_type = str(model_type or "").strip().lower()
         if normalized_model_type not in ("basic", "basic_reverse", "cloze"):
-            raise InputError("model_type must be one of 'basic', 'basic_reverse', or 'cloze'")  # noqa: TRY003
+            raise InputError("model_type must be one of 'basic', 'basic_reverse', or 'cloze'")
 
         normalized_front = str(front_template or "").strip()
         if not normalized_front:
-            raise InputError("front_template is required")  # noqa: TRY003
+            raise InputError("front_template is required")
 
         normalized_back = self._ctx.normalize_nullable_text(back_template)
         if normalized_model_type in ("basic", "basic_reverse") and not normalized_back:
-            raise InputError("back_template is required for basic and basic_reverse templates")  # noqa: TRY003
+            raise InputError("back_template is required for basic and basic_reverse templates")
 
         normalized_notes = self._ctx.normalize_nullable_text(notes_template)
         normalized_extra = self._ctx.normalize_nullable_text(extra_template)
@@ -850,14 +862,14 @@ class FlashcardStore:
             if missing:
                 raise InputError(
                     f"{field_name} references undefined placeholder(s): {', '.join(missing)}"
-                )  # noqa: TRY003
+                )
 
         for definition in normalized_definitions:
             targets = definition["targets"]
             if not any(definition["key"] in self._flashcard_template_tokens(fields_by_name[target]) for target in targets):
                 raise InputError(
                     f"Placeholder definition '{definition['key']}' must be referenced in at least one targeted field"
-                )  # noqa: TRY003
+                )
 
         return (
             normalized_model_type,
@@ -905,7 +917,7 @@ class FlashcardStore:
         """Create or undelete a flashcard template and return its integer id."""
         template_name = str(name or "").strip()
         if not template_name:
-            raise InputError("name is required")  # noqa: TRY003
+            raise InputError("name is required")
 
         (
             normalized_model_type,
@@ -979,7 +991,7 @@ class FlashcardStore:
                             "Failed to undelete flashcard template due to version mismatch",
                             entity="flashcard_templates",
                             identifier=template_name,
-                        )  # noqa: TRY003
+                        )
                     return template_id
 
                 insert_sql = """
@@ -1010,7 +1022,7 @@ class FlashcardStore:
                     cursor = conn.execute(insert_sql, params)
                     inserted_template_id = cursor.lastrowid
                 if inserted_template_id is None:
-                    raise CharactersRAGDBError("Failed to determine flashcard template ID after insert")  # noqa: TRY003
+                    raise CharactersRAGDBError("Failed to determine flashcard template ID after insert")
                 inserted_template_id = int(inserted_template_id)
                 return inserted_template_id
         except sqlite3.IntegrityError as exc:
@@ -1019,18 +1031,18 @@ class FlashcardStore:
                     "Flashcard template name already exists",
                     entity="flashcard_templates",
                     identifier=template_name,
-                ) from exc  # noqa: TRY003
-            raise CharactersRAGDBError(f"Failed to create flashcard template: {exc}") from exc  # noqa: TRY003
+                ) from exc
+            raise CharactersRAGDBError(f"Failed to create flashcard template: {exc}") from exc
         except BackendDatabaseError as exc:
             if self._ctx.is_unique_violation(exc):
                 raise ConflictError(
                     "Flashcard template name already exists",
                     entity="flashcard_templates",
                     identifier=template_name,
-                ) from exc  # noqa: TRY003
-            raise CharactersRAGDBError(f"Failed to create flashcard template: {exc}") from exc  # noqa: TRY003
+                ) from exc
+            raise CharactersRAGDBError(f"Failed to create flashcard template: {exc}") from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to create flashcard template: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to create flashcard template: {exc}") from exc
 
     def count_flashcard_templates(self) -> int:
         cursor = self._ctx.execute_query(
@@ -1083,7 +1095,7 @@ class FlashcardStore:
                     "Version mismatch updating flashcard template",
                     entity="flashcard_templates",
                     identifier=template_id,
-                )  # noqa: TRY003
+                )
             return True
 
         merged = {
@@ -1116,7 +1128,7 @@ class FlashcardStore:
         )
         template_name = str(merged["name"] or "").strip()
         if not template_name:
-            raise InputError("name is required")  # noqa: TRY003
+            raise InputError("name is required")
 
         now = self._ctx.utc_now_iso()
         definitions_json = json.dumps(normalized_definitions)
@@ -1158,7 +1170,7 @@ class FlashcardStore:
                         "Version mismatch updating flashcard template",
                         entity="flashcard_templates",
                         identifier=template_id,
-                    )  # noqa: TRY003
+                    )
 
                 if expected_version is not None:
                     params.extend([template_id, expected_version, active_value])
@@ -1167,25 +1179,25 @@ class FlashcardStore:
                     params.extend([template_id, active_value])
                     query = f"UPDATE flashcard_templates SET {', '.join(set_parts)} WHERE id = ? AND deleted = ?"  # nosec B608
                 rc = conn.execute(query, tuple(params)).rowcount
-                return rc > 0
+                return int(rc) > 0
         except sqlite3.IntegrityError as exc:
             if "UNIQUE constraint failed: flashcard_templates.name" in str(exc):
                 raise ConflictError(
                     "Flashcard template name already exists",
                     entity="flashcard_templates",
                     identifier=template_name,
-                ) from exc  # noqa: TRY003
-            raise CharactersRAGDBError(f"Failed to update flashcard template: {exc}") from exc  # noqa: TRY003
+                ) from exc
+            raise CharactersRAGDBError(f"Failed to update flashcard template: {exc}") from exc
         except BackendDatabaseError as exc:
             if self._ctx.is_unique_violation(exc):
                 raise ConflictError(
                     "Flashcard template name already exists",
                     entity="flashcard_templates",
                     identifier=template_name,
-                ) from exc  # noqa: TRY003
-            raise CharactersRAGDBError(f"Failed to update flashcard template: {exc}") from exc  # noqa: TRY003
+                ) from exc
+            raise CharactersRAGDBError(f"Failed to update flashcard template: {exc}") from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to update flashcard template: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to update flashcard template: {exc}") from exc
 
     def soft_delete_flashcard_template(self, template_id: int, expected_version: int) -> bool:
         now = self._ctx.utc_now_iso()
@@ -1206,7 +1218,7 @@ class FlashcardStore:
                         "Version mismatch deleting flashcard template",
                         entity="flashcard_templates",
                         identifier=template_id,
-                    )  # noqa: TRY003
+                    )
                 rc = conn.execute(
                     """
                     UPDATE flashcard_templates
@@ -1231,12 +1243,12 @@ class FlashcardStore:
                         "Version mismatch deleting flashcard template",
                         entity="flashcard_templates",
                         identifier=template_id,
-                    )  # noqa: TRY003
-                return rc > 0
+                    )
+                return int(rc) > 0
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to delete flashcard template: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to delete flashcard template: {exc}") from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to delete flashcard template: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to delete flashcard template: {exc}") from exc
 
     def _get_flashcard_id_from_uuid(self, conn: sqlite3.Connection, card_uuid: str) -> int | None:
         owner, params = self._flashcard_owner_filter()
@@ -1254,7 +1266,7 @@ class FlashcardStore:
         query = "SELECT workspace_id FROM decks WHERE id = ? AND deleted = FALSE" + owner + lock  # nosec B608 -- Fixed backend clauses, bound values.
         row = conn.execute(query, (deck_id, *params)).fetchone()
         if not row:
-            raise InputError("Deck not found")  # noqa: TRY003
+            raise InputError("Deck not found")
         if workspace_id is not None and row["workspace_id"] != workspace_id:
             raise InputError("Deck does not belong to the requested workspace")
 
@@ -1335,7 +1347,7 @@ class FlashcardStore:
         if not model_type:
             model_type = 'cloze' if is_cloze else 'basic_reverse' if reverse_flag else 'basic'
         if model_type not in ('basic', 'basic_reverse', 'cloze'):
-            raise InputError("Invalid model_type; must be 'basic','basic_reverse','cloze'")  # noqa: TRY003
+            raise InputError("Invalid model_type; must be 'basic','basic_reverse','cloze'")
         # If reverse is not explicitly set, derive from model_type
         if reverse_flag is None:
             reverse_flag = 1 if model_type == 'basic_reverse' else 0
@@ -1397,9 +1409,9 @@ class FlashcardStore:
                     self._reconcile_flashcard_assets_locked(conn, uuid_val, referenced)
                 return uuid_val
         except sqlite3.Error as e:
-            raise CharactersRAGDBError(f"Failed to add flashcard: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to add flashcard: {e}") from e
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to add flashcard: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to add flashcard: {exc}") from exc
 
     def add_flashcards_bulk(self, cards: list[dict[str, Any]]) -> list[str]:
         """
@@ -1479,7 +1491,7 @@ class FlashcardStore:
                     if not model_type:
                         model_type = 'cloze' if is_cloze else 'basic_reverse' if reverse_flag else 'basic'
                     if model_type not in ('basic', 'basic_reverse', 'cloze'):
-                        raise InputError("Invalid model_type; must be 'basic','basic_reverse','cloze'")  # noqa: TRY003
+                        raise InputError("Invalid model_type; must be 'basic','basic_reverse','cloze'")
                     if reverse_flag is None:
                         reverse_flag = (model_type == 'basic_reverse')
 
@@ -1536,13 +1548,13 @@ class FlashcardStore:
                     self._link_created_flashcard(conn, card_uuid, keyword_ids)
                 for card_uuid, references in assets_by_card.items():
                     self._reconcile_flashcard_assets_locked(conn, card_uuid, references)
-            return uuids  # noqa: TRY300
+            return uuids
         except KeyError as e:
-            raise InputError(f"Missing required field in bulk flashcard: {e}") from e  # noqa: TRY003
+            raise InputError(f"Missing required field in bulk flashcard: {e}") from e
         except sqlite3.Error as e:
-            raise CharactersRAGDBError(f"Failed to add flashcards in bulk: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to add flashcards in bulk: {e}") from e
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to add flashcards in bulk: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to add flashcards in bulk: {exc}") from exc
 
     def _flashcard_visibility_filter(
         self,
@@ -1593,7 +1605,7 @@ class FlashcardStore:
             ).fetchone()
         except sqlite3.OperationalError as exc:
             if not sqlite_fts_rejected(match, exc):
-                raise CharactersRAGDBError(f"Query execution failed: {exc}") from exc  # noqa: TRY003
+                raise CharactersRAGDBError(f"Query execution failed: {exc}") from exc
             return plain
         return match
 
@@ -1723,7 +1735,7 @@ class FlashcardStore:
     def iter_flashcard_export_pages(
         self, *, deck_id: int | None = None, workspace_id: str | None = None,
         include_workspace_items: bool = False, tag: str | None = None, q: str | None = None,
-    ) -> Iterator[list[dict[str, Any]]]:
+    ) -> Generator[list[dict[str, Any]], None, None]:
         """Read one ordered statement snapshot. Consume or close it on the opening thread."""
         selection = self._flashcard_select(
             deck_id, workspace_id, include_workspace_items, tag, "all", q, False, "due_at",
@@ -1973,13 +1985,13 @@ class FlashcardStore:
     def _normalize_flashcard_review_mode(self, review_mode: str) -> str:
         normalized = str(review_mode or "").strip().lower()
         if normalized not in _FLASHCARD_REVIEW_MODES:
-            raise InputError("review_mode must be one of: due, cram")  # noqa: TRY003
+            raise InputError("review_mode must be one of: due, cram")
         return normalized
 
     def _normalize_flashcard_review_session_status(self, status: str) -> str:
         normalized = str(status or "").strip().lower()
         if normalized not in _FLASHCARD_REVIEW_SESSION_STATUSES:
-            raise InputError("status must be one of: active, completed, abandoned")  # noqa: TRY003
+            raise InputError("status must be one of: active, completed, abandoned")
         return normalized
 
     @staticmethod
@@ -2180,14 +2192,14 @@ class FlashcardStore:
             # waited. Read it in a new statement and recheck expiry and completion.
         raise ConflictError(
             f"Unable to resolve active flashcard review session for scope {scope_key!r}"
-        )  # noqa: TRY003
+        )
 
     def _try_get_or_create_review_session(
         self, *, deck_id: int | None, review_mode: str, tag_filter: str | None, scope_key: str,
     ) -> dict[str, Any] | None:
         normalized_scope_key = str(scope_key or "").strip()
         if not normalized_scope_key:
-            raise InputError("scope_key is required")  # noqa: TRY003
+            raise InputError("scope_key is required")
         normalized_mode = self._normalize_flashcard_review_mode(review_mode)
         normalized_tag_filter = self._ctx.normalize_nullable_text(tag_filter)
         owner_filter, owner_params = self._flashcard_owner_filter()
@@ -2292,9 +2304,9 @@ class FlashcardStore:
                             self._ctx.client_id,
                         ),
                     )
-                    session_id = int(cursor.lastrowid) if cursor.lastrowid is not None else None
-                if session_id is None:
-                    raise CharactersRAGDBError("Failed to determine flashcard review session ID after insert")  # noqa: TRY003
+                    if cursor.lastrowid is None:
+                        raise CharactersRAGDBError("Failed to determine flashcard review session ID after insert")
+                    session_id = int(cursor.lastrowid)
                 row = conn.execute(
                     f"""
                     SELECT id, deck_id, deck_name_snapshot, review_mode, tag_filter, scope_key, status,
@@ -2307,9 +2319,9 @@ class FlashcardStore:
                 ).fetchone()
                 return self._deserialize_flashcard_review_session_row(row) or {}
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to get or create flashcard review session: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to get or create flashcard review session: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to get or create flashcard review session: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to get or create flashcard review session: {exc}") from exc
 
     def get_flashcard_review_session(self, session_id: int) -> dict[str, Any] | None:
         """Fetch a single flashcard review session by id, or None if not found."""
@@ -2371,7 +2383,7 @@ class FlashcardStore:
         except CharactersRAGDBError:
             raise
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-            raise CharactersRAGDBError(f"Failed to mark flashcard review session completed: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to mark flashcard review session completed: {exc}") from exc
 
     def get_flashcard_review_session_rollup(
         self,
@@ -2448,7 +2460,7 @@ class FlashcardStore:
         except CharactersRAGDBError:
             raise
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-            raise CharactersRAGDBError(f"Failed to fetch flashcard review session rollup: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to fetch flashcard review session rollup: {exc}") from exc
 
     def get_flashcard_reviewed_cards(self, session_id: int) -> list[dict[str, Any]]:
         """Return reviewed flashcard metadata for a session in review order."""
@@ -2552,7 +2564,7 @@ class FlashcardStore:
                 if not card:
                     raise ConflictError(
                         "Flashcard not found", entity="flashcards", identifier=card_uuid
-                    )  # noqa: TRY003
+                    )
                 card_id = int(card["id"])
                 card_deck_id = int(card["deck_id"]) if card["deck_id"] is not None else None
                 explicit_scope = review_mode is not None
@@ -2565,7 +2577,7 @@ class FlashcardStore:
                 if scope_tag:
                     scope_key += f":tag:{scope_tag}"
                 if explicit_scope and scope_deck_id is not None and scope_deck_id != card_deck_id:
-                    raise InputError("Review context must include the flashcard deck")  # noqa: TRY003
+                    raise InputError("Review context must include the flashcard deck")
                 if scope_tag:
                     tag_owner_filter, tag_owner_params = self._flashcard_owner_filter("kw")
                     keyword_table = self._ctx.map_table("keywords")
@@ -2579,7 +2591,7 @@ class FlashcardStore:
                         (card_id, scope_tag, *tag_owner_params),
                     ).fetchone()
                     if not matching_tag:
-                        raise InputError("Flashcard does not match the review tag filter")  # noqa: TRY003
+                        raise InputError("Flashcard does not match the review tag filter")
                 resolved_review_session_id = int(review_session_id) if review_session_id is not None else None
                 if resolved_review_session_id is None:
                     auto_session = self.get_or_create_flashcard_review_session(
@@ -2612,9 +2624,9 @@ class FlashcardStore:
                     or self._ctx.normalize_nullable_text(session_row["tag_filter"]) != scope_tag
                     or session_row["scope_key"] != scope_key
                 ):
-                    raise InputError("review_session_id must match the requested review context")  # noqa: TRY003
+                    raise InputError("review_session_id must match the requested review context")
                 if not explicit_scope and session_deck_id != card_deck_id:
-                    raise InputError("review_session_id must match the flashcard deck scope")  # noqa: TRY003
+                    raise InputError("review_session_id must match the flashcard deck scope")
                 last_activity = parse_iso_datetime(session_row["last_activity_at"])
                 if (
                     str(session_row["status"] or "").strip().lower() != "active"
@@ -2741,7 +2753,7 @@ class FlashcardStore:
                 updated_payload["review_session_id"] = resolved_review_session_id
                 return updated_payload
         except (sqlite3.Error, BackendDatabaseError) as e:
-            raise CharactersRAGDBError(f"Failed to review flashcard: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to review flashcard: {e}") from e
 
     def undo_last_flashcard_review(self, card_uuid: str) -> dict[str, Any]:
         """Atomically roll back the most recent review for a flashcard (ADR-144).
@@ -2776,7 +2788,7 @@ class FlashcardStore:
                     (scheduler_settings_to_json(None), card_uuid, *owner_params),
                 ).fetchone()
                 if not card:
-                    raise NotFoundError(f"Flashcard not found: {card_uuid}")  # noqa: TRY003
+                    raise NotFoundError(f"Flashcard not found: {card_uuid}")
                 card_id = int(card["id"])
 
                 last_review = conn.execute(
@@ -2794,7 +2806,7 @@ class FlashcardStore:
                         "No undoable review found for flashcard",
                         entity="flashcard_reviews",
                         identifier=card_uuid,
-                    )  # noqa: TRY003
+                    )
 
                 try:
                     snapshot = json.loads(str(last_review["pre_review_state_json"]))
@@ -2895,7 +2907,7 @@ class FlashcardStore:
                 restored_payload["review_session_id"] = session_id
                 return restored_payload
         except (sqlite3.Error, BackendDatabaseError) as e:
-            raise CharactersRAGDBError(f"Failed to undo last flashcard review: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to undo last flashcard review: {e}") from e
 
     def get_flashcard_analytics_summary(
         self,
@@ -3039,7 +3051,7 @@ class FlashcardStore:
         except CharactersRAGDBError:  # noqa: TRY203
             raise
         except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
-            raise CharactersRAGDBError(f"Failed to build flashcard analytics summary: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to build flashcard analytics summary: {e}") from e
 
     def export_flashcards_csv(self,
                               deck_id: int | None = None,
@@ -3093,7 +3105,7 @@ class FlashcardStore:
     ) -> str:
         """Persist a managed flashcard image asset and return its UUID."""
         if not image_bytes:
-            raise InputError("Flashcard asset image_bytes must not be empty")  # noqa: TRY003
+            raise InputError("Flashcard asset image_bytes must not be empty")
 
         asset_uuid = self._ctx.new_uuid()
         now = self._ctx.utc_now_iso()
@@ -3127,9 +3139,9 @@ class FlashcardStore:
                 conn.execute(insert_sql, params)
             return asset_uuid
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to add flashcard asset: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to add flashcard asset: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to add flashcard asset: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to add flashcard asset: {exc}") from exc
 
     def get_flashcard_asset(self, asset_uuid: str) -> dict[str, Any] | None:
         """Fetch flashcard asset metadata by UUID."""
@@ -3253,7 +3265,7 @@ class FlashcardStore:
                 )
                 return int(cursor.rowcount or 0)
         except (BackendDatabaseError, sqlite3.Error) as exc:
-            raise CharactersRAGDBError(f"Failed to cleanup stale flashcard assets: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to cleanup stale flashcard assets: {exc}") from exc
 
     def update_flashcard(
         self,
@@ -3307,7 +3319,7 @@ class FlashcardStore:
                     (card_uuid, *owner_params),
                 ).fetchone()
                 if not row:
-                    raise CharactersRAGDBError("Flashcard not found or deleted")  # noqa: TRY003
+                    raise CharactersRAGDBError("Flashcard not found or deleted")
                 if "front" in updates or "model_type" in updates:
                     # A stale edit gets the version conflict below before its content is considered.
                     if expected_version is None or expected_version == int(row["version"]):
@@ -3316,7 +3328,7 @@ class FlashcardStore:
                         )
                 card_id, current_version = int(row["id"]), int(row["version"])
                 if expected_version is not None and current_version != expected_version:
-                    raise ConflictError("Version mismatch updating flashcard", entity="flashcards", identifier=card_uuid)  # noqa: TRY003
+                    raise ConflictError("Version mismatch updating flashcard", entity="flashcards", identifier=card_uuid)
                 if not set_parts:
                     return True
                 set_parts.extend(["last_modified = ?", "version = version + 1", "client_id = ?"])
@@ -3335,7 +3347,7 @@ class FlashcardStore:
                     self._sync_flashcard_keyword_links(conn, card_id, norm_tags)
                 return True
         except (BackendDatabaseError, sqlite3.Error) as e:
-            raise CharactersRAGDBError(f"Failed to update flashcard: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to update flashcard: {e}") from e
 
     def soft_delete_flashcard(self, card_uuid: str, expected_version: int) -> bool:
         """Soft delete a flashcard with optimistic locking."""
@@ -3344,20 +3356,20 @@ class FlashcardStore:
             with self._ctx.savepoint_transaction() as conn:
                 row = self._lock_flashcard(conn, card_uuid, include_deleted=True)
                 if not row:
-                    raise ConflictError("Flashcard not found", entity="flashcards", identifier=card_uuid)  # noqa: TRY003
+                    raise ConflictError("Flashcard not found", entity="flashcards", identifier=card_uuid)
                 card_id, cur_ver, deleted = int(row["id"]), int(row["version"]), int(row["deleted"])
                 if deleted:
                     return True
                 if cur_ver != expected_version:
-                    raise ConflictError("Version mismatch deleting flashcard", entity="flashcards", identifier=card_uuid)  # noqa: TRY003
+                    raise ConflictError("Version mismatch deleting flashcard", entity="flashcards", identifier=card_uuid)
                 now = self._ctx.utc_now_iso()
                 rc = conn.execute(
                     "UPDATE flashcards SET deleted = 1, last_modified = ?, version = ?, client_id = ? WHERE id = ? AND deleted = 0" + owner_filter,  # nosec B608 -- Fixed owner clauses; all data values are bound.
                     (now, expected_version + 1, self._ctx.client_id, card_id, *owner_params)
                 ).rowcount
-                return rc > 0
+                return int(rc) > 0
         except sqlite3.Error as e:
-            raise CharactersRAGDBError(f"Failed to delete flashcard: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to delete flashcard: {e}") from e
 
     def reset_flashcard_scheduling(self, card_uuid: str, expected_version: int | None = None) -> bool:
         """Reset scheduling fields to new-card defaults with optimistic locking."""
@@ -3366,14 +3378,14 @@ class FlashcardStore:
             with self._ctx.savepoint_transaction() as conn:
                 row = self._lock_flashcard(conn, card_uuid)
                 if not row:
-                    raise ConflictError("Flashcard not found", entity="flashcards", identifier=card_uuid)  # noqa: TRY003
+                    raise ConflictError("Flashcard not found", entity="flashcards", identifier=card_uuid)
                 card_id, current_version = int(row["id"]), int(row["version"])
                 if expected_version is not None and current_version != expected_version:
                     raise ConflictError(
                         "Version mismatch resetting flashcard scheduling",
                         entity="flashcards",
                         identifier=card_uuid,
-                    )  # noqa: TRY003
+                    )
                 now = self._ctx.utc_now_iso()
                 rc = conn.execute(
                     f"""
@@ -3395,9 +3407,9 @@ class FlashcardStore:
                     """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
                     (now, now, self._ctx.client_id, card_id, *owner_params),
                 ).rowcount
-                return rc > 0
+                return int(rc) > 0
         except sqlite3.Error as e:
-            raise CharactersRAGDBError(f"Failed to reset flashcard scheduling: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to reset flashcard scheduling: {e}") from e
 
     def set_flashcard_queue_state(
         self,
@@ -3409,7 +3421,7 @@ class FlashcardStore:
         """Suspend, unsuspend, bury, or unbury a flashcard without wiping SRS history (ADR-144)."""
         normalized = str(action or "").strip().lower()
         if normalized not in {"suspend", "unsuspend", "bury", "unbury"}:
-            raise InputError(f"Unsupported flashcard state action: {action}")  # noqa: TRY003
+            raise InputError(f"Unsupported flashcard state action: {action}")
         owner_filter, owner_params = self._flashcard_owner_filter()
         postgres = self._ctx.backend_type == BackendType.POSTGRESQL
         lock_sql = " FOR UPDATE" if postgres else ""
@@ -3433,7 +3445,7 @@ class FlashcardStore:
                         "Version mismatch updating flashcard state",
                         entity="flashcards",
                         identifier=card_uuid,
-                    )  # noqa: TRY003
+                    )
 
                 now_dt = datetime.now(timezone.utc)
                 now = to_iso_z(now_dt)
@@ -3465,7 +3477,7 @@ class FlashcardStore:
                             "Cannot bury a suspended flashcard",
                             entity="flashcards",
                             identifier=card_uuid,
-                        )  # noqa: TRY003
+                        )
                     tomorrow_utc = (now_dt + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
                     existing_due = parse_iso_datetime(str(next_due_at)) if next_due_at else None
                     if existing_due is None or existing_due < tomorrow_utc:
@@ -3476,7 +3488,7 @@ class FlashcardStore:
                             "Cannot unbury a suspended flashcard",
                             entity="flashcards",
                             identifier=card_uuid,
-                        )  # noqa: TRY003
+                        )
                     if current_queue_state == "new":
                         next_due_at = None
                     else:
@@ -3507,9 +3519,9 @@ class FlashcardStore:
                         *owner_params,
                     ),
                 ).rowcount
-                return rc > 0
+                return int(rc) > 0
         except (sqlite3.Error, BackendDatabaseError) as e:
-            raise CharactersRAGDBError(f"Failed to update flashcard state: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to update flashcard state: {e}") from e
 
     def restore_flashcard(self, card_uuid: str, expected_version: int | None = None) -> bool:
         """Restore a soft-deleted flashcard from Trash (ADR-144)."""
@@ -3528,7 +3540,7 @@ class FlashcardStore:
                         "Version mismatch restoring flashcard",
                         entity="flashcards",
                         identifier=card_uuid,
-                    )  # noqa: TRY003
+                    )
                 now = self._ctx.utc_now_iso()
                 rc = conn.execute(
                     f"""
@@ -3538,9 +3550,9 @@ class FlashcardStore:
                     """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
                     (deleted_false, now, self._ctx.client_id, card_id, *owner_params),
                 ).rowcount
-                return rc > 0
+                return int(rc) > 0
         except (sqlite3.Error, BackendDatabaseError) as e:
-            raise CharactersRAGDBError(f"Failed to restore flashcard: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to restore flashcard: {e}") from e
 
     def get_keywords_for_flashcard(self, card_uuid: str) -> list[dict[str, Any]]:
         """Return keywords linked to a flashcard."""
@@ -3568,7 +3580,7 @@ class FlashcardStore:
         try:
             return self.update_flashcard(card_uuid, {}, tags=tags)
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to set flashcard tags: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to set flashcard tags: {exc}") from exc
 
     def _creation_tags(self, conn: Any, card: dict[str, Any]) -> tuple[str | None, set[int]]:
         """Resolve structured create tags once, retaining legacy JSON-only input."""
@@ -3648,7 +3660,7 @@ class FlashcardStore:
             (self._ctx.client_id, text),
         ).fetchone()
         if not row:
-            raise CharactersRAGDBError("Flashcard keyword could not be resolved")  # noqa: TRY003
+            raise CharactersRAGDBError("Flashcard keyword could not be resolved")
         if row["deleted"]:
             conn.execute(
                 "UPDATE chacha_keywords SET deleted = FALSE, merged_into_sync_id = NULL, last_modified = ?, version = version + 1 "
@@ -3673,7 +3685,7 @@ class FlashcardStore:
     ) -> int:
         """Create a study pack row and return its integer id."""
         if status not in ("active", "superseded"):
-            raise InputError("Invalid study pack status; must be 'active' or 'superseded'")  # noqa: TRY003
+            raise InputError("Invalid study pack status; must be 'active' or 'superseded'")
 
         source_bundle_candidate: Any = source_bundle_json
         if isinstance(source_bundle_json, str):
@@ -3686,7 +3698,7 @@ class FlashcardStore:
                     if not isinstance(source_item, dict):
                         continue
                     if self._ctx.normalize_nullable_text(source_item.get("source_id")) is None:
-                        raise InputError("Study pack source_id is required")  # noqa: TRY003
+                        raise InputError("Study pack source_id is required")
 
         now = self._ctx.utc_now_iso()
         source_bundle = self._ctx.db.ensure_json_string_from_mixed(source_bundle_json)
@@ -3726,13 +3738,13 @@ class FlashcardStore:
                     pack_id = cursor.lastrowid
 
                 if pack_id is None:
-                    raise CharactersRAGDBError("Failed to determine study pack ID after insert")  # noqa: TRY003
+                    raise CharactersRAGDBError("Failed to determine study pack ID after insert")
                 pack_id = int(pack_id)
                 return pack_id
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to create study pack: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to create study pack: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to create study pack: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to create study pack: {exc}") from exc
 
     @classmethod
     def _is_safe_suggestion_payload_key(cls, key: str) -> bool:
@@ -3816,7 +3828,7 @@ class FlashcardStore:
     ) -> int:
         """Create a suggestion snapshot row and return its integer id."""
         if status not in ("active", "superseded"):
-            raise InputError("Invalid suggestion snapshot status; must be 'active' or 'superseded'")  # noqa: TRY003
+            raise InputError("Invalid suggestion snapshot status; must be 'active' or 'superseded'")
 
         sanitized_payload: Any = payload_json
         if isinstance(payload_json, str):
@@ -3825,7 +3837,7 @@ class FlashcardStore:
         sanitized_payload = self._sanitize_suggestion_payload(sanitized_payload)
         payload_value = self._ctx.db.ensure_json_string_from_mixed(sanitized_payload)
         if payload_value is None:
-            raise InputError("Suggestion snapshot payload_json is required")  # noqa: TRY003
+            raise InputError("Suggestion snapshot payload_json is required")
 
         now = self._ctx.utc_now_iso()
 
@@ -3835,7 +3847,7 @@ class FlashcardStore:
                     try:
                         parsed_user_selection = json.loads(user_selection_json)
                     except json.JSONDecodeError as exc:
-                        raise InputError("Suggestion snapshot user_selection_json must be valid JSON") from exc  # noqa: TRY003
+                        raise InputError("Suggestion snapshot user_selection_json must be valid JSON") from exc
                     user_selection_value = self._ctx.db.ensure_json_string_from_mixed(parsed_user_selection)
                 else:
                     user_selection_value = self._ctx.db.ensure_json_string_from_mixed(user_selection_json)
@@ -3863,7 +3875,7 @@ class FlashcardStore:
                         or int(parent_row["anchor_id"]) != int(anchor_id)
                         or str(parent_row["suggestion_type"]) != str(suggestion_type)
                     ):
-                        raise InputError("refreshed_from_snapshot_id must reference the same suggestion lineage")  # noqa: TRY003
+                        raise InputError("refreshed_from_snapshot_id must reference the same suggestion lineage")
                     if user_selection_value is None:
                         user_selection_value = parent_row["user_selection_json"]
                 insert_sql = (
@@ -3897,12 +3909,12 @@ class FlashcardStore:
                     cursor = conn.execute(insert_sql, params)
                     snapshot_id = int(cursor.lastrowid) if cursor.lastrowid is not None else None
                 if snapshot_id is None:
-                    raise CharactersRAGDBError("Failed to determine suggestion snapshot ID after insert")  # noqa: TRY003
+                    raise CharactersRAGDBError("Failed to determine suggestion snapshot ID after insert")
                 return snapshot_id
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to create suggestion snapshot: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to create suggestion snapshot: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to create suggestion snapshot: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to create suggestion snapshot: {exc}") from exc
 
     def latest_active_suggestion_snapshot_for_anchor(self, anchor_type: str, anchor_id: int) -> dict[str, Any] | None:
         """Return the newest live snapshot identity and age without loading frozen evidence."""
@@ -4002,7 +4014,7 @@ class FlashcardStore:
             (snapshot_id, self._ctx.client_id),
         ).fetchone()
         if row is None:
-            raise InputError("Suggestion snapshot not found")  # noqa: TRY003
+            raise InputError("Suggestion snapshot not found")
 
     @contextlib.contextmanager
     def suggestion_action_transaction(self, snapshot_id: int) -> Iterator[None]:
@@ -4058,7 +4070,7 @@ class FlashcardStore:
                     cursor = conn.execute(insert_sql, params)
                     link_id = int(cursor.lastrowid) if cursor.lastrowid is not None else None
                 if link_id is None:
-                    raise CharactersRAGDBError("Failed to determine suggestion generation link ID after insert")  # noqa: TRY003
+                    raise CharactersRAGDBError("Failed to determine suggestion generation link ID after insert")
                 return link_id
         except sqlite3.IntegrityError as exc:
             if self._ctx.is_unique_violation(exc):
@@ -4067,7 +4079,7 @@ class FlashcardStore:
                     entity="suggestion_generation_links",
                     identifier=f"{snapshot_id}:{target_service}:{target_type}:{selection_fingerprint}",
                 ) from exc
-            raise CharactersRAGDBError(f"Failed to create suggestion generation link: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to create suggestion generation link: {exc}") from exc
         except BackendDatabaseError as exc:
             if self._ctx.is_unique_violation(exc):
                 raise ConflictError(
@@ -4075,9 +4087,9 @@ class FlashcardStore:
                     entity="suggestion_generation_links",
                     identifier=f"{snapshot_id}:{target_service}:{target_type}:{selection_fingerprint}",
                 ) from exc
-            raise CharactersRAGDBError(f"Failed to create suggestion generation link: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to create suggestion generation link: {exc}") from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to create suggestion generation link: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to create suggestion generation link: {exc}") from exc
 
     def find_suggestion_generation_link(
         self,
@@ -4171,7 +4183,7 @@ class FlashcardStore:
                             (True, now, self._ctx.client_id, stale_id, *owner_params),
                         )
                     if updated <= 0:
-                        raise CharactersRAGDBError("Failed to update existing suggestion generation link")  # noqa: TRY003
+                        raise CharactersRAGDBError("Failed to update existing suggestion generation link")
                     return keeper_id
 
                 insert_sql = (
@@ -4200,7 +4212,7 @@ class FlashcardStore:
                     cursor = conn.execute(insert_sql, params)
                     link_id = int(cursor.lastrowid) if cursor.lastrowid is not None else None
                 if link_id is None:
-                    raise CharactersRAGDBError("Failed to determine suggestion generation link ID after insert")  # noqa: TRY003
+                    raise CharactersRAGDBError("Failed to determine suggestion generation link ID after insert")
                 return link_id
         except sqlite3.IntegrityError as exc:
             if self._ctx.is_unique_violation(exc):
@@ -4209,7 +4221,7 @@ class FlashcardStore:
                     entity="suggestion_generation_links",
                     identifier=f"{snapshot_id}:{target_service}:{target_type}:{selection_fingerprint}",
                 ) from exc
-            raise CharactersRAGDBError(f"Failed to replace suggestion generation link: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to replace suggestion generation link: {exc}") from exc
         except BackendDatabaseError as exc:
             if self._ctx.is_unique_violation(exc):
                 raise ConflictError(
@@ -4217,9 +4229,9 @@ class FlashcardStore:
                     entity="suggestion_generation_links",
                     identifier=f"{snapshot_id}:{target_service}:{target_type}:{selection_fingerprint}",
                 ) from exc
-            raise CharactersRAGDBError(f"Failed to replace suggestion generation link: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to replace suggestion generation link: {exc}") from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to replace suggestion generation link: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to replace suggestion generation link: {exc}") from exc
 
     def find_suggestion_generation_link_by_fingerprint(
         self,
@@ -4296,9 +4308,9 @@ class FlashcardStore:
                 ).rowcount
             return int(updated)
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to finalize suggestion generation link: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to finalize suggestion generation link: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to finalize suggestion generation link: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to finalize suggestion generation link: {exc}") from exc
 
     def soft_delete_suggestion_generation_link(
         self,
@@ -4336,9 +4348,9 @@ class FlashcardStore:
                 ).rowcount
             return int(updated)
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to soft-delete suggestion generation link: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to soft-delete suggestion generation link: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to soft-delete suggestion generation link: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to soft-delete suggestion generation link: {exc}") from exc
 
     def release_suggestion_generation_link_reservation(
         self,
@@ -4381,9 +4393,9 @@ class FlashcardStore:
                     ),
                 )
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to release suggestion generation link reservation: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to release suggestion generation link reservation: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to release suggestion generation link reservation: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to release suggestion generation link reservation: {exc}") from exc
 
     def soft_delete_deck_by_id(self, deck_id: int, expected_version: int | None = None) -> None:
         """Best-effort soft-delete of a deck by id, optionally with optimistic locking."""
@@ -4416,14 +4428,14 @@ class FlashcardStore:
                         (int(deck_id), *owner_params),
                     ).fetchone()
                     if existing is None:
-                        raise ConflictError("Deck not found", entity="decks", identifier=deck_id)  # noqa: TRY003
-                    raise ConflictError("Version mismatch deleting deck", entity="decks", identifier=deck_id)  # noqa: TRY003
+                        raise ConflictError("Deck not found", entity="decks", identifier=deck_id)
+                    raise ConflictError("Version mismatch deleting deck", entity="decks", identifier=deck_id)
                 if rowcount > 0:
                     conn.execute("DELETE FROM deck_shares WHERE deck_id = ?", (int(deck_id),))
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to soft-delete deck: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to soft-delete deck: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to soft-delete deck: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to soft-delete deck: {exc}") from exc
 
     def get_study_pack(self, pack_id: int) -> dict[str, Any] | None:
         """Fetch a single active study pack by id."""
@@ -4470,8 +4482,9 @@ class FlashcardStore:
         try:
             cursor = self._ctx.execute_query(query, (*params, *owner_params, limit, offset), read_only=True)
             return [
-                self._ctx.deserialize_row_fields(row, _STUDY_PACK_JSON_FIELDS)
+                pack
                 for row in cursor.fetchall()
+                if (pack := self._ctx.deserialize_row_fields(row, _STUDY_PACK_JSON_FIELDS)) is not None
             ]
         except CharactersRAGDBError:  # noqa: TRY203
             raise
@@ -4500,40 +4513,6 @@ class FlashcardStore:
             return int(row["cnt"] if row else 0)
         except CharactersRAGDBError:  # noqa: TRY203
             raise
-
-    def soft_delete_study_pack(self, pack_id: int, *, expected_version: int | None = None) -> bool:
-        """Soft-delete a study pack while preserving its generated deck and flashcards."""
-        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
-        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
-        lock_sql = " FOR UPDATE" if postgres else ""
-        active_clause = "deleted = FALSE" if postgres else "deleted = 0"
-        deleted_true = True if postgres else 1
-        try:
-            with self._ctx.savepoint_transaction() as conn:
-                row = conn.execute(
-                    f"SELECT id, version, deleted FROM study_packs WHERE id = ?{owner_clause}{lock_sql}",  # nosec B608
-                    (int(pack_id), *owner_params),
-                ).fetchone()
-                if not row:
-                    return False
-                if bool(row["deleted"]):
-                    return True
-                if expected_version is not None and int(row["version"]) != int(expected_version):
-                    raise ConflictError(
-                        "Version mismatch deleting study pack",
-                        entity="study_packs",
-                        identifier=pack_id,
-                    )  # noqa: TRY003
-                now = self._ctx.utc_now_iso()
-                rc = conn.execute(
-                    f"UPDATE study_packs SET deleted = ?, last_modified = ?, version = version + 1, client_id = ? WHERE id = ? AND {active_clause}{owner_clause}",  # nosec B608
-                    (deleted_true, now, self._ctx.client_id, int(pack_id), *owner_params),
-                ).rowcount
-                return rc > 0
-        except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to soft-delete study pack: {exc}") from exc  # noqa: TRY003
-        except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to soft-delete study pack: {exc}") from exc  # noqa: TRY003
 
     def add_study_pack_cards(self, study_pack_id: int, flashcard_uuids: list[str]) -> int:
         """Attach flashcards to a study pack by UUID without relying on deck membership."""
@@ -4578,9 +4557,9 @@ class FlashcardStore:
                 after_count = int(after_row["count"] if self._ctx.backend_type == BackendType.POSTGRESQL else after_row[0]) if after_row else before_count
             return max(0, after_count - before_count)
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to add study pack cards: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to add study pack cards: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to add study pack cards: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to add study pack cards: {exc}") from exc
 
     def list_study_pack_cards(self, study_pack_id: int, *, include_deleted: bool = False) -> list[dict[str, Any]]:
         """List study pack membership rows in insertion order."""
@@ -4616,19 +4595,19 @@ class FlashcardStore:
         for citation in citations:
             source_type = str(citation.get("source_type") or "").strip().lower()
             if source_type not in ("note", "media", "message"):
-                raise InputError("Invalid flashcard citation source_type")  # noqa: TRY003
+                raise InputError("Invalid flashcard citation source_type")
             normalized_source_id = self._ctx.normalize_nullable_text(citation.get("source_id"))
             if normalized_source_id is None:
-                raise InputError("Flashcard citation source_id is required")  # noqa: TRY003
+                raise InputError("Flashcard citation source_id is required")
             normalized_locator = self._ctx.db.ensure_json_string_from_mixed(citation.get("locator"))
             if isinstance(normalized_locator, str):
                 normalized_locator = normalized_locator.strip() or None
             try:
                 ordinal = int(citation.get("ordinal", 0) or 0)
             except (TypeError, ValueError) as exc:
-                raise InputError("Flashcard citation ordinal must be an integer >= 0") from exc  # noqa: TRY003
+                raise InputError("Flashcard citation ordinal must be an integer >= 0") from exc
             if ordinal < 0:
-                raise InputError("Flashcard citation ordinal must be >= 0")  # noqa: TRY003
+                raise InputError("Flashcard citation ordinal must be >= 0")
             params.append(
                 (
                     flashcard_uuid,
@@ -4661,9 +4640,9 @@ class FlashcardStore:
                 )
             return len(params)
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to add flashcard citations: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to add flashcard citations: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to add flashcard citations: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to add flashcard citations: {exc}") from exc
 
     def replace_flashcard_citations(self, flashcard_uuid: str, citations: list[dict[str, Any]]) -> int:
         """Replace the active citation set for a flashcard with the provided rows."""
@@ -4672,19 +4651,19 @@ class FlashcardStore:
         for citation in citations:
             source_type = str(citation.get("source_type") or "").strip().lower()
             if source_type not in ("note", "media", "message"):
-                raise InputError("Invalid flashcard citation source_type")  # noqa: TRY003
+                raise InputError("Invalid flashcard citation source_type")
             normalized_source_id = self._ctx.normalize_nullable_text(citation.get("source_id"))
             if normalized_source_id is None:
-                raise InputError("Flashcard citation source_id is required")  # noqa: TRY003
+                raise InputError("Flashcard citation source_id is required")
             normalized_locator = self._ctx.db.ensure_json_string_from_mixed(citation.get("locator"))
             if isinstance(normalized_locator, str):
                 normalized_locator = normalized_locator.strip() or None
             try:
                 ordinal = int(citation.get("ordinal", 0) or 0)
             except (TypeError, ValueError) as exc:
-                raise InputError("Flashcard citation ordinal must be an integer >= 0") from exc  # noqa: TRY003
+                raise InputError("Flashcard citation ordinal must be an integer >= 0") from exc
             if ordinal < 0:
-                raise InputError("Flashcard citation ordinal must be >= 0")  # noqa: TRY003
+                raise InputError("Flashcard citation ordinal must be >= 0")
             params.append(
                 (
                     flashcard_uuid,
@@ -4727,9 +4706,9 @@ class FlashcardStore:
                     )
             return len(params)
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to replace flashcard citations: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to replace flashcard citations: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to replace flashcard citations: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to replace flashcard citations: {exc}") from exc
 
     def replace_flashcard_citations_and_source_reference_summary(
         self,
@@ -4743,7 +4722,7 @@ class FlashcardStore:
         normalized_source_ref_id = self._ctx.normalize_nullable_text(source_ref_id)
         normalized_source_ref_type = str(source_ref_type or "manual").strip().lower() or "manual"
         if normalized_source_ref_type not in ("note", "media", "message", "manual"):
-            raise InputError("Invalid flashcard source_ref_type")  # noqa: TRY003
+            raise InputError("Invalid flashcard source_ref_type")
         if normalized_source_ref_id is None:
             normalized_source_ref_type = "manual"
 
@@ -4752,19 +4731,19 @@ class FlashcardStore:
         for citation in citations:
             source_type = str(citation.get("source_type") or "").strip().lower()
             if source_type not in ("note", "media", "message"):
-                raise InputError("Invalid flashcard citation source_type")  # noqa: TRY003
+                raise InputError("Invalid flashcard citation source_type")
             normalized_citation_source_id = self._ctx.normalize_nullable_text(citation.get("source_id"))
             if normalized_citation_source_id is None:
-                raise InputError("Flashcard citation source_id is required")  # noqa: TRY003
+                raise InputError("Flashcard citation source_id is required")
             normalized_locator = self._ctx.db.ensure_json_string_from_mixed(citation.get("locator"))
             if isinstance(normalized_locator, str):
                 normalized_locator = normalized_locator.strip() or None
             try:
                 ordinal = int(citation.get("ordinal", 0) or 0)
             except (TypeError, ValueError) as exc:
-                raise InputError("Flashcard citation ordinal must be an integer >= 0") from exc  # noqa: TRY003
+                raise InputError("Flashcard citation ordinal must be an integer >= 0") from exc
             if ordinal < 0:
-                raise InputError("Flashcard citation ordinal must be >= 0")  # noqa: TRY003
+                raise InputError("Flashcard citation ordinal must be >= 0")
             params.append(
                 (
                     flashcard_uuid,
@@ -4790,7 +4769,7 @@ class FlashcardStore:
                     (flashcard_uuid,),
                 ).fetchone()
                 if not row:
-                    raise ConflictError("Flashcard not found", entity="flashcards", identifier=flashcard_uuid)  # noqa: TRY003
+                    raise ConflictError("Flashcard not found", entity="flashcards", identifier=flashcard_uuid)
                 conn.execute(
                     """
                     UPDATE flashcards
@@ -4830,11 +4809,11 @@ class FlashcardStore:
         except sqlite3.Error as exc:
             raise CharactersRAGDBError(
                 f"Failed to replace flashcard citations and source summary: {exc}"
-            ) from exc  # noqa: TRY003
+            ) from exc
         except BackendDatabaseError as exc:
             raise CharactersRAGDBError(
                 f"Failed to replace flashcard citations and source summary: {exc}"
-            ) from exc  # noqa: TRY003
+            ) from exc
 
     def list_flashcard_citations(self, flashcard_uuid: str, *, include_deleted: bool = False) -> list[dict[str, Any]]:
         """List citations for a flashcard ordered by ordinal."""
@@ -4870,7 +4849,7 @@ class FlashcardStore:
         normalized_source_ref_id = self._ctx.normalize_nullable_text(source_ref_id)
         normalized_source_ref_type = str(source_ref_type or "manual").strip().lower() or "manual"
         if normalized_source_ref_type not in ("note", "media", "message", "manual"):
-            raise InputError("Invalid flashcard source_ref_type")  # noqa: TRY003
+            raise InputError("Invalid flashcard source_ref_type")
         if normalized_source_ref_id is None:
             normalized_source_ref_type = "manual"
 
@@ -4883,7 +4862,7 @@ class FlashcardStore:
                     (flashcard_uuid,),
                 ).fetchone()
                 if not row:
-                    raise ConflictError("Flashcard not found", entity="flashcards", identifier=flashcard_uuid)  # noqa: TRY003
+                    raise ConflictError("Flashcard not found", entity="flashcards", identifier=flashcard_uuid)
                 cursor = conn.execute(
                     """
                     UPDATE flashcards
@@ -4899,11 +4878,11 @@ class FlashcardStore:
                         int(row["id"]),
                     ),
                 )
-                return cursor.rowcount > 0
+                return int(cursor.rowcount) > 0
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to update flashcard source summary: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to update flashcard source summary: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to update flashcard source summary: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to update flashcard source summary: {exc}") from exc
 
     def get_study_pack_for_flashcard(self, flashcard_uuid: str) -> dict[str, Any] | None:
         """Return the first active study pack containing the flashcard."""
@@ -4938,13 +4917,13 @@ class FlashcardStore:
                 self._ctx.require_owner_row(conn, "study_packs", pack_id, self._ctx.client_id, include_deleted=True)
                 row = conn.execute("SELECT version, deleted FROM study_packs WHERE id = ?", (pack_id,)).fetchone()
                 if not row:
-                    raise ConflictError("Study pack not found", entity="study_packs", identifier=pack_id)  # noqa: TRY003
+                    raise ConflictError("Study pack not found", entity="study_packs", identifier=pack_id)
                 current_version = int(row["version"])
                 deleted = bool(row["deleted"])
                 if deleted:
                     return True
                 if expected_version is not None and current_version != expected_version:
-                    raise ConflictError("Version mismatch deleting study pack", entity="study_packs", identifier=pack_id)  # noqa: TRY003
+                    raise ConflictError("Version mismatch deleting study pack", entity="study_packs", identifier=pack_id)
                 update_query = """
                     UPDATE study_packs
                        SET deleted = 1, last_modified = ?, version = version + 1, client_id = ?
@@ -4961,11 +4940,11 @@ class FlashcardStore:
                         (pack_id,),
                     ).fetchone()
                     if not changed_row:
-                        raise ConflictError("Study pack not found", entity="study_packs", identifier=pack_id)  # noqa: TRY003
+                        raise ConflictError("Study pack not found", entity="study_packs", identifier=pack_id)
                     if bool(changed_row["deleted"]):
                         return True
                     if expected_version is not None and int(changed_row["version"]) != expected_version:
-                        raise ConflictError("Version mismatch deleting study pack", entity="study_packs", identifier=pack_id)  # noqa: TRY003
+                        raise ConflictError("Version mismatch deleting study pack", entity="study_packs", identifier=pack_id)
                     raise ConflictError(
                         "Concurrent update deleting study pack",
                         entity="study_packs",
@@ -4973,7 +4952,7 @@ class FlashcardStore:
                     )
                 return True
         except (sqlite3.Error, BackendDatabaseError) as exc:
-            raise CharactersRAGDBError(f"Failed to delete study pack: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to delete study pack: {exc}") from exc
 
     def supersede_study_pack(
         self,
@@ -4984,7 +4963,7 @@ class FlashcardStore:
     ) -> bool:
         """Mark a study pack superseded by another pack."""
         if superseded_by_pack_id == pack_id:
-            raise InputError("Study pack cannot self-supersede")  # noqa: TRY003
+            raise InputError("Study pack cannot self-supersede")
         now = self._ctx.utc_now_iso()
         try:
             with self._ctx.transaction() as conn:
@@ -5007,10 +4986,10 @@ class FlashcardStore:
                     ).fetchone()
 
                 if not row or bool(row["deleted"]):
-                    raise ConflictError("Study pack not found", entity="study_packs", identifier=pack_id)  # noqa: TRY003
+                    raise ConflictError("Study pack not found", entity="study_packs", identifier=pack_id)
                 current_version = int(row["version"])
                 if expected_version is not None and current_version != expected_version:
-                    raise ConflictError("Version mismatch updating study pack", entity="study_packs", identifier=pack_id)  # noqa: TRY003
+                    raise ConflictError("Version mismatch updating study pack", entity="study_packs", identifier=pack_id)
                 if not replacement_row:
                     raise ConflictError(
                         "Study pack replacement pack not found",
@@ -5043,11 +5022,11 @@ class FlashcardStore:
                         (pack_id,),
                     ).fetchone()
                     if not changed_row:
-                        raise ConflictError("Study pack not found", entity="study_packs", identifier=pack_id)  # noqa: TRY003
+                        raise ConflictError("Study pack not found", entity="study_packs", identifier=pack_id)
                     if bool(changed_row["deleted"]):
-                        raise ConflictError("Study pack not found", entity="study_packs", identifier=pack_id)  # noqa: TRY003
+                        raise ConflictError("Study pack not found", entity="study_packs", identifier=pack_id)
                     if expected_version is not None and int(changed_row["version"]) != expected_version:
-                        raise ConflictError("Version mismatch updating study pack", entity="study_packs", identifier=pack_id)  # noqa: TRY003
+                        raise ConflictError("Version mismatch updating study pack", entity="study_packs", identifier=pack_id)
                     raise ConflictError(
                         "Concurrent update superseding study pack",
                         entity="study_packs",
@@ -5055,7 +5034,7 @@ class FlashcardStore:
                     )
                 return True
         except (sqlite3.Error, BackendDatabaseError) as exc:
-            raise CharactersRAGDBError(f"Failed to supersede study pack: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to supersede study pack: {exc}") from exc
 
     def get_study_pack_job_result(self, owner_id: str, job_key: str) -> dict[str, Any] | None:
         """Read the original Jobs result even if the user has since edited the pack."""
@@ -5063,7 +5042,7 @@ class FlashcardStore:
             "SELECT result_json FROM study_pack_job_receipts WHERE client_id = ? AND job_key = ?",
             (owner_id, job_key), read_only=True,
         ).fetchone()
-        return json.loads(row["result_json"]) if row else None
+        return _decode_study_pack_job_result(row["result_json"]) if row else None
 
     def publish_study_pack_job(
         self,
@@ -5084,9 +5063,9 @@ class FlashcardStore:
                     "SELECT result_json FROM study_pack_job_receipts WHERE client_id = ? AND job_key = ?",
                     (owner_id, job_key),
                 ).fetchone()
-                if row is None or row["result_json"] is None:
+                if row is None:
                     raise CharactersRAGDBError("Missing committed study pack job result")
-                return json.loads(row["result_json"])
+                return _decode_study_pack_job_result(row["result_json"])
             result = write_result()
             conn.execute(
                 "UPDATE study_pack_job_receipts SET result_json = ? WHERE client_id = ? AND job_key = ?",

@@ -279,7 +279,7 @@ class PromptsRepository:
         try:
             prompt_uuid = run_with_contention_retry(_delete)
         except DB_ERRORS as exc:
-            raise DatabaseError(f"Failed to delete prompt {prompt_id}: {exc}") from exc  # noqa: TRY003
+            raise DatabaseError(f"Failed to delete prompt {prompt_id}: {exc}") from exc
         if prompt_uuid is None:
             return False
         db._log_sync_event("prompt_studio_prompt", prompt_uuid, "delete", {"hard": hard_delete})

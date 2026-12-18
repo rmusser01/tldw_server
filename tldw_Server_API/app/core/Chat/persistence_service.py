@@ -43,8 +43,8 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
     NotFoundError,
 )
-from tldw_Server_API.app.core.Utils.image_validation import get_max_base64_bytes
 from tldw_Server_API.app.core.LLM_Calls.provider_results import MOONSHOT_REASONING_KEY, bounded_moonshot_reasoning
+from tldw_Server_API.app.core.Utils.image_validation import get_max_base64_bytes
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Chat.call_state import NonStreamCall

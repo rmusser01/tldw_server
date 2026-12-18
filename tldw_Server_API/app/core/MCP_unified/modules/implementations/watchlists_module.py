@@ -7,12 +7,12 @@ tags, and scraped items) through BaseModule.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping
 import contextlib
 import json
 import math
-from pathlib import Path
 import re
+from collections.abc import Callable, Mapping
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, TypeVar
 
@@ -23,8 +23,10 @@ from ....config_sections.database import content_db_backend_env
 from ....DB_Management.backends.base import (
     BackendType,
     DatabaseConfig,
-    DatabaseError as _DatabaseError,
     UniqueConstraintError,
+)
+from ....DB_Management.backends.base import (
+    DatabaseError as _DatabaseError,
 )
 from ....DB_Management.backends.sqlite_backend import SQLiteBackend
 from ....DB_Management.content_backend import load_content_db_settings

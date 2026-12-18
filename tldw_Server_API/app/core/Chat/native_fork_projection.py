@@ -15,7 +15,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from tldw_Server_API.app.core.Character_Chat.emote_directives import validate_emote_events_for_text
 from tldw_Server_API.app.core.Character_Chat.character_behavior_snapshot import (
     build_behavior_snapshot,
     is_credential_key,
@@ -25,6 +24,7 @@ from tldw_Server_API.app.core.Character_Chat.character_conversation_factory impo
     validate_resumable_behavior_boole,
 )
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import validate_chat_settings_storage
+from tldw_Server_API.app.core.Character_Chat.emote_directives import validate_emote_events_for_text
 from tldw_Server_API.app.core.Character_Chat.modules.character_generation_presets import (
     supports_saved_character_extensions,
 )
@@ -41,19 +41,6 @@ from tldw_Server_API.app.core.Chat.generation_metadata import (
     GenerationMetadataError,
     validate_generation_metadata,
 )
-from tldw_Server_API.app.core.Chat.retained_thinking import (
-    CONTINUATION_METADATA_KEYS,
-    PROVIDER_CONTINUATION_KEY,
-    RETAINED_THINKING_KEY,
-    RetainedThinkingError,
-    validate_provider_continuation,
-    validate_retained_thinking,
-)
-from tldw_Server_API.app.core.Chat.video_tombstone import (
-    VIDEO_TOMBSTONE_KEY,
-    VideoTombstoneError,
-    validate_video_tombstone,
-)
 from tldw_Server_API.app.core.Chat.history_selection import (
     HistorySelectionError,
     _freeze_json,
@@ -68,6 +55,19 @@ from tldw_Server_API.app.core.Chat.native_fork_schemas import (
     NativeForkCaptureV1,
     NativeForkRequestV1,
     NativeScopeV1,
+)
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    CONTINUATION_METADATA_KEYS,
+    PROVIDER_CONTINUATION_KEY,
+    RETAINED_THINKING_KEY,
+    RetainedThinkingError,
+    validate_provider_continuation,
+    validate_retained_thinking,
+)
+from tldw_Server_API.app.core.Chat.video_tombstone import (
+    VIDEO_TOMBSTONE_KEY,
+    VideoTombstoneError,
+    validate_video_tombstone,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_resume_store import (
     build_materialized_behavior_settings,
