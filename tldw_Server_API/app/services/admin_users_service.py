@@ -784,14 +784,14 @@ async def set_user_mfa_requirement(
         is_pg = await is_pg_fn()
         if is_pg:
             row = await db.fetchrow(
-                "SELECT metadata FROM public.users WHERE id = $1 FOR NO KEY UPDATE",
+                "SELECT metadata, two_factor_enabled FROM public.users WHERE id = $1 FOR NO KEY UPDATE",
                 user_id,
             )
             if not row:
                 raise UserNotFoundError(f"User {user_id}")
             existing_metadata = _parse_user_metadata(row.get("metadata"))
         else:
-            cursor = await db.execute("SELECT metadata FROM users WHERE id = ?", (user_id,))
+            cursor = await db.execute("SELECT metadata, two_factor_enabled FROM users WHERE id = ?", (user_id,))
             row = await cursor.fetchone()
             if not row:
                 raise UserNotFoundError(f"User {user_id}")
@@ -803,6 +803,7 @@ async def set_user_mfa_requirement(
                 metadata_raw = None
             existing_metadata = _parse_user_metadata(metadata_raw)
 
+        enrolled = bool(row[1] if isinstance(row, (tuple, list)) else row["two_factor_enabled"])
         existing_metadata["require_mfa"] = require_mfa
         existing_metadata["mfa_requirement_updated_at"] = datetime.now(timezone.utc).isoformat()
         metadata_json = json.dumps(existing_metadata)
@@ -850,6 +851,7 @@ async def set_user_mfa_requirement(
         return {
             "user_id": user_id,
             "require_mfa": require_mfa,
+            "mfa_required": require_mfa or enrolled,
             "message": "MFA requirement updated successfully",
         }
 
