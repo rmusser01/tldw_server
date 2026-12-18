@@ -38,7 +38,7 @@ async def service(request, monkeypatch, tmp_path):
 
 
 @pytest.fixture(params=["workflow", "acp"])
-async def schedule_api(request, service):
+async def schedule_api(request, service, saved_schedule_target):
     app = FastAPI()
     app.include_router(scheduler_workflows.router)
     app.include_router(acp_schedules.router, prefix="/api/v1")
@@ -53,6 +53,8 @@ async def schedule_api(request, service):
             body = {"name": "Daily", "cron": "0 9 * * *", "timezone": "UTC", "enabled": enabled}
             if acp:
                 body["prompt"] = "Summarize"
+            else:
+                body["workflow_id"] = saved_schedule_target()
             response = await client.post(url, json=body)
             assert response.is_success, response.text  # nosec B101
             return response.json()["id"]

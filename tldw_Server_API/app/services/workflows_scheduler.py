@@ -24,7 +24,7 @@ import threading
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict, TypeGuard
 from uuid import uuid4
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -57,7 +57,7 @@ from tldw_Server_API.app.core.Scheduler.handlers import (
     watchlists as _ensure_watchlists,  # noqa: F401  # register watchlist_run
 )
 from tldw_Server_API.app.core.Scheduler.handlers import (
-    workflows as _ensure_handlers,  # noqa: F401  # register workflow_run
+    workflows as workflow_handler,
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_with_status_cached
@@ -89,6 +89,58 @@ _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS = (
     BackendDatabaseError,
     SchedulerError,
 )
+
+
+class InvalidScheduleTarget(ValueError):
+    """A recurring schedule cannot deliver a runnable task to its worker."""
+
+
+def _is_saved_target(workflow_id: int, tenant_id: str, user_id: str) -> bool:
+    """Look up the active, owned definition in the workflow worker's store."""
+    db = workflow_handler._get_wf_db()
+    try:
+        definition = db.get_definition(workflow_id)
+        if not (
+            definition
+            and definition.is_active
+            and definition.tenant_id == tenant_id
+            and str(definition.owner_id) == user_id
+        ):
+            return False
+        try:
+            return isinstance(json.loads(definition.definition_json), dict)
+        except (TypeError, ValueError):
+            return False
+    finally:
+        # PostgreSQL uses the shared content pool. Only the local handle is ours.
+        if db.backend is None:
+            db.close()
+
+
+def _requires_workflow_id(workflow_id: int | None, inputs: dict[str, Any]) -> TypeGuard[int]:
+    """Validate the discriminator before storing or submitting a schedule."""
+    if not isinstance(inputs, dict):
+        raise InvalidScheduleTarget("Schedule inputs must be an object")
+    job_id = inputs.get("watchlist_job_id")
+    if job_id:
+        if isinstance(job_id, str) and job_id.isascii() and job_id.isdecimal() and len(job_id) <= 19:
+            job_id = int(job_id)
+        if type(job_id) is not int or not 0 < job_id < 2**63:
+            raise InvalidScheduleTarget("A positive watchlist_job_id is required")
+        return False
+    if type(workflow_id) is not int or not 0 < workflow_id < 2**63:
+        raise InvalidScheduleTarget("A saved workflow_id is required for a recurring workflow")
+    return True
+
+
+async def validate_schedule_target(
+    workflow_id: int | None, inputs: dict[str, Any], tenant_id: str, user_id: str
+) -> None:
+    """Match the worker's owner and tenant checks before admitting a saved workflow."""
+    if _requires_workflow_id(workflow_id, inputs) and not await asyncio.to_thread(
+        _is_saved_target, workflow_id, tenant_id, user_id
+    ):
+        raise InvalidScheduleTarget("Saved workflow unavailable for this schedule")
 
 
 def build_schedule_payload(schedule: WorkflowSchedule) -> dict[str, Any]:
@@ -899,14 +951,19 @@ class _WFRecurringScheduler:
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set skipped status for {schedule_id}: {e}")
             return
+        payload = build_schedule_payload(s)
+        payload["user_id"] = str(owner_user_id)
+        try:
+            await validate_schedule_target(s.workflow_id, payload["inputs"], s.tenant_id, str(owner_user_id))
+        except InvalidScheduleTarget:
+            db.set_history(schedule_id, last_status="skipped_invalid_target", next_run_at=_next_run_iso(s))
+            return None
         # Record last_run_at and pending status
         try:
             from datetime import timezone
             db.set_history(schedule_id, last_run_at=datetime.now(timezone.utc).isoformat(), last_status="pending")
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: failed to set pending status for {schedule_id}: {e}")
-        payload = build_schedule_payload(s)
-        payload["user_id"] = str(owner_user_id)
         if getattr(s, "require_online", False):
             try:
                 manager = await get_session_manager()
@@ -1002,6 +1059,8 @@ class _WFRecurringScheduler:
             self._changes_during_scan.add(schedule_id)
 
     def create(self, *, tenant_id: str, user_id: str, workflow_id: int | None, name: str | None, cron: str, timezone: str | None, inputs: dict[str, Any], run_mode: str, validation_mode: str, enabled: bool, concurrency_mode: str = "skip", misfire_grace_sec: int = 300, coalesce: bool = True, require_online: bool = False, acp_config_json: str | None = None, schedule_id: str | None = None, managed_watchlist_job_id: int | None = None) -> str:
+        if not acp_config_json:
+            _requires_workflow_id(workflow_id, inputs)
         sid = schedule_id or uuid4().hex
         db = self._get_db(int(user_id))
         db.create_schedule(
