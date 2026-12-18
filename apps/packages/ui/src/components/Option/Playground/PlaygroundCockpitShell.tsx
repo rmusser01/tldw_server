@@ -172,6 +172,7 @@ export const PlaygroundCockpitShell = ({
     overlayKeyDown,
   } = useCockpitRails({
     bodyRef,
+    mainId,
     contextVisible: leftRailVisible,
     runtimeVisible: rightRailVisible,
     onContextVisibleChange: onLeftRailVisibleChange,
@@ -536,7 +537,7 @@ export const PlaygroundCockpitShell = ({
                 onClick={() => closeRail("context")}
                 tooltip={collapseContextSidechannelLabel}
                 tooltipPlacement="left"
-                className="inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded-md border border-border bg-surface2 text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-lg border border-border bg-surface2 text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
               </CockpitTooltipButton>
@@ -594,7 +595,7 @@ export const PlaygroundCockpitShell = ({
                 onClick={() => closeRail("runtime")}
                 tooltip={collapseRuntimeSidechannelLabel}
                 tooltipPlacement="left"
-                className="inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded-md border border-border bg-surface2 text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-lg border border-border bg-surface2 text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
               </CockpitTooltipButton>
@@ -610,14 +611,13 @@ export const PlaygroundCockpitShell = ({
               type="button"
               data-testid="playground-cockpit-left-rail-restore"
               aria-label={restoreContextSidechannelLabel}
-              aria-controls="playground-cockpit-left-rail"
               aria-expanded="false"
               onClick={() => openRail("context")}
               tooltip={restoreContextSidechannelLabel}
               tooltipId="playground-cockpit-left-rail-restore-tooltip"
               tooltipPlacement="right"
               wrapperClassName={leftRestoreWrapperClassName}
-              className="inline-flex h-24 w-8 flex-col items-center justify-center gap-1.5 rounded-r-md border-y border-r border-border bg-surface2/95 py-1.5 text-caption font-semibold text-text shadow-md backdrop-blur-sm hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex h-24 w-8 flex-col items-center justify-center gap-1.5 rounded-r-lg border-y border-r border-border bg-surface2/95 py-1.5 text-caption font-semibold text-text shadow-md backdrop-blur-sm hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="rotate-180 whitespace-nowrap leading-none [writing-mode:vertical-rl]">
@@ -630,14 +630,13 @@ export const PlaygroundCockpitShell = ({
               type="button"
               data-testid="playground-cockpit-right-rail-restore"
               aria-label={restoreRuntimeSidechannelLabel}
-              aria-controls="playground-cockpit-right-rail"
               aria-expanded="false"
               onClick={() => openRail("runtime")}
               tooltip={restoreRuntimeSidechannelLabel}
               tooltipId="playground-cockpit-right-rail-restore-tooltip"
               tooltipPlacement="left"
               wrapperClassName={rightRestoreWrapperClassName}
-              className="inline-flex h-32 w-9 flex-col items-center justify-center gap-2 rounded-l-md border-y border-l border-border bg-surface2/95 py-2 text-caption font-semibold text-text shadow-md backdrop-blur-sm hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex h-32 w-9 flex-col items-center justify-center gap-2 rounded-l-lg border-y border-l border-border bg-surface2/95 py-2 text-caption font-semibold text-text shadow-md backdrop-blur-sm hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               <span className="whitespace-nowrap leading-none [writing-mode:vertical-rl]">
                 {runtimeRailTabLabel}

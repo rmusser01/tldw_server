@@ -176,12 +176,14 @@ describe("Playground cockpit rails by available width", () => {
   const StatefulShell = ({
     width,
     overlayBottomInset,
+    hideWhenEmpty = false,
     onLeft = vi.fn(),
     onRight = vi.fn(),
     leftRail = <div>Context tools</div>
   }: {
     width: number
     overlayBottomInset?: number
+    hideWhenEmpty?: boolean
     onLeft?: (visible: boolean) => void
     onRight?: (visible: boolean) => void
     leftRail?: React.ReactNode
@@ -192,6 +194,7 @@ describe("Playground cockpit rails by available width", () => {
     return (
       <PlaygroundCockpitShell
         mode="cockpit"
+        hideEdgeRestoreTabs={hideWhenEmpty && !left && !right}
         leftRailVisible={left}
         rightRailVisible={right}
         overlayBottomInset={overlayBottomInset}
@@ -210,6 +213,57 @@ describe("Playground cockpit rails by available width", () => {
       </PlaygroundCockpitShell>
     )
   }
+
+  it.each([
+    ["context", "left", "rounded-r-lg"],
+    ["runtime", "right", "rounded-l-lg"]
+  ])("keeps keyboard focus through inline %s panel toggles", (name, side, corner) => {
+    render(<StatefulShell width={1280} />)
+    const close = () => screen.getByRole("button", { name: "Hide " + name })
+    const restore = screen.getByTestId("playground-cockpit-" + side + "-rail-restore")
+    close().focus()
+    fireEvent.click(close())
+    expect(restore).toHaveFocus()
+    expect(restore).not.toHaveAttribute("aria-controls")
+    expect(restore).toHaveClass(corner)
+    fireEvent.click(restore)
+    expect(close()).toHaveFocus()
+    expect(close()).toHaveClass("rounded-lg")
+    const panel = screen.getByTestId("playground-cockpit-" + side + "-rail")
+    expect(close()).toHaveAttribute("aria-controls", panel.id)
+    expect(panel).toContainElement(close())
+  })
+
+  it.each([790, 1280])("returns to Chat when the last restore button disappears at %ipx", width => {
+    render(<StatefulShell width={width} hideWhenEmpty />)
+    fireEvent.click(screen.getByRole("button", { name: "Hide context" }))
+    if (width === 790) fireEvent.click(screen.getByTestId("playground-cockpit-right-rail-restore"))
+    const hide = screen.getByRole("button", { name: "Hide runtime" })
+    hide.focus()
+    fireEvent.click(hide)
+    expect(screen.queryByTestId("playground-cockpit-right-rail-restore")).toBeNull()
+    expect(screen.getByTestId("playground-cockpit-main")).toHaveFocus()
+  })
+
+  it.each([false, true])("waits for the panel preference without stealing focus (moved: %s)", moved => {
+    reportedWidth = 1280
+    const shell = (right: boolean) => (
+      <PlaygroundCockpitShell mode="cockpit" activeSurface="desktop"
+        leftRailVisible rightRailVisible={right} onRightRailVisibleChange={vi.fn()}
+        leftRail={null} rightRail={<div>Tools</div>}>
+        <textarea aria-label="Draft" />
+      </PlaygroundCockpitShell>
+    )
+    const { rerender } = render(shell(false))
+    const restore = screen.getByRole("button", { name: "Show runtime" })
+    restore.focus()
+    fireEvent.click(restore)
+    expect(restore).toHaveFocus()
+    const draft = screen.getByRole("textbox")
+    if (moved) draft.focus()
+    rerender(shell(true))
+    expect(moved ? draft : screen.getByRole("button", { name: "Hide runtime" })).toHaveFocus()
+  })
 
   it("keeps the overlay above the composer dock", () => {
     render(<StatefulShell width={800} overlayBottomInset={120} />)

@@ -404,10 +404,9 @@ describe("Playground cockpit accessibility", () => {
       name: "Hide runtime",
     });
 
-    expect(contextToggle).toHaveAttribute(
-      "aria-controls",
-      "playground-cockpit-left-rail",
-    );
+    expect(contextToggle).toHaveAttribute("aria-expanded", "false");
+    expect(document.getElementById("playground-cockpit-left-rail")).toBeNull();
+    expect(contextToggle).not.toHaveAttribute("aria-controls");
     expect(runtimeToggle).toHaveAttribute(
       "aria-controls",
       "playground-cockpit-right-rail",
@@ -448,10 +447,9 @@ describe("Playground cockpit accessibility", () => {
     const runtimeRestore = screen.getByRole("button", {
       name: "Show runtime",
     });
-    expect(runtimeRestore).toHaveAttribute(
-      "aria-controls",
-      "playground-cockpit-right-rail",
-    );
+    expect(runtimeRestore).toHaveAttribute("aria-expanded", "false");
+    expect(document.getElementById("playground-cockpit-right-rail")).toBeNull();
+    expect(runtimeRestore).not.toHaveAttribute("aria-controls");
     fireEvent.click(runtimeRestore);
     expect(onRightRailVisibleChange).toHaveBeenCalledWith(true);
   });
