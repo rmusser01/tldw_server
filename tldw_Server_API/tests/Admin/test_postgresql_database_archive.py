@@ -23,16 +23,13 @@ EXCLUSIONS = ["local_sqlite", "uploaded_files", "models", "vector_services", "cl
 
 
 @pytest.fixture(autouse=True)
-def bundle_limits(monkeypatch):
+def mock_postgres_tools(monkeypatch):
     from types import SimpleNamespace
 
     from tldw_Server_API.app.core.DB_Management import DB_Backups
 
     monkeypatch.setattr(DB_Backups.shutil, "which", lambda _: "/fixture/pg_restore")
     monkeypatch.setattr(DB_Backups, "_run_postgres_tool", lambda *args, **kwargs: SimpleNamespace(returncode=0))
-    bundles._rate_limit_windows.clear()
-    yield
-    bundles._rate_limit_windows.clear()
 
 
 def archive(root, change=None):

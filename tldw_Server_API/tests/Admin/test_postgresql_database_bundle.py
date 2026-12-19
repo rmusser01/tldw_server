@@ -170,7 +170,6 @@ def test_legacy_bundle_rejects_database_dataset_before_any_preflight(database_sc
             ),
         )
         output.writestr("postgresql.db", b"SQLite format 3\0" + bytes(100))
-    bundles._rate_limit_windows.clear()
     with pytest.raises(BundleImportError, match="invalid_bundle_manifest"):
         bundles.import_bundle(file_path=str(archive), user_id=None, dry_run=operation == "dry_run")
 
