@@ -1390,3 +1390,19 @@ def _write_preview_archive(archive_path: Path) -> Path:
         for path, content in sorted(payloads.items()):
             archive.writestr(path, content)
     return archive_path
+
+
+def test_cast_export_is_rejected_before_enqueue(
+    client: TestClient, fake_jobs: FakeJobManager, chacha_db: CharactersRAGDB, character_id: int,
+) -> None:
+    """The one-character archive cannot preserve cast ownership."""
+    guest = chacha_db.add_character_card({"name": "Guest", "description": "Second actor"})
+    url = "/api/v1/vn/vn-assets/packs"
+    pack = client.post(url, json={
+        "primary_character_id": character_id, "title": "Pair", "cast": {"lead": character_id, "guest": guest},
+    })
+    assert pack.status_code == 201
+    response = client.post(f"{url}/{pack.json()['id']}/export", json={"idempotency_key": "pair-export"})
+    assert response.status_code == 409
+    assert response.json()["detail"] == "vn_cast_requires_v2_archive"
+    assert fake_jobs.created == []
