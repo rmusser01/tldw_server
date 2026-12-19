@@ -39,6 +39,10 @@ newer native schema version blocks migration even when the ledger lists an
 older upgrade. Prompt Studio applies its own ordered schema files through its runtime.
 The per-user path and SQLite content ownership follow [ADR-020](ADR/020-db-management-per-user-paths-and-content-backend.md).
 
+Use `verify` as a deployment check. It exits with status 0 for a clean catalog
+and status 1 after printing all detected checksum mismatches, missing applied
+files and gaps in the migration sequence.
+
 For a database with a custom SQL/JSON catalog, supply `--migrations-dir PATH`
 before `status`, `migrate`, `rollback` or `verify`. Keep the catalog under the
 database directory. Its numbered upgrades must form a continuous sequence
