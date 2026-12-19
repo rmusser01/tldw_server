@@ -51,9 +51,9 @@ def test_bounded_rebinding_replaces_only_the_evaluated_import(tmp_path, monkeypa
     now = 0.0
     lookup = repo.find_module_node
 
-    def advance_at_first_target(name):
+    def advance_at_first_target(name, **kwargs):
         nonlocal now
-        target = lookup(name)
+        target = lookup(name, **kwargs)
         if name == "lib.first":
             now = 2.0
         return target
