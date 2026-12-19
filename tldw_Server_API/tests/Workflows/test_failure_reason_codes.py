@@ -4,16 +4,17 @@ import pytest
 
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.exceptions import ChatAuthenticationError, ChatConfigurationError, LLMPolicyRefusal
 from tldw_Server_API.app.core.Workflows import engine as engine_mod
 from tldw_Server_API.app.core.Workflows.failures import (
     _DEFINITION_REASONS,
     _NON_RETRIABLE_REASONS,
     _POLICY_REASONS,
     build_failure_envelope,
+    is_retriable_reason,
     normalize_reason_code,
 )
-from tldw_Server_API.app.core.Workflows.investigation import build_run_investigation
+from tldw_Server_API.app.core.Workflows.investigation import _recommended_actions, build_run_investigation
 
 pytestmark = pytest.mark.unit
 
@@ -104,3 +105,69 @@ async def test_investigation_primary_failure_has_code_not_prose(tmp_path, monkey
 
     investigation = build_run_investigation(db, run_id=run_id)
     assert investigation["primary_failure"]["reason_code_core"] == "runtime_error"
+
+
+_KEY_ACTION = "Add or update the model provider's API key, then run the workflow again."
+
+
+def test_provider_auth_error_gets_credential_code():
+    err = ChatAuthenticationError(provider="openai", message=_PROSE)
+    assert normalize_reason_code(err) == "provider_credential_error"
+    env = build_failure_envelope(err, step_type="llm")
+    assert env.category == "credential"
+    assert env.retryable is False
+    assert env.retry_recommendation == "unsafe"
+
+
+def test_missing_provider_key_gets_credential_code():
+    assert normalize_reason_code(ChatConfigurationError(provider="mistral", message="Mistral API Key required.")) == "provider_credential_error"
+    err = ChatConfigurationError(message="x", error_code="missing_provider_credentials")
+    assert normalize_reason_code(err) == "provider_credential_error"
+
+
+def test_other_configuration_error_keeps_its_code():
+    err = ChatConfigurationError(provider="x", message="LLM provider is required.")
+    assert normalize_reason_code(err) != "provider_credential_error"
+
+
+def test_refreshable_oauth_auth_error_stays_retryable():
+    err = ChatAuthenticationError(provider="openai", message=_PROSE)
+    err.credential_refresh_retry_safe = True
+    assert normalize_reason_code(err) != "provider_credential_error"
+    assert is_retriable_reason(normalize_reason_code(err)) is True
+
+
+def test_credential_failure_recommends_adding_the_key():
+    failure = {"reason_code_core": "provider_credential_error", "retry_recommendation": "unsafe"}
+    assert _recommended_actions(failure, []) == [_KEY_ACTION]
+
+
+@pytest.mark.asyncio
+async def test_investigation_reports_credential_code(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-credential-failure"
+    db.create_run(
+        run_id=run_id,
+        tenant_id="default",
+        user_id="1",
+        inputs={},
+        workflow_id=None,
+        definition_version=1,
+        definition_snapshot={
+            "name": "credential-failure",
+            "version": 1,
+            "steps": [{"id": "s1", "type": "prompt", "config": {"template": "ok"}}],
+        },
+    )
+
+    async def _failing_adapter(_config, _context):
+        raise ChatAuthenticationError(provider="openai", message=_PROSE)
+
+    monkeypatch.setattr(engine_mod, "get_adapter", lambda _step_type: _failing_adapter)
+
+    await engine_mod.WorkflowEngine(db).start_run(run_id)
+
+    investigation = build_run_investigation(db, run_id=run_id)
+    assert investigation["primary_failure"]["reason_code_core"] == "provider_credential_error"
+    assert investigation["primary_failure"]["category"] == "credential"
+    assert investigation["recommended_actions"][0] == _KEY_ACTION

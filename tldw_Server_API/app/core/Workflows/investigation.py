@@ -313,7 +313,9 @@ def _recommended_actions(primary_failure: dict[str, Any] | None, artifacts: list
     if not primary_failure:
         return []
     recommendation = str(primary_failure.get("retry_recommendation") or "").strip().lower()
-    if recommendation == "safe":
+    if primary_failure.get("reason_code_core") == "provider_credential_error":
+        actions = ["Add or update the model provider's API key, then run the workflow again."]
+    elif recommendation == "safe":
         actions = ["Retry the failed step with the same inputs."]
     elif recommendation == "conditional":
         actions = [
