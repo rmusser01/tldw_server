@@ -29,6 +29,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
 )
 from tldw_Server_API.app.core.MCP_unified.persona_scope import normalize_persona_scope_payload
+from tldw_Server_API.app.core.Persona import session_materialization as _materialization
 from tldw_Server_API.app.core.Persona.policy_evaluator import (
     default_allow_rules,
     evaluate_canonical_policy,
@@ -40,13 +41,10 @@ from tldw_Server_API.app.core.Persona.visuals import (
     VISUAL_STATE_IDS,
     custom_visual_state_id_error,
 )
-from tldw_Server_API.app.core.Personalization.companion_activity import (
-    normalize_persona_activity_surface,
-)
 
 _persona_turn_client_message_id: ContextVar[str | None] = ContextVar("persona_turn_client_message_id", default=None)
-_DEFAULT_PERSONA_ID = "research_assistant"
-_PERSONA_RUNTIME_MODES = {"session_scoped", "persistent_scoped"}
+_DEFAULT_PERSONA_ID = _materialization.DEFAULT_PERSONA_ID
+_PERSONA_RUNTIME_MODES = _materialization.PERSONA_RUNTIME_MODES
 _PERSONA_WS_REQUIRED_NOTICE_LEVELS = {"info", "warning", "error"}
 _PERSONA_WS_ALLOWED_STEP_TYPES = {"mcp_tool", "skill", "rag_query", "final_answer"}
 _PERSONA_WAKE_BEHAVIORS = {"one_shot", "continuous", "push_to_talk_after_wake"}
@@ -239,27 +237,9 @@ def _session_policy_rules_from_preferences(preferences: dict[str, Any] | None) -
 
 
 def _normalize_persisted_persona_session_preferences(preferences: Any) -> dict[str, Any]:
-    if not isinstance(preferences, dict):
-        return {}
-    normalized: dict[str, Any] = {}
-    if "use_memory_context" in preferences:
-        normalized["use_memory_context"] = _coerce_bool(preferences.get("use_memory_context"), default=True)
-    if "use_companion_context" in preferences:
-        normalized["use_companion_context"] = _coerce_bool(preferences.get("use_companion_context"), default=True)
-    if "use_persona_state_context" in preferences:
-        normalized["use_persona_state_context"] = _coerce_bool(
-            preferences.get("use_persona_state_context"),
-            default=True,
-        )
-    if "memory_top_k" in preferences:
-        try:
-            normalized_top_k = int(preferences.get("memory_top_k"))
-        except (TypeError, ValueError):
-            normalized_top_k = _get_persona_memory_top_k()
-        normalized["memory_top_k"] = max(1, normalized_top_k)
-    if "session_policy_rules" in preferences:
-        normalized["session_policy_rules"] = normalize_policy_rules(preferences.get("session_policy_rules"))
-    return normalized
+    return _materialization.normalize_persisted_persona_session_preferences(
+        preferences, get_memory_top_k=_get_persona_memory_top_k
+    )
 
 
 def _resolve_step_action_name(
@@ -283,31 +263,15 @@ def _get_session_preferences_with_activity_surface(
     persisted_preferences: Any = None,
     persisted_activity_surface: Any = None,
 ) -> tuple[dict[str, Any], str]:
-    runtime_preferences = dict(
-        session_manager.get_preferences(
-            session_id=session_id,
-            user_id=user_id,
-        )
+    return _materialization.get_session_preferences_with_activity_surface(
+        session_manager=session_manager,
+        session_id=session_id,
+        user_id=user_id,
+        persisted_preferences=persisted_preferences,
+        persisted_activity_surface=persisted_activity_surface,
+        normalize=_normalize_persisted_persona_session_preferences,
+        log_sync_failure=False,
     )
-    merged_preferences = dict(runtime_preferences)
-    merged_preferences.update(
-        _normalize_persisted_persona_session_preferences(persisted_preferences)
-    )
-    activity_surface = normalize_persona_activity_surface(
-        runtime_preferences.get("companion_activity_surface", persisted_activity_surface)
-    )
-    merged_preferences["companion_activity_surface"] = activity_surface
-    if merged_preferences == runtime_preferences:
-        return merged_preferences, activity_surface
-
-    updated_preferences = merged_preferences
-    with contextlib.suppress(Exception):
-        updated_preferences = session_manager.update_preferences(
-            session_id=session_id,
-            user_id=user_id,
-            preferences=merged_preferences,
-        )
-    return dict(updated_preferences), activity_surface
 
 
 def _skill_policy_rules_for_step(
@@ -476,19 +440,7 @@ def _decode_audio_chunk(bytes_base64: str, *, max_decoded_bytes: int) -> bytes:
 
 
 def _coerce_bool(value: Any, *, default: bool) -> bool:
-    if isinstance(value, bool):
-        return value
-    if value is None:
-        return default
-    if isinstance(value, (int, float)):
-        return bool(value)
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"true", "1", "yes", "on", "enabled"}:
-            return True
-        if normalized in {"false", "0", "no", "off", "disabled"}:
-            return False
-    return default
+    return _materialization._coerce_bool(value, default=default)
 
 
 def _normalize_ws_identifier(raw_value: Any, *, fallback: str, max_len: int = 128) -> str:
