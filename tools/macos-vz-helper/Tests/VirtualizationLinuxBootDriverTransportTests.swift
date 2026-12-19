@@ -25,7 +25,7 @@ import Virtualization
         vmID: "vm-transport",
         templatePath: bundleDirectory.path(),
         workspacePath: workspace.path(),
-        startupTimeoutSeconds: 5
+        deadline: VMStartupDeadline(seconds: 5)
     )
 
     #expect(machineProvider.listenerInstalled == true)
@@ -54,7 +54,7 @@ import Virtualization
         vmID: "vm-config",
         templatePath: bundleDirectory.path(),
         workspacePath: workspace.path(),
-        startupTimeoutSeconds: 5
+        deadline: VMStartupDeadline(seconds: 5)
     )
 
     let configuration = try #require(machineProvider.recordedConfiguration)
