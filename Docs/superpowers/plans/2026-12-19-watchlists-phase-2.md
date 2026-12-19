@@ -2,7 +2,7 @@
 
 > Use the subagent-driven development or executing-plans skill to work through this plan task by task.
 
-**Goal** — Resolve the nine follow-ups in TASK-16896 in order. Attach evidence and limitations to each result.
+**Goal** — Resolve the nine follow-ups in TASK-16901 in order. Attach evidence and limitations to each result.
 
 **Architecture** — Use the existing FastAPI endpoints, owner-bound Watchlists database, Scheduler and shared React services. Retain the current navigation and optional draft behavior.
 

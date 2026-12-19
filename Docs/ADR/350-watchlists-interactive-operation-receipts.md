@@ -1,10 +1,10 @@
-# ADR-335: Bound Watchlists interactive operation receipts and evaluation history
+# ADR-350: Bound Watchlists interactive operation receipts and evaluation history
 
 **Status:** Proposed
 **Date:** 2026-12-19
 **Backfilled from:** not backfilled
-**Decision owner:** Watchlists maintainers (proposed in TASK-16896)
-**Related task:** TASK-16896.3 and TASK-16896.4
+**Decision owner:** Watchlists maintainers (proposed in TASK-16901)
+**Related task:** TASK-16901.3 and TASK-16901.4
 **Related spec/plan:** [Phase two](../Design/2026-12-19-watchlists-phase-2.md)
 
 ## Decision

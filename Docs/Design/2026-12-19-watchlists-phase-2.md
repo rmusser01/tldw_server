@@ -1,6 +1,6 @@
 # Watchlists phase two · creation confidence and recovery
 
-The [original review](../Reviews/WATCHLISTS_CREATION_UX_HCI_REVIEW_2026_12_11.md) and TASK-16443 found that a visible result and a submitted operation could differ. TASK-16896 follows a run from user intent through recorded results. Use an immutable build for measurement, disposable local data for integration and explicit scope for writes. Simulated user actions measure discoverability risks only.
+The [original review](../Reviews/WATCHLISTS_CREATION_UX_HCI_REVIEW_2026_12_11.md) and TASK-16443 found that a visible result and a submitted operation could differ. TASK-16901 follows a run from user intent through recorded results. Use an immutable build for measurement, disposable local data for integration and explicit scope for writes. Simulated user actions measure discoverability risks only.
 
 ## Decisions
 
@@ -13,7 +13,7 @@ The [original review](../Reviews/WATCHLISTS_CREATION_UX_HCI_REVIEW_2026_12_11.md
 
 ## ADR assessment
 
-ADR-141 governs navigation. Proposed ADR-307 describes account scope, evidence and review. Proposed ADR-322 governs scheduler ownership. ADR-069 applies to API contracts. No new decision is needed for measurement, tests or explanatory copy. Proposed [ADR-335](../ADR/335-watchlists-interactive-operation-receipts.md) covers operation receipts and evaluation records. Scheduler task admission under proposed ADR-155 alone cannot cover an interrupted interactive request.
+ADR-141 governs navigation. Proposed ADR-307 describes account scope, evidence and review. Proposed ADR-322 governs scheduler ownership. ADR-069 applies to API contracts. No new decision is needed for measurement, tests or explanatory copy. Proposed [ADR-350](../ADR/350-watchlists-interactive-operation-receipts.md) covers operation receipts and evaluation records. Scheduler task admission under proposed ADR-155 alone cannot cover an interrupted interactive request.
 
 ## Next product decisions
 

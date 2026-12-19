@@ -1,6 +1,6 @@
 # Watchlists phase two verification
 
-TASK-16896 · [Design](../Design/2026-12-19-watchlists-phase-2.md) · [Plan](../superpowers/plans/2026-12-19-watchlists-phase-2.md)
+TASK-16901 · [Design](../Design/2026-12-19-watchlists-phase-2.md) · [Plan](../superpowers/plans/2026-12-19-watchlists-phase-2.md)
 
 ## Paired evaluation on merged dev
 
@@ -33,7 +33,7 @@ The scheduler and Watchlists suite passed 138 tests with an existing live-ingest
 
 ## Recovery and evaluation records
 
-The run and retry tests covered simultaneous requests, interrupted acknowledgements, account changes, corrected submissions, expiry and explicit repeat actions. During tab navigation, the account-scoped query cache retains recent action notices. A reload can reuse an unacknowledged key from tab storage when the owner is known. The [proposed decision](../ADR/335-watchlists-interactive-operation-receipts.md) explains the limits, including the possibility of an interrupted request remaining pending for 24 hours.
+The run and retry tests covered simultaneous requests, interrupted acknowledgements, account changes, corrected submissions, expiry and explicit repeat actions. During tab navigation, the account-scoped query cache retains recent action notices. A reload can reuse an unacknowledged key from tab storage when the owner is known. The [proposed decision](../ADR/350-watchlists-interactive-operation-receipts.md) explains the limits, including the possibility of an interrupted request remaining pending for 24 hours.
 
 Alert checks count rule and item pairs. They can include repeated matches that do not generate another alert. The inbox separates zero matches from unavailable history, lists notification outcomes and retains up to five recent results. SQLite and restricted PostgreSQL tests exercised owner boundaries. The OpenAPI fingerprint and path checks passed.
 
@@ -41,7 +41,7 @@ Alert checks count rule and item pairs. They can include repeated matches that d
 
 Run the existing Playwright workflows in `apps/tldw-frontend/e2e/workflows/watchlists-demo-readiness.spec.ts` and `watchlists-items.spec.ts` with a single worker and the synthetic API fixtures. Use the repository Chromium project. For WebKit, use the same config with a project targeting the same e2e directory and `use.browserName` set to `webkit`. Keep the API origin isolated from live accounts. The tests exercise keyboard entry into rule creation, report selection and generation, responsive navigation, contrast, schedule setup, a script dialog and recovery. The WebKit fixture omits unsupported clipboard grants. Only WebKit’s cancelled Watchlists GETs receive the same treatment as aborted reads in Chromium. Failed writes remain visible.
 
-### Device study still needed · TASK-16896.5.1
+### Device study still needed · TASK-16901.5.1
 
 1. Give a participant the goal of tracking Cedar releases without showing the navigation. Record their first click, hesitation and eventual rule settings.
 2. On a physical phone, open the rule editor. Check whether the keyboard obscures the current field, validation or Save. Rotate the device, change tabs and return to the draft.
