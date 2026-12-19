@@ -1144,7 +1144,7 @@ def test_fork_rejects_stale_source_before_listing_or_copying_assets(
     """A stale revision fork must fail before any source asset work begins."""
     _persona_id, pack = _create_pack(db_instance)
     list_assets = Mock(side_effect=AssertionError("assets must not be listed for a stale source"))
-    monkeypatch.setattr(db_instance, "list_persona_visual_assets", list_assets)
+    monkeypatch.setattr(db_instance.persona_state_store, "read_persona_visual_assets", list_assets)
 
     with pytest.raises(PersonaVisualServiceError) as exc_info:
         service.fork_pack_revision(

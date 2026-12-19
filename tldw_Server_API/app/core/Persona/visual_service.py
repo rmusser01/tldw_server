@@ -275,18 +275,14 @@ class PersonaVisualService:
                 "Persona visual pack version changed before activation.",
                 details={"pack_id": pack_id},
             )
-        assets = self._db.list_persona_visual_assets(
-            pack_id=pack_id,
-            persona_id=persona_id,
-            user_id=user_id,
-        )
         current_review = None
         if pack["renderer_type"] == "video_clips":
             current_review = self._db.get_persona_visual_pack_current_review(
                 pack_id=pack_id, persona_id=persona_id, user_id=user_id,
             )
         fingerprint = self._validate_and_fingerprint(
-            pack=pack, assets=assets, user_id=user_id,
+            pack=pack,
+            user_id=user_id,
             verified_review_fingerprint=current_review["fingerprint"] if current_review else None,
         )
         if fingerprint != str(reviewed_fingerprint or ""):
@@ -328,14 +324,11 @@ class PersonaVisualService:
                 "Persona visual pack version changed before review.",
                 details={"pack_id": pack_id},
             )
-        assets = self._db.list_persona_visual_assets(
-            pack_id=pack_id,
-            persona_id=str(pack["persona_id"]),
-            user_id=user_id,
-        )
         fingerprint = self._validate_and_fingerprint(
-            pack=pack, assets=assets, user_id=user_id,
-            verified_video_checksums=verified_video_checksums, cancelled=cancelled,
+            pack=pack,
+            user_id=user_id,
+            verified_video_checksums=verified_video_checksums,
+            cancelled=cancelled,
         )
         review_transaction = self._db.transaction() if ensure_live_attempt is not None else nullcontext()
         with review_transaction:
@@ -376,7 +369,7 @@ class PersonaVisualService:
                 details={"pack_id": pack_id},
             )
         persona_id = str(source["persona_id"])
-        source_assets = self._db.list_persona_visual_assets(
+        source_assets = self._db.persona_state_store.read_persona_visual_assets(
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=user_id,
@@ -454,7 +447,7 @@ class PersonaVisualService:
             for path in copied_paths:
                 path.unlink(missing_ok=True)
             raise
-        finalized["assets"] = self._db.list_persona_visual_assets(
+        finalized["assets"] = self._db.persona_state_store.read_persona_visual_assets(
             pack_id=str(target["id"]), persona_id=persona_id, user_id=user_id
         )
         finalized["assets_by_id"] = {
@@ -512,7 +505,7 @@ class PersonaVisualService:
             )
 
         source_manifest = source_pack.get("manifest") if isinstance(source_pack.get("manifest"), dict) else {}
-        source_assets = self._db.list_persona_visual_assets(
+        source_assets = self._db.persona_state_store.read_persona_visual_assets(
             pack_id=pack_id,
             persona_id=source_persona_id,
             user_id=user_id,
@@ -646,7 +639,7 @@ class PersonaVisualService:
                     )
             raise
 
-        assets = self._db.list_persona_visual_assets(
+        assets = self._db.persona_state_store.read_persona_visual_assets(
             pack_id=str(target_pack["id"]),
             persona_id=target_persona_id,
             user_id=user_id,
@@ -711,10 +704,11 @@ class PersonaVisualService:
                 else {}
             ),
         )
-        assets = self._db.list_persona_visual_assets(
+        assets = self._db.persona_state_store.read_persona_visual_assets(
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=user_id,
+            asset_ids=collect_visual_manifest_asset_ids(merged_manifest),
         )
         asset_ids = {str(asset["id"]) for asset in assets}
         asset_dimensions = {
@@ -940,7 +934,6 @@ class PersonaVisualService:
         self,
         *,
         pack: dict[str, Any],
-        assets: list[dict[str, Any]],
         user_id: str,
         verified_review_fingerprint: str | None = None,
         verified_video_checksums: set[str] | None = None,
@@ -973,6 +966,12 @@ class PersonaVisualService:
                 "Persona visual pack renderer cannot be activated.",
                 details={"pack_id": str(pack["id"]), "renderer_type": row_renderer},
             )
+        assets = self._db.persona_state_store.read_persona_visual_assets(
+            pack_id=str(pack["id"]),
+            persona_id=str(pack["persona_id"]),
+            user_id=user_id,
+            asset_ids=collect_visual_manifest_asset_ids(manifest),
+        )
         asset_ids = {str(asset["id"]) for asset in assets}
         dimensions = {
             str(asset["id"]): (int(asset["width"]), int(asset["height"]))

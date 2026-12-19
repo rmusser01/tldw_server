@@ -121,7 +121,11 @@ def video_pack(tmp_path, monkeypatch):
     }
     db = SimpleNamespace(
         get_persona_visual_pack=lambda **kwargs: pack,
-        list_persona_visual_assets=lambda **kwargs: assets,
+        persona_state_store=SimpleNamespace(
+            read_persona_visual_assets=lambda *, asset_ids, **kwargs: [
+                asset for asset in assets if asset_ids is None or asset["id"] in asset_ids
+            ]
+        ),
     )
     exporter = PersonaVisualPackExporter(db=db, user_id="owner", staging_root=tmp_path / "exports")
     return exporter, pack, assets, storage
