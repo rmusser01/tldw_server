@@ -221,7 +221,7 @@ describe("TldwApiClient connection storage sync", () => {
     expect(mocks.syncStorage.has("tldwConfig")).toBe(false)
   })
 
-  it("publishes only an authority-change flag and keeps same-principal refresh benign", async () => {
+  it("publishes only boundary flags and keeps same-principal refresh benign", async () => {
     const client = new TldwApiClient()
     const details: unknown[] = []
     const capture = (event: Event) => details.push((event as CustomEvent).detail)
@@ -235,7 +235,8 @@ describe("TldwApiClient connection storage sync", () => {
       window.removeEventListener("tldw:config-updated", capture)
     }
     expect(details).toEqual([
-      { authorityChanged: true }, { authorityChanged: false },
+      // A never-connected browser has no account to isolate.
+      { authorityChanged: true, firstConnection: true }, { authorityChanged: false },
       { authorityChanged: false },
       { authorityChanged: true }, { authorityChanged: false },
       { authorityChanged: true }, { authorityChanged: false }

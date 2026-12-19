@@ -129,7 +129,7 @@ const SelfHostLogin: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
             Your password was changed. Sign in with the new password.
           </p>
         ) : null}
-        <form className="mt-6 space-y-4" onSubmit={handleSubmit}>
+        <form method="post" className="mt-6 space-y-4" onSubmit={handleSubmit}>
           <label className="block">
             <span className="text-sm font-medium text-text">Username</span>
             <input

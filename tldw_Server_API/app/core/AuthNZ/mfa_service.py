@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.AuthNZ.crypto_utils import derive_hmac_key_candida
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, UserNotFoundError
 from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
+from tldw_Server_API.app.core.AuthNZ.repos.rate_limits_repo import AuthnzRateLimitsRepo
 from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 
 _DB_POOL_NOT_INITIALIZED = "MFAService database pool not initialized"
@@ -273,44 +274,49 @@ class MFAService:
 
         return codes
 
-    def verify_totp(
-        self,
-        secret: str,
-        token: str,
-        window: Optional[int] = None
-    ) -> bool:
+    def totp_step(self, secret: str, token: str) -> int | None:
         """
-        Verify a TOTP token
+        The time step whose TOTP code ``token`` is, within the validation window (newest first); None otherwise.
 
-        Args:
-            secret: User's TOTP secret
-            token: 6-digit token to verify
-            window: Validation window (intervals before/after)
-
-        Returns:
-            True if token is valid
+        The caller records the step (``record_totp_step``), so that each code is accepted once.
         """
         if not secret or not token:
-            return False
+            return None
 
         # Remove any spaces or hyphens from token
         token = token.replace(' ', '').replace('-', '')
 
         # Validate token format
         if not token.isdigit() or len(token) != self.totp_digits:
-            return False
+            return None
 
         try:
             totp = pyotp.TOTP(secret)
-            # Use custom window or default
-            validation_window = window if window is not None else self.validation_window
-
-            # Verify with time window to account for clock drift
-            return totp.verify(token, valid_window=validation_window)
+            now = totp.timecode(datetime.now(timezone.utc))
+            # The window allows for clock drift.
+            for step in range(now + self.validation_window, now - self.validation_window - 1, -1):
+                if pyotp.utils.strings_equal(totp.generate_otp(step), token):
+                    return step
+            return None
 
         except Exception as e:
             logger.error(f"TOTP verification error: {e}")
-            return False
+            return None
+
+    async def record_totp_step(self, user_id: int, step: int, *, conn: Any) -> bool:
+        """
+        Record ``step`` as the user's last accepted TOTP time step, on ``conn``.
+
+        False when that step or a later one is already recorded: the code was used. The repository is on the current
+        pool, which picks the dialect, as ``enable_mfa(conn=)`` does.
+        """
+        return await AuthnzRateLimitsRepo(await get_db_pool()).set_count_if_greater(
+            identifier=f"user:{int(user_id)}",
+            attempt_type="totp_step",
+            value=step,
+            now=datetime.now(timezone.utc),
+            conn=conn,
+        )
 
     async def enable_mfa(
         self,
@@ -614,11 +620,6 @@ def get_mfa_service() -> MFAService:
 def generate_totp_secret() -> str:
     """Generate a new TOTP secret"""
     return get_mfa_service().generate_secret()
-
-
-def verify_totp_token(secret: str, token: str) -> bool:
-    """Verify a TOTP token"""
-    return get_mfa_service().verify_totp(secret, token)
 
 
 #

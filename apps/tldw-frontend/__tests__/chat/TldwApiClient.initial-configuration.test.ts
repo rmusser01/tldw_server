@@ -33,6 +33,16 @@ it("replaces the query client when a first canonical API key follows an existing
   expect(getQueryClient().getQueryData(queryKey)).toBeUndefined()
 })
 
+it.each([
+  ["an existing legacy session", () => localStorage.setItem("access_token", "synthetic-existing-session")],
+  ["a runtime API key", () => setRuntimeSingleUserApiKeyOverride("runtime-key")]
+])("replaces the query client when a first connection follows %s", async (_kind, arrange) => {
+  arrange()
+  const previous = getQueryClient()
+  await client.updateConfig({ serverUrl: "https://new.example.test", authMode: "multi-user" })
+  expect(getQueryClient()).not.toBe(previous)
+})
+
 it("proves raw absence without initialization or writes", async () => {
   const initialize = vi.spyOn(client, "initialize")
   const set = vi.spyOn(Storage.prototype, "set")

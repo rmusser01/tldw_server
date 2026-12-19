@@ -3209,10 +3209,12 @@ async def request_admin_reauth(
     return MessageResponse(message="Admin reauthentication link sent", details=None)
 
 
-async def _mfa_code_valid(mfa_service: Any, user_id: int, code: str) -> bool:
-    """Whether ``code`` is the user's current TOTP code, or else an unused backup code, which this spends."""
+async def _mfa_code_valid(mfa_service: Any, user_id: int, code: str, db: Any) -> bool:
+    """Whether ``code`` is the user's TOTP code of a time step later than the last one accepted, which this records
+    on ``db``, or else an unused backup code, which this spends."""
     secret = await mfa_service.get_user_totp_secret(user_id)
-    if secret and mfa_service.verify_totp(secret, code):
+    step = mfa_service.totp_step(secret, code) if secret else None
+    if step is not None and await mfa_service.record_totp_step(user_id, step, conn=db):
         return True
     return bool(await mfa_service.verify_backup_code(user_id, code))
 
@@ -3230,8 +3232,8 @@ async def _magic_link_mfa_step(
 
     Returns when the account has MFA off or the code is right. Every refusal leaves the link unspent. A link that
     was already spent is answered as a used link before any code is looked at, so it cannot be used to test
-    codes. A status or a secret that cannot be read fails closed (503). A backup code accepted here is spent even
-    when the claim that follows loses to a concurrent redemption.
+    codes. A status or a secret that cannot be read fails closed (503). A TOTP code or a backup code accepted here is
+    spent even when the claim that follows loses to a concurrent redemption.
     """
     user_id = int(user["id"])
     try:
@@ -3262,7 +3264,7 @@ async def _magic_link_mfa_step(
                 detail="Too many MFA attempts. Please try again later.",
                 headers={"Retry-After": str(int(retry_after or 1))},
             )
-        if not await _mfa_code_valid(mfa_service, user_id, code):
+        if not await _mfa_code_valid(mfa_service, user_id, code, db):
             log_counter("auth_mfa_login_invalid_token")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -3679,7 +3681,8 @@ async def verify_mfa_setup(
                 await _identity_write_limits.count(conn, user_id, _identity_write_limits.WRONG_PASSWORD)
             if refusal is None:
                 # Verify TOTP token
-                if not mfa_service.verify_totp(secret, data.token):
+                step = mfa_service.totp_step(secret, data.token)
+                if step is None:
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail="Invalid TOTP token",
@@ -3702,6 +3705,9 @@ async def verify_mfa_setup(
                         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                         detail="Failed to enable MFA",
                     )
+                # The code that turned MFA on does not then sign in. A False result is no refusal here; a raise
+                # rolls this transaction back (500), so MFA stays off.
+                await mfa_service.record_totp_step(user_id, step, conn=conn)
 
         if refusal is not None:
             raise HTTPException(
@@ -3906,7 +3912,7 @@ async def mfa_login(
                 detail="MFA is not enabled for this account",
             )
 
-        if not await _mfa_code_valid(mfa_service, user_id, data.mfa_token):
+        if not await _mfa_code_valid(mfa_service, user_id, data.mfa_token, db):
             log_counter("auth_mfa_login_invalid_token")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,

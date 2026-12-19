@@ -208,6 +208,7 @@ export default function LoginPage() {
                 <form
                   key="mfa-challenge"
                   id="password-panel"
+                  method="post"
                   role="tabpanel"
                   aria-labelledby="password-tab"
                   onSubmit={handleMfaLogin}
@@ -250,6 +251,7 @@ export default function LoginPage() {
                 <form
                   key="password-login"
                   id="password-panel"
+                  method="post"
                   role="tabpanel"
                   aria-labelledby="password-tab"
                   onSubmit={passwordForm.handleSubmit(handlePasswordLogin)}
@@ -311,6 +313,7 @@ export default function LoginPage() {
             <FormProvider {...apiKeyForm}>
               <form
                 id="apikey-panel"
+                method="post"
                 role="tabpanel"
                 aria-labelledby="apikey-tab"
                 onSubmit={apiKeyForm.handleSubmit(handleApiKeyLogin)}

@@ -183,6 +183,15 @@ describe("LoginPage (#2919)", () => {
     expect(routerMock.push).not.toHaveBeenCalled()
   })
 
+  it("says the server did not answer when the code check times out", async () => {
+    const { code } = await openChallenge(vi.fn().mockRejectedValue(Object.assign(new Error("Request timed out. (POST /api/v1/auth/mfa/login)"), { status: 0, code: "REQUEST_TIMEOUT" })))
+    fireEvent.change(code, { target: { value: "fixture-code" } })
+    fireEvent.click(screen.getByRole("button", { name: "Verify code" }))
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent("The server did not answer in time. Cancel and sign in again.")
+    expect(alert).not.toHaveTextContent("Could not verify the code")
+  })
+
   it("redirects to settings when no multi-user server is configured", async () => {
     clientMock.getConfig.mockResolvedValue({
       serverUrl: "http://127.0.0.1:8000",
@@ -355,5 +364,10 @@ describe("LoginPage (#2919)", () => {
     routerMock.query = { password_reset: "done" }
     render(<LoginPage />)
     expect(await screen.findByRole("status")).toHaveTextContent("Your password was changed.")
+  })
+
+  it("posts its form", async () => {
+    render(<LoginPage />)
+    expect((await screen.findByLabelText("Password")).closest("form")).toHaveAttribute("method", "post")
   })
 })
