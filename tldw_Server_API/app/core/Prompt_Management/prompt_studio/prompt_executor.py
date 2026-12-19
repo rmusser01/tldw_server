@@ -35,7 +35,7 @@ from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.gateway_call import call_prompt_studio_llm
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_budget import (
     check_provider_budget,
-    reported_tokens,
+    reported_usage,
 )
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts import (
     PromptDefinition,
@@ -54,6 +54,8 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     ProviderCallCredentials,
     is_runtime_issued_provider_call_credentials,
 )
+from tldw_Server_API.app.core.Usage.cost_estimate import estimate_usage_cost
+from tldw_Server_API.app.core.Usage.llm_usage_normalizer import NormalizedLLMUsage
 
 ########################################################################################################################
 # Prompt Executor
@@ -176,7 +178,9 @@ class PromptExecutor:
             # Parse output based on signature
             parsed_output = self._parse_output(result["content"], signature)
 
-            # Calculate metrics
+            # Text-only providers retain the executor's output-length estimate.
+            usage = result.get("usage") or NormalizedLLMUsage(total_tokens=result.get("tokens", 0))
+            estimate = estimate_usage_cost(self._normalize_provider(provider), result.get("model") or model, usage)
             execution_time = (time.time() - start_time) * 1000  # ms
 
             return {
@@ -188,16 +192,16 @@ class PromptExecutor:
                 "model": model,
                 "provider": provider,
                 "execution_time_ms": execution_time,
-                "tokens_used": result.get("tokens", 0),
-                "cost_estimate": self._estimate_cost(
-                    provider, model, result.get("tokens", 0)
-                ),
+                "tokens_used": usage.total_tokens,
+                "cost_estimate": estimate.usd,
                 "metadata": {
+                    "rate_estimated": estimate.rate_estimated,
+                    "token_split_estimated": estimate.token_split_estimated,
                     "assembled_messages": prompt_request.get("assembled_messages", []),
                     "temperature": model_config.get("parameters", {}).get("temperature"),
                     "max_tokens": model_config.get("parameters", {}).get("max_tokens"),
-                    "timestamp": datetime.utcnow().isoformat()
-                }
+                    "timestamp": datetime.utcnow().isoformat(),
+                },
             }
 
         except (LLMQuotaExceededError, LLMPolicyRefusal):
@@ -360,7 +364,7 @@ class PromptExecutor:
         return request
 
     @staticmethod
-    def _coerce_llm_response(response: Any) -> tuple[str, int]:
+    def _coerce_llm_response(response: Any, *, usage: NormalizedLLMUsage | None = None) -> tuple[str, int]:
         if provider_result_contains_error(response, legacy_error_prefix=True):
             raise RuntimeError("Provider returned an error response")
         if response is None:
@@ -382,7 +386,7 @@ class PromptExecutor:
             return response, int(len(response.split()) * 1.3)
         if isinstance(response, list):
             if response and isinstance(response[0], (str, dict)):
-                return PromptExecutor._coerce_llm_response(response[0])
+                return PromptExecutor._coerce_llm_response(response[0], usage=usage)
             raise RuntimeError("Provider returned an empty or malformed response")
         if isinstance(response, dict):
             content = None
@@ -437,21 +441,9 @@ class PromptExecutor:
                     content = raw_content
             if content is None:
                 raise RuntimeError("Provider returned an empty or malformed response")
-            content, _ = PromptExecutor._coerce_llm_response(content)
-            tokens = 0
-            usage = response.get("usage")
-            if isinstance(usage, dict):
-                total_tokens = usage.get("total_tokens")
-                if isinstance(total_tokens, int):
-                    tokens = total_tokens
-                else:
-                    prompt_tokens = usage.get("prompt_tokens") or 0
-                    completion_tokens = usage.get("completion_tokens") or 0
-                    if isinstance(prompt_tokens, int) or isinstance(completion_tokens, int):
-                        tokens = int(prompt_tokens) + int(completion_tokens)
-            if tokens == 0 and isinstance(content, str):
-                tokens = int(len(content.split()) * 1.3)
-            return content, tokens
+            content, fallback = PromptExecutor._coerce_llm_response(content)
+            usage = usage or reported_usage("", response)
+            return content, usage.total_tokens if usage is not None else fallback
         raise RuntimeError("Provider returned an empty or malformed response")
 
     async def _call_llm(
@@ -569,12 +561,18 @@ class PromptExecutor:
                         else None
                     ),
                 )
-            content, tokens = self._coerce_llm_response(response)
+            usage = reported_usage(api_endpoint, response)
+            content, tokens = self._coerce_llm_response(response, usage=usage)
             if budget is not None:
-                budget.estimate_unreported(reported_tokens(api_endpoint, response), content)
+                budget.estimate_unreported(usage.total_tokens if usage is not None else None, content)
             if on_provider_success is not None:
                 await await_owned_worker(on_provider_success())
-            return {"content": content, "tokens": tokens}
+            result: dict[str, Any] = {"content": content, "tokens": tokens}
+            if usage is not None:
+                result["usage"] = usage
+            if request.get("model") and request["model"] != model:
+                result["model"] = request["model"]
+            return result
         except (LLMQuotaExceededError, LLMPolicyRefusal):
             raise  # the user's limit or a moderation refusal, not "Provider returned an error response"
         except Exception as e:
@@ -1020,91 +1018,6 @@ class PromptExecutor:
 
         return parsed
 
-    def _estimate_cost(self, provider: str, model: str, tokens: int) -> float:
-        """
-        Estimate cost based on provider and token usage.
-
-        Args:
-            provider: Provider name
-            model: Model name
-            tokens: Token count
-
-        Returns:
-            Estimated cost in USD
-        """
-        # Approximate cost estimates per 1K tokens (blended input/output average).
-        # NOTE: Actual pricing differs significantly between input and output tokens
-        # (output is typically 3-5x more expensive). These are rough estimates for
-        # cost tracking purposes. For accurate billing, use provider-specific APIs.
-        # Prices as of late 2024 - may be outdated.
-        cost_per_1k = {
-            "openai": {
-                "gpt-4o": 0.005,
-                "gpt-4o-mini": 0.00015,
-                "gpt-4-turbo": 0.01,
-                "gpt-4": 0.03,
-                "gpt-3.5-turbo": 0.0005,
-                "o1": 0.015,
-                "o1-mini": 0.003,
-            },
-            "anthropic": {
-                # Claude 4.x series
-                "claude-opus-4-5": 0.015,
-                "claude-sonnet-4-5": 0.003,
-                # Claude 3.x series
-                "claude-3-5-sonnet": 0.003,
-                "claude-3-5-haiku": 0.001,
-                "claude-3-opus": 0.015,
-                "claude-3-sonnet": 0.003,
-                "claude-3-haiku": 0.00025,
-            },
-            "groq": {
-                "llama-3.3-70b": 0.0006,
-                "llama-3.1-70b": 0.0006,
-                "llama-3.1-8b": 0.00006,
-                "mixtral-8x7b": 0.0002,
-            },
-            "mistral": {
-                "mistral-large": 0.002,
-                "mistral-small": 0.0002,
-                "codestral": 0.0003,
-            },
-            "deepseek": {
-                "deepseek-chat": 0.00014,
-                "deepseek-coder": 0.00014,
-            },
-            "google": {
-                "gemini-3-pro-preview": 0.007,
-                "gemini-3-flash-preview": 0.00175,
-                "gemini-2.5-pro": 0.005625,
-                "gemini-2.5-flash": 0.0014,
-                "gemini-2.5-flash-lite": 0.00025,
-                "gemini-2.5-flash-lite-preview-09-2025": 0.00025,
-                "gemini-2.5-computer-use-preview-10-2025": 0.005625,
-                "gemini-2.0-flash": 0.00025,
-                "gemini-2.0-flash-lite": 0.0001875,
-            }
-        }
-
-        # Get cost rate
-        provider_costs = cost_per_1k.get(provider.lower(), {})
-
-        # Try exact model match first
-        cost_rate = provider_costs.get(model.lower(), 0)
-
-        # If not found, try partial match
-        if cost_rate == 0:
-            for model_key, rate in provider_costs.items():
-                if model_key in model.lower() or model.lower() in model_key:
-                    cost_rate = rate
-                    break
-
-        # Default to very small cost if unknown
-        if cost_rate == 0:
-            cost_rate = 0.0001
-
-        # Calculate cost
-        return (tokens / 1000.0) * cost_rate
 
 ########################################################################################################################
 # Prompt Validator
