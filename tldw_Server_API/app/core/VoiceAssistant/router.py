@@ -96,14 +96,15 @@ async def _close_response(response: Any) -> None:
 
 
 async def _persist_session(
-    db: Any, session: VoiceSessionContext, event: dict[str, Any] | None = None
+    db: Any, session: VoiceSessionContext, event: dict[str, Any] | None = None,
+    *, expected_activity: str | None = None,
 ) -> bool:
     """Save the session before attempting its optional analytics event."""
     from .db_helpers import record_voice_command_event, save_voice_session
 
     @chacha_operation()
     def write() -> None:
-        save_voice_session(db, snapshot)
+        save_voice_session(db, snapshot, expected_activity=expected_activity)
         if event is not None:
             try:
                 record_voice_command_event(db, **event)
@@ -209,10 +210,17 @@ class VoiceCommandRouter:
         # Ensure session cleanup loop is running
         await self.session_manager.start()
 
-        # Get or create session
-        session, created = await self.session_manager.get_or_create_session(
-            session_id, user_id, metadata
-        )
+        try:
+            session, created = await self.session_manager.get_or_create_session(
+                session_id, user_id, metadata, db=db
+            )
+        except Exception as exc:
+            logger.warning("Failed to load voice session ({})", type(exc).__name__)
+            return ActionResult(
+                success=False, action_type=ActionType.CUSTOM,
+                response_text="I couldn't load this voice session. The command was not run.",
+                error_message="Voice session unavailable.",
+            ), session_id or ""
 
         if db and created and not await _persist_session(db, session):
             await self.session_manager.end_session(session.session_id)
@@ -238,9 +246,25 @@ class VoiceCommandRouter:
                 logger.warning(f"Failed to refresh voice commands from DB: {e}")
 
         parsed: Optional[ParsedIntent] = None
+        claimed = False
+        expected_activity = session.last_activity.isoformat()
+
+        async def claim() -> None:
+            """Record ownership inside the drained operation even if the caller is cancelled."""
+            nonlocal claimed
+            claimed = await self.session_manager.claim_turn(session, db, expected_activity)
 
         try:
             previous_state = session.state
+            if db:
+                await run_quiescent_operation(claim())
+            if db and not claimed:
+                return ActionResult(
+                    success=False, action_type=ActionType.CUSTOM,
+                    response_text="This session is busy or changed. The command was not run.",
+                    error_message="Voice session conflict.",
+                ), session.session_id
+
             # Update session state
             await self.session_manager.update_state(
                 session.session_id, VoiceSessionState.PROCESSING
@@ -340,7 +364,7 @@ class VoiceCommandRouter:
                     }
                 except Exception as exc:
                     logger.warning("Failed to prepare voice analytics ({})", type(exc).__name__)
-                if not await _persist_session(db, session, event):
+                if not await _persist_session(db, session, event, expected_activity=expected_activity):
                     result = result.model_copy(update={
                         "success": False,
                         "response_text": f"{result.response_text} I couldn't save this voice session.",
@@ -349,6 +373,15 @@ class VoiceCommandRouter:
 
             return result, session.session_id
 
+        except asyncio.CancelledError:
+            if claimed:
+                try:
+                    await run_quiescent_operation(
+                        self.session_manager.release_cancelled_turn(session, db, expected_activity)
+                    )
+                except Exception as exc:  # noqa: BLE001 - preserve cancellation if storage went offline
+                    logger.warning("Could not release cancelled voice turn ({})", type(exc).__name__)
+            raise
         except Exception as e:
             logger.error(f"Error processing voice command: {e}")
             await self.session_manager.update_state(

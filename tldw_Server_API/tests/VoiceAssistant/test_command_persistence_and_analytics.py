@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -48,8 +49,8 @@ async def voice(tmp_path, monkeypatch):
         db.close_all_connections()
 
 
-async def command(client, text):
-    response = await client.post(f"{PREFIX}/command", json={"text": text, "include_tts": False})
+async def command(client, text, session_id=None):
+    response = await client.post(f"{PREFIX}/command", json={"text": text, "include_tts": False, "session_id": session_id})
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -105,12 +106,12 @@ async def test_cancelled_request_finishes_queued_session_and_analytics_writes(vo
     original_save = db_helpers.save_voice_session
     committed = []
 
-    def blocked_save(db, session):
+    def blocked_save(db, session, **kwargs):
         if session.conversation_history:
             loop.call_soon_threadsafe(started.set)
             assert release.wait(5)
             committed.append(session.session_id)
-        return original_save(db, session)
+        return original_save(db, session, **kwargs)
 
     monkeypatch.setattr(db_helpers, "save_voice_session", blocked_save)
     request = asyncio.create_task(command(client, "cobalt sky"))
@@ -144,8 +145,9 @@ def ws_voice(voice, monkeypatch):
 async def _open_config_socket():
     socket = DummyWebSocket([{"type": "config"}])
     await voice_assistant.websocket_voice_assistant(socket)
-    ack, = (frame for frame in socket.sent_json if frame["type"] == "auth_ok")
-    assert any(frame["type"] == "config_ack" for frame in socket.sent_json)
+    auth, ack = socket.sent_json
+    assert (auth["type"], ack["type"]) == ("auth_ok", "config_ack")
+    assert auth["session_id"] == ack["session_id"]
     return ack
 
 
@@ -191,10 +193,10 @@ async def test_session_write_failure_is_distinct_from_an_optional_event_failure(
     client, _, router = voice
     original_save = db_helpers.save_voice_session
 
-    def fail_save(db, session):
+    def fail_save(db, session, **kwargs):
         if bool(session.conversation_history) == (fail_at == "after_action"):
             raise OSError("internal database path")
-        return original_save(db, session)
+        return original_save(db, session, **kwargs)
 
     monkeypatch.setattr(db_helpers, "save_voice_session", fail_save)
     result = await command(client, "cobalt sky")
@@ -202,3 +204,259 @@ async def test_session_write_failure_is_distinct_from_an_optional_event_failure(
     assert "session" in result["action_result"]["response_text"].lower()
     assert "internal database path" not in result["action_result"]["response_text"]
     assert router._execute_llm_chat.await_count == (1 if fail_at == "after_action" else 0)
+
+
+async def socket_frames(*messages):
+    socket = DummyWebSocket(list(messages))
+    await voice_assistant.websocket_voice_assistant(socket)
+    return socket.sent_json
+
+
+@pytest.mark.parametrize("offset", [0, -5])
+async def test_resume_claims_the_stored_instant_across_utc_offsets(voice, offset):
+    client, db, router = voice
+    register(db, "turquoise", confirm=True)
+    session_id = (await command(client, "turquoise"))["session_id"]
+    stored = db_helpers.get_voice_session(db, session_id)
+    stored.last_activity = stored.last_activity.replace(tzinfo=timezone.utc).astimezone(
+        timezone(timedelta(hours=offset))
+    )
+    db_helpers.save_voice_session(db, stored)
+
+    result = await command(client, "yes", session_id)
+    assert result["session_id"] == session_id
+    assert result["success"]
+    router._execute_llm_chat.assert_awaited_once()
+    assert db_helpers.get_voice_session(db, session_id).pending_intent is None
+
+
+async def test_fresh_socket_and_rest_workers_restore_and_confirm(voice, ws_voice):
+    client, db, router = voice
+    register(db, "turquoise", confirm=True)
+    session_id = (await command(client, "turquoise"))["session_id"]
+    snapshot = db_helpers.get_voice_session(db, session_id)
+    assert snapshot.pending_intent.command_id == "turquoise"
+
+    await router.session_manager.stop()
+    router.session_manager = VoiceSessionManager()
+    try:
+        _, ack = await socket_frames({"type": "config", "session_id": session_id})
+        assert ack["session_id"] == session_id
+        resumed = await router.session_manager.get_session(session_id, touch=False)
+        assert resumed.user_id == 1
+        assert resumed.conversation_history == snapshot.conversation_history
+        assert resumed.pending_intent == snapshot.pending_intent
+        assert resumed.last_action_result == snapshot.last_action_result
+        assert resumed.state == snapshot.state
+    finally:
+        await router.session_manager.stop()
+
+    router.session_manager = VoiceSessionManager()
+    try:
+        result = await command(client, "yes", session_id)
+        assert result["success"] and result["session_id"] == session_id
+        assert router._execute_llm_chat.await_args.args[0].command_id == "turquoise"
+        final = db_helpers.get_voice_session(db, session_id)
+        assert final.pending_intent is None
+        assert final.conversation_history[:2] == snapshot.conversation_history
+        assert len(final.conversation_history) == 4
+    finally:
+        await router.session_manager.stop()
+
+
+@pytest.mark.parametrize("transport", ["rest", "ws"])
+@pytest.mark.parametrize("invalid", ["expired", "foreign", "deleted"])
+async def test_invalid_stored_session_overrides_warm_cache(voice, ws_voice, invalid, transport):
+    client, db, router = voice
+    session_id = (await command(client, "cobalt sky"))["session_id"]
+    if invalid == "deleted":
+        db_helpers.delete_voice_session(db, session_id)
+    else:
+        stored = db_helpers.get_voice_session(db, session_id)
+        if invalid == "expired":
+            stored.last_activity = datetime.utcnow() - timedelta(minutes=31)
+        else:
+            db_helpers.delete_voice_session(db, session_id)
+            stored.user_id = 2
+        db_helpers.save_voice_session(db, stored)
+    before = db_helpers.get_voice_session(db, session_id)
+    if transport == "ws":
+        _, response = await socket_frames({"type": "config", "session_id": session_id})
+    else:
+        response = await command(client, "repeat", session_id)
+    assert response["session_id"] != session_id
+    assert db_helpers.get_voice_session(db, session_id) == before
+
+
+async def test_socket_resume_at_capacity_never_allocates_a_spare_session(ws_voice):
+    db, router = ws_voice
+    manager = router.session_manager
+    ids = [(await _open_config_socket())["session_id"] for _ in range(manager.MAX_SESSIONS_PER_USER)]
+    await socket_frames()
+    _, ack = await socket_frames({"type": "config", "session_id": ids[0]})
+    assert ack["session_id"] == ids[0]
+    assert {s.session_id for s in db_helpers.get_user_voice_sessions(db, 1)} == set(ids)
+    for session_id in ids:
+        assert await manager.get_session(session_id, touch=False)
+
+    auth, first, second = await socket_frames({"type": "config"}, {"type": "config"})
+    assert auth["session_id"] == first["session_id"] == second["session_id"]
+    assert first["session_id"] not in ids
+    assert manager.get_session_count(1) == manager.MAX_SESSIONS_PER_USER
+    assert await manager.get_session(ids[0], touch=False) is None
+    assert db_helpers.get_voice_session(db, first["session_id"]) is not None
+
+
+async def test_text_before_config_uses_announced_id_once(ws_voice, monkeypatch):
+    db, _ = ws_voice
+
+    async def generate_speech(**kwargs):
+        yield b"voice"
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.TTS.tts_service_v2.get_tts_service_v2",
+        AsyncMock(return_value=Mock(generate_speech=generate_speech)),
+    )
+    frames = await socket_frames({"type": "text", "text": "cobalt sky"}, {"type": "config"})
+    assert [frame["type"] for frame in frames if frame["type"].startswith("tts_")] == ["tts_chunk", "tts_end"]
+    stored, = db_helpers.get_user_voice_sessions(db, 1)
+    assert frames[0]["session_id"] == stored.session_id == frames[-1]["session_id"]
+    assert len(stored.conversation_history) == 2
+
+
+async def test_socket_cancel_clears_durable_confirmation(voice, ws_voice):
+    client, db, _ = voice
+    register(db, "turquoise", confirm=True)
+    session_id = (await command(client, "turquoise"))["session_id"]
+    await socket_frames({"type": "config", "session_id": session_id}, {"type": "cancel"})
+    assert db_helpers.get_voice_session(db, session_id).pending_intent is None
+
+
+async def test_concurrent_worker_cannot_replay_pending_action_or_revive_deleted_session(voice):
+    client, db, router = voice
+    register(db, "turquoise", confirm=True)
+    session_id = (await command(client, "turquoise"))["session_id"]
+    other = VoiceCommandRouter(registry=router.registry, parser=router.parser, session_manager=VoiceSessionManager())
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def blocked_action(intent, session, *, persona_id=None):
+        started.set()
+        await release.wait()
+        return ActionResult(success=True, action_type=ActionType.LLM_CHAT, response_text="done")
+
+    router._execute_llm_chat.side_effect = blocked_action
+    other._execute_llm_chat = AsyncMock(return_value=router._execute_llm_chat.return_value)
+    first = asyncio.create_task(command(client, "yes", session_id))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        second, second_id = await other.process_command("yes", user_id=1, session_id=session_id, db=db)
+        assert second_id == session_id and not second.success
+        other._execute_llm_chat.assert_not_awaited()
+        db_helpers.delete_voice_session(db, session_id)
+    finally:
+        release.set()
+        result = await first
+        await other.session_manager.stop()
+    assert not result["success"]
+    assert db_helpers.get_voice_session(db, session_id) is None
+
+
+async def test_precreated_local_session_keeps_its_identity_on_first_persisted_command(voice):
+    client, db, router = voice
+    register(db, "turquoise", confirm=True)
+    session = await router.session_manager.create_session(user_id=1)
+    response = await command(client, "turquoise", session.session_id)
+    assert response["session_id"] == session.session_id
+    assert session.pending_intent.command_id == "turquoise"
+    await command(client, "no", session.session_id)
+    assert session.pending_intent is None
+
+
+async def test_restore_failure_is_reported_without_running_command(voice, ws_voice, monkeypatch):
+    client, db, router = voice
+    session_id = (await command(client, "cobalt sky"))["session_id"]
+    failure = Mock(side_effect=RuntimeError("private storage path"))
+    monkeypatch.setattr("tldw_Server_API.app.core.VoiceAssistant.session.get_voice_session", failure)
+    response = await command(client, "cobalt sky", session_id)
+    assert not response["success"]
+    assert router._execute_llm_chat.await_count == 1
+    _, error = await socket_frames({"type": "config", "session_id": session_id})
+    assert error["type"] == "error" and error["recoverable"]
+    assert "private storage path" not in error["error"]
+    assert db_helpers.count_user_voice_sessions(db, 1) == 1
+
+
+async def test_deleting_a_saved_blank_session_prevents_resume_even_before_first_command(voice):
+    client, db, router = voice
+    session = await router.session_manager.create_session(user_id=1)
+    db_helpers.save_voice_session(db, session)
+    db_helpers.delete_voice_session(db, session.session_id)
+    result = await command(client, "help", session.session_id)
+    assert result["session_id"] != session.session_id
+    assert db_helpers.get_voice_session(db, session.session_id) is None
+
+
+@pytest.mark.parametrize("phase", ["claim", "action", "lost_claim"])
+async def test_cancelled_confirmation_releases_only_its_own_unfinished_turn(voice, monkeypatch, phase):
+    """A stopped owner can resume, while a losing worker must leave the winner alone."""
+    client, db, router = voice
+    register(db, "turquoise", confirm=True)
+    session_id = (await command(client, "turquoise"))["session_id"]
+    before = db_helpers.get_voice_session(db, session_id)
+    started, finished = asyncio.Event(), asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    transition = db.transition_voice_session
+    executed = []
+
+    def block_claim(*args, **kwargs):
+        if kwargs["target"] == "processing":
+            loop.call_soon_threadsafe(started.set)
+            try:
+                assert release.wait(5)
+                return transition(*args, **kwargs)
+            finally:
+                loop.call_soon_threadsafe(finished.set)
+        return transition(*args, **kwargs)
+
+    async def act(intent, session, *, persona_id=None):
+        executed.append(intent.command_id)
+        if not release.is_set():
+            started.set()
+            await asyncio.Event().wait()
+        return ActionResult(success=True, action_type=ActionType.LLM_CHAT, response_text="done")
+
+    router._execute_llm_chat.side_effect = act
+    if phase != "action":
+        monkeypatch.setattr(db, "transition_voice_session", block_claim)
+    request = asyncio.create_task(command(client, "yes", session_id))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        if phase == "lost_claim":
+            assert transition(
+                session_id,
+                1,
+                activity=before.last_activity.isoformat(),
+                previous="awaiting_confirmation",
+                target="processing",
+            )
+        request.cancel()
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+        (outcome,) = await asyncio.gather(request, return_exceptions=True)
+    assert isinstance(outcome, asyncio.CancelledError)
+    if phase != "action":
+        await asyncio.wait_for(finished.wait(), 5)
+    stored = db_helpers.get_voice_session(db, session_id)
+    assert stored.pending_intent is None
+    assert stored.conversation_history == before.conversation_history
+    assert stored.last_action_result == before.last_action_result
+    if phase == "lost_claim":
+        assert stored.state.value == "processing"
+        return
+    assert stored.state.value == "idle"
+    cached = await router.session_manager.get_session(session_id, touch=False)
+    assert cached is None or (cached.pending_intent is None and cached.state.value == "idle")
+    assert (await command(client, "yes", session_id))["success"]
+    assert executed.count("turquoise") == (1 if phase == "action" else 0)

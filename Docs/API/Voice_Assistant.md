@@ -59,6 +59,20 @@ Command definition notes:
 
 ### Sessions + Analytics
 
+A REST command or WebSocket configuration can resume a stored session by ID on
+any worker sharing the user's ChaCha database. The server restores the last
+20 turns, pending confirmation, metadata and last result. A missing, deleted,
+foreign or inactive session (over 30 minutes) starts a fresh session with a
+new server-generated ID. Use the returned ID for subsequent turns.
+
+Only one command may act on a stored session at a time. A competing turn
+returns `success: false` without executing. Wait for the first result before
+continuing. Cancelling an unfinished turn releases its claim and consumes any
+confirmation it claimed. Check whether an external action already ran before
+trying it again. A result already saved stays in the history. If the worker
+dies mid-turn, start a new session. The interrupted session remains busy
+until its inactivity timeout.
+
 - GET `/api/v1/voice/sessions`
   - Query:
     - `active_only` (default `true`): uses the session timeout window
@@ -95,9 +109,12 @@ Purpose: low-latency voice turns with streamed STT input and streamed TTS output
 High-level protocol:
 
 1. Client sends `auth`
-2. Server sends `auth_ok` (or closes). If initial session storage is unavailable,
-   the socket remains usable and `auth_ok` includes `"session_persisted": false`.
-3. Client sends `config`
+2. Server sends `auth_ok` (or closes). Its `session_id` is reserved for a new
+   session. If storage initialization fails, `auth_ok` includes `"session_persisted": false`.
+3. Client sends `config` with an optional `session_id` to resume. Use the resolved
+   ID in `config_ack`. If saving a new session fails, `config_ack` includes
+   `"session_persisted": false` and the socket remains usable in memory.
+   Clients skipping configuration start the reserved session on the first command.
 4. Client streams `audio` and/or sends `text`
 5. Client sends `commit` to finalize an utterance
 6. Server sends `transcription` → `intent` → `action_*` → `tts_*`

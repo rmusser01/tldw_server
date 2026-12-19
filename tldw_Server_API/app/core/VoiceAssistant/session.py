@@ -10,6 +10,9 @@ from typing import Any, Optional
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+
+from .db_helpers import get_voice_session
 from .schemas import VoiceIntent, VoiceSessionContext, VoiceSessionState
 
 
@@ -83,6 +86,8 @@ class VoiceSessionManager:
         self,
         user_id: int,
         metadata: Optional[dict[str, Any]] = None,
+        *,
+        reserved_id: str | None = None,
     ) -> VoiceSessionContext:
         """
         Create a new voice session.
@@ -94,28 +99,24 @@ class VoiceSessionManager:
         Returns:
             The new session context
         """
-        # Check session limit per user
-        if user_id in self._user_sessions and len(self._user_sessions[user_id]) >= self.MAX_SESSIONS_PER_USER:
-            # Remove oldest session
-            oldest = await self._get_oldest_session(user_id)
-            if oldest:
-                await self.end_session(oldest)
-
-        session_id = str(uuid.uuid4())
         session = VoiceSessionContext(
-            session_id=session_id,
+            session_id=reserved_id or str(uuid.uuid4()),
             user_id=user_id,
             metadata=metadata or {},
         )
-
-        self._sessions[session_id] = session
-
-        if user_id not in self._user_sessions:
-            self._user_sessions[user_id] = set()
-        self._user_sessions[user_id].add(session_id)
-
-        logger.debug(f"Created voice session {session_id} for user {user_id}")
+        await self._remember(session)
+        session.awaiting_first_save = True
         return session
+
+    async def _remember(self, session: VoiceSessionContext) -> None:
+        """Only a new cache entry can displace the oldest session."""
+        ids = self._user_sessions.setdefault(session.user_id, set())
+        if session.session_id not in ids and len(ids) >= self.MAX_SESSIONS_PER_USER:
+            oldest = await self._get_oldest_session(session.user_id)
+            if oldest:
+                await self.end_session(oldest)
+        self._sessions[session.session_id] = session
+        ids.add(session.session_id)
 
     async def _get_oldest_session(self, user_id: int) -> Optional[str]:
         """Get the oldest session for a user."""
@@ -158,25 +159,81 @@ class VoiceSessionManager:
         session_id: Optional[str],
         user_id: int,
         metadata: Optional[dict[str, Any]] = None,
+        *,
+        db: Any = None,
+        reserved_id: str | None = None,
     ) -> tuple[VoiceSessionContext, bool]:
-        """
-        Get an existing session or create a new one.
-
-        Args:
-            session_id: Optional existing session ID
-            user_id: User ID
-            metadata: Optional metadata for new sessions
-
-        Returns:
-            Tuple of (session, was_created)
-        """
+        """Resolve owned, live state before allocating a server-generated identifier."""
         if session_id:
-            session = await self.get_session(session_id)
-            if session and session.user_id == user_id:
+            cached = await self.get_session(session_id, touch=False)
+            session = cached
+            if db is not None:
+                # A different worker can complete or delete a turn even when our cache is warm.
+                session = await asyncio.to_thread(chacha_operation()(get_voice_session), db, session_id)
+            cutoff = datetime.utcnow() - timedelta(seconds=self.SESSION_TIMEOUT)
+            # A core caller may allocate the session before its first command.
+            if session is None and cached and cached.user_id == user_id and cached.awaiting_first_save:
+                if cached.last_activity >= cutoff:
+                    cached.awaiting_first_save = False
+                    return cached, True
+            if session and session.user_id == user_id and session.last_activity >= cutoff:
+                if session == cached:
+                    session = cached
+                if db is None:
+                    session.last_activity = datetime.utcnow()
+                elif session.state != VoiceSessionState.PROCESSING:
+                    await self._remember(session)
                 return session, False
+            if cached and cached.user_id == user_id:
+                await self.end_session(session_id)
 
-        session = await self.create_session(user_id, metadata)
+        session = await self.create_session(user_id, metadata, reserved_id=reserved_id)
+        session.awaiting_first_save = False
         return session, True
+
+    async def claim_turn(self, session: VoiceSessionContext, db: Any, activity: str) -> bool:
+        """Claim the last observed snapshot, consuming any pending confirmation once."""
+        if session.state == VoiceSessionState.PROCESSING:
+            return False
+        claimed: bool = await asyncio.to_thread(
+            chacha_operation()(db.transition_voice_session),
+            session.session_id, session.user_id, activity=activity,
+            previous=session.state.value, target=VoiceSessionState.PROCESSING.value,
+        )
+        if claimed:
+            await self._remember(session)
+        return claimed
+
+    async def release_cancelled_turn(self, session: VoiceSessionContext, db: Any, activity: str) -> None:
+        """Release our unfinished claim without restoring a consumed approval or overwriting a committed turn."""
+        session_id = session.session_id
+        released = await asyncio.to_thread(
+            chacha_operation()(db.transition_voice_session),
+            session_id,
+            session.user_id,
+            activity=activity,
+            previous=VoiceSessionState.PROCESSING.value,
+            target=VoiceSessionState.IDLE.value,
+        )
+        if released and self._sessions.get(session_id) is session:
+            # The cache may contain a partial user turn. Restore the durable history on next use.
+            await self.end_session(session_id)
+
+    async def cancel_pending(self, session_id: str, user_id: int, db: Any) -> bool:
+        """Cancel only a live owned confirmation, including one created on another worker."""
+        if db is not None:
+            session = await asyncio.to_thread(chacha_operation()(get_voice_session), db, session_id)
+            if not session or session.user_id != user_id or not session.pending_intent:
+                return True
+            if session.last_activity < datetime.utcnow() - timedelta(seconds=self.SESSION_TIMEOUT):
+                return True
+            if not await asyncio.to_thread(
+                chacha_operation()(db.transition_voice_session),
+                session_id, user_id, activity=session.last_activity.isoformat(),
+                previous=VoiceSessionState.AWAITING_CONFIRMATION.value, target=VoiceSessionState.IDLE.value,
+            ):
+                return False
+        return await self.set_pending_intent(session_id, None)
 
     async def end_session(self, session_id: str) -> bool:
         """
