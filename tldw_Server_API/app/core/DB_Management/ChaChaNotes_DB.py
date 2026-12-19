@@ -2504,6 +2504,49 @@ class CharactersRAGDB:
             )
             raise CharactersRAGDBError(f"Query execution failed: {exc}") from exc  # noqa: TRY003
 
+    def discard_voice_confirmation(
+        self, session_id: str, user_id: int, pending: dict[str, Any], history: list[dict[str, Any]]
+    ) -> None:
+        """Clear only the failed confirmation, leaving a newer or already claimed turn intact."""
+        with self.transaction() as conn:
+            row = conn.execute(
+                """SELECT pending_intent, conversation_history, last_activity FROM voice_sessions
+                   WHERE session_id = ? AND user_id = ? AND state = 'awaiting_confirmation'""",
+                (session_id, user_id),
+            ).fetchone()
+            if not row or not row["pending_intent"]:
+                return
+            # Older saves and resumed sessions can encode the same JSON with different whitespace.
+            if json.loads(row["pending_intent"]) != pending or json.loads(row["conversation_history"]) != history:
+                return
+            conn.execute(
+                """UPDATE voice_sessions SET state = 'idle', pending_intent = NULL
+                   WHERE session_id = ? AND user_id = ? AND state = 'awaiting_confirmation'
+                     AND last_activity = ? AND pending_intent = ?""",
+                (session_id, user_id, row["last_activity"], row["pending_intent"]),
+            )
+
+    def delete_owned_voice_command(
+        self, command_id: str, user_id: int, *, persona_id: str | None = None, hard_delete: bool = False
+    ) -> dict[str, Any] | None:
+        """Delete one live user command and return the actual registry bucket in the same statement."""
+        if user_id == 0:
+            return None
+        params: list[Any] = []
+        if hard_delete:
+            query = "DELETE FROM voice_commands"
+        else:
+            query = "UPDATE voice_commands SET deleted = ?, updated_at = ?"
+            params.extend((1, self._get_current_utc_timestamp_iso()))
+        query += " WHERE id = ? AND user_id = ? AND deleted = ?"
+        params.extend((command_id, user_id, 0))
+        if persona_id is not None:
+            query += " AND persona_id = ?"
+            params.append(persona_id)
+        with self.transaction() as conn:
+            row = conn.execute(query + " RETURNING id, persona_id", tuple(params)).fetchone()
+            return dict(row) if row else None
+
     def upsert_voice_command(
         self,
         *,
@@ -2533,7 +2576,7 @@ class CharactersRAGDB:
                 id, user_id, persona_id, connection_id, name, phrases,
                 action_type, action_config, priority, enabled,
                 requires_confirmation, description, created_at, updated_at, deleted
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 user_id = excluded.user_id,
                 persona_id = excluded.persona_id,
@@ -2547,7 +2590,7 @@ class CharactersRAGDB:
                 requires_confirmation = excluded.requires_confirmation,
                 description = excluded.description,
                 updated_at = excluded.updated_at,
-                deleted = 0
+                deleted = excluded.deleted
             """,
             (
                 command_id,
@@ -2564,6 +2607,7 @@ class CharactersRAGDB:
                 description,
                 created_at,
                 updated_at,
+                0,
             ),
             commit=True,
         )

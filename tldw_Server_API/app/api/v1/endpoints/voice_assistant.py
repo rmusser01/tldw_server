@@ -99,9 +99,6 @@ from tldw_Server_API.app.core.VoiceAssistant import (
     save_voice_command,
 )
 from tldw_Server_API.app.core.VoiceAssistant import (
-    delete_voice_command as delete_voice_command_db,
-)
-from tldw_Server_API.app.core.VoiceAssistant import (
     delete_voice_session as delete_voice_session_db,
 )
 from tldw_Server_API.app.core.VoiceAssistant import (
@@ -664,9 +661,9 @@ async def delete_voice_command(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> None:
     """Delete a voice command."""
-    existing = get_voice_command_db(db, command_id, current_user.id, persona_id=persona_id)
-    scoped_persona_id = existing.persona_id if existing else persona_id
-    deleted = delete_voice_command_db(db, command_id, current_user.id)
+    deleted = await asyncio.to_thread(
+        chacha_operation()(db.delete_owned_voice_command), command_id, current_user.id, persona_id=persona_id
+    )
     if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -674,7 +671,7 @@ async def delete_voice_command(
         )
 
     registry = _VoiceAssistant.get_voice_command_registry()
-    registry.unregister_command(command_id, current_user.id, persona_id=scoped_persona_id)
+    registry.unregister_command(command_id, current_user.id, persona_id=deleted["persona_id"])
 
 
 @router.get(
