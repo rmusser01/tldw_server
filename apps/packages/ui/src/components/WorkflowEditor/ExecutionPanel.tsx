@@ -142,14 +142,21 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
   }, [startedAt, completedAt])
 
   // Calculate elapsed time from the clock snapshot; completed runs stay fixed.
-  const elapsed = useMemo(() => {
+  const computedSeconds = useMemo(() => {
     if (startedAt == null) return null
     const end = completedAt ?? now
-    const seconds = Math.floor((end - startedAt) / 1000)
-    const minutes = Math.floor(seconds / 60)
-    const remainingSeconds = seconds % 60
-    return `${minutes}:${remainingSeconds.toString().padStart(2, "0")}`
+    return Math.max(0, Math.floor((end - startedAt) / 1000))
   }, [startedAt, completedAt, now])
+
+  // ponytail: the client timer ticks past the end until the next poll (1.5 s) sees it, so the finished
+  // figure can sit up to 2 s above the server's. A client clock more than 2 s ahead of the server's still
+  // drops to the server's figure on finish. Upgrade path: estimate clock skew from a server Date header.
+  // The last value shown, kept in state so React sees the adjustment (refs cannot be read in render).
+  const [shown, setShown] = useState<{ runId: string | null; seconds: number }>({ runId, seconds: 0 })
+  const last = shown.runId === runId ? shown.seconds : 0
+  const seconds = computedSeconds == null ? null : computedSeconds < last && last - computedSeconds <= 2 ? last : computedSeconds
+  if (seconds != null && (shown.runId !== runId || shown.seconds !== seconds)) setShown({ runId, seconds })
+  const elapsed = seconds == null ? null : `${Math.floor(seconds / 60)}:${(seconds % 60).toString().padStart(2, "0")}`
 
   // Build timeline items from node states
   const selectedStepId = selectedNodeIds.length === 1 ? selectedNodeIds[0] : undefined

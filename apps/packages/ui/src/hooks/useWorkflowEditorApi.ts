@@ -218,8 +218,8 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
       runWorkflowId: run.workflow_id ?? null, runWorkflowVersion: run.definition_version ?? null,
       nodeStates: steps.length ? nodeStates : previous.nodeStates,
       error: run.error || null,
-      startedAt: steps.map((step) => timestamp(step.started_at)).filter((value): value is number => value !== undefined).sort((a, b) => a - b)[0] ?? previous.startedAt,
-      completedAt: terminal(run.status) ? steps.map((step) => timestamp(step.ended_at)).filter((value): value is number => value !== undefined).sort((a, b) => b - a)[0] : undefined,
+      startedAt: timestamp(run.created_at) ?? timestamp(run.started_at) ?? steps.map((step) => timestamp(step.started_at)).filter((value): value is number => value !== undefined).sort((a, b) => a - b)[0] ?? previous.startedAt,
+      completedAt: terminal(run.status) ? timestamp(run.ended_at) ?? steps.map((step) => timestamp(step.ended_at)).filter((value): value is number => value !== undefined).sort((a, b) => b - a)[0] : undefined,
       pendingApproval: waiting ? { id: waiting.step_id, nodeId: waiting.step_id, nodeName: waiting.name || waiting.step_id, promptMessage: typeof outputs?.reason === "string" ? outputs.reason : "Review the server-provided step output before responding.", dataToReview: outputs, allowEdit: false, editableFields: [], createdAt: timestamp(waiting.started_at) || 0 } : null
     })
     setOutput(outputs)

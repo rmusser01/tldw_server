@@ -150,6 +150,7 @@ describe("workflow editor server integration", () => {
     io.request.mockImplementation(async ({ path }: { path: string }) => {
       if (path.endsWith("/run?mode=async")) return { ...actualRun, status: "queued", outputs: null }
       if (path.endsWith("/steps")) return { run_id: actualRun.run_id, steps }
+      if (path.endsWith("/investigation")) return { run_id: actualRun.run_id, attempts: [], recommended_actions: [], evidence: {} }
       if (path.endsWith("/server-run-44")) return actualRun
       throw new Error(`Unexpected request: ${path}`)
     })
@@ -160,6 +161,21 @@ describe("workflow editor server integration", () => {
     await waitFor(() => expect(runButton).toBeEnabled())
     fireEvent.click(runButton)
   }
+
+  const timedSteps = [
+    { step_id: "clean", status: "succeeded", started_at: "2026-12-19T10:00:00Z", ended_at: "2026-12-19T10:00:01Z" },
+    { step_id: "render", status: "succeeded", started_at: "2026-12-19T10:00:01Z", ended_at: "2026-12-19T10:00:01Z" }
+  ]
+
+  it.each(["succeeded", "failed", "cancelled"])("shows a %s run's whole duration from the run's own start and end", async (status) => {
+    await startServerRun({ status, outputs: null, started_at: "2026-12-19T10:00:00Z", ended_at: "2026-12-19T10:00:07Z" }, timedSteps)
+    expect(await screen.findByText("0:07", undefined, { timeout: 5000 })).toBeInTheDocument()
+  })
+
+  it("falls back to step times when the server sends no run times", async () => {
+    await startServerRun({ status: "succeeded", outputs: null }, timedSteps)
+    expect(await screen.findByText("0:01", undefined, { timeout: 5000 })).toBeInTheDocument()
+  })
 
   it("shows the output of the step selected in the timeline, and the run's result", async () => {
     await startServerRun({ status: "succeeded", outputs: { text: "Clean: hello" } }, [

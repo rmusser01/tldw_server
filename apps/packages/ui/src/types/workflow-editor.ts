@@ -100,6 +100,9 @@ export interface ServerWorkflowRun {
   error?: string | null
   status_reason?: string | null
   definition_version?: number | null
+  created_at?: string | null
+  started_at?: string | null
+  ended_at?: string | null
 }
 
 export type WorkflowInputValidator = (data: unknown, schema: Record<string, unknown>) => Promise<string[]>
