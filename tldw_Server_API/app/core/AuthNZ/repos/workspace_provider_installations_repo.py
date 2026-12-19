@@ -168,7 +168,9 @@ class WorkspaceProviderInstallationsRepo:
                 )
             return self._normalize_row(self._row_to_dict(row)) if row else {}
         except Exception as exc:
-            logger.error(f"WorkspaceProviderInstallationsRepo.upsert_installation failed: {exc}")
+            logger.bind(error_type=type(exc).__name__).error(
+                "WorkspaceProviderInstallationsRepo.upsert_installation failed"
+            )
             raise
 
     async def list_installations(
@@ -328,7 +330,7 @@ class WorkspaceProviderInstallationsRepo:
             )
             return getattr(cursor, "rowcount", 0) > 0
         except Exception as exc:
-            logger.error(f"WorkspaceProviderInstallationsRepo.set_disabled failed: {exc}")
+            logger.bind(error_type=type(exc).__name__).error("WorkspaceProviderInstallationsRepo.set_disabled failed")
             raise
 
     async def delete_installation(
@@ -367,7 +369,9 @@ class WorkspaceProviderInstallationsRepo:
             )
             return getattr(cursor, "rowcount", 0) > 0
         except Exception as exc:
-            logger.error(f"WorkspaceProviderInstallationsRepo.delete_installation failed: {exc}")
+            logger.bind(error_type=type(exc).__name__).error(
+                "WorkspaceProviderInstallationsRepo.delete_installation failed"
+            )
             raise
 
 

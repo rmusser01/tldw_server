@@ -1277,6 +1277,10 @@ flowchart LR
 
 **Key storage/provider touchpoints:** AuthNZ stores user/org/team identities, provider secrets, OAuth installs, linked actors, approvals, and connector metadata. Ingestion-source syncs and connector jobs enqueue work, normalize external payloads, and hand content to ingestion/Media DB, notes, research, or chat/LLM providers. Optional routes may be gated by config, dependency availability, or explicit feature flags.
 
+Slack and Discord finish the OAuth exchange before opening a local write transaction. The shared handler in `app/api/v1/utils/chatops/oauth_admin.py` locks the user’s provider map before reading it. SQLite takes a write lock with `BEGIN IMMEDIATE`. PostgreSQL uses the same transaction advisory lock as other credential writes, including the first install when no row exists. The encrypted map and workspace registry commit together for individual installs, state changes, deletions and bulk personal integration changes. A bulk change rolls back if a target is missing from the selected workspace. Deleting the last installation revokes the credential.
+
+If a write fails or the map cannot be read, the API returns HTTP 503 with `installation_update_unavailable`. Check the selected workspace and encryption configuration before retrying. Retry an admin action in the original workspace. Restart OAuth for a failed installation because its callback state is single use. The local transaction cannot reverse an exchange at the provider.
+
 **Where to look in code:** `app/api/v1/endpoints/connectors.py`, `app/api/v1/endpoints/ingestion_sources.py`, Slack/Discord/Telegram endpoint and support files, `app/api/v1/endpoints/meetings.py`, `app/core/Ingestion_Sources/`, connector services under `app/core/External_Sources/` where present, provider-secret repos under `app/core/AuthNZ/`, and media/research ingestion handoff modules.
 
 ## Router Coverage Matrix
