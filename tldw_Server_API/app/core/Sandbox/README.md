@@ -340,6 +340,30 @@ is ownership-eligible. Ownership-eligible means helper metadata proves
 `owner=tldw`, `runtime=vz_linux`, a non-empty `run_id`, a non-empty
 `created_at`, and a non-empty `session_id` when `session_mode=true`.
 
+### Queued runs after restart
+
+The request process holds the executable run spec. SQLite and PostgreSQL save
+the queued status and its queue entry in one transaction. The entry stores
+only the run ID, owner, priority, enqueue timestamp and ordering metadata.
+Recovery never replays commands or persists the run environment.
+
+After `SANDBOX_QUEUE_TTL_SEC` (default 120 seconds, minimum 1), the next
+expiry check marks an abandoned queued run `failed` with reason
+`queue_ttl_expired` and releases its slot in the same transaction. Checks
+run on orchestrator startup, before submissions (including idempotent
+retries) and worker claims, on queued status polls and during background
+maintenance when enabled. A live claim defers expiry until its lease lapses.
+Starting and running work is unaffected. To retry a failed run, submit a new
+request with a new idempotency key.
+
+The internal dequeue helper orders entries by descending priority and FIFO
+within a priority. SQLite breaks timestamp ties by row ID. PostgreSQL adds
+`run_queue.enqueue_order` on upgrade and retains existing entries. The original
+insertion order of older tied timestamps cannot be reconstructed. Dequeue
+leases a queued run for 30 seconds, so worker loss leaves it available after
+lease expiry. Metadata-only entries with no corresponding run status retain
+their legacy pop behavior.
+
 Selected configuration knobs:
 
 - Queue and idempotency:
