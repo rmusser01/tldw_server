@@ -265,8 +265,8 @@ async def test_generation_adapter_uses_pinned_snapshot_and_preserves_usage(monke
     assert calls[0]["model"] == "gpt-4.1-mini"
     assert calls[0]["max_tokens"] == 321
     assert calls[0]["temp"] == 0.2
-    assert calls[0]["vn_session_id"] == 10
-    assert calls[0]["generation_point_key"] == "intro:1:beat"
+    assert "vn_session_id" not in calls[0]
+    assert "generation_point_key" not in calls[0]
 
 
 @pytest.mark.asyncio
