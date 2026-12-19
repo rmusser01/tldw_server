@@ -410,36 +410,41 @@ async def run_media_ingest_adapter(config: dict[str, Any], context: dict[str, An
             except _MEDIA_INGEST_NONCRITICAL_EXCEPTIONS:
                 pass
 
-            # Poll with timeout
+            # Poll with timeout. terminate_process sleeps its grace, so it runs off the event loop (TASK-13920).
             exit_code: int | None = None
-            while time.time() - start_ts < timeout_seconds:
-                # cooperative cancel
-                if callable(context.get("is_cancelled")) and context["is_cancelled"]():
-                    terminate_process(task)
-                    return {"__status__": "cancelled"}
-                # heartbeat callback
-                try:
-                    if callable(context.get("heartbeat")):
-                        context["heartbeat"]()
-                except _MEDIA_INGEST_NONCRITICAL_EXCEPTIONS:
-                    pass
-                try:
+            cancelled = False
+            try:
+                while time.time() - start_ts < timeout_seconds:
+                    # cooperative cancel
+                    if callable(context.get("is_cancelled")) and context["is_cancelled"]():
+                        cancelled = True
+                        break
+                    # heartbeat callback
+                    try:
+                        if callable(context.get("heartbeat")):
+                            context["heartbeat"]()
+                    except _MEDIA_INGEST_NONCRITICAL_EXCEPTIONS:
+                        pass
                     await asyncio.sleep(0.25)
-                except asyncio.CancelledError:
-                    # A cancelled step (a map or parallel sibling failed, or the step timed out) stops the download.
-                    await asyncio.to_thread(terminate_process, task)
-                    raise
-                # A file appears long before the download ends (yt-dlp's .part): wait for yt-dlp to exit (TASK-13887)
-                exit_code = task.proc.poll() if task.proc is not None else None
-                if exit_code is not None:
-                    break
+                    # A file appears long before the download ends (yt-dlp's .part): wait for yt-dlp to exit (TASK-13887)
+                    exit_code = task.proc.poll() if task.proc is not None else None
+                    if exit_code is not None:
+                        break
+            except (Exception, asyncio.CancelledError):
+                # A cancelled step (a map or parallel sibling failed, or the step timed out) or a cancel check that
+                # raised (e.g. database is locked) must not leave the download running.
+                await asyncio.to_thread(terminate_process, task)
+                raise
+            if cancelled:
+                await asyncio.to_thread(terminate_process, task)
+                return {"__status__": "cancelled"}
             exited = exit_code is not None
             if exited and callable(context.get("is_cancelled")) and context["is_cancelled"]():
                 return {"__status__": "cancelled"}  # the run's cancel (engine.cancel) killed the download
             failed = exited and (exit_code != 0 or not any(step_dir.glob("*.*")))
             if not exited or failed:
                 if not exited:
-                    terminate_process(task)
+                    await asyncio.to_thread(terminate_process, task)
                 # Attach small tails for debugging
                 stdout_tail = None
                 stderr_tail = None

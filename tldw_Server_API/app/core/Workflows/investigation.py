@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import json
 from typing import Any
+
+from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowEventSummary, WorkflowsDatabase
 from tldw_Server_API.app.core.Workflows.failures import build_failure_envelope
 
 _SCHEMA_VERSION = 1
+MAX_STEP_OUTPUTS_CHARS = 65536
+# ponytail: cap is per step only; add a response-wide budget if a run with many big steps hurts.
 
 
 def build_run_investigation(
@@ -195,6 +200,20 @@ def _build_primary_failure(
     return failure
 
 
+def _step_outputs(step_run: dict[str, Any]) -> tuple[Any, bool]:
+    """Return (parsed outputs, truncated); invalid JSON gives (None, False)."""
+    raw = step_run.get("outputs_json")
+    if not raw:
+        return None, False
+    if isinstance(raw, str) and len(raw) > MAX_STEP_OUTPUTS_CHARS:
+        return None, True
+    try:
+        return (json.loads(raw) if isinstance(raw, str) else raw), False
+    except ValueError:
+        logger.debug("Step {} has invalid outputs_json", step_run.get("step_run_id"))
+        return None, False
+
+
 def _serialize_step(
     step_run: dict[str, Any],
     *,
@@ -226,6 +245,7 @@ def _serialize_step(
             latest_failed_attempt,
             include_operator_detail=include_operator_detail,
         )
+    outputs, outputs_truncated = _step_outputs(step_run)
     return {
         "step_run_id": step_run.get("step_run_id"),
         "step_id": step_run.get("step_id"),
@@ -236,6 +256,8 @@ def _serialize_step(
         "started_at": step_run.get("started_at"),
         "ended_at": step_run.get("ended_at"),
         "error": step_run.get("error"),
+        "outputs": outputs,
+        "outputs_truncated": outputs_truncated,
         "latest_failure": latest_failure,
     }
 
