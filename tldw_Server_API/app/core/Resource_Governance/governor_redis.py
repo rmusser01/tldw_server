@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import dataclasses
 import itertools
@@ -244,14 +245,24 @@ class _ReserveClaimLost(Exception):
 _RESERVE_CLAIM_TTL = 30
 
 
+def _token_prefix(handle_id: str) -> str:
+    """Preserve all UUID bits without repeating the scope or tenant in every member."""
+    return base64.urlsafe_b64encode(uuid.UUID(handle_id).bytes).decode("ascii").rstrip("=") + ":"
+
+
+def _token_members(handle_id: str, count: int) -> list[str]:
+    """One opaque ID per ADR-056 quantum, reusable across distinct scope keys."""
+    prefix = _token_prefix(handle_id)
+    return [f"{prefix}{index}" for index in range(count)]
+
+
 class RedisResourceGovernor(ResourceGovernor):
     """
-    Redis-backed Resource Governor using sliding window for requests and
-    fixed-window counters for tokens. Concurrency implemented via ZSET leases.
+    Redis-backed Resource Governor with sliding rate windows and ZSET leases.
 
     Notes:
       - For requests: uses ZSET per (policy/category/scope/entity) with window=60s.
-      - For tokens: uses fixed-window INCRBY + TTL of 60s as initial implementation.
+      - For tokens: uses a 60-second ZSET with one member per token quantum.
       - Concurrency: per-lease ZSET storing expiry timestamps; purge on access.
       - Idempotency: hashed, scoped operation keys with expiring JSON receipts.
       - Handles: stored as 'rg:handle:{handle_id}' → JSON with policy/entity/categories/exp.
@@ -656,13 +667,45 @@ class RedisResourceGovernor(ResourceGovernor):
             raise
 
     async def _zrem_members(self, *, key: str, members: list[str]) -> None:
-        client = await self._client_get()
-        for m in members:
-            try:
-                # best-effort removal
-                await client.zrem(key, m)
-            except _RG_NONCRITICAL_EXCEPTIONS:
-                pass
+        if members:
+            client = await self._client_get()
+            with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
+                await client.zrem(key, *members)
+
+    async def _refund_window_members(
+        self,
+        policy_id: str,
+        category: str,
+        handle_id: str,
+        scopes: dict[str, list[str]],
+        count: int,
+    ) -> None:
+        """Remove each scope's unused suffix without mutating a shared member list."""
+        if count <= 0:
+            return
+        for scope, members in scopes.items():
+            if ":" not in scope:
+                continue
+            sc, ev = scope.split(":", 1)
+            key = self._keys.win(policy_id, category, sc, ev)
+            unused = members[-count:]
+            if count > len(unused):
+                # Older or incomplete handles can omit charged IDs. Recover only
+                # this handle's live members, accepting both token ID formats.
+                prefixes: tuple[str, ...] = (f"{handle_id}:{scope}:",)
+                if category == "tokens":
+                    with contextlib.suppress(ValueError):
+                        prefixes += (_token_prefix(handle_id),)
+                with contextlib.suppress(*_RG_NONCRITICAL_EXCEPTIONS):
+                    client = await self._client_get()
+                    live = await client.zrange(key, 0, -1)
+                    known = set(unused)
+                    owned = [
+                        item for item in live
+                        if isinstance(item, str) and (item in known or item.startswith(prefixes))
+                    ]
+                    unused = owned[-count:]
+            await self._zrem_members(key=key, members=unused)
 
     async def _allow_requests_sliding_check_only(self, *, key: str, limit: int, window: int, units: int, now: float, fail_mode: str) -> tuple[bool, int, int]:
         """Non-mutating check: returns (allowed, retry_after, current_count)."""
@@ -784,16 +827,21 @@ class RedisResourceGovernor(ResourceGovernor):
             table.insert(denied, i)
             table.insert(denied, math.max(1, math.floor(wait)))
           end
-          base = base + 4 + units
+          base = base + 5
         end
         if #denied > 0 then return denied end
         base = 2
         for _, key in ipairs(KEYS) do
-          local window, ttl, units = tonumber(ARGV[base+1]), tonumber(ARGV[base+2]), tonumber(ARGV[base+3])
-          local score = window > 0 and now or now + ttl
-          for n = 1, units do redis.call('ZADD', key, score, ARGV[base+3+n]) end
+          local window, ttl = tonumber(ARGV[base+1]), tonumber(ARGV[base+2])
+          local start, units = tonumber(ARGV[base+4]), tonumber(ARGV[base+3])
+          local last = start + 2 * units - 1
+          -- One batch covers all 1,999 possible token quanta. Larger request
+          -- and lease sets split at pair boundaries below Lua's unpack limit.
+          for first = start, last, 4000 do
+            redis.call('ZADD', key, unpack(ARGV, first, math.min(first + 3999, last)))
+          end
           if window > 0 then redis.call('EXPIRE', key, ttl) end
-          base = base + 4 + units
+          base = base + 5
         end
         return {}
         """
@@ -820,20 +868,34 @@ class RedisResourceGovernor(ResourceGovernor):
                 continue
             if limit <= 0 or units <= 0:
                 continue
+            token_members = _token_members(handle_id, units) if category == "tokens" else None
             for sc, ev in dict.fromkeys(scopes):
-                members = [f"{handle_id}:{sc}:{ev}:{i}" for i in range(units)]
+                members = token_members or [f"{handle_id}:{sc}:{ev}:{i}" for i in range(units)]
                 keys.append(_LiveKey(category, (sc, ev), key_for(policy_id, category, sc, ev), limit, window, ttl, members))
         return keys
 
     async def _reserve_live_keys(self, client: Any, entries: list[_LiveKey], now: float) -> dict[str, int]:
         """Return waits by blocked category. Success charges every key in one Redis operation."""
         keys = [entry.key for entry in entries]
+        # ARGV has a timestamp, five fields per key and packed score/member
+        # pairs. Token scopes refer to the same batch by its 1-based offset.
         args = []
+        pairs: list[float | str] = []
+        token_start = None
         for entry in entries:
-            args.extend([entry.limit, entry.window, entry.ttl, len(entry.members), *entry.members])
+            if entry.category == "tokens" and token_start is not None:
+                start = token_start
+            else:
+                start = 2 + 5 * len(entries) + len(pairs)
+                score = now if entry.window else now + entry.ttl
+                for member in entry.members:
+                    pairs.extend((score, member))
+                if entry.category == "tokens":
+                    token_start = start
+            args.extend([entry.limit, entry.window, entry.ttl, len(entry.members), start])
         try:
             sha = await self._ensure_multi_reserve_lua()
-            result = await client.evalsha(sha, len(keys), *keys, now, *args)
+            result = await client.evalsha(sha, len(keys), *keys, now, *args, *pairs)
         except _RG_NONCRITICAL_EXCEPTIONS as exc:
             self._last_used_multi_lua = False
             self._multi_lua_sha = None
@@ -1886,9 +1948,10 @@ class RedisResourceGovernor(ResourceGovernor):
                             continue
                         _q, _limit_m, units_m = _window_members(category, limit, units)
                         added_members.setdefault(category, {})
+                        token_members = _token_members(handle_id, units_m) if category == "tokens" else None
                         for sc, ev in self._scope_pairs(pol, entity_scope, entity_value):
                             key = self._keys.win(policy_id, category, sc, ev)
-                            members = [f"{handle_id}:{sc}:{ev}:{i}:{uuid.uuid4().hex}" for i in range(units_m)]
+                            members = token_members or [f"{handle_id}:{sc}:{ev}:{i}" for i in range(units_m)]
                             with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):  # the check above applied the fail mode
                                 await self._add_members(key=key, members=members, now=now, window=window)
                             with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
@@ -1900,7 +1963,7 @@ class RedisResourceGovernor(ResourceGovernor):
                                     ev=ev,
                                     units=units,
                                 )
-                            added_members[category][(sc, ev)] = list(members)
+                            added_members[category][(sc, ev)] = members
             else:
                 # A native write failed. Fail-open rate windows admit uncounted;
                 # fail-closed denies and fallback-memory charges its own governor.
@@ -2160,7 +2223,7 @@ class RedisResourceGovernor(ResourceGovernor):
                     "created_at": str(now),
                     "members": json.dumps({
                         cat: {f"{sc}:{ev}": mems for (sc, ev), mems in scopes.items()} for cat, scopes in added_members.items()
-                    }),
+                    }, separators=(",", ":")),
                 },
             )
             await client.expire(self._keys.handle(handle_id), 86400)
@@ -2358,40 +2421,9 @@ class RedisResourceGovernor(ResourceGovernor):
                     # Remove up to refund_members members per scope (LIFO of what we added);
                     # tokens round down so a partial quantum is never refunded.
                     quantum = _window_members(category, int((pol.get(category) or {}).get("per_min") or 0))[0]
-                    refund_members = refund_units // quantum
-                    scope_map = members.get(category) or {}
-                    for key_scope, mem_list in scope_map.items():
-                        try:
-                            sc, ev = key_scope.split(":", 1)
-                        except _RG_NONCRITICAL_EXCEPTIONS:
-                            continue
-                        key = self._keys.win(policy_id, category, sc, ev)
-                        # Pop last N members to reduce usage
-                        to_remove = []
-                        take = min(refund_members, len(mem_list))
-                        for _ in range(take):
-                            to_remove.append(str(mem_list.pop()))
-                        if to_remove:
-                            await self._zrem_members(key=key, members=to_remove)
-                        # Fallback: if we still need to refund more but local list is shorter,
-                        # remove additional members matching this handle_id prefix.
-                        remaining = refund_members - take
-                        if remaining > 0:
-                            try:
-                                client = await self._client_get()
-                                all_members = []
-                                try:
-                                    all_members = await client.zrange(key, 0, -1)
-                                except _RG_NONCRITICAL_EXCEPTIONS:
-                                    all_members = []
-                                prefix = f"{handle_id}:{sc}:{ev}:"
-                                candidates = [m for m in (all_members or []) if isinstance(m, str) and m.startswith(prefix)]
-                                # Remove from the end (newest first)
-                                extra = candidates[-remaining:]
-                                if extra:
-                                    await self._zrem_members(key=key, members=list(extra))
-                            except _RG_NONCRITICAL_EXCEPTIONS:
-                                pass
+                    await self._refund_window_members(
+                        policy_id, category, handle_id, members.get(category) or {}, refund_units // quantum
+                    )
             except _RG_NONCRITICAL_EXCEPTIONS:
                 pass
 
@@ -2447,38 +2479,7 @@ class RedisResourceGovernor(ResourceGovernor):
                     continue
                 # Members to remove; tokens round down so a partial quantum is never refunded.
                 units = max(0, int(delta)) // _window_members(category, int((pol.get(category) or {}).get("per_min") or 0))[0]
-                if units <= 0:
-                    continue
-                # Remove reserved members for this handle to reflect refund request
-                scope_map = members.get(category) or {}
-                for key_scope, mem_list in scope_map.items():
-                    try:
-                        sc, ev = key_scope.split(":", 1)
-                    except _RG_NONCRITICAL_EXCEPTIONS:
-                        continue
-                    key = self._keys.win(policy_id, category, sc, ev)
-                    to_remove = []
-                    take = min(units, len(mem_list))
-                    for _ in range(take):
-                        to_remove.append(str(mem_list.pop()))
-                    if to_remove:
-                        await self._zrem_members(key=key, members=to_remove)
-                    remaining = units - take
-                    if remaining > 0:
-                        try:
-                            client = await self._client_get()
-                            all_members = []
-                            try:
-                                all_members = await client.zrange(key, 0, -1)
-                            except _RG_NONCRITICAL_EXCEPTIONS:
-                                all_members = []
-                            prefix = f"{handle_id}:{sc}:{ev}:"
-                            candidates = [m for m in (all_members or []) if isinstance(m, str) and m.startswith(prefix)]
-                            extra = candidates[-remaining:]
-                            if extra:
-                                await self._zrem_members(key=key, members=list(extra))
-                        except _RG_NONCRITICAL_EXCEPTIONS:
-                            pass
+                await self._refund_window_members(policy_id, category, handle_id, members.get(category) or {}, units)
             # Emit metrics for explicit refund requests (low-cardinality)
             reg = self._reg()
             if reg:
