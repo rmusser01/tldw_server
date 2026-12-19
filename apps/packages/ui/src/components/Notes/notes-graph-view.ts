@@ -66,12 +66,14 @@ export const countVisibleNotesGraphEdges = (
  * notes, and `keepNodeIds` (the focus and selected notes), so the graph
  * never loses what the reader is on. A note is linked when the server says
  * so (`has_note_links`, counted before the degree cap prunes edges); from an
- * older server, when a shown real link joins it to another note.
+ * older server, when a shown real link joins it to another note. Higher
+ * thresholds count distinct neighbors in the loaded graph before filtering.
  */
 export const keepLinkedNotes = (
   graph: NotesGraphResponse,
   visibleEdgeTypes: ReadonlySet<NotesGraphEdgeType>,
-  keepNodeIds: ReadonlyArray<string | null> = []
+  keepNodeIds: ReadonlyArray<string | null> = [],
+  minimumConnections = 1
 ): NotesGraphResponse => {
   const shownEdges = graph.edges.filter((edge) => visibleEdgeTypes.has(edge.type))
   const keptNotes = new Set<string>(
@@ -81,7 +83,15 @@ export const keepLinkedNotes = (
   for (const node of graph.nodes) {
     if (typeof node.has_note_links !== "boolean") continue
     serverStatus.set(node.id, node.has_note_links)
-    if (node.has_note_links) keptNotes.add(node.id)
+    if (minimumConnections === 1 && node.has_note_links) keptNotes.add(node.id)
+  }
+  const neighbors = new Map<string, Set<string>>()
+  const countNeighbor = (id: string, other: string) => {
+    if (keptNotes.has(id) || serverStatus.get(id) === false) return
+    const linked = neighbors.get(id) ?? new Set<string>()
+    linked.add(other)
+    neighbors.set(id, linked)
+    if (linked.size >= minimumConnections) keptNotes.add(id)
   }
   for (const edge of shownEdges) {
     if (
@@ -90,8 +100,8 @@ export const keepLinkedNotes = (
       isNoteNode(edge.source) &&
       isNoteNode(edge.target)
     ) {
-      if (!serverStatus.has(edge.source)) keptNotes.add(edge.source)
-      if (!serverStatus.has(edge.target)) keptNotes.add(edge.target)
+      countNeighbor(edge.source, edge.target)
+      countNeighbor(edge.target, edge.source)
     }
   }
   const kept = new Set(keptNotes)
