@@ -295,6 +295,40 @@ def test_existing_clip_with_historical_note_id_reuses_its_association(clipper_db
     assert clipper_db.get_note_by_id(stable_note_id("web-clipper", f"1\0{clip_id}")) is None
 
 
+def test_attachment_directories_match_notes_and_isolate_clipper_slots(clipper_db, tmp_path, monkeypatch):
+    from tldw_Server_API.app.api.v1.endpoints.notes import _get_note_attachments_dir
+
+    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", lambda _user: tmp_path)
+    service = WebClipperService(db=clipper_db, user_id=1)
+    note_uuid = "cdef0123-1234-4567-890a-123456789abc"
+    assert service._get_note_attachments_dir(note_uuid) == tmp_path.resolve() / "notes_attachments" / note_uuid
+    assert service._get_note_attachments_dir("a b").name == ".note-" + hashlib.sha256(b"a b").hexdigest()
+    keys = set()
+    for note_id in (note_uuid, note_uuid.upper(), "a b", "a_b", "a b ", "a" * 97, "a" * 96 + "b"):
+        directory = service._get_note_attachments_dir(note_id)
+        assert directory == _get_note_attachments_dir(1, note_id)
+        assert directory.name.casefold() not in keys
+        keys.add(directory.name.casefold())
+        assert not service._list_attachments(note_id=note_id)
+        attachment = _save_request(include_attachment=True).attachments[0]
+        attachment.text_content = note_id
+        record = service._persist_attachment(note_id=note_id, attachment=attachment, max_bytes=1024)
+        assert (directory / record.file_name).read_text() == note_id
+
+
+def test_attachment_directories_preserve_service_error_for_invalid_root(clipper_db, tmp_path, monkeypatch):
+    user_root = tmp_path / "owner"
+    user_root.mkdir()
+    try:
+        (user_root / "notes_attachments").symlink_to(tmp_path, target_is_directory=True)
+    except (NotImplementedError, OSError):
+        pytest.skip("filesystem symlinks are unavailable")
+    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", lambda _user: user_root)
+    service = WebClipperService(db=clipper_db, user_id=1)
+    with pytest.raises(CharactersRAGDBError, match="Invalid attachment storage path"):
+        service._get_note_attachments_dir("a_b")
+
+
 def test_save_clip_retry_reuses_note_workspace_and_attachment(clipper_db):
     service = WebClipperService(db=clipper_db, user_id=1)
     request = _save_request(include_attachment=True)
