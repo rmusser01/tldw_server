@@ -6410,6 +6410,12 @@
   "notesSearch_graphFilterAnyTag": {
     "message": "All tags"
   },
+  "notesSearch_graphMinimumConnections": {
+    "message": "Minimum connections"
+  },
+  "notesSearch_graphMinimumConnectionsHint": {
+    "message": "Counts distinct notes connected by visible link types in the loaded graph. Focused and selected notes stay visible."
+  },
   "notesSearch_graphFilterLinkedOnly": {
     "message": "Linked notes only"
   },

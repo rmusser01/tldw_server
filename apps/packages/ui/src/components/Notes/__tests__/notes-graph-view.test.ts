@@ -102,6 +102,25 @@ describe("keepLinkedNotes (NL-11 'Linked notes only')", () => {
     expect(filtered.nodes.map((entry) => entry.id)).toContain("note:lonely")
     expect(filtered.nodes.map((entry) => entry.id)).toContain("tag:orphan-tag")
   })
+
+  it("counts distinct neighboring notes before pruning, ignoring hidden and reciprocal links", () => {
+    const loaded = graph(
+      ["note:a", "note:b", "note:c", "note:d", "tag:work"],
+      [
+        edge("note:a", "note:b", "wikilink"),
+        edge("note:b", "note:a", "backlink"),
+        edge("note:c", "note:a", "manual"),
+        edge("note:b", "note:b", "manual"),
+        edge("note:b", "tag:work", "tag_membership"),
+        edge("note:a", "tag:work", "tag_membership")
+      ]
+    )
+    loaded.nodes[1].has_note_links = true
+    const result = keepLinkedNotes(loaded, ALL_EDGES, ["note:d"], 2)
+    expect(result.nodes.map(({ id }) => id)).toEqual(["note:a", "note:d", "tag:work"])
+    expect(result.edges.map(({ id }) => id)).toEqual(["tag_membership:note:a:tag:work"])
+    expect(keepLinkedNotes(loaded, new Set(["wikilink", "backlink"]), [], 2).nodes).toEqual([])
+  })
 })
 
 describe("keepLinkedNotes with the server's link status (NL-11 review)", () => {

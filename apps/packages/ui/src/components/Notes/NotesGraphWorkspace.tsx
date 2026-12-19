@@ -38,6 +38,7 @@ export type NotesGraphPersistedState = {
   maxNodesInput: number
   showProvisional: boolean
   linkedOnly: boolean
+  minimumConnections: number
   orphansOnly: boolean
   viewMode: "canvas" | "relationships"
 }
@@ -133,7 +134,10 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
     setStoredSelection(selection)
   }
   const [showProvisional, setShowProvisional] = React.useState(persistedState?.showProvisional ?? true)
-  const [linkedOnly, setLinkedOnly] = React.useState(persistedState?.linkedOnly ?? false)
+  const [minimumConnections, setMinimumConnections] = React.useState(
+    persistedState?.linkedOnly ? persistedState.minimumConnections ?? 1 : 0
+  )
+  const linkedOnly = minimumConnections > 0
   const [orphansOnly, setOrphansOnly] = React.useState(persistedState?.orphansOnly ?? false)
   // Tree is the default; only a reader's own choice of it is explained when a
   // large graph falls back to Rings (NL-11 review).
@@ -163,10 +167,11 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
       maxNodesInput,
       showProvisional,
       linkedOnly,
+      minimumConnections,
       orphansOnly,
       viewMode
     })
-  }, [linkedOnly, maxNodesInput, onPersistState, orphansOnly, radius, showProvisional, viewMode])
+  }, [linkedOnly, minimumConnections, maxNodesInput, onPersistState, orphansOnly, radius, showProvisional, viewMode])
   const [selectedEdgeId, setSelectedEdgeId] = React.useState<string | null>(
     null
   )
@@ -264,13 +269,16 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
       workspace.scope === "focused" && workspace.focusNoteId
         ? `note:${workspace.focusNoteId}`
         : null
-    return keepLinkedNotes(workspace.graph, workspace.visibleEdgeTypes, [
-      focusNodeId,
-      currentSelectedNodeId
-    ])
+    return keepLinkedNotes(
+      workspace.graph,
+      workspace.visibleEdgeTypes,
+      [focusNodeId, currentSelectedNodeId],
+      minimumConnections
+    )
   }, [
     currentSelectedNodeId,
     linkedOnly,
+    minimumConnections,
     orphansOnly,
     serverOrphanIds,
     workspace.focusNoteId,
@@ -722,10 +730,10 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
             <NotesGraphFilters
               tagOptions={tagOptions ?? []}
               tag={tagFilter}
-              linkedOnly={linkedOnly}
               orphansOnly={orphansOnly}
               onTagChange={(tag) => workspace.filterByTag?.(tag)}
-              onLinkedOnlyChange={setLinkedOnly}
+              minimumConnections={minimumConnections}
+              onMinimumConnectionsChange={setMinimumConnections}
               onOrphansOnlyChange={setOrphansOnly}
             />
           }
