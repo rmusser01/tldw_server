@@ -19,6 +19,9 @@ import {
 
 cytoscape.use(dagre)
 
+// At 1.4× the graph's 10px node names render at 14 CSS pixels.
+const NODE_LABEL_ZOOM = 1.4
+
 export type NotesGraphCanvasHandle = {
   zoomIn: () => void
   zoomOut: () => void
@@ -286,7 +289,7 @@ const NotesGraphCanvas = React.forwardRef<
           },
           {
             selector:
-              "node.graph-label-visible, node.graph-label-hovered, node:selected",
+              "node.graph-label-visible, node.graph-label-hovered, node.graph-label-zoomed, node:selected",
             style: { label: "data(label)" }
           },
           {
@@ -384,6 +387,17 @@ const NotesGraphCanvas = React.forwardRef<
       )
       syncNodeState(cy)
       cy.fit(undefined, 40)
+      if (!compactNodeLabels) {
+        let labelsShown = false
+        const syncZoomLabels = () => {
+          const show = cy.zoom() >= NODE_LABEL_ZOOM
+          if (show === labelsShown) return
+          labelsShown = show
+          cy.nodes().toggleClass("graph-label-zoomed", show)
+        }
+        syncZoomLabels()
+        cy.on("zoom", syncZoomLabels)
+      }
       cyRef.current = cy
 
       return () => {
@@ -392,6 +406,7 @@ const NotesGraphCanvas = React.forwardRef<
       }
     }, [
       graph,
+      compactNodeLabels,
       language,
       layout,
       provisionalOverlays,
