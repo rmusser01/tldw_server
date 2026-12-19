@@ -28,6 +28,7 @@ async def test_worker_retains_original_after_staging_cleanup_and_reopen(
     upload.write_bytes(original)
     storage = FileSystemStorage(base_path=tmp_path / "originals")
     monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+    attempted_paths = []
 
     class Quota:
         async def register_media_original(self, user_id, db, **metadata):
@@ -35,6 +36,7 @@ async def test_worker_retains_original_after_staging_cleanup_and_reopen(
 
             assert user_id == 1
             assert metadata["file_size"] == len(original)
+            attempted_paths.append(metadata["storage_path"])
             if not has_quota:
                 raise QuotaExceededError(used_mb=2, quota_mb=1)
             db.insert_media_file(file_type="original", replace_original=True, **metadata)
@@ -76,12 +78,14 @@ async def test_worker_retains_original_after_staging_cleanup_and_reopen(
     job = jm.acquire_next_job(domain="media_ingest", queue="default", worker_id="pdf-worker", lease_seconds=120)
     assert job and job["id"] == row["id"]
     result = await worker._handle_job(job, jm, worker._ProgressState())
+    assert len(attempted_paths) == 1
     assert not staging.exists()
     reopened = worker._create_db("1")
     try:
         record = reopened.get_media_file(result["media_id"], "original")
         if has_quota:
             assert record is not None
+            assert record["storage_path"] == attempted_paths[0]
             stream = await storage.retrieve(record["storage_path"])
             try:
                 assert stream.read() == original
@@ -90,6 +94,7 @@ async def test_worker_retains_original_after_staging_cleanup_and_reopen(
             assert result["original_file_stored"] is True
         else:
             assert record is None
+            assert not await storage.exists(attempted_paths[0])
             assert result["original_file_stored"] is False
             assert result["status"] == "Warning"
             assert any("quota" in warning for warning in result["warnings"])

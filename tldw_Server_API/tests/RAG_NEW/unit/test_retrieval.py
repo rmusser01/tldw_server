@@ -402,12 +402,14 @@ class TestMediaDBRetriever:
         retriever = MediaDBRetriever(str(db.db_path), config=RetrievalConfig(
             use_fts=True, use_vector=False, fts_level="chunk", max_results=max_results, min_score=0.2,
         ), media_db=db)
-        docs = await retriever.retrieve(
-            "Quote the opening proposal about eliminating the Department of Labor, citing its printed page.",
-            allowed_media_ids=[media_id],
-        )
+        question = "Quote the opening proposal about eliminating the Department of Labor, citing its printed page."
+        docs = await retriever.retrieve(question, allowed_media_ids=[media_id])
         assert docs[0].content == evidence
         assert len(docs) <= max_results
+        # Apply the one-result limit after ranking the 90 repeated headings and the substantive passage.
+        limited = await retriever.retrieve(question, allowed_media_ids=[media_id], query_max_results=1)
+        assert [doc.content for doc in limited] == [evidence]
+        assert retriever.config.max_results == max_results
 
     @pytest.mark.asyncio
     async def test_named_chapter_finds_abbreviated_body_after_repeated_page_headers(self, tmp_path):
