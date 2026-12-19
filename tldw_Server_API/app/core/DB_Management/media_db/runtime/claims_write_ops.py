@@ -6,8 +6,6 @@ import logging
 import sqlite3
 from typing import Any
 
-from loguru import logger
-
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import claim_vector_work
@@ -280,22 +278,6 @@ def soft_delete_claims_for_media(self, media_id: int) -> int:
                 (current_time, self.client_id, int(media_id)),
             )
             affected = cur.rowcount or 0
-
-            if self.backend_type == BackendType.SQLITE:
-                try:
-                    self._execute_with_connection(
-                        conn,
-                        "INSERT INTO claims_fts(claims_fts, rowid, claim_text) "
-                        "SELECT 'delete', id, claim_text FROM Claims WHERE media_id = ?",
-                        (int(media_id),),
-                    )
-                except sqlite3.Error as exc:
-                    logger.warning(
-                        "Failed to update SQLite claims_fts delete markers for media_id={}: {}",
-                        media_id,
-                        exc,
-                    )
-
             return affected
     except sqlite3.Error as e:
         logging.error(f"Failed to soft-delete claims for media_id={media_id}: {e}", exc_info=True)

@@ -348,15 +348,14 @@ def test_update_claim_review_returns_current_row_when_no_fields_change() -> None
 
 
 @pytest.mark.parametrize(
-    ("backend_type", "expect_sqlite_cleanup"),
+    "backend_type",
     [
-        (BackendType.SQLITE, True),
-        (BackendType.POSTGRESQL, False),
+        BackendType.SQLITE,
+        BackendType.POSTGRESQL,
     ],
 )
-def test_soft_delete_claims_for_media_respects_backend_specific_cleanup(
+def test_soft_delete_claims_for_media_updates_claims_without_manual_fts_delete(
     backend_type: BackendType,
-    expect_sqlite_cleanup: bool,
 ) -> None:
     runtime_module = _load_runtime_module()
     assert runtime_module is not None
@@ -388,57 +387,32 @@ def test_soft_delete_claims_for_media_respects_backend_specific_cleanup(
     deleted = runtime_module.soft_delete_claims_for_media(db, 37)
 
     assert deleted == 2
-    assert any("UPDATE Claims SET deleted = 1" in query for query in execute_calls)
-    if expect_sqlite_cleanup:
-        assert any("claims_fts(claims_fts, rowid, claim_text)" in query for query in execute_calls)
-    else:
-        assert not any("claims_fts(claims_fts, rowid, claim_text)" in query for query in execute_calls)
+    assert len(execute_calls) == 1
+    assert "UPDATE Claims SET deleted = 1" in execute_calls[0]
+    assert not any("claims_fts" in query for query in execute_calls)
 
 
-def test_soft_delete_claims_for_media_logs_warning_when_sqlite_cleanup_fails(
-    monkeypatch,
-) -> None:
-    runtime_module = _load_runtime_module()
-    assert runtime_module is not None
-
-    warning_calls = []
-    monkeypatch.setattr(
-        runtime_module.logger,
-        "warning",
-        lambda message, *args: warning_calls.append((message, args)),
-    )
-
+def test_soft_delete_reports_sqlite_trigger_failure() -> None:
+    """Propagate an index maintenance failure that aborts the update."""
+    runtime = _load_runtime_module()
+    assert runtime is not None
     conn = object()
-    execute_calls: list[str] = []
+    failure = sqlite3.OperationalError("index maintenance failed")
 
-    class _Cursor:
-        rowcount = 2
-
-    @contextmanager
-    def transaction():
-        yield conn
-
-    def _execute_with_connection(_conn, query: str, params: tuple[object, ...]):
-        assert _conn is conn
-        execute_calls.append(" ".join(query.split()))
-        if "claims_fts(claims_fts, rowid, claim_text)" in query:
-            raise sqlite3.Error("fts delete marker failed")
-        return _Cursor()
+    def fail_update(connection: object, query: str, params: tuple[object, ...]) -> None:
+        assert connection is conn
+        assert "UPDATE Claims" in query
+        assert params[-1] == 37
+        raise failure
 
     db = SimpleNamespace(
         backend_type=BackendType.SQLITE,
         client_id="client-1",
-        transaction=transaction,
+        transaction=_fake_transaction(conn),
         _get_current_utc_timestamp_str=lambda: "2026-03-22T00:00:00.000Z",
-        _execute_with_connection=_execute_with_connection,
+        _execute_with_connection=fail_update,
     )
 
-    deleted = runtime_module.soft_delete_claims_for_media(db, 37)
-
-    assert deleted == 2
-    assert any("UPDATE Claims SET deleted = 1" in query for query in execute_calls)
-    assert any("claims_fts(claims_fts, rowid, claim_text)" in query for query in execute_calls)
-    assert len(warning_calls) == 1
-    message, args = warning_calls[0]
-    assert "Failed to update SQLite claims_fts delete markers" in message
-    assert args[0] == 37
+    with pytest.raises(runtime.DatabaseError) as caught:
+        runtime.soft_delete_claims_for_media(db, 37)
+    assert caught.value.__cause__ is failure
