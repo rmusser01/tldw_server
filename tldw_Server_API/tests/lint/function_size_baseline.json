@@ -154,11 +154,6 @@
     "params": 5,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.sandbox:stream_run_logs": {
-    "lines": 355,
-    "params": 2,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.sync:_safe_sync_v2_http_error": {
     "lines": 372,
     "params": 2,
@@ -289,10 +284,10 @@
     "params": 1,
     "reason": "moved from tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase.ensure_schema (TASK-15721.1345)"
   },
-  "tldw_Server_API.app.core.DB_Management.Connectors_DB:ensure_connectors_tables": {
-    "lines": 345,
+  "tldw_Server_API.app.core.DB_Management.Connectors_DB:_install_version_one": {
+    "lines": 328,
     "params": 2,
-    "reason": null
+    "reason": "moved from tldw_Server_API.app.core.DB_Management.Connectors_DB:ensure_connectors_tables (#5030)"
   },
   "tldw_Server_API.app.core.DB_Management.Guardian_DB:GuardianDB._ensure_schema": {
     "lines": 330,
@@ -419,11 +414,6 @@
     "params": 9,
     "reason": null
   },
-  "tldw_Server_API.app.core.DB_Management.media_db.runtime.email_query_ops:search_email_messages": {
-    "lines": 370,
-    "params": 7,
-    "reason": null
-  },
   "tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_claims_collection_structures:ensure_postgres_claims_extensions": {
     "lines": 475,
     "params": 2,
@@ -450,9 +440,9 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Files:process_audio_files": {
-    "lines": 755,
-    "params": 28,
-    "reason": null
+    "lines": 756,
+    "params": 29,
+    "reason": "TASK-15721.2087 passes the caller's event loop to run the download quota check on its owning loop before transcription."
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified:handle_unified_websocket": {
     "lines": 817,
@@ -492,11 +482,6 @@
   "tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib:process_pdf": {
     "lines": 965,
     "params": 27,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink:FileValidator.validate_archive_contents": {
-    "lines": 319,
-    "params": 3,
     "reason": null
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib:process_single_video": {
@@ -619,11 +604,6 @@
     "params": 2,
     "reason": "TASK-13950.27 PR H: a moderation refusal is an IGNORE ExpectedToolFailure like a quota refusal (+5 lines)"
   },
-  "tldw_Server_API.app.core.MCP_unified.tool_execution.security:ToolExecutionSecurity.prepare_tool_call": {
-    "lines": 381,
-    "params": 5,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Metrics.metrics_manager:MetricsRegistry._register_standard_metrics": {
     "lines": 1596,
     "params": 1,
@@ -709,10 +689,10 @@
     "params": 2,
     "reason": null
   },
-  "tldw_Server_API.app.core.Resource_Governance.governor_redis:RedisResourceGovernor.reserve": {
-    "lines": 881,
-    "params": 3,
-    "reason": null
+  "tldw_Server_API.app.core.Resource_Governance.governor_redis:RedisResourceGovernor._reserve_once": {
+    "lines": 768,
+    "params": 4,
+    "reason": "moved from tldw_Server_API.app.core.Resource_Governance.governor_redis:RedisResourceGovernor.reserve (#5032)"
   },
   "tldw_Server_API.app.core.Sandbox.operator_status:build_operator_status": {
     "lines": 306,
@@ -764,11 +744,6 @@
     "params": 10,
     "reason": null
   },
-  "tldw_Server_API.app.core.TTS.tts_jobs_worker:_handle_tts_job": {
-    "lines": 412,
-    "params": 1,
-    "reason": null
-  },
   "tldw_Server_API.app.core.TTS.tts_service_v2:TTSServiceV2.generate_speech": {
     "lines": 539,
     "params": 10,
@@ -788,11 +763,6 @@
     "lines": 316,
     "params": 4,
     "reason": "TASK-13950.27 PR J: names its llm_surface (+1 line)"
-  },
-  "tldw_Server_API.app.core.Web_Scraping.search.workflow:aggregate_results": {
-    "lines": 317,
-    "params": 4,
-    "reason": "moved from tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs:aggregate_results (TASK-15984 Phase 6 Task 9)"
   },
   "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts:run_multi_voice_tts_adapter": {
     "lines": 372,

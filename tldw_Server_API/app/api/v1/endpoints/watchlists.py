@@ -6991,21 +6991,16 @@ async def create_output(
     item_models = [_row_to_scraped_item(it) for it in items]
     effective_report_preset = _resolve_report_preset(payload.report_preset, watchlist_row)
     included_item_ids = [int(getattr(item, "id")) for item in items]
-    included_item_id_set = set(included_item_ids)
-    all_run_items = []
+    excluded_items = []
+    excluded_total_count = 0
     if not combined and payload.include_excluded_items:
-        all_run_items, _ = db.list_items(run_id=payload.run_id, limit=1000, offset=0)
-    excluded_candidates = [
-        item
-        for item in all_run_items
-        if int(getattr(item, "id", 0) or 0) not in included_item_id_set
-        and (payload.item_ids or str(getattr(item, "status", "")) != "ingested")
-    ]
-    excluded_total_count = len(excluded_candidates)
-    excluded_limit = max(0, REPORT_EXCLUDED_ITEMS_MAX)
-    excluded_items = excluded_candidates[:excluded_limit] if excluded_limit else []
-    excluded_items_truncated = excluded_total_count > len(excluded_items)
-    source_rows = _source_rows_for_report(db, [*items, *excluded_items])
+        excluded_items, excluded_total_count = db.report_exclusions(
+            run_id=payload.run_id,
+            included_ids=included_item_ids,
+            explicit=payload.item_ids is not None,
+            limit=REPORT_EXCLUDED_ITEMS_MAX,
+        )
+    source_rows = _source_rows_for_report(db, items)
     alerts_by_item: dict[int, list[Any]] = {}
     if watchlist_id is not None:
         alerts_by_item = db.list_content_alerts_for_items(
@@ -7018,14 +7013,14 @@ async def create_output(
         job=job,
         run=run,
         included_items=items,
-        excluded_items=excluded_items if payload.include_excluded_items else [],
+        excluded_items=excluded_items,
         sources=source_rows,
         alerts=alerts_by_item,
         preset=effective_report_preset,
         generated_at=_utcnow_iso(),
     )
-    report_snapshot["excluded_total_count"] = excluded_total_count if payload.include_excluded_items else 0
-    report_snapshot["excluded_items_truncated"] = bool(excluded_items_truncated and payload.include_excluded_items)
+    report_snapshot["excluded_total_count"] = excluded_total_count
+    report_snapshot["excluded_items_truncated"] = excluded_total_count > len(excluded_items)
     if not payload.allow_weak_evidence and report_snapshot.get("readiness", {}).get("state") == "warning":
         raise HTTPException(status_code=422, detail="report_readiness_warning")
     tts_generate_explicit = "generate_tts" in payload.model_fields_set

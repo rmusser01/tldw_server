@@ -662,7 +662,7 @@ async def confirm_script_generation_request(
     "/sessions/{session_id}/script/generation-requests/{generation_request_id}/cancel",
     response_model=VNPlayScriptActionResponse,
 )
-def cancel_script_generation_request(
+async def cancel_script_generation_request(
     session_id: int,
     generation_request_id: int,
     request: VNPlayGenerationActionRequest,
@@ -670,7 +670,7 @@ def cancel_script_generation_request(
 ) -> VNPlayScriptActionResponse:
     try:
         return VNPlayScriptActionResponse.model_validate(
-            service.cancel_script_generation_request(
+            await service.cancel_script_generation_request(
                 session_id,
                 generation_request_id=generation_request_id,
                 client_scene_version=request.client_scene_version,

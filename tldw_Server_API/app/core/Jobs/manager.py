@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from loguru import logger
 
+from tldw_Server_API.app.core import recovery_fence
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import (
     EmbeddingsDLQRecovery,
 )
@@ -623,6 +624,7 @@ class JobManager:
 
         Currently supports SQLite. A future path will add Postgres support via db_url.
         """
+        recovery_fence.start_worker()
         # Determine backend from explicit arg or env URL
         if backend is None:
             env_url = os.getenv("JOBS_DB_URL", "")
@@ -781,6 +783,7 @@ class JobManager:
 
     # Connection helper
     def _connect(self, *, check_same_thread: bool = True):
+        recovery_fence.require_connection()
         if self.backend == "postgres":
             import psycopg
 
@@ -1048,6 +1051,7 @@ class JobManager:
         finally:
             conn.close()
 
+    @recovery_fence.claim
     def acquire_slides_reconciliation_lease(
         self,
         *,
@@ -3467,6 +3471,7 @@ class JobManager:
         finally:
             conn.close()
 
+    @recovery_fence.admission()
     def admit_idempotent_operation(
         self,
         command: IdempotentOperationCommand,
@@ -3873,6 +3878,7 @@ class JobManager:
 
         return replace(command, payload=payload, priority=priority), replay_only_error
 
+    @recovery_fence.admission()
     def admit_resource_job(self, command: CreateJobCommand, *, request: ResourceAdmissionRequest) -> ResourceAdmission:
         """Atomically replay, reuse, conflict or admit a registered resource Job.
 
@@ -3998,6 +4004,7 @@ class JobManager:
         if self._media_upload_job_uuids(executor, params):
             raise MediaUploadConflict("Upload was already submitted")
 
+    @recovery_fence.admission()
     def admit_job(
         self,
         *,
@@ -4397,6 +4404,7 @@ class JobManager:
         )
         return self._map_admission_result(result)
 
+    @recovery_fence.admission()
     def retry_failed_job_admission(
         self,
         *,
@@ -4580,6 +4588,14 @@ class JobManager:
     ) -> PreparedDispositionResult:
         """Apply one exact prepared transition and observe it once post-commit."""
 
+        if command.disposition.kind in (PreparedDispositionKind.RETRY, PreparedDispositionKind.DEFER):
+            with recovery_fence.admission():
+                return self._apply_prepared_disposition(command)
+        return self._apply_prepared_disposition(command)
+
+    def _apply_prepared_disposition(
+        self, command: ApplyPreparedDispositionCommand,
+    ) -> PreparedDispositionResult:
         delivery_id = _require_canonical_admin_webhook_identity(
             domain=command.domain,
             queue=command.queue,
@@ -6151,6 +6167,7 @@ class JobManager:
         after_id: int | None = None,
         before_id: int | None = None,
         limit: int = 100,
+        offset: int = 0,
         sort_by: str = "created_at",
         sort_order: str = "desc",
     ) -> list[dict[str, Any]]:
@@ -6165,6 +6182,7 @@ class JobManager:
             missing_batch_group: Keep only rows with no batch group (jobs created
                 before the column was populated).
             limit: Max rows to return (default 100).
+            offset: Rows to skip after filtering and ordering, before decoding.
             after_id: Exclusive (created_after, id) cursor when listing oldest first.
             before_id: Exclusive (created_before, id) cursor when listing newest first.
             Dates without a cursor id are inclusive.
@@ -6223,6 +6241,9 @@ class JobManager:
                 else:
                     query += f" ORDER BY {sort_col} {sort_ord} LIMIT %s"
                 params.append(limit)
+                if offset:
+                    query += " OFFSET %s"
+                    params.append(max(0, int(offset)))
                 with self._pg_cursor(conn) as cur:
                     cur.execute(query, params)
                     rows = cur.fetchall()
@@ -6286,6 +6307,9 @@ class JobManager:
                 else:
                     query += f" ORDER BY {sort_col} {sort_ord} LIMIT ?"
                 params.append(limit)
+                if offset:
+                    query += " OFFSET ?"
+                    params.append(max(0, int(offset)))
                 try:
                     rows = conn.execute(query, params).fetchall()
                 except sqlite3.OperationalError as exc:
@@ -6819,6 +6843,7 @@ class JobManager:
         """Return whether this exact lease was recovered under the job's retry policy."""
         return bool(lease_id and self._recover_expired_processing_jobs(job_id=job_id, lease_id=lease_id))
 
+    @recovery_fence.admission()
     def _recover_expired_processing_jobs(
         self,
         *,
@@ -7108,6 +7133,7 @@ class JobManager:
                 )
         return len(recovered)
 
+    @recovery_fence.claim
     def acquire_next_job(
         self,
         *,
@@ -8274,6 +8300,7 @@ class JobManager:
         finally:
             conn.close()
 
+    @recovery_fence.admission()
     def complete_audio_stage(
         self,
         job: dict[str, Any],
@@ -9700,6 +9727,7 @@ class JobManager:
             on_queued_cancel()
         return bool(result)
 
+    @recovery_fence.admission()
     def release_job(
         self,
         job_id: int,
@@ -11361,6 +11389,7 @@ class JobManager:
         return out
 
     # --- Admin reschedule / retry-now helpers ---
+    @recovery_fence.admission()
     def reschedule_jobs(
         self,
         *,
@@ -11659,6 +11688,7 @@ class JobManager:
         finally:
             conn.close()
 
+    @recovery_fence.admission()
     def retry_now_jobs(
         self,
         *,

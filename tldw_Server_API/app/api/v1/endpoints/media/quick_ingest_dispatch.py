@@ -22,7 +22,6 @@ from tldw_Server_API.app.api.v1.schemas.media_collections import (
     MediaCollectionItemResponse,
     PlanKey,
     QuickIngestDispatchState,
-    positive_quick_ingest_media_id,
 )
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, MediaCollectionItemRow
 from tldw_Server_API.app.core.exceptions import (
@@ -32,6 +31,7 @@ from tldw_Server_API.app.core.exceptions import (
     WebCrawlFailedBeforeSave,
 )
 from tldw_Server_API.app.core.Jobs.manager import MediaUploadCancelled
+from tldw_Server_API.app.core.Utils.media_ids import positive_quick_ingest_media_id
 
 
 @dataclass(frozen=True)

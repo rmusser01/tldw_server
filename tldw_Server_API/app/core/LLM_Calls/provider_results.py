@@ -517,11 +517,27 @@ def extract_response_content(llm_response: Any) -> Optional[str]:
     """
     if isinstance(llm_response, str):
         return llm_response
-    elif isinstance(llm_response, dict):
-        # OpenAI-style response
-        choices = llm_response.get("choices", [])
-        if choices:
-            message = choices[0].get("message", {})
-            return message.get("content")
-
+    if not isinstance(llm_response, dict):
+        return None
+    choices = llm_response.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return None
+    message = choices[0].get("message")
+    if not isinstance(message, dict):
+        return None
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        # A provider can split JSON inside a token. Joining with whitespace changes it.
+        return (
+            "".join(
+                part["text"]
+                for part in content
+                if isinstance(part, dict)
+                and part.get("type") in ("text", "output_text")
+                and isinstance(part.get("text"), str)
+            )
+            or None
+        )
     return None

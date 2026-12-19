@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from time import monotonic, sleep
 from typing import Any
 from urllib.parse import SplitResult, urlsplit
+from uuid import uuid4
 
 import httpx
 
@@ -17,10 +19,6 @@ _PROVIDER_ENV_EXAMPLES = [
     "OPENROUTER_API_KEY=sk-or-...",
 ]
 _FIRST_VALUE_TITLE = "tldw onboarding verification"
-_FIRST_VALUE_UNIQUE_PHRASE = "tldw-onboarding-verification-unique"
-_FIRST_VALUE_SAMPLE = (
-    f"# {_FIRST_VALUE_TITLE}\n\n" f"This sample verifies ingest and search with {_FIRST_VALUE_UNIQUE_PHRASE}.\n"
-)
 
 
 def _url(base_url: str, path: str) -> str:
@@ -50,6 +48,36 @@ def _response_body(response: httpx.Response) -> Any:
         return text
 
 
+def _verification_client(*, timeout: float) -> httpx.Client:
+    """Inspect each endpoint directly, including its own redirect response."""
+    return httpx.Client(timeout=timeout, follow_redirects=False)
+
+
+def _valid_response(path: str, response: httpx.Response, body: Any, quickstart: str) -> bool:
+    """Check the actual control-plane contracts before reporting a successful probe."""
+    if path == "/api/v1/config/quickstart" and response.status_code == 307:
+        target = quickstart if quickstart.startswith(("/", "http://", "https://")) else "/" + quickstart
+        location: str | None = response.headers.get("location")
+        return location == target
+    if not response.is_success:
+        return False
+    if path in ("/health", "/ready"):
+        return isinstance(body, dict) and body.get("status") == ("ready" if path == "/ready" else "ok")
+    if path == "/api/v1/auth/me":
+        return (
+            isinstance(body, dict)
+            and type(body.get("id")) is int
+            and isinstance(body.get("username"), str)
+            and bool(body["username"].strip())
+            and body.get("is_active") is True
+        )
+    if path == "/docs":
+        return "swagger-ui" in response.text.lower()
+    if path == "/api/v1/config/quickstart":
+        return isinstance(body, str) and "<title>quickstart</title>" in body.lower()
+    return True
+
+
 def _request(
     method: str,
     base_url: str,
@@ -60,10 +88,11 @@ def _request(
     files: dict[str, Any] | None = None,
     json_body: dict[str, Any] | None = None,
     timeout: float = 5.0,
+    quickstart: str = "/docs",
 ) -> dict[str, Any]:
     url = _url(base_url, path)
     try:
-        with httpx.Client(timeout=timeout) as client:
+        with _verification_client(timeout=timeout) as client:
             response = client.request(
                 method,
                 url,
@@ -72,11 +101,12 @@ def _request(
                 files=files,
                 json=json_body,
             )
+        body = _response_body(response)
         return {
             "url": url,
             "status_code": response.status_code,
-            "ok": response.status_code < 400,
-            "body": _response_body(response),
+            "ok": _valid_response(path, response, body, quickstart),
+            "body": body,
         }
     except (httpx.HTTPError, OSError, TimeoutError, ValueError) as exc:
         return {"url": url, "ok": False, "error": str(exc)}
@@ -100,69 +130,83 @@ def _auth_action_summary(action: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
-def _search_body_has_sample(body: Any) -> bool:
-    needle = _FIRST_VALUE_UNIQUE_PHRASE.lower()
-
-    def contains_sample(value: Any, depth: int = 0) -> bool:
-        if depth > 8:
-            return False
-        if isinstance(value, str):
-            return needle in value.lower()
-        if isinstance(value, dict):
-            return any(contains_sample(item, depth + 1) for item in value.values())
-        if isinstance(value, list):
-            return any(contains_sample(item, depth + 1) for item in value)
-        return False
-
-    if not isinstance(body, (dict, list)):
-        return False
-    if isinstance(body, dict):
-        results = body.get("results")
-        if results == [] or results == {}:
-            return False
-        if isinstance(results, (list, dict)):
-            return contains_sample(results)
-    return contains_sample(body)
-
-
-def _search_result_items(body: Any) -> list[dict[str, Any]]:
+def _ingested_id(body: Any) -> int | None:
+    """Accept only a persisted item from this single-file upload."""
     if not isinstance(body, dict):
-        return []
-    for key in ("results", "items"):
-        values = body.get(key)
-        if isinstance(values, list):
-            return [item for item in values if isinstance(item, dict)]
-    return []
+        return None
+    items = body.get("results", [body])
+    if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
+        return None
+    item = items[0]
+    if item.get("error") or str(item.get("status", "success")).lower() not in {"success", "warning"}:
+        return None
+    value = item.get("db_id", item.get("media_id", item.get("id")))
+    return value if type(value) is int and value > 0 else None
 
 
-def _media_detail_path(result: dict[str, Any]) -> str | None:
-    url = result.get("url")
-    if isinstance(url, str) and url.startswith("/api/v1/media/"):
-        return url
-    media_id = result.get("id")
-    if isinstance(media_id, int):
-        return f"/api/v1/media/{media_id}"
-    if isinstance(media_id, str) and media_id.isdecimal():
-        return f"/api/v1/media/{media_id}"
-    return None
+def _contains_marker(item: dict[str, Any], marker: str) -> bool:
+    """Only document content counts, never a title or echoed search query."""
+    content = item.get("content")
+    if isinstance(content, dict):
+        content = content.get("text")
+    return isinstance(content, str) and marker in content
 
 
-def _detail_body_has_sample(
+def _poll_sample(
     base_url: str,
     headers: dict[str, str],
     timeout: float,
-    search_body: Any,
-) -> tuple[bool, dict[str, Any] | None]:
-    for item in _search_result_items(search_body)[:3]:
-        path = _media_detail_path(item)
-        if not path:
-            continue
-        detail = _request("GET", base_url, path, headers=headers, timeout=timeout)
-        summary = _response_summary(detail)
-        if detail.get("ok") and _search_body_has_sample(detail.get("body")):
-            return True, summary
-        return False, summary
-    return False, None
+    media_id: int,
+    marker: str,
+) -> dict[str, Any]:
+    """Poll search and the selected item's content within one shared time budget."""
+    deadline = monotonic() + timeout
+    checks: dict[str, Any] = {"search": {"ok": False, "matched": False}}
+    while (remaining := deadline - monotonic()) > 0:
+        search = _request(
+            "POST",
+            base_url,
+            "/api/v1/media/search",
+            headers=headers,
+            json_body={"query": marker, "fields": ["title", "content"]},
+            timeout=remaining,
+        )
+        summary = _response_summary(search)
+        summary["matched"] = False
+        checks["search"] = summary
+        body = search.get("body")
+        if monotonic() > deadline or not search.get("ok") or not isinstance(body, dict):
+            break
+        items = body.get("items", body.get("results"))
+        if not isinstance(items, list):
+            break
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            key = item.get("id", item.get("media_id"))
+            if key is not None and str(key) != str(media_id):
+                continue
+            if _contains_marker(item, marker):
+                summary["matched"] = True
+                return checks
+            remaining = deadline - monotonic()
+            if key is None or remaining <= 0:
+                continue
+            detail = _request("GET", base_url, f"/api/v1/media/{media_id}", headers=headers, timeout=remaining)
+            checks["detail"] = _response_summary(detail)
+            record = detail.get("body")
+            if (
+                monotonic() <= deadline
+                and detail.get("ok")
+                and isinstance(record, dict)
+                and record.get("media_id", record.get("id", media_id)) == media_id
+                and _contains_marker(record, marker)
+            ):
+                summary["matched"] = True
+                return checks
+            break
+        sleep(min(0.25, max(0.0, deadline - monotonic())))
+    return checks
 
 
 def _headers_for_profile(profile: SetupProfile, env_values: dict[str, str]) -> dict[str, str]:
@@ -203,6 +247,8 @@ def _login_multi_user(
     )
     body = response.get("body")
     token = body.get("access_token") if isinstance(body, dict) else None
+    if not response.get("ok") or not isinstance(token, str) or not token.strip():
+        token = None
     summary = _response_summary(response)
     action = {
         "status": "ok" if response.get("ok") and token else "error",
@@ -296,7 +342,8 @@ def _first_run_state_check(base_url: str, timeout: float) -> dict[str, Any]:
 
 
 def _first_value_check(base_url: str, headers: dict[str, str], timeout: float) -> dict[str, Any]:
-    sample = _FIRST_VALUE_SAMPLE.encode("utf-8")
+    marker = f"tldwverify{uuid4().hex}"
+    sample = f"# {_FIRST_VALUE_TITLE}\n\nThis sample verifies ingest and search with {marker}.\n".encode()
     ingest = _request(
         "POST",
         base_url,
@@ -304,35 +351,25 @@ def _first_value_check(base_url: str, headers: dict[str, str], timeout: float) -
         headers=headers,
         data={
             "media_type": "document",
-            "title": _FIRST_VALUE_TITLE,
+            "title": f"{_FIRST_VALUE_TITLE} {marker}",
             "keywords": "onboarding,verification",
             "perform_analysis": "false",
             "perform_chunking": "true",
         },
-        files={"files": ("tldw-onboarding-verification.md", sample, "text/markdown")},
+        files={"files": (f"{marker}.md", sample, "text/markdown")},
         timeout=timeout,
     )
-    search = _request(
-        "POST",
-        base_url,
-        "/api/v1/media/search",
-        headers=headers,
-        json_body={"query": _FIRST_VALUE_UNIQUE_PHRASE, "fields": ["title", "content"]},
-        timeout=timeout,
-    )
-    matched = bool(search.get("ok") and _search_body_has_sample(search.get("body")))
-    detail_summary = None
-    if not matched and search.get("ok"):
-        matched, detail_summary = _detail_body_has_sample(base_url, headers, timeout, search.get("body"))
-    search_summary = _response_summary(search)
-    search_summary["matched"] = matched
-    details = {"ingest": _response_summary(ingest), "search": search_summary}
-    if detail_summary is not None:
-        details["detail"] = detail_summary
+    media_id = _ingested_id(ingest.get("body")) if ingest.get("ok") else None
+    details = {"ingest": _response_summary(ingest)}
+    details["ingest"]["ok"] = media_id is not None
+    if media_id is None:
+        return {"ok": False, "ingest": "error", "search": "skipped", "details": details}
+    details.update(_poll_sample(base_url, headers, timeout, media_id, marker))
+    matched = details["search"]["matched"]
     return {
-        "ingest": "ok" if ingest.get("ok") else "error",
+        "ingest": "ok",
         "search": "ok" if matched else "error",
-        "ok": bool(ingest.get("ok") and matched),
+        "ok": matched,
         "details": details,
     }
 
@@ -353,20 +390,27 @@ def run_profile_checks(
     ]
     notes: list[str] = []
 
-    endpoint_results = {
-        "health": _request("GET", base_url, "/health", timeout=timeout),
-        "ready": _request("GET", base_url, "/ready", timeout=timeout),
-        "docs": _request("GET", base_url, "/docs", timeout=timeout),
-        "quickstart": _request("GET", base_url, "/api/v1/config/quickstart", timeout=timeout),
-    }
-    actions.append({"endpoints": {key: _response_summary(value) for key, value in endpoint_results.items()}})
-
     headers = _headers_for_profile(profile, env_values)
     auth_checks: dict[str, Any] = {}
     if profile.auth_mode == "multi_user":
         login_action, login_headers = _login_multi_user(base_url, env_values, timeout)
         auth_checks["login"] = login_action
         headers = login_headers
+
+    endpoint_results = {
+        "health": _request("GET", base_url, "/health", timeout=timeout),
+        "ready": _request("GET", base_url, "/ready", headers=headers, timeout=timeout),
+        "docs": _request("GET", base_url, "/docs", timeout=timeout),
+        "quickstart": _request(
+            "GET",
+            base_url,
+            "/api/v1/config/quickstart",
+            timeout=timeout,
+            quickstart=env_values.get("QUICKSTART_URL", "").strip() or "/docs",
+        ),
+    }
+    actions.append({"endpoints": {key: _response_summary(value) for key, value in endpoint_results.items()}})
+
     auth_checks["me"] = _request("GET", base_url, "/api/v1/auth/me", headers=headers, timeout=timeout)
     actions.append({"auth": {key: _auth_action_summary(value) for key, value in auth_checks.items()}})
 

@@ -120,21 +120,15 @@ async def test_combined_quota_denial_reports_or_raises_storage_error(
         settings=DummySettings(str(tmp_path)),
     )
 
-    async def can_allocate(
-        new_bytes: int, *, team_id: int | None = None, org_id: int | None = None,
-    ) -> tuple[bool, str]:
-        """Supply the repository admission result for the selected scope."""
-        level = "team" if team_id is not None else "org"
-        return level != blocking_level, f"{level} allocation"
-
     async def check_quota_status(
         *, team_id: int | None = None, org_id: int | None = None,
     ) -> dict[str, int | float]:
         """Supply the repository usage snapshot without replacing service logic."""
         level = "team" if team_id is not None else "org"
-        return {"quota_mb": 100, "used_mb": 90.0 if level == blocking_level else 10.0}
+        used_mb = 90.0 if level == blocking_level else 10.0
+        return {"has_quota": True, "quota_mb": 100, "used_mb": used_mb, "remaining_mb": 100 - used_mb}
 
-    repo = SimpleNamespace(can_allocate=can_allocate, check_quota_status=check_quota_status)
+    repo = SimpleNamespace(check_quota_status=check_quota_status)
     monkeypatch.setattr(svc, "get_storage_quotas_repo", AsyncMock(return_value=repo))
 
     if raise_on_exceed:
