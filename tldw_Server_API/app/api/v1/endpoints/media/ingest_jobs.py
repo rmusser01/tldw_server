@@ -5,15 +5,12 @@ import contextlib
 import json
 import os
 import shutil
-import threading
 from collections.abc import AsyncIterator
 from datetime import datetime
 from functools import partial
-from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-from cachetools import LRUCache
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 from loguru import logger
@@ -31,6 +28,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import require_within_limit
 from tldw_Server_API.app.api.v1.API_Deps.storage_quota_guard import guard_storage_quota
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
+from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
 from tldw_Server_API.app.api.v1.API_Deps.media_add_deps import get_add_media_form
 from tldw_Server_API.app.api.v1.API_Deps.media_processing_deps import media_analysis_requested
 from tldw_Server_API.app.api.v1.API_Deps.validations_deps import file_validator_instance
@@ -59,31 +57,9 @@ import tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing as _in
 
 router = APIRouter()
 
-MAX_CACHED_JOB_MANAGER_INSTANCES = 4
 MAX_MEDIA_INGEST_JOBS_OFFSET = 10_000
-_job_manager_cache: LRUCache = LRUCache(maxsize=MAX_CACHED_JOB_MANAGER_INSTANCES)
-_job_manager_lock = threading.Lock()
 _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
 _TERMINAL_MEDIA_INGEST_JOB_STATUSES = frozenset({"completed", "failed", "cancelled", "quarantined"})
-
-
-def get_job_manager() -> JobManager:
-    db_url = (os.getenv("JOBS_DB_URL") or "").strip()
-    db_path = (os.getenv("JOBS_DB_PATH") or "").strip()
-    cache_key = f"url:{db_url}" if db_url else f"path:{db_path or 'default'}"
-    with _job_manager_lock:
-        cached = _job_manager_cache.get(cache_key)
-        if cached is not None:
-            return cached
-
-        if not db_url:
-            job_manager = JobManager(db_path=Path(db_path)) if db_path else JobManager()
-        else:
-            backend = "postgres" if db_url.startswith("postgres") else None
-            job_manager = JobManager(backend=backend, db_url=db_url)
-
-        _job_manager_cache[cache_key] = job_manager
-        return job_manager
 
 
 class MediaIngestJobItem(BaseModel):

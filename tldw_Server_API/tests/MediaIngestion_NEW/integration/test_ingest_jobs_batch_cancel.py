@@ -6,10 +6,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.Jobs.manager import JobManager
-
 
 pytestmark = pytest.mark.integration
 
@@ -90,10 +89,9 @@ def test_client(ingest_jobs_module):
         app.dependency_overrides.clear()
 
 
-def _set_jobs_db(monkeypatch, tmp_path, ingest_jobs_module):
+def _set_jobs_db(monkeypatch, tmp_path):
     monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
     monkeypatch.delenv("JOBS_DB_URL", raising=False)
-    ingest_jobs_module._job_manager_cache.clear()
 
 
 def _seed_media_ingest_job(*, owner_user_id: int, batch_id: str, source: str, terminal: bool = False) -> int:
@@ -118,8 +116,8 @@ def _seed_media_ingest_job(*, owner_user_id: int, batch_id: str, source: str, te
     return job_id
 
 
-def test_cancel_batch_ingest_jobs(test_client, ingest_jobs_module, monkeypatch, tmp_path):
-    _set_jobs_db(monkeypatch, tmp_path, ingest_jobs_module)
+def test_cancel_batch_ingest_jobs(test_client, monkeypatch, tmp_path):
+    _set_jobs_db(monkeypatch, tmp_path)
     batch_id = "batch-cancel-owned-001"
 
     queued_job_a = _seed_media_ingest_job(
@@ -157,11 +155,10 @@ def test_cancel_batch_ingest_jobs(test_client, ingest_jobs_module, monkeypatch, 
 
 def test_cancel_batch_ingest_jobs_non_owner_forbidden(
     test_client,
-    ingest_jobs_module,
     monkeypatch,
     tmp_path,
 ):
-    _set_jobs_db(monkeypatch, tmp_path, ingest_jobs_module)
+    _set_jobs_db(monkeypatch, tmp_path)
     batch_id = "batch-cancel-owned-002"
 
     queued_job = _seed_media_ingest_job(
