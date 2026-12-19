@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict, get_args
 
 WorkspaceProfile = Literal["research", "project"]
 WorkspaceKind = Literal["research_workspace", "project_workspace"]
@@ -89,56 +89,54 @@ _SAFE_INVENTORY_STATES = frozenset(
 )
 _PROJECT_ROOT_BACKENDS = frozenset({"host_local", "sandbox_volume"})
 _READY_SANDBOX_MOUNT_STATES = frozenset({"ready", "mounted"})
-WORKSPACE_RUNTIME_BINDING_KINDS = frozenset(
-    {
-        "repo",
-        "git_worktree",
-        "local_path",
-        "workspace_project_root",
-        "acp_execution_workspace",
-        "acp_session",
-        "acp_run",
-        "sandbox_root",
-        "sandbox_session",
-        "mcp_workspace_set",
-        "remote_runtime",
-    }
-)
-WORKSPACE_RUNTIME_BINDING_OWNER_DOMAINS = frozenset(
-    {
-        "workspaces",
-        "acp",
-        "sandbox",
-        "mcp",
-        "jobs",
-        "workflows",
-        "watchlists",
-        "external",
-    }
-)
-WORKSPACE_RUNTIME_BINDING_STATUSES = frozenset(
-    {
-        "ready",
-        "missing",
-        "inspect-only",
-        "blocked",
-        "provisioning",
-        "unavailable",
-        "detached",
-        "conflict",
-        "runtime-missing",
-        "archived",
-        "unsupported",
-    }
-)
-WORKSPACE_RUNTIME_BINDING_PORTABILITY = frozenset(
-    {
-        "reference",
-        "metadata-only",
-        "local-only",
-        "copy",
-    }
-)
+
+WorkspaceRuntimeBindingKind = Literal[
+    "repo",
+    "git_worktree",
+    "local_path",
+    "workspace_project_root",
+    "acp_execution_workspace",
+    "acp_session",
+    "acp_run",
+    "sandbox_root",
+    "sandbox_session",
+    "mcp_workspace_set",
+    "remote_runtime",
+]
+WorkspaceRuntimeBindingOwnerDomain = Literal[
+    "workspaces",
+    "acp",
+    "sandbox",
+    "mcp",
+    "jobs",
+    "workflows",
+    "watchlists",
+    "external",
+]
+WorkspaceRuntimeBindingStatus = Literal[
+    "ready",
+    "missing",
+    "inspect-only",
+    "blocked",
+    "provisioning",
+    "unavailable",
+    "detached",
+    "conflict",
+    "runtime-missing",
+    "archived",
+    "unsupported",
+]
+WorkspaceRuntimeBindingPortability = Literal[
+    "reference",
+    "metadata-only",
+    "local-only",
+    "copy",
+]
+
+WORKSPACE_RUNTIME_BINDING_KINDS = frozenset(get_args(WorkspaceRuntimeBindingKind))
+WORKSPACE_RUNTIME_BINDING_OWNER_DOMAINS = frozenset(get_args(WorkspaceRuntimeBindingOwnerDomain))
+WORKSPACE_RUNTIME_BINDING_STATUSES = frozenset(get_args(WorkspaceRuntimeBindingStatus))
+WORKSPACE_RUNTIME_BINDING_PORTABILITY = frozenset(get_args(WorkspaceRuntimeBindingPortability))
 
 
 class AllowedAction(TypedDict):
