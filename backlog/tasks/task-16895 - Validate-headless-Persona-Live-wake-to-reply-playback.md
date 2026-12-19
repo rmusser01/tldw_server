@@ -1,5 +1,5 @@
 ---
-id: TASK-16027
+id: TASK-16895
 title: Validate headless Persona Live wake-to-reply playback
 status: Done
 labels:
@@ -35,6 +35,7 @@ Reassembled four ordered Kokoro ONNX MP3 chunks (af_heart, 25,388 bytes). ffprob
 Focused verification: nine tests passed with python -m pytest -q tldw_Server_API/tests/Persona/test_persona_ws.py -k wake. The headless probe used real STT, Chat and TTS, with synthetic command input and an injected wake event. No production code changed. Bandit is not applicable to the Backlog-only commit. Real microphone detection, multiple-persona routing and remote TLS remain outside this probe.
 Repeated the headless turn against dev f0dee67293eb6e5c272fb88b4578bfaed840bf57. The focused wake tests passed again (9 passed, 106 deselected). The saved reply matched the SHA-256 above. Both test services were stopped after the run.
 Playback follow-up: afplay stalled in Core Audio device initialization even for a system sound. Restarting coreaudiod alone did not resolve it. On retry, powerd was running and system_profiler reported MacBook Pro Speakers as the default two-channel output at 48 kHz. afplay -v 0.40 played the saved 1.584-second reply and exited 0 after 2.87 seconds. This verifies local playback via the physical output device, not acoustic measurement or the cause of the earlier stall.
+Renumbered from TASK-16027 because dev already uses that ID for the Evaluations execution ownership ADR. The validation scope and results are unchanged.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
