@@ -352,6 +352,65 @@ def get_media_status_by_id(
     )
 
 
+# Both backends support LTRIM(text, characters). Match str.strip() for blank
+# documents without stripping leading whitespace from the returned prefix.
+_PREVIEW_WHITESPACE = (
+    "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004"
+    "\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
+
+
+def get_media_preview_excerpt(
+    db: MediaDbLike | MediaDbReadLike,
+    media_id: int,
+    *,
+    max_chars: int,
+    version_number: int | None = None,
+) -> tuple[str, int] | None:
+    """Read only the visible prefix and full character count of the head or an exact active version."""
+    if max_chars < 1:
+        raise ValueError("max_chars must be positive")
+    db_instance = unwrap_media_database_like(db)
+    if not is_media_database_like(db_instance):
+        # Compatibility for lightweight readers without a SQL session.
+        read_excerpt = getattr(db_instance, "get_media_preview_excerpt", None)
+        if callable(read_excerpt):
+            excerpt = read_excerpt(media_id, max_chars=max_chars, version_number=version_number)
+            if excerpt is None:
+                return None
+            prefix, total_chars = excerpt
+            return str(prefix)[:max_chars], int(total_chars)
+        record = get_media_by_id(db_instance, media_id)
+        if record is not None and version_number is not None:
+            record = get_document_version(db_instance, media_id, version_number=version_number)
+        text = str((record or {}).get("content") or "")
+        return (text[:max_chars], len(text)) if text.strip() else None
+
+    params: tuple[Any, ...] = (max_chars, media_id)
+    if version_number is None:
+        query = """
+            SELECT SUBSTR(m.content, 1, ?) AS content, LENGTH(m.content) AS total_chars
+            FROM Media m
+            WHERE m.id = ? AND m.deleted = 0 AND m.is_trash = 0
+              AND m.system_operation_id IS NULL AND LTRIM(m.content, ?) <> ''
+            LIMIT 1
+        """
+    else:
+        query = """
+            SELECT SUBSTR(dv.content, 1, ?) AS content, LENGTH(dv.content) AS total_chars
+            FROM DocumentVersions dv JOIN Media m ON m.id = dv.media_id
+            WHERE m.id = ? AND m.deleted = 0 AND m.is_trash = 0 AND m.system_operation_id IS NULL
+              AND dv.version_number = ? AND dv.deleted = 0 AND LTRIM(dv.content, ?) <> ''
+            LIMIT 1
+        """
+        params += (version_number,)
+    try:
+        row = db_instance.execute_query(query, (*params, _PREVIEW_WHITESPACE)).fetchone()
+    except Exception as exc:
+        raise DatabaseError("get_media_preview_excerpt failed") from exc
+    return (row["content"], row["total_chars"]) if row else None
+
+
 def get_media_source_projection(
     db: MediaDbLike | MediaDbReadLike,
     media_id: int,
@@ -1145,6 +1204,48 @@ def get_unvectorized_chunks_in_range(
     return reader.get_unvectorized_chunks_in_range(media_id, start_index, end_index)
 
 
+def get_unvectorized_chunk_excerpts(
+    db: MediaDbLike | MediaDbReadLike,
+    media_id: int,
+    start_index: int,
+    end_index: int,
+    *,
+    max_chars: int,
+) -> list[dict[str, Any]]:
+    """Read active evidence in an inclusive index window with a per-row character cap."""
+    if max_chars < 1 or end_index < start_index:
+        raise ValueError("Invalid chunk excerpt bounds")
+    db_instance = unwrap_media_database_like(db)
+    if not is_media_database_like(db_instance):
+        reader = getattr(db_instance, "get_unvectorized_chunk_excerpts", None)
+        if callable(reader):
+            rows = reader(media_id, start_index, end_index, max_chars=max_chars)
+        else:
+            rows = get_unvectorized_chunks_in_range(db_instance, media_id, start_index, end_index)
+        excerpts = []
+        for row in rows[: end_index - start_index + 1]:
+            text = str(row.get("chunk_text") or "")
+            total = row.get("total_chars") or len(text)
+            excerpts.append({**row, "chunk_text": text[:max_chars], "total_chars": int(total)})
+        return excerpts
+
+    try:
+        cursor = db_instance.execute_query(
+            """
+            SELECT c.chunk_index, c.uuid, SUBSTR(c.chunk_text, 1, ?) AS chunk_text,
+                   LENGTH(c.chunk_text) AS total_chars, c.start_char, c.end_char, c.chunk_type
+            FROM UnvectorizedMediaChunks c JOIN Media m ON m.id = c.media_id
+            WHERE c.media_id = ? AND c.deleted = 0 AND c.chunk_index BETWEEN ? AND ?
+              AND m.deleted = 0 AND m.is_trash = 0 AND m.system_operation_id IS NULL
+            ORDER BY c.chunk_index ASC LIMIT ?
+            """,
+            (max_chars, media_id, start_index, end_index, end_index - start_index + 1),
+        )
+        return [dict(row) for row in cursor.fetchall()]
+    except Exception as exc:
+        raise DatabaseError("get_unvectorized_chunk_excerpts failed") from exc
+
+
 def list_chunking_templates(
     db: MediaDbLike,
     *,
@@ -1633,6 +1734,7 @@ __all__ = [
     "has_unvectorized_chunks",
     "get_unvectorized_anchor_index_for_offset",
     "get_unvectorized_chunk_by_index",
+    "get_unvectorized_chunk_excerpts",
     "get_unvectorized_chunk_count",
     "get_unvectorized_chunk_index_by_uuid",
     "get_unvectorized_chunks_in_range",
@@ -1655,6 +1757,7 @@ __all__ = [
     "read_operation_owned_clone_media_readiness",
     "read_operation_owned_clone_media_publication_state",
     "get_media_by_id",
+    "get_media_preview_excerpt",
     "get_media_source_projection",
     "get_media_status_by_id",
     "get_media_by_uuid",

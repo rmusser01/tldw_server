@@ -11,11 +11,16 @@ _MAX_PREVIEW_CHARS = 12_000
 _MAX_PREVIEW_CHUNKS = 10
 
 
-def _safe_get_media(media_db: Any | None, media_id: int) -> dict[str, Any] | None:
-    if media_db is None:
+def _safe_get_excerpt(
+    media_db: Any | None, media_id: int | None, max_chars: int, version_number: int | None
+) -> tuple[str, int] | None:
+    """Preserve the unavailable preview on a missing source or failed database read."""
+    if media_db is None or media_id is None:
         return None
     try:
-        return media_db_api.get_media_by_id(media_db, media_id)
+        return media_db_api.get_media_preview_excerpt(
+            media_db, media_id, max_chars=max_chars, version_number=version_number
+        )
     except (AttributeError, DatabaseError, RuntimeError, TypeError, ValueError):
         return None
 
@@ -63,6 +68,7 @@ def _chunk_preview_snippets(
     media_id: int | None,
     chunk_limit: int,
     focus_chunk_index: int | None,
+    max_chars: int,
 ) -> list[dict[str, Any]]:
     if media_db is None or media_id is None or chunk_limit <= 0:
         return []
@@ -72,11 +78,12 @@ def _chunk_preview_snippets(
         start_index = max(0, focus_chunk_index - (chunk_limit // 2))
     end_index = start_index + chunk_limit - 1
     try:
-        chunks = media_db_api.get_unvectorized_chunks_in_range(
+        chunks = media_db_api.get_unvectorized_chunk_excerpts(
             media_db,
             media_id,
             start_index,
             end_index,
+            max_chars=max_chars,
         )
     except (AttributeError, DatabaseError, RuntimeError, TypeError, ValueError):
         return []
@@ -85,6 +92,10 @@ def _chunk_preview_snippets(
         text = str(chunk.get("chunk_text") or "")
         if not text.strip():
             continue
+        start_char = chunk.get("start_char")
+        end_char = chunk.get("end_char")
+        if chunk.get("total_chars", len(text)) > len(text):
+            end_char = start_char + len(text) if isinstance(start_char, int) else None
         chunk_uuid = chunk.get("uuid")
         chunk_index = chunk.get("chunk_index")
         snippet_id = str(
@@ -97,8 +108,8 @@ def _chunk_preview_snippets(
                 "media_id": media_id,
                 "kind": "chunk",
                 "text": text,
-                "start_char": chunk.get("start_char"),
-                "end_char": chunk.get("end_char"),
+                "start_char": start_char,
+                "end_char": end_char,
                 "chunk_index": chunk_index,
                 "chunk_uuid": str(chunk_uuid) if chunk_uuid is not None else None,
                 "chunk_type": chunk.get("chunk_type"),
@@ -135,23 +146,9 @@ def build_workspace_source_preview(
     except (TypeError, ValueError):
         media_id = None
 
-    media = _safe_get_media(media_db, media_id) if media_id is not None else None
-    version_fields: dict[str, Any] = {}
-    if version_number is not None:
-        # Current owner-visible Media must still exist before reading its snapshot.
-        version_fields["document_version_number"] = version_number
-        if media is not None:
-            try:
-                media = media_db_api.get_document_version(
-                    media_db,
-                    media_id,
-                    version_number=version_number,
-                    include_content=True,
-                )
-            except (AttributeError, DatabaseError, RuntimeError, TypeError, ValueError):
-                media = None
-    content = str((media or {}).get("content") or "")
-    if not content.strip():
+    excerpt = _safe_get_excerpt(media_db, media_id, max_chars, version_number)
+    version_fields = {"document_version_number": version_number} if version_number is not None else {}
+    if excerpt is None:
         reason = (
             "media_db_unavailable"
             if media_db is None
@@ -180,7 +177,7 @@ def build_workspace_source_preview(
             "generated_at": _utc_now_iso(),
         }
 
-    text_preview = content[:max_chars]
+    text_preview, total_chars = excerpt
     snippets = [
         _content_excerpt_snippet(
             source_id=str(source["id"]),
@@ -196,6 +193,7 @@ def build_workspace_source_preview(
                 media_id=media_id,
                 chunk_limit=chunk_limit,
                 focus_chunk_index=focus_chunk_index,
+                max_chars=max_chars,
             )
         )
     return {
@@ -213,8 +211,8 @@ def build_workspace_source_preview(
         "preview_mode": "available",
         "unavailable_reason": None,
         "text_preview": text_preview,
-        "text_total_chars": len(content),
-        "text_truncated": len(content) > len(text_preview),
+        "text_total_chars": total_chars,
+        "text_truncated": total_chars > len(text_preview),
         "snippets": snippets,
         "generated_at": _utc_now_iso(),
     }
