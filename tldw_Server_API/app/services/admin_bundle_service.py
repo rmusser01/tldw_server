@@ -13,15 +13,19 @@ import tempfile
 import threading
 import time
 import zipfile
+from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Any, Callable
 
 from loguru import logger
+from pydantic import TypeAdapter
+from typing_extensions import TypedDict
 
+import tldw_Server_API.app.core.Utils.app_services as service_registry
 from tldw_Server_API.app.core.DB_Management.DB_Backups import (
     PostgresToolTimeout,
     _sqlite_error_is_busy,
@@ -434,6 +438,7 @@ def _prune_expired_bundles(
 
         try:
             os.remove(entry.path)
+            _forget_bundle(entry.path)
             removed += 1
         except OSError as exc:
             logger.warning("Failed to prune bundle {}: {}", entry.path, exc)
@@ -559,6 +564,8 @@ def create_bundle(
         stat = os.stat(zip_path)
         os.replace(zip_path, final_path)
         _publish_sidecar(final_path, manifest_path)
+        with _locked_inventory() as inventory:
+            _index_bundle(inventory, final_path)
 
         if retention_hours is not None:
             try:
@@ -578,18 +585,7 @@ def create_bundle(
                 logger.warning("Bundle retention cleanup failed: {}", exc)
 
         _record_rate_limit(admin_user_id, "export")
-        return BundleMetadata(
-            bundle_id=zip_name,
-            user_id=user_id,
-            created_at=datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc),
-            size_bytes=int(stat.st_size),
-            datasets=tuple(effective_datasets),
-            schema_versions=MappingProxyType(schema_versions),
-            app_version=manifest.get("app_version"),
-            manifest_version=manifest["manifest_version"],
-            notes=notes,
-            recovery_scope=manifest.get("recovery_scope"),
-        )
+        return _bundle_metadata(zip_name, manifest, stat)
 
 
 async def create_bundle_async(
@@ -625,6 +621,147 @@ def is_postgresql_bundle(manifest: dict[str, Any]) -> bool:
     )
 
 
+def _bundle_metadata(bundle_id: str, manifest: dict[str, Any], stat: os.stat_result) -> BundleMetadata:
+    """Project a ZIP manifest onto the fields exposed by list and detail."""
+    return BundleMetadata(
+        bundle_id=bundle_id,
+        user_id=manifest.get("user_id"),
+        created_at=(
+            datetime.fromisoformat(manifest["created_at"])
+            if manifest.get("created_at")
+            else datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)
+        ),
+        size_bytes=int(stat.st_size),
+        datasets=tuple(manifest.get("datasets", [])),
+        schema_versions=MappingProxyType(manifest.get("schema_versions", {})),
+        app_version=manifest.get("app_version"),
+        manifest_version=manifest.get("manifest_version", 0),
+        notes=manifest.get("notes"),
+        recovery_scope=manifest.get("recovery_scope"),
+    )
+
+
+class _ListManifest(TypedDict, total=False):
+    """Fields that must be renderable before a ZIP can count toward a page."""
+
+    user_id: int | None
+    datasets: list[str]
+    schema_versions: dict[str, int | None]
+    app_version: str | None
+    manifest_version: int
+    created_at: str | None
+    notes: str | None
+    recovery_scope: str | None
+
+
+_LIST_MANIFEST = TypeAdapter(_ListManifest)
+
+
+@dataclass(frozen=True)
+class _InventoryEntry:
+    signature: tuple[int, ...]
+    metadata: BundleMetadata | None
+
+
+@dataclass
+class BundleInventory:
+    """Archive metadata and its ordered view share the application lifetime."""
+
+    entries: dict[str, _InventoryEntry] = field(default_factory=dict)
+    ordered: tuple[BundleMetadata, ...] | None = None
+
+
+@contextmanager
+def _locked_inventory() -> Iterator[BundleInventory]:
+    """Serialize initialization and reconciliation across backup worker threads."""
+    services = service_registry.app_services()
+    with services.bundle_inventory_lock:
+        if services.bundle_inventory is None:
+            services.bundle_inventory = BundleInventory()
+        yield services.bundle_inventory
+
+
+def _signature(stat: os.stat_result) -> tuple[int, ...]:
+    """Detect same-name replacements, in-place writes and permission changes."""
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _forget_bundle(path: str) -> None:
+    """Release deleted rows even when there are no listing requests."""
+    with _locked_inventory() as inventory:
+        inventory.entries.pop(path, None)
+        inventory.ordered = None
+
+
+def _index_bundle(inventory: BundleInventory, path: str) -> None:
+    """Under the inventory lock, index only stable ZIPs via the canonical reader."""
+    try:
+        stat = os.stat(path)
+        signature = _signature(stat)
+        cached = inventory.entries.get(path)
+        if cached is not None and cached.signature == signature:
+            return
+        name = os.path.basename(path)
+        try:
+            _validate_bundle_id(name)
+            manifest = _read_manifest_from_zip(path)
+            # Validate before projecting containers (e.g. a string into a tuple of characters).
+            _LIST_MANIFEST.validate_python(manifest, strict=True)
+            metadata = _bundle_metadata(name, manifest, stat)
+        except OSError:
+            raise
+        except Exception:
+            logger.warning("Skipping unreadable bundle: {}", name)
+            metadata = None
+        # Do not associate an old owner with a concurrently replaced archive.
+        if _signature(os.stat(path)) == signature:
+            inventory.entries[path] = _InventoryEntry(signature, metadata)
+        else:
+            inventory.entries.pop(path, None)
+    except OSError as exc:
+        logger.bind(error_type=type(exc).__name__).debug("Bundle inventory entry unavailable")
+        inventory.entries.pop(path, None)
+    inventory.ordered = None
+
+
+def _inventory_snapshot(base: str) -> tuple[BundleMetadata, ...]:
+    """Reconcile one directory walk per listing, opening only unknown or changed ZIPs.
+
+    Exact totals require a first pass over pre-existing archives in each worker.
+    Keep only list fields and cache invalid archives until they change. Transient
+    filesystem errors are retried on the next request. Sidecars never confer scope.
+    """
+    with _locked_inventory() as inventory:
+        unseen = set(inventory.entries)
+        with os.scandir(base) as entries:
+            for entry in entries:
+                if not entry.name.endswith(".zip"):
+                    continue
+                try:
+                    if not entry.is_file():
+                        continue
+                except OSError:
+                    continue
+                _index_bundle(inventory, entry.path)
+                unseen.discard(entry.path)
+
+        for path in unseen:
+            del inventory.entries[path]
+            inventory.ordered = None
+
+        if inventory.ordered is None:
+            rows = [item.metadata for item in inventory.entries.values() if item.metadata is not None]
+            rows.sort(key=lambda row: row.bundle_id)
+            rows.sort(
+                key=lambda row: (
+                    row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=timezone.utc)
+                ),
+                reverse=True,
+            )
+            inventory.ordered = tuple(rows)
+        return inventory.ordered
+
+
 def list_bundles(
     *,
     user_id: int | None = None,
@@ -638,42 +775,16 @@ def list_bundles(
         return [], 0
 
     items: list[BundleMetadata] = []
-    for entry in os.scandir(base):
-        if not entry.is_file() or not entry.name.endswith(".zip"):
+    total = 0
+    for row in _inventory_snapshot(base):
+        if user_id is not None and row.user_id != user_id:
             continue
-        try:
-            manifest = _read_manifest_from_zip(entry.path)
-        except Exception:
-            logger.warning("Skipping unreadable bundle: {}", entry.name)
+        if not include_database and row.requires_platform_admin:
             continue
-
-        if not include_database and is_postgresql_bundle(manifest):
-            continue
-        bundle_user_id = manifest.get("user_id")
-        if user_id is not None and bundle_user_id != user_id:
-            continue
-
-        stat = entry.stat()
-        items.append(
-            BundleMetadata(
-                bundle_id=entry.name,
-                user_id=bundle_user_id,
-                created_at=datetime.fromisoformat(manifest["created_at"])
-                if manifest.get("created_at")
-                else datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc),
-                size_bytes=int(stat.st_size),
-                datasets=tuple(manifest.get("datasets", [])),
-                schema_versions=MappingProxyType(manifest.get("schema_versions", {})),
-                app_version=manifest.get("app_version"),
-                manifest_version=manifest.get("manifest_version", 0),
-                notes=manifest.get("notes"),
-                recovery_scope=manifest.get("recovery_scope"),
-            )
-        )
-
-    items.sort(key=lambda m: m.created_at, reverse=True)
-    total = len(items)
-    return items[offset : offset + limit], total
+        if offset <= total < offset + limit:
+            items.append(row)
+        total += 1
+    return items, total
 
 
 def get_bundle_metadata(bundle_id: str) -> BundleMetadata:
@@ -681,20 +792,7 @@ def get_bundle_metadata(bundle_id: str) -> BundleMetadata:
     path = _resolve_bundle_path(bundle_id)
     manifest = _read_manifest_from_zip(path)
     stat = os.stat(path)
-    return BundleMetadata(
-        bundle_id=bundle_id,
-        user_id=manifest.get("user_id"),
-        created_at=datetime.fromisoformat(manifest["created_at"])
-        if manifest.get("created_at")
-        else datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc),
-        size_bytes=int(stat.st_size),
-        datasets=tuple(manifest.get("datasets", [])),
-        schema_versions=MappingProxyType(manifest.get("schema_versions", {})),
-        app_version=manifest.get("app_version"),
-        manifest_version=manifest.get("manifest_version", 0),
-        notes=manifest.get("notes"),
-        recovery_scope=manifest.get("recovery_scope"),
-    )
+    return _bundle_metadata(bundle_id, manifest, stat)
 
 
 def get_bundle_path(bundle_id: str) -> str:
@@ -706,6 +804,7 @@ def delete_bundle(bundle_id: str) -> None:
     """Delete a bundle ZIP and its sidecar manifest from disk."""
     path = _resolve_bundle_path(bundle_id)
     os.remove(path)
+    _forget_bundle(path)
     sc = _sidecar_path(path)
     if os.path.isfile(sc):
         try:

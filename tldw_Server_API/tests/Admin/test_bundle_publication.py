@@ -237,3 +237,190 @@ def test_a_failed_direct_cache_write_cannot_leave_truncated_public_json(sources,
     archive = Path(bundles.get_bundle_path(record.bundle_id))
     sidecar = Path(str(archive) + ".manifest.json")
     assert not sidecar.exists() or json.loads(sidecar.read_bytes()) == bundle_data(archive)[0]  # nosec B101
+
+
+@pytest.fixture
+def listing_reads(monkeypatch):
+    """Track real ZIP opens and direct sidecar reads without replacing the manifest loader."""
+    import builtins
+    import io
+
+    reads = []
+    # Bounded archive readers open a raw FileIO handle before constructing ZipFile.
+    for module, name in ((io, "open"), (builtins, "open"), (io, "FileIO")):
+        original = getattr(module, name)
+
+        def observe(path, mode="r", *args, _open=original, **kwargs):
+            if "r" in mode and str(path).endswith((".zip", ".zip.manifest.json")):
+                reads.append(Path(path).name)
+            return _open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(module, name, observe)
+    return reads
+
+
+async def test_fresh_app_services_rebuild_bundle_inventory(sources, listing_reads) -> None:
+    """A fresh service container must not use another container's cached metadata."""
+    from tldw_Server_API.tests._plugins.app_services_fixtures import fresh_app_services
+
+    record = bundles.create_bundle(datasets=["media"], user_id=17)
+    listing_reads.clear()
+    async with fresh_app_services():
+        for _ in range(2):
+            page, total = bundles.list_bundles(user_id=17, limit=1)
+            assert total == 1 and page[0].bundle_id == record.bundle_id  # nosec B101
+    bundles.list_bundles(user_id=17, limit=1)
+    assert listing_reads == [record.bundle_id]  # nosec B101
+
+
+@pytest.mark.parametrize("sidecars", [True, False])
+def test_published_bundles_are_indexed_before_the_first_page(sources, listing_reads, sidecars):
+    records = [
+        bundles.create_bundle(datasets=["media"], user_id=17 + i % 2, admin_user_id=i, notes=str(i)) for i in range(25)
+    ]
+    if not sidecars:
+        for sidecar in (sources / "backups" / "bundles").glob("*.manifest.json"):
+            sidecar.unlink()
+    expected = sorted((r for r in records if r.user_id == 17), key=lambda r: r.bundle_id)
+    listing_reads.clear()
+    for offset in (0, 1):
+        page, total = bundles.list_bundles(user_id=17, limit=1, offset=offset)
+        assert listing_reads == []  # nosec B101
+        assert total == 13 and [r.bundle_id for r in page] == [expected[offset].bundle_id]  # nosec B101
+    bundles.delete_bundle(expected[0].bundle_id)
+    page, total = bundles.list_bundles(user_id=17, limit=1)
+    assert total == 12 and page[0].notes == expected[1].notes  # nosec B101
+    assert listing_reads == []  # nosec B101
+    assert page[0] == bundles.get_bundle_metadata(page[0].bundle_id)  # nosec B101
+
+
+@pytest.mark.parametrize("sidecars", [True, False])
+def test_listing_reconciles_only_unknown_or_changed_zip_manifests(sources, listing_reads, sidecars):
+    directory = sources / "backups" / "bundles"
+    directory.mkdir(parents=True)
+
+    def publish(path, owner, year=2025, version=1):
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr(
+                "manifest.json",
+                json.dumps(
+                    {
+                        "created_at": f"{year}-01-01T00:00:00+00:00",
+                        "user_id": owner,
+                        "manifest_version": version,
+                    }
+                ),
+            )
+
+    for i in reversed(range(64)):
+        path = directory / f"external-{i:02d}.zip"
+        publish(path, 17 + i % 2, version=2 if i % 4 == 0 else 1)
+        if sidecars:
+            Path(str(path) + ".manifest.json").write_text('{"user_id":17}')
+    broken = directory / "broken.zip"
+    broken.write_bytes(b"partial")
+    listing_reads.clear()
+    page, total = bundles.list_bundles(user_id=17, limit=1, include_database=False)
+    assert sorted(listing_reads) == sorted(p.name for p in directory.glob("*.zip"))  # nosec B101
+    assert total == 16 and page[0].bundle_id == "external-02.zip"  # nosec B101
+
+    listing_reads.clear()
+    assert bundles.list_bundles(user_id=17, limit=1, offset=32) == ([], 32)  # nosec B101
+    assert bundles.list_bundles(user_id=18, limit=1)[1] == 32  # nosec B101
+    assert listing_reads == []  # nosec B101
+
+    replaced = directory / page[0].bundle_id
+    previous = replaced.stat()
+    pending = directory / "copy.partial"
+    publish(pending, 18)
+    os.utime(pending, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    pending.replace(replaced)
+    (directory / "external-06.zip").unlink()
+    publish(broken, 17, year=2026)
+    page, total = bundles.list_bundles(user_id=17, limit=1, include_database=False)
+    assert total == 15 and page[0].bundle_id == "broken.zip"  # nosec B101
+    assert sorted(listing_reads) == ["broken.zip", "external-02.zip"]  # nosec B101
+    assert bundles.list_bundles(user_id=18, limit=1)[1] == 33  # nosec B101
+
+
+def test_transient_inventory_read_error_retries_without_a_file_change(sources, monkeypatch):
+    directory = sources / "backups" / "bundles"
+    directory.mkdir(parents=True)
+    with zipfile.ZipFile(directory / "temporary.zip", "w") as archive:
+        archive.writestr("manifest.json", '{"user_id": 17}')
+
+    def unavailable(path):
+        raise PermissionError("temporarily locked")
+
+    with monkeypatch.context() as context:
+        context.setattr(bundles, "_read_manifest_from_zip", unavailable)
+        assert bundles.list_bundles(user_id=17) == ([], 0)  # nosec B101
+    assert bundles.list_bundles(user_id=17)[1] == 1  # nosec B101
+
+
+def test_changed_archive_during_manifest_read_is_not_cached_under_wrong_owner(sources, monkeypatch):
+    directory = sources / "backups" / "bundles"
+    directory.mkdir(parents=True)
+    for name, owner in (("copy.zip", 17), ("later.partial", 18)):
+        with zipfile.ZipFile(directory / name, "w") as archive:
+            archive.writestr("manifest.json", json.dumps({"user_id": owner}))
+
+    read = bundles._read_manifest_from_zip
+
+    def replace_during_read(path):
+        manifest = read(path)
+        (directory / "later.partial").replace(path)
+        return manifest
+
+    with monkeypatch.context() as context:
+        context.setattr(bundles, "_read_manifest_from_zip", replace_during_read)
+        assert bundles.list_bundles(user_id=17) == ([], 0)  # nosec B101
+    assert bundles.list_bundles(user_id=18)[1] == 1  # nosec B101
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"notes": ["broken"]},
+        {"app_version": {}},
+        {"manifest_version": "bad"},
+        {"user_id": True},
+        {"schema_versions": {"media": {}}},
+        {"datasets": "media"},
+        {"datasets": [None]},
+    ],
+)
+def test_invalid_list_metadata_is_cached_until_repaired(sources, listing_reads, fields):
+    """Exclude unreadable rows before pagination and retry only changed files."""
+    directory = sources / "backups" / "bundles"
+    directory.mkdir(parents=True)
+    path = directory / "external.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(fields))
+    assert bundles.list_bundles(limit=1) == ([], 0)
+    listing_reads.clear()
+    assert bundles.list_bundles(limit=1) == ([], 0)
+    assert listing_reads == []
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", '{"user_id":17,"datasets":["media"]}')
+    page, total = bundles.list_bundles(user_id=17, limit=1)
+    assert total == 1 and page[0].bundle_id == path.name
+    assert listing_reads == [path.name]
+
+
+def test_create_and_list_use_the_same_manifest_timestamp(sources):
+    created = bundles.create_bundle(datasets=["media"], user_id=17)
+    page, total = bundles.list_bundles(user_id=17, limit=1)
+    assert total == 1
+    assert created == page[0] == bundles.get_bundle_metadata(created.bundle_id)
+
+
+def test_inventory_omits_names_that_cannot_be_retrieved(sources):
+    directory = sources / "backups" / "bundles"
+    directory.mkdir(parents=True)
+    for name in ("-invalid.zip", "valid.zip"):
+        with zipfile.ZipFile(directory / name, "w") as archive:
+            archive.writestr("manifest.json", '{"user_id":17}')
+    page, total = bundles.list_bundles(limit=1)
+    assert total == 1
+    assert page[0] == bundles.get_bundle_metadata("valid.zip")
