@@ -15,22 +15,18 @@ def _system_lock_keys_for_loop(loop: asyncio.AbstractEventLoop) -> set[str]:
 
 @pytest.mark.asyncio
 async def test_system_message_lock_cache_entry_released_after_persist():
-    class _FakeDB:
-        def has_system_message_for_conversation(self, _conversation_id: str) -> bool:
-            return False
-
-        def get_conversation_by_id(self, _conversation_id: str) -> dict[str, str]:
-            return {"created_at": "2026-01-01T00:00:00Z"}
-
-    async def _save_message(_db, _conversation_id: str, _payload: dict, use_transaction: bool = True):
+    async def _save_message(
+        _db, _conversation_id: str, _payload: dict, use_transaction: bool = True, *, initial_system=False
+    ):
         assert use_transaction is True
+        assert initial_system is True
         return "msg-1"
 
     loop = asyncio.get_running_loop()
     baseline = _system_lock_keys_for_loop(loop)
 
     result = await chat_endpoint._persist_system_message_if_needed(
-        db=_FakeDB(),
+        db=object(),
         conversation_id="conv-lock-release-1",
         system_message="System prompt",
         save_message_fn=_save_message,
@@ -43,22 +39,18 @@ async def test_system_message_lock_cache_entry_released_after_persist():
 
 @pytest.mark.asyncio
 async def test_system_message_lock_cache_entry_released_when_save_fails():
-    class _FakeDB:
-        def has_system_message_for_conversation(self, _conversation_id: str) -> bool:
-            return False
-
-        def get_conversation_by_id(self, _conversation_id: str) -> dict[str, str]:
-            return {"created_at": "2026-01-01T00:00:00Z"}
-
-    async def _failing_save(_db, _conversation_id: str, _payload: dict, use_transaction: bool = True):
+    async def _failing_save(
+        _db, _conversation_id: str, _payload: dict, use_transaction: bool = True, *, initial_system=False
+    ):
         assert use_transaction is True
+        assert initial_system is True
         raise RuntimeError("save failed")
 
     loop = asyncio.get_running_loop()
     baseline = _system_lock_keys_for_loop(loop)
 
     result = await chat_endpoint._persist_system_message_if_needed(
-        db=_FakeDB(),
+        db=object(),
         conversation_id="conv-lock-release-2",
         system_message="System prompt",
         save_message_fn=_failing_save,

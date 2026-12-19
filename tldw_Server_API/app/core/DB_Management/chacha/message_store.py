@@ -3226,10 +3226,31 @@ class MessageStore:
         system_messages.reverse()
         return tail_ids, system_messages
 
+    def initial_system_timestamp(self, conversation_id: str, *, conn: Any) -> str | datetime | None:
+        """Return the original timestamp only when the caller may insert the initial prompt.
+
+        The caller must save on this transaction. SQLite already holds its
+        immediate write lock. On PostgreSQL the presence check must be a
+        separate statement *after* acquiring the conversation row lock so a
+        waiter sees the preceding writer's commit.
+        """
+        try:
+            self._lock_history_owner(conn, conversation_id)
+            if self.has_system_message_for_conversation(conversation_id, conn=conn):
+                return None
+            row = conn.execute("SELECT created_at FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
+        except NotFoundError:
+            return None
+        except (sqlite3.Error, BackendDatabaseError) as exc:
+            raise CharactersRAGDBError("Failed to read initial system turn state.") from exc  # noqa: TRY003
+        return self._row_value(row, "created_at") if row is not None else None
+
     def has_system_message_for_conversation(
         self,
         conversation_id: str,
         include_deleted: bool = False,
+        *,
+        conn: Any | None = None,
     ) -> bool:
         """Check whether a conversation has at least one system message."""
         if include_deleted:
@@ -3256,11 +3277,11 @@ class MessageStore:
             """
             params = (conversation_id, False, False)
         try:
-            cursor = self._ctx.execute_query(query, params)
+            cursor = conn.execute(query, params) if conn is not None else self._ctx.execute_query(query, params)
             return cursor.fetchone() is not None
         except CharactersRAGDBError as e:
             logger.error(
-                'Database error checking system messages for conversation ID {}: {}',
+                "Database error checking system messages for conversation ID {}: {}",
                 conversation_id,
                 e,
             )

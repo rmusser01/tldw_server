@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import date, datetime, timezone
@@ -43,8 +44,9 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
     NotFoundError,
 )
-from tldw_Server_API.app.core.Utils.image_validation import get_max_base64_bytes
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.LLM_Calls.provider_results import MOONSHOT_REASONING_KEY, bounded_moonshot_reasoning
+from tldw_Server_API.app.core.Utils.image_validation import get_max_base64_bytes
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Chat.call_state import NonStreamCall
@@ -449,6 +451,8 @@ async def _save_message_turn_to_db(
     conversation_id: str,
     message_obj: dict[str, Any],
     use_transaction: bool = False,
+    *,
+    initial_system: bool = False,
 ) -> str | None:
     """
     Persist a single user/assistant message.
@@ -456,7 +460,7 @@ async def _save_message_turn_to_db(
     - CPU-bound content processing (image decoding) is run in an executor.
     - DB write is run in an executor.
     - Logs only metadata, never raw content.
-    - Can optionally use transactions for atomic operations.
+    - Generated initial system messages are conditional. Explicit system turns remain ordinary writes.
     """
     from tldw_Server_API.app.core.Buddy.publication import current_buddy_publication
     from tldw_Server_API.app.core.Chat.sync_outbox_arming import current_sync_outbox_arming
@@ -468,6 +472,7 @@ async def _save_message_turn_to_db(
     sync_outbox = current_sync_outbox_arming.get()
     metrics = _chat_metrics.get_chat_metrics()
     current_loop = asyncio.get_running_loop()
+    use_transaction = use_transaction or initial_system
     role = message_obj.get("role")
     if role not in ("user", "assistant", "tool", "system"):
         logger.warning("Skip DB save: invalid role='{}' for conv={}", role, conversation_id)
@@ -616,7 +621,7 @@ async def _save_message_turn_to_db(
         if isinstance(parent_message_id_raw, str)
         else None
     )
-    db_payload = {
+    db_payload: dict[str, Any] = {
         "conversation_id": conversation_id,
         "sender": sender,
         "content": "\n".join(text_parts) if text_parts else "",
@@ -635,23 +640,35 @@ async def _save_message_turn_to_db(
 
     try:
         async with metrics.track_database_operation("save_message"):
+            # Keep the caller's conversation lock and DB scope until a running
+            # write settles. A cancelled request must not start a queued write or retry.
+            cancelled = threading.Event()
             if use_transaction or publication is not None or sync_outbox is not None:
+
                 def _persist_with_transaction() -> tuple[str | None, int]:
                     retries = 0
                     max_retries = 3
-                    while True:
+                    while not cancelled.is_set():
                         try:
                             with db.transaction() as conn:
                                 if publication is not None:
                                     publication.repository.assert_publication(conn, publication.turn, conversation_id)
+                                payload = db_payload
+                                if initial_system:
+                                    created_at = db.message_store.initial_system_timestamp(conversation_id, conn=conn)
+                                    if created_at is None:
+                                        return None, retries
+                                    payload = {**db_payload, "timestamp": created_at}
                                 message_id = _persist_message_sync(
                                     db,
-                                    db_payload,
+                                    payload,
                                     serialized_tool_calls,
                                     serialized_extra,
                                 )
                                 if publication is not None:
-                                    publication.repository.record_message(conn, publication.turn["id"], role, message_id)
+                                    publication.repository.record_message(
+                                        conn, publication.turn["id"], role, message_id
+                                    )
                                 if sync_outbox is not None and message_id:
                                     sync_outbox.enqueue_messages(db, conn, conversation_id, [message_id])
                                 return message_id, retries
@@ -659,16 +676,16 @@ async def _save_message_turn_to_db(
                             retries += 1
                             if retries >= max_retries:
                                 raise
-                            time.sleep(0.1 * (2 ** retries))
-                        except InputError:
-                            raise
-                        except CharactersRAGDBError:
-                            raise
+                            cancelled.wait(0.1 * (2**retries))
+                    return None, retries
 
                 try:
-                    result, retries = await current_loop.run_in_executor(None, _persist_with_transaction)
+                    result, retries = await await_owned_worker(
+                        current_loop.run_in_executor(None, _persist_with_transaction), cancel_event=cancelled
+                    )
                     metrics.track_transaction(success=True, retries=retries)
-                    metrics.track_message_saved(conversation_id, role)
+                    if result:
+                        metrics.track_message_saved(conversation_id, role)
                     return result
                 except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                     metrics.track_transaction(success=False, retries=0)
