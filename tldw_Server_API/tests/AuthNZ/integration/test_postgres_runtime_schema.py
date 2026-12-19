@@ -243,6 +243,7 @@ def test_migrated_authnz_serves_without_owner_authority(migrated_runtime, surfac
             "users",
             "ALTER TABLE public.users ALTER COLUMN is_superuser DROP DEFAULT; ALTER TABLE public.users ALTER COLUMN is_superuser TYPE TEXT USING is_superuser::text",
         ),
+        ("users", "ALTER TABLE public.users DROP COLUMN retained_media_bytes"),
         ("users", "ALTER TABLE public.storage_quotas DROP COLUMN soft_limit_pct"),
         ("users", "DROP INDEX public.idx_audio_studio_media_tickets_expiry"),
         ("users", "ALTER TABLE public.team_members DROP CONSTRAINT team_members_pkey"),
@@ -288,6 +289,7 @@ def test_migrated_authnz_serves_without_owner_authority(migrated_runtime, surfac
     ids=[
         "profile-default",
         "truthy-text-flag",
+        "retained-usage",
         "core-column",
         "audio-index",
         "candidate-primary-key",
