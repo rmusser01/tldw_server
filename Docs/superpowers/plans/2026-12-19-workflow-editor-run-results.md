@@ -415,3 +415,42 @@ git commit -m "feat(workflow-editor): rename cue, optional approver field, and a
   - mark TASK-16535.3, .4, .6, .16 and .19 Done, with evidence notes;
   - file a follow-up asking the server for a reason code on credential failures, so `failure-fixes.ts` can stop matching text;
   - run `check_backlog_task_ids.py`, then push.
+
+## Execution evidence (2026-12-19)
+
+Executed task by task (an implementer and a task review per task, one whole-branch review, one fix wave with a scoped re-review). Commits on `feat/workflow-editor-run-results`, on top of #5861's 0a2a65c7ff: 72d636ebd0 (Task 1), ce083bc992 (Task 2), 7ad30a53bd (Task 3), 3bc4606110 + 38dc984859 (Task 4 and its fix round), ab6cd020cc (Task 5), c36496d119 (CHANGELOG), b2dbbc19d0 (whole-branch review fixes).
+
+Changes from the plan, with reasons:
+- Task 2 keeps the last value shown in `useState` (adjusted during render), not a ref, because the repo's `react-hooks/refs` lint rule forbids reading refs during render. The behaviour is the same.
+- Task 4: a retry refused with `invalid_state` clears the retry watch and refreshes the run once, so the panel shows the run's real status next to the refusal message. The watch is also cleared when the POST fails.
+- Task 3: a saved version that cannot be loaded is still fetched only once per run, but the card now says "This step's saved instructions could not be loaded. …" rather than showing the default text as if the author wrote none.
+- Whole-branch review fixes: the rename button keeps its Pencil and an ellipsis on long names; the timeline says "Select a step to see its output." until a step is selected; the approval card's output resets per approval step.
+- Step 2: the shared-hooks check lives at `apps/tldw-frontend/scripts/check-shared-hooks.mjs`, not `Helper_Scripts/ci/`.
+
+Step 2 gates, at c36496d119:
+- Editor and `Common/Workflow` tests: 98 files, 1001 passed, 0 "Maximum update depth".
+- `entry-shell-performance.test.ts`: 63 passed.
+- Type checks: UI 69 errors, all from before this work and none in the changed files; tldw-frontend 0.
+- eslint on the changed files: clean.
+- `run_local_ci.py --fast --base origin/dev --no-pytest`: passed.
+- `check-shared-hooks`: 0 failures.
+- After the fix wave, at b2dbbc19d0: the editor tests passed (98 files, 1003 passed), the type check still had 69 errors with none in the changed files, and lint was clean.
+
+Step 3: the backend ran from #5842's head (d1f578e24c) on 127.0.0.1:18800 in single-user mode.
+- `workflow-editor.spec.ts`: 9/9 passed, both before and after the fix wave.
+- Stage 4 axe check of the Workflow Editor: 1/1 passed, both before and after.
+
+Step 4: live checks in headless Chrome against that backend, with the server config stored the way the e2e helper stores it.
+- **Rename button.** Its accessible name is `Rename workflow "Untitled Workflow"` and its title is "Rename". With a 66-character name the button stays 180 px wide, the Pencil stays inside it, and the name ends in an ellipsis.
+- **Save tooltip.** It reads "No unsaved changes" on a fresh load, "Save (Ctrl/Cmd+S)" after an edit, and "Connect to the tldw server to save" when the editor is not configured.
+- **Approval card.** It shows the saved instructions "Check that the greeting uses the right name." and, under `Output of "Greet"`, the log output with "Hello Ada".
+- **Step outputs.** Selecting "Greet" in the timeline sets `aria-current` and shows `Output of "Greet"` with "Hello Ada". "Done" shows its own output. Clicking the node keeps the selection, and the Run panel still shows that output.
+- **Elapsed time.** It held at 0:03 across 16 samples taken after Approve, then the run completed and "Result" appeared.
+- **Missing provider key.** An `llm` step for OpenAI with no key failed with "The provider rejected the credential while listing its models.". The panel showed the fix text and the "Open provider keys" link to `/settings/provider-keys`.
+- **Retry state.** The server's recommendation was `unsafe`. The panel showed "Retry isn't offered: the server says repeating this step isn't safe.", the chip "Not safe to retry", and no Retry button.
+- **Not configured** (server URL set, no API key):
+  - The notice "Not connected to the tldw server" shows the message followed by "Save and Run stay off until the editor connects.", with "Open server settings" linking to `/settings/tldw`.
+  - Save is disabled and its `aria-describedby` is `workflow-connection-notice`.
+  - Start run is disabled and its `aria-describedby` is `workflow-run-disabled-reason`, which reads "Connect to the tldw server to run workflows."
+- **Not checked live:** the "Connecting to the tldw server…" tooltip, which only shows for a moment during the connection.
+- **Test-setup note:** when the API key is only baked in through `NEXT_PUBLIC_X_API_KEY` and not stored, "Open saved" refuses with the scope-changed error. That comes from the shared request-scope check, which this work did not change.
