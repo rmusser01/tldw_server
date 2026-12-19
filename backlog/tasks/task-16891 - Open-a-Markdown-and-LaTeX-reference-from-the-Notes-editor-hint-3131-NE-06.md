@@ -1,5 +1,5 @@
 ---
-id: TASK-16801
+id: TASK-16891
 title: Open a Markdown and LaTeX reference from the Notes editor hint (#3131 NE-06)
 status: Done
 labels:
@@ -25,6 +25,7 @@ Give writers examples of lists, headings, links and math in Edit and Split witho
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. This adds contextual help to the existing Markdown editor under ADR-142 and does not change note storage, formatting, or the editor model.
 Both regression cases initially failed for the missing button. Chromium exposed portal focus timing and textarea overlap at 320px. Verified in apps/packages/ui with node_modules/.bin/vitest run --maxWorkers=1 NotesManagerPage.stage2.editor-modes NotesManagerPage.stage1.editor-reliability NotesManagerPage.stage40.advanced-editing-navigation NotesManagerPage.first-run-layout notes-editor-hints NotesManagerPage.stage23.responsive-layout NotesManagerPage.stage19.accessibility-skip-links (77 passed). In apps/tldw-frontend, TLDW_WEB_AUTOSTART=false TLDW_WEB_URL=http://localhost:18311 ./node_modules/.bin/playwright test e2e/smoke/notes-markdown-help.spec.ts --project=chromium --workers=1 --retries=0 --reporter=line --output=/private/tmp/3131help passed both 320px and 1440px with local notes fixtures. Shared hooks, strict TS, strict ratchet, WebUI typecheck and extension compile passed. No Python changes for Bandit.
+Renumbered to avoid a collision with #5893.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
