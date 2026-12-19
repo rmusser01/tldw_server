@@ -32,6 +32,7 @@ from .resolver import CodeGraphReferenceResolver, ResolutionResult
 # Guard against POSIX filesystems whose coarse kernel clocks advance only once per tick
 # (e.g. Linux CLOCK_REALTIME_COARSE at 1-10ms), so freshly written files hash once until aged.
 _RACY_STAT_MARGIN_NS = 100_000_000
+_TIMEOUT_STATUS = "index_timed_out_for_foreground"
 
 
 @dataclass(frozen=True)
@@ -160,6 +161,7 @@ class CodeGraphIndexer:
         max_files: int | None,
     ) -> IndexingResult:
         """Execute shared index or sync flow with size and wall-clock safeguards."""
+        deadline = self._monotonic() + self._settings.max_index_seconds
         repository.initialize()
         run_id = repository.record_index_run_start(workspace_key=workspace_key, mode=mode)
         counters = _empty_counters()
@@ -172,6 +174,7 @@ class CodeGraphIndexer:
                 languages=languages,
                 counters=counters,
                 max_files=limit,
+                deadline=deadline,
             )
             errors.extend(discovery.errors)
             if discovery.status is not None:
@@ -205,7 +208,6 @@ class CodeGraphIndexer:
                 candidate.relative_path for candidate in foundation_candidates
             }
             partial = bool(discovery.errors or discovery.unavailable_paths)
-            start = self._monotonic()
             status = "complete"
             cached = {} if force else repository.cached_extractions([c.relative_path for c in foundation_candidates])
             languages_present = {candidate.language_id for candidate in foundation_candidates}
@@ -215,8 +217,8 @@ class CodeGraphIndexer:
             }
 
             for candidate in foundation_candidates:
-                if self._monotonic() - start > self._settings.max_index_seconds:
-                    status = "index_timed_out_for_foreground"
+                if self._monotonic() >= deadline:
+                    status = _TIMEOUT_STATUS
                     break
                 extraction = ExtractionResult()
                 content_hash = ""
@@ -252,6 +254,9 @@ class CodeGraphIndexer:
                             preserve_existing=True,
                         )
                         continue
+                    if self._monotonic() >= deadline:
+                        status = _TIMEOUT_STATUS
+                        break
                     content_hash = content.content_hash
                     file_status = "binary" if content.is_binary else "indexed"
                 if previous and previous.status == file_status and previous.content_hash == content_hash:
@@ -297,8 +302,14 @@ class CodeGraphIndexer:
                 else:
                     counters["files_indexed"] += 1
 
+            # The final file may have consumed the remaining time. Defer pruning
+            # until a complete inventory can be processed within the budget.
+            if self._monotonic() >= deadline:
+                status = _TIMEOUT_STATUS
             if status == "complete" and not languages and not discovery.errors:
                 repository.delete_missing_files(discovered_paths)
+                if self._monotonic() >= deadline:
+                    status = _TIMEOUT_STATUS
 
             if status == "complete":
                 resolution_limit = _resolution_item_limit(
@@ -315,19 +326,21 @@ class CodeGraphIndexer:
                         source_file_paths=source_paths,
                         max_import_nodes=resolution_limit,
                         max_refs=resolution_limit,
-                        deadline_monotonic=start + self._settings.max_index_seconds,
+                        deadline_monotonic=deadline,
                         monotonic=self._monotonic,
                     )
-                    if not partial and not resolution.truncated:
-                        repository.finish_resolution(revision, scope)
+                if self._monotonic() >= deadline:
+                    status = _TIMEOUT_STATUS
+                elif partial:
+                    status = "partial"
+                elif not resolved and not resolution.truncated:
+                    repository.finish_resolution(revision, scope)
                 counters["cross_file_calls_resolved"] = resolution.resolved_calls
                 counters["cross_file_imports_resolved"] = resolution.resolved_imports
                 counters["stale_reference_resolutions_cleared"] = resolution.stale_resolutions_cleared
                 counters["cross_file_resolution_truncated"] = int(resolution.truncated)
                 counters["cross_file_import_nodes_scanned"] = resolution.import_nodes_scanned
                 counters["cross_file_references_scanned"] = resolution.references_scanned
-                if partial:
-                    status = "partial"
 
             repository.finish_index_run(
                 run_id,
@@ -354,6 +367,7 @@ class CodeGraphIndexer:
         languages: list[str] | tuple[str, ...] | None,
         counters: dict[str, int],
         max_files: int,
+        deadline: float,
     ) -> _DiscoveryResult:
         """Walk the workspace and collect supported-language candidate files."""
         root = workspace_root.expanduser().resolve(strict=False)
@@ -362,26 +376,54 @@ class CodeGraphIndexer:
         errors: list[str] = []
         unavailable_paths: set[str] = set()
         foundation_bytes = 0
-        started_at = self._monotonic()
+
+        def timeout() -> _DiscoveryResult:
+            return _DiscoveryResult(candidates=[], errors=errors, status=_TIMEOUT_STATUS)
 
         def record_error(path: Path, exc: OSError) -> None:
             counters["errors"] += 1
             errors.append(f"{path.relative_to(root)}: {exc.strerror or str(exc)}")
 
-        def on_walk_error(exc: OSError) -> None:
-            record_error(Path(exc.filename or root), exc)
+        # os.walk materializes a whole directory before yielding, so it cannot
+        # stop mid-scan. Preserve its sorted depth-first order without following
+        # directory symlinks.
+        pending = [root]
+        while pending:
+            if self._monotonic() >= deadline:
+                return timeout()
+            current_path = pending.pop()
+            dir_names: list[str] = []
+            file_names: list[str] = []
+            try:
+                if current_path.is_symlink():
+                    continue
+                with os.scandir(current_path) as entries:
+                    for entry in entries:
+                        if self._monotonic() >= deadline:
+                            return timeout()
+                        try:
+                            is_directory = entry.is_dir()
+                        except OSError as exc:
+                            record_error(current_path / entry.name, exc)
+                            continue
+                        if is_directory:
+                            if entry.name not in self._settings.exclude_dirs:
+                                dir_names.append(entry.name)
+                        else:
+                            file_names.append(entry.name)
+            except OSError as exc:
+                record_error(current_path, exc)
+                continue
 
-        for current_root, dir_names, file_names in os.walk(root, onerror=on_walk_error):
-            current_path = Path(current_root)
-            dir_names[:] = [
-                dirname
-                for dirname in sorted(dir_names)
-                if dirname not in self._settings.exclude_dirs
-            ]
-
+            if self._monotonic() >= deadline:
+                return timeout()
+            for name in sorted(dir_names, reverse=True):
+                if self._monotonic() >= deadline:
+                    return timeout()
+                pending.append(current_path / name)
             for file_name in sorted(file_names):
-                if self._monotonic() - started_at > self._settings.max_index_seconds:
-                    return _DiscoveryResult(candidates=list(candidates.values()), errors=errors, status="index_timed_out_for_foreground")
+                if self._monotonic() >= deadline:
+                    return timeout()
 
                 file_path = current_path / file_name
                 language = self._registry.language_for_path(file_path)
@@ -438,6 +480,8 @@ class CodeGraphIndexer:
                         return _DiscoveryResult(
                             candidates=list(candidates.values()), errors=errors, status="index_too_large_for_foreground"
                         )
+        if self._monotonic() >= deadline:
+            return timeout()
         return _DiscoveryResult(
             candidates=list(candidates.values()), unavailable_paths=unavailable_paths, errors=errors
         )
