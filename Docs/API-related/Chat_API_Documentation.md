@@ -123,6 +123,7 @@ Provider-specific extensions:
 
 Saved grammar resource notes:
 - Grammars are user-scoped and stored in the chat domain.
+- In library mode, omitting `grammar_id` returns HTTP 422. If the grammar is missing, archived, deleted or belongs to another user, the server returns HTTP 400 with `Invalid request.` before calling the provider. When retrying, the server reloads the saved grammar and returns the same error if it is no longer available.
 - Grammar records expose `validation_status` as `unchecked | valid | invalid`.
 - PATCH accepts `is_archived`, `validation_error`, and `last_validated_at`. Send `null` to clear a description, error, or validation timestamp. List archived grammars with `include_archived=true`.
 - To protect an edit against concurrent changes, include the version returned by GET. A stale edit receives HTTP 409. Fetch the current record before retrying.
