@@ -456,9 +456,8 @@ def _enroll_from_cli() -> None:
     """Provision only the home marker for an already initialized and pinned external ledger."""
     import argparse
 
-    from tldw_Server_API.app.core.Sync.v2.factory import sync_v2_storage_exists_for_user
-
     from .Sync_DB import SyncDatabase
+    from .sync_owner_storage import sync_v2_storage_exists_for_user
 
     parser = argparse.ArgumentParser(
         description="Enroll an existing Notes home with its separately provisioned ledger."

@@ -19,7 +19,7 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_link import (
     validate_notes_link_object_id,
     validate_notes_link_properties,
 )
-from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
+from tldw_Server_API.app.core.Utils.sync_wire.notes_moodboard_studio_contract import (
     canonical_json_bytes as canonical_moodboard_studio_json_bytes,
 )
 

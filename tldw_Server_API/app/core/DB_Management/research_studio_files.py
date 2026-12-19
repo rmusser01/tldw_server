@@ -7,9 +7,9 @@ import hashlib
 import json
 import time
 
-from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict
-from tldw_Server_API.app.core.Sync_Contracts.research_studio import MAX_ENTRIES, fingerprint, originals
-from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import (
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import BookmarkConflict
+from tldw_Server_API.app.core.Utils.sync_wire.research_studio import MAX_ENTRIES, fingerprint, originals
+from tldw_Server_API.app.core.Utils.sync_wire.research_studio_files import (
     CHUNK_BYTES,
     FILE_TYPES,
     MAX_FILE_BYTES,

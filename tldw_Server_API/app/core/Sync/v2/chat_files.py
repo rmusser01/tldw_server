@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 
-from tldw_Server_API.app.core.Sync_Contracts.chat_files import descriptors, validate_descriptors
+from tldw_Server_API.app.core.Sync_Contracts.chat_files import descriptors, validate_descriptors, validate_image
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import CHAT_FILES, selected_for_device
 
 from .errors import SyncStoreError
@@ -47,20 +47,6 @@ def _binding(dataset_id, user_id, message_id, descriptor):
         "size_bytes": descriptor["size_bytes"],
         "payload_hash": "sha256:" + descriptor["sha256"],
     }
-
-
-def validate_image(file: dict) -> None:
-    if file["mime_type"].startswith("image/"):
-        # Use the same decoder and image limits that normal saved history uses to render it.
-        from tldw_Server_API.app.core.Chat.saved_images import InvalidSavedImage, validate_saved_image
-        from tldw_Server_API.app.core.config import settings
-
-        try:
-            validate_saved_image(
-                file["data"], file["mime_type"], max_bytes=int(settings.get("MAX_MESSAGE_IMAGE_BYTES", 5 * 1024 * 1024))
-            )
-        except InvalidSavedImage as exc:
-            raise ValueError("Invalid saved Chat image") from exc
 
 
 def publish_files(service, dataset_id, owner_id, message_id, files):

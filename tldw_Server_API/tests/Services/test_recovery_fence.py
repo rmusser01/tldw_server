@@ -20,7 +20,7 @@ def _line(process):
 
 @pytest.fixture
 def fence(tmp_path, monkeypatch):
-    from tldw_Server_API.app.core import recovery_fence as gate
+    from tldw_Server_API.app.core.Utils import recovery_fence as gate
 
     root = tmp_path / "control"
     monkeypatch.setenv("TLDW_RECOVERY_DIR", str(root))
@@ -140,7 +140,7 @@ def test_fork_during_admission_does_not_hold_controller_lock(fence):
     cold(controller)
     release(gate, controller)
     code = """import os, sys
-from tldw_Server_API.app.core import recovery_fence as gate
+from tldw_Server_API.app.core.Utils import recovery_fence as gate
 with gate._locked(gate._root()):
     if os.fork():
         os._exit(0)
@@ -164,7 +164,7 @@ def test_interrupted_replacement_consumes_revision_and_stays_closed(fence):
     excluded = advance(controller, "excluded")
     code = """import os
 from pathlib import Path
-from tldw_Server_API.app.core import recovery_fence as gate
+from tldw_Server_API.app.core.Utils import recovery_fence as gate
 controller = gate.Controller(Path(os.environ["TLDW_RECOVERY_DIR"]))
 with controller.replacement(controller.state()["revision"]):
     print("replacing", flush=True)
@@ -189,7 +189,7 @@ with controller.replacement(controller.state()["revision"]):
 def test_real_consumer_death_and_new_generation(fence):
     gate, controller = fence
     cold(controller)
-    code = """from tldw_Server_API.app.core import recovery_fence as gate
+    code = """from tldw_Server_API.app.core.Utils import recovery_fence as gate
 print(gate.start_worker(), flush=True)
 input()
 print(gate.admitted(), flush=True)
@@ -403,7 +403,7 @@ def test_fork_cannot_keep_dead_worker_admitted(fence):
     gate, controller = fence
     cold(controller)
     code = """import os, sys
-from tldw_Server_API.app.core import recovery_fence as gate
+from tldw_Server_API.app.core.Utils import recovery_fence as gate
 print(gate.start_worker(), flush=True)
 input()
 if os.fork():
@@ -472,7 +472,7 @@ def test_surviving_peer_refuses_after_roster_loss(fence, tmp_path, monkeypatch):
     monkeypatch.setenv("TLDW_RECOVERY_DIR", str(controller.root))
     cold(controller)
     original = gate.start_worker()
-    code = """from tldw_Server_API.app.core import recovery_fence as gate
+    code = """from tldw_Server_API.app.core.Utils import recovery_fence as gate
 print(gate.start_worker(), flush=True)
 input()
 """

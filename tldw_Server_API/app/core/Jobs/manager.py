@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from loguru import logger
 
-from tldw_Server_API.app.core import recovery_fence
 from tldw_Server_API.app.core.config_sections.jobs import jobs_events_outbox_enabled, jobs_lease_max_seconds
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import (
     EmbeddingsDLQRecovery,
@@ -54,6 +53,7 @@ from tldw_Server_API.app.core.testing import (
 from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
+from tldw_Server_API.app.core.Utils import recovery_fence
 from tldw_Server_API.app.core.Utils.jobs_errors import JobPayloadDecryptionError
 
 from .audio_stages import AudioStageSuccessor

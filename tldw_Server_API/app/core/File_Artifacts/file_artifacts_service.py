@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 import aiofiles
 from loguru import logger
 
+from tldw_Server_API.app.core import get_storage_service
 from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError, StorageError
 from tldw_Server_API.app.core.config import get_config_value
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, FileExportRef
@@ -53,7 +54,6 @@ from tldw_Server_API.app.core.Storage.generated_file_helpers import (
     save_and_register_spreadsheet,
 )
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
-from tldw_Server_API.app.services.storage_quota_service import get_storage_service
 
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_MAX_ROWS = 5000

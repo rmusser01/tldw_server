@@ -85,6 +85,7 @@ _REQUIRED_CASES = {
         ("CI.test_outbound_inventory", "test_shipped_inventory_anchors_and_kokoro_identity"),
         ("lint.test_http_usage_guard", "test_outbound_http_goes_through_core_http_client"),
         ("CI.test_outbound_backend_smoke", "test_exact_numeric_and_static_names_never_hit_dns"),
+        ("CI.test_outbound_backend_smoke", "test_fixture_uses_production_guarded_websocket"),
         ("CI.test_outbound_backend_smoke", "test_app_configures_onnx_telemetry_before_native_imports[None-1]"),
         ("CI.test_outbound_check", "test_failed_scenario_is_valid_terminal_evidence"),
         ("Setup.test_install_manager_dependencies", "test_kokoro_package_install_argv_matches_reviewed_inventory[cpu-python-pip]"),

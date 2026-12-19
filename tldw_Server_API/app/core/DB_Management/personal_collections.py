@@ -8,14 +8,14 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4, uuid5
 
-from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import (
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
     BookmarkConflict,
     BookmarkEpochError,
     BookmarkSelectionError,
     check_collections_actor,
 )
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.Sync_Contracts.personal_collections import (
+from tldw_Server_API.app.core.Utils.sync_wire.personal_collections import (
     FEATURE,
     MAX_BYTES,
     fingerprint,

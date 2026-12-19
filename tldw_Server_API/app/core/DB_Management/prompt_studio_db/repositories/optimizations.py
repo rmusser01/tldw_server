@@ -258,7 +258,7 @@ class OptimizationsRepository:
                     return None
                 record = db._row_to_dict(cursor, row)
                 if updates.get("status") in ("cancelled", "failed") and record.get("holdout_snapshot"):
-                    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.comparison_scores import (
+                    from tldw_Server_API.app.core.DB_Management.prompt_studio_db.evaluation_evidence import (
                         held_out_report,
                     )
 
@@ -276,7 +276,7 @@ class OptimizationsRepository:
                         }.get(updates.get("error_message") or "", "execution_stopped")
                     snapshot = read_snapshot(db, optimization_id, record["uuid"], record["holdout_snapshot"])
                     if snapshot.get("protocol") == "studio_ablation_v1":
-                        from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_scores import (
+                        from tldw_Server_API.app.core.DB_Management.prompt_studio_db.ablation_scores import (
                             ablation_report,
                         )
 

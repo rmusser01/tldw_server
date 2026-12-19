@@ -49,11 +49,6 @@
     "params": 10,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.character_chat_sessions:character_chat_completion": {
-    "lines": 1097,
-    "params": 7,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.character_chat_sessions:create_chat_session": {
     "lines": 410,
     "params": 8,
@@ -388,11 +383,6 @@
     "lines": 714,
     "params": 21,
     "reason": "TASK-15721.2082 adds touch_existing=False to avoid synthetic duplicate-touch writes; TASK-15721.1259 accepts initial_version_uuid for idempotent connector replay"
-  },
-  "tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_repository:MediaSearchRepository.search": {
-    "lines": 324,
-    "params": 14,
-    "reason": null
   },
   "tldw_Server_API.app.core.DB_Management.media_db.runtime.email_graph_persistence_ops:upsert_email_message_graph": {
     "lines": 392,

@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 from uuid import UUID, uuid4
 
-from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
 from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange as parents
 from tldw_Server_API.app.core.DB_Management import research_studio_files as transfer
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import _WORKSPACE_ARTIFACT_JSON_FIELDS
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, InputError
-from tldw_Server_API.app.core.Sync_Contracts.research_studio import (
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import BookmarkConflict, BookmarkSelectionError
+from tldw_Server_API.app.core.Utils.sync_wire.research_studio import (
     FEATURE,
     MAX_BYTES,
     encoded,
@@ -21,11 +21,11 @@ from tldw_Server_API.app.core.Sync_Contracts.research_studio import (
     supports_history,
     validate_record,
 )
-from tldw_Server_API.app.core.Sync_Contracts.research_studio_deck import revise_deck
-from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import (
+from tldw_Server_API.app.core.Utils.sync_wire.research_studio_deck import revise_deck
+from tldw_Server_API.app.core.Utils.sync_wire.research_studio_files import (
     FEATURE as FILE_FEATURE,
 )
-from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import (
+from tldw_Server_API.app.core.Utils.sync_wire.research_studio_files import (
     FILE_TYPES,
     describe_file,
     describe_project,

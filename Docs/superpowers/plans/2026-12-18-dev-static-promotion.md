@@ -24,3 +24,12 @@ ADR required: no. The changes apply ADR-324 and ADR-325. The requester authorize
 - Register the async plugin explicitly in the isolated Notes workflow and match current dependency signatures. The Notes rerun passed 72 tests.
 - Shared lint checked 6,983 files with zero new failures. Full frontend typecheck passed after adding a missing-store assertion in the parity scenario.
 - Regenerate and review the frontend grant inventory on the promotion branch after dev lands. The prior approval covers only the previous inventory.
+
+## Service boundaries and CI diagnostics
+
+- Move pure wire helpers into core utilities and preserve the public Sync exports. Check both sides for runtime imports, including local imports. The database contract count dropped from 85 to 37. Runtime Sync imports remain zero. Only tighten existing limits.
+- Keep bookmark transactions in the storage owner. Bind lazy quota providers at startup. Audio Studio, VN and exports share the existing service and shutdown path. Sync still gets a fresh checker. The 133 startup and quota cases and 21 isolated production startup cases passed. The subprocess now uses the worktree's profile and MCP sources. The Reading rerun passed 33 cases. PostgreSQL and SQLite transaction tests cover ownership and rollback.
+- Verify public wire compatibility and the moved implementation. The focused moodboard and compatibility rerun passed 669 cases. Review confirmed the identity of 131 public exports.
+- Retain the real Jobs lease and await incident persistence. The Jobs and moderation rerun passed 90 cases. Chat and RAG passed 238 cases after comparing measured outputs to the fixtures.
+- Use the production guarded websocket entry point in the privacy fixture. The old class import failed before the server started. All 147 offline checks passed. Docker scenarios need the rebuilt image in CI.
+- Isolate Python bootstrap from the checkout, restrict cache writes to protected pushes, and use event-specific checkout commits. Workflow tests passed 358 cases. CATS passed 78 cases. Confirm the security scan on the new commit.

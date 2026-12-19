@@ -32,14 +32,13 @@ from loguru import logger
 from sqlglot import exp, parse_one
 from sqlglot.errors import ParseError
 
-from tldw_Server_API.app.core.Collections import reading_bookmark_exchange, reading_content_exchange
 from tldw_Server_API.app.core.Collections.utils import (
     build_highlight_context,
     find_highlight_span,
     hash_text_sha256,
 )
 from tldw_Server_API.app.core.config import load_comprehensive_config, settings
-from tldw_Server_API.app.core.DB_Management import personal_collections, reading_content_schema
+from tldw_Server_API.app.core.DB_Management import personal_collections, reading_bookmark_store, reading_content_schema
 from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
@@ -1747,7 +1746,7 @@ def _create_collection_content_tables(backend: DatabaseBackend) -> None:
     """Give new or existing PostgreSQL ledgers enforced owner policies before committing schema setup."""
     if backend.backend_type == BackendType.POSTGRESQL:
         schema = POSTGRES_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + _SECTION_AUDIO_DDL
-        schema += reading_bookmark_exchange.ledger_schema(postgres=True)
+        schema += reading_bookmark_store.ledger_schema(postgres=True)
         schema += personal_collections.schema(postgres=True)
         schema += reading_content_schema.ledger_schema(postgres=True) + "\n".join(
             build_quick_ingest_plan_rls_sql() + build_collections_owner_rls_sql()
@@ -1758,7 +1757,7 @@ def _create_collection_content_tables(backend: DatabaseBackend) -> None:
     else:
         backend.create_tables(
             SQLITE_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + _SECTION_AUDIO_DDL
-            + reading_bookmark_exchange.ledger_schema(postgres=False)
+            + reading_bookmark_store.ledger_schema(postgres=False)
             + personal_collections.schema(postgres=False)
             + reading_content_schema.ledger_schema(postgres=False)
         )
@@ -4172,8 +4171,8 @@ class CollectionsDatabase:
             has_previous_entry=previous is not None,
             connection=conn,
         )
-        reading_bookmark_exchange.capture_native(self, conn, previous, row)
-        reading_content_exchange.capture_kept_edit(self, conn, previous, row)
+        reading_bookmark_store.capture_native(self, conn, previous, row)
+        reading_bookmark_store.capture_kept_edit(self, conn, previous, row)
         return row
 
     def get_content_item_by_media_id(self, media_id: int) -> ContentItemRow:
@@ -5379,7 +5378,7 @@ class CollectionsDatabase:
             return data
 
         with (contextlib.nullcontext(connection) if connection is not None else self.transaction()) as conn:
-            reading_bookmark_exchange.writer_barrier(self, conn)
+            reading_bookmark_store.writer_barrier(self, conn)
             existing = lookup(conn)
             if existing is None:
                 data = values(None)
@@ -5618,7 +5617,7 @@ class CollectionsDatabase:
     ) -> ContentItemRow:
         """Update persisted content item fields and tags."""
         with (self.transaction() if connection is None else contextlib.nullcontext(connection)) as conn:
-            reading_bookmark_exchange.writer_barrier(self, conn)
+            reading_bookmark_store.writer_barrier(self, conn)
             existing = self._read_content_item(item_id, conn, for_update=True)
             if expected_item is not None and (
                 (existing.id, existing.user_id, existing.origin, existing.created_at, existing.canonical_url)
@@ -5675,14 +5674,14 @@ class CollectionsDatabase:
     def delete_content_item(self, item_id: int) -> None:
         """Hard-delete the owned item, its links and its highlights together."""
         with self.transaction() as connection:
-            reading_bookmark_exchange.writer_barrier(self, connection)
+            reading_bookmark_store.writer_barrier(self, connection)
             query = "SELECT id, title, summary, notes, metadata_json FROM content_items WHERE id = ? AND user_id = ?"
             if self.backend_type == BackendType.POSTGRESQL:
                 query += " FOR UPDATE"
             row = self.backend.execute(query, (item_id, self.user_id), connection=connection).first
             if not row:
                 raise KeyError("content_item_not_found")
-            reading_bookmark_exchange.retire_native(self, connection, item_id)
+            reading_bookmark_store.retire_native(self, connection, item_id)
             existing_tags = self._fetch_tags_for_item_ids([item_id], connection=connection).get(item_id, [])
             self.backend.execute("DELETE FROM content_item_tags WHERE item_id = ?", (item_id,), connection=connection)
             self.backend.execute(

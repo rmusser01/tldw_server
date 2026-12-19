@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ..Sync_Contracts.research_chat_citations import (
+from ..Utils.sync_wire.research_chat_citations import (
     check_payload as _check_payload,
 )
-from ..Sync_Contracts.research_chat_citations import (
+from ..Utils.sync_wire.research_chat_citations import (
     validate_citations as validate_citations,
 )
 
@@ -44,8 +44,8 @@ _KEY = "workspace_rag_sources_v1"
 
 def _links(db, conn, workspace_id: str) -> dict[int, tuple[str, str]]:
     """Use the locked native workspace revision already observed by the source owner."""
-    from ..Collections.reading_bookmark_exchange import BookmarkConflict
     from . import research_source_exchange as sources
+    from .reading_bookmark_store import BookmarkConflict
 
     owner = db.owner_user_id
     try:

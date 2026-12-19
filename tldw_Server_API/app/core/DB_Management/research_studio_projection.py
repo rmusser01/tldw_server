@@ -3,8 +3,8 @@
 from collections.abc import Callable
 from typing import Any
 
-from ..Sync_Contracts.research_studio import translate, validate_artifact, validate_record
-from ..Sync_Contracts.research_studio_files import FILE_TYPES, validate_file
+from ..Utils.sync_wire.research_studio import translate, validate_artifact, validate_record
+from ..Utils.sync_wire.research_studio_files import FILE_TYPES, validate_file
 from .research_chat_citations import _links
 from .research_source_exchange import _workspace
 from .research_studio_native import native_file as native_file

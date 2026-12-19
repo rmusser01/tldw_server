@@ -48,13 +48,13 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import _sqlite_readonly_uri
 from tldw_Server_API.app.core.exceptions import NotesTaskContractError
 from tldw_Server_API.app.core.Flashcards.asset_refs import sanitize_flashcard_text_for_search
-from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
-    canonical_json_bytes as moodboard_studio_canonical_json_bytes,
-)
 from tldw_Server_API.app.core.Sync_Contracts.notes_task_contract import (
     canonical_json_bytes,
     notes_task_object_hash,
     parse_notes_task_v1,
+)
+from tldw_Server_API.app.core.Utils.sync_wire.notes_moodboard_studio_contract import (
+    canonical_json_bytes as moodboard_studio_canonical_json_bytes,
 )
 
 if TYPE_CHECKING:

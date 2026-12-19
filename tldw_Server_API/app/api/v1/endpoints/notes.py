@@ -180,6 +180,17 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (  # Corrected
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
+    LEGACY_ATTACHMENT_META_SUFFIX as _NOTES_ATTACHMENT_META_SUFFIX,
+)
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
+    legacy_attachment_base_directory,
+    legacy_attachment_has_ambiguous_sidecar,
+    legacy_attachment_is_payload_name,
+    legacy_attachment_metadata_path,
+    legacy_attachment_note_directory,
+    safe_legacy_note_attachment_dirname,
+)
 from tldw_Server_API.app.core.exceptions import (
     NoteAttachmentPolicyError,
     NotesAttachmentMutationError,
@@ -198,17 +209,6 @@ from tldw_Server_API.app.core.Notes.attachment_policy import (
     validate_note_attachment_content_type,
     validate_note_attachment_original_file_name,
     validate_note_attachment_upload_content,
-)
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
-    LEGACY_ATTACHMENT_META_SUFFIX as _NOTES_ATTACHMENT_META_SUFFIX,
-)
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
-    legacy_attachment_base_directory,
-    legacy_attachment_has_ambiguous_sidecar,
-    legacy_attachment_is_payload_name,
-    legacy_attachment_metadata_path,
-    legacy_attachment_note_directory,
-    safe_legacy_note_attachment_dirname,
 )
 from tldw_Server_API.app.core.Notes.organization_capture import (
     compound_note_id,

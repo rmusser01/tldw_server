@@ -13,8 +13,10 @@ from typing import Any
 import anyio
 
 from ..exceptions import StoragePathValidationError
-from ..Slides.slides_db import SlidesDatabase, SlidesDatabaseError, decode_presentation_version_payload
-from ..Sync_Contracts.research_studio_deck import (
+from ..Sync_Contracts import native_sources
+from ..Utils.path_utils import safe_join
+from ..Utils.sync_wire import research_studio_files
+from ..Utils.sync_wire.research_studio_deck import (
     MAX_AUDIO_BYTES,
     MAX_IMAGE_BYTES,
     MAX_IMAGES_PER_SLIDE,
@@ -22,8 +24,6 @@ from ..Sync_Contracts.research_studio_deck import (
     canonical_mime,
     media_mime,
 )
-from ..Sync_Contracts.research_studio_files import FILE_TYPES, MAX_FILE_BYTES, describe_file
-from ..Utils.path_utils import safe_join
 from ..Utils.Utils import sanitize_filename
 from .backends.base import DatabaseError
 from .db_path_utils import DatabasePaths
@@ -49,16 +49,8 @@ def _read_bounded(owner: int, storage_path: str, limit: int, *, expected_size: i
 
 
 def _read(owner: int, storage_path: str, size: int) -> bytes:
-    _require(type(size) is int and 0 < size <= MAX_FILE_BYTES)
-    return _read_bounded(owner, storage_path, MAX_FILE_BYTES, expected_size=size)
-
-
-async def _storage_record(file_id: int) -> dict | None:
-    from ...services.storage_quota_service import get_storage_service
-
-    service = await get_storage_service()
-    repo = await service.get_generated_files_repo()
-    return await repo.get_file_by_id(file_id)
+    _require(type(size) is int and 0 < size <= research_studio_files.MAX_FILE_BYTES)
+    return _read_bounded(owner, storage_path, research_studio_files.MAX_FILE_BYTES, expected_size=size)
 
 
 def _export(row: dict) -> dict:
@@ -76,11 +68,12 @@ def _audio(owner: int, row: dict, client: dict) -> tuple[str, bytes, str, str | 
     _require(ref.get("sourceType") == "storage_file" and ref.get("format") == fmt)
     if fmt not in ("mp3", "wav", "opus", "aac", "flac", "ogg"):
         raise ValueError("Unsupported Studio file reference")
+    storage_record = native_sources().storage_record
     try:
         # FastAPI workers must use the event loop which owns the Storage pool.
-        saved = anyio.from_thread.run(_storage_record, ref["fileId"])
+        saved = anyio.from_thread.run(storage_record, ref["fileId"])
     except anyio.NoEventLoopError:
-        saved = anyio.run(_storage_record, ref["fileId"])
+        saved = anyio.run(storage_record, ref["fileId"])
     if not (
         saved
         and saved["id"] == ref["fileId"]
@@ -128,13 +121,7 @@ def _snapshot(owner: int, client: dict) -> dict:
         raise ValueError("Unsupported Studio file reference")
     path = DatabasePaths.get_slides_db_path(owner)
     _require(path.is_file() and not path.is_symlink())
-    db = SlidesDatabase(path, client_id=str(owner))
-    try:
-        _require(db.get_presentation_kind(key).content_kind == "structured_slides")
-        version = db.get_presentation_version(presentation_id=key, version=number)
-        snapshot = decode_presentation_version_payload(version.payload_json)
-    finally:
-        db.close_connection()
+    snapshot = native_sources().presentation_snapshot(owner, path, key, number)
     _require(
         snapshot["id"] == key
         and snapshot["version"] == number
@@ -154,7 +141,7 @@ def presentation_media(owner: int, client: dict) -> int | None:
         media = int(snapshot["source_ref"])
         _require(str(media) == snapshot["source_ref"] and media > 0)
         return media
-    except (KeyError, OSError, sqlite3.Error, SlidesDatabaseError) as exc:
+    except (KeyError, OSError, sqlite3.Error, research_studio_files.StudioSourceUnavailable) as exc:
         raise ValueError("Unavailable Studio presentation source") from exc
 
 
@@ -244,10 +231,8 @@ class _SlideMedia:
         source = entry.get("asset_ref")
         encoded = entry.get("data_b64")
         if source is not None:
-            from ..Slides.slides_assets import parse_slide_asset_ref
-
             _require(encoded is None)
-            _, output_id = parse_slide_asset_ref(source)
+            output_id = native_sources().output_id(source)
             _require(0 < output_id < 2**63 and source == f"output:{output_id}")
             if output_id not in self.outputs:
                 self.outputs[output_id] = self._load(output_id, kind)
@@ -288,9 +273,7 @@ class _SlideMedia:
 
 
 def _slides(owner: int, client: dict) -> tuple[str, bytes, str, None]:
-    from ..Slides.slides_export import export_presentation_json
-    from ..Slides.visual_style_generation import slide_body_with_visuals, visual_blocks
-
+    sources = native_sources()
     snapshot = _snapshot(owner, client)
     slides = json.loads(snapshot["slides"])
     _require(isinstance(slides, list) and slides)
@@ -307,7 +290,7 @@ def _slides(owner: int, client: dict) -> tuple[str, bytes, str, None]:
                 type(item["order"]) is int and isinstance(item["content"], str) and isinstance(item["layout"], str)
             )
             _require(all(v is None or isinstance(v, str) for v in (item["title"], item["speaker_notes"])))
-            item["content"] = slide_body_with_visuals(item["content"], visual_blocks(metadata))
+            item["content"] = sources.slide_body(item["content"], metadata)
             if portable := media.metadata(metadata):
                 item["metadata"] = portable
             deck["slides"].append(item)
@@ -315,7 +298,7 @@ def _slides(owner: int, client: dict) -> tuple[str, bytes, str, None]:
         return "json", media.assets.encode(deck), "application/json", None
     for slide in deck["slides"]:
         slide.pop("metadata", None)
-    return "json", export_presentation_json(deck).encode("utf-8"), "application/json", None
+    return "json", sources.export_json(deck).encode("utf-8"), "application/json", None
 
 
 def native_file(db: Any, row: dict) -> tuple[dict, bytes] | None:
@@ -325,7 +308,7 @@ def native_file(db: Any, row: dict) -> tuple[dict, bytes] | None:
         kind = row["artifact_type"]
         version = row.get("version_metadata", {})
         _require(
-            kind in FILE_TYPES
+            kind in research_studio_files.FILE_TYPES
             and row.get("status") in ("completed", "complete")
             and row.get("owner_scope", "user") == "user"
             and row.get("owner_id") in (None, str(owner))
@@ -341,7 +324,7 @@ def native_file(db: Any, row: dict) -> tuple[dict, bytes] | None:
         else:
             fmt, data, mime, checksum = _output(owner, row)
         name = sanitize_filename(row["title"], max_total_length=60).lstrip(". ") or kind
-        descriptor = describe_file(kind, f"{name}.{fmt}", data)
+        descriptor = research_studio_files.describe_file(kind, f"{name}.{fmt}", data)
         _require(mime == descriptor["mime_type"] and (checksum is None or checksum == descriptor["sha256"]))
         return descriptor, data
     except (
@@ -351,7 +334,7 @@ def native_file(db: Any, row: dict) -> tuple[dict, bytes] | None:
         OSError,
         RuntimeError,
         sqlite3.Error,
-        SlidesDatabaseError,
+        research_studio_files.StudioSourceUnavailable,
         DatabaseError,
         StoragePathValidationError,
     ):
