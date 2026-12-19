@@ -77,7 +77,7 @@ class TestSystemOpsStoreIntegrity:
         corrupted = b'{"webhook_pending_events":[{"event_id":"durable"}]'
         store_path.write_bytes(corrupted)
 
-        with pytest.raises(ValueError, match="valid JSON"):
+        with pytest.raises(service.SystemOpsStoreUnavailable, match="System ops store unavailable"):
             service.update_maintenance_state(
                 enabled=True,
                 message="Scheduled maintenance",

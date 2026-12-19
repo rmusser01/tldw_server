@@ -131,6 +131,10 @@ def _public_exception_label(exc: Exception) -> str:
 
 def _raise_internal_admin_error(message: str, exc: Exception) -> None:
     """Raise a generic 500 without reflecting backend exception details to clients."""
+    from tldw_Server_API.app.core.exceptions import SystemOpsStoreUnavailable
+
+    if isinstance(exc, SystemOpsStoreUnavailable):
+        raise exc
     logger.warning("{}: {}", message, exc.__class__.__name__)
     raise HTTPException(status_code=500, detail=message) from exc
 

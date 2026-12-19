@@ -21,6 +21,7 @@ from typing import Any, Literal
 import regex
 from loguru import logger
 
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import exclusive_file_lock
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Utils.Utils import get_database_dir
 
@@ -98,8 +99,6 @@ _LOG_FILE_COMPACT_EVERY_WRITES = _DEFAULT_LOG_FILE_COMPACT_EVERY_WRITES
 _LOG_FILE_ENABLED = True
 _LOG_FILE_PATH = Path(get_database_dir()) / "system_logs.jsonl"
 _LOG_FILE_LOCK_TIMEOUT = 5.0
-_LOG_FILE_LOCK_POLL_INTERVAL = 0.05
-_LOG_FILE_STALE_LOCK_MIN_SECONDS = 1.0
 _LOG_FILE_QUEUE_SIZE = _coerce_bounded_int(
     os.getenv("SYSTEM_LOG_FILE_QUEUE_SIZE"),
     default=_DEFAULT_LOG_FILE_QUEUE_SIZE,
@@ -139,13 +138,6 @@ _SENSITIVE_LOG_KEY_FRAGMENTS = (
     "apitoken",
     "idtoken",
 )
-
-try:
-    import fcntl  # type: ignore
-
-    _HAS_FCNTL = True
-except Exception:
-    _HAS_FCNTL = False
 
 _EXTRA_FIELDS = {
     "request_id",
@@ -318,54 +310,8 @@ def _log_file_lock(timeout: float | None = None) -> Iterator[None]:
     _init_log_file_settings()
     timeout_seconds = _LOG_FILE_LOCK_TIMEOUT if timeout is None else max(0.0, float(timeout))
     lock_path = _LOG_FILE_PATH.with_suffix(_LOG_FILE_PATH.suffix + ".lock")
-    lock_fd = None
-    try:
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        start_time = time.monotonic()
-        stale_after = max(timeout_seconds * 2, _LOG_FILE_STALE_LOCK_MIN_SECONDS)
-        if _HAS_FCNTL:
-            lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-            while True:
-                try:
-                    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except OSError:
-                    remaining = timeout_seconds - (time.monotonic() - start_time)
-                    if remaining <= 0:
-                        raise RuntimeError(
-                            f"Failed to acquire system log lock within {timeout_seconds}s"
-                        ) from None
-                    time.sleep(min(_LOG_FILE_LOCK_POLL_INTERVAL, remaining))
-        else:
-            while True:
-                try:
-                    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
-                    break
-                except FileExistsError:
-                    try:
-                        lock_stat = os.stat(lock_path)
-                        if time.time() - lock_stat.st_mtime > stale_after:
-                            os.unlink(lock_path)
-                            continue
-                    except (OSError, FileNotFoundError):
-                        pass
-                    remaining = timeout_seconds - (time.monotonic() - start_time)
-                    if remaining <= 0:
-                        raise RuntimeError(
-                            f"Failed to acquire system log lock within {timeout_seconds}s"
-                        ) from None
-                    time.sleep(min(_LOG_FILE_LOCK_POLL_INTERVAL, remaining))
+    with exclusive_file_lock(lock_path, timeout=timeout_seconds, label="system log"):
         yield
-    finally:
-        if lock_fd is not None:
-            if _HAS_FCNTL:
-                with suppress(Exception):
-                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
-            with suppress(Exception):
-                os.close(lock_fd)
-            if not _HAS_FCNTL:
-                with suppress(Exception):
-                    lock_path.unlink(missing_ok=True)
 
 
 def _coerce_timestamp(value: Any) -> datetime | None:

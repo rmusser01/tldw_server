@@ -1775,6 +1775,10 @@ class SecurityAlertFileError(Exception):
     """Raised when writing a security alert to a file sink fails."""
 
 
+class SystemOpsStoreUnavailable(RuntimeError):
+    """An admin state snapshot cannot be safely read or updated."""
+
+
 class StoragePathValidationError(Exception):
     """Base exception for storage path validation failures."""
 
