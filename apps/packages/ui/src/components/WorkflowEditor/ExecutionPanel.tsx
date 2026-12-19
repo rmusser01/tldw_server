@@ -405,7 +405,7 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
             {/* Data preview */}
             <div className="mt-2">
               <h4 className="text-xs font-medium">{pendingApproval.reviewLabel}</h4>
-              <RunOutput value={pendingApproval.dataToReview} truncated={pendingApproval.dataTruncated} />
+              <RunOutput key={pendingApproval.id} value={pendingApproval.dataToReview} truncated={pendingApproval.dataTruncated} />
             </div>
 
             <div className="flex items-center gap-2 mt-3">
@@ -437,6 +437,7 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
         {timelineItems.length > 0 ? (
           <>
             <Timeline items={timelineItems} />
+            {!selectedNode && <p className="mt-2 text-xs text-text-subtle">Select a step to see its output.</p>}
             {selectedNode && selectedState && (
               <div className="mt-2">
                 <h4 className="text-sm font-medium">Output of "{selectedNode.data.label}"</h4>

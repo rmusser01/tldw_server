@@ -68,6 +68,16 @@ describe("workflow editor server integration", () => {
     expect(await screen.findByRole("textbox", { name: "Workflow name" })).toBeInTheDocument()
   })
 
+  it("keeps the rename cue visible beside a long name", async () => {
+    const longName = "A very long workflow name ".repeat(3).trim()
+    useWorkflowEditorStore.setState({ workflowName: longName })
+    render(<WorkflowEditor validateInputs={validateInputs} />)
+    const rename = await screen.findByRole("button", { name: `Rename workflow "${longName}"` })
+    expect(rename.querySelector("svg")).not.toBeNull()
+    expect(within(rename).getByText(longName)).toHaveClass("truncate")
+    expect(rename).not.toHaveClass("truncate")
+  })
+
   it("links to server settings when the server is not configured and says why Save and Run are off", async () => {
     const notConfigured = "tldw server is not configured. Open Settings → tldw server and set the server URL and API key."
     io.loadOwner.mockRejectedValue(new Error(notConfigured))
@@ -201,6 +211,11 @@ describe("workflow editor server integration", () => {
     expect(await screen.findByText("0:07", undefined, { timeout: 5000 })).toBeInTheDocument()
   })
 
+  it("prefers the run's created time over its started time for elapsed time", async () => {
+    await startServerRun({ status: "succeeded", outputs: null, created_at: "2026-12-19T10:00:00Z", started_at: "2026-12-19T10:00:04Z", ended_at: "2026-12-19T10:00:07Z" }, timedSteps)
+    expect(await screen.findByText("0:07", undefined, { timeout: 5000 })).toBeInTheDocument()
+  })
+
   it("falls back to step times when the server sends no run times", async () => {
     await startServerRun({ status: "succeeded", outputs: null }, timedSteps)
     expect(await screen.findByText("0:01", undefined, { timeout: 5000 })).toBeInTheDocument()
@@ -214,7 +229,9 @@ describe("workflow editor server integration", () => {
     expect(await screen.findByRole("heading", { name: "Result" }, { timeout: 5000 })).toBeInTheDocument()
     expect(screen.getByText(/Clean: hello/)).toBeInTheDocument()
     const timelineButton = await screen.findByRole("button", { name: "Text Clean" }, { timeout: 5000 })
+    expect(screen.getByText("Select a step to see its output.")).toBeInTheDocument()
     fireEvent.click(timelineButton)
+    expect(screen.queryByText("Select a step to see its output.")).not.toBeInTheDocument()
     expect(await screen.findByRole("heading", { name: 'Output of "Text Clean"' })).toBeInTheDocument()
     expect(screen.getByText(/"text": "hello"/)).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Text Clean" })).toHaveAttribute("aria-current", "true")
@@ -322,7 +339,8 @@ describe("workflow editor server integration", () => {
 
     it("still offers Approve and Reject when the saved version cannot be read", async () => {
       await startApproval(bothSteps, () => { throw new Error("gone") })
-      expect(await screen.findByText(defaultText, undefined, { timeout: 5000 })).toBeInTheDocument()
+      expect(await screen.findByText("This step's saved instructions could not be loaded. Check the output below. Approve to let the run continue, or reject it.", undefined, { timeout: 5000 })).toBeInTheDocument()
+      expect(screen.queryByText(defaultText)).not.toBeInTheDocument()
       const approve = screen.getByRole("button", { name: /Approve/ })
       expect(approve).toBeEnabled()
       fireEvent.click(approve)
@@ -552,7 +570,6 @@ describe("workflow editor server integration", () => {
       expect(await screen.findByText("Loading run diagnostics...")).toBeInTheDocument()
       expect(screen.queryByText(/Retry isn't offered/)).not.toBeInTheDocument()
       expect(screen.queryByRole("button", { name: "Retry failed step" })).not.toBeInTheDocument()
-      await waitFor(() => expect(typeof fail).toBe("function"))
       act(() => fail())
       expect(await screen.findByText("Diagnostics unavailable")).toBeInTheDocument()
       expect(screen.queryByText(/Retry isn't offered/)).not.toBeInTheDocument()

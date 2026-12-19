@@ -7,6 +7,7 @@ import type { SavedWorkflowDefinition, SavedWorkflowSummary, ServerWorkflowRun, 
 
 const terminal = (status: ServerWorkflowRun["status"]) => ["succeeded", "failed", "cancelled"].includes(status)
 const timestamp = (value: unknown): number | undefined => typeof value === "string" && Number.isFinite(Date.parse(value)) ? Date.parse(value) : undefined
+export const UNREADABLE_APPROVAL_INSTRUCTIONS = "This step's saved instructions could not be loaded. Check the output below. Approve to let the run continue, or reject it."
 export const DEFAULT_APPROVAL_INSTRUCTIONS = "Check the output below. Approve to let the run continue, or reject it."
 const message = (error: unknown) => error instanceof Error ? error.message : "Workflow request failed."
 
@@ -59,7 +60,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
   const operationController = useRef<AbortController | null>(null)
   const runBinding = useRef<{ id: string; view: number; workflowId: number; version: number; owner: ServicePromptSnapshot } | null>(null)
   const refreshRef = useRef<(binding: NonNullable<typeof runBinding.current>) => Promise<void>>(async () => {})
-  const savedVersion = useRef<{ runId: string; definition: SavedWorkflowDefinition | null } | null>(null)
+  const savedVersion = useRef<{ runId: string; definition: SavedWorkflowDefinition | null; failed?: boolean } | null>(null)
   const lastEndedAt = useRef<string | null>(null)
   /** After a retry POST the server can still answer with the old failure; skip it until `until`. */
   const retryWatch = useRef<{ runId: string; endedAt: string | null; until: number } | null>(null)
@@ -202,11 +203,12 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
         }
         retryWatch.current = null
         let definition: SavedWorkflowDefinition | null = null
+        let definitionFailed = false
         if (run.status === "waiting_human" || run.status === "waiting_approval") {
-          definition = await runDefinition(binding, binding.workflowId)
+          ;({ definition, failed: definitionFailed } = await runDefinition(binding))
           if (!currentRun(binding)) return
         }
-        project(run, steps, definition)
+        project(run, steps, definition, definitionFailed)
         if (run.status === "failed") await inspect(binding)
         if (!terminal(run.status) && currentRun(binding)) pollTimer.current = setTimeout(() => void refresh(binding), 1500)
       } catch (failure) {
@@ -221,16 +223,20 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
   }
   refreshRef.current = refresh
 
-  /** The saved version this run executes, read once per run; a failed read is kept as null so polling never retries it. */
-  const runDefinition = async (binding: NonNullable<typeof runBinding.current>, workflowId: number): Promise<SavedWorkflowDefinition | null> => {
-    if (savedVersion.current?.runId === binding.id) return savedVersion.current.definition
+  /** The saved version this run executes, read once per run; a failed read is cached with `failed` so polling never retries it. */
+  const runDefinition = async (binding: NonNullable<typeof runBinding.current>): Promise<{ definition: SavedWorkflowDefinition | null; failed: boolean }> => {
+    if (savedVersion.current?.runId === binding.id) return { definition: savedVersion.current.definition, failed: savedVersion.current.failed === true }
     let definition: SavedWorkflowDefinition | null = null
-    try { definition = await getWorkflowDefinition(workflowId, requestOptions(binding.owner)) } catch { /* the card falls back to the default text */ }
-    if (currentRun(binding)) savedVersion.current = { runId: binding.id, definition }
-    return definition
+    let failed = false
+    try { definition = await getWorkflowDefinition(binding.workflowId, requestOptions(binding.owner)) } catch (failure) {
+      failed = true
+      console.debug("Workflow editor: could not read the run's saved version", failure)
+    }
+    if (currentRun(binding)) savedVersion.current = { runId: binding.id, definition, failed }
+    return { definition, failed }
   }
 
-  const project = (run: ServerWorkflowRun, steps: WorkflowRunStepSummary[] = [], definition: SavedWorkflowDefinition | null = null) => {
+  const project = (run: ServerWorkflowRun, steps: WorkflowRunStepSummary[] = [], definition: SavedWorkflowDefinition | null = null, definitionFailed = false) => {
     const previous = useWorkflowEditorStore.getState()
     const nodeStates: Record<string, StepExecutionState> = {}
     for (const step of steps) {
@@ -247,7 +253,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
       const label = (id: string, name?: string | null) => previous.nodes.find((node) => node.id === id)?.data.label || name || id
       return {
         id: waiting.step_id, nodeId: waiting.step_id, nodeName: waiting.name || waiting.step_id,
-        promptMessage: typeof instructions === "string" && instructions.trim() ? instructions.trim() : DEFAULT_APPROVAL_INSTRUCTIONS,
+        promptMessage: definitionFailed ? UNREADABLE_APPROVAL_INSTRUCTIONS : typeof instructions === "string" && instructions.trim() ? instructions.trim() : DEFAULT_APPROVAL_INSTRUCTIONS,
         dataToReview: reviewed ? reviewed.outputs : run.inputs,
         dataTruncated: reviewed ? reviewed.outputs_truncated === true : false,
         reviewLabel: reviewed ? `Output of "${label(reviewed.step_id, reviewed.name)}"` : "Run inputs",

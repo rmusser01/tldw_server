@@ -39,13 +39,13 @@ export const RunOutput = ({
     <div>
       <pre className="mt-2 whitespace-pre-wrap break-words rounded border border-border p-2 text-xs">{shown}</pre>
       {long && (
-        <Button expanded={expanded} count={text.length} onToggle={() => setExpanded((open) => !open)} />
+        <ToggleButton expanded={expanded} count={text.length} onToggle={() => setExpanded((open) => !open)} />
       )}
     </div>
   )
 }
 
-const Button = ({ expanded, count, onToggle }: { expanded: boolean; count: number; onToggle: () => void }) => (
+const ToggleButton = ({ expanded, count, onToggle }: { expanded: boolean; count: number; onToggle: () => void }) => (
   <button type="button" aria-expanded={expanded} onClick={onToggle} className="mt-1 text-xs text-primary underline">
     {expanded ? "Show less" : `Show all (${count} characters)`}
   </button>

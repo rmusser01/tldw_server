@@ -390,10 +390,10 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
               }}
               aria-label={`Rename workflow "${workflowName}"`}
               title="Rename"
-              className="flex items-center gap-1 text-sm font-medium text-text hover:text-primary truncate max-w-[180px]"
+              className="flex items-center gap-1 min-w-0 max-w-[180px] text-sm font-medium text-text hover:text-primary"
             >
-              {workflowName}
-              <Pencil className="w-3 h-3" aria-hidden="true" />
+              <span className="truncate">{workflowName}</span>
+              <Pencil className="w-3 h-3 shrink-0" aria-hidden="true" />
             </button>
           )}
           {hasUnsavedChanges && (
@@ -549,19 +549,19 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
         >
           {/* antd's Tooltip replaces its child's aria-describedby, so the Button sits in a span. */}
           <span className="inline-flex">
-          <Button
-            ref={saveButton}
-            aria-describedby={api.connectionError ? "workflow-connection-notice" : undefined}
-            aria-keyshortcuts="Control+S Meta+S"
-            type="primary"
-            size="small"
-            icon={<Save className="w-4 h-4" />}
-            onClick={handleSave}
-            disabled={!hasUnsavedChanges || !api.ready || api.pending}
-            loading={api.pending}
-          >
-            Save
-          </Button>
+            <Button
+              ref={saveButton}
+              aria-describedby={api.connectionError ? "workflow-connection-notice" : undefined}
+              aria-keyshortcuts="Control+S Meta+S"
+              type="primary"
+              size="small"
+              icon={<Save className="w-4 h-4" />}
+              onClick={handleSave}
+              disabled={!hasUnsavedChanges || !api.ready || api.pending}
+              loading={api.pending}
+            >
+              Save
+            </Button>
           </span>
         </Tooltip>
 

@@ -3,7 +3,8 @@ export interface FailureFix { text: string; linkLabel: string; to: string }
 
 // ponytail: matches the server's message text (a rejected or missing provider key) until the server
 // reports a reason code for credential failures (follow-up task); then switch to the code.
-// "provider ... credential" and "api key" keep SMTP or webhook credential errors out.
+// Ceiling: "provider ... credential" keeps SMTP or webhook credential errors out, but the "api key"
+// branch can also match non-model "API key" errors until the server sends a credential reason code.
 const PROVIDER_KEY = /provider\b.*\bcredential|api[ _-]?key/i
 
 export const knownFailureFix = (...messages: Array<string | null | undefined>): FailureFix | null =>
