@@ -100,7 +100,8 @@ Error responses keep the same envelope and set `status=error` plus an error-rele
 
 ## Files Managed
 
-- `.env`: created with mode 0600; idempotent merge updates with de-duplication and timestamped backups.
+- The wizard creates `.env` and its timestamped backups with mode 0600. It merges duplicate entries and preserves unrelated keys and comments.
+- Concurrent wizard writers use an empty lock file alongside the target, such as `.env.lock`. Leave it in place. The operating system releases the lock on close or process exit. The lock covers credential generation, backup and atomic replacement. Other editors must cooperate with the lock to avoid overwriting changes. Dry runs create no lock, target or backup.
 - `.gitignore`: ensures `.env`, `.env.local`, and `wizard.log` entries.
 - `wizard.log`: optional local troubleshooting log (future step); must be redacted and gitignored.
 
