@@ -36,6 +36,9 @@ Their reviews produced follow-ups:
 - notes on .14, .18 and .21.
 Plan: Docs/superpowers/plans/2026-12-17-workflow-editor-ux-quick-wins.md.
 2026-12-18 update: the owner folded #5866 and #5874 into #5861, because the arm-order dev queue is about a week deep. All six quick wins land in #5861.
+2026-12-18 backend batch:
+- .5 and .20 are Done, and .19's server half is done. All land in #5842, folded in with TASK-13950.202 and TASK-13920.
+- Plan: Docs/superpowers/plans/2026-12-18-workflows-backend-batch.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
