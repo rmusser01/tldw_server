@@ -2399,8 +2399,8 @@ class CharactersRAGDB:
                     Defaults to False.
             script: If True, executes the query string as an SQL script using `executescript`.
                     `params` are ignored if `script` is True. Defaults to False.
-            log_params: Whether debug logs may include bounded parameter values.
-                    Sensitive query paths set this to False. Defaults to True.
+            log_params: Whether to log the parameter count. SQL text, parameter
+                    names and values are never included in the debug event.
             log_errors: Whether driver errors may be logged verbatim. Sensitive
                     source reads set this to False. Defaults to True.
             read_only: Opt in a known side-effect-free read to completing its own
@@ -2428,12 +2428,14 @@ class CharactersRAGDB:
                 # Own only this new read; never settle an existing caller's work.
                 read_scope = backend.transaction(connection=raw_conn)
         try:
+            parameter_count: int | str = "[redacted]"
+            if log_params:
+                parameter_count = 0 if script or params is None else len(params)
             logger.debug(
-                'Executing SQL (script={}, backend={}): {}... Params: {}...',
+                "Executing SQL (script={}, backend={}, parameter_count={})",
                 script,
                 self.backend_type.value,
-                query[:300],
-                str(params)[:200] if log_params else "[redacted]",
+                parameter_count,
             )
 
             with read_scope:
@@ -2477,7 +2479,7 @@ class CharactersRAGDB:
             if not log_errors:
                 logger.warning("Redacted SQLite integrity failure ({})", type(e).__name__)
                 raise CharactersRAGDBError("Database constraint violation.") from None
-            logger.warning(f"Integrity constraint violation: {query[:300]}... Error: {e}")
+            logger.warning("SQLite integrity failure ({})", type(e).__name__)
             # Distinguish unique constraint from other integrity errors if possible
             if "unique constraint failed" in str(e).lower():
                 raise ConflictError(message=f"Unique constraint violation: {e}") from e
@@ -2487,7 +2489,7 @@ class CharactersRAGDB:
             if not log_errors:
                 logger.error("Redacted SQLite query failure ({})", type(e).__name__)
                 raise CharactersRAGDBError("Query execution failed.") from None
-            logger.error(f"Query execution failed: {query[:300]}... Error: {e}", exc_info=True)
+            logger.error("SQLite query failure ({})", type(e).__name__)
             raise CharactersRAGDBError(f"Query execution failed: {e}") from e  # noqa: TRY003
         except BackendDatabaseError as exc:
             if not log_errors:
@@ -2599,9 +2601,8 @@ class CharactersRAGDB:
             return None
         try:
             logger.debug(
-                'Executing Many on backend {}: {}... with {} sets.',
+                "Executing SQL batch (backend={}, parameter_sets={})",
                 self.backend_type.value,
-                query[:150],
                 len(params_list),
             )
             prepared_query, prepared_params_list = self._prepare_backend_many_statement(query, params_list)
@@ -2625,12 +2626,12 @@ class CharactersRAGDB:
                     raise CharactersRAGDBError(f"Database commit failed: {exc}") from exc  # noqa: TRY003
             return cursor  # noqa: TRY300
         except sqlite3.IntegrityError as e:
-            logger.warning(f"Integrity constraint violation during batch: {query[:150]}... Error: {e}")
+            logger.warning("SQLite batch integrity failure ({})", type(e).__name__)
             if "unique constraint failed" in str(e).lower():
                 raise ConflictError(message=f"Unique constraint violation during batch: {e}") from e
             raise CharactersRAGDBError(f"Database constraint violation during batch: {e}") from e  # noqa: TRY003
         except sqlite3.Error as e:
-            logger.error(f"Execute Many failed: {query[:150]}... Error: {e}", exc_info=True)
+            logger.error("SQLite batch failure ({})", type(e).__name__)
             raise CharactersRAGDBError(f"Execute Many failed: {e}") from e  # noqa: TRY003
         except BackendDatabaseError as exc:
             msg = str(exc).lower()
