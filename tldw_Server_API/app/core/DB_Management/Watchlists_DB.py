@@ -185,6 +185,7 @@ _UNSCOPED_SOURCE_SQL = (
 )
 # Batch size for IN(...) lookups; 900 parameters stays below SQLite's 999 host-parameter limit.
 _SOURCE_TAG_BATCH_CHUNK = 900
+_ITEM_BATCH_CHUNK = 500
 _VALID_WATCHLIST_DOMAINS = {"cti_osint", "news", "sports", "culture", "creator", "general"}
 _VALID_WATCHLIST_STATUSES = {"active", "paused", "archived"}
 _VALID_WATCHLIST_PRIORITIES = {"low", "medium", "high", "critical"}
@@ -5369,7 +5370,7 @@ class WatchlistsDatabase:
                 summary["latest_matched_text"] = row.get("matched_text")
         return summaries
 
-    def _source_belongs_to_watchlist(self, *, watchlist_id: int, source_id: int) -> bool:
+    def _source_belongs_to_watchlist(self, *, watchlist_id: int, source_id: int, connection: Any = None) -> bool:
         row = self.backend.execute(
             """
             SELECT 1
@@ -5378,6 +5379,7 @@ class WatchlistsDatabase:
             WHERE ws.watchlist_id = ? AND ws.source_id = ? AND s.user_id = ?
             """,
             (int(watchlist_id), int(source_id), self.user_id),
+            connection=connection,
         ).first
         return bool(row)
 
@@ -5396,6 +5398,7 @@ class WatchlistsDatabase:
         *,
         watchlist_id: int,
         allow_smart_filter: bool = False,
+        connection: Any = None,
     ) -> dict[str, Any]:
         payload = dict(filters or {})
         normalized: dict[str, Any] = {}
@@ -5406,7 +5409,9 @@ class WatchlistsDatabase:
                 continue
             if key == "source_id":
                 source_id = int(value)
-                if not self._source_belongs_to_watchlist(watchlist_id=watchlist_id, source_id=source_id):
+                if not self._source_belongs_to_watchlist(
+                    watchlist_id=watchlist_id, source_id=source_id, connection=connection
+                ):
                     raise ValueError("source_not_in_watchlist")
                 normalized[key] = source_id
             elif key in {"run_id", "job_id", "alert_rule_id"}:
@@ -5900,62 +5905,22 @@ class WatchlistsDatabase:
         offset: int = 0,
     ) -> tuple[list[ScrapedItemRow], int]:
         sort_mode = self._validate_item_sort(sort)
-        where = ["sj.user_id = ?"]
-        params: list[Any] = [self.user_id]
-        if run_id is not None:
-            where.append("si.run_id = ?")
-            params.append(run_id)
-        if job_id is not None:
-            where.append("si.job_id = ?")
-            params.append(job_id)
-        if source_id is not None:
-            where.append("si.source_id = ?")
-            params.append(source_id)
-        if watchlist_id is not None:
-            where.append("sj.watchlist_id = ?")
-            params.append(int(watchlist_id))
-        if status:
-            where.append("si.status = ?")
-            params.append(status)
-        if reviewed is not None:
-            where.append("si.reviewed = ?")
-            params.append(1 if reviewed else 0)
-        if queued_for_briefing is not None:
-            where.append("si.queued_for_briefing = ?")
-            params.append(1 if queued_for_briefing else 0)
-        if since:
-            where.append("si.created_at >= ?")
-            params.append(since)
-        if until:
-            where.append("si.created_at <= ?")
-            params.append(until)
-        if search:
-            like = f"%{_escape_like_literal(str(search))}%"
-            where.append(
-                "("
-                "si.title LIKE ? ESCAPE '\\' OR "
-                "si.summary LIKE ? ESCAPE '\\' OR "
-                "si.content LIKE ? ESCAPE '\\'"
-                ")"
-            )
-            params.extend([like, like, like])
-        alert_filters_requested = alert_status is not None or alert_severity is not None or alert_rule_id is not None
-        if has_alert is False and alert_filters_requested:
-            raise ValueError("alert_filters_conflict_with_has_alert_false")
-        if has_alert is not None or alert_filters_requested:
-            alert_clause, alert_params = self._build_item_alert_exists_clause(
-                alert_status=alert_status,
-                alert_severity=alert_severity,
-                alert_rule_id=alert_rule_id,
-            )
-            where.append(alert_clause if has_alert is not False else f"NOT {alert_clause}")
-            params.extend(alert_params)
-        if run_id is None and job_id is None:
-            if not queued_for_briefing and has_alert is None and not alert_filters_requested:
-                where.append(f"NOT {self._repeated_item_clause()}")
-            if reviewed is False and not status:
-                where.append("si.status <> 'filtered'")
-        where_sql = " AND ".join(where)
+        where_sql, params, _ = self._item_filters(
+            run_id=run_id,
+            job_id=job_id,
+            source_id=source_id,
+            status=status,
+            reviewed=reviewed,
+            queued_for_briefing=queued_for_briefing,
+            search=search,
+            since=since,
+            until=until,
+            watchlist_id=watchlist_id,
+            has_alert=has_alert,
+            alert_status=alert_status,
+            alert_severity=alert_severity,
+            alert_rule_id=alert_rule_id,
+        )
         order_sql = self._item_order_sql(sort_mode)
         total = int(
             self.backend.execute(
@@ -5989,6 +5954,81 @@ class WatchlistsDatabase:
     # ------------------------
     # Content alert rules and alerts
     # ------------------------
+    def _item_filters(
+        self,
+        *,
+        run_id: int | None = None,
+        job_id: int | None = None,
+        source_id: int | None = None,
+        status: str | None = None,
+        reviewed: bool | None = None,
+        queued_for_briefing: bool | None = None,
+        search: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        watchlist_id: int | None = None,
+        has_alert: bool | None = None,
+        alert_status: str | None = None,
+        alert_severity: str | None = None,
+        alert_rule_id: int | None = None,
+        smart_counts: bool = False,
+    ) -> tuple[str, list[Any], bool]:
+        """Build one literal filter for pages, triage and smart counts."""
+        where = ["sj.user_id = ?"]
+        params: list[Any] = [self.user_id]
+        if run_id is not None:
+            where.append("si.run_id = ?")
+            params.append(run_id)
+        if job_id is not None:
+            where.append("si.job_id = ?")
+            params.append(job_id)
+        if source_id is not None:
+            where.append("si.source_id = ?")
+            params.append(source_id)
+        if watchlist_id is not None:
+            where.append("sj.watchlist_id = ?")
+            params.append(int(watchlist_id))
+        if status:
+            where.append("si.status = ?")
+            params.append(status)
+        if reviewed is not None:
+            where.append("si.reviewed = ?")
+            params.append(1 if reviewed else 0)
+        if queued_for_briefing is not None:
+            where.append("si.queued_for_briefing = ?")
+            params.append(1 if queued_for_briefing else 0)
+        if since:
+            where.append("si.created_at >= ?")
+            params.append(since)
+        if until:
+            where.append("si.created_at <= ?")
+            params.append(until)
+        if search:
+            like = f"%{_escape_like_literal(str(search))}%"
+            where.append(
+                "(si.title LIKE ? ESCAPE '\\' OR si.summary LIKE ? ESCAPE '\\' OR si.content LIKE ? ESCAPE '\\')"
+            )
+            params.extend([like, like, like])
+        alert_filters_requested = alert_status is not None or alert_severity is not None or alert_rule_id is not None
+        if has_alert is False and alert_filters_requested:
+            raise ValueError("alert_filters_conflict_with_has_alert_false")
+        if has_alert is not None or alert_filters_requested:
+            alert_clause, alert_params = self._build_item_alert_exists_clause(
+                alert_status=alert_status,
+                alert_severity=alert_severity,
+                alert_rule_id=alert_rule_id,
+            )
+            where.append(alert_clause if has_alert is not False else f"NOT {alert_clause}")
+            params.extend(alert_params)
+        counts_articles = run_id is None and job_id is None and has_alert is None and not alert_filters_requested
+        # Smart counts retain repeats for the queue and mask them in the other totals.
+        if not smart_counts and run_id is None and job_id is None:
+            if counts_articles and not queued_for_briefing:
+                where.append(f"NOT {self._repeated_item_clause()}")
+            if reviewed is False and not status:
+                where.append("si.status <> 'filtered'")
+        return " AND ".join(where), params, counts_articles
+
     @staticmethod
     def _validate_content_alert_rule_kind(rule_kind: str) -> str:
         value = str(rule_kind or "").strip().lower()
@@ -6533,52 +6573,25 @@ class WatchlistsDatabase:
         queue_run_id: int | None = None,
         today_since: str | None = None,
     ) -> dict[str, int]:
-        where = ["sj.user_id = ?"]
-        params: list[Any] = [self.user_id]
-        if run_id is not None:
-            where.append("si.run_id = ?")
-            params.append(run_id)
-        if job_id is not None:
-            where.append("si.job_id = ?")
-            params.append(job_id)
-        if source_id is not None:
-            where.append("si.source_id = ?")
-            params.append(source_id)
-        if watchlist_id is not None:
-            where.append("sj.watchlist_id = ?")
-            params.append(int(watchlist_id))
-        if status:
-            where.append("si.status = ?")
-            params.append(status)
-        if since:
-            where.append("si.created_at >= ?")
-            params.append(since)
-        if until:
-            where.append("si.created_at <= ?")
-            params.append(until)
-        if search:
-            like = f"%{search}%"
-            where.append("(si.title LIKE ? OR si.summary LIKE ? OR si.content LIKE ?)")
-            params.extend([like, like, like])
-        alert_filters_requested = alert_status is not None or alert_severity is not None or alert_rule_id is not None
-        if has_alert is False and alert_filters_requested:
-            raise ValueError("alert_filters_conflict_with_has_alert_false")
-        if has_alert is not None or alert_filters_requested:
-            alert_clause, alert_params = self._build_item_alert_exists_clause(
-                alert_status=alert_status,
-                alert_severity=alert_severity,
-                alert_rule_id=alert_rule_id,
-            )
-            where.append(alert_clause if has_alert is not False else f"NOT {alert_clause}")
-            params.extend(alert_params)
-
+        where_sql, params, counts_articles = self._item_filters(
+            run_id=run_id,
+            job_id=job_id,
+            source_id=source_id,
+            status=status,
+            search=search,
+            since=since,
+            until=until,
+            watchlist_id=watchlist_id,
+            has_alert=has_alert,
+            alert_status=alert_status,
+            alert_severity=alert_severity,
+            alert_rule_id=alert_rule_id,
+            smart_counts=True,
+        )
         today_cutoff = today_since
         if not today_cutoff:
             utc_now = datetime.now(timezone.utc)
             today_cutoff = utc_now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-        where_sql = " AND ".join(where)
-        # A run or monitor counts every row it recorded.
-        counts_articles = run_id is None and job_id is None and has_alert is None and not alert_filters_requested
         repeated_sql = self._repeated_item_clause() if counts_articles else "1 = 0"
         # Articles left out by filters are not waiting to be read, unless the caller asks for them.
         filtered_readable = 0 if counts_articles and not status else 1
@@ -6614,14 +6627,15 @@ class WatchlistsDatabase:
             "queued": int((row or {}).get("queued_count") or 0),
         }
 
-    def get_items_by_ids(self, item_ids: list[int]) -> list[ScrapedItemRow]:
+    def get_items_by_ids(self, item_ids: list[int], *, include_content: bool = True) -> list[ScrapedItemRow]:
         if not item_ids:
             return []
+        content = "si.content" if include_content else "NULL AS content"
         placeholders = ",".join("?" for _ in item_ids)
         rows = self.backend.execute(
             """
             SELECT si.id, si.run_id, si.job_id, si.source_id, si.media_id, si.media_uuid, si.url, si.title,
-                   si.summary, si.content, si.published_at, si.tags_json, si.status, si.reviewed, si.queued_for_briefing, si.created_at
+                   si.summary, {content}, si.published_at, si.tags_json, si.status, si.reviewed, si.queued_for_briefing, si.created_at
             FROM scraped_items si
             JOIN scrape_jobs sj ON sj.id = si.job_id
             WHERE si.id IN ({placeholders}) AND sj.user_id = ?
@@ -6629,40 +6643,6 @@ class WatchlistsDatabase:
             tuple(item_ids + [self.user_id]),
         ).rows
         return [ScrapedItemRow(**r) for r in rows]
-
-    def _get_watchlist_items_by_ids(self, *, watchlist_id: int, item_ids: list[int]) -> list[ScrapedItemRow]:
-        if not item_ids:
-            return []
-        unique_ids = list(dict.fromkeys(int(item_id) for item_id in item_ids))
-        placeholders = ",".join("?" for _ in unique_ids)
-        rows = self.backend.execute(
-            """
-            SELECT si.id, si.run_id, si.job_id, si.source_id, si.media_id, si.media_uuid, si.url, si.title,
-                   si.summary, si.content, si.published_at, si.tags_json, si.status, si.reviewed, si.queued_for_briefing, si.created_at
-            FROM scraped_items si
-            JOIN scrape_jobs sj ON sj.id = si.job_id
-            WHERE si.id IN ({placeholders}) AND sj.user_id = ? AND sj.watchlist_id = ?
-            """.format_map(locals()),  # nosec B608
-            tuple(unique_ids + [self.user_id, int(watchlist_id)]),
-        ).rows
-        by_id = {int(row["id"]): ScrapedItemRow(**row) for row in rows}
-        return [by_id[item_id] for item_id in unique_ids if item_id in by_id]
-
-    @staticmethod
-    def _item_patch_changes(
-        row: ScrapedItemRow,
-        *,
-        reviewed: bool | None = None,
-        status: str | None = None,
-        queued_for_briefing: bool | None = None,
-    ) -> bool:
-        if reviewed is not None and bool(row.reviewed) != bool(reviewed):
-            return True
-        if status is not None and str(row.status) != str(status):
-            return True
-        if queued_for_briefing is not None and bool(row.queued_for_briefing) != bool(queued_for_briefing):
-            return True
-        return False
 
     def batch_update_items(
         self,
@@ -6675,74 +6655,90 @@ class WatchlistsDatabase:
         queued_for_briefing: bool | None = None,
         limit: int = 500,
     ) -> dict[str, Any]:
-        self.get_watchlist(int(watchlist_id))
+        """Lock and classify the capped set once, then write only changed rows."""
         if not item_ids and scope is None:
             raise ValueError("batch_update_scope_required")
         if item_ids and scope is not None:
             raise ValueError("batch_update_scope_ambiguous")
         if reviewed is None and status is None and queued_for_briefing is None:
             raise ValueError("batch_update_patch_required")
+        watchlist_id = int(watchlist_id)
         capped_limit = max(1, int(limit))
+        patch: dict[str, Any] = {}
+        if reviewed is not None:
+            patch["reviewed"] = int(reviewed)
+        if status is not None:
+            patch["status"] = status
+        if queued_for_briefing is not None:
+            patch["queued_for_briefing"] = int(queued_for_briefing)
+
         failed_ids: list[int] = []
-        capped = False
-
-        if item_ids is not None:
-            unique_ids = list(dict.fromkeys(int(item_id) for item_id in item_ids))
-            process_ids = unique_ids[:capped_limit]
-            capped = len(unique_ids) > capped_limit
-            rows = self._get_watchlist_items_by_ids(
-                watchlist_id=int(watchlist_id),
-                item_ids=process_ids,
-            )
-            found_ids = {int(row.id) for row in rows}
-            failed_ids = [item_id for item_id in process_ids if item_id not in found_ids]
-        else:
-            clean_scope = self._normalize_item_filter_payload(
-                scope,
-                watchlist_id=int(watchlist_id),
-                allow_smart_filter=False,
-            )
-            rows, _ = self.list_items(
-                run_id=clean_scope.get("run_id"),
-                job_id=clean_scope.get("job_id"),
-                source_id=clean_scope.get("source_id"),
-                status=clean_scope.get("status"),
-                reviewed=clean_scope.get("reviewed"),
-                queued_for_briefing=clean_scope.get("queued_for_briefing"),
-                search=clean_scope.get("search") or clean_scope.get("q"),
-                since=clean_scope.get("since"),
-                until=clean_scope.get("until"),
-                watchlist_id=int(watchlist_id),
-                has_alert=clean_scope.get("has_alert"),
-                alert_status=clean_scope.get("alert_status"),
-                alert_severity=clean_scope.get("alert_severity"),
-                alert_rule_id=clean_scope.get("alert_rule_id"),
-                limit=capped_limit + 1,
-                offset=0,
-            )
-            capped = len(rows) > capped_limit
-            rows = rows[:capped_limit]
-
         changed_ids: list[int] = []
         unchanged_ids: list[int] = []
-        matched_ids = [int(row.id) for row in rows]
-        for row in rows:
-            item_id = int(row.id)
-            if self._item_patch_changes(
-                row,
-                reviewed=reviewed,
-                status=status,
-                queued_for_briefing=queued_for_briefing,
-            ):
-                self.update_item_flags(
-                    item_id,
-                    reviewed=reviewed,
-                    status=status,
-                    queued_for_briefing=queued_for_briefing,
-                )
-                changed_ids.append(item_id)
+        with self.transaction() as conn:
+            # SQLite already holds a write transaction. Serialize batches per
+            # watchlist on PostgreSQL, then lock the item flags and job scope.
+            guard = "SELECT id FROM watchlists WHERE id = ? AND user_id = ? AND deleted_at IS NULL"
+            lock = ""
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                guard += " FOR UPDATE"
+                lock = " FOR UPDATE OF si FOR SHARE OF sj"
+            if not self.backend.execute(guard, (watchlist_id, self.user_id), connection=conn).first:
+                raise KeyError("watchlist_not_found")
+
+            select = (
+                "SELECT si.id, si.reviewed, si.status, si.queued_for_briefing "
+                "FROM scraped_items si JOIN scrape_jobs sj ON sj.id = si.job_id WHERE "
+            )
+            if item_ids is not None:
+                unique_ids = list(dict.fromkeys(int(item_id) for item_id in item_ids))
+                process_ids = unique_ids[:capped_limit]
+                capped = len(unique_ids) > capped_limit
+                by_id: dict[int, dict[str, Any]] = {}
+                for start in range(0, len(process_ids), _ITEM_BATCH_CHUNK):
+                    chunk = process_ids[start : start + _ITEM_BATCH_CHUNK]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = self.backend.execute(
+                        select + f"sj.user_id = ? AND sj.watchlist_id = ? AND si.id IN ({placeholders})" + lock,
+                        (self.user_id, watchlist_id, *chunk),
+                        connection=conn,
+                    ).rows
+                    by_id.update((int(row["id"]), row) for row in rows)
+                failed_ids = [item_id for item_id in process_ids if item_id not in by_id]
+                rows = [by_id[item_id] for item_id in process_ids if item_id in by_id]
             else:
-                unchanged_ids.append(item_id)
+                filters = self._normalize_item_filter_payload(scope, watchlist_id=watchlist_id, connection=conn)
+                q = filters.pop("q", None)
+                filters["search"] = filters.get("search") or q
+                where_sql, params, _ = self._item_filters(watchlist_id=watchlist_id, **filters)
+                order_sql = self._item_order_sql("created_desc")
+                rows = self.backend.execute(
+                    select + where_sql + f" ORDER BY {order_sql} LIMIT ?" + lock,
+                    (*params, capped_limit + 1),
+                    connection=conn,
+                ).rows
+                capped = len(rows) > capped_limit
+                rows = rows[:capped_limit]
+
+            matched_ids = [int(row["id"]) for row in rows]
+            for row in rows:
+                if any(row[key] != value for key, value in patch.items()):
+                    changed_ids.append(int(row["id"]))
+                else:
+                    unchanged_ids.append(int(row["id"]))
+
+            fields = ", ".join(f"{key} = ?" for key in patch)
+            for start in range(0, len(changed_ids), _ITEM_BATCH_CHUNK):
+                chunk = changed_ids[start : start + _ITEM_BATCH_CHUNK]
+                placeholders = ",".join("?" for _ in chunk)
+                updated = self.backend.execute(
+                    f"UPDATE scraped_items SET {fields} WHERE id IN ({placeholders}) "  # nosec B608
+                    "AND job_id IN (SELECT id FROM scrape_jobs WHERE user_id = ? AND watchlist_id = ?)",
+                    (*patch.values(), *chunk, self.user_id, watchlist_id),
+                    connection=conn,
+                )
+                if updated.rowcount != len(chunk):
+                    raise _DatabaseError("batch_update_item_count_mismatch")
 
         return {
             "matched": len(matched_ids),
