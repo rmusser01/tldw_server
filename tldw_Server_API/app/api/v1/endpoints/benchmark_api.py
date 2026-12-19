@@ -46,7 +46,7 @@ class BenchmarkInfoResponse(BaseModel):
 
 class BenchmarkRunRequest(BaseModel):
     """Request to run a benchmark."""
-    limit: Optional[int] = Field(None, description="Limit number of samples")
+    limit: Optional[int] = Field(None, ge=1, description="Limit number of samples")
     api_name: str = Field("openai", description="API to use for evaluation")
     api_key: Optional[str] = Field(None, description="API key if not in config")
     parallel: int = Field(4, ge=1, le=16, description="Number of parallel workers")
@@ -66,7 +66,8 @@ class BenchmarkSampleResponse(BaseModel):
     """Response with benchmark samples."""
     benchmark: str = Field(..., description="Benchmark name")
     samples: list[dict[str, Any]] = Field(..., description="Sample questions/items")
-    total_available: int = Field(..., description="Total samples in dataset")
+    total_available: int | None = Field(..., description="Exact count when the entire dataset fits on this page")
+    has_more: bool = Field(..., description="More samples follow the returned page")
 
 
 @router.get(
@@ -173,17 +174,13 @@ async def get_benchmark_samples(
                 detail=f"Benchmark '{benchmark_name}' not found"
             )
 
-        # Load limited samples
-        dataset = _benchmark_loaders.load_benchmark_dataset(benchmark_name, limit=limit)
-
-        # Get total count (load 1 more to check if there are more)
-        full_dataset = _benchmark_loaders.load_benchmark_dataset(benchmark_name, limit=limit + 1)
-        total_available = len(full_dataset) if len(full_dataset) <= limit else f"{limit}+"
-
+        page = await _benchmark_loaders.load_benchmark_dataset_async(benchmark_name, config=config, limit=limit + 1)
+        has_more = len(page) > limit
         return BenchmarkSampleResponse(
             benchmark=benchmark_name,
-            samples=dataset,
-            total_available=total_available if isinstance(total_available, int) else limit
+            samples=page[:limit],
+            total_available=None if has_more else len(page),
+            has_more=has_more,
         )
 
     except HTTPException:
@@ -226,7 +223,6 @@ async def run_benchmark(
     own_key = await enforce_llm_quota_on_own_key(getattr(current_user, "id", None), provider)
     try:
         identity = get_evaluation_identity(current_user)
-        evaluation_manager = _evaluation_manager.EvaluationManager(user_id=identity.user_scope)
         registry = _benchmark_registry.get_registry()
         config = registry.get(benchmark_name)
 
@@ -244,22 +240,16 @@ async def run_benchmark(
                 detail=f"Evaluator not implemented for benchmark type: {config.evaluation_type}"
             )
 
-        # Load dataset
-        dataset = _benchmark_loaders.load_benchmark_dataset(benchmark_name, limit=request.limit)
+        dataset = await _benchmark_loaders.load_benchmark_dataset_async(
+            benchmark_name, config=config, limit=request.limit, filter_categories=request.filter_categories
+        )
         if not dataset:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Failed to load dataset for benchmark '{benchmark_name}'"
+                detail=f"Failed to load dataset for benchmark '{benchmark_name}'",
             )
 
-        # Filter by categories if specified
-        if request.filter_categories:
-            dataset = [
-                item for item in dataset
-                if item.get("category") in request.filter_categories
-                or item.get("topic") in request.filter_categories
-            ]
-
+        evaluation_manager = _evaluation_manager.EvaluationManager(user_id=identity.user_scope, defer_storage=True)
         # Process items in batches
         results = []
         batch_size = request.parallel

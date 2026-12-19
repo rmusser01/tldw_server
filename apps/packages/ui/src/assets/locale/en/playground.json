@@ -1,4 +1,5 @@
 {
+  "chatToolsReadFailed": "Chat could not load this chat’s instructions and tool settings. Check them before sending. Changes won’t be saved until you reopen the chat.",
   "buddyReactions": {
     "title": "Buddy reactions",
     "lifetime": "Only for this chat until you leave or reload.",
@@ -891,6 +892,7 @@
       "advancedSettings": "Advanced model settings",
       "modelTools": "Model tools",
       "modelToolsCount": "{{count}} tools available",
+      "modelToolsChecking": "Checking for tools…",
       "modelToolsUnchecked": "Open the menu to check for tools",
       "modelToolsCharacter": "Character chats can't use model tools",
       "configureTools": "Configure tools",
@@ -905,7 +907,9 @@
       "sourcesOnly": "answers only from sources",
       "webSearchOn": "Searches the web before each answer",
       "off": "Off",
+      "loading": "Loading…",
       "webSearchSourcesOnly": "Can't search the web while answers come only from your sources",
+      "webSearchUnavailable": "This server doesn't offer web search",
       "character": "Character",
       "characterNone": "None",
       "characterSceneOn": "{{name}} · scene on",

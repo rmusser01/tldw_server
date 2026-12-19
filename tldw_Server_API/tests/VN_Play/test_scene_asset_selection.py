@@ -155,3 +155,20 @@ def test_runtime_keeps_seed_position_across_casting_directives(monkeypatch: pyte
     )
     assert updates["active_sprite_items"] == [_legacy_choice(rows, {}, f"scene:{i}") for i in (0, 2)]  # nosec B101
     assert [entry["reason"] for entry in warnings] == ["visual_identity_resolver_unavailable"]  # nosec B101
+
+
+def test_scene_index_respects_cast_members_across_repeated_directives() -> None:
+    """A preferred guest cannot replace the lead or bypass an explicit slot."""
+    lead = {"asset_type": "sprite", "member_key": "lead", "slot_key": "left"}
+    guest = {"asset_type": "sprite", "member_key": "guest", "slot_key": "right", "preferred": True}
+    invalid = {"asset_type": "sprite", "slot_key": "unknown"}
+    manifest = {"schema_version": "vn_asset_manifest.v2", "assets": {"sprites": [lead, guest, invalid]}}
+    directives = [
+        {"asset_type": "sprite"},
+        {"asset_type": "sprite", "member_key": "lead"},
+        {"slot_key": "right"},
+        {"slot_key": "right", "member_key": "lead"},
+        {"slot_key": "unknown"},
+    ]
+    results = assets.resolve_scene_directives(manifest, directives, seed="cast")
+    assert [result.item for result in results] == [None, lead, guest, None, None]

@@ -136,7 +136,6 @@ from tldw_Server_API.app.core.Sync.v2.errors import (
 )
 from tldw_Server_API.app.core.Sync.v2.factory import (
     default_sync_v2_registry,
-    sync_v2_storage_exists_for_user,
 )
 from tldw_Server_API.app.core.Sync.v2.models import (
     SyncDeviceBlobAckCreate,
@@ -187,13 +186,14 @@ def get_sync_v2_profile_service(
     """Build a profile service only when Sync v2 storage already exists."""
 
     user_id = _sync_user_id(user)
-    if not sync_v2_storage_exists_for_user(user_id):
+    service = _factory.existing_sync_v2_service_for_user(user_id)
+    if service is None:
         try:
             require_unconfigured_default(user_id)
         except LedgerUnavailable as exc:
             raise _safe_sync_v2_http_error(exc, user_id=user_id) from exc
         return None
-    return _factory.sync_v2_service_for_user(user_id)
+    return service
 
 
 install_reading_bookmarks(router, get_sync_v2_service, _sync_user_id)

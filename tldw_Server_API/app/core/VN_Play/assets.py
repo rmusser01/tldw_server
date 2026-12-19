@@ -63,6 +63,7 @@ class SceneAssetIndex:
 
     def __init__(self, manifest: Mapping[str, Any]) -> None:
         assets = manifest.get("assets")
+        self._cast_manifest = manifest.get("schema_version") == "vn_asset_manifest.v2"
         self._assets = assets if isinstance(assets, Mapping) else {}
         self._collections: dict[str, list[_Candidate]] = {}
         self._slots: dict[tuple[str, str], list[_Candidate]] = {}
@@ -94,12 +95,20 @@ class SceneAssetIndex:
                 rows = self._slots.get((key, slot), [])
             else:
                 rows = self._collections[key]
-            if not isinstance(requested, Mapping) or not requested:
-                yield from rows
-                continue
             for candidate in rows:
-                if _matches_labels(candidate.item, requested):
-                    yield candidate
+                item = candidate.item
+                if self._cast_manifest and item.get("asset_type") == "sprite":
+                    member = item.get("member_key")
+                    if member not in ("lead", "guest"):
+                        continue
+                    if "member_key" in directive:
+                        if directive["member_key"] != member:
+                            continue
+                    elif not isinstance(slot, str) or not slot:
+                        continue
+                if isinstance(requested, Mapping) and requested and not _matches_labels(item, requested):
+                    continue
+                yield candidate
 
 
 def resolve_visual_directive(

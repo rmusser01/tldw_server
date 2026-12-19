@@ -26,6 +26,27 @@ VN_Play implements visual novel runtime behavior: save slots, scripted and gener
 Each directive keeps its original position in the scene seed, even when an earlier
 directive was rejected. Equal ranks preserve manifest or alias traversal order.
 
+## Scripted visual and audio cues
+
+The script interpreter collects cues until a choice, generation boundary or end.
+Events keep their script order. The zero-based `directive.dialogue_index` counts
+the dialogue lines already emitted in that turn, including narrated lines. A cue
+at index zero plays before the first line. Cues do not require an extra advance.
+
+- `set_background` and `show_cg` replace the backdrop. A CG clears any previous
+  depth companion. `show_sprite` replaces the sprite in the specified slot and
+  preserves other slots. `hide_sprite` removes that slot, or all sprites when
+  omitted. `clear_visuals` clears the backdrop, depth and sprites.
+- `play_bgm` sets `current_scene.current_bgm` to the media reference and generated
+  file ID. `stop_bgm` clears it. `play_sfx` and `voice_cue` are one-shot events.
+  Clients can deduplicate by event ID. On restore, use the saved background
+  music state without replaying historical sound effects or voice cues.
+- Visual selections use the published manifest and require current approval of
+  the pinned item. Audio uses the same owner, deletion and MIME checks as
+  publication. Missing or denied assets leave the previous state intact.
+  Inspect `visual_directive_applied`, `audio_directive_applied` and the matching
+  `*_directive_rejected` events for results. Rejections also appear in warnings.
+
 ## Module Map
 
 - `service.py` - primary runtime orchestration service.
@@ -33,6 +54,7 @@ directive was rejected. Equal ranks preserve manifest or alias traversal order.
 - `adapters.py` - provider adapter protocols and implementations.
 - `parser.py` - VN script parsing helpers.
 - `script_runtime.py` - scripted scene runtime helpers.
+- `script_cues.py` - asset resolution for scripted cue events.
 - `state.py` - state derivation and persistence helpers.
 - `gates.py` - runtime gate evaluation.
 - `branch_navigation.py` - choice and branch navigation helpers.

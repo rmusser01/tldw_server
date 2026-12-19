@@ -37,6 +37,7 @@ from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import get_audit_service_
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole, User, get_request_user
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
+from tldw_Server_API.app.core.Sandbox import streams as sandbox_streams
 from tldw_Server_API.app.api.v1.schemas.sandbox_schemas import (
     ArtifactListResponse,
     CancelResponse,
@@ -103,7 +104,7 @@ from tldw_Server_API.app.core.Sandbox.service import (
     SandboxReconciliationRepairError,
     SandboxService,
 )
-from tldw_Server_API.app.core.Sandbox.streams import get_hub
+from tldw_Server_API.app.core.Sandbox.streams import RunStreamHub, get_hub
 from tldw_Server_API.app.core.Streaming.streams import WebSocketStream
 from tldw_Server_API.app.core.testing import (
     is_test_mode,
@@ -136,6 +137,17 @@ _SANDBOX_NONCRITICAL_EXCEPTIONS = (
 )
 
 
+def _invalid_artifact_path(path: str) -> bool:
+    """Validate both the original and decoded components before storage normalizes them."""
+    from urllib.parse import unquote
+
+    return any(
+        part in ("", ".", "..")
+        for candidate in (path, unquote(path))
+        for part in candidate.replace("\\", "/").split("/")
+    )
+
+
 class SandboxArtifactGuardRoute(APIRoute):
     """APIRoute that rejects unsafe artifact paths using raw ASGI path.
 
@@ -155,17 +167,8 @@ class SandboxArtifactGuardRoute(APIRoute):
                 if "/api/v1/sandbox/runs/" in path_raw and "/../" in path_raw:
                     return JSONResponse({"detail": "invalid_path"}, status_code=400)
                 if "/api/v1/sandbox/runs/" in path_raw and "/artifacts/" in path_raw:
-                    import posixpath as _pp
-                    from urllib.parse import unquote
-                    idx = path_raw.find("/artifacts/")
-                    tail = path_raw[idx + len("/artifacts/"):]
-                    tail_unquoted = unquote(tail)
-                    if (
-                        ".." in tail_unquoted.split("/")
-                        or tail_unquoted.startswith("/")
-                        or "//" in tail
-                        or _pp.normpath(tail_unquoted) != tail_unquoted
-                    ):
+                    tail = path_raw.partition("/artifacts/")[2]
+                    if _invalid_artifact_path(tail):
                         return JSONResponse({"detail": "invalid_path"}, status_code=400)
             except _SANDBOX_NONCRITICAL_EXCEPTIONS:
                 # Fail open on guard errors
@@ -212,6 +215,7 @@ def _status_reason_details(
 
 @router.on_event("startup")
 async def _sandbox_startup() -> None:
+    get_hub().start_redis_fanout()
     with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
         _sandbox_default.sandbox_service.start_background_tasks()
 
@@ -220,6 +224,9 @@ async def _sandbox_startup() -> None:
 async def _sandbox_shutdown() -> None:
     with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
         _sandbox_default.sandbox_service.shutdown()
+    hub = get_hub()
+    if hub.get_redis_status()["enabled"]:
+        await asyncio.to_thread(hub.stop_redis_fanout)
 
 _SANDBOX_WS_QUOTA_LOCK = threading.Lock()
 _SANDBOX_WS_ACTIVE_TOTAL = 0
@@ -550,48 +557,32 @@ async def get_runtimes(current_user: User = Depends(get_request_user)) -> Sandbo
     return SandboxRuntimesResponse(runtimes=info)  # type: ignore[arg-type]
 
 
+async def _sandbox_store_health() -> tuple[dict, dict]:
+    """Check the store used for dispatch, without creating another store on probe."""
+    active = _sandbox_default.sandbox_service._orch._store
+    timings = {}
+    try:
+        if active.mode != "memory":
+            started = time.perf_counter()
+            await asyncio.to_thread(active.check_health)
+            timings["store_ms"] = (time.perf_counter() - started) * 1000.0
+    except Exception as exc:  # noqa: BLE001 - drivers have distinct errors and may include secrets.
+        logger.warning("Sandbox store probe failed ({})", type(exc).__name__)
+        return {"mode": active.mode, "healthy": False, "code": "internal_error"}, timings
+    return {"mode": active.mode, "healthy": True}, timings
+
+
 @router.get("/health", summary="Sandbox health and readiness probe")
 async def sandbox_health(current_user: User = Depends(get_request_user)) -> dict:
     """Report sandbox store and Redis fan-out health.
 
-    - Store: reports effective `store_mode` and a basic connectivity check in cluster mode.
+    - Store: reports effective `store_mode` and connectivity for durable stores.
     - Redis: reports whether WS fan-out is enabled and connected.
     """
-    import time as _time
-
-    from tldw_Server_API.app.core.Sandbox.store import get_store, get_store_mode
-    store_info: dict = {"mode": None, "healthy": True}
-    timings: dict = {}
-    try:
-        mode = str(get_store_mode())
-        store_info["mode"] = mode
-        if mode == "cluster":
-            try:
-                st = get_store()
-                t0 = _time.perf_counter()
-                # Minimal smoke call to exercise connectivity
-                _ = int(st.count_runs())
-                timings["store_ms"] = float((_time.perf_counter() - t0) * 1000.0)
-                store_info["healthy"] = True
-            except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-                logger.exception("Sandbox health: store connectivity check failed")
-                store_info["healthy"] = False
-                store_info["code"] = "internal_error"
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Sandbox health: store mode detection failed")
-        store_info["healthy"] = False
-        store_info["code"] = "internal_error"
+    store_info, timings = await _sandbox_store_health()
     # Redis status via hub
-    try:
-        hub = get_hub()  # type: ignore[attr-defined]
-        redis_status = hub.get_redis_status()
-        if redis_status.get("enabled") and redis_status.get("connected"):
-            pong = hub.ping_redis()
-            redis_status["ping_ms"] = pong.get("ms")
-            timings["redis_ping_ms"] = pong.get("ms")
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        redis_status = {"enabled": False}
-    ok = bool(store_info.get("healthy", True)) and (True if not redis_status.get("enabled") else bool(redis_status.get("connected")))
+    redis_status, redis_ok = await sandbox_streams.redis_fanout_health(timings)
+    ok = bool(store_info.get("healthy", True)) and redis_ok
     return {"ok": ok, "store": store_info, "redis": redis_status, "timings": timings}
 
 
@@ -602,42 +593,10 @@ async def sandbox_health_public() -> dict:
     Reports the same payload as /sandbox/health, including store mode, connectivity,
     Redis fan-out status and ping timings when available.
     """
-    import time as _time
-
-    from tldw_Server_API.app.core.Sandbox.store import get_store, get_store_mode
-    store_info: dict = {"mode": None, "healthy": True}
-    timings: dict = {}
-    try:
-        mode = str(get_store_mode())
-        store_info["mode"] = mode
-        if mode == "cluster":
-            try:
-                st = get_store()
-                t0 = _time.perf_counter()
-                _ = int(st.count_runs())
-                timings["store_ms"] = float((_time.perf_counter() - t0) * 1000.0)
-                store_info["healthy"] = True
-            except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-                # Do not leak exception details publicly; log with traceback server-side
-                logger.exception("Sandbox public health: store connectivity check failed")
-                store_info["healthy"] = False
-                store_info["code"] = "internal_error"
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        # Do not leak exception details publicly; log with traceback server-side
-        logger.exception("Sandbox public health: store mode detection failed")
-        store_info["healthy"] = False
-        store_info["code"] = "internal_error"
+    store_info, timings = await _sandbox_store_health()
     # Redis status via hub (no auth required)
-    try:
-        hub = get_hub()  # type: ignore[attr-defined]
-        redis_status = hub.get_redis_status()
-        if redis_status.get("enabled") and redis_status.get("connected"):
-            pong = hub.ping_redis()
-            redis_status["ping_ms"] = pong.get("ms")
-            timings["redis_ping_ms"] = pong.get("ms")
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        redis_status = {"enabled": False}
-    ok = bool(store_info.get("healthy", True)) and (True if not redis_status.get("enabled") else bool(redis_status.get("connected")))
+    redis_status, redis_ok = await sandbox_streams.redis_fanout_health(timings)
+    ok = bool(store_info.get("healthy", True)) and redis_ok
     return {"ok": ok, "store": store_info, "redis": redis_status, "timings": timings}
 
 
@@ -1735,14 +1694,7 @@ async def download_artifact(
         raise
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
         pass
-    raw = str(path)
-    if (
-        raw.startswith("/")
-        or raw.startswith("..")
-        or "/.." in raw
-        or "\\.." in raw
-        or ".." in raw
-    ):
+    if _invalid_artifact_path(path):
         raise HTTPException(status_code=400, detail="invalid_path")
 
     artifact_path = _sandbox_default.sandbox_service._orch.get_artifact_path(run_id, path)  # type: ignore[attr-defined]
@@ -1855,7 +1807,8 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
     """
     Stream live sandbox run events and frames to a connected WebSocket client.
 
-    Subscribes to the run's event hub and forwards frames (events, logs, heartbeats) to the WebSocket. Periodically emits heartbeats and increments related metrics. When the configured synthetic-frames flag is enabled, publishes minimal synthetic start/end events to allow early-connected clients to observe non-heartbeat frames. Closes the connection after receiving an `end` event unless synthetic frames are enabled, and ensures heartbeat tasks are cancelled and the socket is closed on disconnect or error.
+    Admit the caller before accepting the handshake. The subscriber receives
+    buffered frames followed by live traffic until disconnect or cancellation.
 
     Parameters:
         websocket (WebSocket): The active WebSocket connection to send frames to.
@@ -1889,7 +1842,7 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
             test_mode = bool(getattr(app_settings, "TEST_MODE", False))
         except _SANDBOX_NONCRITICAL_EXCEPTIONS:
             test_mode = False
-        with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
             test_mode = test_mode or is_test_mode()
         try:
             allow_untracked = is_truthy(os.getenv("SANDBOX_WS_ALLOW_UNTRACKED_RUNS", ""))
@@ -1953,7 +1906,7 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
             return  # noqa: B012
 
     run_status = None
-    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+    with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
         run_status = _sandbox_default.sandbox_service.get_run(run_id)
     ws_quota_token, ws_quota_reason = _sandbox_ws_try_acquire_quota(
         user_id=int(user_id),
@@ -1962,7 +1915,7 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
         session_id=(getattr(run_status, "session_id", None) if run_status is not None else None),
     )
     if ws_quota_token is None:
-        with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
             _Metrics.increment_counter(
                 "sandbox_ws_quota_rejections_total",
                 labels={"component": "sandbox", "reason": str(ws_quota_reason or "quota_exceeded")},
@@ -1972,34 +1925,73 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
         finally:
             return  # noqa: B012
 
-    hub = get_hub()
-    hub.set_loop(asyncio.get_running_loop())
-    # Optional resume from specific sequence
+    hub = None
+    q = None
+    stream = None
+    accepted = False
+    tasks: list[asyncio.Task] = []
     try:
-        qp = websocket.query_params  # type: ignore[attr-defined]
-        from_seq_raw = qp.get("from_seq") if qp else None  # type: ignore[assignment]
-        from_seq = int(str(from_seq_raw)) if from_seq_raw is not None else 0
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        from_seq = 0
-    # Subscribe with buffered frames prefilled to avoid races
-    if from_seq and from_seq > 0:
-        q = hub.subscribe_with_buffer_from_seq(run_id, int(from_seq))
-    else:
-        q = hub.subscribe_with_buffer(run_id)
+        hub = get_hub()
+        hub.set_loop(asyncio.get_running_loop())
+        # Optional resume from specific sequence
+        try:
+            qp = websocket.query_params  # type: ignore[attr-defined]
+            from_seq_raw = qp.get("from_seq") if qp else None  # type: ignore[assignment]
+            from_seq = int(str(from_seq_raw)) if from_seq_raw is not None else 0
+        except _SANDBOX_NONCRITICAL_EXCEPTIONS:
+            from_seq = 0
+        # Subscribe with buffered frames prefilled to avoid races
+        if from_seq and from_seq > 0:
+            q = hub.subscribe_with_buffer_from_seq(run_id, int(from_seq))
+        else:
+            q = hub.subscribe_with_buffer(run_id)
 
-    await websocket.accept(subprotocol=auth_subprotocol(websocket))
-    # Wrap for WS metrics; keep domain frames unchanged
-    stream = WebSocketStream(
-        websocket,
-        heartbeat_interval_s=0.0,
-        idle_timeout_s=None,
-        close_on_done=False,
-        labels={"component": "sandbox", "endpoint": "sandbox_run_ws"},
-    )
-    await stream.start()
-    # Keep strong references to any background tasks spawned in this handler
-    synth_task: asyncio.Task | None = None
-    # No-op: retain default queue state; buffered frames are enqueued below.
+        await websocket.accept(subprotocol=auth_subprotocol(websocket))
+        accepted = True
+        stream = WebSocketStream(
+            websocket,
+            heartbeat_interval_s=0.0,
+            idle_timeout_s=None,
+            close_on_done=False,
+            labels={"component": "sandbox", "endpoint": "sandbox_run_ws"},
+        )
+        await stream.start()
+        await _relay_sandbox_run_logs(websocket, run_id, hub, q, stream, tasks)
+    finally:
+        # Release every reservation before awaiting teardown. A cancelled
+        # handshake can be interrupted again at the very next await.
+        for task in tasks:
+            with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
+                task.cancel()
+        try:
+            if hub is not None and q is not None:
+                with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
+                    hub.unsubscribe(run_id, q)
+        finally:
+            _sandbox_ws_release_quota(ws_quota_token)
+
+        deadline = _ws_shutdown_deadline_s()
+        for task in tasks:
+            if not task.done():
+                with contextlib.suppress(asyncio.CancelledError, *_SANDBOX_NONCRITICAL_EXCEPTIONS):
+                    await asyncio.wait_for(task, timeout=deadline)
+        if stream is not None:
+            with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
+                await stream.stop()
+        if accepted:
+            with contextlib.suppress(WebSocketDisconnect, *_SANDBOX_NONCRITICAL_EXCEPTIONS):
+                await websocket.close()
+
+
+async def _relay_sandbox_run_logs(
+    websocket: WebSocket,
+    run_id: str,
+    hub: RunStreamHub,
+    q: asyncio.Queue,
+    stream: WebSocketStream,
+    tasks: list[asyncio.Task],
+) -> None:
+    """Relay frames and register each background task with the connection owner."""
     # In test environments (when explicitly enabled), proactively enqueue
     # minimal frames directly into this subscriber's queue if it's empty so
     # the client immediately receives non-heartbeat messages.
@@ -2024,7 +2016,7 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
                     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
                         return
                 # Store task to avoid premature GC and enable cleanup
-                synth_task = asyncio.create_task(_enqueue_end_later())
+                tasks.append(asyncio.create_task(_enqueue_end_later()))
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
         pass
     # Buffered frames are already enqueued for this subscriber by the hub,
@@ -2067,7 +2059,8 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
             spawn_hb = False
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
         spawn_hb = True
-    hb_task = asyncio.create_task(_heartbeats()) if spawn_hb else None
+    if spawn_hb:
+        tasks.append(asyncio.create_task(_heartbeats()))
 
     # Background task to read inbound frames (stdin) when interactive is enabled
     async def _reader() -> None:
@@ -2125,7 +2118,7 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
         except _SANDBOX_NONCRITICAL_EXCEPTIONS:
             return
 
-    reader_task = asyncio.create_task(_reader())
+    tasks.append(asyncio.create_task(_reader()))
 
     # Idle-timeout watchdog for stdin
     async def _idle_watchdog() -> None:
@@ -2148,7 +2141,7 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
         except _SANDBOX_NONCRITICAL_EXCEPTIONS:
             return
 
-    idle_task = asyncio.create_task(_idle_watchdog())
+    tasks.append(asyncio.create_task(_idle_watchdog()))
     try:
         # Allow tests to reduce the poll timeout via settings/env (prefer env at runtime)
         try:
@@ -2172,40 +2165,6 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
             _Metrics.increment_counter("sandbox_ws_disconnects_total", labels={"component": "sandbox"})
     except _SANDBOX_NONCRITICAL_EXCEPTIONS as e:
         logger.debug(f"WS stream error: {e}")
-    finally:
-        # Cancel every background task synchronously FIRST (see the ordering
-        # comment below the quota release): cancellation itself must not
-        # await, or a finally unwinding an outer cancellation would skip the
-        # quota release. The cancellations are then awaited, with a short
-        # deadline, just before the socket close so a straggler task cannot
-        # keep the event loop alive at teardown (known issue: the session
-        # hang in tests/sandbox/test_ws_heartbeat_seq.py).
-        for _bg_task in (hb_task, reader_task, idle_task, synth_task):
-            if _bg_task is not None:
-                try:
-                    _bg_task.cancel()
-                except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-                    pass
-        with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-            hub.unsubscribe(run_id, q)
-        # Release the quota slot before the socket teardown, not after. Everything
-        # above is synchronous; `await stream.ws.close()` is not, and awaiting inside a
-        # finally that is already unwinding a cancellation re-raises CancelledError
-        # immediately -- which would abandon the rest of this block and leak the slot
-        # for the run's lifetime. Ordering it first makes the release independent of
-        # how the socket goes away.
-        with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-            _sandbox_ws_release_quota(ws_quota_token)
-        _shutdown_deadline = _ws_shutdown_deadline_s()
-        for _bg_task in (hb_task, reader_task, idle_task, synth_task):
-            if _bg_task is None or _bg_task.done():
-                continue
-            with contextlib.suppress(
-                asyncio.CancelledError, asyncio.TimeoutError, _SANDBOX_NONCRITICAL_EXCEPTIONS
-            ):
-                await asyncio.wait_for(_bg_task, timeout=_shutdown_deadline)
-        with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-            await stream.ws.close()
 
 
 def _ws_shutdown_deadline_s() -> float:
