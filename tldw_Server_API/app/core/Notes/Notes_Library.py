@@ -43,19 +43,24 @@ class NotesInteropService:
     methods for note and related keyword operations.
     """
 
-    def __init__(self, base_db_directory: Union[str, Path], api_client_id: str):
+    def __init__(
+        self,
+        base_db_directory: Union[str, Path, None],
+        api_client_id: str,
+        *,
+        borrowed_db: CharactersRAGDB | None = None,
+    ) -> None:
         """
         Initializes the NotesInteropService.
 
         Args:
-            base_db_directory: The base directory where user-specific SQLite database
-                               files will be stored (e.g., "data/user_dbs").
-                               Each user's DB will be in a sub-file like "user_{user_id}.sqlite".
-            api_client_id: A client ID string representing this API application.
-                           This ID is passed to CharactersRAGDB instances.
+            base_db_directory: Root of the per-user SQLite directories, or None
+                when borrowing a tenant database from the ChaCha runtime.
+            api_client_id: Client identity, equal to the owner for a borrowed database.
+            borrowed_db: Runtime-owned database for one user. It never enters the
+                service's owned connection cache or its shutdown path.
         """
-        # Keep path as provided to avoid /var vs /private/var mismatch in tests
-        self.base_db_directory = Path(base_db_directory)
+        self._borrowed_db = borrowed_db
         self.api_client_id = api_client_id
         self._db_instances: dict[str, CharactersRAGDB] = {}
         # Backward-compatible lock naming expected by tests
@@ -63,6 +68,13 @@ class NotesInteropService:
         self._db_lock = self._lock  # alias used internally
         self._resolved_base_db_directory: Optional[Path] = None
 
+        if borrowed_db is not None:
+            if base_db_directory is not None or str(borrowed_db.client_id) != api_client_id:
+                raise ValueError("A borrowed Notes database requires its tenant ID and no directory.")
+            return
+        if base_db_directory is None:
+            raise ValueError("A Notes database directory is required.")
+        self.base_db_directory = Path(base_db_directory)
         try:
             self.base_db_directory.mkdir(parents=True, exist_ok=True)
             self._resolved_base_db_directory = self.base_db_directory.resolve()
@@ -97,6 +109,10 @@ class NotesInteropService:
             user_id = user_id.strip()
         if not re.fullmatch(r"[A-Za-z0-9_\-]+", user_id):
             raise ValueError("user_id contains unsupported characters; only letters, numbers, underscores, and hyphens are allowed.")
+        if self._borrowed_db is not None:
+            if user_id != self.api_client_id:
+                raise ValueError("Notes database owner mismatch.")
+            return self._borrowed_db
         db_directory_resolved = self._resolved_base_db_directory
         if db_directory_resolved is None:
             raise CharactersRAGDBError("NotesInteropService has no resolved base directory; initialization may have failed.")
