@@ -25,14 +25,16 @@ def inner_product(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
     first = {"opposite": [-1.0, 0.0], "strong": [3.0, 1.0]}
     second = {"orthogonal": [0.0, 1.0], "medium": [2.0, 1.0]}
     tables = {
-        "vs_uscores_equal": {"unit": [1.0, 0.0]},
-        "vs_uscores_part_a": first,
-        "vs_uscores_part_b": second,
-        "vs_uscores_combined": {**first, **second},
+        adapter._sanitize_collection("equal"): {"unit": [1.0, 0.0]},
+        adapter._sanitize_collection("part_a"): first,
+        adapter._sanitize_collection("part_b"): second,
+        adapter._sanitize_collection("combined"): {**first, **second},
     }
 
     async def query(sql: str, params: tuple) -> list[tuple]:
-        if "FROM pg_tables" in sql:
+        if "FROM pg_catalog.pg_tables" in sql:
+            assert "schemaname = current_schema()" in sql
+            assert params == (f"{adapter._prefix}%",)
             return [(name,) for name in tables]
         assert "embedding <#>" in sql and "ORDER BY distance ASC" in sql
         vectors = tables[sql.split(" FROM ")[1].split()[0]]
