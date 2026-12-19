@@ -37,7 +37,7 @@ import re
 import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as time_t
@@ -3798,23 +3798,63 @@ class UnifiedAuditService:
             logger.error(f"Failed to flush before security summary: {e}")
             raise AuditReadError("Failed to flush audit buffer before security summary") from e
 
-        start_time = datetime.now(timezone.utc) - timedelta(hours=hours)
         try:
-            async with self._read_db() as db:
-                return await audit_store.read_security_summary(
-                    db,
-                    start_iso=start_time.isoformat(),
-                    category=AuditEventCategory.SECURITY.value,
-                    high_risk_score=HIGH_RISK_SCORE,
-                    shared_mode=self._shared_mode,
-                    tenant_user_id=self._normalize_tenant_id(user_id) if self._shared_mode and user_id else None,
-                    allow_cross_tenant=allow_cross_tenant,
-                )
+            return await self._summarize_security(
+                self._read_db(),
+                hours=hours,
+                shared=self._shared_mode,
+                user_id=self._normalize_tenant_id(user_id) if self._shared_mode and user_id else None,
+                allow_cross_tenant=allow_cross_tenant,
+            )
         except asyncio.CancelledError:
             raise
         except _AUDIT_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to summarize security audit events: {e}")
             raise AuditReadError("Failed to summarize security audit events") from e
+
+    @classmethod
+    async def committed_security_summary(cls, user_id: int) -> dict[str, Any]:
+        """Read the caller's persisted events without initializing or flushing a writer."""
+        from tldw_Server_API.app.core.Audit.storage_mode import resolve_audit_storage_mode
+        from tldw_Server_API.app.core.config import settings
+        from tldw_Server_API.app.core.DB_Management.audit_health import audit_snapshot
+        from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+        if user_id <= 0:
+            raise AuditReadError("Missing audit scope")
+        shared = resolve_audit_storage_mode(settings) == "shared"
+        if shared:
+            path = await asyncio.to_thread(DatabasePaths.get_shared_audit_db_path)
+        else:
+            path = await asyncio.to_thread(DatabasePaths.get_audit_db_path, user_id)
+        try:
+            return await cls._summarize_security(
+                audit_snapshot(path), hours=24, shared=shared, user_id=str(user_id), allow_cross_tenant=False
+            )
+        except aiosqlite.Error as exc:
+            raise AuditReadError("Security health unavailable") from exc
+
+    @staticmethod
+    async def _summarize_security(
+        reader: AbstractAsyncContextManager[aiosqlite.Connection],
+        *,
+        hours: int,
+        shared: bool,
+        user_id: str | None,
+        allow_cross_tenant: bool,
+    ) -> dict[str, Any]:
+        """Use the same window, thresholds and tenant filters for both read paths."""
+        start_time = datetime.now(timezone.utc) - timedelta(hours=hours)
+        async with reader as db:
+            return await audit_store.read_security_summary(
+                db,
+                start_iso=start_time.isoformat(),
+                category=AuditEventCategory.SECURITY.value,
+                high_risk_score=HIGH_RISK_SCORE,
+                shared_mode=shared,
+                tenant_user_id=user_id,
+                allow_cross_tenant=allow_cross_tenant,
+            )
 
     def decode_row_fields(self, row: dict[str, Any]) -> dict[str, Any]:
         """Return a copy of a row dict with JSON fields decoded.
