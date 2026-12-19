@@ -244,6 +244,148 @@ def _protocol(tool_permissions: set[str]) -> MCPProtocol:
     return proto
 
 
+def _rules_call(request_id: int, session_id: int, *, mode: str = "answer", spoof: bool = False) -> dict[str, Any]:
+    """Build an MCP rules lookup, optionally including an untrusted marker."""
+    args: dict[str, Any] = {"query": "stress", "session_id": session_id, "mode": mode}
+    if spoof:
+        args["mcp_rpg_answer_generation_controls"] = True
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": "tools/call",
+        "params": {"name": "rpg.rules.lookup", "arguments": args},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("allowed", ["scope", "budget", "rate", "answer"]),
+        ("shortcut", ["scope", "budget", "rate", "answer"]),
+        ("spoof", []),
+        ("no_chat", []),
+        ("no_principal", []),
+        ("scope", ["scope"]),
+        ("budget", ["scope", "budget"]),
+        ("rate", ["scope", "budget", "rate"]),
+        ("batch", ["scope", "budget", "rate", "answer", "scope", "budget", "lookup"]),
+    ],
+)
+async def test_mounted_rpg_answer_controls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, expected: list[str]
+) -> None:
+    """Each HTTP answer gets its own checks before opening an RPG service."""
+    import json
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from fastapi import FastAPI, HTTPException
+
+    from tldw_Server_API.app.api.v1.API_Deps import rpg_answer as guards
+    from tldw_Server_API.app.api.v1.endpoints import mcp_unified_endpoint as host
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+    from tldw_Server_API.app.core.MCP_unified.server import MCPServer
+
+    calls: list[str] = []
+    markers: list[object] = []
+    claims = ["rpg.rules.read", "media.read", "chat.completions"]
+    principal = AuthPrincipal(kind="user", user_id=42, permissions=claims, roles=[], is_admin=False)
+    user = host._principal_to_token_data(principal)
+    if case == "no_chat":
+        # Even if the MCP tool claims allow chat, the request principal must agree.
+        principal.permissions = claims[:-1]
+    auth = host.McpAuthContext(user, None if case == "no_principal" else principal, None, None)
+
+    async def scope(request: Any, credentials: Any) -> None:
+        assert credentials.credentials == "scoped-token"  # nosec B101
+        calls.append("scope")
+        if case == "scope":
+            raise HTTPException(403, "private scope detail")
+
+    async def budget(request: Any) -> None:
+        calls.append("budget")
+        if case == "budget" or (case == "batch" and calls.count("budget") == 2):
+            raise HTTPException(429, "private budget detail")
+
+    async def rate(request: Any, resource: str, pool: Any) -> None:
+        assert resource == "chat.create"  # nosec B101
+        calls.append("rate")
+        if case == "rate":
+            raise HTTPException(429, "private rate detail")
+
+    async def chat(**kwargs: Any) -> dict[str, Any]:
+        prompt = kwargs["messages"][0]["content"]
+        assert "MCP retrieved rules evidence" in prompt  # nosec B101
+        calls.append("answer")
+        citation = prompt.split("Snippet ID: ")[1].splitlines()[0]
+        content = json.dumps({"answer": "matched rule", "citation_ids": [citation]})
+        return {"choices": [{"message": {"content": content}}]}
+
+    original_service = RPGModule._service_for_context
+    paths = {"chacha": _chacha_path(tmp_path), "media": str(tmp_path / "rules.sqlite")}
+    session_id = 1
+    if "answer" in expected:
+        media_id = _seed_media(paths["media"], title="MCP Rules", content="Stress rules")
+        session_id = _seed_session_with_rules_pack(paths["chacha"], media_id)
+
+    def service(self: RPGModule, context: RequestContext, **kwargs: Any) -> tuple[Any, list[Any]]:
+        if "answer" not in expected:
+            pytest.fail("opened an RPG database before enforcing controls")
+        marker = context.metadata.get("mcp_rpg_answer_generation_controls")
+        markers.append(marker)
+        if marker is None:
+            calls.append("lookup")
+        return original_service(self, context, **kwargs)
+
+    monkeypatch.setattr(rpg_module, "MultiDatabaseRetriever", _FakeRagRetriever)
+    monkeypatch.setattr("tldw_Server_API.app.core.RPG.rules.answering._default_chat_call", chat)
+    monkeypatch.setattr(guards, "_answer_mode_scope_guard", scope)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.llm_budget_guard.enforce_llm_budget", budget)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", AsyncMock(return_value=object()))
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.enforce_rbac_rate_limit", rate)
+    monkeypatch.setattr(RPGModule, "_service_for_context", service)
+    server = MCPServer()
+    server.initialized = True
+    server.protocol = _protocol({"rpg.rules.lookup"})
+    monkeypatch.setattr(
+        server.protocol.dependencies.effective_policy_resolver,
+        "resolve_for_context",
+        AsyncMock(return_value={"enabled": True, "allowed_tools": ["rpg.rules.lookup"]}),
+    )
+    monkeypatch.setattr(server, "_resolve_user_db_paths", lambda user_id: paths)
+    app = FastAPI()
+    app.include_router(host.router, prefix="/api/v1")
+    app.dependency_overrides[host.get_mcp_server_dep] = lambda: server
+    app.dependency_overrides[host.get_mcp_auth_context] = lambda: auth
+    app.dependency_overrides[host.enforce_http_security] = lambda: None
+    route = "/api/v1/mcp/request"
+    payload: Any = _rules_call(1, session_id, spoof=case == "spoof")
+    if case == "batch":
+        route += "/batch"
+        payload = [_rules_call(1, session_id), _rules_call(2, session_id), _rules_call(3, session_id, mode="lookup")]
+    if case == "shortcut":
+        route = "/api/v1/mcp/tools/execute"
+        payload = {"tool_name": "rpg.rules.lookup", "arguments": payload["params"]["arguments"]}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(route, json=payload, headers={"Authorization": "Bearer scoped-token"})
+
+    assert response.status_code == 200, response.text  # nosec B101
+    assert calls == expected, response.text  # nosec B101
+    assert markers == [True if mode == "answer" else None for mode in expected if mode in {"answer", "lookup"}]  # nosec B101
+    assert "private" not in response.text  # nosec B101
+    if case == "batch":
+        first, denied, plain = response.json()
+        assert first.get("result") and plain.get("result")  # nosec B101
+        assert denied["error"]["code"] == -32001  # nosec B101
+    elif case == "spoof":
+        assert response.json()["error"]["code"] == -32602  # nosec B101
+    elif case in {"allowed", "shortcut"}:
+        assert "matched rule" in response.text and "answer_citation_ids" in response.text  # nosec B101
+    else:
+        assert response.json()["error"]["code"] == -32001  # nosec B101
+
+
 @pytest.mark.asyncio
 async def test_rpg_module_lists_read_and_write_tools() -> None:
     module = RPGModule(ModuleConfig(name="rpg"))

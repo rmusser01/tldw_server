@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import asdict, is_dataclass
 from datetime import datetime
 from typing import Any
@@ -22,6 +23,7 @@ from tldw_Server_API.app.core.RPG.rules.retrieval import RulesRetrievalAdapter
 from tldw_Server_API.app.core.RPG.rules.source_validation import RPGRulesSourceValidator
 from tldw_Server_API.app.core.RPG.service import RPGService
 
+from ...transport.rpg_answer import rpg_answer_guard
 from ..base import BaseModule, ModuleConfig, create_tool_definition
 
 _TOOL_ADAPTERS_LIST = "rpg.adapters.list"
@@ -344,7 +346,18 @@ class RPGModule(BaseModule):
             if tool_name in {_TOOL_CAMPAIGN_RULES_PACKS_REPLACE, _TOOL_SESSION_RULES_PACKS_REPLACE}
             else None
         )
-        self._require_context_permissions(tool_name, args, context)
+        if context is None:
+            raise ValueError("RPG MCP tools require an authenticated user context")
+        answer = tool_name == _TOOL_RULES_LOOKUP and self._lookup_mode_arg(args) == "answer"
+        self._require_context_permissions(tool_name, context, answer=answer)
+        if answer:
+            guard = rpg_answer_guard.get()
+            if guard is not None:
+                await guard(context.user_id)
+                # Batch siblings share a RequestContext. Only this call earned the marker.
+                context = copy(context)
+                context.metadata = {**context.metadata, _ANSWER_GENERATION_CONTROLS_METADATA: True}
+            self._require_answer_generation_controls(context.metadata)
         service, closeables = self._service_for_context(
             context,
             include_rules_retrieval=tool_name in {_TOOL_RULES_LOOKUP, _TOOL_CONTEXT_BUILD},
@@ -500,29 +513,24 @@ class RPGModule(BaseModule):
     def _require_context_permissions(
         self,
         tool_name: str,
-        args: dict[str, Any],
-        context: Any | None,
+        context: Any,
+        *,
+        answer: bool,
     ) -> None:
         required = list(_TOOL_REQUIRED_PERMISSIONS.get(tool_name, ()))
-        if tool_name == _TOOL_RULES_LOOKUP and self._lookup_mode_arg(args) == "answer":
+        if answer:
             required.append(_PERM_CHAT_COMPLETIONS)
         if not required:
             return
-        if context is None:
-            raise ValueError("RPG MCP tools require an authenticated user context")
 
         metadata = getattr(context, "metadata", None)
         roles, permissions = self._context_role_and_permission_sets(metadata)
         if "admin" in roles or "*" in permissions:
-            if tool_name == _TOOL_RULES_LOOKUP and self._lookup_mode_arg(args) == "answer":
-                self._require_answer_generation_controls(metadata)
             return
 
         missing = [permission for permission in required if permission not in permissions]
         if missing:
             raise PermissionError(f"RPG MCP tool requires permissions: {', '.join(missing)}")
-        if tool_name == _TOOL_RULES_LOOKUP and self._lookup_mode_arg(args) == "answer":
-            self._require_answer_generation_controls(metadata)
 
     @staticmethod
     def _context_role_and_permission_sets(metadata: Any) -> tuple[set[str], set[str]]:
