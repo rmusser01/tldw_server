@@ -21,8 +21,8 @@ Keep external recipients and production accounts out of test runs. Record test d
 
 ## Stage 2 · Protect writes and expose results
 
-- [ ] 3. Reproduce lost acknowledgements in the trigger and retry routes of api/v1/endpoints/watchlists.py. Assert equal keys produce one operation, a conflicting payload is refused, and a deliberate repeat succeeds. Add atomic owner-scoped storage in core/DB_Management, carry the intent through apps/packages/ui/src/services/watchlists.ts and repeat across browser reloads. Cover concurrent admissions, interrupted and completed states.
-- [ ] 4. Exercise the zero-match, matching, snoozed and failed notification paths in core/Watchlists/content_alerts.py and test_watchlist_content_alerts_pipeline.py. Record outcomes in the owner store and show counts and observation time independently of filters in AlertsTab. Verify unknown history and cross-owner isolation.
+- [x] 3. Reproduce lost acknowledgements in the trigger and retry routes of api/v1/endpoints/watchlists.py. Assert equal keys produce one operation, a conflicting payload is refused, and a deliberate repeat succeeds. Add atomic owner-scoped storage in core/DB_Management, carry the intent through apps/packages/ui/src/services/watchlists.ts and repeat across browser reloads. Cover concurrent admissions, interrupted and completed states.
+- [x] 4. Exercise the zero-match, matching, snoozed and failed notification paths in core/Watchlists/content_alerts.py and test_watchlist_content_alerts_pipeline.py. Record outcomes in the owner store and show counts and observation time independently of filters in AlertsTab. Verify unknown history and cross-owner isolation.
 
 ## Stage 3 · Validate workflows
 

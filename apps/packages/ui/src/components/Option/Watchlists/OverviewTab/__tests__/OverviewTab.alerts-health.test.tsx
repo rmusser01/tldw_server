@@ -421,6 +421,21 @@ describe("OverviewTab alert and health summary", () => {
     expect(container).toBeInTheDocument()
   })
 
+  it("remembers a run when returning from Reports in the same account", async () => {
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
+      jobs: { total: 1, active: 1, nextActiveJob: { id: 19 }, attention: 0 }
+    }))
+    mocks.triggerWatchlistRunMock.mockResolvedValue({ id: 98, status: "completed" })
+    const view = render(<OverviewTab />)
+    fireEvent.click(await screen.findByRole("button", { name: "Run now" }))
+    expect(await screen.findByText(/Run #98/)).toBeVisible()
+    view.rerender(<div>Reports</div>)
+    view.rerender(<OverviewTab />)
+    fireEvent.click(await screen.findByRole("button", { name: "Run now" }))
+    expect(await screen.findByRole("dialog")).toHaveTextContent("Start another run?")
+    expect(mocks.triggerWatchlistRunMock).toHaveBeenCalledTimes(1)
+  })
+
   it("checks Activity after a lost acknowledgement before allowing another run", async () => {
     mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
       jobs: { total: 1, active: 1, nextActiveJob: { id: 19 }, attention: 0 }

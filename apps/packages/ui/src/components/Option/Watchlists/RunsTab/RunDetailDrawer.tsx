@@ -215,6 +215,9 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   const isCurrentWatchlistsAccount = useIsCurrentWatchlistsAccount()
   const accountGeneration = useWatchlistsAccountGeneration()
   const setQueryData = useSetWatchlistsQueryData()
+  const { data: requestedDeliveries } = useWatchlistsQuery<WatchlistBriefingRetryStage[]>(
+    "delivery-requests", runId, async () => [], { enabled: false }
+  )
   const patchRunLists = usePatchRunLists()
   const runOpen = open && runId != null
   const hostedLiveUpdates =
@@ -1082,11 +1085,14 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   }
 
   const handleRetryDelivery = async (
-    options?: { stage?: WatchlistBriefingRetryStage; confirmUnknown?: boolean }
+    options?: { stage?: WatchlistBriefingRetryStage; confirmUnknown?: boolean; confirmRepeat?: boolean }
   ) => {
     if (!runId || retryingDelivery) return
     const targetStage = options?.stage ?? resolveDeliveryRetryStage()
-    if (!options?.confirmUnknown && isUnknownDeliveryOutcome(targetStage)) {
+    const needsConfirmation = isUnknownDeliveryOutcome(targetStage)
+      ? !options?.confirmUnknown
+      : requestedDeliveries?.includes(targetStage) && !options?.confirmRepeat
+    if (needsConfirmation) {
       setPendingUnknownDeliveryStage(targetStage)
       return
     }
@@ -1106,6 +1112,9 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
         )
         return
       }
+      setQueryData<WatchlistBriefingRetryStage[]>("delivery-requests", runId, previous =>
+        previous?.includes(targetStage) ? previous : [...(previous ?? []), targetStage]
+      )
       message.success(
         t("watchlists:runs.detail.deliveryRetrySuccess", "Delivery retry completed for output #{{id}}.", {
           id:
@@ -1599,7 +1608,9 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                 {pendingUnknownDeliveryStage && (
                   <Alert
                     variant="warning"
-                    title="Previous delivery outcome is unknown"
+                    title={isUnknownDeliveryOutcome(pendingUnknownDeliveryStage)
+                      ? t("watchlists:runs.detail.deliveryUnknown", "Previous delivery outcome is unknown")
+                      : t("watchlists:runs.detail.repeatDelivery", "Request delivery again?")}
                     data-testid="unknown-delivery-confirm-alert"
                     action={{
                       label: "Retry anyway",
@@ -1607,7 +1618,8 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                       onClick: () =>
                         void handleRetryDelivery({
                           stage: pendingUnknownDeliveryStage,
-                          confirmUnknown: true
+                          confirmRepeat: true,
+                          confirmUnknown: isUnknownDeliveryOutcome(pendingUnknownDeliveryStage)
                         })
                     }}
                     secondaryAction={{
@@ -1615,7 +1627,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                       onClick: () => setPendingUnknownDeliveryStage(null)
                     }}
                   >
-                    The previous delivery attempt may have succeeded without confirming. Retrying could send a duplicate message.
+                    {t("watchlists:runs.detail.duplicateDelivery", "The previous delivery may have succeeded. Retrying could send a duplicate message.")}
                   </Alert>
                 )}
               </div>

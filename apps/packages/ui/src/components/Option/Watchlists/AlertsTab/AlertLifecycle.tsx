@@ -1,3 +1,4 @@
+import type { WatchlistAlertEvaluation } from "@/types/watchlists"
 import React from "react"
 import { useTranslation } from "react-i18next"
 
@@ -42,7 +43,7 @@ export const ExpiryInput = ({ value, onChange }: { value: string; onChange: (val
   )
 }
 
-export const NotificationOutcome = ({ value }: { value: unknown }) => {
+export const NotificationOutcome = ({ value, count }: { value: unknown; count?: number }) => {
   const { t } = useTranslation("watchlists")
   const entry = value && typeof value === "object" ? value as Record<string, unknown> : null
   const labels: Record<string, string> = {
@@ -59,10 +60,51 @@ export const NotificationOutcome = ({ value }: { value: unknown }) => {
   const time = entry?.recorded_at
   return (
     <p className="text-sm text-text-muted">
-      {t("alerts.notifier.label", "Notification")} · <strong>{label}</strong>
+      {t("alerts.notifier.label", "Notification")} · <strong>{label}</strong>{count != null && <> × {count}</>}
       {typeof time === "string" && Number.isFinite(Date.parse(time)) && (
         <> · <time dateTime={time}>{localTime(new Date(time))}</time></>
       )}
     </p>
+  )
+}
+
+export const EvaluationHistory = ({ rows }: { rows: WatchlistAlertEvaluation[] }) => {
+  const { t } = useTranslation("watchlists")
+  const [latest, ...earlier] = rows
+  if (!latest) return null
+  const entry = (row: WatchlistAlertEvaluation) => (
+    <li key={row.run_id} className="my-1">
+      <time dateTime={row.evaluated_at}>{localTime(new Date(row.evaluated_at))}</time>
+      {" · "}
+      <strong>
+        {row.errors > 0 && !row.checks
+          ? t("alerts.checkFailed", "Could not evaluate rules")
+          : <>
+              {t("alerts.checks", "{{count}} rule checks", { count: row.checks })}
+              {" · "}
+              {t("alerts.matches", "{{count}} matches", { count: row.matches })}
+            </>}
+      </strong>
+      {row.errors > 0 && (
+        <span> · {t("alerts.checkErrors", "{{count}} errors", { count: row.errors })}</span>
+      )}
+      <div className="flex flex-wrap gap-x-4">
+        {Object.entries(row.notifications).map(([outcome, count]) => (
+          <NotificationOutcome key={outcome} value={{ outcome }} count={count} />
+        ))}
+      </div>
+    </li>
+  )
+  return (
+    <section className="mt-3 border-l-2 border-border pl-3 text-sm text-text">
+      <h4 className="font-medium">{t("alerts.lastEvaluation", "Latest rule checks across this Watchlist")}</h4>
+      <ul>{entry(latest)}</ul>
+      {earlier.length > 0 && (
+        <details>
+          <summary className="cursor-pointer">{t("alerts.earlierChecks", "Earlier checks")}</summary>
+          <ul>{earlier.map(entry)}</ul>
+        </details>
+      )}
+    </section>
   )
 }

@@ -340,7 +340,19 @@ class WatchlistContentAlert(BaseModel):
     dismissed_at: str | None = None
 
 
+class WatchlistAlertEvaluation(BaseModel):
+    """Whole-Watchlist totals for one recorded run, independent of filters."""
+
+    run_id: int
+    evaluated_at: str
+    checks: int
+    matches: int
+    errors: int
+    notifications: dict[str, int]
+
+
 class WatchlistContentAlertList(BaseModel):
+    evaluations: list[WatchlistAlertEvaluation] = Field(default_factory=list)
     items: list[WatchlistContentAlert]
     total: int
     pagination: OffsetPaginationMeta

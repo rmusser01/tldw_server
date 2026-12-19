@@ -4,6 +4,7 @@
  */
 
 import { getWatchlistsAccountGeneration } from "@/services/watchlists-account-boundary"
+import { submitWatchlistOperation } from "@/services/watchlists-operation"
 import { bgRequest, bgUpload } from "@/services/background-proxy"
 import type { ClientPathRuntimeWithQuery } from "@/services/tldw/openapi-guard"
 import { getTldwTTSSelection } from "@/services/tts"
@@ -43,6 +44,7 @@ import type {
   WatchlistsIaExperimentTelemetrySummaryResponse,
   WatchlistsRcTelemetrySummaryResponse,
   WatchlistContainer,
+  WatchlistAlertEvaluation,
   WatchlistContentAlert,
   WatchlistContentAlertRule,
   WatchlistContentAlertRuleCreate,
@@ -327,13 +329,17 @@ export const deleteWatchlistContentAlertRule = async (
   })
 }
 
+type AlertInbox = PaginatedResponse<WatchlistContentAlert> & {
+  evaluations?: WatchlistAlertEvaluation[]
+}
+
 export const fetchWatchlistContentAlerts = async (
   watchlistId: number,
   params?: FetchContentAlertsParams,
   signal?: AbortSignal
-): Promise<PaginatedResponse<WatchlistContentAlert>> => {
+): Promise<AlertInbox> => {
   const qs = buildQuery(params || {})
-  return bgRequest<PaginatedResponse<WatchlistContentAlert>>({
+  return bgRequest<AlertInbox>({
     path: `/api/v1/watchlists/${watchlistId}/alerts${qs}` as any,
     ...(signal && { abortSignal: signal }),
     method: "GET"
@@ -878,11 +884,11 @@ export const getWatchlistRunBriefing = async (
 // A settled request must never consume a later intentional retry.
 const pendingActions = new Map<string, Promise<unknown>>()
 
-function submitOnce<T>(action: string, submit: () => Promise<T>): Promise<T> {
+function submitOnce<T>(action: string, submit: (headers: Record<string, string>) => Promise<T>): Promise<T> {
   const key = getWatchlistsAccountGeneration() + ":" + action
   const existing = pendingActions.get(key)
   if (existing) return existing as Promise<T>
-  const pending = Promise.resolve(submit()).finally(() => pendingActions.delete(key))
+  const pending = submitWatchlistOperation(action, submit).finally(() => pendingActions.delete(key))
   pendingActions.set(key, pending)
   return pending
 }
@@ -897,7 +903,8 @@ export const retryWatchlistBriefingStage = async (
   } = {}
 ): Promise<WatchlistBriefingProjection> => {
   const { signal, ...bodyOptions } = options
-  return submitOnce(`briefing:${runId}:${stage}:${!!options.regenerate}:${!!options.confirm_unknown_delivery_retry}`, () => bgRequest<WatchlistBriefingProjection>({
+  return submitOnce(`briefing:${runId}:${stage}:${!!options.regenerate}:${!!options.confirm_unknown_delivery_retry}`, headers => bgRequest<WatchlistBriefingProjection>({
+    headers,
     path: `/api/v1/watchlists/runs/${runId}/briefing/retry`,
     method: "POST",
     body: { stage, ...bodyOptions },
@@ -908,7 +915,8 @@ export const retryWatchlistBriefingStage = async (
 export const retryWatchlistRunAudio = async (
   runId: number
 ): Promise<WatchlistRunStageRetryResponse> => {
-  return submitOnce(`audio:${runId}`, () => bgRequest<WatchlistRunStageRetryResponse>({
+  return submitOnce(`audio:${runId}`, headers => bgRequest<WatchlistRunStageRetryResponse>({
+    headers,
     path: `/api/v1/watchlists/runs/${runId}/retry-audio` as any,
     method: "POST"
   }))
@@ -917,7 +925,8 @@ export const retryWatchlistRunAudio = async (
 export const retryWatchlistRunDelivery = async (
   runId: number
 ): Promise<WatchlistRunStageRetryResponse> => {
-  return submitOnce(`delivery:${runId}`, () => bgRequest<WatchlistRunStageRetryResponse>({
+  return submitOnce(`delivery:${runId}`, headers => bgRequest<WatchlistRunStageRetryResponse>({
+    headers,
     path: `/api/v1/watchlists/runs/${runId}/retry-delivery` as any,
     method: "POST"
   }))
@@ -933,7 +942,8 @@ export const getWatchlistRunDiagnostics = async (
 }
 
 export const triggerWatchlistRun = async (jobId: number): Promise<WatchlistRun> => {
-  return submitOnce(`run:${jobId}`, () => bgRequest<WatchlistRun>({
+  return submitOnce(`run:${jobId}`, headers => bgRequest<WatchlistRun>({
+    headers,
     path: `/api/v1/watchlists/jobs/${jobId}/run` as any,
     method: "POST",
     timeoutMs: 600000

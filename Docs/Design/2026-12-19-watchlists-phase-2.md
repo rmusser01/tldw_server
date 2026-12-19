@@ -13,4 +13,4 @@ The [original review](../Reviews/WATCHLISTS_CREATION_UX_HCI_REVIEW_2026_12_11.md
 
 ## ADR assessment
 
-ADR-141 governs navigation. Proposed ADR-307 describes account scope, evidence and review. Proposed ADR-322 governs scheduler ownership. ADR-069 applies to API contracts. No new decision is needed for measurement, tests or explanatory copy. A durable policy for operation receipts and evaluation records needs a proposed ADR because scheduler task admission under proposed ADR-155 alone cannot cover an interrupted interactive request.
+ADR-141 governs navigation. Proposed ADR-307 describes account scope, evidence and review. Proposed ADR-322 governs scheduler ownership. ADR-069 applies to API contracts. No new decision is needed for measurement, tests or explanatory copy. Proposed [ADR-335](../ADR/335-watchlists-interactive-operation-receipts.md) covers operation receipts and evaluation records. Scheduler task admission under proposed ADR-155 alone cannot cover an interrupted interactive request.

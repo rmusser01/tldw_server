@@ -859,6 +859,15 @@ export interface WatchlistContentAlertEvidence {
   [key: string]: unknown
 }
 
+export interface WatchlistAlertEvaluation {
+  run_id: number
+  evaluated_at: string
+  checks: number
+  matches: number
+  errors: number
+  notifications: Record<string, number>
+}
+
 export interface WatchlistContentAlert {
   id: number
   watchlist_id: number

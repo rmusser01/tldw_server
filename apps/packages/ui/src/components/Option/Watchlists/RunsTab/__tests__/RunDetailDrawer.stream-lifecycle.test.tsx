@@ -1162,6 +1162,25 @@ describe("RunDetailDrawer stream lifecycle", () => {
     expect(mocks.triggerWatchlistRunMock).not.toHaveBeenCalled()
   })
 
+  it("asks before repeating a completed delivery even after reopening Activity", async () => {
+    mocks.getRunDetailsMock.mockResolvedValue({ ...baseRunDetails, status: "completed" })
+    mocks.fetchWatchlistOutputsMock.mockResolvedValue({ items: [{ id: 55 }], total: 1 })
+    const view = render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
+    const retry = () => screen.getByRole("button", { name: "Retry delivery" })
+    await waitFor(() => expect(retry()).toBeEnabled())
+    fireEvent.click(retry())
+    await waitFor(() => expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(retry()).toBeEnabled())
+    view.rerender(<div>Closed</div>)
+    view.rerender(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
+    await waitFor(() => expect(retry()).toBeEnabled())
+    fireEvent.click(retry())
+    expect(await screen.findByText("Request delivery again?")).toBeVisible()
+    expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole("button", { name: "Retry anyway" }))
+    await waitFor(() => expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledTimes(2))
+  })
+
   it("requires explicit confirmation before retrying an unknown delivery outcome", async () => {
     mocks.getRunDetailsMock.mockResolvedValue({
       ...baseRunDetails,

@@ -213,15 +213,6 @@ export const OverviewTab: React.FC = () => {
   const explicitPoliteAnnouncementRef = useRef(false)
   const [pendingStage, setPendingStage] = useState<WatchlistBriefingRetryStage | null>(null)
   const [modal, modalHolder] = Modal.useModal()
-  const [operation, setOperation] = useState<{
-    jobId: number
-    runId?: number
-    stage?: WatchlistBriefingRetryStage
-    status?: string
-    at: number
-    uncertain?: boolean
-    regenerate?: boolean
-  }>()
   const [startingRun, setStartingRun] = useState(false)
   const runToken = useRef<symbol | null>(null)
   const briefingActionGenerationRef = useRef(0)
@@ -254,6 +245,22 @@ export const OverviewTab: React.FC = () => {
   const { sources: pipelineSources, loading: pipelineSourcesLoading, isError: pipelineSourcesError } =
     useScopeSources(selectedWatchlistId, pipelineSetupOpen && hasSelectedWatchlist)
   const setQueryData = useSetWatchlistsQueryData()
+  // Like the inbox, retain the last action through tab navigation in this account.
+  type OverviewOperation = {
+    jobId: number
+    runId?: number
+    stage?: WatchlistBriefingRetryStage
+    status?: string
+    at: number
+    uncertain?: boolean
+    regenerate?: boolean
+  }
+  const { data: operation } = useWatchlistsQuery<OverviewOperation | null>(
+    "overview-operation", selectedWatchlistId, async () => null, { enabled: false }
+  )
+  const setOperation = useCallback((value: OverviewOperation) => {
+    setQueryData("overview-operation", selectedWatchlistId, () => value)
+  }, [selectedWatchlistId, setQueryData])
   const assertCurrentAccount = useAssertCurrentWatchlistsAccount()
   const invalidate = useInvalidateWatchlists()
 
@@ -263,7 +270,6 @@ export const OverviewTab: React.FC = () => {
     briefingActionControllerRef.current = null
     briefingActionKeyRef.current = null
     setPendingStage(null)
-    setOperation(undefined)
     setStartingRun(false)
     previousBriefingRef.current = null
     explicitPoliteAnnouncementRef.current = false
@@ -457,7 +463,7 @@ export const OverviewTab: React.FC = () => {
         setPendingStage(null)
       }
     }
-  }, [applyBriefingProjection, invalidate, modal, operation, selectedWatchlistId, t])
+  }, [applyBriefingProjection, invalidate, modal, operation, selectedWatchlistId, setOperation, t])
 
   const handleRetryBriefingStage = useCallback(async (
     runId: number,
@@ -645,7 +651,7 @@ export const OverviewTab: React.FC = () => {
       onCancel: finish,
       onOk: run
     })
-  }, [assertCurrentAccount, invalidate, modal, openPipelineSetup, operation, t])
+  }, [assertCurrentAccount, invalidate, modal, openPipelineSetup, operation, setOperation, t])
 
   const closePipelineSetup = useCallback(() => {
     if (pipelineSetupSubmitting) return
