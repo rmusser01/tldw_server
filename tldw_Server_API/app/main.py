@@ -1334,7 +1334,10 @@ async def lifespan(app: FastAPI):
         consolidation_lifespan.activate()
 
     try:
-        yield
+        from tldw_Server_API.app.api.v1.API_Deps.backpressure import ingest_redis_lifespan
+
+        async with ingest_redis_lifespan(app):
+            yield
     finally:
         consolidation_lifespan.close()
         # Forced ASGI shutdown cancels this suspended lifespan. Owned workers
