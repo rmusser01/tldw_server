@@ -1334,6 +1334,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_embedding*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_pgvector_adapter_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_rewrite_cache.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_rewrite_cache_storage.py
               tldw_Server_API/tests/RAG_NEW/unit/test_semantic_cache*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_vector*.py
           - name: rag-new-unit-pipeline
@@ -3159,6 +3160,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_embedding*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_pgvector_adapter_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_rewrite_cache.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_rewrite_cache_storage.py
               tldw_Server_API/tests/RAG_NEW/unit/test_semantic_cache*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_vector*.py
           - name: rag-new-unit-pipeline
@@ -4703,6 +4705,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_embedding*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_pgvector_adapter_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_rewrite_cache.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_rewrite_cache_storage.py
               tldw_Server_API/tests/RAG_NEW/unit/test_semantic_cache*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_vector*.py
           - name: rag-new-unit-pipeline
