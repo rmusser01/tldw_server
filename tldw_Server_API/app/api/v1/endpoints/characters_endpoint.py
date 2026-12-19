@@ -903,19 +903,13 @@ async def import_character_endpoint(
             character=_convert_db_char_to_response_model(imported_char, backend_type=db.backend_type)
         )
     except ConflictError as e:  # Character with same name already exists
-        # The library function might return the ID of the existing char if we want that behavior.
-        # For now, let's assume ConflictError means it tried to add but failed.
-        # If import_and_save_character_from_file returns existing ID on conflict, API status code could be 200.
-        # The current lib function returns the existing ID on conflict.
-        logger.warning(f"Conflict during import: {e}")
-        # Try to retrieve the conflicting character if the error message provides enough info or if the lib returned an ID
-        # This part needs careful alignment with how `import_and_save_character_from_file` signals "already exists"
-        # If it returns the existing ID, then the initial `char_id` would be that.
+        # Preflight conflicts carry the existing ID. A concurrent insert can supply the name instead.
+        logger.warning("Conflict during import: {}", e)
         conflict_response = _build_conflict_import_response(e, db)
         if conflict_response:
             return JSONResponse(
                 status_code=status.HTTP_200_OK,
-                content=conflict_response.model_dump()
+                content=conflict_response.model_dump(mode="json"),
             )
 
         raise map_db_error_to_http(e) from e
