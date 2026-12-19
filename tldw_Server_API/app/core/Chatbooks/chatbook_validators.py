@@ -13,6 +13,8 @@ import os
 import re
 import stat
 import zipfile
+import zlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Optional
 
@@ -196,16 +198,13 @@ class ChatbookValidator:
         return True, None
 
     @classmethod
-    def validate_zip_file(cls, file_path: str) -> tuple[bool, Optional[str]]:
-        """
-        Comprehensive validation of a ZIP file.
-
-        Args:
-            file_path: Path to the ZIP file
-
-        Returns:
-            Tuple of (is_valid, error_message)
-        """
+    def validate_zip_file(
+        cls,
+        file_path: str,
+        *,
+        extract: Callable[[zipfile.ZipFile], tuple[bool, Optional[str]]] | None = None,
+    ) -> tuple[bool, Optional[str]]:
+        """Check archive policy, then verify CRCs standalone or while extracting every member."""
         try:
             file_path_obj = Path(file_path)
 
@@ -295,14 +294,16 @@ class ChatbookValidator:
                     max_mb = cls.MAX_MANIFEST_SIZE / (1024 * 1024)
                     return False, f"Manifest file too large (max {max_mb:.0f}MB)"
 
-                # Test ZIP integrity after size/structure checks (avoids zip-bomb decompression)
+                # Keep this same validated handle through the integrity pass.
+                if extract is not None:
+                    return extract(zf)
                 result = zf.testzip()
                 if result is not None:
                     return False, f"Corrupted ZIP file: {result}"
 
             return True, None
 
-        except zipfile.BadZipFile:
+        except (zipfile.BadZipFile, EOFError, zlib.error):
             return False, "Invalid or corrupted ZIP file"
         except (RuntimeError, NotImplementedError) as e:
             # Encrypted entries or unsupported compression raise these

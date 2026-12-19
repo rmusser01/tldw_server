@@ -38,7 +38,7 @@ from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensu
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, get_request_user, rbac_rate_limit, User
 
 from ....core.Chatbooks.chatbook_models import ContentType, ExportJob, ExportStatus, ImportJob
-from ....core.Chatbooks.chatbook_service import ChatbookService
+from ....core.Chatbooks.chatbook_service import ChatbookService, run_upload_operation
 from ....core.Chatbooks.chatbook_validators import ChatbookValidator
 from ....core.Chatbooks.exceptions import ExportError, JobError, QuotaExceededError
 from ....core.Chatbooks.quota_manager import QuotaManager
@@ -336,6 +336,37 @@ def _resolve_chatbook_temp_file(temp_dir: Path, safe_filename: str, *, prefix: s
         error_factory=lambda _exc: HTTPException(status_code=400, detail="Invalid file path"),
     )
     return Path(joined)
+
+
+def _upload_size(upload: UploadFile) -> int:
+    """Measure the spool and leave it positioned for the copy."""
+    upload.file.seek(0, os.SEEK_END)
+    size: int = upload.file.tell()
+    upload.file.seek(0)
+    return size
+
+
+def _copy_upload(upload: UploadFile, path: Path, *, validate_for_queue: bool) -> None:
+    """Copy a managed upload and validate it before any handoff to Jobs."""
+    with path.open("wb") as destination:
+        shutil.copyfileobj(upload.file, destination)
+    # Inline imports and previews validate every member during extraction instead.
+    if validate_for_queue:
+        valid, error = ChatbookValidator.validate_zip_file(str(path))
+        if not valid:
+            raise HTTPException(status_code=400, detail=error or "Invalid archive")
+
+
+async def _prepare_upload(
+    upload: UploadFile, quota_manager: QuotaManager, user_id: str, safe_filename: str, *, prefix: str
+) -> Path:
+    """Enforce the existing tier limit before allocating a managed upload path."""
+    size = await run_upload_operation(_upload_size, upload)
+    allowed, message = await quota_manager.check_file_size(size)
+    if not allowed:
+        raise HTTPException(status_code=413, detail=message)
+    temp_dir = await run_upload_operation(_setup_secure_temp_directory, user_id)
+    return await run_upload_operation(_resolve_chatbook_temp_file, temp_dir, safe_filename, prefix=prefix)
 
 
 def _coerce_content_type_key(value: object) -> ContentType:
@@ -888,42 +919,14 @@ async def import_chatbook(
         if Path(safe_filename).name != safe_filename or "/" in safe_filename or "\\" in safe_filename:
             raise HTTPException(status_code=400, detail="Invalid file path")
 
-        # Check file size
-        file.file.seek(0, 2)  # Seek to end
-        file_size = file.file.tell()
-        file.file.seek(0)  # Reset to beginning
-
-        # Check file size quota
-        allowed, message = await quota_manager.check_file_size(file_size)
-        if not allowed:
-            raise HTTPException(status_code=413, detail=message)
-
-        # Save uploaded file to secure temp location with sanitized name
-        temp_dir = _setup_secure_temp_directory(str(user.id))
-
-        temp_file = _resolve_chatbook_temp_file(temp_dir, safe_filename, prefix="import")
-
-        # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file under the checked temp dir.
-        with open(temp_file, "wb") as f:
-            shutil.copyfileobj(file.file, f)
-
-        # Validate chatbook archives before extraction. JSON sources are parsed by the adapter.
-        if import_request.source_format == ChatbookImportSourceFormat.CHATBOOK:
-            valid, error = ChatbookValidator.validate_zip_file(str(temp_file))
-            if not valid:
-                try:
-                    # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
-                    temp_file.unlink()
-                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.warning(
-                        f"Failed to remove invalid uploaded file during import: path={temp_file}, user={user.id}, error={e}"
-                    )
-                _safe_increment_metric(
-                    "app_warning_events_total",
-                    labels={"component": "chatbooks", "event": "import_invalid_upload_cleanup_failed"},
-                    error_context="chatbooks import_invalid_upload_cleanup_failed",
-                )
-                raise HTTPException(status_code=400, detail=error)
+        temp_file = await _prepare_upload(file, quota_manager, str(user.id), safe_filename, prefix="import")
+        await run_upload_operation(
+            _copy_upload,
+            file,
+            temp_file,
+            validate_for_queue=import_request.async_mode
+            and import_request.source_format == ChatbookImportSourceFormat.CHATBOOK,
+        )
 
         # Import chatbook
         rid = ensure_request_id(request)
@@ -1039,10 +1042,10 @@ async def import_chatbook(
     finally:
         # The endpoint owns every temporary upload until a durable Job accepts it.
         # lgtm[py/path-injection]: temp_file is resolved by _resolve_chatbook_temp_file.
-        if temp_file is not None and not queue_owns_upload and temp_file.exists():
+        if temp_file is not None and not queue_owns_upload:
             try:
                 # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
-                temp_file.unlink()
+                await run_upload_operation(temp_file.unlink, missing_ok=True)
             except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Cleanup of temp import file failed: path={temp_file}, user={user.id}, error={e}")
                 _safe_increment_metric(
@@ -1106,55 +1109,11 @@ async def preview_chatbook(
         # Initialize quota manager (DB-backed) for consistent rate limiting
         quota_manager = QuotaManager(str(user.id), getattr(user, "tier", "free"), db=service.db)
 
-        # Check file size (limit to 100MB for preview)
-        file.file.seek(0, 2)
-        file_size = file.file.tell()
-        file.file.seek(0)
-
-        # Check file size against user's quota
-        allowed, message = await quota_manager.check_file_size(file_size)
-        if not allowed:
-            raise HTTPException(status_code=413, detail=message)
-
-        # Save uploaded file to secure temp location with sanitized name
-        temp_dir = _setup_secure_temp_directory(str(user.id))
-
-        temp_file = _resolve_chatbook_temp_file(temp_dir, safe_filename, prefix="preview")
-
-        # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file under the checked temp dir.
-        with open(temp_file, "wb") as f:
-            shutil.copyfileobj(file.file, f)
-
-        # Validate chatbook archives before extraction. JSON sources are parsed by the adapter.
-        if source_format == ChatbookImportSourceFormat.CHATBOOK:
-            ok, err = ChatbookValidator.validate_zip_file(str(temp_file))
-            if not ok:
-                try:
-                    # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
-                    temp_file.unlink()
-                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.warning(
-                        f"Failed to remove invalid uploaded file during preview: path={temp_file}, user={user.id}, error={e}"
-                    )
-                _safe_increment_metric(
-                    "app_warning_events_total",
-                    labels={"component": "chatbooks", "event": "preview_invalid_upload_cleanup_failed"},
-                    error_context="chatbooks preview_invalid_upload_cleanup_failed",
-                )
-                raise HTTPException(status_code=400, detail=err or "Invalid archive")
+        temp_file = await _prepare_upload(file, quota_manager, str(user.id), safe_filename, prefix="preview")
+        await run_upload_operation(_copy_upload, file, temp_file, validate_for_queue=False)
 
         if source_format == ChatbookImportSourceFormat.OPENWEBUI_JSON:
-            preview_data, error = await asyncio.to_thread(service.preview_openwebui_json, str(temp_file))
-            try:
-                # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
-                temp_file.unlink()
-            except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Cleanup of preview temp file failed: path={temp_file}, user={user.id}, error={e}")
-                _safe_increment_metric(
-                    "app_warning_events_total",
-                    labels={"component": "chatbooks", "event": "preview_cleanup_failed"},
-                    error_context="chatbooks preview_cleanup_failed",
-                )
+            preview_data, error = await run_upload_operation(service.preview_openwebui_json, str(temp_file))
             if preview_data is None:
                 raise HTTPException(status_code=400, detail=error or "Invalid OpenWebUI JSON export")
             return PreviewChatbookResponse(
@@ -1164,16 +1123,7 @@ async def preview_chatbook(
             )
 
         if source_format == ChatbookImportSourceFormat.OPENWEBUI_DB:
-            preview_data, error = await asyncio.to_thread(service.preview_openwebui_db, str(temp_file))
-            try:
-                temp_file.unlink()
-            except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Cleanup of preview temp file failed: path={temp_file}, user={user.id}, error={e}")
-                _safe_increment_metric(
-                    "app_warning_events_total",
-                    labels={"component": "chatbooks", "event": "preview_cleanup_failed"},
-                    error_context="chatbooks preview_cleanup_failed",
-                )
+            preview_data, error = await run_upload_operation(service.preview_openwebui_db, str(temp_file))
             if preview_data is None:
                 raise HTTPException(status_code=400, detail=error or "Invalid OpenWebUI SQLite database")
             return PreviewChatbookResponse(
@@ -1186,22 +1136,10 @@ async def preview_chatbook(
         # support for service doubles that only implement the legacy two-tuple.
         preview_with_report = getattr(service, "preview_chatbook_with_report", None)
         if callable(preview_with_report):
-            manifest, error, preview_report = preview_with_report(str(temp_file))
+            manifest, error, preview_report = await run_upload_operation(preview_with_report, str(temp_file))
         else:
-            manifest, error = service.preview_chatbook(str(temp_file))
+            manifest, error = await run_upload_operation(service.preview_chatbook, str(temp_file))
             preview_report = None
-
-        # Cleanup temp file
-        try:
-            # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
-            temp_file.unlink()
-        except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"Cleanup of preview temp file failed: path={temp_file}, user={user.id}, error={e}")
-            _safe_increment_metric(
-                "app_warning_events_total",
-                labels={"component": "chatbooks", "event": "preview_cleanup_failed"},
-                error_context="chatbooks preview_cleanup_failed",
-            )
 
         if manifest is None:
             raise HTTPException(status_code=400, detail=error or "Invalid chatbook")
@@ -1297,10 +1235,10 @@ async def preview_chatbook(
     finally:
         # Ensure preview upload cleanup on all paths
         # lgtm[py/path-injection]: temp_file is resolved by _resolve_chatbook_temp_file.
-        if temp_file is not None and temp_file.exists():
+        if temp_file is not None:
             try:
                 # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
-                temp_file.unlink()
+                await run_upload_operation(temp_file.unlink, missing_ok=True)
             except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Cleanup of preview temp file failed: path={temp_file}, user={user.id}, error={e}")
                 _safe_increment_metric(

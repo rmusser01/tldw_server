@@ -47,7 +47,11 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     coerce_chatbook_export_version,
     queued_import_content_selections,
 )
-from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService, record_failed_import_result
+from tldw_Server_API.app.core.Chatbooks.chatbook_service import (
+    ChatbookService,
+    record_failed_import_result,
+    run_upload_operation,
+)
 from tldw_Server_API.app.core.Chatbooks.leased_execution import (
     CancelledChatbook,
     LostChatbookLease,
@@ -405,7 +409,7 @@ async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_
             raise report_validation_failure("Invalid or potentially malicious import file")
         try:
             if is_database:
-                ok, msg, result = await asyncio.to_thread(
+                ok, msg, result = await run_upload_operation(
                     service.import_openwebui_db,
                     resolved_file_path,
                     selected_user_id=selected_user_id,
@@ -413,7 +417,7 @@ async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_
                     prefix_imported=bool(payload.get("prefix_imported", False)),
                 )
             else:
-                ok, msg, result = await asyncio.to_thread(
+                ok, msg, result = await run_upload_operation(
                     service.import_openwebui_json,
                     resolved_file_path,
                     conflict_resolution,
@@ -447,7 +451,7 @@ async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_
     if not resolved_file_path:
         raise report_validation_failure("Invalid or potentially malicious archive file")
     try:
-        ok, msg, result = await asyncio.to_thread(
+        ok, msg, result = await run_upload_operation(
             service._import_chatbook_sync,
             resolved_file_path,
             selections,
