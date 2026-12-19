@@ -1054,10 +1054,13 @@ async def upload_flashcard_asset(
     file: UploadFile = File(...),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ):
-    file_bytes = await file.read()
+    # One extra byte lets the validator distinguish an exact fit from an oversized image.
+    max_bytes = get_max_flashcard_asset_bytes()
+    file_bytes = await file.read(max_bytes + 1)
     is_valid, error_message, width, height = validate_uploaded_image_bytes(
         file_bytes,
         file.content_type or "",
+        max_bytes=max_bytes,
     )
     if not is_valid:
         raise HTTPException(status_code=400, detail=error_message or "Invalid image upload")
