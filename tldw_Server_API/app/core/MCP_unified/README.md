@@ -369,6 +369,28 @@ Note: In test mode (`TEST_MODE=true`) the harness peer is treated as trusted for
   - `allowed_ports`: [80, 443]
   - `blocked_domains`: ["unwanted.tld"]
 
+### Media ingestion jobs
+
+`ingest_media` submits a video URL for the authenticated user. Run the media
+ingest Jobs worker with the same Jobs database and user database directory
+as the MCP server. The primary queue follows `MEDIA_INGEST_JOBS_QUEUE`, then
+`MEDIA_INGEST_JOBS_DEFAULT_QUEUE`, then `default`. Leave the MCP queue backend
+unset or use `jobs`. All priorities use that queue, including `high`.
+
+The default `process_type` is `transcribe`. Use `both` to request transcription
+and analysis with the server's `default_api` provider. Without a configured
+provider, this request fails before submission. The video worker requires a
+transcript, so `summarize` alone and `none` are unsupported. Tags become media
+keywords. The supplied title is a fallback when source metadata omits one.
+
+The receipt includes numeric `job_id`, `job_uuid`, current `status` and
+`duplicate`. Resubmitting the same URL, owner, options and priority on the
+same queue reuses the retained Jobs row. A failed job stays failed and its
+receipt has `duplicate: true`. No retry is scheduled by replay. A queue error
+returns no receipt. Poll `GET /api/v1/media/ingest/jobs/{job_id}` as the same
+owner. On completion, `result.media_id` identifies the saved or existing item.
+Check the result for warnings about any requested analysis.
+
 ## 🎯 Key Improvements Over Original
 
 | Feature | Original MCP v1/v2 | Unified MCP |
