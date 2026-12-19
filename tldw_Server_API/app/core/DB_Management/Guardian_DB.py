@@ -919,7 +919,7 @@ class GuardianDB:
         )
         with self._lock, self._wizard_connection() as conn:
             try:
-                conn.execute(
+                inserted = conn.execute(
                     """INSERT INTO guardian_relationships
                     (id, guardian_user_id, dependent_user_id, relationship_type,
                      status, consent_given_by_dependent, consent_given_at,
@@ -927,15 +927,23 @@ class GuardianDB:
                      metadata, created_at, updated_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
-                        rel.id, rel.guardian_user_id, rel.dependent_user_id,
-                        rel.relationship_type, rel.status,
-                        int(rel.consent_given_by_dependent), rel.consent_given_at,
-                        int(rel.dependent_visible), rel.dissolution_reason,
+                        rel.id,
+                        rel.guardian_user_id,
+                        rel.dependent_user_id,
+                        rel.relationship_type,
+                        rel.status,
+                        int(rel.consent_given_by_dependent),
+                        rel.consent_given_at,
+                        int(rel.dependent_visible),
+                        rel.dissolution_reason,
                         rel.dissolved_at,
                         json.dumps(rel.metadata) if rel.metadata else None,
-                        rel.created_at, rel.updated_at,
+                        rel.created_at,
+                        rel.updated_at,
                     ),
                 )
+                if inserted.rowcount != 1:
+                    raise sqlite3.DatabaseError("Failed to create guardian relationship")
                 return rel
             except sqlite3.IntegrityError as e:
                 raise ValueError(
@@ -3091,8 +3099,7 @@ class GuardianDB:
             raise ValueError(f"Invalid relationship draft status: {status}")
         now = _utcnow_iso()
         relationship_draft_id = _new_id()
-        with self._lock:
-            conn = self._connect()
+        with self._lock, self._wizard_connection() as conn:
             try:
                 conn.execute(
                     """INSERT INTO guardian_relationship_drafts
@@ -3118,8 +3125,6 @@ class GuardianDB:
                 raise ValueError(
                     "Relationship draft already exists for this guardian/dependent pair"
                 ) from e
-            finally:
-                conn.close()
 
     def list_relationship_drafts(self, household_draft_id: str) -> list[dict[str, Any]]:
         with self._lock:
@@ -3149,8 +3154,7 @@ class GuardianDB:
 
     def get_relationship_draft(self, relationship_draft_id: str) -> dict[str, Any] | None:
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 row = conn.execute(
                     "SELECT * FROM guardian_relationship_drafts WHERE id = ?",
                     (relationship_draft_id,),
@@ -3170,8 +3174,6 @@ class GuardianDB:
                     "created_at": row["created_at"],
                     "updated_at": row["updated_at"],
                 }
-            finally:
-                conn.close()
 
     def link_relationship_draft(
         self,

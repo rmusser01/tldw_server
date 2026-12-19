@@ -593,62 +593,57 @@ def save_relationship_mapping(
     db: GuardianDB = Depends(get_guardian_db_for_user),
 ):
     """Persist one dependent mapping and create its runtime relationship."""
-    _require_owned_draft(db, draft_id, _user_id(user))
-    guardian_member = db.get_household_member_draft(body.guardian_member_draft_id)
-    dependent_member = db.get_household_member_draft(body.dependent_member_draft_id)
+    with db.household_invite_transaction():
+        _require_owned_draft(db, draft_id, _user_id(user))
+        guardian_member = db.get_household_member_draft(body.guardian_member_draft_id)
+        dependent_member = db.get_household_member_draft(body.dependent_member_draft_id)
 
-    if not guardian_member or guardian_member["household_draft_id"] != draft_id:
-        raise HTTPException(status_code=404, detail="Guardian member draft not found")
-    if not dependent_member or dependent_member["household_draft_id"] != draft_id:
-        raise HTTPException(status_code=404, detail="Dependent member draft not found")
-    if guardian_member["role"] != "guardian":
-        raise HTTPException(status_code=400, detail="Guardian member draft must have guardian role")
-    if dependent_member["role"] != "dependent":
-        raise HTTPException(status_code=400, detail="Dependent member draft must have dependent role")
-    authenticated_user_id = _user_id(user)
-    if guardian_member["user_id"] != authenticated_user_id:
-        raise HTTPException(
-            status_code=403,
-            detail="Relationship mapping guardian member must match the authenticated guardian account",
-        )
-
-    try:
-        dependent_user_id = (dependent_member.get("user_id") or "").strip()
-        if dependent_user_id:
-            relationship = db.create_relationship(
-                guardian_user_id=authenticated_user_id,
-                dependent_user_id=dependent_user_id,
-                relationship_type=body.relationship_type,
-                dependent_visible=body.dependent_visible,
+        if not guardian_member or guardian_member["household_draft_id"] != draft_id:
+            raise HTTPException(status_code=404, detail="Guardian member draft not found")
+        if not dependent_member or dependent_member["household_draft_id"] != draft_id:
+            raise HTTPException(status_code=404, detail="Dependent member draft not found")
+        if guardian_member["role"] != "guardian":
+            raise HTTPException(status_code=400, detail="Guardian member draft must have guardian role")
+        if dependent_member["role"] != "dependent":
+            raise HTTPException(status_code=400, detail="Dependent member draft must have dependent role")
+        authenticated_user_id = _user_id(user)
+        if guardian_member["user_id"] != authenticated_user_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Relationship mapping guardian member must match the authenticated guardian account",
             )
+
+        dependent_user_id = (dependent_member.get("user_id") or "").strip()
+        try:
+            relationship = None
+            if dependent_user_id:
+                relationship = db.create_relationship(
+                    guardian_user_id=authenticated_user_id,
+                    dependent_user_id=dependent_user_id,
+                    relationship_type=body.relationship_type,
+                    dependent_visible=body.dependent_visible,
+                )
             relationship_draft_id = db.create_relationship_draft(
                 household_draft_id=draft_id,
                 guardian_member_draft_id=body.guardian_member_draft_id,
                 dependent_member_draft_id=body.dependent_member_draft_id,
                 relationship_type=body.relationship_type,
                 dependent_visible=body.dependent_visible,
+                status=relationship.status if relationship else "pending_provisioning",
             )
-            db.link_relationship_draft(
+            if relationship and not db.link_relationship_draft(
                 relationship_draft_id=relationship_draft_id,
                 relationship_id=relationship.id,
                 status=relationship.status,
-            )
-        else:
-            relationship_draft_id = db.create_relationship_draft(
-                household_draft_id=draft_id,
-                guardian_member_draft_id=body.guardian_member_draft_id,
-                dependent_member_draft_id=body.dependent_member_draft_id,
-                relationship_type=body.relationship_type,
-                dependent_visible=body.dependent_visible,
-                status="pending_provisioning",
-            )
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+            ):
+                raise HTTPException(status_code=500, detail="Failed to link relationship mapping")
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    relationship_draft = db.get_relationship_draft(relationship_draft_id)
-    if not relationship_draft:
-        raise HTTPException(status_code=500, detail="Failed to save relationship mapping")
-    return _relationship_from_row(relationship_draft)
+        relationship_draft = db.get_relationship_draft(relationship_draft_id)
+        if not relationship_draft or (relationship and relationship_draft["relationship_id"] != relationship.id):
+            raise HTTPException(status_code=500, detail="Failed to save relationship mapping")
+        return _relationship_from_row(relationship_draft)
 
 
 @router.post(
