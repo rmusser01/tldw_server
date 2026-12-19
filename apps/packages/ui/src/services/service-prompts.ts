@@ -4,6 +4,7 @@ import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import { tldwAuth } from "@/services/tldw/TldwAuth"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { bgRequest } from "@/services/background-proxy"
+import { withBuildTimeApiKey } from "@/services/tldw/direct-browser-config"
 import { fetchCurrentPrincipal } from "@/services/tldw/verified-principal"
 import { deriveScopedUserId } from "@/utils/media-navigation-scope"
 import {
@@ -588,7 +589,7 @@ const storedConfigMatchesScope = (
   scope: ServicePromptScope
 ): boolean => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false
-  const config = value as Record<string, unknown>
+  const config = withBuildTimeApiKey(value as Record<string, unknown>)!
   if (!servicePromptTargetsMatch(config, scope.config)) {
     return false
   }
