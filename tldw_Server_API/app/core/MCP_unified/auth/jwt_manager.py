@@ -54,6 +54,7 @@ class RefreshToken(BaseModel):
     created_at: datetime
     rotated_from: Optional[str] = None
     revoked: bool = False
+    demo_username: str | None = None
 
 
 class JWTManager:
@@ -166,7 +167,9 @@ class JWTManager:
     def create_refresh_token(
         self,
         subject: str,
-        expires_delta: Optional[timedelta] = None
+        expires_delta: Optional[timedelta] = None,
+        *,
+        demo_username: str | None = None,
     ) -> tuple[str, str]:
         """
         Create a refresh token with rotation support.
@@ -174,6 +177,7 @@ class JWTManager:
         Args:
             subject: User ID
             expires_delta: Optional custom expiration time
+            demo_username: Server-side binding for the development-only login.
 
         Returns:
             Tuple of (refresh_token, token_id)
@@ -195,6 +199,7 @@ class JWTManager:
             user_id=subject,
             expires_at=expire,
             created_at=now,
+            demo_username=demo_username,
             revoked=False
         )
 
@@ -266,7 +271,9 @@ class JWTManager:
     def rotate_refresh_token(
         self,
         old_token: str,
-        token_id: str
+        token_id: str,
+        *,
+        demo_principal: TokenData | None = None,
     ) -> tuple[str, str, str]:
         """
         Rotate a refresh token for enhanced security.
@@ -274,6 +281,7 @@ class JWTManager:
         Args:
             old_token: Current refresh token
             token_id: Token ID
+            demo_principal: Current server configuration from the guarded demo endpoint.
 
         Returns:
             Tuple of (new_access_token, new_refresh_token, new_token_id)
@@ -313,13 +321,30 @@ class JWTManager:
                     detail="Refresh token has expired"
                 )
 
+            # A matching subject alone must never turn an ordinary record into a demo grant.
+            demo_username = refresh_token.demo_username
+            if demo_username is not None and (
+                demo_principal is None
+                or demo_principal.sub != refresh_token.user_id
+                or demo_principal.username != demo_username
+            ):
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+
             # Revoke old token
             refresh_token.revoked = True
             user_id = refresh_token.user_id
 
         # Create new tokens outside the lock (create_refresh_token acquires it)
-        new_access_token = self.create_access_token(subject=user_id)
-        new_refresh_token, new_token_id = self.create_refresh_token(subject=user_id)
+        if demo_username is not None and demo_principal is not None:
+            new_access_token = self.create_access_token(
+                subject=user_id,
+                username=demo_username,
+                roles=demo_principal.roles,
+                permissions=demo_principal.permissions,
+            )
+        else:
+            new_access_token = self.create_access_token(subject=user_id)
+        new_refresh_token, new_token_id = self.create_refresh_token(subject=user_id, demo_username=demo_username)
 
         # Link new token to old for audit trail
         with self._get_token_lock():
