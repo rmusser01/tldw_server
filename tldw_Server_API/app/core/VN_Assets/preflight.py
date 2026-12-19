@@ -11,6 +11,7 @@ from tldw_Server_API.app.core.Image_Generation.config import get_image_generatio
 from tldw_Server_API.app.core.Image_Generation.listing import list_image_models_for_catalog
 from tldw_Server_API.app.core.Image_Generation.request_validation import validate_image_generation_request
 from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.core.VN_Assets.concurrency import get_default_backend_generation_gate
 from tldw_Server_API.app.core.VN_Assets.recipe import requested_generation_dimensions
 from tldw_Server_API.app.core.VN_Assets.storage import registered_pack_storage
 from tldw_Server_API.app.core.VN_Assets.vn_asset_schemas import (
@@ -48,6 +49,8 @@ def generation_preflight(
     if not slots:
         warnings.append("Add asset slots before starting generation.")
     checks = []
+    local_limits: dict[str, int] = {}
+    gate = get_default_backend_generation_gate()
     estimated_bytes = 0
     unknown_output_count = 0
     defaults = pack.default_dimensions or {}
@@ -62,6 +65,11 @@ def generation_preflight(
             estimated_bytes += slot.variant_count * width * height * 4
         requested = (slot.backend_override or "").strip() or (pack.default_backend or "").strip() or None
         backend = registry.resolve_backend(requested)
+        if backend and slot.variant_count:
+            limit = gate.local_backend_limit(backend)
+            if limit is not None:
+                key, capacity = limit
+                local_limits[key] = capacity
         entry = catalog.get(backend)
         status: Literal["configured", "missing_configuration", "unavailable", "unknown"]
         if backend is None:
@@ -88,6 +96,11 @@ def generation_preflight(
                 status=status,
                 message=message,
             )
+        )
+    for key, capacity in sorted(local_limits.items()):
+        warnings.append(
+            f"{key} generation limit in this configuration is {capacity} per process. "
+            "Workers sharing a GPU need a shared device limit or separate device assignments."
         )
     return VNAssetGenerationPreflightResponse(
         local_workers_enabled=local_workers_enabled,

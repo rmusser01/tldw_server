@@ -670,7 +670,9 @@ Backend concurrency is process-local and defaults to:
 - Remote image backends: `VN_ASSETS_REMOTE_BACKEND_CONCURRENCY=4`
 - Per-backend override: `VN_ASSETS_BACKEND_CONCURRENCY_<BACKEND_NAME>`
 
-For example, `VN_ASSETS_BACKEND_CONCURRENCY_STABLE_DIFFUSION_CPP=1` keeps local `stable_diffusion_cpp` generation serialized to reduce VRAM exhaustion risk.
+With `VN_ASSETS_BACKEND_CONCURRENCY_STABLE_DIFFUSION_CPP=1`, models served by `stable_diffusion_cpp` and `stable-diffusion-cpp` share one permit inside a worker process. Two processes can still run two generations at once. Different backend names can also target the same GPU. Preflight reports the API process configuration once per local backend with planned output. Check the environment of separately deployed workers independently.
+
+For a GPU that can run only one generation at a time, route all work for that device through one worker process and one backend with a limit of one, or enforce a shared device limit at the provider. A queue with multiple consumers alone does not serialize GPU access. For multiple GPUs, pin workers to separate devices. If generation reports `vn_asset_backend_busy`, check concurrent jobs for that backend before retrying.
 
 ### Deployment acceptance
 

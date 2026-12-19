@@ -58,6 +58,13 @@ class BackendGenerationGate:
         self._active_by_backend: dict[str, int] = {}
         self._lock = Lock()
 
+    def local_backend_limit(self, backend: str) -> tuple[str, int] | None:
+        """Return the local backend key and configured capacity without taking a lease."""
+        key = _normalize_backend(backend)
+        if key not in LOCAL_IMAGE_BACKENDS:
+            return None
+        return key, self._limit_for_backend(key)
+
     def try_acquire(self, backend: str, *, model: str | None = None) -> BackendGenerationLease:
         normalized_backend = _normalize_backend(backend)
         with self._lock:
