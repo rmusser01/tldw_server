@@ -676,6 +676,7 @@ Preview the assembled supplemental prompt sections (preset, author note, steerin
 - `presetScope`: `"chat"` or `"character"`.
 - `chatPresetOverrideId`: chat-level preset ID used when `presetScope="chat"`.
 - `chatGenerationOverride`: canonical chat generation override object.
+- [`characterMemoryExtraction`](Character_Chat_Sessions_API.md#automatic-character-memory-extraction) controls optional memory extraction after saved replies.
 - `generationOverrides`: legacy alias accepted for backward compatibility.
 
 `chatGenerationOverride` / `generationOverrides` object:

@@ -77,6 +77,7 @@ from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import (
     CharacterChatCompletionV2Response,
     CharacterChatStreamPersistRequest,
     CharacterChatStreamPersistResponse,
+    CharacterMemoryExtractionSettings,
     ChatLinkedResearchRunsListResponse,
     ChatSessionCreate,
     ChatSessionListItem,
@@ -2229,6 +2230,18 @@ def _validate_chat_settings_payload(
             detail=str(exc),
         ) from exc
 
+    if "characterMemoryExtraction" in settings:
+        try:
+            extraction = CharacterMemoryExtractionSettings.model_validate(settings["characterMemoryExtraction"])
+        except ValidationError as exc:
+            location = exc.errors()[0]["loc"]
+            suffix = f".{location[0]}" if location else ""
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Invalid characterMemoryExtraction{suffix}",
+            ) from exc
+        settings["characterMemoryExtraction"] = extraction.model_dump(exclude_none=True)
+
     author_note = settings.get("authorNote")
     if isinstance(author_note, str) and len(author_note) > MAX_AUTHOR_NOTE_CHARS:
         raise HTTPException(
@@ -3127,11 +3140,27 @@ _BEHAVIOR_SETTING_KEYS = frozenset(
 )
 
 
+def _stored_memory_extraction(settings: dict[str, Any]) -> CharacterMemoryExtractionSettings | None:
+    """Ignore malformed legacy options without interrupting a saved reply."""
+    if "characterMemoryExtraction" not in settings:
+        return None
+    try:
+        extraction: CharacterMemoryExtractionSettings = CharacterMemoryExtractionSettings.model_validate(
+            settings["characterMemoryExtraction"]
+        )
+        return extraction
+    except ValidationError:
+        logger.warning("Ignoring invalid stored character memory extraction settings")
+        return None
+
+
 def _public_chat_settings(settings: Any) -> dict[str, Any]:
     """Return a detached settings payload without internal resume-contract state."""
     public = dict(settings) if isinstance(settings, Mapping) else {}
     for key in _INTERNAL_CHAT_SETTINGS_KEYS:
         public.pop(key, None)
+    if "characterMemoryExtraction" in public and _stored_memory_extraction(public) is None:
+        public.pop("characterMemoryExtraction")
     return public
 
 
@@ -3788,9 +3817,8 @@ async def _enforce_character_reply_quota(user_id: Any, provider: str, settings_r
     checked where its key is known. Not when the turn may start memory extraction (a saved reply in
     a chat that has it on): extraction runs on the server's key, so the check refuses as before.
     """
-    settings = (settings_row.get("settings") or {}) if isinstance(settings_row, dict) else {}
-    extraction = settings.get("characterMemoryExtraction") if isinstance(settings, dict) else None
-    extracts = will_persist and isinstance(extraction, dict) and bool(extraction.get("enabled"))
+    extraction = _stored_memory_extraction(_extract_settings(settings_row)) if will_persist else None
+    extracts = extraction is not None and extraction.enabled
     # ponytail: refuses every turn of such a chat, not only the turns that reach the extraction interval.
     await enforce_llm_quota(user_id, provider=None if extracts else provider)
 
@@ -3810,29 +3838,22 @@ def _maybe_trigger_character_memory_extraction(
     if background_tasks is None:
         return
 
-    settings = {}
-    if isinstance(settings_row, dict):
-        settings = settings_row.get("settings", {}) or {}
-    extraction_cfg = settings.get("characterMemoryExtraction")
-    if not isinstance(extraction_cfg, dict) or not extraction_cfg.get("enabled"):
+    extraction_cfg = _stored_memory_extraction(_extract_settings(settings_row))
+    if extraction_cfg is None or not extraction_cfg.enabled:
         return
-
-    interval = int(extraction_cfg.get("intervalMessages", 10))
-    if interval < 1:
-        interval = 10
 
     counter_key = f"{user_id}:{chat_id}"
     count = _extraction_message_counters.get(counter_key, 0) + 1
     _extraction_message_counters[counter_key] = count
 
-    if count < interval:
+    if count < extraction_cfg.intervalMessages:
         return
 
     # Reset counter and trigger
     _extraction_message_counters[counter_key] = 0
     user_name = conversation.get("user_name", "User")
-    provider = extraction_cfg.get("provider") or "openai"
-    model = extraction_cfg.get("model")
+    provider = extraction_cfg.provider or "openai"
+    model = extraction_cfg.model
 
     from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
 
