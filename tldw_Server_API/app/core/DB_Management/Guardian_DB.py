@@ -384,6 +384,12 @@ class ActivationRun:
 # ── Database class ───────────────────────────────────────────
 
 class GuardianDB:
+    """Use short-lived connections for each operation.
+
+    A ":memory:" instance owns a private, named SQLite database. Call close()
+    or use contextlib.closing to release it when the instance is no longer used.
+    """
+
     def __init__(self, db_path: str) -> None:
         if db_path == ":memory:":
             self.db_path = db_path
@@ -395,11 +401,35 @@ class GuardianDB:
             self.db_path = str(resolved_db_path)
         self._lock = threading.RLock()
         self._invite_conn: sqlite3.Connection | None = None
-        self._ensure_schema()
-        self._migrate_schema()
+        self._memory_uri = None
+        self._keeper: sqlite3.Connection | None = None
+        if db_path == ":memory:":
+            # The database lives until the last connection closes. Only the
+            # keeper can cross threads, and it never executes queries.
+            self._memory_uri = f"file:guardian-{uuid4().hex}?mode=memory&cache=shared"
+            self._keeper = sqlite3.connect(self._memory_uri, uri=True, check_same_thread=False)
+        try:
+            self._ensure_schema()
+            self._migrate_schema()
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        """Release this instance's in-memory database. File stores hold no connection."""
+        with self._lock:
+            if self._keeper is not None:
+                self._keeper.close()
+                self._keeper = None
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
+        if self._memory_uri is None:
+            conn = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
+        else:
+            with self._lock:
+                if self._keeper is None:
+                    raise sqlite3.ProgrammingError("Guardian database is closed")
+                conn = sqlite3.connect(self._memory_uri, uri=True, timeout=10, isolation_level=None)
         conn.row_factory = sqlite3.Row
         try:
             configure_sqlite_connection(conn)
