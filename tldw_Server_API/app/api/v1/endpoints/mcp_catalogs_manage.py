@@ -8,10 +8,13 @@ within their scope. Admins also permitted.
 from __future__ import annotations
 
 from sqlite3 import Error as SQLiteError
+from typing import Any
 
+import asyncpg
 from fastapi import APIRouter, Depends, HTTPException
 from loguru import logger
 
+import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, get_db_transaction
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     ToolCatalogCreateRequest,
@@ -19,12 +22,11 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     ToolCatalogEntryResponse,
     ToolCatalogResponse,
 )
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.exceptions import ToolCatalogConflictError
+from tldw_Server_API.app.core.exceptions import DatabaseError, ToolCatalogConflictError
 from tldw_Server_API.app.services import admin_tool_catalog_service
 from tldw_Server_API.app.services.mcp_hub_service import emit_mcp_hub_audit
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
-import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
 
 router = APIRouter(prefix="", tags=["mcp-catalogs-scope"])
 _CATALOG_NONCRITICAL_EXCEPTIONS = (
@@ -37,16 +39,19 @@ _CATALOG_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     ValueError,
 )
-_CATALOG_MEMBER_PARSE_EXCEPTIONS = (AttributeError, TypeError, ValueError)
+_MEMBERSHIP_ERRORS = _CATALOG_NONCRITICAL_EXCEPTIONS + (DatabaseError, asyncpg.PostgresError, asyncpg.InterfaceError)
 _CATALOG_PAGE_SIZE = 1000
 _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
 
 
-def _is_manager(role: str | None) -> bool:
-    if not role:
-        return False
-    r = str(role).lower()
-    return r in {"owner", "admin", "lead"}
+def _is_active_manager(member: dict[str, Any] | None, user_id: int) -> bool:
+    """Require the caller's own active membership before trusting a scoped role."""
+    return (
+        member is not None
+        and int(member["user_id"]) == user_id
+        and str(member.get("status") or "").strip().lower() == "active"
+        and str(member.get("role") or "").lower() in {"owner", "admin", "lead"}
+    )
 
 
 def _is_admin_principal(principal: AuthPrincipal) -> bool:
@@ -65,17 +70,12 @@ async def _require_org_manager(principal: AuthPrincipal, org_id: int) -> None:
         return
     if principal.user_id is None:
         raise HTTPException(status_code=403, detail="Org manager role required")
-    # Check org membership
     try:
-        members = await _orgs_teams.list_org_members(org_id=org_id, limit=1000, offset=0)
         uid = int(principal.user_id)
-        for m in members:
-            try:
-                if int(m.get("user_id")) == uid and _is_manager(m.get("role")):
-                    return
-            except _CATALOG_MEMBER_PARSE_EXCEPTIONS:
-                pass
-    except _CATALOG_NONCRITICAL_EXCEPTIONS:
+        member = await _orgs_teams.get_org_member(org_id=org_id, user_id=uid)
+        if _is_active_manager(member, uid):
+            return
+    except _MEMBERSHIP_ERRORS:
         logger.debug("Org manager check failed")
     raise HTTPException(status_code=403, detail="Org manager role required")
 
@@ -87,15 +87,11 @@ async def _require_team_manager(principal: AuthPrincipal, team_id: int) -> None:
     if principal.user_id is None:
         raise HTTPException(status_code=403, detail="Team manager role required")
     try:
-        members = await _orgs_teams.list_team_members(team_id)
         uid = int(principal.user_id)
-        for m in members:
-            try:
-                if int(m.get("user_id")) == uid and _is_manager(m.get("role")):
-                    return
-            except _CATALOG_MEMBER_PARSE_EXCEPTIONS:
-                pass
-    except _CATALOG_NONCRITICAL_EXCEPTIONS:
+        member = await _orgs_teams.get_team_member(team_id=team_id, user_id=uid)
+        if _is_active_manager(member, uid):
+            return
+    except _MEMBERSHIP_ERRORS:
         logger.debug("Team manager check failed")
     raise HTTPException(status_code=403, detail="Team manager role required")
 
