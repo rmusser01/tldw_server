@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from .decisions import PolicyDecision, evaluate_profile_tool_decision
+from .decisions import PolicyDecision, ToolRuleIndex, evaluate_profile_tool_decision
 from .models import MCPProfile
 
 _WORKSPACE_BINDING_KEYS = (
@@ -77,6 +77,7 @@ def build_effective_policy_result(
     assignment_binding: dict[str, Any] | None = None,
     tool_name: str | None = None,
     capability: str | None = None,
+    _tool_rules: ToolRuleIndex | None = None,
 ) -> EffectivePolicyResult:
     """Build a package-local effective policy result for a profile.
 
@@ -119,6 +120,7 @@ def build_effective_policy_result(
             profile,
             tool_name,
             capability=capability,
+            _tool_rules=_tool_rules,
         )
         if decision.outcome == "deny" and not _should_continue_capability_checks(
             decision,
