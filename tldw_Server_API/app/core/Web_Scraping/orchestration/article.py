@@ -50,6 +50,7 @@ from tldw_Server_API.app.core.Web_Scraping.runtime.controls import ParentStop
 from tldw_Server_API.app.core.Web_Scraping.scraper_router import DEFAULT_HANDLER, ScraperRouter
 
 from ..contracts.execution import DiscoveryResult, PageData
+from ..robots import robots_page
 from ..runtime.controls import PageControls, ParentControls, PhysicalWork, WorkHandle, owned_to_thread, physical_work
 
 _FETCH_TIMEOUT_SECONDS = 15.0
@@ -1363,7 +1364,8 @@ def start_page(
             timeout = preflight_facade._execution_timeout(parent.cap_timeout(None))
             try:
                 async with timeout:
-                    result = await _run_article(url, cookies, allow_llm_extraction, dependencies=dependencies)
+                    with robots_page(getattr(controls, "robots_cache", None)):
+                        result = await _run_article(url, cookies, allow_llm_extraction, dependencies=dependencies)
                     parent.check()
                     if transform is not None:
                         original = result
@@ -1406,7 +1408,7 @@ async def scrape_article(
 ) -> dict[str, typing.Any]:
     """Scrape one article through canonical governed orchestration."""
     cookie_snapshot = () if credential_free else _snapshot_cookies(custom_cookies)
-    with public_url_policy_scope(enabled=credential_free):
+    with public_url_policy_scope(enabled=credential_free), robots_page():
         dependencies = (
             _build_default_dependencies(cookie_snapshot, credential_free=True)
             if credential_free
@@ -1439,21 +1441,23 @@ def scrape_article_blocking(
     _reject_active_event_loop()
     cookie_snapshot = _snapshot_cookies(custom_cookies)
     dependencies = _build_default_dependencies(cookie_snapshot)
-    return asyncio.run(
-        _run_blocking_article(
-            url,
-            cookie_snapshot,
-            allow_llm_extraction,
-            dependencies=dependencies,
+    with robots_page():
+        return asyncio.run(
+            _run_blocking_article(
+                url,
+                cookie_snapshot,
+                allow_llm_extraction,
+                dependencies=dependencies,
+            )
         )
-    )
 
 
 def scrape_article_sync(url: str) -> dict[str, Any]:
     """Synchronously return governed rendered HTML without article extraction."""
     _reject_active_event_loop()
     dependencies = _build_default_dependencies(())
-    return asyncio.run(_run_raw_browser_article(url, dependencies=dependencies))
+    with robots_page():
+        return asyncio.run(_run_raw_browser_article(url, dependencies=dependencies))
 
 
 __all__ = [

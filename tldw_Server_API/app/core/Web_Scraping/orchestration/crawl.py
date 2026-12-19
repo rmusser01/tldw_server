@@ -36,6 +36,7 @@ from ..filters import ContentTypeFilter, DomainFilter, FilterChain, RobotsFilter
 from ..jobs.models import ScrapingJob
 from ..jobs.queue import ProcessLocalJobQueue
 from ..outbound_policy import decide_web_outbound_policy
+from ..robots import RobotsCache
 from ..runtime import DefaultFetchClient, FetchRequest, RuntimeRequestContext
 from ..runtime.controls import PhysicalWork, WorkHandle, physical_work
 from ..scoring import (
@@ -103,10 +104,12 @@ class ProfileTraversalPolicy:
         fetch_document: Callable[[str], Awaitable[Mapping[str, Any]]],
         hooks: CrawlHooks,
         controls: CrawlContext,
+        private_identity: bool = False,
     ) -> None:
         self.plan, self.config, self.headers = plan, dict(config), dict(headers)
         self.hooks, self.controls = hooks, controls
         self._fetch_document = fetch_document
+        self._private_identity = private_identity
         self._prepared = False
         self.active_entry = None
 
@@ -164,7 +167,13 @@ class ProfileTraversalPolicy:
         self.scorer, self.order = CompositeScorer(scorers), PathDepthScorer()
         respect = options.get("respect_robots", config.get("web_scraper_respect_robots", True))
         self.respect = parse_bool(respect, default=False) if isinstance(respect, str) else bool(respect)
-        self.robots = RobotsFilter(headers.get("User-Agent", "*"), fetch_robots=self._fetch_document)
+        # A discovery fetch carrying private headers or cookies cannot supply
+        # rules for the credential-free page admission probe.
+        self.robots = RobotsFilter(
+            headers.get("User-Agent", "*"),
+            fetch_robots=self._fetch_document,
+            cache=RobotsCache() if self._private_identity else self.controls.robots_cache,
+        )
         self._prepared = True
 
     async def _policy(self, url: str, *, robots: bool, source: str, stage: str) -> TraversalDecision:
@@ -504,7 +513,12 @@ async def execute_crawl(
             url_bytes(response.url, plan)
             location = article._redirect_location(response)
             if response.status not in {301, 302, 303, 307, 308} or not location:
-                return {"text": response.text, "status": response.status, "url": response.url}
+                return {
+                    "text": response.text,
+                    "status": response.status,
+                    "url": response.url,
+                    "headers": response.headers,
+                }
             target = resolve_reference(response.url or url, location, plan)
             if urlsplit(target).scheme not in {"http", "https"}:
                 raise article.ArticleFailure("fetch_error", "redirect")
@@ -514,7 +528,13 @@ async def execute_crawl(
         raise article.ArticleFailure("fetch_error", "redirect")
 
     policy = ProfileTraversalPolicy(
-        plan, config=config, headers=headers, fetch_document=fetch_document, hooks=hooks, controls=context
+        plan,
+        config=config,
+        headers=headers,
+        fetch_document=fetch_document,
+        hooks=hooks,
+        controls=context,
+        private_identity=bool(cookies or stored or any(k.lower() != "user-agent" for k in headers)),
     )
 
     def progress(snapshot: Mapping[str, Any]) -> None:
