@@ -1739,9 +1739,16 @@ async def test_non_stream_auto_continue_runs_once_when_enabled(monkeypatch: pyte
 
     monkeypatch.setattr(_tool_auto_exec, "execute_assistant_tool_calls", fake_autoexec)
 
+    from tldw_Server_API.app.core.Chat.provider_manager import ProviderManager
+
+    manager = ProviderManager(["openai"])
+    breaker = manager.circuit_breakers["openai"]._cb
+    breaker.force_half_open()
+    active_probes = []
     continuation_calls: list[dict[str, Any]] = []
 
     async def fake_followup_call(**kwargs):
+        active_probes.append(breaker.half_open_calls)
         continuation_calls.append(kwargs)
         return {
             "choices": [
@@ -1774,9 +1781,13 @@ async def test_non_stream_auto_continue_runs_once_when_enabled(monkeypatch: pyte
         llm_call_func=_build_llm_response_with_tool_calls,
         save_message_fn=save_message_fn,
         assistant_parent_message_id="accepted-input",
+        provider_manager=manager,
     )
 
     assert autoexec_called["count"] == 1
+    assert active_probes == [1]
+    assert breaker.half_open_calls == 0
+    assert breaker.success_count == 2
     assert len(continuation_calls) == 1
     continuation_messages = continuation_calls[0]["messages_payload"]
     assert continuation_messages[-2]["role"] == "assistant"

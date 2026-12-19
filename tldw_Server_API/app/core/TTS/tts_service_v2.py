@@ -10,7 +10,7 @@ import os
 import tempfile
 import time
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional
@@ -2227,13 +2227,11 @@ class TTSServiceV2:
         # Generate speech with circuit breaker and comprehensive error handling
         active_requests_incremented = False
         circuit_breaker = None
-        manual_stream_breaker = False
-        manual_stream_breaker_recorded = False
         try:
             await self._increment_active_requests(provider_key)
             active_requests_incremented = True
             async with self._semaphore:
-                async with self._provider_concurrency_guard(provider_key):
+                async with self._provider_concurrency_guard(provider_key), AsyncExitStack() as attempts:
                     logger.info(f"Generating speech with {provider_key}")
 
                     # Get circuit breaker if available
@@ -2262,70 +2260,38 @@ class TTSServiceV2:
                         return await adapter.generate(request_for_provider)
 
                     if circuit_breaker:
-                        if request_for_provider.stream and not metadata_only:
-                            try:
-                                await circuit_breaker.guard()
+                        try:
+                            if request_for_provider.stream and not metadata_only:
+                                await attempts.enter_async_context(circuit_breaker.stream_attempt())
                                 response = await _generate_with_adapter()
-                                manual_stream_breaker = True
-                            except CircuitOpenError as e:
-                                failure = _safe_tts_failure(e)
-                                logger.warning(
-                                    "Circuit open for {}; error_type={} error_code={}",
-                                    provider_key,
-                                    failure["error_type"],
-                                    failure["error_code"],
-                                )
-                                if fallback:
-                                    self._record_fallback_event(
-                                        from_provider=provider_key,
-                                        to_provider="any",
-                                        success="pending",
-                                        outcome="initiated",
-                                        error=e,
-                                        request_id=request_id_ctx,
-                                    )
-                                    await self._decrement_active_requests(provider_key)
-                                    released_active_slot = True
-                                    fallback_plan = (self._build_exclude_tokens(adapter), provider_key)
-                                else:
-                                    raise TTSProviderError(
-                                        f"Circuit open for {provider_key}",
-                                        provider=provider_key,
-                                        details={"circuit_state": "open"}
-                                    ) from e
-                            except Exception as e:
-                                await circuit_breaker.record_manual_failure(e)
-                                manual_stream_breaker_recorded = True
-                                raise
-                        else:
-                            try:
+                            else:
                                 response = await circuit_breaker.call(_generate_with_adapter)
-                            except CircuitOpenError as e:
-                                failure = _safe_tts_failure(e)
-                                logger.warning(
-                                    "Circuit open for {}; error_type={} error_code={}",
-                                    provider_key,
-                                    failure["error_type"],
-                                    failure["error_code"],
+                        except CircuitOpenError as e:
+                            failure = _safe_tts_failure(e)
+                            logger.warning(
+                                "Circuit open for {}; error_type={} error_code={}",
+                                provider_key,
+                                failure["error_type"],
+                                failure["error_code"],
+                            )
+                            if fallback:
+                                self._record_fallback_event(
+                                    from_provider=provider_key,
+                                    to_provider="any",
+                                    success="pending",
+                                    outcome="initiated",
+                                    error=e,
+                                    request_id=request_id_ctx,
                                 )
-                                if fallback:
-                                    self._record_fallback_event(
-                                        from_provider=provider_key,
-                                        to_provider="any",
-                                        success="pending",
-                                        outcome="initiated",
-                                        error=e,
-                                        request_id=request_id_ctx,
-                                    )
-                                    await self._decrement_active_requests(provider_key)
-                                    released_active_slot = True
-                                    fallback_plan = (self._build_exclude_tokens(adapter), provider_key)
-                                else:
-                                    raise TTSProviderError(
-                                        f"Circuit open for {provider_key}",
-                                        provider=provider_key,
-                                        details={"circuit_state": "open"}
-                                    ) from e
+                                await self._decrement_active_requests(provider_key)
+                                released_active_slot = True
+                                fallback_plan = (self._build_exclude_tokens(adapter), provider_key)
+                            else:
+                                raise TTSProviderError(
+                                    f"Circuit open for {provider_key}",
+                                    provider=provider_key,
+                                    details={"circuit_state": "open"},
+                                ) from e
                     else:
                         response = await _generate_with_adapter()
 
@@ -2357,35 +2323,25 @@ class TTSServiceV2:
                                 )
                             return
                         if response.audio_stream:
-                            try:
-                                async for chunk in response.audio_stream:
-                                    # Record TTFB on first emitted chunk
-                                    if chunks_count == 0:
-                                        try:
-                                            self.metrics.observe(
-                                                "tts_ttfb_seconds",
-                                                max(0.0, time.time() - start_time),
-                                                labels={
-                                                    "provider": provider_key,
-                                                    "voice": request_for_provider.voice or "default",
-                                                    "format": request_for_provider.format.value,
-                                                },
-                                            )
-                                            _record_voice_to_voice(provider_key)
-                                        except _TTS_NONCRITICAL_EXCEPTIONS:
-                                            pass
-                                    chunks_count += 1
-                                    audio_size += len(chunk)
-                                    yield chunk
-                            except Exception as stream_error:
-                                if manual_stream_breaker and circuit_breaker and not manual_stream_breaker_recorded:
-                                    await circuit_breaker.record_manual_failure(stream_error)
-                                    manual_stream_breaker_recorded = True
-                                raise
-                            else:
-                                if manual_stream_breaker and circuit_breaker and not manual_stream_breaker_recorded:
-                                    await circuit_breaker.record_manual_success()
-                                    manual_stream_breaker_recorded = True
+                            async for chunk in response.audio_stream:
+                                # Record TTFB on first emitted chunk
+                                if chunks_count == 0:
+                                    try:
+                                        self.metrics.observe(
+                                            "tts_ttfb_seconds",
+                                            max(0.0, time.time() - start_time),
+                                            labels={
+                                                "provider": provider_key,
+                                                "voice": request_for_provider.voice or "default",
+                                                "format": request_for_provider.format.value,
+                                            },
+                                        )
+                                        _record_voice_to_voice(provider_key)
+                                    except _TTS_NONCRITICAL_EXCEPTIONS:
+                                        pass
+                                chunks_count += 1
+                                audio_size += len(chunk)
+                                yield chunk
                             with suppress(_TTS_NONCRITICAL_EXCEPTIONS):
                                 await self._maybe_store_qwen3_voice_prompt(
                                     request_for_provider, user_id, provider_key
@@ -2408,9 +2364,6 @@ class TTSServiceV2:
                                 pass
                             audio_size = len(response.audio_data)
                             yield response.audio_data
-                            if manual_stream_breaker and circuit_breaker and not manual_stream_breaker_recorded:
-                                await circuit_breaker.record_manual_success()
-                                manual_stream_breaker_recorded = True
                             with suppress(_TTS_NONCRITICAL_EXCEPTIONS):
                                 await self._maybe_store_qwen3_voice_prompt(
                                     request_for_provider, user_id, provider_key
@@ -2418,6 +2371,9 @@ class TTSServiceV2:
                         else:
                             error_msg = f"No audio data returned by {provider_key}"
                             logger.error(error_msg)
+                            if fallback and request_for_provider.stream and circuit_breaker:
+                                # Unwind the stream attempt as a retryable failure before fallback.
+                                raise TTSProviderError(error_msg, provider=provider_key)
                             if fallback:
                                 # Record a soft failure for observability before falling back.
                                 with suppress(_TTS_NONCRITICAL_EXCEPTIONS):
@@ -2468,10 +2424,6 @@ class TTSServiceV2:
                 failure["error_code"],
             )
 
-            if manual_stream_breaker and circuit_breaker and not manual_stream_breaker_recorded:
-                await circuit_breaker.record_manual_failure(e)
-                manual_stream_breaker_recorded = True
-
             # Record failure metrics
             self._record_tts_metrics(
                 provider=provider_key,
@@ -2514,10 +2466,6 @@ class TTSServiceV2:
                 failure["error_type"],
                 failure["error_code"],
             )
-
-            if manual_stream_breaker and circuit_breaker and not manual_stream_breaker_recorded:
-                await circuit_breaker.record_manual_failure(e)
-                manual_stream_breaker_recorded = True
 
             # Record failure metrics
             self._record_tts_metrics(
@@ -2668,7 +2616,11 @@ class TTSServiceV2:
                 pass
 
         try:
-            async with self._semaphore:
+            async with self._semaphore, AsyncExitStack() as attempts:
+                if self.circuit_manager and request_for_provider.stream and not metadata_only:
+                    key = self._resolve_circuit_breaker_key(provider_key, adapter)
+                    breaker = await self.circuit_manager.get_breaker(key)
+                    await attempts.enter_async_context(breaker.stream_attempt())
                 response = await adapter.generate(request_for_provider)
 
                 target = metadata_target if metadata_target is not None else request_for_provider

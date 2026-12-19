@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import secrets
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
@@ -20,6 +21,7 @@ from typing import Any, Callable, Optional
 # Third-party Imports
 from loguru import logger
 
+from tldw_Server_API.app.core.Infrastructure.circuit_breaker import CircuitAdmission
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
     CircuitBreaker as _UnifiedCB,
 )
@@ -106,6 +108,12 @@ def _unified_to_str(s: _UnifiedState) -> str:
     return CircuitState.HALF_OPEN
 
 
+class SpeechReservation(contextlib.ExitStack):
+    """Carry the admission from adapter setup through the last audio chunk."""
+
+    admission: CircuitAdmission
+
+
 class CircuitBreaker:
     """Circuit breaker for TTS providers.
 
@@ -151,7 +159,6 @@ class CircuitBreaker:
         self._stats = CircuitStats()
         self._state_changed_at = time.time()
         self._last_seen_state_change: float = self._cb.last_state_change_time
-        self._half_open_calls = 0
         self._lock = asyncio.Lock()
         self._last_health_check = time.time()
         self._health_check_task: Optional[asyncio.Task] = None
@@ -231,17 +238,35 @@ class CircuitBreaker:
                     f"Error categories: {self._error_categories}"
                 )
 
-    async def guard(self) -> None:
-        if self._cb.can_attempt():
-            return
-        raise self._build_open_error()
+    async def guard(self) -> SpeechReservation:
+        """Reserve one stream attempt until the owner closes the returned stack."""
+        from tldw_Server_API.app.core.Infrastructure.circuit_breaker import CircuitBreakerOpenError
 
-    async def record_manual_success(self) -> None:
-        self._cb.record_success()
+        reservation = SpeechReservation()
+        try:
+            reservation.admission = reservation.enter_context(self._cb.reserve())
+        except CircuitBreakerOpenError as exc:
+            raise self._build_open_error() from exc
+        return reservation
+
+    @contextlib.asynccontextmanager
+    async def stream_attempt(self) -> AsyncIterator[None]:
+        """Count a stream once at EOF or failure. Early close and cancellation are neutral."""
+        with await self.guard() as reservation:
+            try:
+                yield
+            except Exception as exc:
+                await self.record_manual_failure(exc, admission=reservation.admission)
+                raise
+            else:
+                await self.record_manual_success(admission=reservation.admission)
+
+    async def record_manual_success(self, *, admission: CircuitAdmission | None = None) -> None:
+        self._cb.record_success(admission=admission)
         await self._record_tts_success()
 
-    async def record_manual_failure(self, error: Exception) -> None:
-        self._cb.record_failure(error)
+    async def record_manual_failure(self, error: Exception, *, admission: CircuitAdmission | None = None) -> None:
+        self._cb.record_failure(error, admission=admission)
         await self._record_tts_failure(error)
 
     async def call(self, func: Callable, *args: Any, **kwargs: Any) -> Any:
@@ -298,7 +323,8 @@ class CircuitBreaker:
                 "authentication_failed": self._authentication_failed,
                 "error_categories": self._error_categories.copy(),
                 "backoff_delay": self._stats.get_backoff_delay(
-                    self.backoff_base_delay, self.backoff_max_delay,
+                    self.backoff_base_delay,
+                    self.backoff_max_delay,
                 ),
             },
             "health_monitoring": {
@@ -309,7 +335,7 @@ class CircuitBreaker:
             "state_info": {
                 "state_changed_at": self._cb.last_state_change_time,
                 "time_in_state": time.time() - self._cb.last_state_change_time,
-                "half_open_calls": None,
+                "half_open_calls": self._cb.half_open_calls,
             },
         }
 

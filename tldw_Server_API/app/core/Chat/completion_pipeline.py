@@ -17,6 +17,7 @@ import tldw_Server_API.app.core.Audit.unified_audit_service as _unified_audit_se
 import tldw_Server_API.app.core.Chat.bounded_daemon as _bounded_daemon
 import tldw_Server_API.app.core.Chat.chat_exceptions as _chat_exceptions
 import tldw_Server_API.app.core.Chat.prompt_cost_guardrails as _prompt_cost_guardrails
+import tldw_Server_API.app.core.Chat.provider_manager as _provider_manager
 import tldw_Server_API.app.core.Chat.request_queue as _request_queue
 import tldw_Server_API.app.core.Chat.streaming_utils as _streaming_utils
 import tldw_Server_API.app.core.exceptions as _exceptions
@@ -220,12 +221,13 @@ def _queued_processor(cst: "NonStreamCall"):
 
     local_start = _time.time()
     try:
-        result = cst.llm_call_func()
-        _require_usable_nonstream_provider_result(result)
+        with cst.provider_attempt.reserve(cst.selected_provider):
+            result = cst.llm_call_func()
+            _require_usable_nonstream_provider_result(result)
         latency = _time.time() - local_start
         cst.metrics.track_llm_call(cst.selected_provider, cst.model, latency, success=True)
         if cst.provider_manager:
-            cst.provider_manager.record_success(cst.selected_provider, latency)
+            cst.provider_attempt.record_success(cst.selected_provider, latency)
         if cst.selected_provider != cst.provider:
             with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
                 cst.metrics.track_provider_fallback_success(
@@ -246,8 +248,8 @@ def _queued_processor(cst: "NonStreamCall"):
             success=False,
             error_type=type(proc_error).__name__,
         )
-        if cst.provider_manager:
-            cst.provider_manager.record_failure(
+        if cst.provider_manager and not isinstance(proc_error, _provider_manager.ProviderBusyError):
+            cst.provider_attempt.record_failure(
                 cst.selected_provider,
                 _streaming_utils.sanitized_provider_stream_exception(proc_error),
             )
@@ -258,7 +260,8 @@ def _queued_processor(cst: "NonStreamCall"):
 
 def _invoke_non_stream_provider(cst: "NonStreamCall") -> Any:
     try:
-        return cst.llm_call_func()
+        with cst.provider_attempt.reserve(cst.selected_provider):
+            return cst.llm_call_func()
     except asyncio.CancelledError as provider_cancel:
         _exceptions.raise_detached_error(
             _streaming_utils.sanitized_provider_stream_exception(provider_cancel)
@@ -381,6 +384,7 @@ async def run_non_stream_call(cst: "NonStreamCall") -> dict[str, Any]:
         streaming=False,
     )
     cst.llm_response = None
+    cst.provider_attempt = _provider_manager.ProviderAttempt(cst.provider_manager)
     cst.metrics_recorded = False
     cst.queue_failure_recorded = False
     cst.queue_enabled = False
@@ -409,7 +413,7 @@ async def run_non_stream_call(cst: "NonStreamCall") -> dict[str, Any]:
         if not cst.metrics_recorded:
             cst.metrics.track_llm_call(cst.selected_provider, cst.model, llm_latency, success=True)
             if cst.provider_manager:
-                cst.provider_manager.record_success(cst.selected_provider, llm_latency)
+                cst.provider_attempt.record_success(cst.selected_provider, llm_latency)
             if cst.selected_provider != cst.provider:
                 with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
                     cst.metrics.track_provider_fallback_success(
@@ -437,8 +441,8 @@ async def run_non_stream_call(cst: "NonStreamCall") -> dict[str, Any]:
                 success=False,
                 error_type=cst.provider_failure_type or type(e).__name__,
             )
-            if cst.provider_manager:
-                cst.provider_manager.record_failure(
+            if cst.provider_manager and not isinstance(e, _provider_manager.ProviderBusyError):
+                cst.provider_attempt.record_failure(
                     cst.selected_provider,
                     _streaming_utils.sanitized_provider_stream_exception(e),
                 )
@@ -491,16 +495,17 @@ async def run_non_stream_call(cst: "NonStreamCall") -> dict[str, Any]:
         fallback_start_time = _time.time()
 
         try:
-            cst.llm_response = await _bounded_daemon.await_owned_worker(
-                _gateway.perform_chat_api_call_async(**cst.cleaned_args, llm_surface="chat.completions"),
-                on_cancel_result=functools.partial(_record_fallback_use_after_cancel, cst),
-            )
-            _require_usable_nonstream_provider_result(cst.llm_response)
+            with cst.provider_attempt.reserve(cst.fallback_provider):
+                cst.llm_response = await _bounded_daemon.await_owned_worker(
+                    _gateway.perform_chat_api_call_async(**cst.cleaned_args, llm_surface="chat.completions"),
+                    on_cancel_result=functools.partial(_record_fallback_use_after_cancel, cst),
+                )
+                _require_usable_nonstream_provider_result(cst.llm_response)
             await _bounded_daemon.await_owned_worker(
                 _record_provider_use(cst, cst.fallback_provider)
             )
             fallback_latency = _time.time() - fallback_start_time
-            cst.provider_manager.record_success(cst.fallback_provider, fallback_latency)
+            cst.provider_attempt.record_success(cst.fallback_provider, fallback_latency)
             cst.metrics.track_llm_call(cst.fallback_provider, cst.model, fallback_latency, success=True)
             cst.selected_provider = cst.fallback_provider
             cst.run_first_metric_context = _emit_chat_run_first_rollout_metrics(
@@ -537,10 +542,11 @@ async def run_non_stream_call(cst: "NonStreamCall") -> dict[str, Any]:
                 success=False,
                 error_type=type(cst.bounded_error).__name__,
             )
-            cst.provider_manager.record_failure(
-                cst.fallback_provider,
-                _streaming_utils.sanitized_provider_stream_exception(cst.bounded_error),
-            )
+            if not isinstance(fallback_error, _provider_manager.ProviderBusyError):
+                cst.provider_attempt.record_failure(
+                    cst.fallback_provider,
+                    _streaming_utils.sanitized_provider_stream_exception(cst.bounded_error),
+                )
             _emit_chat_run_first_completion_metric(
                 cst.metrics,
                 context=cst.run_first_metric_context,

@@ -14,6 +14,7 @@ from fastapi import HTTPException, status
 import tldw_Server_API.app.core.Chat.bounded_daemon as _bounded_daemon
 import tldw_Server_API.app.core.Chat.chat_logging as _chat_logging
 import tldw_Server_API.app.core.Chat.persistence_service as _persistence_service
+import tldw_Server_API.app.core.Chat.provider_manager as _provider_manager
 import tldw_Server_API.app.core.Chat.streaming_utils as _streaming_utils
 import tldw_Server_API.app.core.Chat.tool_auto_exec as _tool_auto_exec
 import tldw_Server_API.app.core.exceptions as _exceptions
@@ -182,13 +183,16 @@ async def run_non_stream_tool_autoexec(cst: "NonStreamCall") -> None:
                     continuation_args["streaming"] = False
                     continuation_start_time = _time.time()
                     try:
-                        continuation_response = await _bounded_daemon.await_owned_worker(
-                            _gateway.perform_chat_api_call_async(**continuation_args, llm_surface="chat.completions"),
-                            on_cancel_result=functools.partial(_completion_pipeline._record_provider_use_after_cancel, cst),
-                        )
-                        _require_usable_nonstream_provider_result(
-                            continuation_response
-                        )
+                        with cst.provider_attempt.reserve(cst.selected_provider):
+                            continuation_response = await _bounded_daemon.await_owned_worker(
+                                _gateway.perform_chat_api_call_async(
+                                    **continuation_args, llm_surface="chat.completions"
+                                ),
+                                on_cancel_result=functools.partial(
+                                    _completion_pipeline._record_provider_use_after_cancel, cst
+                                ),
+                            )
+                            _require_usable_nonstream_provider_result(continuation_response)
                     except Exception as continuation_error:  # noqa: BLE001 - adapter trust boundary
                         continuation_latency = _time.time() - continuation_start_time
                         cst.bounded_error = _bound_provider_invocation_exception(
@@ -201,8 +205,10 @@ async def run_non_stream_tool_autoexec(cst: "NonStreamCall") -> None:
                             success=False,
                             error_type=type(cst.bounded_error).__name__,
                         )
-                        if cst.provider_manager and not isinstance(continuation_error, _exceptions.LLMPolicyRefusal):
-                            cst.provider_manager.record_failure(
+                        if cst.provider_manager and not isinstance(
+                            continuation_error, (_exceptions.LLMPolicyRefusal, _provider_manager.ProviderBusyError)
+                        ):
+                            cst.provider_attempt.record_failure(
                                 cst.selected_provider,
                                 _streaming_utils.sanitized_provider_stream_exception(cst.bounded_error),
                             )
@@ -218,7 +224,7 @@ async def run_non_stream_tool_autoexec(cst: "NonStreamCall") -> None:
                         success=True,
                     )
                     if cst.provider_manager:
-                        cst.provider_manager.record_success(
+                        cst.provider_attempt.record_success(
                             cst.selected_provider,
                             continuation_latency,
                         )
