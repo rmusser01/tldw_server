@@ -1720,6 +1720,11 @@ class ConversationStore:
                 f"WHERE id IN ({placeholders}) AND deleted = {deleted_false}"  # nosec B608 - placeholders only; values bound
             )
             params: list[Any] = [normalized_cluster_id, now, *chunk]
+            # Forced passes include rows already in this cluster at discovery.
+            # Avoid incrementing their versions if they still match at write time.
+            if normalized_cluster_id is not None:
+                sql += " AND (cluster_id IS NULL OR cluster_id != ?)"
+                params.append(normalized_cluster_id)
             if allow_opt_out:
                 sql += " AND (cluster_id IS NULL OR cluster_id != ?)"
                 params.append(opt_out_value)
@@ -1727,6 +1732,43 @@ class ConversationStore:
             with tx as tx_conn:
                 cursor = tx_conn.execute(sql, tuple(params))
                 updated += int(getattr(cursor, "rowcount", 0) or 0)
+        return updated
+
+    def global_cluster_sizes(self, *, client_id: str | None = None) -> dict[str, int]:
+        """Count live global members and include stored clusters even when empty."""
+        owner = self._ctx.client_id if client_id is None else client_id
+        # A NULL marker keeps an existing cluster in the result without counting
+        # it as a member. A never-assigned cluster has no row at all.
+        rows = self._ctx.execute_query(
+            "SELECT cluster_id, COUNT(member) AS size FROM ("
+            "SELECT cluster_id, 1 AS member FROM conversations "
+            "WHERE client_id = ? AND scope_type = 'global' AND deleted = FALSE AND cluster_id IS NOT NULL "
+            "UNION ALL SELECT cluster_id, NULL AS member FROM conversation_clusters"
+            ") AS memberships GROUP BY cluster_id",
+            (owner,),
+            read_only=True,
+        ).fetchall()
+        return {row["cluster_id"]: int(row["size"]) for row in rows}
+
+    def clear_empty_cluster_sizes(self, cluster_ids: Sequence[str]) -> int:
+        """Reset only stale counts, preserving titles, centroids and other clients' live clusters."""
+        if not cluster_ids:
+            return 0
+        updated = 0
+        now = self._ctx.utc_now_iso()
+        with self._ctx.transaction(preserve_existing=True) as conn:
+            for start in range(0, len(cluster_ids), 500):
+                chunk = cluster_ids[start : start + 500]
+                placeholders = ",".join("?" * len(chunk))
+                # Metadata is keyed by cluster alone. Recheck all clients at write time.
+                cursor = conn.execute(
+                    "UPDATE conversation_clusters SET size = 0, updated_at = ? "
+                    f"WHERE size <> 0 AND cluster_id IN ({placeholders}) "  # nosec B608 - placeholders only
+                    "AND cluster_id NOT IN (SELECT cluster_id FROM conversations "
+                    "WHERE deleted = FALSE AND cluster_id IS NOT NULL)",
+                    (now, *chunk),
+                )
+                updated += int(cursor.rowcount or 0)
         return updated
 
     def get_conversation_cluster(self, cluster_id: str) -> dict[str, Any] | None:
