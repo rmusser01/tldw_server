@@ -5877,6 +5877,42 @@ class WatchlistsDatabase:
             preset_output_prefs=preset_output_prefs if isinstance(preset_output_prefs, dict) else {},
         )
 
+    def report_exclusions(
+        self, *, run_id: int, included_ids: list[int], explicit: bool, limit: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Count exclusions and preview them from one snapshot, even for a zero-size preview."""
+        backend = self.backend
+        # Bind the whole selection once, including runs larger than SQLite's variable limit.
+        selected = (
+            "SELECT CAST(value AS BIGINT) FROM jsonb_array_elements_text(CAST(? AS JSONB))"
+            if backend.backend_type == BackendType.POSTGRESQL
+            else "SELECT value FROM json_each(?)"
+        )
+        # The default report never treats older ingested rows beyond its own cap as exclusions.
+        status_filter = "" if explicit else "AND si.status <> 'ingested'"
+        rows = backend.execute(
+            f"""
+            WITH excluded AS (
+                SELECT si.id, si.created_at
+                FROM scraped_items si JOIN scrape_jobs sj ON sj.id = si.job_id
+                WHERE sj.user_id = ? AND si.run_id = ?
+                  AND si.id NOT IN ({selected}) {status_filter}
+            ), preview AS (
+                SELECT id, created_at FROM excluded ORDER BY created_at DESC, id DESC LIMIT ?
+            )
+            SELECT totals.total, si.id, si.title, si.url, si.status, si.queued_for_briefing
+            FROM (SELECT COUNT(*) AS total FROM excluded) totals
+            LEFT JOIN preview p ON TRUE
+            LEFT JOIN scraped_items si ON si.id = p.id
+            ORDER BY p.created_at DESC, p.id DESC
+            """,  # nosec B608 - fixed backend and selection clauses
+            (self.user_id, run_id, json.dumps(included_ids), max(0, limit)),
+        ).rows
+        total = int(rows[0]["total"])
+        return [
+            {key: value for key, value in row.items() if key != "total"} for row in rows if row["id"] is not None
+        ], total
+
     def list_items(
         self,
         *,

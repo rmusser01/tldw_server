@@ -1,7 +1,7 @@
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
 const {
@@ -136,7 +136,17 @@ const renderPage = () => {
   )
 }
 
+const selectEditorMode = (name: "Preview" | "Split") => {
+  const modes = within(screen.getByRole("group", { name: "Editor mode" }))
+  fireEvent.click(modes.getByRole("button", { name }))
+}
+
 describe("NotesManagerPage stage 2 editor modes", () => {
+  beforeAll(async () => {
+    // Load the real renderer before timing interactions with the lazy preview.
+    await import("@/components/Common/Markdown")
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     mockConfirmDanger.mockResolvedValue(true)
@@ -170,46 +180,45 @@ describe("NotesManagerPage stage 2 editor modes", () => {
 
       return {}
     })
+
+    renderPage()
   })
 
   it("switches between Edit, Split, and Preview modes", async () => {
-    renderPage()
-
     const textareaPlaceholder = "Write your note here... (Markdown supported)"
     const textarea = screen.getByPlaceholderText(textareaPlaceholder)
 
     const markdown = "# Title\n\n## Heading\n\ncontent\n\n###### Detail"
     fireEvent.change(textarea, { target: { value: markdown } })
 
-    const expectPreviewOutline = async () => {
-      const title = await screen.findByRole("heading", { name: "Title" }, { timeout: 5000 })
+    const expectPreviewOutline = async (surfaceId: string) => {
+      const preview = within(screen.getByTestId(surfaceId))
+      const title = await preview.findByRole("heading", { name: "Title" }, { timeout: 5000 })
       expect(title.tagName).toBe("H2")
       expect(screen.getAllByRole("heading", { level: 1 })).toEqual([
         screen.getByRole("heading", { name: "Notes", level: 1 })
       ])
-      expect(screen.getByRole("heading", { name: "Heading", level: 3 })).toBeInTheDocument()
-      expect(screen.getByRole("heading", { name: "Detail", level: 6 })).toBeInTheDocument()
+      expect(preview.getByRole("heading", { name: "Heading", level: 3 })).toBeInTheDocument()
+      expect(preview.getByRole("heading", { name: "Detail", level: 6 })).toBeInTheDocument()
     }
 
     expect(screen.getByText("Markdown + LaTeX supported")).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+    selectEditorMode("Preview")
 
     expect(screen.queryByPlaceholderText(textareaPlaceholder)).not.toBeInTheDocument()
     expect(screen.getByText("Preview (Markdown + LaTeX)")).toBeInTheDocument()
-    await expectPreviewOutline()
+    await expectPreviewOutline("notes-preview-surface")
 
-    fireEvent.click(screen.getByRole("button", { name: "Split" }))
+    selectEditorMode("Split")
 
     expect(screen.getByPlaceholderText(textareaPlaceholder)).toHaveValue(markdown)
-    await expectPreviewOutline()
+    await expectPreviewOutline("notes-split-preview-surface")
     expect(screen.getByText("Preview (Markdown + LaTeX)")).toBeInTheDocument()
     expect(screen.getByText("Markdown + LaTeX supported")).toBeInTheDocument()
   }, 10000)
 
   it("auto-resizes editor textarea with bounded height", async () => {
-    renderPage()
-
     const textareaPlaceholder = "Write your note here... (Markdown supported)"
     const textarea = screen.getByPlaceholderText(textareaPlaceholder) as HTMLTextAreaElement
 
@@ -224,7 +233,7 @@ describe("NotesManagerPage stage 2 editor modes", () => {
       expect(textarea.style.height).toBe("360px")
     })
 
-    fireEvent.click(screen.getByRole("button", { name: "Split" }))
+    selectEditorMode("Split")
 
     const splitTextarea = screen.getByPlaceholderText(textareaPlaceholder) as HTMLTextAreaElement
     Object.defineProperty(splitTextarea, "scrollHeight", {
@@ -242,8 +251,6 @@ describe("NotesManagerPage stage 2 editor modes", () => {
   })
 
   it("ignores editor-mode shortcuts while typing in the search input", async () => {
-    renderPage()
-
     const textareaPlaceholder = "Write your note here... (Markdown supported)"
     const textarea = screen.getByPlaceholderText(textareaPlaceholder)
     fireEvent.change(textarea, { target: { value: "## Heading\n\ncontent" } })

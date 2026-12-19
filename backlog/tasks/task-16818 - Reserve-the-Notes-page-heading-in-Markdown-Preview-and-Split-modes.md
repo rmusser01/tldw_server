@@ -23,6 +23,7 @@ Prevent document headings from competing with the Notes page h1 while keeping th
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Uses the existing Markdown heading offset for the Notes workspace. The real editor test initially rendered H1 instead of H2. Vitest run NotesManagerPage.stage2.editor-modes NotesManagerPage.stage40.advanced-editing-navigation MarkdownPreview.test Markdown.heading-offset Markdown.heading-outline Markdown.surfaces wikilinks.markdown-render passed 63 tests. Playwright Chrome with the Notes preview element and shared renderer verified H1/H2/H3/H6 at 320/390/1280 in safe and compatibility modes. Shared UI lint, strict TS, ratchet, scoped TS and diff checks passed. No Python to scan.
+PR #5893 integration. The stage 2 editor case repeatedly exceeded 10 seconds under load, including an isolated run. A temporary probe showed the document-wide button query taking 3.8 seconds and both preview outlines rendering correctly. Load the real Markdown renderer in setup as in the shared transcript tests, render each page in beforeEach, find mode buttons in their named group and check each outline inside its own preview. Preserve the page-wide single H1 assertion and all previous timeouts. All three editor tests passed on Node 20.19.5 and shared UI ESLint passed. Test-only change, no new ADR.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from urllib.parse import parse_qsl, urljoin, urlparse, urlsplit, uses_relative
+from string import printable
+from urllib.parse import quote, unquote_plus, urljoin, urlsplit, urlunsplit, uses_relative
 
 from bs4 import BeautifulSoup
 from defusedxml import ElementTree
@@ -88,44 +89,36 @@ def resolve_reference(base: str, reference: str, plan: CrawlPlan | CrawlLimits) 
 
 
 def normalize_reference(value: str, base: str, plan: CrawlPlan) -> str:
-    """Admit the canonical representation before percent encoding or URL assembly.
+    """Build a bounded dedupe key without rewriting the request or evidence URL.
 
-    Reuse the established parser/path/tracking rules, but measure quote_plus's
-    exact ASCII expansion without creating the query. Raw/resolved strings and
-    parsed components are already bounded; Unicode host lowercasing is sized too.
+    Retain path parameters, slash distinctions and the raw query fields in order.
+    Decode only parameter names to apply the existing tracking exclusion policy.
     """
-    url_bytes(base, plan)
-    url_bytes(value, plan)
     if not value:
         return ""
     resolved = resolve_reference(base, value, plan)
-    parsed = urlparse(resolved)
-    scheme = parsed.scheme.lower()
-    if scheme not in {"http", "https"}:
+    parsed = urlsplit(resolved)
+    if parsed.scheme not in {"http", "https"}:
         return resolved
-    host = parsed.netloc
-    port = ":80" if scheme == "http" else ":443"
-    if host.endswith(port):
-        host = host[: -len(port)]
+    authority = url_utils.without_default_port(parsed.scheme, parsed.netloc)
+    userinfo, separator, host = authority.rpartition("@")
+    path = parsed.path or "/"
+    query = "&".join(
+        field
+        for field in parsed.query.split("&")
+        if not url_utils.is_tracking_parameter(unquote_plus(field.partition("=")[0]))
+    )
+
+    # Bound case folding and UTF-8 percent expansion before allocating either.
     host_size = sum(len(character.lower().encode("utf-8")) for character in host)
-    path = url_utils._normalize_path(parsed.path)
-    items = url_utils._strip_tracking_params(parse_qsl(parsed.query, keep_blank_values=True))
-
-    def quoted_size(text: str) -> int:
-        return sum(
-            1
-            if character.isascii() and (character.isalnum() or character in "-._~ ")
-            else 3 * len(character.encode("utf-8"))
-            for character in text
-        )
-
-    query_size = sum(quoted_size(key) + 1 + quoted_size(item) for key, item in items) + max(0, len(items) - 1)
-    size = len(scheme) + 3 + host_size + url_bytes(path, plan) + (1 + query_size if items else 0)
-    if size > plan.limits.max_url_bytes:
+    query_size = sum(1 if char in printable else 3 * len(char.encode("utf-8")) for char in query)
+    size = len(parsed.scheme) + 3 + url_bytes(userinfo, plan) + len(separator) + host_size + url_bytes(path, plan)
+    if size + (1 + query_size if query else 0) > plan.limits.max_url_bytes:
         raise ParentStop("budget_exhausted")
-    query = url_utils.urlencode(items, doseq=True)
-    normalized = url_utils.urlunparse((scheme, host.lower(), path, "", query, ""))
-    return value if normalized == value else normalized
+    netloc = userinfo + separator + host.lower()
+    identity = urlunsplit((parsed.scheme, netloc, path, quote(query, safe=printable), ""))
+    # Share storage with the retained request when no transformation was needed.
+    return value if identity == value else identity
 
 
 def discover(
@@ -177,9 +170,6 @@ def discover(
                 target = reference if legacy_sitemap else reference.strip()
             else:
                 target = resolve_reference(base, reference, plan)
-                url_bytes(target, plan)
-                if plan.profile.startswith("enhanced_"):
-                    target = normalize_reference(target, request_url, plan)
             url_bytes(target, plan)
             parsed = urlsplit(target)
             if not parsed.hostname or parsed.scheme not in {"http", "https"}:

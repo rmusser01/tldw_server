@@ -37,6 +37,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDa
 from tldw_Server_API.app.core.AuthNZ.exceptions import SessionError
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 from tldw_Server_API.app.core.config import settings as core_settings
+from tldw_Server_API.app.core.config_sections.workflows import scheduled_virtual_keys_enabled
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
 )
@@ -922,26 +923,6 @@ class _WFRecurringScheduler:
                 except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as exc:
                     logger.debug("Failed to record {} for schedule {} ({})", skipped_status, schedule_id, type(exc).__name__)
                 return
-        # Optionally mint a short-lived, scoped bearer token and inject into run secrets
-        try:
-            use_vk = env_flag_enabled("WORKFLOWS_MINT_VIRTUAL_KEYS")
-            if use_vk:
-                from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService
-                from tldw_Server_API.app.core.AuthNZ.settings import get_settings as _get_settings
-                settings = _get_settings()
-                jwt_svc = JWTService(settings)
-                ttl = int(os.getenv("WORKFLOWS_VIRTUAL_KEY_TTL_MIN", "15") or 15)
-                token = jwt_svc.create_virtual_access_token(
-                    user_id=owner_user_id,
-                    username=str(owner_user_id),
-                    role="user",
-                    scope="workflows",
-                    ttl_minutes=ttl,
-                    schedule_id=str(schedule_id),
-                )
-                payload["secrets"] = {"jwt": token}
-        except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as _vk_e:
-            logger.debug(f"Scheduler: virtual-key minting disabled/failed: {_vk_e}")
         try:
             if self._core_scheduler is None:
                 logger.warning("Core Scheduler not initialized; skipping schedule run")
@@ -973,6 +954,14 @@ class _WFRecurringScheduler:
                     latest = db.get_schedule(s.id)
                     if latest is None or latest.managed_watchlist_job_id is not None:
                         return None
+            # The worker verifies the live schedule after both queue waits.
+            if (
+                handler_name == "workflow_run"
+                and s.workflow_id is not None
+                and not s.acp_config_json
+                and scheduled_virtual_keys_enabled()
+            ):
+                payload["virtual_key_schedule_id"] = s.id
             await ensure_schedule_queue_worker(self._core_scheduler, queue_name)
             if expected_cron is not None and not await self._may_submit_cron():
                 return False

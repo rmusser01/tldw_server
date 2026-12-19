@@ -400,8 +400,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
     untitled
   ), [listViewMode, timelineSections, visibleNotes, untitled])
   const recentLabels = noteLabelsById(recentNotes, untitled)
-  const controlsRef = React.useRef<HTMLDivElement>(null)
   const searchInput = useWorkspaceSearchInput(queryInput, setQueryInput)
+  const controlsRef = React.useRef<HTMLDivElement>(null)
   const { overflows: controlsOverflow, moreBelow: controlsHaveMoreBelow } = useHasContentBelow(controlsRef)
   const showMoreControls = React.useCallback(() => {
     const controls = controlsRef.current

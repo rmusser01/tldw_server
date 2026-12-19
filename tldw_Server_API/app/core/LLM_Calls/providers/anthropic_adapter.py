@@ -169,12 +169,42 @@ class AnthropicAdapter(ChatProvider):
         }
 
     @staticmethod
-    def _to_anthropic_messages(messages: list[dict[str, Any]], system: str | None) -> dict[str, Any]:
-        # Anthropic expects a list of {role, content}; include system separately
-        out = {"messages": messages}
-        if system:
-            out["system"] = system
-        return out
+    def _system_content(
+        explicit: str | list[dict[str, Any]] | None, roles: list[Any]
+    ) -> str | list[dict[str, Any]] | None:
+        """Put explicit instructions first, then distinct system text in conversation order.
+
+        Keep typed text blocks (including cache metadata) when a caller supplied
+        them. The native API accepts a single string for plain text instructions.
+        """
+        if not roles:
+            return explicit
+
+        blocks: list[dict[str, Any]] = []
+        positions: dict[str, int] = {}
+        structured = False
+        for content in (explicit, *roles):
+            for part in content if isinstance(content, list) else [content]:
+                if isinstance(part, str):
+                    block = {"type": "text", "text": part}
+                elif isinstance(part, dict) and part.get("type") == "text":
+                    block = part
+                else:
+                    continue
+                text = block.get("text")
+                if not isinstance(text, str) or not text.strip():
+                    continue
+                structured |= isinstance(part, dict)
+                if text in positions:
+                    # Prefer explicit metadata, filling in fields missing from plain text.
+                    index = positions[text]
+                    blocks[index] = {**block, **blocks[index]}
+                    continue
+                positions[text] = len(blocks)
+                blocks.append(block)
+        if structured:
+            return blocks
+        return "\n\n".join(block["text"] for block in blocks)
 
     def _parse_data_url_for_multimodal(self, url: str) -> tuple[str, str] | None:
         try:
@@ -203,7 +233,7 @@ class AnthropicAdapter(ChatProvider):
 
     def _build_payload(self, request: dict[str, Any]) -> dict[str, Any]:
         raw_messages = request.get("messages") or []
-        system_message = request.get("system_message")
+        system_roles: list[Any] = []
 
         # Convert OpenAI-style messages to Anthropic messages format
         messages: list[dict[str, Any]] = []
@@ -233,6 +263,9 @@ class AnthropicAdapter(ChatProvider):
             if not isinstance(msg, dict):
                 continue
             role = msg.get("role")
+            if role == "system":
+                system_roles.append(msg.get("content"))
+                continue
             if role == "tool":
                 tool_use_id = msg.get("tool_call_id") or msg.get("tool_use_id") or msg.get("id")
                 if not tool_use_id:
@@ -305,6 +338,7 @@ class AnthropicAdapter(ChatProvider):
             "messages": messages,
             "max_tokens": request.get("max_tokens") or 1024,
         }
+        system_message = self._system_content(request.get("system_message"), system_roles)
         if system_message:
             payload["system"] = system_message
         if request.get("temperature") is not None:
