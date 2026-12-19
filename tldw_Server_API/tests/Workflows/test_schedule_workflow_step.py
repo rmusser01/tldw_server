@@ -217,3 +217,60 @@ async def test_final_batch_confirmation_waits_for_earlier_admission(store):
     assert reader.get_schedule(row.id).enabled
     db.confirm_dispatch_batch(row, first.isoformat(), last)
     assert not reader.get_schedule(row.id).enabled
+
+
+@pytest.mark.parametrize("one_time", [True, False])
+async def test_reactivate_stored_step_without_accepting_internal_cron_input(store, one_time):
+    """A disabled step keeps its original deadline when its owner enables it through the API."""
+    import httpx
+    from fastapi import FastAPI
+
+    from tldw_Server_API.app.api.v1.endpoints import scheduler_workflows
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+
+    svc, reader, ctx, config = store
+    if one_time:
+        config.update(delay_seconds=3600)
+    else:
+        end = datetime.now(timezone.utc) + timedelta(days=3)
+        config.update(schedule="0 9 * * *", end_date=end.isoformat())
+    result = await run_schedule_workflow_adapter({**config, "enabled": False}, ctx)
+    row = reader.get_schedule(result["schedule_id"])
+    assert not row.enabled and row.next_run_at is None
+    app = FastAPI()
+    app.include_router(scheduler_workflows.router)
+    app.dependency_overrides[scheduler_workflows.get_request_user] = lambda: User(
+        id=41, username="owner", is_active=True
+    )
+    app.dependency_overrides[scheduler_workflows.get_auth_principal] = lambda: scheduler_workflows.AuthPrincipal(
+        kind="user", user_id=41
+    )
+    url = f"/api/v1/scheduler/workflows/{row.id}"
+    svc._aps = AsyncIOScheduler(timezone="UTC")
+    svc._aps.start(paused=True)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            for change in ({"cron": row.cron}, {"timezone": "Invalid/Zone"}):
+                rejected = await client.patch(url, json={**change, "enabled": True})
+                assert rejected.status_code == 422, rejected.text
+                assert reader.get_schedule(row.id) == row
+                assert svc._aps.get_job(row.id) is None
+            response = await client.patch(url, json={"enabled": True})
+            assert response.status_code == 200, response.text
+            job = svc._aps.get_job(row.id)
+            assert datetime.fromisoformat(reader.get_schedule(row.id).next_run_at) == job.next_run_time
+            # A separate API process may read the row before the leader records the next fire.
+            reader.update_schedule(row.id, {"next_run_at": None})
+            assert reader.get_schedule(row.id).next_run_at is None
+            fetched = await client.get(url)
+            assert fetched.status_code == 200, fetched.text
+            assert datetime.fromisoformat(fetched.json()["next_run_at"]) == job.next_run_time
+        saved = reader.get_schedule(row.id)
+        assert saved.enabled and saved.cron == row.cron
+        assert datetime.fromisoformat(saved.next_run_at) == job.next_run_time
+        if one_time:
+            assert job.next_run_time == datetime.fromisoformat(json.loads(row.cron)["once"])
+        else:
+            assert job.trigger.end_date == end
+    finally:
+        svc._aps.shutdown(wait=False)

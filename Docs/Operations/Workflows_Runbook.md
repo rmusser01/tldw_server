@@ -88,7 +88,7 @@ Operational guidance for running, migrating, backing up, and troubleshooting the
 
 Use a saved numeric `workflow_id` owned by the run’s user and tenant. Set exactly one timing option. The `schedule` field accepts a five-field cron expression or a future ISO timestamp. The legacy `cron` field accepts a cron expression. A positive `delay_seconds` requests one execution rounded up to the next whole second. The IANA `timezone` defaults to UTC and applies to local timestamps. Optional `start_date` and `end_date` bound the window.
 
-A successful step returns the stored schedule ID. With `enabled: false` the definition is saved without a timer. After an interrupted write, check the owner’s schedules before resubmitting. Separate submissions create independent schedules. Upgrade all timer workers before enabling finite steps as described in [ADR-340](../ADR/340-workflow-step-schedules.md).
+A successful step returns the stored schedule ID. With `enabled: false` the definition is saved without a timer. To enable it before its deadline, send `{"enabled": true}` to `PATCH /api/v1/scheduler/workflows/{schedule_id}`. Omit `cron` to keep the original instant or window. After an interrupted write, check the owner’s schedules before resubmitting. Separate submissions create independent schedules. Upgrade all timer workers before enabling finite steps as described in [ADR-340](../ADR/340-workflow-step-schedules.md).
 
 ## Authoring Checks
 
