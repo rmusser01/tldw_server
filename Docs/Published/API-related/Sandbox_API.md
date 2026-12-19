@@ -368,6 +368,14 @@ Response:
 
 ## Start a run (one‑shot or session)
 POST `/api/v1/sandbox/runs`
+
+REST and MCP `sandbox.run` accept up to 32 inline files. Give each file a relative
+`path` and standard padded base64 `content_b64`. Decoded data is limited to 1 MiB
+per file and 4 MiB per request. Lower workspace and upload limits take precedence.
+The server checks the whole batch before decoding or queuing a run. For larger
+inputs, stream the files to `POST /api/v1/sandbox/sessions/{session_id}/files`
+and run the command in that session.
+
 Headers: `Idempotency-Key: <uuid>` (recommended)
 Body (1.0):
 ```
@@ -567,6 +575,29 @@ Response:
   "size_bytes": 1048576
 }
 ```
+
+The server builds the archive and metadata together in a private staging directory.
+It publishes the metadata first and moves the complete archive into place last.
+A failed write or rename fails the request. Retry after correcting the storage error.
+
+#### Recovering incomplete snapshots
+
+Listing shows only archive and metadata pairs with matching snapshot IDs. Listing
+leaves missing or unreadable metadata and unpaired archives untouched. Both current
+and legacy archives count toward the same per-session count and byte limits.
+An unpaired archive must have a current hashed name or a legacy `snap-` name
+to count. Quota checks leave unrelated backup filenames alone.
+Creation and scheduled maintenance evict unlisted archives first when the session
+exceeds either limit, then evict the oldest complete snapshots.
+
+To recover an unlisted archive, stop all writers and maintenance workers before
+the next quota check. Back up the session directory under `SANDBOX_SNAPSHOT_PATH`
+and restore the matching `.meta.json` from backup alongside its `.tar.gz`. Hashed
+filenames cannot recover the original public ID. Without that metadata, keep the
+archive separately for manual recovery. After an abrupt process exit, inspect
+`.pending-*` directories and sidecars without archives offline. These are excluded
+from live scans because they may belong to a writer. Remove abandoned staging data
+only after backing it up and confirming no writer is active.
 
 ### List Snapshots
 GET `/api/v1/sandbox/sessions/{id}/snapshots`

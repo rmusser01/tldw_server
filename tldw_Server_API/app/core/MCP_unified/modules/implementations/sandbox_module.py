@@ -13,15 +13,22 @@ Notes:
 
 from __future__ import annotations
 
-import base64
-import binascii
+import asyncio
 from typing import Any
 
 from loguru import logger
 
+from ....Sandbox.inline_files import (
+    MAX_ENCODED_LENGTH,
+    MAX_FILES,
+    MAX_PATH_LENGTH,
+    decode_inline_files,
+    validate_inline_files,
+)
 from ....Sandbox.models import RunSpec
 from ....Sandbox.models import RuntimeType as SbxRuntimeType
 from ....Sandbox.models import TrustLevel
+from ....Sandbox.policy import SandboxPolicyConfig
 from ....Sandbox.service import SandboxService
 from ..base import BaseModule
 
@@ -61,11 +68,12 @@ class SandboxModule(BaseModule):
                         "command": {"type": "array", "items": {"type": "string"}},
                         "files": {
                             "type": "array",
+                            "maxItems": MAX_FILES,
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "path": {"type": "string"},
-                                    "content_b64": {"type": "string"}
+                                    "path": {"type": "string", "maxLength": MAX_PATH_LENGTH},
+                                    "content_b64": {"type": "string", "maxLength": MAX_ENCODED_LENGTH}
                                 },
                                 "required": ["path", "content_b64"],
                                 "additionalProperties": False
@@ -105,11 +113,14 @@ class SandboxModule(BaseModule):
         ]
 
     async def execute_tool(self, tool_name: str, arguments: dict[str, Any], context: Any | None = None) -> Any:
-        args = self.sanitize_input(arguments)
+        # Inline data is validated strictly in the worker. Do not rewrite its bytes.
+        args = self.sanitize_input({k: v for k, v in arguments.items() if k != "files"})
+        if "files" in arguments:
+            args["files"] = arguments["files"]
         if tool_name != "sandbox.run":
             raise ValueError(f"Unknown tool: {tool_name}")
         # Validate strictly (write-capable tool)
-        self.validate_tool_arguments(tool_name, args)
+        self._validate_run_parameters(args)
 
         # Require authenticated principal binding; no synthetic fallback identity.
         user_id = getattr(context, "user_id", None) if context is not None else None
@@ -142,7 +153,7 @@ class SandboxModule(BaseModule):
             if not self.caller_is_admin(context) and str(owner) != user_id:
                 raise PermissionError("sandbox.run session not found")
 
-        files_inline = self._decode_inline_files(args.get("files") or [])
+        files_inline = await asyncio.to_thread(self._decode_inline_files, args.get("files"))
         command = [str(x) for x in (args.get("command") or [])]
         spec = RunSpec(
             session_id=session_id,
@@ -224,26 +235,20 @@ class SandboxModule(BaseModule):
             return TrustLevel(trust_raw)
         return None
 
-    def _decode_inline_files(self, files: list[dict[str, Any]]) -> list[tuple[str, bytes]]:
-        decoded: list[tuple[str, bytes]] = []
-        for index, file_entry in enumerate(files):
-            try:
-                path = str(file_entry.get("path", ""))
-                content_b64 = str(file_entry.get("content_b64", ""))
-                data = base64.b64decode(content_b64, validate=True)
-            except (TypeError, ValueError, binascii.Error, AttributeError) as exc:
-                raise ValueError(f"invalid inline file at index {index}") from exc
-            decoded.append((path, data))
-        return decoded
+    def _file_policy(self) -> SandboxPolicyConfig:
+        """Use the run service's policy, including during standalone tool validation."""
+        policy = getattr(getattr(self, "_svc", None), "policy", None)
+        return policy.cfg if policy is not None else SandboxPolicyConfig.from_settings()
 
-    # No sanitize_input override. This module used to carry one purely to escape the
-    # base SQL-injection denylist, which rejected CLI-style args and comment tokens.
-    # That denylist is gone (TASK-13294), and the override that outlived it kept only
-    # "\n" -- so it silently stripped every tab and carriage return from a sandbox
-    # payload, corrupting any inline Makefile, TSV or CRLF file written through
-    # sandbox.exec, and it let DEL (\x7f) through. The base does the right thing.
+    def _decode_inline_files(self, files: list[dict[str, Any]] | None) -> list[tuple[str, bytes]]:
+        return decode_inline_files(files, self._file_policy(), mcp=True)
 
-    def validate_tool_arguments(self, tool_name: str, arguments: dict[str, Any]):
+    def validate_tool_arguments(self, tool_name: str, arguments: dict[str, Any]) -> None:
+        """Validate without allocating decoded payloads for discovery or authorization."""
+        self._validate_run_parameters(arguments)
+        validate_inline_files(arguments.get("files"), self._file_policy(), mcp=True)
+
+    def _validate_run_parameters(self, arguments: dict[str, Any]) -> None:
         # Enforce PRD oneOf and types
         cmd = arguments.get("command")
         sess = arguments.get("session_id")
@@ -267,17 +272,6 @@ class SandboxModule(BaseModule):
                     raise ValueError
             except Exception:
                 raise ValueError("timeout_sec must be a positive integer") from None
-        files = arguments.get("files")
-        if files is not None:
-            if not isinstance(files, list):
-                raise ValueError("files must be an array when provided")
-            for i, f in enumerate(files):
-                if not isinstance(f, dict) or not f.get("path") or not f.get("content_b64"):
-                    raise ValueError(f"files[{i}] must include path and content_b64")
-                try:
-                    base64.b64decode(str(f.get("content_b64", "")), validate=True)
-                except (TypeError, ValueError, binascii.Error):
-                    raise ValueError(f"files[{i}].content_b64 must be valid base64") from None
         if arguments.get("cpu") is not None:
             try:
                 cpu = float(arguments.get("cpu"))

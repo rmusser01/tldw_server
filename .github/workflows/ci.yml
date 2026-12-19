@@ -2075,6 +2075,7 @@ jobs:
               tldw_Server_API/tests/sandbox/test_glob_*.py
               tldw_Server_API/tests/sandbox/test_idempotency_*.py
               tldw_Server_API/tests/sandbox/test_interactive_*.py
+              tldw_Server_API/tests/sandbox/test_inline_files.py
               tldw_Server_API/tests/sandbox/test_network_*.py
               tldw_Server_API/tests/sandbox/test_orchestrator_*.py
               tldw_Server_API/tests/sandbox/test_policy_*.py
@@ -3815,6 +3816,7 @@ jobs:
               tldw_Server_API/tests/sandbox/test_glob_*.py
               tldw_Server_API/tests/sandbox/test_idempotency_*.py
               tldw_Server_API/tests/sandbox/test_interactive_*.py
+              tldw_Server_API/tests/sandbox/test_inline_files.py
               tldw_Server_API/tests/sandbox/test_network_*.py
               tldw_Server_API/tests/sandbox/test_orchestrator_*.py
               tldw_Server_API/tests/sandbox/test_policy_*.py
@@ -5353,6 +5355,7 @@ jobs:
               tldw_Server_API/tests/sandbox/test_glob_*.py
               tldw_Server_API/tests/sandbox/test_idempotency_*.py
               tldw_Server_API/tests/sandbox/test_interactive_*.py
+              tldw_Server_API/tests/sandbox/test_inline_files.py
               tldw_Server_API/tests/sandbox/test_network_*.py
               tldw_Server_API/tests/sandbox/test_orchestrator_*.py
               tldw_Server_API/tests/sandbox/test_policy_*.py
