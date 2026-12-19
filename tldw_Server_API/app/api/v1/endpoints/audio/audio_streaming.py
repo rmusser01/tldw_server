@@ -917,15 +917,6 @@ async def _finish_stream(user_id: int):
     return await _audio_quota.finish_stream(user_id)
 
 
-async def _consume_daily_minutes(
-    user_id: int,
-    minutes: float,
-    *,
-    operation_id: str | None = None,
-) -> tuple[bool, float | None]:
-    return await _audio_quota.consume_daily_minutes(user_id, minutes, operation_id=operation_id)
-
-
 def _bytes_to_seconds(size_bytes: int, sample_rate: int) -> float:
     return _audio_quota.bytes_to_seconds(size_bytes, sample_rate)
 
@@ -1460,21 +1451,15 @@ async def websocket_transcribe(
             if persistence_enabled and (snapshot := _transcript_result_snapshot(result, full_transcript)) is not None:
                 pending_snapshot = (result, *snapshot)
 
-        # Resource Governor: acquire a 'streams' concurrency lease (policy resolved via route_map)
-        # Track and enforce minutes chunk-by-chunk
-        used_minutes = 0.0
+        minute_meter = _audio_quota.StreamMinuteMeter(user_id_for_usage)
         # Bounded fail-open budget in minutes if DB is unavailable while streaming
         FAIL_OPEN_CAP_MINUTES = _quota_helpers._get_failopen_cap_minutes()
         failopen_remaining = FAIL_OPEN_CAP_MINUTES
 
-        # Local snapshot of remaining minutes for this connection; when None,
-        # the next chunk will trigger a DB refresh.
-        remaining_minutes_snapshot: Optional[float] = None
-
         # Use shared exception class so inner handler can bubble it up
         _QuotaExceeded = QuotaExceeded
 
-        async def _on_audio_quota(seconds: float, _sr: int) -> None:
+        async def _consume_user_minutes(seconds: float, _sr: int) -> None:
             """
             Handle a chunk of audio for daily-minute quota accounting and enforcement.
 
@@ -1488,21 +1473,10 @@ async def websocket_transcribe(
             Notes:
                 - Consumes this chunk from the user's daily minutes in one quota-store operation.
             """
-            nonlocal used_minutes, failopen_remaining, remaining_minutes_snapshot
+            nonlocal failopen_remaining
             minutes_chunk = float(seconds) / 60.0
-            allow = False
-            # Fast-path local check: if we have a remaining snapshot and this
-            # chunk would exceed it, raise immediately without a DB round-trip.
-            if remaining_minutes_snapshot is not None and minutes_chunk > remaining_minutes_snapshot:
-                raise _QuotaExceeded("daily_minutes")
-
-            # Refresh remaining snapshot periodically by asking the DB for this
-            # chunk; on success, we treat the returned "remaining_after" value
-            # as the new snapshot.
             try:
-                allow, remaining_after = await _consume_daily_minutes(user_id_for_usage, minutes_chunk)
-                if allow and remaining_after is not None:
-                    remaining_minutes_snapshot = float(remaining_after)
+                allow, _ = await minute_meter.consume(seconds)
             except _AUDIO_QUOTA_DB_EXC as e:
                 # Backing store failed; allow temporarily but deduct from bounded fail-open budget
                 logger.warning(
@@ -1526,9 +1500,12 @@ async def websocket_transcribe(
             if not allow:
                 # Raise structured signal to outer scope
                 raise _QuotaExceeded(await _minutes_quota_name(user_id_for_usage, minutes_chunk))
-            used_minutes += minutes_chunk
-            # Billing: accumulate fractional minutes; flush to cache when >= 1
+
+        async def _on_audio_quota(seconds: float, sample_rate: int) -> None:
+            """Keep organization billing on its existing live-frame path."""
             nonlocal _billing_minutes_accumulator, billing_flush_number
+            await _consume_user_minutes(seconds, sample_rate)
+            minutes_chunk = float(seconds) / 60.0
             if _ws_billing_org_id is not None:
                 _billing_minutes_accumulator += minutes_chunk
                 if _billing_minutes_accumulator >= 1.0:
@@ -1580,6 +1557,7 @@ async def websocket_transcribe(
                 policy_websocket,
                 config,
                 on_audio_seconds=_on_audio_quota,
+                on_resumed_audio_seconds=_consume_user_minutes,
                 on_heartbeat=_on_heartbeat,
                 on_stream_config_resolved=_on_stream_config_resolved,
                 on_transcript_result=_on_transcript_result,
@@ -1916,23 +1894,15 @@ async def websocket_audio_chat_stream(
             return
 
         # Daily minute tracking (bounded fail-open like STT WS)
-        used_minutes = 0.0
+        minute_meter = _audio_quota.StreamMinuteMeter(user_id_for_usage)
         FAIL_OPEN_CAP_MINUTES = _quota_helpers._get_failopen_cap_minutes()
         failopen_remaining = FAIL_OPEN_CAP_MINUTES
-        remaining_minutes_snapshot: Optional[float] = None
 
-        async def _on_audio_quota(seconds: float, _sr: int) -> None:
-            nonlocal used_minutes, failopen_remaining, remaining_minutes_snapshot
+        async def _on_audio_quota(seconds: float) -> None:
+            nonlocal failopen_remaining
             minutes_chunk = float(seconds) / 60.0
-            allow = False
-
-            if remaining_minutes_snapshot is not None and minutes_chunk > remaining_minutes_snapshot:
-                raise QuotaExceeded("daily_minutes")
-
             try:
-                allow, remaining_after = await _consume_daily_minutes(user_id_for_usage, minutes_chunk)
-                if allow and remaining_after is not None:
-                    remaining_minutes_snapshot = float(remaining_after)
+                allow, _ = await minute_meter.consume(seconds)
             except _AUDIO_QUOTA_DB_EXC as e:
                 logger.warning(
                     f"consume_daily_minutes failed during streaming; temporarily allowing "
@@ -1951,15 +1921,11 @@ async def websocket_audio_chat_stream(
                     try:
                         increment_counter("audio_failopen_cap_exhausted_total", labels={"reason": "db_check"})
                     except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as m_err:  # noqa: BLE001
-                        logger.debug(
-                            f"metrics increment failed (audio_chat_failopen_cap_db_check): error={m_err}"
-                        )
+                        logger.debug(f"metrics increment failed (audio_chat_failopen_cap_db_check): error={m_err}")
                     raise QuotaExceeded("daily_minutes") from None
 
             if not allow:
                 raise QuotaExceeded("daily_minutes") from None
-
-            used_minutes += minutes_chunk
 
         async def _on_heartbeat() -> None:
             try:
@@ -3215,10 +3181,11 @@ async def websocket_audio_chat_stream(
                     interrupted_payload["partial_text"] = partial_text
                 await _send_stream_payload(interrupted_payload)
 
-        async def _process_chat_audio(audio_bytes: bytes, *, allow_auto_commit: bool) -> None:
+        async def _process_chat_audio(audio_bytes: bytes, seconds: float, *, allow_auto_commit: bool) -> None:
             nonlocal turn_detector
             nonlocal vad_warning_sent
             nonlocal vad_status
+            await _on_audio_quota(seconds)
             auto_commit_triggered = False
             commit_at = time.time()
             if allow_auto_commit and turn_detector:
@@ -3250,9 +3217,10 @@ async def websocket_audio_chat_stream(
             queued_audio = list(paused_audio_chunks)
             paused_audio_chunks.clear()
             control_session.release_paused_audio()
-            for buffered_audio, _buffered_seconds in queued_audio:
+            for buffered_audio, buffered_seconds in queued_audio:
                 await _process_chat_audio(
                     buffered_audio,
+                    buffered_seconds,
                     allow_auto_commit=protocol_config.mode == "voice_chat",
                 )
 
@@ -3306,7 +3274,6 @@ async def websocket_audio_chat_stream(
                         break
                     audio_bytes = decoded.float32_bytes
                     seconds = decoded.seconds
-                    audio_sample_rate = decoded.sample_rate
 
                     try:
                         await _on_heartbeat()
@@ -3329,40 +3296,9 @@ async def websocket_audio_chat_stream(
                             await _send_stream_payload(event)
                         continue
 
-                    # Bill usage only for audio that will actually be processed (not paused/dropped)
-                    try:
-                        await _on_audio_quota(seconds, audio_sample_rate)
-                    except QuotaExceeded as qe:
-                        stt_request_status = "quota_exceeded"
-                        stt_session_close_reason = "error"
-                        emit_stt_error_total(
-                            endpoint="audio.chat.stream",
-                            provider=stt_metrics_provider,
-                            reason="quota",
-                        )
-                        if _outer_stream:
-                            try:
-                                await _outer_stream.send_json(
-                                    _audio_ws_quota_error_payload(
-                                        quota=getattr(qe, "quota", "daily_minutes"),
-                                        message="Streaming quota exceeded",
-                                        request_id=request_id,
-                                    )
-                                )
-                            except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as send_exc:
-                                logger.debug(
-                                    f"WebSocket send_json quota error failed (audio.chat.stream): error={send_exc}"
-                                )
-                        try:
-                            await websocket.close(code=_policy_close_code(), reason="quota_exceeded")
-                        except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as close_exc:
-                            logger.debug(
-                                f"WebSocket close (quota case) failed (audio.chat.stream): error={close_exc}"
-                            )
-                        break
-
                     await _process_chat_audio(
                         audio_bytes,
+                        seconds,
                         allow_auto_commit=protocol_config.mode == "voice_chat",
                     )
 
@@ -3437,6 +3373,29 @@ async def websocket_audio_chat_stream(
                             {"type": "warning", "message": f"Unknown message type {msg_type}"}
                         )
 
+        except QuotaExceeded as qe:
+            stt_request_status = "quota_exceeded"
+            stt_session_close_reason = "error"
+            emit_stt_error_total(
+                endpoint="audio.chat.stream",
+                provider=stt_metrics_provider,
+                reason="quota",
+            )
+            if _outer_stream:
+                try:
+                    await _outer_stream.send_json(
+                        _audio_ws_quota_error_payload(
+                            quota=getattr(qe, "quota", "daily_minutes"),
+                            message="Streaming quota exceeded",
+                            request_id=request_id,
+                        )
+                    )
+                except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as send_exc:
+                    logger.debug(f"WebSocket send_json quota error failed (audio.chat.stream): error={send_exc}")
+            try:
+                await websocket.close(code=_policy_close_code(), reason="quota_exceeded")
+            except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as close_exc:
+                logger.debug(f"WebSocket close (quota case) failed (audio.chat.stream): error={close_exc}")
         except ModerationExecutionError:
             moderation_failed = True
             stt_request_status = "internal_error"

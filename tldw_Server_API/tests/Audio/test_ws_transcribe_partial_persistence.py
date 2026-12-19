@@ -273,6 +273,7 @@ async def test_stream_transcribe_persists_partial_and_final(monkeypatch: pytest.
         config,
         *,
         on_audio_seconds=None,  # noqa: ARG001
+        on_resumed_audio_seconds=None,  # noqa: ARG001
         on_heartbeat=None,  # noqa: ARG001
         on_stream_config_resolved=None,
         on_transcript_result=None,
@@ -340,6 +341,7 @@ async def test_stream_transcribe_skips_persistence_when_disabled(monkeypatch: py
         config,
         *,
         on_audio_seconds=None,  # noqa: ARG001
+        on_resumed_audio_seconds=None,  # noqa: ARG001
         on_heartbeat=None,  # noqa: ARG001
         on_stream_config_resolved=None,
         on_transcript_result=None,
@@ -389,6 +391,7 @@ async def test_stream_transcribe_persistence_fail_open(monkeypatch: pytest.Monke
         config,
         *,
         on_audio_seconds=None,  # noqa: ARG001
+        on_resumed_audio_seconds=None,  # noqa: ARG001
         on_heartbeat=None,  # noqa: ARG001
         on_stream_config_resolved=None,
         on_transcript_result=None,
@@ -433,6 +436,7 @@ async def test_stream_transcribe_uses_default_streaming_model_from_config(monkey
         config,
         *,
         on_audio_seconds=None,  # noqa: ARG001
+        on_resumed_audio_seconds=None,  # noqa: ARG001
         on_heartbeat=None,  # noqa: ARG001
         on_stream_config_resolved=None,  # noqa: ARG001
         on_transcript_result=None,  # noqa: ARG001
@@ -502,6 +506,7 @@ async def test_stream_transcribe_emits_redaction_metric_for_outbound_payload(
         _config,
         *,
         on_audio_seconds=None,  # noqa: ARG001
+        on_resumed_audio_seconds=None,  # noqa: ARG001
         on_heartbeat=None,  # noqa: ARG001
         on_stream_config_resolved=None,  # noqa: ARG001
         on_transcript_result=None,  # noqa: ARG001
@@ -546,6 +551,7 @@ async def test_stream_transcribe_emits_started_metric_with_resolved_provider(
         config,
         *,
         on_audio_seconds=None,  # noqa: ARG001
+        on_resumed_audio_seconds=None,  # noqa: ARG001
         on_heartbeat=None,  # noqa: ARG001
         on_stream_config_resolved=None,
         on_transcript_result=None,  # noqa: ARG001
@@ -621,6 +627,7 @@ async def test_stream_transcribe_redacts_partial_and_final_payloads_when_partial
         config,
         *,
         on_audio_seconds=None,  # noqa: ARG001
+        on_resumed_audio_seconds=None,  # noqa: ARG001
         on_heartbeat=None,  # noqa: ARG001
         on_stream_config_resolved=None,
         on_transcript_result=None,
@@ -705,6 +712,7 @@ async def test_stream_transcribe_allows_unredacted_partials_but_redacts_final_pa
         config,
         *,
         on_audio_seconds=None,  # noqa: ARG001
+        on_resumed_audio_seconds=None,  # noqa: ARG001
         on_heartbeat=None,  # noqa: ARG001
         on_stream_config_resolved=None,
         on_transcript_result=None,
@@ -876,6 +884,8 @@ async def test_billing_distinguishes_periodic_and_final_flushes_across_sockets(m
     async def deliver(_ws, _config, **kwargs):
         for seconds in (60, 60, 35):
             await kwargs["on_audio_seconds"](seconds, 16000)
+        # Replayed buffered audio is subject only to the user's limit.
+        await kwargs["on_resumed_audio_seconds"](60, 16000)
 
     monkeypatch.setattr(audio_streaming, "handle_unified_websocket", deliver)
     for _ in range(2):
@@ -885,3 +895,54 @@ async def test_billing_distinguishes_periodic_and_final_flushes_across_sockets(m
     assert [row["minutes"] for row in charges] == [1.0] * 6
     assert len({row["op_id"] for row in charges}) == 6
     assert all("shared-trace" not in row["op_id"] and row["entity_value"] == "27" for row in charges)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow", [True, False])
+async def test_transcribe_resumed_minute_meter(monkeypatch, allow):
+    """A buffered frame only spends its second once, immediately before decoding."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Streaming_Unified as unified
+
+    # The public handshake remains strict v1. Exercise a negotiated control
+    # session directly without changing which handshakes are accepted.
+    configure = unified.WSControlSession.apply_config
+
+    def negotiated(session, frame):
+        session.config.ws_control_v2_enabled = True
+        return configure(session, {"protocol_version": 2})
+
+    monkeypatch.setattr(unified.WSControlSession, "apply_config", negotiated)
+    frames = iter(
+        [
+            {"type": "config", "model": "parakeet", "sample_rate": 16000},
+            {"type": "control", "action": "pause"},
+            {"type": "audio", "data": "AAAAAA=="},
+            {"type": "control", "action": "resume"},
+            {"type": "control", "action": "resume"},
+        ]
+    )
+    events = []
+
+    class Socket(DummyWebSocket):
+        async def receive_text(self):
+            frame = next(frames, None)
+            if frame is None:
+                raise WebSocketDisconnect()
+            events.append(frame.get("action", frame["type"]))
+            return json.dumps(frame)
+
+    async def charge(*args, operation_id, **kwargs):
+        events.append("charge")
+        return allow, 0
+
+    transcriber = MagicMock(spec=["initialize", "process_audio_chunk", "cleanup"])
+    transcriber.process_audio_chunk = AsyncMock(return_value=None)
+    monkeypatch.setattr(unified, "UnifiedStreamingTranscriber", lambda *_: transcriber)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.consume_daily_minutes", charge)
+    ws = Socket()
+    await audio_streaming.websocket_transcribe(ws, token=None)
+    assert events[:5] == ["config", "pause", "audio", "resume", "charge"]  # nosec B101
+    assert events.count("charge") == 1  # nosec B101
+    assert transcriber.process_audio_chunk.await_count == int(allow)  # nosec B101
