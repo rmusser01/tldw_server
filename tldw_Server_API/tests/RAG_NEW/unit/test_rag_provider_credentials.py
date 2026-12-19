@@ -1189,7 +1189,8 @@ async def test_agentic_endpoint_requires_real_scoped_retrieval(monkeypatch, outc
     from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
     owned = Document(
-        id="owned-hit", content="Owner's retrieved evidence.", metadata={}, source=DataSource.NOTES, score=0.9
+        id="owned-hit", content="Owner's retrieved evidence.",
+        metadata={"note_id": "requested-note"}, source=DataSource.NOTES, score=0.9,
     )
     seen = {}
     fallback_selected = outcome == "fallback"
@@ -1214,7 +1215,9 @@ async def test_agentic_endpoint_requires_real_scoped_retrieval(monkeypatch, outc
 
         async def retrieve(self, *, allowed_media_ids, **kwargs):
             seen["media_scope"] = allowed_media_ids
-            return [Document(id="owned-media", content="Owner's library.", source=DataSource.MEDIA_DB, metadata={})]
+            return [Document(
+                id="owned-media", content="Owner's library.", source=DataSource.MEDIA_DB, metadata={"media_id": 12}
+            )]
 
     _install_runtime(monkeypatch)
     monkeypatch.setattr(agentic_chunker, "MultiDatabaseRetriever", Retriever)

@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import contextlib
 import time
+from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from threading import Lock
 from typing import Any
 
 
@@ -60,40 +63,48 @@ class MemoryCache:
 
 
 class AdvancedAgenticCache:
-    """
-    Minimal in-process TTL cache with optional namespacing for agentic features.
+    """Worker-local, namespaced LRU with a fixed lifetime from insertion."""
 
-    Not multi-process safe; intended to reduce repeat work in a single worker.
-    """
-
-    def __init__(self):
-        self._store: dict[tuple[str, str], tuple[float, Any]] = {}
+    def __init__(self, max_entries: int = 256, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._store: OrderedDict[tuple[str, str], tuple[float, Any]] = OrderedDict()
+        self._max_entries = max(0, max_entries)
+        self._clock = clock
+        self._lock = Lock()
 
     def get(self, namespace: str, key: str) -> Any | None:
+        """Return live entries without renewing their expiration."""
         k = (namespace, key)
-        item = self._store.get(k)
-        if not item:
-            return None
-        expires_at, value = item
-        if expires_at and expires_at < time.time():
-            with contextlib.suppress(KeyError, TypeError):
-                self._store.pop(k, None)
-            return None
-        return value
+        with self._lock:
+            item = self._store.get(k)
+            if item is None:
+                return None
+            expires_at, value = item
+            if expires_at <= self._clock():
+                del self._store[k]
+                return None
+            self._store.move_to_end(k)
+            return value
 
     def set(self, namespace: str, key: str, value: Any, ttl_sec: int = 600) -> None:
-        try:
-            expires_at = time.time() + max(1, int(ttl_sec))
-            self._store[(namespace, key)] = (expires_at, value)
-        except (TypeError, ValueError):
-            pass
+        """Reclaim expired entries before evicting the least recently used live one."""
+        k = (namespace, key)
+        with self._lock:
+            now = self._clock()
+            self._store.pop(k, None)
+            for expired in [entry for entry, (expiry, _) in self._store.items() if expiry <= now]:
+                del self._store[expired]
+            if ttl_sec > 0 and self._max_entries:
+                self._store[k] = (now + ttl_sec, value)
+                if len(self._store) > self._max_entries:
+                    self._store.popitem(last=False)
 
     def invalidate_prefix(self, namespace: str, prefix: str) -> int:
-        to_delete = [k for k in list(self._store.keys()) if k[0] == namespace and k[1].startswith(prefix)]
-        for k in to_delete:
-            with contextlib.suppress(KeyError, TypeError):
-                self._store.pop(k, None)
-        return len(to_delete)
+        """Remove matching keys from a single namespace."""
+        with self._lock:
+            matches = [k for k in self._store if k[0] == namespace and k[1].startswith(prefix)]
+            for k in matches:
+                del self._store[k]
+            return len(matches)
 
 
 # Singleton instance
