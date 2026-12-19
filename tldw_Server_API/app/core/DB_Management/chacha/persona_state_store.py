@@ -3812,6 +3812,7 @@ class PersonaStateStore:
         persona_id: str,
         user_id: str,
         include_deleted: bool = False,
+        asset_ids: Iterable[str] | None = None,
         limit: int = 500,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
@@ -3828,22 +3829,21 @@ class PersonaStateStore:
                AND a.user_id = ?
                AND (? OR a.deleted = ?)
                AND p.deleted = ?
-             ORDER BY a.created_at ASC, a.id ASC
-             LIMIT ? OFFSET ?
         """
-        cursor = self.execute_query(
-            query,
-            (
-                pack_id,
-                persona_id,
-                user_id,
-                bool(include_deleted),
-                deleted_false,
-                deleted_false,
-                max(1, int(limit)),
-                max(0, int(offset)),
-            ),
-        )
+        params: list[Any] = [pack_id, persona_id, user_id, bool(include_deleted), deleted_false, deleted_false]
+        if asset_ids is not None:
+            ids = list(dict.fromkeys(asset_ids))
+            if not ids:
+                return []
+            # Expand one bound JSON array to avoid backend-specific parameter limits.
+            if self.backend_type == BackendType.POSTGRESQL:
+                query += " AND a.id IN (SELECT json_array_elements_text(CAST(? AS json)))"
+            else:
+                query += " AND a.id IN (SELECT value FROM json_each(?))"
+            params.append(json.dumps(ids))
+        query += " ORDER BY a.created_at ASC, a.id ASC LIMIT ? OFFSET ?"
+        params.extend((max(1, int(limit)), max(0, int(offset))))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         return [
             item
             for row in cursor.fetchall()

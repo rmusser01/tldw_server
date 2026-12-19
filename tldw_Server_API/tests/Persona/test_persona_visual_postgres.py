@@ -140,3 +140,38 @@ def test_postgres_capability_page_counts_live_assets(pg_database_config: Databas
     finally:
         db.close_all_connections()
         backend.get_pool().close_all()
+
+
+@pytest.mark.integration
+def test_postgres_candidate_asset_filter_is_pack_scoped(pg_database_config: DatabaseConfig) -> None:
+    """One JSON array can select assets without binding a parameter for each missing ID."""
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = CharactersRAGDB(db_path=":memory:", client_id="candidate-asset-reads", backend=backend)
+    try:
+        persona = db.create_persona_profile({"user_id": "1", "name": "Candidate previews"})
+        assets = []
+        for title in ("current", "unrelated"):
+            pack = db.create_persona_visual_pack(persona_id=persona, user_id="1", title=title)
+            assets.append(
+                db.create_persona_visual_asset(
+                    pack_id=pack["id"],
+                    persona_id=persona,
+                    user_id="1",
+                    asset_role="frame",
+                    storage_key=f"{pack['id']}/frame.png",
+                    original_filename="frame.png",
+                    mime_type="image/png",
+                    byte_size=1,
+                    checksum_sha256="b" * 64,
+                )
+            )
+        found = db.persona_state_store.list_persona_visual_assets(
+            pack_id=assets[0]["pack_id"],
+            persona_id=persona,
+            user_id="1",
+            asset_ids=[a["id"] for a in assets] + [f"missing-{n}" for n in range(1024)],
+        )
+        assert found == [assets[0]]
+    finally:
+        db.close_all_connections()
+        backend.get_pool().close_all()
