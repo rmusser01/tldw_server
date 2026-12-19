@@ -76,6 +76,7 @@ class _Choice(_StrictModel):
 
 class _VisualDirective(_StrictModel):
     asset_type: Literal["background", "sprite", "depth_companion", "cg"]
+    member_key: Literal["lead", "guest"] | None = None
     slot_key: str | None = Field(default=None, min_length=1, max_length=MAX_TEXT_LENGTH)
     labels: dict[str, Any] | None = None
 
