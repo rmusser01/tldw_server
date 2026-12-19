@@ -33,6 +33,14 @@ from tldw_Server_API.app.api.v1.API_Deps.backpressure import guard_backpressure_
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
+from tldw_Server_API.app.api.v1.utils.paper_search_diagnostics import (
+    PROVIDER_ERROR_DETAIL as _PROVIDER_ERROR_DETAIL,
+    PROVIDER_TIMEOUT_DETAIL as _PROVIDER_TIMEOUT_DETAIL,
+    PROVIDER_UNEXPECTED_DETAIL as _PROVIDER_UNEXPECTED_DETAIL,
+    adapter_search_error,
+    log_paper_search,
+    paper_search_error,
+)
 from tldw_Server_API.app.api.v1.schemas.paper_search_schemas import (
     BioRxivFunderPaper,
     BioRxivFunderSearchRequestForm,
@@ -115,10 +123,6 @@ _RAW_HAL_RESPONSES = _raw_passthrough_responses(
     "application/rss+xml",
 )
 
-_PROVIDER_TIMEOUT_DETAIL = "Upstream provider request timed out"
-_PROVIDER_ERROR_DETAIL = "Upstream provider request failed"
-_PROVIDER_UNEXPECTED_DETAIL = "Unexpected provider error"
-_PROVIDER_NOT_CONFIGURED_DETAIL = "Upstream provider not configured"
 
 _HTTPX_ERROR = getattr(httpx, "HTTPError", None) if httpx is not None else None
 _AIOHTTP_ERROR = getattr(aiohttp, "ClientError", None) if aiohttp is not None else None
@@ -279,9 +283,7 @@ async def paper_search_arxiv(
 ):
     """Provider-specific search for arXiv papers with pagination."""
     start_index = (search_params.page - 1) * search_params.results_per_page
-    logger.info(
-        f"/paper-search/arxiv: query='{search_params.query}', author='{search_params.author}', year='{search_params.year}', page={search_params.page}, size={search_params.results_per_page}"
-    )
+    log_paper_search("paper-search/arxiv", search_params.page, search_params.results_per_page)
     loop = asyncio.get_running_loop()
     try:
         papers_list, total_results_from_api, error_message = await loop.run_in_executor(
@@ -293,12 +295,13 @@ async def paper_search_arxiv(
             start_index,
             search_params.results_per_page,
         )
+    except StarletteHTTPException as exc:
+        raise paper_search_error("paper-search/arxiv", exc.status_code) from None
     except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Unexpected arXiv search error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=_PROVIDER_UNEXPECTED_DETAIL) from e
+        raise paper_search_error("paper-search/arxiv", 500, "unexpected") from e
 
     if error_message:
-        _handle_provider_error(error_message)
+        _handle_provider_error(error_message, operation="paper-search/arxiv")
     if papers_list is None:
         raise HTTPException(status_code=500, detail="arXiv search failed to return paper data.")
 
@@ -347,9 +350,7 @@ async def paper_search_biorxiv(
 ):
     """Provider-specific search for BioRxiv/MedRxiv with pagination."""
     offset = (search_params.page - 1) * search_params.results_per_page
-    logger.info(
-        f"/paper-search/biorxiv: q='{search_params.q}', server='{search_params.server}', page={search_params.page}, size={search_params.results_per_page}"
-    )
+    log_paper_search("paper-search/biorxiv", search_params.page, search_params.results_per_page)
     loop = asyncio.get_running_loop()
     try:
         items, total_results, error_message = await loop.run_in_executor(
@@ -365,15 +366,15 @@ async def paper_search_biorxiv(
             search_params.recent_days,
             search_params.recent_count,
         )
-        if error_message:
-            _handle_provider_error(error_message)
-        if items is None:
-            raise HTTPException(status_code=500, detail="BioRxiv search failed to return data.")  # noqa: TRY301
-    except HTTPException:
-        raise
+    except StarletteHTTPException as exc:
+        raise paper_search_error("paper-search/biorxiv", exc.status_code) from None
     except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Unexpected BioRxiv search error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=_PROVIDER_UNEXPECTED_DETAIL) from e
+        raise paper_search_error("paper-search/biorxiv", 500, "unexpected") from e
+
+    if error_message:
+        _handle_provider_error(error_message, operation="paper-search/biorxiv")
+    if items is None:
+        raise HTTPException(status_code=500, detail="BioRxiv search failed to return data.")
 
     pagination = _biorxiv_pagination(search_params.page, search_params.results_per_page, total_results, len(items))
     items = items[: search_params.results_per_page]
@@ -1638,9 +1639,7 @@ async def paper_search_semantic_scholar(
 ):
     """Thin wrapper routing to existing Semantic Scholar adapter with consistent envelope."""
     offset = (search_params.page - 1) * search_params.results_per_page
-    logger.info(
-        f"/paper-search/semantic-scholar: query='{search_params.query}', page={search_params.page}, limit={search_params.results_per_page}"
-    )
+    log_paper_search("paper-search/semantic-scholar", search_params.page, search_params.results_per_page)
     loop = asyncio.get_running_loop()
     try:
         api_response_data, error_message = await loop.run_in_executor(
@@ -1656,23 +1655,15 @@ async def paper_search_semantic_scholar(
             search_params.min_citations,
             False,
         )
-        if error_message:
-            logger.error(f"Semantic Scholar provider error: {error_message}")
-            if "timed out" in error_message.lower():
-                raise HTTPException(status_code=504, detail=_PROVIDER_TIMEOUT_DETAIL)  # noqa: TRY301
-            if "HTTP Error" in error_message:
-                # Try to extract status code from error string
-                nums = [int(s) for s in error_message.split() if s.isdigit() and 400 <= int(s) < 600]
-                code = nums[0] if nums else 502
-                raise HTTPException(status_code=code, detail=_PROVIDER_ERROR_DETAIL)  # noqa: TRY301
-            raise HTTPException(status_code=502, detail=_PROVIDER_ERROR_DETAIL)  # noqa: TRY301
-        if api_response_data is None or "data" not in api_response_data:
-            raise HTTPException(status_code=500, detail="Semantic Scholar search returned invalid data.")  # noqa: TRY301
-    except HTTPException:
-        raise
+    except StarletteHTTPException as exc:
+        raise paper_search_error("paper-search/semantic-scholar", exc.status_code) from None
     except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Unexpected Semantic Scholar search error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=_PROVIDER_UNEXPECTED_DETAIL) from e
+        raise paper_search_error("paper-search/semantic-scholar", 500, "unexpected") from e
+
+    if error_message:
+        raise adapter_search_error("paper-search/semantic-scholar", error_message, forward_http=True)
+    if api_response_data is None or "data" not in api_response_data:
+        raise HTTPException(status_code=500, detail="Semantic Scholar search returned invalid data.")
 
     total_results_api = api_response_data.get("total", 0)
     actual_offset_api = api_response_data.get("offset", 0)
@@ -1724,9 +1715,7 @@ async def paper_search_biorxiv_pubs(
     search_params: BioRxivPubsSearchRequestForm = Depends(),
 ):
     offset = (search_params.page - 1) * search_params.results_per_page
-    logger.info(
-        f"/paper-search/biorxiv-pubs: server='{search_params.server}', page={search_params.page}, size={search_params.results_per_page}"
-    )
+    log_paper_search("paper-search/biorxiv-pubs", search_params.page, search_params.results_per_page)
     loop = asyncio.get_running_loop()
     try:
         items, total_results, error_message = await loop.run_in_executor(
@@ -1741,18 +1730,15 @@ async def paper_search_biorxiv_pubs(
             search_params.recent_count,
             search_params.q,
         )
-        if error_message:
-            logger.error(f"BioRxiv pubs error: {error_message}")
-            if "timed out" in error_message.lower():
-                raise HTTPException(status_code=504, detail=_PROVIDER_TIMEOUT_DETAIL)  # noqa: TRY301
-            raise HTTPException(status_code=502, detail=_PROVIDER_ERROR_DETAIL)  # noqa: TRY301
-        if items is None:
-            raise HTTPException(status_code=500, detail="BioRxiv pubs search failed to return data.")  # noqa: TRY301
-    except HTTPException:
-        raise
+    except StarletteHTTPException as exc:
+        raise paper_search_error("paper-search/biorxiv-pubs", exc.status_code) from None
     except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Unexpected BioRxiv pubs search error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=_PROVIDER_UNEXPECTED_DETAIL) from e
+        raise paper_search_error("paper-search/biorxiv-pubs", 500, "unexpected") from e
+
+    if error_message:
+        raise adapter_search_error("paper-search/biorxiv-pubs", error_message)
+    if items is None:
+        raise HTTPException(status_code=500, detail="BioRxiv pubs search failed to return data.")
 
     pagination = _biorxiv_pagination(search_params.page, search_params.results_per_page, total_results, len(items))
     items = items[: search_params.results_per_page]
@@ -1792,9 +1778,7 @@ async def paper_search_pubmed(
 ):
     """Provider-specific search for PubMed with pagination via E-utilities."""
     offset = (search_params.page - 1) * search_params.results_per_page
-    logger.info(
-        f"/paper-search/pubmed: q='{search_params.q}', from_year={search_params.from_year}, to_year={search_params.to_year}, free_full_text={search_params.free_full_text}, page={search_params.page}, size={search_params.results_per_page}"
-    )
+    log_paper_search("paper-search/pubmed", search_params.page, search_params.results_per_page)
     loop = asyncio.get_running_loop()
     try:
         items, total_results, error_message = await loop.run_in_executor(
@@ -1807,23 +1791,15 @@ async def paper_search_pubmed(
             search_params.to_year,
             search_params.free_full_text,
         )
-        if error_message:
-            logger.error(f"PubMed provider error: {error_message}")
-            if "timed out" in error_message.lower():
-                raise HTTPException(status_code=504, detail=_PROVIDER_TIMEOUT_DETAIL)  # noqa: TRY301
-            if "http error" in error_message.lower():
-                # Try to extract status code
-                nums = [int(s) for s in error_message.split() if s.isdigit() and 400 <= int(s) < 600]
-                code = nums[0] if nums else 502
-                raise HTTPException(status_code=code, detail=_PROVIDER_ERROR_DETAIL)  # noqa: TRY301
-            raise HTTPException(status_code=502, detail=_PROVIDER_ERROR_DETAIL)  # noqa: TRY301
-        if items is None:
-            raise HTTPException(status_code=500, detail="PubMed search failed to return data.")  # noqa: TRY301
-    except HTTPException:
-        raise
+    except StarletteHTTPException as exc:
+        raise paper_search_error("paper-search/pubmed", exc.status_code) from None
     except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Unexpected PubMed search error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=_PROVIDER_UNEXPECTED_DETAIL) from e
+        raise paper_search_error("paper-search/pubmed", 500, "unexpected") from e
+
+    if error_message:
+        raise adapter_search_error("paper-search/pubmed", error_message, forward_http=True)
+    if items is None:
+        raise HTTPException(status_code=500, detail="PubMed search failed to return data.")
 
     total_pages = math.ceil(total_results / search_params.results_per_page) if search_params.results_per_page > 0 else 0
     if total_results == 0:
@@ -2367,7 +2343,7 @@ def _extract_http_status(err: str) -> Optional[int]:
     return None
 
 
-def _handle_provider_error(err: str) -> None:
+def _handle_provider_error(err: str, *, operation: str = "paper-search") -> None:
     """Normalize provider error messages into consistent HTTP responses.
 
     Recognizes formats like "HTTP Error 404", "status 404 Not Found", or
@@ -2376,27 +2352,11 @@ def _handle_provider_error(err: str) -> None:
     if not err:
         return
     low = err.lower()
-    logger.error("Provider error: {}", err)
     if "not configured" in low:
-        raise HTTPException(
-            status_code=501,
-            detail=_PROVIDER_NOT_CONFIGURED_DETAIL,
-        )
+        raise paper_search_error(operation, 501, "unconfigured")
     if "timed out" in low:
-        raise HTTPException(
-            status_code=504,
-            detail=_PROVIDER_TIMEOUT_DETAIL,
-        )
-    code = _extract_http_status(err)
-    if code is not None:
-        raise HTTPException(
-            status_code=code,
-            detail=_PROVIDER_ERROR_DETAIL,
-        )
-    raise HTTPException(
-        status_code=502,
-        detail=_PROVIDER_ERROR_DETAIL,
-    )
+        raise paper_search_error(operation, 504, "timeout")
+    raise paper_search_error(operation, _extract_http_status(err) or 502)
 
 
 # ---------------- RePEc / CitEc Endpoints ----------------

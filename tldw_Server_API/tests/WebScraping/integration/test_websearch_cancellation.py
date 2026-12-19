@@ -24,9 +24,6 @@ async def test_websearch_cancelled_via_request_disconnect(monkeypatch):
     async def fake_user():
         return User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True)
 
-    async def fake_media_db():
-        return object()
-
     # Patch generate_and_search to avoid network
     from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as WSA
     from tldw_Server_API.app.api.v1.endpoints import research as research_ep
@@ -42,7 +39,6 @@ async def test_websearch_cancelled_via_request_disconnect(monkeypatch):
     previous_overrides = {
         get_request_user: app.dependency_overrides.get(get_request_user, sentinel),
         research_ep.get_request_user: app.dependency_overrides.get(research_ep.get_request_user, sentinel),
-        research_ep.get_media_db_for_user: app.dependency_overrides.get(research_ep.get_media_db_for_user, sentinel),
     }
     lifecycle_state = get_or_create_lifecycle_state(app)
     previous_lifecycle = (
@@ -53,7 +49,6 @@ async def test_websearch_cancelled_via_request_disconnect(monkeypatch):
     mark_lifecycle_startup(app)
     app.dependency_overrides[get_request_user] = fake_user
     app.dependency_overrides[research_ep.get_request_user] = fake_user
-    app.dependency_overrides[research_ep.get_media_db_for_user] = fake_media_db
 
     monkeypatch.setattr(
         WSA,
