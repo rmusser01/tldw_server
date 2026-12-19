@@ -164,12 +164,17 @@ def schedule_cron_trigger(cron: str, timezone: str | None) -> RecurringCronTrigg
         raise InvalidScheduleTiming(f"Invalid cron or timezone. Timezone must be an IANA name. Details: {exc}") from exc
 
 
-def _stored_trigger(spec: str, zone: str | None) -> RecurringCronTrigger:
+def stored_schedule_trigger(spec: str, zone: str | None) -> RecurringCronTrigger:
     """Reconstruct bounded workflow steps without changing the public cron parser."""
     if not spec.startswith("{"):
         return schedule_cron_trigger(spec, zone)
     timing = json.loads(spec)
     if "once" in timing:
+        # The instant stays in UTC even when the owner edits the display zone.
+        if zone is not None:
+            from zoneinfo import ZoneInfo
+
+            ZoneInfo(zone)
         due = datetime.fromisoformat(timing["once"])
         return RecurringCronTrigger(second="*", start_date=due, end_date=due, timezone=dt.timezone.utc)
     trigger = schedule_cron_trigger(timing["cron"], zone)
@@ -210,7 +215,7 @@ def workflow_step_timing(
         spec = json.dumps(
             {"cron": schedule, "start_date": lower and lower.isoformat(), "end_date": upper and upper.isoformat()}
         )
-    due = _stored_trigger(spec, zone).get_next_fire_time(None, now)
+    due = stored_schedule_trigger(spec, zone).get_next_fire_time(None, now)
     if due is None:
         raise InvalidScheduleTiming("No future occurrence")
     return spec, due, schedule
@@ -222,7 +227,7 @@ def _next_run_iso(schedule: WorkflowSchedule, scheduler: AsyncIOScheduler | None
         job = scheduler.get_job(schedule.id) if scheduler is not None else None
         if job is not None:
             return job.next_run_time.isoformat() if job.next_run_time else None
-        trigger = _stored_trigger(schedule.cron, schedule.timezone or None)
+        trigger = stored_schedule_trigger(schedule.cron, schedule.timezone or None)
         nxt = trigger.get_next_fire_time(None, datetime.now(trigger.timezone))
         return nxt.isoformat() if nxt else None
     except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
@@ -633,7 +638,7 @@ class _WFRecurringScheduler:
             return
         try:
             try:
-                trigger = _stored_trigger(schedule.cron, schedule.timezone or None)
+                trigger = stored_schedule_trigger(schedule.cron, schedule.timezone or None)
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Invalid cron for schedule {schedule.id}: {e}")
                 if self._aps.get_job(schedule.id) is not None:
@@ -1122,7 +1127,7 @@ class _WFRecurringScheduler:
         stored_zone = s.timezone or None  # Older rows can store an empty default.
         timezone = update.get("timezone", stored_zone)
         if "cron" in update or "timezone" in update or update.get("enabled") is True:
-            _stored_trigger(cron, timezone)
+            stored_schedule_trigger(cron, timezone)
         if (cron, timezone) != (s.cron, stored_zone) or (update and not update.get("enabled", s.enabled)):
             # The active timer publishes its next occurrence after the new definition is saved.
             update = {**update, "next_run_at": None, "dispatch_cursor": None}
