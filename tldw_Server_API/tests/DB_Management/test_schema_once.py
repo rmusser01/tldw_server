@@ -208,3 +208,32 @@ def test_reset_targets_one_scope(tmp_path: Path) -> None:
     ensure_once("b", db, lambda: calls.append("b"), verify=lambda: True)
 
     assert calls == ["a", "b", "a"]
+
+
+@pytest.mark.unit
+def test_fingerprint_tracks_successful_bootstrap_and_retries_after_failure(tmp_path: Path) -> None:
+    """A changed catalog invalidates only the last successful memo."""
+    db = tmp_path / "restore.db"
+    _make_db(db)
+    calls = []
+    catalog = b"old"
+
+    def ensure() -> None:
+        nonlocal catalog
+        calls.append(catalog)
+        if catalog == b"incomplete":
+            raise RuntimeError("partial setup")
+        catalog = b"current"
+
+    def open_db() -> None:
+        ensure_once("restore", db, ensure, verify=lambda: True, fingerprint=lambda: catalog)
+
+    open_db()
+    open_db()
+    catalog = b"incomplete"
+    with pytest.raises(RuntimeError, match="partial setup"):
+        open_db()
+    catalog = b"current"
+    open_db()
+    open_db()
+    assert calls == [b"old", b"incomplete", b"current"]
