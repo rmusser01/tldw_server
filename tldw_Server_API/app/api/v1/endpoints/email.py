@@ -5,27 +5,29 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from loguru import logger
+from starlette.concurrency import run_in_threadpool
 
+import tldw_Server_API.app.core.External_Sources.connectors_service as _connectors_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
     get_login_db_connection,
 )
 from tldw_Server_API.app.api.v1.API_Deps.content_org_deps import select_content_org
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import (
     exception_frames_for_log,
     exception_type_for_log,
 )
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id
-import tldw_Server_API.app.core.External_Sources.connectors_service as _connectors_service
 
 router = APIRouter(tags=["Email"])
 
@@ -98,7 +100,7 @@ async def list_email_sources(
     tenant_id = str(user_id)
 
     try:
-        rows = await _connectors_service.list_sources(db, user_id)
+        rows = await _connectors_service.list_sources(db, user_id, provider="gmail")
     except Exception as exc:
         logger.error("Failed to list email sources (error_type={})", exception_type_for_log(exc))
         raise HTTPException(
@@ -106,23 +108,34 @@ async def list_email_sources(
             detail="Failed to list email sources.",
         ) from exc
 
+    rows = [row for row in rows if str(row.get("provider") or "").strip().lower() == "gmail"]
+    keys = [str(int(row["id"])) for row in rows]
+    states: dict[str, dict[str, Any]] = {}
+    if keys and hasattr(media_db, "get_email_sync_states"):
+
+        def read_states() -> dict[str, dict[str, Any]]:
+            result: dict[str, dict[str, Any]] = media_db.get_email_sync_states(
+                provider="gmail", source_keys=keys, tenant_id=tenant_id
+            )
+            return result
+
+        def read_in_worker() -> dict[str, dict[str, Any]]:
+            with media_db.worker_connection_scope():
+                return read_states()
+
+        try:
+            if isinstance(media_db, MediaDbSession):
+                # A private SQLite anchor or active transaction must stay on its owning connection.
+                states = await run_in_threadpool(read_in_worker) if media_db.can_offload_read() else read_states()
+            else:
+                states = await run_in_threadpool(read_states)
+        except (DatabaseError, InputError) as exc:
+            logger.warning("Failed to fetch email sync state (error_type={})", exception_type_for_log(exc))
+
     items: list[dict[str, Any]] = []
     for row in rows:
-        provider = str(row.get("provider") or "").strip().lower()
-        if provider != "gmail":
-            continue
-        source_id = int(row.get("id"))
-        sync_state: dict[str, Any] | None = None
-        if hasattr(media_db, "get_email_sync_state"):
-            try:
-                sync_state = media_db.get_email_sync_state(
-                    provider=provider,
-                    source_key=str(source_id),
-                    tenant_id=tenant_id,
-                )
-            except (DatabaseError, InputError) as exc:
-                logger.warning("Failed to fetch email sync state (error_type={})", exception_type_for_log(exc))
-
+        source_id = int(row["id"])
+        sync_state = states.get(str(source_id))
         sync_payload = {
             "state": _derive_sync_state(sync_state),
             "cursor": (sync_state or {}).get("cursor"),
@@ -137,7 +150,7 @@ async def list_email_sources(
             {
                 "id": source_id,
                 "account_id": int(row.get("account_id")),
-                "provider": provider,
+                "provider": "gmail",
                 "remote_id": row.get("remote_id"),
                 "type": row.get("type"),
                 "path": row.get("path"),

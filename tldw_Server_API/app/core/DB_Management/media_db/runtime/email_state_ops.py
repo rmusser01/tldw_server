@@ -84,6 +84,36 @@ def _fetch_email_sync_state_row(
     }
 
 
+def get_email_sync_states(
+    self,
+    *,
+    provider: str,
+    source_keys: list[str],
+    tenant_id: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Project sync fields for requested source keys, omitting sources with no checkpoint."""
+    tenant = self._resolve_email_tenant_id(tenant_id)
+    provider = str(provider or "").strip().lower() or "upload"
+    keys = list(dict.fromkeys(source_keys))
+    states: dict[str, dict[str, Any]] = {}
+    if not keys:
+        return states
+    with self.transaction() as conn:
+        for start in range(0, len(keys), 500):
+            batch = keys[start : start + 500]
+            placeholders = ",".join("?" * len(batch))
+            rows = self._fetchall_with_connection(
+                conn,
+                "SELECT s.source_key, st.cursor, st.last_run_at, st.last_success_at, st.error_state, "
+                "st.retry_backoff_count, st.updated_at FROM email_sources s "
+                "JOIN email_sync_state st ON st.source_id = s.id AND st.tenant_id = s.tenant_id "
+                f"WHERE s.tenant_id = ? AND s.provider = ? AND s.source_key IN ({placeholders})",  # nosec B608 - bind markers only
+                (tenant, provider, *batch),
+            )
+            states.update((row["source_key"], row) for row in rows)
+    return states
+
+
 def get_email_sync_state(
     self,
     *,
@@ -515,6 +545,7 @@ __all__ = [
     "_update_email_backfill_progress",
     "get_email_legacy_backfill_state",
     "get_email_sync_state",
+    "get_email_sync_states",
     "mark_email_sync_run_failed",
     "mark_email_sync_run_started",
     "mark_email_sync_run_succeeded",
