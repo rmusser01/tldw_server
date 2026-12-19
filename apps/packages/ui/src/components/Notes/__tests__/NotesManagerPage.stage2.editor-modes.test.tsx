@@ -118,12 +118,6 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
   }
 }))
 
-vi.mock("@/components/Common/MarkdownPreview", () => ({
-  MarkdownPreview: ({ content }: { content: string }) => (
-    <div data-testid="markdown-preview-content">{content}</div>
-  )
-}))
-
 vi.mock("@/components/Notes/NotesListPanel", () => ({
   default: () => <div data-testid="notes-list-panel" />
 }))
@@ -184,7 +178,18 @@ describe("NotesManagerPage stage 2 editor modes", () => {
     const textareaPlaceholder = "Write your note here... (Markdown supported)"
     const textarea = screen.getByPlaceholderText(textareaPlaceholder)
 
-    fireEvent.change(textarea, { target: { value: "## Heading\n\ncontent" } })
+    const markdown = "# Title\n\n## Heading\n\ncontent\n\n###### Detail"
+    fireEvent.change(textarea, { target: { value: markdown } })
+
+    const expectPreviewOutline = async () => {
+      const title = await screen.findByRole("heading", { name: "Title" }, { timeout: 5000 })
+      expect(title.tagName).toBe("H2")
+      expect(screen.getAllByRole("heading", { level: 1 })).toEqual([
+        screen.getByRole("heading", { name: "Notes", level: 1 })
+      ])
+      expect(screen.getByRole("heading", { name: "Heading", level: 3 })).toBeInTheDocument()
+      expect(screen.getByRole("heading", { name: "Detail", level: 6 })).toBeInTheDocument()
+    }
 
     expect(screen.getByText("Markdown + LaTeX supported")).toBeInTheDocument()
 
@@ -192,11 +197,12 @@ describe("NotesManagerPage stage 2 editor modes", () => {
 
     expect(screen.queryByPlaceholderText(textareaPlaceholder)).not.toBeInTheDocument()
     expect(screen.getByText("Preview (Markdown + LaTeX)")).toBeInTheDocument()
-    expect(await screen.findByTestId("markdown-preview-content")).toHaveTextContent("## Heading")
+    await expectPreviewOutline()
 
     fireEvent.click(screen.getByRole("button", { name: "Split" }))
 
-    expect(screen.getByPlaceholderText(textareaPlaceholder)).toBeInTheDocument()
+    expect(screen.getByPlaceholderText(textareaPlaceholder)).toHaveValue(markdown)
+    await expectPreviewOutline()
     expect(screen.getByText("Preview (Markdown + LaTeX)")).toBeInTheDocument()
     expect(screen.getByText("Markdown + LaTeX supported")).toBeInTheDocument()
   }, 10000)

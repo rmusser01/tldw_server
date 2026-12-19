@@ -1,8 +1,9 @@
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { useLocation, useNavigate } from "react-router-dom"
-import { Button, Input, InputNumber, Modal, Tooltip, message } from "antd"
-import { showAnnouncedMessage, useAnnounce } from "@/components/a11y/LiveAnnouncer"
+import { Button, Input, InputNumber, Modal, Tooltip } from "antd"
+import { LiveRegion, useAnnounce, useLiveAnnouncement } from "@/components/a11y/LiveAnnouncer"
 import { isMac } from "@/hooks/keyboard/useKeyboardShortcuts"
 import { useActiveChatTitle } from "@/hooks/useActiveChatTitle"
 import { useVerifiedChatOwner } from "@/hooks/useChatDraftOwner"
@@ -29,6 +30,7 @@ import {
 import {
   buildConversationShareUrl,
   getActiveShareLinkCount,
+  getShareLinkNames,
   isShareLinkActive,
   isShareLinkRevoked,
   sortShareLinksByCreatedDesc,
@@ -51,6 +53,12 @@ const FolderPickerModal = React.lazy(
   () => import("@/components/Sidepanel/Chat/FolderPickerModal")
 )
 
+const shareControlClass = "!rounded-lg [@media(pointer:coarse)]:min-h-11"
+const shareFieldClass = `${shareControlClass} min-h-8 [&_.ant-input-number-input]:[@media(pointer:coarse)]:min-h-11`
+const shareButtonClass = `${shareControlClass} max-w-full !h-auto !whitespace-normal !text-control [overflow-wrap:anywhere]`
+const shareActionClass = `${shareButtonClass} min-h-8`
+const compactShareActionClass = `${shareButtonClass} min-h-7`
+
 type Props = {
   onToggleSidebar?: () => void
   sidebarCollapsed?: boolean
@@ -70,6 +78,7 @@ export const Header: React.FC<Props> = ({
   notificationState,
   onRetryNotifications
 }) => {
+  const message = useAnnouncingMessage()
   const { t } = useTranslation([
     "option",
     "common",
@@ -111,6 +120,7 @@ export const Header: React.FC<Props> = ({
   const [titleEdit, setTitleEdit] = React.useState<TitleEdit | null>(null)
   const [titleFailure, setTitleFailure] = React.useState<(TitleEdit & { feedback: string }) | null>(null)
   const [ttsClipsOpen, setTtsClipsOpen] = React.useState(false)
+  const [shareAnnouncements, announceShare, clearShareAnnouncements] = useLiveAnnouncement()
   const [shareModalOpen, setShareModalOpen] = React.useState(false)
   const [shareLinks, setShareLinks] = React.useState<ConversationShareLinkSummary[]>([])
   const [shareLinksLoading, setShareLinksLoading] = React.useState(false)
@@ -127,6 +137,10 @@ export const Header: React.FC<Props> = ({
     [location.pathname, location.search]
   )
   const isChatRoute = headerActionPolicy.showChatSessionActions
+  const titleVisible = React.useRef(headerActionPolicy.showChatTitle)
+  React.useLayoutEffect(() => {
+    titleVisible.current = headerActionPolicy.showChatTitle
+  }, [headerActionPolicy.showChatTitle])
   // CM-12: a branch leads back to the chat it came from. Opening it through
   // the chat's address adds a history entry, so Back returns to the branch.
   const forkParent = useForkParentChat(isChatRoute && !temporaryChat ? serverChatId : null)
@@ -153,11 +167,12 @@ export const Header: React.FC<Props> = ({
 
   const closeShareModal = React.useCallback(() => {
     shareModalRevision.current++
+    clearShareAnnouncements()
     setShareModalOpen(false)
     setShareError(null)
     setManualShareLink(null)
     setCopiedShareId(null)
-  }, [])
+  }, [clearShareAnnouncements])
 
   React.useLayoutEffect(() => {
     const controller = new AbortController()
@@ -205,14 +220,14 @@ export const Header: React.FC<Props> = ({
     } catch (error) {
       if (source.isCurrent()) message.error(describeChatOrganizationLoadError(error, t, "folders"))
     }
-  }, [savedChatId, t])
+  }, [message, savedChatId, t])
   const exportOpenChat = React.useCallback(
     async (format: TranscriptFormat) => {
       const { chatId, requestScope } = shareContext
       if (!chatId) return
       if (!requestScope || !shareContextIsCurrent()) {
         retryVerification()
-        showAnnouncedMessage(message, "error", describeUnverifiedChatExport(t), announce)
+        message.error(describeUnverifiedChatExport(t))
         return
       }
       const { isCurrent } = captureChatDraftSource(shareContextIsCurrent)
@@ -226,7 +241,7 @@ export const Header: React.FC<Props> = ({
         run: () => exportServerChat(chatId, format, { title: activeTitle, requestScope, signal, isCurrent })
       })
     },
-    [activeTitle, announce, retryVerification, shareContext, shareContextIsCurrent, t]
+    [activeTitle, announce, message, retryVerification, shareContext, shareContextIsCurrent, t]
   )
 
   const isEditingTitle = titleReady && titleEdit?.owner === titleOwner
@@ -267,14 +282,18 @@ export const Header: React.FC<Props> = ({
       setTitleFailure(null)
       try {
         const result = await renameTitle(value)
-        if (result?.deviceCopyFailed && titleIsCurrent()) message.warning(describeChatTitleDeviceCopyFailure(t))
+        if (!result || !titleIsCurrent()) return
+        if (result.deviceCopyFailed) message.warning(describeChatTitleDeviceCopyFailure(t))
+        else if (titleVisible.current && result.title !== activeTitle) {
+          announce(t("common:chatTitleUpdated", "Chat title updated."))
+        }
       } catch (error) {
         if (titleIsCurrent()) {
           setTitleFailure({ owner: titleOwner, value, feedback: describeChatTitleRequestError(error, t, Boolean(titleOwner.serverChatId)) })
         }
       }
     },
-    [renameTitle, t, titleIsCurrent, titleOwner]
+    [activeTitle, announce, message, renameTitle, t, titleIsCurrent, titleOwner]
   )
 
   const startSavedChat = React.useCallback(() => {
@@ -339,6 +358,7 @@ export const Header: React.FC<Props> = ({
     void refreshShareLinks()
   }, [refreshShareLinks])
 
+  const shareLinkNames = React.useMemo(() => getShareLinkNames(shareLinks), [shareLinks])
   const activeShareCount = React.useMemo(
     () => getActiveShareLinkCount(shareLinks),
     [shareLinks]
@@ -402,17 +422,21 @@ export const Header: React.FC<Props> = ({
       }
       if (!isCurrent()) return
       setCopiedShareId(link.id)
+      announceShare(created
+        ? t("common:share.notification.createdAndCopied", "Share link created and copied to clipboard.")
+        : t("common:share.notification.copied", "Share link copied to clipboard."))
       window.setTimeout(() => {
         if (isCurrent()) setCopiedShareId(null)
       }, 1800)
     },
-    [shareContextIsCurrent, t]
+    [announceShare, shareContextIsCurrent, t]
   )
 
   const handleCreateShareLink = React.useCallback(async () => {
     if (!shareContextIsCurrent() || shareCreateLoading) return
     const modal = shareModalRevision.current
     const modalIsCurrent = () => shareContextIsCurrent() && shareModalRevision.current === modal
+    const label = shareLabel.trim() || undefined
     const ttlSeconds = Math.max(300, Math.round((shareTtlHours || 1) * 3600))
     setShareCreateLoading(true)
     setShareError(null)
@@ -421,12 +445,12 @@ export const Header: React.FC<Props> = ({
       const created = await runShareRequest((chatId, options) => tldwClient.createConversationShareLink(chatId, {
         permission: "view",
         ttl_seconds: ttlSeconds,
-        label: shareLabel.trim() || undefined
+        label
       }, options))
       if (created === null || !shareContextIsCurrent()) return
       if (!created?.share_id?.trim()) throw new Error("The share creation was not acknowledged")
       const { share_id: id, ...fields } = created
-      const link = { id, ...fields }
+      const link = { id, label, ...fields }
       setShareLinks((current) => sortShareLinksByCreatedDesc([link, ...current.filter((item) => item.id !== id)]))
       void refreshShareLinks()
       if (modalIsCurrent()) void handleCopyShareLink(link, true)
@@ -451,6 +475,7 @@ export const Header: React.FC<Props> = ({
         const revoked = await runShareRequest((chatId, options) => tldwClient.revokeConversationShareLink(chatId, shareId, options))
         if (revoked === null || !shareContextIsCurrent()) return
         if (!revoked?.success || revoked.share_id !== shareId) throw new Error("The share revocation was not acknowledged")
+        if (modalIsCurrent()) announceShare(t("common:share.notification.revoked", "Share link revoked."))
         const revokedAt = new Date().toISOString()
         setShareLinks((current) => current.map((link) => link.id === shareId
           ? { ...link, revoked_at: revokedAt, token: null, share_path: null }
@@ -462,7 +487,7 @@ export const Header: React.FC<Props> = ({
         if (shareContextIsCurrent()) setShareRevokeLoadingId(null)
       }
     },
-    [refreshShareLinks, runShareRequest, shareContextIsCurrent, shareRevokeLoadingId, t]
+    [announceShare, refreshShareLinks, runShareRequest, shareContextIsCurrent, shareRevokeLoadingId, t]
   )
 
   const shareButtonDisabled = !shareContextIsCurrent()
@@ -477,6 +502,7 @@ export const Header: React.FC<Props> = ({
         isEditingTitle={isEditingTitle}
         onTitleChange={(value) => setTitleEdit({ owner: titleOwner, value })}
         onTitleEditStart={handleTitleEditStart}
+        onTitleCancel={() => setTitleEdit(null)}
         onTitleCommit={handleTitleCommit}
         onToggleSidebar={onToggleSidebar}
         sidebarCollapsed={sidebarCollapsed}
@@ -589,12 +615,13 @@ export const Header: React.FC<Props> = ({
       <Modal
         open={shareModalOpen}
         onCancel={closeShareModal}
-        title={t("playground:header.shareModalTitle", "Share conversation")}
+        title={t("playground:header.shareModalTitle", "Share chat")}
         destroyOnHidden
         footer={null}
       >
-        <div className="space-y-3" data-testid="chat-share-modal">
-          <p className="text-xs text-text-muted">
+        <div className="space-y-3 [overflow-wrap:anywhere]" data-testid="chat-share-modal">
+          <LiveRegion announcements={shareAnnouncements} />
+          <p className="text-control text-text-muted">
             {t(
               "playground:header.shareModalDescription",
               "Create read-only share links. Shared views hide authoring controls and preserve message citations/artifacts."
@@ -605,14 +632,14 @@ export const Header: React.FC<Props> = ({
             data-testid="chat-share-role-scope"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-text">
+              <span className="text-control font-semibold text-text">
                 {t("playground:header.shareRoleLabel", "Access role")}
               </span>
-              <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted">
+              <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-muted">
                 {t("playground:header.shareRoleView", "Read-only viewer")}
               </span>
             </div>
-            <p className="mt-1 text-[11px] text-text-muted">
+            <p className="mt-1 text-caption text-text-muted">
               {t(
                 "playground:header.shareRoleDescription",
                 "Recipients can view messages, citations, and artifacts, but cannot send, edit, or delete."
@@ -621,6 +648,7 @@ export const Header: React.FC<Props> = ({
             <div className="mt-2 flex justify-end">
               <Button
                 size="small"
+                className={compactShareActionClass}
                 onClick={openWorkflowAutomation}
                 data-testid="chat-share-open-workflows"
               >
@@ -631,11 +659,12 @@ export const Header: React.FC<Props> = ({
               </Button>
             </div>
           </div>
-          <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
-            <div className="space-y-2">
-              <label className="flex flex-col gap-1 text-xs text-text-muted">
+          <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_fit-content(50%)]">
+            <div className="min-w-0 space-y-2">
+              <label className="flex flex-col gap-1 text-control text-text-muted">
                 <span>{t("playground:header.shareLabel", "Label")}</span>
                 <Input
+                  className={shareFieldClass}
                   value={shareLabel}
                   placeholder={t(
                     "playground:header.shareLabelPlaceholder",
@@ -644,9 +673,10 @@ export const Header: React.FC<Props> = ({
                   onChange={(event) => setShareLabel(event.target.value)}
                 />
               </label>
-              <label className="flex flex-col gap-1 text-xs text-text-muted">
+              <label className="flex flex-col gap-1 text-control text-text-muted">
                 <span>{t("playground:header.shareTtl", "Expires in (hours)")}</span>
                 <InputNumber
+                  className={shareFieldClass}
                   min={1}
                   max={24 * 30}
                   value={shareTtlHours}
@@ -663,6 +693,7 @@ export const Header: React.FC<Props> = ({
             <div className="flex items-end justify-end">
               <Button
                 type="primary"
+                className={shareActionClass}
                 loading={shareCreateLoading}
                 onClick={handleCreateShareLink}
                 disabled={!serverChatId || temporaryChat}
@@ -675,39 +706,39 @@ export const Header: React.FC<Props> = ({
           {shareError ? (
             <div
               role="alert"
-              className="rounded-md border border-danger/30 bg-danger/10 px-2 py-1 text-xs text-danger"
+              className="rounded-md border border-danger/30 bg-danger/10 px-2 py-1 text-control text-danger"
             >
               {shareError}
             </div>
           ) : null}
           {manualShareLink && (
-            <label className="flex flex-col gap-1 text-xs text-text-muted">
+            <label className="flex flex-col gap-1 text-control text-text-muted">
               {t("common:requestError.chatShareManualCopyLabel", "Share link to copy")}
-              <Input readOnly value={manualShareLink.url} onFocus={(event) => event.target.select()} />
+              <Input className={shareFieldClass} readOnly value={manualShareLink.url} onFocus={(event) => event.target.select()} />
             </label>
           )}
           <div className="space-y-2 rounded-md border border-border bg-surface2/60 px-2 py-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-text">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-control font-medium text-text">
                 {t("playground:header.shareExisting", "Share links")}
               </span>
-              <span className="text-[11px] text-text-muted">
+              <span className="text-caption text-text-muted">
                 {t("playground:header.shareActiveCount", "{{count}} active", {
                   count: activeShareCount
                 })}
               </span>
-              <Button size="small" disabled={shareLinksLoading} onClick={() => void refreshShareLinks()}>
+              <Button size="small" className={compactShareActionClass} disabled={shareLinksLoading} onClick={() => void refreshShareLinks()}>
                 {shareListError ? t("common:retry", "Retry") : t("common:refresh", "Refresh")}
               </Button>
             </div>
-            {shareListError && <div role="alert" className="text-xs text-danger">{shareListError}</div>}
+            {shareListError && <div role="alert" className="text-control text-danger">{shareListError}</div>}
             {shareLinksLoading && (
-              <p role="status" className="text-xs text-text-muted">
+              <p role="status" className="text-control text-text-muted">
                 {t("common:loading.title", "Loading...")}
               </p>
             )}
             {shareLinks.length === 0 ? !shareLinksLoading && !shareListError && (
-              <p className="text-xs text-text-muted">
+              <p className="text-control text-text-muted">
                 {t(
                   "playground:header.shareEmpty",
                   "No share links yet for this conversation."
@@ -715,7 +746,12 @@ export const Header: React.FC<Props> = ({
               </p>
             ) : (
               <div className="space-y-2">
-                {shareLinks.map((link) => {
+                {shareLinks.map((link, index) => {
+                  const name = shareLinkNames[index]
+                  const copyText = copiedShareId === link.id
+                    ? t("common:copied", "Copied")
+                    : t("common:copy", "Copy")
+                  const revokeText = t("playground:header.shareRevoke", "Revoke")
                   const active = isShareLinkActive(link)
                   const revoked = isShareLinkRevoked(link)
                   const statusText = revoked
@@ -728,12 +764,12 @@ export const Header: React.FC<Props> = ({
                       key={link.id}
                       className="rounded border border-border bg-surface px-2 py-2"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
                         <span className="font-medium text-text">
-                          {link.id.slice(0, 8)}
+                          {name}
                         </span>
                         <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] ${
+                          className={`rounded-full border px-2 py-0.5 text-caption ${
                             active
                               ? "border-primary/30 bg-primary/10 text-primaryStrong"
                               : "border-border bg-surface2 text-text-muted"
@@ -742,7 +778,7 @@ export const Header: React.FC<Props> = ({
                           {statusText}
                         </span>
                       </div>
-                      <div className="mt-1 text-[11px] text-text-muted">
+                      <div className="mt-1 text-caption text-text-muted">
                         {t("playground:header.shareExpiresAt", "Expires: {{value}}", {
                           value: new Date(link.expires_at).toLocaleString()
                         })}
@@ -760,24 +796,26 @@ export const Header: React.FC<Props> = ({
                         >
                           <Button
                             size="small"
+                            className={compactShareActionClass}
+                            aria-label={`${copyText} ${name}`}
                             onClick={() => void handleCopyShareLink(link)}
                             disabled={!active || shareRevokeLoadingId === link.id}
                             data-testid={`chat-share-copy-${link.id}`}
                           >
-                            {copiedShareId === link.id
-                              ? t("common:copied", "Copied")
-                              : t("common:copy", "Copy")}
+                            {copyText}
                           </Button>
                         </Tooltip>
                         <Button
                           size="small"
+                          className={compactShareActionClass}
                           danger
+                          aria-label={`${revokeText} ${name}`}
                           onClick={() => void handleRevokeShareLink(link.id)}
                           disabled={!active || shareRevokeLoadingId !== null}
                           loading={shareRevokeLoadingId === link.id}
                           data-testid={`chat-share-revoke-${link.id}`}
                         >
-                          {t("playground:header.shareRevoke", "Revoke")}
+                          {revokeText}
                         </Button>
                       </div>
                     </div>
@@ -787,7 +825,7 @@ export const Header: React.FC<Props> = ({
             )}
           </div>
           <div className="flex justify-end">
-            <Button onClick={closeShareModal}>
+            <Button className={shareActionClass} onClick={closeShareModal}>
               {t("common:close", "Close")}
             </Button>
           </div>

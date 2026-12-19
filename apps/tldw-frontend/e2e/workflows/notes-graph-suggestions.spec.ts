@@ -376,6 +376,11 @@ class NotesGraphFixture {
     const method = request.method().toUpperCase()
     const requestPath = url.pathname
 
+    if (requestPath === "/api/v1/auth/me" && method === "GET") {
+      await this.fulfill(route, { id: 1, username: "graph-e2e", role: "user", is_active: true })
+      return
+    }
+
     if (requestPath === "/api/v1/notes/graph" && method === "GET") {
       this.graphCalls.push(url.toString())
       await this.fulfill(route, this.graph())
@@ -526,6 +531,7 @@ const installFixture = async (page: Page, fixture: NotesGraphFixture) => {
 
 const openGraph = async (page: Page) => {
   await page.goto("/notes", { waitUntil: "domcontentloaded" })
+  await page.getByRole("button", { name: `Open note ${note.title}`, exact: true }).click()
   // The views live in the View select (NL-12).
   await page.getByTestId("notes-view-select").click()
   const graphEntry = page.getByTestId("notes-view-mode-graph")
@@ -1427,17 +1433,112 @@ test.describe("Notes graph suggestions", () => {
     await page.setViewportSize({ width: 1024, height: 840 })
     await openGraph(page)
     const toolbar = page.getByTestId("notes-graph-toolbar")
+    const expectPanelInsideToolbar = async (panel: Locator) => {
+      await expect(panel).toBeVisible()
+      await expect.poll(() => panel.evaluate(element => {
+        const bounds = element.closest('[data-testid="notes-graph-toolbar"]')!.getBoundingClientRect()
+        const rect = element.getBoundingClientRect()
+        return rect.left >= Math.max(0, bounds.left) && rect.right <= Math.min(innerWidth, bounds.right)
+          && element.scrollWidth <= element.clientWidth + 1
+      })).toBe(true)
+    }
     const controls = toolbar.getByRole("button", { name: "Graph controls", exact: true })
     await expect.poll(() => toolbar.evaluate((el) => el.clientHeight)).toBeLessThanOrEqual(64)
-    await expect(toolbar.getByRole("searchbox")).toBeVisible()
+    const search = toolbar.getByRole("combobox", { name: "Search loaded nodes" })
+    await expect(search).toBeVisible()
+    await search.fill("Second brain")
+    await search.press("ArrowDown")
+    await expect(toolbar.getByRole("option", { name: note.title })).toHaveAttribute("aria-selected", "true")
+    await expect(search).toBeFocused()
+    await search.press("Escape")
+    await expect(search).toHaveValue("Second brain")
+    await expect(search).toHaveAttribute("aria-expanded", "false")
     await expect(toolbar.getByRole("button", { name: "Relationships" })).toBeVisible()
     await controls.click()
     await expect(toolbar.getByRole("button", { name: "All notes" })).toBeDisabled()
-    await expect(toolbar.getByRole("button", { name: "Refresh graph" })).toBeVisible()
+    const refresh = toolbar.getByRole("button", { name: "Refresh graph" })
+    await expect(refresh).toBeVisible()
+    const settings = toolbar.getByRole("button", { name: "Graph settings" })
+    for (const control of [controls, search, refresh, settings, toolbar.getByRole("button", { name: "Relationships" })]) {
+      await expect(control).toHaveCSS("height", "32px")
+    }
+    await settings.press("Enter")
+    await expectPanelInsideToolbar(toolbar.getByRole("group", { name: "Graph settings" }))
+    const layout = toolbar.getByRole("combobox", { name: "Graph layout" })
+    await expect(layout).toHaveCSS("height", "32px")
+    await layout.press("Escape")
+    await expect(settings).toBeFocused()
+    const filterButton = toolbar.getByRole("button", { name: "Filters", exact: true })
+    await filterButton.press("Enter")
+    const filterPanel = toolbar.getByRole("group", { name: "Filters", exact: true })
+    await expectPanelInsideToolbar(filterPanel)
+    await filterButton.press("Escape")
     await controls.press("Escape")
     await expect(controls).toHaveAttribute("aria-expanded", "false")
     await expect(controls).toBeFocused()
     expect(await toolbar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await page.setViewportSize({ width: 320, height: 840 })
+    await closeMobileNotesList(page)
+    await expect(controls).toHaveCSS("height", "44px")
+    await expect(search).toHaveCSS("height", "44px")
+    await controls.press("Enter")
+    await expect(refresh).toHaveCSS("height", "44px")
+    await expect(refresh).toHaveCSS("width", "44px")
+    await filterButton.press("Enter")
+    const tag = filterPanel.getByRole("combobox", { name: "Tag", exact: true })
+    await tag.focus()
+    for (const width of [320, 480, 320]) {
+      await page.setViewportSize({ width, height: 840 })
+      await expectPanelInsideToolbar(filterPanel)
+      await expect(tag).toBeFocused()
+    }
+    await tag.press("Escape")
+    await expect(filterButton).toBeFocused()
+    const edges = toolbar.getByRole("button", { name: "Edge visibility" })
+    await edges.press("Enter")
+    const filters = toolbar.getByRole("group", { name: "Edge visibility filters" })
+    await expectPanelInsideToolbar(filters)
+    await page.keyboard.press("Tab")
+    await expect(filters.getByRole("checkbox", { name: "Manual links" })).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(edges).toBeFocused()
+    await expect(filters).toBeHidden()
+    await page.keyboard.press("Escape")
+    await expect(controls).toBeFocused()
+    expect(await toolbar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  })
+
+  test("names repeated relationship controls in both views and preserves keyboard paging", async ({
+    authedPage: page
+  }) => {
+    await installFixture(page, new NotesGraphFixture())
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await openGraph(page)
+    await page.getByRole("button", { name: "Relationships", exact: true }).press("Enter")
+    const list = page.getByTestId("notes-graph-relationships-view")
+    const inspector = page.getByTestId("notes-graph-inspector-region")
+    const details = inspector.getByRole("tab", { name: "Details" })
+    await details.press("Enter")
+    const firstLink = (region: Locator) => region.getByRole("button", { name: "Manual links", exact: true }).first()
+    const next = list.getByRole("button", { name: "Next page" })
+    for (const region of [list, inspector]) {
+      await expect(firstLink(region)).toHaveAccessibleDescription(/^Relationship 001 /)
+      await expect(firstLink(region)).toHaveCSS("min-height", "32px")
+    }
+    expect(await firstLink(list).getAttribute("aria-describedby")).not.toBe(
+      await firstLink(inspector).getAttribute("aria-describedby")
+    )
+    await page.setViewportSize({ width: 320, height: 900 })
+    await closeMobileNotesList(page)
+    for (const control of [firstLink(list), firstLink(inspector), details, next]) {
+      await expect(control).toHaveCSS("min-height", "44px")
+    }
+    for (const region of [list, inspector]) {
+      expect(await region.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    }
+    await next.press("Enter")
+    await expect(list.getByText("2 / 2", { exact: true })).toBeVisible()
+    await expect(list.getByTestId("notes-graph-relationship-row").first()).toBeFocused()
   })
 
   test("recovers one run, reviews grounded suggestions, and keeps responsive canvas geometry", async ({

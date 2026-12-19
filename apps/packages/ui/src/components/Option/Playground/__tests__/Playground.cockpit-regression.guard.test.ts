@@ -38,7 +38,7 @@ describe("Playground cockpit regression guard", () => {
     expect(source).toContain("playground-cockpit-right-rail");
     expect(source).toContain("playground-cockpit-mobile-rails");
     expect(playgroundSource).toContain("Enter focus chat");
-    expect(playgroundSource).toContain("Show cockpit panels");
+    expect(playgroundSource).toContain("Show chat panels");
     expect(playgroundSource).toContain("playground-chat-layout-mode-trigger");
   });
 

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * Red-first reproduction for #3106 (UX G05, CC-04): the history-path controls
- * ("Use no prior messages" / "Review conversation history") must not appear
+ * ("Use no prior messages" / "Review chat history") must not appear
  * for a fresh chat that has no history to review. The actual shared Playground sends its first turn while the provider is held.
  */
 import { beforeEach, describe, expect, it } from "vitest"
@@ -55,7 +55,7 @@ describe(
         { role: "user", content: "Only question" },
         { role: "assistant", content: "Only answer" }
       ])
-      expect(screen.queryByRole("button", { name: "Review conversation history" })).toBeNull()
+      expect(screen.queryByRole("button", { name: "Review chat history" })).toBeNull()
       expect(screen.queryByRole("button", { name: "Use no prior messages" })).toBeNull()
     })
 
@@ -68,7 +68,7 @@ describe(
       ])
       expect(screen.queryByRole("button", { name: "Use no prior messages" })).toBeNull()
 
-      await view.user.click(screen.getByRole("button", { name: "Review conversation history" }))
+      await view.user.click(screen.getByRole("button", { name: "Review chat history" }))
       await view.user.click(screen.getByRole("button", { name: "Start fresh" }))
 
       const restore = await screen.findByRole("button", { name: "Restore all" }, HARNESS_WAIT)
@@ -128,7 +128,7 @@ describe(
           screen.queryByRole("button", { name: "Use no prior messages" })
         ).not.toBeInTheDocument()
         expect(
-          screen.queryByRole("button", { name: "Review conversation history" })
+          screen.queryByRole("button", { name: "Review chat history" })
         ).not.toBeInTheDocument()
       } finally {
         reply.resolve()

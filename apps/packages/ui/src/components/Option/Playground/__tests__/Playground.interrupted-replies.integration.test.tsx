@@ -571,7 +571,7 @@ describe("Playground interrupted replies (#3104)", { timeout: 90_000 }, () => {
 
       heldRead = null
       backgroundRead.resolve()
-      await view.user.click(await screen.findByRole("button", { name: "Review conversation history" }, HARNESS_WAIT))
+      await view.user.click(await screen.findByRole("button", { name: "Review chat history" }, HARNESS_WAIT))
       const history = await screen.findByRole("list", { name: "All messages in this chat" }, HARNESS_WAIT)
       const question = await waitFor(() => {
         const rows = Array.from(history.querySelectorAll<HTMLElement>("[data-history-message-id]"))
@@ -1006,13 +1006,13 @@ describe("Playground interrupted replies (#3104)", { timeout: 90_000 }, () => {
           await waitFor(() => expect(gate.entered).toHaveBeenCalled(), HARNESS_WAIT)
           expect(gate.rows).toBeGreaterThan(0)
           // CC-04: starting fresh is a choice inside the review.
-          await view.user.click(screen.getByRole("button", { name: "Review conversation history" }))
+          await view.user.click(screen.getByRole("button", { name: "Review chat history" }))
           await view.user.click(screen.getByRole("button", { name: "Start fresh" }))
           await waitFor(() => expect(selectionRequests()).toBe(before + 1), HARNESS_WAIT)
           await waitFor(async () => expect((await savedView())?.cursor).toEqual({ kind: "empty" }), HARNESS_WAIT)
           if (destination === "ABA") {
             expect(originalCursor).toMatchObject({ kind: "after_message" })
-            await view.user.click(screen.getByRole("button", { name: "Review conversation history" }))
+            await view.user.click(screen.getByRole("button", { name: "Review chat history" }))
             const originalRow = await waitFor(() => {
               const row = document.querySelector<HTMLElement>(`[data-history-message-id="${originalCursor.message_id}"]`)
               expect(row).not.toBeNull()
@@ -1107,7 +1107,7 @@ describe("Playground interrupted replies (#3104)", { timeout: 90_000 }, () => {
         await waitFor(() => expect(retryCompletion.current).not.toBeNull(), HARNESS_WAIT)
         await waitFor(() => expect(entered).toHaveBeenCalled(), HARNESS_WAIT)
         expect(selectionRequests()).toBe(before + 1)
-        await view.user.click(screen.getByRole("button", { name: "Review conversation history" }))
+        await view.user.click(screen.getByRole("button", { name: "Review chat history" }))
         const savedQuestion = await waitFor(() => {
           const row = document.querySelector<HTMLElement>(`[data-history-message-id="${savedQuestionId}"]`)
           expect(row).not.toBeNull()

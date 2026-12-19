@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from "react"
+import { useWorkspaceSearchInput } from "@/hooks/useWorkspaceSearchInput"
 import { useNavigate, useLocation } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { Input, Tooltip, Radio, type InputRef } from "antd"
@@ -17,6 +18,10 @@ import {
   SIDEBAR_SHORTCUTS_COLLAPSED_SETTING,
   SIDEBAR_SHORTCUT_SELECTION_SETTING
 } from "@/services/settings/ui-settings"
+import { WorkspaceNewMenu } from "./WorkspaceNewMenu"
+import { FEATURE_FLAGS, useFeatureFlag } from "@/hooks/useFeatureFlags"
+import { buildNewNotePath } from "@/routes/hooks/useNotesRouteAddress"
+import { normalizeRoutePath } from "@/routes/route-path-normalization"
 import { useSetting } from "@/hooks/useSetting"
 
 import { useDebounce } from "@/hooks/useDebounce"
@@ -39,6 +44,7 @@ import { cn } from "@/libs/utils"
 import { isMainChatRoute } from "@/components/Layouts/header-action-policy"
 import { focusRing } from "@/styles/tokens/focus"
 import { requestQuickIngestOpen } from "@/utils/quick-ingest-open"
+import { useWorkspaceListDensity } from "./WorkspaceListDensity"
 import { ServerChatList } from "./ChatSidebar/ServerChatList"
 import { LocalChatList } from "./ChatSidebar/LocalChatList"
 import { FolderChatList } from "./ChatSidebar/FolderChatList"
@@ -73,8 +79,9 @@ interface ChatSidebarProps {
   className?: string
   /** Monotonic signal from parent layouts when the sidebar should reset open state */
   openResetKey?: number
-  /** Called after an explicit conversation target is accepted. */
+  /** Close the drawer after a conversation selection or workspace creation request. */
   onConversationSelected?: () => void
+  runAfterDrawerClose?: (start: () => void) => void
 }
 
 type SidebarTab = "all" | "server" | "local" | "folders"
@@ -84,6 +91,7 @@ export function ChatSidebar({
   onToggleCollapse,
   className,
   openResetKey,
+  runAfterDrawerClose,
   onConversationSelected
 }: ChatSidebarProps) {
   const { t } = useTranslation(["common", "sidepanel", "option", "settings"])
@@ -424,7 +432,7 @@ export function ChatSidebar({
         aria-current={isActive ? "page" : undefined}
         data-testid={`chat-sidebar-shortcut-${item.id}`}
         className={cn(
-          "flex items-center gap-2 w-full px-2 py-2 rounded text-sm",
+          "flex items-center gap-2 w-full px-2 py-2 rounded-lg text-sm",
           focusRingClasses,
           isActive
             ? "border border-border bg-surface text-text"
@@ -437,13 +445,12 @@ export function ChatSidebar({
     )
   }
 
-  const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const nextValue = e.target.value
+  const searchField = useWorkspaceSearchInput(searchQuery, nextValue => {
     if (currentTab !== "local" && nextValue.trim().length > 0) {
       markPanelEngaged("server-history")
     }
     setSearchQuery(nextValue)
-  }
+  })
 
   const handleNewChat = () => {
     clearChat()
@@ -545,6 +552,28 @@ export function ChatSidebar({
     ? t("common:chatSidebar.navigation", "Navigation")
     : menuLabel
 
+  const density = useWorkspaceListDensity()
+  const [newMenuEnabled] = useFeatureFlag(FEATURE_FLAGS.WORKSPACE_NEW_MENU)
+  const notesFirst = normalizeRoutePath(location.pathname) === "/notes"
+  const newMenu = newMenuEnabled && (notesFirst || showChatList) ? (
+    <WorkspaceNewMenu
+      key={location.pathname}
+      collapsed={collapsed}
+      notesFirst={notesFirst}
+      onDismissDrawer={runAfterDrawerClose ? onToggleCollapse : undefined}
+      onNewNote={() => {
+        const start = () => navigate(buildNewNotePath())
+        if (runAfterDrawerClose) return runAfterDrawerClose(start)
+        start()
+        onConversationSelected?.()
+      }}
+      onNewChat={() => {
+        if (notesFirst && runAfterDrawerClose) return runAfterDrawerClose(() => clearChat())
+        if (clearChat()) onConversationSelected?.()
+      }}
+    />
+  ) : null
+
   // Collapsed view - just icons
   if (collapsed) {
     const pinnedShortcuts = sidebarShortcuts.filter(({ id }) =>
@@ -584,31 +613,34 @@ export function ChatSidebar({
 
         <div className="h-px w-6 bg-border my-2" />
 
+        {newMenu}
         {showChatList && (
           <>
-            <Tooltip
-              title={t("common:chatSidebar.newChat", "New Chat")}
-              placement="right"
-            >
-              <button
-                aria-label={t("common:chatSidebar.newChat", "New Chat")}
-                data-testid="chat-sidebar-new-chat"
-                onClick={handleNewChat}
-                className={cn(
-                  "p-2 rounded-lg text-text-muted hover:bg-surface hover:text-primary",
-                  focusRingClasses
-                )}
+            {!newMenuEnabled && (
+              <Tooltip
+                title={t("common:chatSidebar.newChat", "New Chat")}
+                placement="right"
               >
-                <Plus className="size-4" />
-              </button>
-            </Tooltip>
+                <button
+                  aria-label={t("common:chatSidebar.newChat", "New Chat")}
+                  data-testid="chat-sidebar-new-chat"
+                  onClick={handleNewChat}
+                  className={cn(
+                    "p-2 rounded-lg text-text-muted hover:bg-surface hover:text-primary",
+                    focusRingClasses
+                  )}
+                >
+                  <Plus className="size-4" />
+                </button>
+              </Tooltip>
+            )}
 
             <div className="h-px w-6 bg-border my-2" />
 
-            <Tooltip title={t("common:chatSidebar.findConversations", "Find conversations")} placement="right">
+            <Tooltip title={t("common:chatSidebar.findConversations", "Find chats")} placement="right">
               <button
                 type="button"
-                aria-label={t("common:chatSidebar.findConversations", "Find conversations")}
+                aria-label={t("common:chatSidebar.findConversations", "Find chats")}
                 onClick={(event) => {
                   focusSearchOnOpen.current = { location, initiator: event.currentTarget }
                   event.currentTarget.focus()
@@ -707,7 +739,7 @@ export function ChatSidebar({
                 type="button"
                 onClick={() => setSelectionMode((prev) => !prev)}
                 className={cn(
-                  "rounded p-2",
+                  "rounded-lg p-2",
                   focusRingClasses,
                   selectionMode
                     ? "bg-surface text-text"
@@ -735,7 +767,7 @@ export function ChatSidebar({
               data-testid="chat-sidebar-toggle"
               onClick={onToggleCollapse}
               className={cn(
-                "p-2 rounded text-text-muted hover:bg-surface hover:text-text",
+                "p-2 rounded-lg text-text-muted hover:bg-surface hover:text-text",
                 focusRingClasses
               )}
             >
@@ -745,25 +777,29 @@ export function ChatSidebar({
         </div>
       </div>
 
+      {newMenu && <div className="shrink-0 px-3 pt-2">{newMenu}</div>}
+
       {/* Search stays reachable even when recent history is collapsed. */}
       {showChatList && (
         <div className="shrink-0 border-b border-border px-3 pb-3 pt-2">
-          <Tooltip title={t("common:chatSidebar.newChat", "New Chat")}>
-            <button
-              aria-label={t("common:chatSidebar.newChat", "New Chat")}
-              data-testid="chat-sidebar-new-chat"
-              onClick={handleNewChat}
-              className={cn(
-                "mb-2 flex w-full items-center justify-center gap-2 rounded-md bg-surface px-3 py-2 text-sm font-medium text-text hover:bg-elevated",
-                focusRingClasses
-              )}
-            >
-              <Plus aria-hidden="true" className="size-4" />
-              <span>{t("common:chatSidebar.newChat", "New Chat")}</span>
-            </button>
-          </Tooltip>
+          {!newMenuEnabled && (
+            <Tooltip title={t("common:chatSidebar.newChat", "New Chat")}>
+              <button
+                aria-label={t("common:chatSidebar.newChat", "New Chat")}
+                data-testid="chat-sidebar-new-chat"
+                onClick={handleNewChat}
+                className={cn(
+                  "mb-2 flex w-full items-center justify-center gap-2 rounded-lg bg-surface px-3 py-2 text-sm font-medium text-text hover:bg-elevated",
+                  focusRingClasses
+                )}
+              >
+                <Plus aria-hidden="true" className="size-4" />
+                <span>{t("common:chatSidebar.newChat", "New Chat")}</span>
+              </button>
+            </Tooltip>
+          )}
           <label htmlFor="chat-sidebar-search-input" className="sr-only">
-            {t("common:chatSidebar.findConversations", "Find conversations")}
+            {t("common:chatSidebar.findConversations", "Find chats")}
           </label>
           <Input
             ref={searchInput}
@@ -772,10 +808,9 @@ export function ChatSidebar({
             data-testid="chat-sidebar-search"
             prefix={<Search aria-hidden="true" className="size-3.5 text-text-subtle" />}
             placeholder={currentTab === "local" ? t("common:chatSidebar.local.search", "Search on-device chats…") : t("common:chatSidebar.search", "Search chats...")}
-            aria-label={t("common:chatSidebar.findConversations", "Find conversations")}
+            aria-label={t("common:chatSidebar.findConversations", "Find chats")}
             aria-describedby="chat-sidebar-search-scope"
-            value={searchQuery}
-            onChange={handleSearchChange}
+            {...searchField}
             size="middle"
             className="bg-surface"
             allowClear
@@ -806,7 +841,7 @@ export function ChatSidebar({
               }}
               optionType="button"
               size="small"
-              className="!grid w-full grid-cols-2 gap-1 rounded-md border border-border p-1"
+              className="!grid w-full grid-cols-2 gap-1 rounded-lg border border-border p-1"
               aria-labelledby="chat-sidebar-tab-label"
             >
               {tabOptions.map((option) => (
@@ -814,7 +849,7 @@ export function ChatSidebar({
                   key={option.value}
                   value={option.value}
                   className={cn(
-                    "!m-0 !flex !h-auto !min-h-11 !min-w-0 !items-center !justify-center !whitespace-normal !rounded-md !border-0 !px-2 !py-1 !text-center !text-xs !leading-5 before:!hidden sm:!min-h-8 [&_.ant-radio-button-label]:!whitespace-normal",
+                    "!m-0 !flex !h-auto !min-h-11 !min-w-0 !items-center !justify-center !whitespace-normal !rounded-lg !border-0 !px-2 !py-1 !text-center !text-xs !leading-5 before:!hidden sm:!min-h-8 [&_.ant-radio-button-label]:!whitespace-normal",
                     currentTab === option.value ? "!bg-surface !text-text" : "!bg-transparent !text-text-muted"
                   )}
                   onClick={() => {
@@ -853,11 +888,11 @@ export function ChatSidebar({
               )}
               title={t(
                 "common:chatSidebar.recentConversations",
-                "Recent conversations"
+                "Recent chats"
               )}
             >
               <span className="text-xs font-semibold text-text-muted">
-                {t("common:chatSidebar.recentConversations", "Recent conversations")}
+                {t("common:chatSidebar.recentConversations", "Recent chats")}
               </span>
               <ChevronDown
                 className={cn(
@@ -869,6 +904,9 @@ export function ChatSidebar({
 
             {recentHistoryVisible && (
               <div id="chat-sidebar-recent-conversations">
+                {currentTab !== "folders" && density.toggle && (
+                  <div className="px-3">{density.toggle}</div>
+                )}
                 {/* Tab Content. Temporary mode opens saved chats read-only (H1): rows stay
                     selectable without management actions, and folder management stays off. */}
                 <div>
@@ -876,6 +914,7 @@ export function ChatSidebar({
                     <section aria-label={t("common:chatSidebar.tabs.server", "Server")}>
                     {currentTab === "all" && <h3 className="px-3 pt-3 text-sm font-semibold">{t("common:chatSidebar.discovery.serverGroup", "Server results")}</h3>}
                     <ServerChatList
+                      compact={density.compact}
                       searchQuery={debouncedSearchQuery}
                       selectionMode={selectionMode}
                       readOnly={temporaryChat}
@@ -892,7 +931,7 @@ export function ChatSidebar({
                   {(currentTab === "local" || currentTab === "all") && (
                     <section aria-label={t("common:chatSidebar.tabs.local", "On this device")}>
                     {currentTab === "all" && <h3 className="px-3 pt-3 text-sm font-semibold">{t("common:chatSidebar.discovery.deviceGroup", "On this device results")}</h3>}
-                    <LocalChatList searchQuery={debouncedSearchQuery} readOnly={temporaryChat}
+                    <LocalChatList compact={density.compact} searchQuery={debouncedSearchQuery} readOnly={temporaryChat}
                       includeCachedServerChats
                       visibleServerChats={currentTab === "all" ? visibleServerChats : null}
                       onSelectChat={() => onConversationSelected?.()} />
@@ -967,7 +1006,7 @@ export function ChatSidebar({
           aria-current={settingsShortcutActive ? "page" : undefined}
           data-testid="chat-sidebar-settings"
           className={cn(
-            "flex items-center gap-2 w-full px-2 py-2 rounded text-sm",
+            "flex items-center gap-2 w-full px-2 py-2 rounded-lg text-sm",
             focusRingClasses,
             settingsShortcutActive
               ? "border border-border bg-surface text-text"

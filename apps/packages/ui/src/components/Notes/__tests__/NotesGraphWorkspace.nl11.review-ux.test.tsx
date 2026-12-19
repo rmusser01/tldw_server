@@ -243,7 +243,7 @@ describe("NotesGraphWorkspace NL-11 review", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Linked notes only" }))
     expect(lastCanvasProps().graph.nodes.map((node) => node.id)).not.toContain("note:c")
 
-    fireEvent.click(screen.getByRole("button", { name: "Lonely note" }))
+    fireEvent.click(screen.getByRole("option", { name: "Lonely note" }))
 
     expect(lastCanvasProps().graph.nodes.map((node) => node.id)).toContain("note:c")
     expect(mockFocusNode).toHaveBeenLastCalledWith("note:c")

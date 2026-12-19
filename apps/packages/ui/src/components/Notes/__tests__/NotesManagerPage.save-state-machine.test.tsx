@@ -11,6 +11,13 @@ import type { NotesLeaveGuardState } from "../hooks/useNotesEditorState"
 
 // Pin the notes authority scope like the other Notes stage suites, so the
 // list and saves never depend on ambient connection state.
+const titleTrial = vi.hoisted(() => ({ enabled: false }))
+vi.mock("@plasmohq/storage/hook", () => ({
+  useStorage: (key: string, fallback: unknown) => [
+    key === "ff_workspaceTitle" ? titleTrial.enabled : fallback, vi.fn()
+  ]
+}))
+
 const notesConnectionConfig = {
   serverUrl: "https://notes.example.test",
   authMode: "multi-user" as const,
@@ -250,6 +257,7 @@ const type = (value: string) => {
 describe("NotesManagerPage save state machine", { timeout: 60_000 }, () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    titleTrial.enabled = false
     localStorage.clear()
     leaveGuard.current = null
     server.note = { id: 11, title: "Saved note", content: "Saved body", version: 1 }
@@ -266,6 +274,22 @@ describe("NotesManagerPage save state machine", { timeout: 60_000 }, () => {
 
   afterEach(() => {
     Reflect.deleteProperty(navigator, "clipboard")
+  })
+
+  it("focuses the existing note title from the workspace heading without a save", async () => {
+    titleTrial.enabled = true
+    renderPage()
+    await openSavedNote()
+    const heading = screen.getByRole("heading", { level: 2, name: "Saved note" })
+    const edit = within(heading).getByRole("button", { name: "Saved note" })
+    expect(edit).toHaveAccessibleDescription("Edit note title")
+    fireEvent.click(edit)
+    const field = screen.getByPlaceholderText("Title")
+    expect(field).toHaveFocus()
+    expect(screen.getByTestId("notes-save-status")).toHaveAttribute("data-state", "saved")
+    fireEvent.change(field, { target: { value: "Updated heading" } })
+    expect(edit).toHaveAccessibleName("Updated heading")
+    expect(screen.getByTestId("notes-save-status")).toHaveAttribute("data-state", "dirty")
   })
 
   it.each(["new", "save-and-new"])("protects the prior note while %s waits for its save refresh", async (action) => {
@@ -417,12 +441,14 @@ describe("NotesManagerPage save state machine", { timeout: 60_000 }, () => {
     const status = screen.getByTestId("notes-save-status")
     const announcement = screen.getByTestId("notes-save-status-announcement")
     expect(status).toHaveAttribute("data-state", "dirty")
+    expect(screen.getByTestId("notes-editor-revision-meta")).not.toHaveTextContent("Stored on")
     expect(announcement).toBeEmptyDOMElement()
     expect(screen.queryByTestId("notes-save-feedback")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("notes-save-button"))
     await waitFor(() => expect(status).toHaveAttribute("data-state", "saving"))
     expect(status).not.toHaveTextContent(/^Saved/)
+    expect(screen.getByTestId("notes-editor-revision-meta")).not.toHaveTextContent("Stored on")
     expect(announcement).toBeEmptyDOMElement()
     expect(mockMessageSuccess).not.toHaveBeenCalled()
 
@@ -460,6 +486,7 @@ describe("NotesManagerPage save state machine", { timeout: 60_000 }, () => {
     expect(panel).toHaveTextContent(/changed in another tab or device/i)
     expect(panel).not.toHaveTextContent(/connection/i)
     expect(screen.getByTestId("notes-save-status")).toHaveAttribute("data-state", "conflict")
+    expect(screen.getByTestId("notes-editor-revision-meta")).not.toHaveTextContent("Stored on")
     expect(screen.queryByTestId("notes-save-feedback")).not.toBeInTheDocument()
     expect(mockMessageError).not.toHaveBeenCalled()
     expect(screen.getAllByTestId("notes-save-issue")).toHaveLength(1)

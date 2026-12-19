@@ -12,7 +12,7 @@ describe("MetaText", () => {
 
     const text = screen.getByText("Markdown supported")
     expect(text.tagName).toBe("SPAN")
-    expect(text).toHaveClass("text-[11px]", "text-text-muted")
+    expect(text).toHaveClass("text-caption", "text-text-muted")
     expect(text.className).not.toMatch(/ant-typography/)
   })
 
@@ -25,6 +25,6 @@ describe("MetaText", () => {
 
     const text = screen.getByText("Formatting")
     expect(text).toHaveAttribute("id", "hint")
-    expect(text).toHaveClass("block", "uppercase", "text-[11px]", "text-text-muted")
+    expect(text).toHaveClass("block", "uppercase", "text-caption", "text-text-muted")
   })
 })

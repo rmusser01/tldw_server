@@ -32,7 +32,7 @@ export const fontSize = {
   control: "text-control",
   /** 14px - Body text (default) */
   body: "text-body",
-  /** 15px - Message text, slightly larger body */
+  /** 16px - Message text, adjustable by theme */
   message: "text-message",
   /** 16px - Large body text */
   lg: "text-base",

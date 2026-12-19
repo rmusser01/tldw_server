@@ -362,7 +362,7 @@ describe("conversation setup identity", () => {
     rerender()
     const apply = screen.getByRole("button", { name: "Apply" })
     expect(apply).toBeDisabled()
-    expect(apply).toHaveAccessibleDescription(/tracked persona.*unavailable.*overlay/i)
+    expect(apply).toHaveAccessibleDescription(/persona chats.*unavailable.*reply style/i)
     expect(screen.getByTestId("character-select")).toHaveAccessibleName("Guide Persona")
     await user.click(apply)
     expect(onApply).not.toHaveBeenCalled()
@@ -539,6 +539,19 @@ describe("conversation setup identity", () => {
       screen.getByRole("dialog", { name: "Character & scene" }),
     ).toBeInTheDocument();
   });
+
+  it("keeps Escape with the IME while editing scene notes", async () => {
+    const { onClose } = renderDrawer()
+    const notes = await screen.findByRole("textbox", { name: "Scene notes" })
+    notes.focus()
+    for (const flags of [{ isComposing: true, keyCode: 27 }, { keyCode: 229 }]) {
+      expect(fireEvent.keyDown(notes, { key: "Escape", ...flags })).toBe(true)
+      expect(notes).toHaveFocus()
+      expect(onClose).not.toHaveBeenCalled()
+    }
+    fireEvent.keyDown(notes, { key: "Escape", keyCode: 27 })
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+  })
 
   it("discards on Escape when a shell capture listener blocks bubble handlers", async () => {
     const shellCapture = (event: KeyboardEvent) => {

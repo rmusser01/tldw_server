@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest"
 
 import {
   CHAT_PERSISTENCE_KINDS,
-  getChatPersistenceCopy
+  getChatPersistenceCopy,
+  temporaryChatCopy
 } from "@/utils/chat-persistence-status"
 
 // CS-03 / XS-05 (#3104): persistence copy is plain language and tells the user
@@ -42,10 +43,29 @@ const expectedCopy: Record<string, string> = {
   serverFailedPill: "Couldn't save to server",
   serverInlineTitle: "Saved on your server",
   serverInlineBody:
-    "This chat is saved on your tldw server and on this device, so you can reopen it from server history, keep a long-term record, and analyze it alongside other conversations."
+    "This chat is saved on your tldw server and on this device, so you can reopen it from server history, keep a long-term record, and analyze it alongside other chats."
 }
 
 describe("chat persistence English copy", () => {
+  it("keeps Temporary chat confirmations consistent across clients and extension mirrors", () => {
+    const composer = readJson("assets/locale/en/sidepanel.json").composer
+    const panel = readJson("public/_locales/en/sidepanel.json")
+    expect(composer.tempChatConfirmTitle).toBe(temporaryChatCopy.startTitle)
+    expect(composer.tempChatConfirmContent).toBe(temporaryChatCopy.startBody)
+    for (const key of ["tempChatConfirm", "tempChatDisableConfirm"]) {
+      for (const suffix of ["Title", "Content"]) {
+        const label = composer[key + suffix]
+        expect(label).toContain("Temporary chat")
+        expect(panel["composer_" + key + suffix].message).toBe(label)
+      }
+      expect(publicMessages["sidepanel_composer_" + key + "Content"].message).toBe(composer[key + "Content"])
+    }
+    const discard = readJson("assets/locale/en/common.json").temporaryChatDiscardConfirmation
+    expect(discard).toContain("Discard this Temporary chat?")
+    expect(readJson("public/_locales/en/common.json").temporaryChatDiscardConfirmation.message).toBe(discard)
+    expect(publicMessages.temporaryChatDiscardConfirmation.message).toBe(discard)
+  })
+
   it.each(Object.entries(expectedCopy))(
     "ships plain copy for composer.persistence.%s",
     (key, value) => {

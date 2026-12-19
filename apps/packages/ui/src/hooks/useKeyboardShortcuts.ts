@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useCallback, useRef } from "react"
+import { isComposerComposing } from "@/hooks/useComposerCombobox"
 import { isEditableTarget } from "@/utils/editable-target"
 
 /**
@@ -86,6 +87,7 @@ export function matchesShortcut(
   event: KeyboardEvent,
   shortcut: Pick<Shortcut, "key" | "modifiers">
 ): boolean {
+  if (isComposerComposing(event)) return false
   const { key, modifiers } = shortcut
 
   // Check key (case-insensitive for letters)
@@ -310,7 +312,7 @@ export const DEFAULT_SHORTCUTS: Omit<Shortcut, "action">[] = [
     id: "ingest-page",
     key: "i",
     modifiers: ["meta"],
-    description: "Ingest current page",
+    description: "Add files or links",
     scope: "global",
   },
   {

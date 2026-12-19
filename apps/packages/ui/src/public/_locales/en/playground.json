@@ -1,30 +1,99 @@
 {
+  "compaction_modalTitle": {
+    "message": "Summarize earlier messages"
+  },
+  "compaction_nonDestructiveHint": {
+    "message": "Review the summary before applying it. Your original messages stay in this chat."
+  },
+  "compaction_keepRecentLabel": {
+    "message": "Recent messages to leave out"
+  },
+  "compaction_auxiliaryModelLabel": {
+    "message": "Summary model"
+  },
+  "compaction_useActiveModel": {
+    "message": "Active chat model"
+  },
+  "compaction_scopeSummary_one": {
+    "message": "{{count}} earlier message · {{estimate}}"
+  },
+  "compaction_scopeSummary_other": {
+    "message": "{{count}} earlier messages · {{estimate}}"
+  },
+  "compaction_tokenEstimate_one": {
+    "message": "~{{count}} token"
+  },
+  "compaction_tokenEstimate_other": {
+    "message": "~{{count}} tokens"
+  },
+  "compaction_summarySize": {
+    "message": "Summary · {{estimate}}"
+  },
+  "compaction_summaryLabel": {
+    "message": "Summary"
+  },
+  "compaction_apply": {
+    "message": "Apply summary"
+  },
+  "compaction_boundaryAria": {
+    "message": "Chat summary"
+  },
+  "compaction_boundaryLabel_one": {
+    "message": "Summary of {{count}} earlier message"
+  },
+  "compaction_boundaryLabel_other": {
+    "message": "Summary of {{count}} earlier messages"
+  },
+  "compaction_clear": {
+    "message": "Clear summary"
+  },
+  "compaction_applied": {
+    "message": "Summary applied to this chat."
+  },
+  "compaction_cleared": {
+    "message": "Chat summary cleared."
+  },
+  "compaction_saveFailed": {
+    "message": "Couldn’t save the chat summary."
+  },
+  "compaction_clearFailed": {
+    "message": "Couldn’t clear the saved chat summary."
+  },
+  "compaction_createdAt": {
+    "message": "Created on {{date}}"
+  },
+  "inspector_compactionHint": {
+    "message": "Summarize earlier messages without deleting them."
+  },
+  "inspector_compactAction": {
+    "message": "Summarize"
+  },
   "chatToolsReadFailed": {
     "message": "Chat could not load this chat’s instructions and tool settings. Check them before sending. Changes won’t be saved until you reopen the chat."
   },
   "buddyReactions_title": {
-    "message": "Buddy reactions"
+    "message": "Avatar reactions"
   },
   "buddyReactions_lifetime": {
     "message": "Only for this chat until you leave or reload."
   },
   "buddyReactions_attached": {
-    "message": "Your attached Buddy takes priority over a Persona link."
+    "message": "Your attached avatar takes priority over linked artwork."
   },
   "buddyReactions_unlink": {
-    "message": "Unlink Persona"
+    "message": "Unlink artwork"
   },
   "buddyReactions_artwork": {
-    "message": "Persona artwork"
+    "message": "Character artwork"
   },
   "buddyReactions_empty": {
-    "message": "No Persona with Buddy artwork"
+    "message": "No characters have avatar artwork"
   },
   "buddyReactions_choose": {
-    "message": "Choose Persona artwork"
+    "message": "Choose character artwork"
   },
   "buddyReactions_link": {
-    "message": "Link Persona"
+    "message": "Link artwork"
   },
   "buddyReactions_notice": {
     "message": "Native Chat uses its own prompt and your selected model. The provider and cost may differ from saved Roleplay. Your server receives these names with each eligible message and may share them with its configured OpenAI provider."
@@ -36,7 +105,7 @@
     "message": "Use native streaming and share expressions"
   },
   "buddyReactions_error": {
-    "message": "Could not verify this chat or artwork. Reopen Buddy reactions to try again."
+    "message": "Could not verify this chat or artwork. Reopen Avatar reactions to try again."
   },
   "requestedWorkspace_localWork": {
     "message": "Your local draft or saved Chat has been kept. Return to the account where it was created to save or export it, then retry."
@@ -78,10 +147,10 @@
     "message": "Shared by {{owner}}"
   },
   "sharedWorkspace_accessTooltip": {
-    "message": "This access level is the owner's policy ceiling. Editing shared content is not available here yet."
+    "message": "The owner sets this access limit. You can’t add sources or edit shared content here."
   },
   "sharedWorkspace_accessTierLabel": {
-    "message": "Access tier: {{tier}}"
+    "message": "Access limit: {{tier}}"
   },
   "sharedWorkspace_capabilitiesLabel": {
     "message": "Shared workspace capabilities"
@@ -180,7 +249,7 @@
     "message": "Processing failed"
   },
   "sharedWorkspace_notQueryable": {
-    "message": "Not queryable"
+    "message": "This source can’t be used for answers."
   },
   "sharedWorkspace_empty": {
     "message": "This workspace has no shared sources yet."
@@ -216,7 +285,7 @@
     "message": "Open citation {{index}} from {{title}}"
   },
   "sharedWorkspace_scopeCount": {
-    "message": "{{count}} sources in scope"
+    "message": "Chat sources ({{count}})"
   },
   "sharedWorkspace_modelConfigured": {
     "message": "Configured"
@@ -532,6 +601,9 @@
   },
   "documentProcessing_preflightFailed": {
     "message": "Document preflight failed. Try again or remove the file."
+  },
+  "aria_skipToMessages": {
+    "message": "Skip to messages"
   },
   "aria_chatTranscript": {
     "message": "Chat messages"
@@ -851,6 +923,9 @@
   "actions_streamErrorTitle": {
     "message": "Live captions unavailable"
   },
+  "composer_native_history_persona_unsupported": {
+    "message": "Persona chats are not supported with saved history on this server. Your message was not sent. Use the persona as a reply style or choose a character. Your chat and draft are unchanged."
+  },
   "composer_toolsButton": {
     "message": "+Tools"
   },
@@ -879,7 +954,7 @@
     "message": "Sending..."
   },
   "composer_coreTools": {
-    "message": "Conversation options"
+    "message": "Chat options"
   },
   "composer_captureTools": {
     "message": "Capture and assist tools"
@@ -972,7 +1047,7 @@
     "message": "Character"
   },
   "composer_context_persona": {
-    "message": "Persona"
+    "message": "Character"
   },
   "composer_context_assistant": {
     "message": "Assistant"
@@ -1041,7 +1116,7 @@
     "message": "No avatar"
   },
   "composer_avatarDecoration": {
-    "message": "Decoration only; doesn't change the conversation"
+    "message": "For display only. This does not change the chat."
   },
   "composer_avatarChange": {
     "message": "Change"
@@ -1182,7 +1257,7 @@
     "message": "Future messages in this chat will sync to your tldw server."
   },
   "composer_persistence_serverBenefits": {
-    "message": "This keeps a durable record in server history so you can reopen the conversation later, access it from other browsers, and run server-side analytics over your chats."
+    "message": "This keeps a durable record in server history so you can reopen the chat later, access it from other browsers, and run server-side analytics over your chats."
   },
   "composer_persistence_serverCharacterRequired": {
     "message": "Unable to find or create a default assistant character on the server. Try again from the Characters page."
@@ -1200,13 +1275,13 @@
     "message": "Saved on your server"
   },
   "composer_persistence_serverInlineBody": {
-    "message": "This chat is saved on your tldw server and on this device, so you can reopen it from server history, keep a long-term record, and analyze it alongside other conversations."
+    "message": "This chat is saved on your tldw server and on this device, so you can reopen it from server history, keep a long-term record, and analyze it alongside other chats."
   },
   "composer_conversationTags": {
-    "message": "Conversation tags"
+    "message": "Chat tags"
   },
   "composer_stateHelp": {
-    "message": "Default state is “in-progress.” Update it as the conversation progresses."
+    "message": "The default state is “in-progress.” Update it as the chat progresses."
   },
   "characterChat_sessionFallbackTitle": {
     "message": "{{name}} role-play"
@@ -1245,7 +1320,7 @@
     "message": "Save snippet"
   },
   "composer_saveSnippetHelp": {
-    "message": "Store this message as a knowledge snippet with a backlink to this conversation."
+    "message": "Store this message as a knowledge snippet with a backlink to this chat."
   },
   "composer_tagsLabel": {
     "message": "Tags (comma separated)"
@@ -1273,6 +1348,9 @@
   },
   "composer_compareLabel": {
     "message": "Compare mode"
+  },
+  "composer_delta_knowledge": {
+    "message": "Search & Context changed"
   },
   "composer_compareButton": {
     "message": "Compare models"
@@ -1311,7 +1389,7 @@
     "message": "Comparing {{count}} models"
   },
   "composer_compareActiveSummary": {
-    "message": "Active models next turn: {{label}}"
+    "message": "Models for your next message: {{label}}"
   },
   "composer_compareModelPickerLabel": {
     "message": "Select models"
@@ -1331,20 +1409,26 @@
   "composer_compareMaxModelsTitle": {
     "message": "Compare limit reached"
   },
+  "composer_compareContinueContract": {
+    "message": "Only {{model}} will receive your next messages. Turn Compare back on to use multiple models."
+  },
+  "composer_compareResumeContract": {
+    "message": "Compare is back on. Your next message will go to the selected models."
+  },
   "composer_compareMaxModels": {
-    "message": "You can compare up to {{limit}} models per turn."
+    "message": "You can compare up to {{limit}} models per message."
   },
   "composer_compareMaxModelsTrimmed": {
-    "message": "Compare is limited to {{limit}} models per turn. Using the first {{limit}} selected models."
+    "message": "You selected more than {{limit}} models. Only the first {{limit}} will receive this message."
   },
   "composer_compareMaxLabel": {
-    "message": "Max models per turn"
+    "message": "Maximum models per message"
   },
   "composer_compareMaxHelper": {
     "message": "Selected {{current}} / {{limit}}"
   },
   "composer_compareSelectedLabel": {
-    "message": "Chosen answer:"
+    "message": "Selected models:"
   },
   "composer_compareContinueHint": {
     "message": "Continue this chat with the selected model."
@@ -1380,7 +1464,7 @@
     "message": "Open each selected answer as its own chat"
   },
   "composer_compareThreadLabel": {
-    "message": "Per-model thread"
+    "message": "Chat with this model"
   },
   "composer_compareThreadShared": {
     "message": "You (shared)"
@@ -1418,8 +1502,8 @@
   "composer_compareBulkSplitSuccess": {
     "message": "Created {{count}} chats"
   },
-  "composer_compareBulkSplitPartialFail": {
-    "message": "Failed to create {{count}} chats"
+  "composer_compareBulkSplitConfirmed": {
+    "message": "Confirmed {{saved}} of {{total}} new chats"
   },
   "composer_validationCompareSelectModelsInline": {
     "message": "Select at least one model for Compare mode."
@@ -1992,10 +2076,10 @@
     "message": "Source"
   },
   "documentGenerator_sourceId": {
-    "message": "Conversation {{id}}"
+    "message": "Chat {{id}}"
   },
   "documentGenerator_sourceMissing": {
-    "message": "No active conversation yet."
+    "message": "No active chat yet."
   },
   "documentGenerator_sourceMessageId": {
     "message": "Message {{id}}"
@@ -2148,13 +2232,13 @@
     "message": "Loading tools..."
   },
   "composer_mcpToolsUnavailable": {
-    "message": "MCP tools unavailable"
+    "message": "Model tools unavailable"
   },
   "composer_mcpToolsUnhealthy": {
-    "message": "MCP tools are offline"
+    "message": "Model tools are offline"
   },
   "composer_mcpToolsEmpty": {
-    "message": "No MCP tools available"
+    "message": "No model tools available"
   },
   "composer_mcpAriaUnavailable": {
     "message": "Tools unavailable"
@@ -2166,7 +2250,7 @@
     "message": "Configure tools"
   },
   "composer_mcpSettingsTitle": {
-    "message": "MCP tool settings"
+    "message": "Model tool settings"
   },
   "actor_uploadedFiles": {
     "message": "Uploaded Files ({{count}})"
@@ -2301,7 +2385,7 @@
     "message": "Balanced"
   },
   "presets_balanced_description": {
-    "message": "Default settings for general-purpose conversations"
+    "message": "Default settings for general-purpose chats"
   },
   "presets_precise_label": {
     "message": "Precise"
@@ -2352,7 +2436,7 @@
     "message": "Cost N/A"
   },
   "cost_sessionStats": {
-    "message": "Session Statistics"
+    "message": "Chat statistics"
   },
   "jsonMode_title": {
     "message": "JSON Mode"
@@ -2421,16 +2505,16 @@
     "message": "Specialized"
   },
   "branching_title": {
-    "message": "Branch Conversation"
+    "message": "Branch chat"
   },
   "branching_button": {
     "message": "Branch"
   },
   "branching_hint": {
-    "message": "Create alternative conversation paths"
+    "message": "Explore other paths in this chat"
   },
   "branching_description": {
-    "message": "Create a new conversation branch from any point in the chat history."
+    "message": "Start a branch from any point in the chat history."
   },
   "branching_branchFrom": {
     "message": "Branch from"
@@ -2439,10 +2523,10 @@
     "message": "No messages to branch from"
   },
   "branching_modalTitle": {
-    "message": "Branch Conversation"
+    "message": "Branch chat"
   },
   "branching_modalDescription": {
-    "message": "Select a message to create a new conversation branch. You can explore alternative responses or take the conversation in a different direction."
+    "message": "Select a message to start a branch. You can explore other replies or take the chat in a different direction."
   },
   "branching_selectMessage": {
     "message": "Select a message"
@@ -2808,7 +2892,7 @@
     "message": "What are the main themes discussed in my notes?"
   },
   "empty_clickableExample3": {
-    "message": "Help me draft a summary of this conversation"
+    "message": "Help me draft a summary of this chat"
   },
   "empty_discoverFeatures": {
     "message": "Discover features"
@@ -2882,6 +2966,15 @@
   "tour_skip": {
     "message": "Skip tour"
   },
+  "insights_modalTitle": {
+    "message": "Chat insights"
+  },
+  "tokens_contextWindowOverrideDescription": {
+    "message": "Set the token limit for this chat. Leave it blank to use the model default."
+  },
+  "tokens_contextWindowClamped": {
+    "message": "The requested size is too large. This chat uses the model’s maximum instead."
+  },
   "tokens_memoryUsage": {
     "message": "Memory: {{percentage}}% full"
   },
@@ -2892,7 +2985,7 @@
     "message": "This message"
   },
   "tokens_conversation": {
-    "message": "Conversation"
+    "message": "Chat"
   },
   "tokens_contextWindow": {
     "message": "Context window"
@@ -2969,6 +3062,15 @@
   "composer_compareNoticesExpand": {
     "message": "{{count}} more notes"
   },
+  "cockpit_skipToChat": {
+    "message": "Skip to chat"
+  },
+  "cockpit_skipToWorkbench": {
+    "message": "Skip to workbench"
+  },
+  "cockpit_backToChat": {
+    "message": "Back to chat"
+  },
   "cockpit_chatStatus": {
     "message": "Chat status"
   },
@@ -2979,28 +3081,28 @@
     "message": "Focus chat"
   },
   "cockpit_chatCockpit": {
-    "message": "Chat cockpit"
+    "message": "Chat workspace"
   },
   "cockpit_railVisibility": {
-    "message": "Rail visibility"
+    "message": "Panel visibility"
   },
   "cockpit_showPanels": {
-    "message": "Show cockpit panels"
+    "message": "Show chat panels"
   },
   "cockpit_enterFocus": {
     "message": "Enter focus chat"
   },
   "cockpit_hideContextRail": {
-    "message": "Hide context rail"
+    "message": "Hide context panel"
   },
   "cockpit_showContextRail": {
-    "message": "Show context rail"
+    "message": "Show context panel"
   },
   "cockpit_hideRuntimeRail": {
-    "message": "Hide runtime rail"
+    "message": "Hide runtime panel"
   },
   "cockpit_showRuntimeRail": {
-    "message": "Show runtime rail"
+    "message": "Show runtime panel"
   },
   "cockpit_context": {
     "message": "Context"
@@ -3012,16 +3114,16 @@
     "message": "Focus"
   },
   "cockpit_cockpit": {
-    "message": "Cockpit"
+    "message": "Panels"
   },
   "cockpit_contextLandmark": {
-    "message": "Chat cockpit context"
+    "message": "Chat context panel"
   },
   "cockpit_runtimeLandmark": {
-    "message": "Chat cockpit runtime"
+    "message": "Chat runtime panel"
   },
   "cockpit_conversationContext": {
-    "message": "Conversation context"
+    "message": "Chat context"
   },
   "cockpit_contextActive": {
     "message": "Context active"
@@ -3117,10 +3219,10 @@
     "message": "Clear instructions"
   },
   "cockpit_conversationSession": {
-    "message": "Conversation session"
+    "message": "Chat details"
   },
   "cockpit_session": {
-    "message": "Session"
+    "message": "Chat status"
   },
   "cockpit_historyLinked": {
     "message": "History linked"
@@ -3129,7 +3231,7 @@
     "message": "No saved history yet"
   },
   "cockpit_saveConversation": {
-    "message": "Save conversation"
+    "message": "Save chat"
   },
   "cockpit_useTemporaryChat": {
     "message": "Use temporary chat"
@@ -3180,7 +3282,7 @@
     "message": "No model selected"
   },
   "cockpit_route": {
-    "message": "Route {{route}}"
+    "message": "Using {{route}}"
   },
   "cockpit_runControls": {
     "message": "Run controls"
@@ -3189,13 +3291,13 @@
     "message": "Stop generation"
   },
   "cockpit_stopUnavailableIdle": {
-    "message": "No turn is running."
+    "message": "There’s no reply to stop."
   },
   "cockpit_regenerateLastResponse": {
     "message": "Regenerate last response"
   },
   "cockpit_regenerateUnavailableStreaming": {
-    "message": "Wait for the current turn to finish before regenerating."
+    "message": "Wait for the reply to finish before regenerating."
   },
   "cockpit_regenerateUnavailableNoAssistant": {
     "message": "Regenerate becomes available after an assistant response."
@@ -3231,7 +3333,7 @@
     "message": "No character selected"
   },
   "cockpit_conversationVolume": {
-    "message": "Conversation volume"
+    "message": "Chat volume"
   },
   "cockpit_timeline": {
     "message": "Timeline"
@@ -3414,13 +3516,13 @@
     "message": "Add web search, files, knowledge, media, or research context before sending."
   },
   "cockpit_turnRunning": {
-    "message": "Turn running"
+    "message": "Generating a reply"
   },
   "cockpit_stop": {
     "message": "Stop"
   },
   "cockpit_settingsDefault": {
-    "message": "Default settings for this provider:model."
+    "message": "Using default settings for this model."
   },
   "cockpit_settingInherited": {
     "message": "Inherited"
@@ -3453,19 +3555,34 @@
     "message": "Tools"
   },
   "cockpit_mcpTools": {
-    "message": "MCP tools"
+    "message": "Model tools"
   },
   "cockpit_openMcpTools": {
-    "message": "Open MCP tools"
+    "message": "Open model tools"
   },
   "cockpit_openTools": {
     "message": "Open tools"
   },
   "cockpit_toolsComposerManaged": {
-    "message": "Use composer MCP controls to inspect availability."
+    "message": "Check which tools are available under Tools in the message box."
+  },
+  "cockpit_mobileContextPanelSummary": {
+    "message": "Context panel open. Your draft is still available below."
+  },
+  "cockpit_mobileRuntimePanelSummary": {
+    "message": "Runtime panel open. Your draft is still available below."
+  },
+  "cockpit_mobilePanelsHiddenSummary": {
+    "message": "Panels hidden. Your draft is still available below."
+  },
+  "cockpit_focusModeSummary": {
+    "message": "Focus mode hides the side panels. You can still read and write messages."
+  },
+  "cockpit_cockpitRailsHiddenSummary": {
+    "message": "Side panels hidden. You can still read and write messages."
   },
   "cockpit_mobilePanelTabs": {
-    "message": "Mobile cockpit panels"
+    "message": "Chat panels"
   },
   "cockpit_collapseRailSection": {
     "message": "Collapse {{title}}"
@@ -3489,19 +3606,19 @@
     "message": "Review model settings"
   },
   "cockpit_modelRoute": {
-    "message": "Model route"
+    "message": "Model selection"
   },
   "cockpit_noAssistantDetail": {
     "message": "No persona or character will shape replies."
   },
   "cockpit_providerModelSettings": {
-    "message": "Provider:model settings"
+    "message": "Model settings"
   },
   "cockpit_chatToolAccess": {
     "message": "Chat tool access"
   },
   "cockpit_configureMcpTools": {
-    "message": "Configure MCP tools"
+    "message": "Configure model tools"
   },
   "cockpit_empty": {
     "message": "Empty"
@@ -3558,25 +3675,31 @@
     "message": "Ignore when templates active"
   },
   "historySelection_region": {
-    "message": "Conversation history selection"
+    "message": "Chat history selection"
   },
   "historySelection_loading": {
     "message": "Loading selected history"
   },
   "historySelection_pending": {
-    "message": "History confirmation pending"
+    "message": "Saving your message selection"
   },
   "historySelection_pendingMessage": {
-    "message": "The original choices are retained. Check the same confirmation before creating another interpretation."
+    "message": "Wait for the save to finish before changing which messages the AI can see."
+  },
+  "historySelection_unconfirmed": {
+    "message": "Check your message selection"
+  },
+  "historySelection_unconfirmedMessage": {
+    "message": "We couldn't confirm whether your selection was saved. Check your original choices before selecting other messages."
   },
   "historySelection_checkConfirmation": {
-    "message": "Check original confirmation"
+    "message": "Check selection"
   },
   "historySelection_changed": {
-    "message": "Conversation history changed"
+    "message": "Chat history changed"
   },
   "historySelection_changedMessage": {
-    "message": "Your choices are retained. Refresh the source, then review missing messages or choose a new boundary."
+    "message": "Your choices are still here. Refresh history to review missing messages and choose where to continue."
   },
   "historySelection_reason": {
     "message": "Reason"
@@ -3588,13 +3711,13 @@
     "message": "Selected history unavailable"
   },
   "historySelection_unavailableMessage": {
-    "message": "You can still read this conversation. A supported, verified history owner is required to continue from a selection."
+    "message": "You can still read this chat. To continue from a selection, the app needs to verify who owns the chat."
   },
   "historySelection_bind": {
-    "message": "Connect this conversation"
+    "message": "Connect this chat"
   },
   "historySelection_review": {
-    "message": "Review conversation history"
+    "message": "Review chat history"
   },
   "historySelection_includedCount": {
     "message": "{{included}} of {{total}} messages included"
@@ -3705,7 +3828,7 @@
     "message": "Your message is kept. Nothing is sent again unless you choose to retry."
   },
   "historySelection_nativeRecoveryMessage": {
-    "message": "The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review conversation history before trying again. Nothing is sent again automatically."
+    "message": "The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review chat history before trying again. Nothing is sent again automatically."
   },
   "historySelection_nativeAnsweredRecoveryMessage": {
     "message": "Your question now has a reply. This earlier attempt may also have saved one on the server. Any text it received is kept here. Nothing is sent again automatically."
@@ -3858,13 +3981,16 @@
     "message": "Operation details"
   },
   "historySelection_copyOpenFailed": {
-    "message": "Copy saved; opening failed"
+    "message": "Copy saved but could not open"
+  },
+  "historySelection_copyOpenFailedDetail": {
+    "message": "Open the saved copy from History."
   },
   "historySelection_copyRecordFailed": {
-    "message": "Copy saved; recovery record update failed"
+    "message": "Copy saved but recovery details could not be updated"
   },
   "historySelection_copyRecordFailedDetail": {
-    "message": "Saved copy: {{childId}}. Its recovery record could not be updated. Reason: {{code}}"
+    "message": "Check History before creating another branch."
   },
   "standaloneHtml_recoveryUnavailable": {
     "message": "Recovery unavailable. Keep this tab open or download your draft."
@@ -4056,7 +4182,7 @@
     "message": "Retained drafts"
   },
   "draftRecovery_help": {
-    "message": "Opening a draft starts a fresh conversation in its original mode, using your current chat setup. Your current unsent text stays available. Review retained text before sending it again. Attachments and conversation messages are not included."
+    "message": "Opening a draft starts a fresh chat in its original mode, using your current chat setup. Your current unsent text stays available. Review retained text before sending it again. Attachments and chat messages are not included."
   },
   "draftRecovery_loading": {
     "message": "Loading drafts…"
@@ -4092,19 +4218,19 @@
     "message": "Chat history"
   },
   "characterChatSessions_regionLabel": {
-    "message": "Character chat sessions"
+    "message": "Character chats"
   },
   "characterChatSessions_label": {
-    "message": "Character sessions"
+    "message": "Character chats"
   },
   "characterChatSessions_title": {
-    "message": "Character conversations"
+    "message": "Character chats"
   },
   "characterChatSessions_resumeTitle": {
     "message": "Resume role-play"
   },
   "characterChatSessions_resumeDetail": {
-    "message": "Recent character conversations stay separate from saved setups."
+    "message": "Recent character chats stay separate from saved setups."
   },
   "characterChatSessions_characterFallback": {
     "message": "Character {{id}}"
@@ -4143,73 +4269,73 @@
     "message": "Resume last character chat: {{title}}"
   },
   "characterChatSessions_currentCharacterListLabel": {
-    "message": "Recent sessions for {{name}}"
+    "message": "Recent chats for {{name}}"
   },
   "characterChatSessions_allCharacterListLabel": {
-    "message": "All sessions for {{name}}"
+    "message": "All chats for {{name}}"
   },
   "characterChatSessions_currentCharacterFallbackLabel": {
-    "message": "Recent character sessions"
+    "message": "Recent character chats"
   },
   "characterChatSessions_otherCharactersListLabel": {
-    "message": "Other character sessions"
+    "message": "Other character chats"
   },
   "characterChatSessions_loading": {
-    "message": "Loading character sessions..."
+    "message": "Loading character chats..."
   },
   "characterChatSessions_refreshFailed": {
-    "message": "Unable to refresh character sessions right now."
+    "message": "Unable to refresh character chats right now."
   },
   "characterChatSessions_loadFailed": {
-    "message": "Character sessions could not be loaded."
+    "message": "Character chats could not be loaded."
   },
   "characterChatSessions_stale": {
-    "message": "Showing character sessions from the last successful refresh."
+    "message": "Showing character chats from the last successful refresh."
   },
   "characterChatSessions_offlineCached": {
-    "message": "Reconnect to load or resume character sessions. Showing the last loaded page."
+    "message": "Reconnect to load or resume character chats. Showing the last loaded page."
   },
   "characterChatSessions_unavailable": {
-    "message": "Connect to your server to view character sessions."
+    "message": "Connect to your server to view character chats."
   },
   "characterChatSessions_localCard": {
-    "message": "Server sessions are available for characters saved on this server."
+    "message": "Save this character on the server to see its chats."
   },
   "characterChatSessions_retry": {
-    "message": "Retry character sessions"
+    "message": "Retry character chats"
   },
   "characterChatSessions_otherEmpty": {
     "message": "No other characters in this recent sample."
   },
   "characterChatSessions_pageEmpty": {
-    "message": "No sessions on this page. Return to the previous page to see earlier results."
+    "message": "No chats on this page. Return to the previous page to see earlier results."
   },
   "characterChatSessions_characterEmpty": {
-    "message": "No conversations with this character yet."
+    "message": "No chats with this character yet."
   },
   "characterChatSessions_empty": {
-    "message": "No character conversations yet."
+    "message": "No character chats yet."
   },
   "characterChatSessions_unverified": {
-    "message": "Some sessions in this page could not be verified for this character. Retry to refresh."
+    "message": "Some chats on this page could not be verified for this character. Retry to refresh."
   },
   "characterChatSessions_backToRecent": {
-    "message": "Back to recent sessions"
+    "message": "Back to recent chats"
   },
   "characterChatSessions_allSessions": {
-    "message": "All sessions for this character"
+    "message": "All chats for this character"
   },
   "characterChatSessions_allCharacters": {
-    "message": "All character sessions"
+    "message": "All character chats"
   },
   "characterChatSessions_pagination": {
-    "message": "Character sessions pages"
+    "message": "Character chat pages"
   },
   "characterChatSessions_previousPage": {
-    "message": "Previous sessions page"
+    "message": "Previous page of chats"
   },
   "characterChatSessions_nextPage": {
-    "message": "Next sessions page"
+    "message": "Next page of chats"
   },
   "characterChatSessions_previous": {
     "message": "Previous"
@@ -4236,10 +4362,10 @@
     "message": "Retry account verification"
   },
   "characterChatSessions_titleReference": {
-    "message": "{{title}}, session {{id}}"
+    "message": "{{title}}, chat {{id}}"
   },
   "characterChatSessions_sessionReference": {
-    "message": "Session {{id}}"
+    "message": "Chat {{id}}"
   },
   "composer_customizeChat": {
     "message": "Customize chat"
@@ -4275,7 +4401,7 @@
     "message": "This chat was already created. Review it before sending retained text again; starting another chat may create a duplicate."
   },
   "draftRecovery_creationHelp": {
-    "message": "The server may have created this chat. Review conversations before starting again; another chat may create a duplicate. Your original attempted text is retained."
+    "message": "The server may have created this chat. Check your chat history first because starting another chat may create a duplicate. Your original text is still available."
   },
   "draftRecovery_creationOriginalText": {
     "message": "Original attempted text"
@@ -4290,7 +4416,7 @@
     "message": "Copy attempted text"
   },
   "draftRecovery_findConversations": {
-    "message": "Find conversations"
+    "message": "Find chats"
   },
   "draftRecovery_reviewCreated": {
     "message": "Review created chat"
@@ -4335,7 +4461,7 @@
     "message": "Connect to your tldw server before sending. Your draft has not been queued."
   },
   "composer_queueRestoredRequest": {
-    "message": "This request was restored. Review the conversation for an existing response before running it."
+    "message": "This request was restored. Review the chat for an existing response before running it."
   },
   "composer_queueConnectionUnavailable": {
     "message": "Connection was interrupted. Review this request and run it after reconnecting."
@@ -4343,8 +4469,59 @@
   "composer_queue_dispatchFailed": {
     "message": "Could not run this queued request. Review it and try again."
   },
+  "characterRail_modeStyle": {
+    "message": "Custom reply style"
+  },
+  "characterRail_modeCharacter": {
+    "message": "Character chat"
+  },
+  "characterRail_modePersona": {
+    "message": "Persona chat"
+  },
+  "characterRail_modePlain": {
+    "message": "Plain chat"
+  },
+  "characterRail_personaSession": {
+    "message": "Persona profile"
+  },
+  "characterRail_characterSession": {
+    "message": "Character"
+  },
+  "characterRail_changeOverlay": {
+    "message": "Change reply style"
+  },
+  "characterRail_applyOverlay": {
+    "message": "Choose reply style"
+  },
+  "characterRail_editExpressions": {
+    "message": "Edit character expressions"
+  },
+  "characterRail_overlayHeading": {
+    "message": "Reply style"
+  },
+  "characterRail_overlayUnavailableTracked": {
+    "message": "This chat uses the reply style of its character or persona. To choose a different style, start a regular chat."
+  },
+  "characterRail_overlayBody": {
+    "message": "Use a character or persona to change how the assistant replies in this chat."
+  },
+  "characterRail_clearOverlay": {
+    "message": "Clear reply style"
+  },
+  "characterRail_trackedHeading": {
+    "message": "Start a new chat"
+  },
+  "characterRail_trackedBody": {
+    "message": "Choose a character or persona to keep for the whole chat."
+  },
+  "characterRail_startTrackedCharacter": {
+    "message": "Start character chat"
+  },
+  "characterRail_startTrackedPersona": {
+    "message": "Start persona chat"
+  },
   "characterRail_nativePersonaUnavailable": {
-    "message": "Saved persona chats cannot start in this view. Use an overlay personality instead; your current chat and draft are still here."
+    "message": "Persona chats are unavailable here. You can still choose a reply style. Your current chat and draft are unchanged."
   },
   "characterRail_selectionError": {
     "message": "The assistant could not be selected. Your current chat and draft are still here; try choosing again."
@@ -4419,7 +4596,7 @@
     "message": "History was not transferred"
   },
   "sidepanelHandoff_chooseDestinationHistory": {
-    "message": "This copy does not identify the source account and server. Open the Chats sidebar and choose a conversation available here before continuing its history."
+    "message": "This copy does not identify the source account and server. Open the Chats sidebar and choose a chat available here before continuing its history."
   },
   "composer_persistence_serverSaving": {
     "message": "Saved on this device. Waiting for your tldw server to confirm the latest changes."
@@ -4437,7 +4614,7 @@
     "message": "Settings"
   },
   "sidepanelHandoff_skippedHistory": {
-    "message": "Conversation history"
+    "message": "Chat history"
   },
   "sidepanelHandoff_skippedAttachments": {
     "message": "Attachments and retrieval sources"
@@ -4536,7 +4713,7 @@
     "message": "Your draft or settings changed while the copy was checked. Review them, then choose again."
   },
   "sidepanelHandoff_settingsUnavailable": {
-    "message": "Wait for this conversation to finish loading, or uncheck settings to import text only."
+    "message": "Wait for this chat to finish loading, or uncheck settings to import text only."
   },
   "sidepanelHandoff_modelUnavailable": {
     "message": "The copied model and provider could not be verified. Choose them here, or uncheck settings to import text only."
@@ -4752,7 +4929,7 @@
     "message": "Persona setup"
   },
   "historySelection_sendRefusedMessage": {
-    "message": "Your original input is kept here; copy it and review the conversation before trying again. It will not be sent again automatically."
+    "message": "Your original input is kept here. Copy it and review the chat before trying again. It will not be sent again automatically."
   },
   "historySelection_sendConflictTitle": {
     "message": "Updated in another window or tab"
@@ -4761,7 +4938,7 @@
     "message": "Your message was not added. Load the latest messages to continue, or branch from the point shown here. Your input is kept."
   },
   "historySelection_freshnessConflictMessage": {
-    "message": "This conversation changed. Your draft and the messages shown here are kept. Load the latest messages to continue, or branch from this point."
+    "message": "This chat changed. Your draft and the messages shown here are kept. Load the latest messages to continue, or branch from this point."
   },
   "historySelection_loadLatest": {
     "message": "Load latest messages"
@@ -4776,7 +4953,7 @@
     "message": "Download retained image"
   },
   "historySelection_branchPending": {
-    "message": "Your next message will branch from this point. The existing conversation is kept."
+    "message": "Your next message will branch from this point. The existing chat is kept."
   },
   "characterChatReadiness_character_description": {
     "message": "Choose an available model with a configured provider, then choose the character for your new chat."
@@ -4791,7 +4968,7 @@
     "message": "Save status unconfirmed"
   },
   "composer_persistence_serverUnconfirmed": {
-    "message": "This chat is linked to server history. Review retained outcomes and reload history to confirm the latest turn before sending again."
+    "message": "Reload this chat to check whether your last message and reply were saved before you send another message."
   },
   "empty_connectTitle": {
     "message": "Connect to start chatting"
@@ -4842,10 +5019,10 @@
     "message": "Context and runtime visible."
   },
   "characterRail_characterSessions": {
-    "message": "Character sessions"
+    "message": "Character chats"
   },
   "characterRail_sessionsOffline": {
-    "message": "Connect to your server to view character sessions."
+    "message": "Connect to your server to view character chats."
   },
   "characterRail_sessionsVerifying": {
     "message": "Verifying your server account..."
@@ -4857,49 +5034,49 @@
     "message": "Retry account verification"
   },
   "characterRail_sessionsLoading": {
-    "message": "Loading character sessions..."
+    "message": "Loading character chats..."
   },
   "characterRail_sessionsStale": {
-    "message": "Showing character sessions from the last successful refresh."
+    "message": "Showing character chats from the last successful refresh."
   },
   "characterRail_sessionsLoadFailed": {
-    "message": "Character sessions could not be loaded."
+    "message": "Character chats could not be loaded."
   },
   "characterRail_retrySessions": {
-    "message": "Retry character sessions"
+    "message": "Retry character chats"
   },
   "characterRail_sessionsUnverified": {
-    "message": "Some sessions on this page could not be verified for character chat. Retry to refresh."
+    "message": "Some chats on this page could not be verified for this character. Retry to refresh."
   },
   "characterRail_currentSession": {
     "message": "Current"
   },
   "characterRail_pageEmpty": {
-    "message": "No sessions on this page. Return to the previous page."
+    "message": "No chats on this page. Return to the previous page."
   },
   "characterRail_noCharacterSessions": {
-    "message": "No character sessions yet."
+    "message": "No character chats yet."
   },
   "characterRail_sessionReference": {
-    "message": "Session {{id}}"
+    "message": "Chat {{id}}"
   },
   "characterRail_currentSessionAction": {
     "message": "Current {{title}}"
   },
   "characterRail_resumeSessionAction": {
-    "message": "Resume {{title}}, session {{id}}"
+    "message": "Resume {{title}}, chat {{id}}"
   },
   "characterRail_currentSessionReferenceAction": {
-    "message": "Current {{title}}, session {{id}}"
+    "message": "Current {{title}}, chat {{id}}"
   },
   "characterRail_pagesLabel": {
-    "message": "Character sessions pages"
+    "message": "Character chat pages"
   },
   "characterRail_previousPage": {
-    "message": "Previous sessions page"
+    "message": "Previous page of chats"
   },
   "characterRail_nextPage": {
-    "message": "Next sessions page"
+    "message": "Next page of chats"
   },
   "characterRail_pageLabel": {
     "message": "Page"
@@ -4923,7 +5100,7 @@
     "message": "Not loaded"
   },
   "composer_persistence_serverNotLoaded": {
-    "message": "This conversation couldn't be loaded. Your messages are safe on the server."
+    "message": "This chat couldn't be loaded. Your messages are safe on the server."
   },
   "serverChatLoadFailure_title": {
     "message": "Could not load this chat."
@@ -4938,13 +5115,13 @@
     "message": "Technical details"
   },
   "search_open": {
-    "message": "Search this conversation"
+    "message": "Search this chat"
   },
   "search_openWithShortcut": {
-    "message": "Search this conversation ({{shortcut}})"
+    "message": "Search this chat ({{shortcut}})"
   },
   "search_placeholder": {
-    "message": "Search messages in this conversation"
+    "message": "Search messages in this chat"
   },
   "search_matchCount": {
     "message": "{{current}} / {{total}}"
@@ -5053,7 +5230,7 @@
     "message": "For reading and everyday chat"
   },
   "messageViews_conversation": {
-    "message": "Conversation"
+    "message": "Roleplay"
   },
   "messageViews_conversationHelp": {
     "message": "For roleplay and character chat"
@@ -5122,10 +5299,25 @@
     "message": "Add sources from Search & Context"
   },
   "cockpit_conversation": {
-    "message": "Conversation"
+    "message": "Chat"
   },
   "cockpit_requestPreview": {
     "message": "Request preview"
+  },
+  "cockpit_requestPreviewModel": {
+    "message": "Model · {{model}}"
+  },
+  "cockpit_showRequestDetails": {
+    "message": "Show request details"
+  },
+  "cockpit_hideRequestDetails": {
+    "message": "Hide request details"
+  },
+  "cockpit_messageContext": {
+    "message": "Message context"
+  },
+  "cockpit_requestCounts": {
+    "message": "Request counts"
   },
   "cockpit_currentRun": {
     "message": "Current run"
@@ -5148,11 +5340,20 @@
   "cockpit_closeRuntimePanel": {
     "message": "Close Runtime panel"
   },
+  "header_shareConversation": {
+    "message": "Share chat"
+  },
+  "header_shareModalTitle": {
+    "message": "Share chat"
+  },
+  "header_shareStatusAria": {
+    "message": "Share chat ({{status}})"
+  },
   "header_shareShort": {
     "message": "Share"
   },
   "regions_viewToolbar": {
-    "message": "Conversation view"
+    "message": "Chat view"
   },
   "regions_noArtifactsYet": {
     "message": "No artifacts yet"
@@ -5213,6 +5414,18 @@
   },
   "sources_addSources": {
     "message": "Add sources"
+  },
+  "chat_connectionBanner": {
+    "message": "Unable to reach server."
+  },
+  "chat_claimVerifyFailed": {
+    "message": "Could not verify claims."
+  },
+  "chat_sourceCheckFailed": {
+    "message": "Could not check the selected sources."
+  },
+  "chat_selectionChanged": {
+    "message": "Research source selection or account changed. Retry your question."
   },
   "chat_emptyQuestionTitle": {
     "message": "What would you like to find out?"
@@ -5466,6 +5679,9 @@
   "instructions_serverNoInstructions": {
     "message": "This prompt has no instructions text"
   },
+  "instructions_serverListFailed": {
+    "message": "Could not load server prompts."
+  },
   "instructions_serverLoadFailed": {
     "message": "Couldn't load this prompt from the server."
   },
@@ -5476,7 +5692,7 @@
     "message": "The server prompt changed. Select it again to review the latest text before saving."
   },
   "instructions_saveFailed": {
-    "message": "Couldn't save the instructions. Try again."
+    "message": "Couldn't save the instructions."
   },
   "instructions_noMatches": {
     "message": "No instructions match your search."
@@ -5548,7 +5764,7 @@
     "message": "This chat"
   },
   "composer_tools_thisChatHint": {
-    "message": "Saved with this conversation"
+    "message": "Saved with this chat"
   },
   "composer_tools_thisChatTemporaryHint": {
     "message": "Kept while this temporary chat is open"
@@ -5840,5 +6056,236 @@
   },
   "tts_preferences_temporary": {
     "message": "These choices are temporary. Switch backends to restore remembered choices."
+  },
+  "clipboardDenied": {
+    "message": "Couldn't copy. Check clipboard permissions and try again."
+  },
+  "scratchWorkspace_offline": {
+    "message": "Connect to the server to create or promote a private scratch workspace."
+  },
+  "scratchWorkspace_loading": {
+    "message": "Checking the server connection."
+  },
+  "scratchWorkspace_created": {
+    "message": "Private scratch workspace ready."
+  },
+  "scratchWorkspace_promoted": {
+    "message": "Workspace promoted and selected."
+  },
+  "scratchWorkspace_createFailed": {
+    "message": "Could not confirm scratch workspace creation."
+  },
+  "scratchWorkspace_promoteFailed": {
+    "message": "Could not confirm workspace promotion."
+  },
+  "fleetPanel_disconnected": {
+    "message": "Connect to the server to manage subagents and worktrees."
+  },
+  "fleetPanel_refresh": {
+    "message": "Could not refresh the list. Check its status before making more changes."
+  },
+  "fleetPanel_steer": {
+    "message": "Instruction queued."
+  },
+  "fleetPanel_steerFailed": {
+    "message": "Could not confirm the instruction."
+  },
+  "fleetPanel_cancel": {
+    "message": "Cancellation requested."
+  },
+  "fleetPanel_cancelFailed": {
+    "message": "Could not confirm cancellation."
+  },
+  "fleetPanel_preview": {
+    "message": "Worktree comparison loaded."
+  },
+  "fleetPanel_previewFailed": {
+    "message": "Could not load the worktree comparison."
+  },
+  "fleetPanel_apply": {
+    "message": "Worktree applied."
+  },
+  "fleetPanel_applyFailed": {
+    "message": "Could not confirm the worktree changes."
+  },
+  "fleetPanel_discard": {
+    "message": "Worktree discarded."
+  },
+  "fleetPanel_discardFailed": {
+    "message": "Could not confirm worktree removal."
+  },
+  "terminalPanel_cleanup": {
+    "message": "Terminal closed, but some processes may still be running. Check running processes."
+  },
+  "terminalPanel_disconnected": {
+    "message": "Connect to the server to manage terminals."
+  },
+  "terminalPanel_loading": {
+    "message": "Loading terminals…"
+  },
+  "terminalPanel_created": {
+    "message": "Terminal created."
+  },
+  "terminalPanel_createFailed": {
+    "message": "Could not confirm terminal creation."
+  },
+  "terminalPanel_inputFailed": {
+    "message": "Command not sent. Check the terminal connection and try again."
+  },
+  "terminalPanel_interruptFailed": {
+    "message": "Interrupt not sent. Check the terminal connection and try again."
+  },
+  "terminalPanel_closed": {
+    "message": "Terminal closed."
+  },
+  "terminalPanel_closeFailed": {
+    "message": "Could not confirm that the terminal closed."
+  },
+  "terminalPanel_listFailed": {
+    "message": "Could not load terminals."
+  },
+  "terminalPanel_waiting": {
+    "message": "Waiting for output…"
+  },
+  "terminalPanel_stopped": {
+    "message": "Terminal stopped."
+  },
+  "turnChanges_empty": {
+    "message": "No file changes yet"
+  },
+  "turnChanges_emptyHint": {
+    "message": "When the agent edits a file, you can review the changes here, leave comments or undo the edits."
+  },
+  "turnChanges_title": {
+    "message": "File changes"
+  },
+  "turnChanges_selectAttempt": {
+    "message": "Choose an attempt"
+  },
+  "turnChanges_undoAll": {
+    "message": "Undo edits from this attempt"
+  },
+  "turnChanges_reverted": {
+    "message": "Reverted"
+  },
+  "turnChanges_conflict": {
+    "message": "A file changed after the agent finished. Review the latest changes before undoing."
+  },
+  "turnChanges_undoRefresh": {
+    "message": "Undo completed, but the file list could not refresh. Check the files before continuing."
+  },
+  "turnChanges_undone": {
+    "message": "Undo completed."
+  },
+  "turnChanges_commentRefresh": {
+    "message": "Comment saved, but the list could not refresh. Check the comments before posting again."
+  },
+  "turnChanges_commented": {
+    "message": "Comment saved."
+  },
+  "turnChanges_commentFailed": {
+    "message": "Could not confirm the comment. Your draft is still here."
+  },
+  "turnChanges_disconnected": {
+    "message": "Connect to the server to undo changes or post comments."
+  },
+  "empty_modeTitle": {
+    "message": "Chat modes"
+  },
+  "empty_modeBody": {
+    "message": "Choose how you want to start this chat."
+  },
+  "empty_exploreModes": {
+    "message": "Explore chat modes"
+  },
+  "empty_starterGeneralTitle": {
+    "message": "General chat"
+  },
+  "empty_starterGeneralBody": {
+    "message": "Start with a single model and ask anything."
+  },
+  "empty_starterCompareTitle": {
+    "message": "Compare AI models side-by-side"
+  },
+  "empty_starterCompareBody": {
+    "message": "Send the same question to multiple models and compare their answers."
+  },
+  "empty_starterCharacterTitle": {
+    "message": "Character chat / role-play"
+  },
+  "empty_starterCharacterBody": {
+    "message": "Pick a character and set the scene in Character & scene."
+  },
+  "empty_starterKnowledgeTitle": {
+    "message": "Search your documents"
+  },
+  "empty_starterKnowledgeBody": {
+    "message": "Ask questions about your documents and get answers with citations."
+  },
+  "empty_starterResearchTitle": {
+    "message": "Deep research"
+  },
+  "empty_starterResearchBody": {
+    "message": "Research a question in stages and review the sources along the way."
+  },
+  "empty_tipSlash": {
+    "message": "Type / for commands like /search or /web"
+  },
+  "empty_tipPrompt": {
+    "message": "Set a system prompt to customize AI behavior"
+  },
+  "documentGenerator_errors_jobStatus": {
+    "message": "Could not check document generation."
+  },
+  "cockpit_chat": {
+    "message": "Chat"
+  },
+  "composer_historyPendingSend": {
+    "message": "Your message wasn’t sent. Try again when chat history finishes loading."
+  },
+  "sharedWorkspace_sourcesFailed": {
+    "message": "Couldn’t update shared sources."
+  },
+  "sharedWorkspace_previewFailed": {
+    "message": "Couldn’t open the source preview."
+  },
+  "sharedWorkspace_requestChat": {
+    "message": "Ask the owner for permission to chat."
+  },
+  "sharedWorkspace_inspectionDisabled": {
+    "message": "You can’t open sources in this workspace."
+  },
+  "sharedWorkspace_actionUnavailable": {
+    "message": "This action is unavailable in this workspace."
+  },
+  "sharedWorkspace_historyUnavailable": {
+    "message": "Older messages are temporarily unavailable."
+  },
+  "sharedWorkspace_answerFailed": {
+    "message": "Couldn’t get an answer. Try again."
+  },
+  "sharedWorkspace_retryReady": {
+    "message": "You can try again now."
+  },
+  "sharedWorkspace_rateLimited_one": {
+    "message": "Try again in {{count}} second"
+  },
+  "sharedWorkspace_rateLimited_other": {
+    "message": "Try again in {{count}} seconds"
+  },
+  "sharedWorkspace_accessView": {
+    "message": "View"
+  },
+  "sharedWorkspace_accessChat": {
+    "message": "View and chat"
+  },
+  "sharedWorkspace_accessAdd": {
+    "message": "Add sources"
+  },
+  "sharedWorkspace_accessEdit": {
+    "message": "Full editing"
+  },
+  "sharedWorkspace_accessUnknown": {
+    "message": "Unspecified"
   }
 }

@@ -1,10 +1,12 @@
+import { RouteLeaveScope } from '@/context/route-leave-actions';
+import { useAnnouncingMessage } from '@/hooks/useAntdMessage';
 import { captureChatDraftSource } from '@/hooks/chat/chat-draft-transition';
 import { HistorySelectionProvider, useHistorySelectionContext } from '@/hooks/chat/useHistorySelection';
 import { WorkspaceChatRouteSearchContext } from '@/hooks/chat/useWorkspaceChatCheckpoint';
 import { formatSelectedHistory } from '@/db/dexie/helpers';
 import React, { lazy, Suspense, useState, useContext, useCallback } from 'react';
 
-import { Drawer, Tooltip, message } from 'antd';
+import { Drawer, Tooltip } from 'antd';
 import { EraserIcon, XIcon } from 'lucide-react';
 import { IconButton } from '@/components/Common/IconButton';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -140,6 +142,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   }, []);
   const chatSidebarCollapsed = useLayoutUiStore((state) => state.chatSidebarCollapsed);
   const setChatSidebarCollapsed = useLayoutUiStore((state) => state.setChatSidebarCollapsed);
+  const message = useAnnouncingMessage();
   const { t } = useTranslation(['option', 'common', 'settings']);
   const navigate = useNavigate();
   const modelSettingsDialog = useModelSettingsOverlayState();
@@ -164,7 +167,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   const shellCommandsEnabled = location.pathname !== '/__debug__/sidepanel-chat';
   const historyId = useStoreMessageOption((state) => state.historyId);
   const serverChatId = useStoreMessageOption((state) => state.serverChatId);
-  const drawerKind = useSidebarDrawerKind(location.pathname, showChatSidebar, isMobileViewport, setSidebarOpen);
+  const { drawerKind, runAfterDrawerClose, afterOpenChange } = useSidebarDrawerKind(location.pathname, showChatSidebar, isMobileViewport, setSidebarOpen);
   const sidebarRouteKey = JSON.stringify([
     location.key,
     location.pathname,
@@ -529,7 +532,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
             before the sidebar and header it exists to skip (#2889). */}
         <a
           href="#main-content"
-          className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-md focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:text-text focus:shadow"
+          className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-lg focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:text-text focus:shadow"
         >
           Skip to main content
         </a>
@@ -628,6 +631,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
               closeIcon={null}
               onClose={() => setSidebarOpen(false)}
               open={sidebarOpen}
+              afterOpenChange={afterOpenChange}
               forceRender={quickChatOpen}
             >
               <ChatSidebar
@@ -635,6 +639,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
                 collapsed={false}
                 openResetKey={chatSidebarOpenResetKey}
                 onToggleCollapse={() => setSidebarOpen(false)}
+                runAfterDrawerClose={runAfterDrawerClose}
                 onConversationSelected={() => setSidebarOpen(false)}
               />
             </Drawer>
@@ -919,11 +924,13 @@ function RootLayoutShell({
     <DemoModeProvider>
       <NotificationRuntimeOwner enabled={notificationsEnabled}>
         <LayoutShellContext.Provider value={shellContextValue}>
-          <OptionLayoutInner
-            {...props}
-            hideHeader={effectiveHideHeader}
-            hideSidebar={effectiveHideSidebar}
-          />
+          <RouteLeaveScope>
+            <OptionLayoutInner
+              {...props}
+              hideHeader={effectiveHideHeader}
+              hideSidebar={effectiveHideSidebar}
+            />
+          </RouteLeaveScope>
         </LayoutShellContext.Provider>
       </NotificationRuntimeOwner>
     </DemoModeProvider>

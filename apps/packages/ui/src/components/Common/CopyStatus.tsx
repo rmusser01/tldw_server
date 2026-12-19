@@ -11,6 +11,8 @@ type Props = {
   attempt?: number
   /** Confirmation shown on screen after a copy; without it "Copied" is only announced. */
   copiedLabel?: string
+  /** Visible recovery when the source has a more useful fallback than manual copying. */
+  failureHint?: string
   className?: string
 }
 
@@ -33,12 +35,13 @@ export const CopyStatus: FC<Props> = ({
   status,
   attempt = 0,
   copiedLabel,
+  failureHint,
   className = ""
 }) => {
   const { t } = useTranslation("common")
   const hint = useCopyFailedHint()
   return (
-    <span role="status" className={`text-[11px] ${className}`}>
+    <span role="status" className={`text-caption ${className}`}>
       {status === "copied" ? (
         <span key={attempt} className={copiedLabel ? "text-success" : "sr-only"}>
           {copiedLabel || t("codeCopied", "Copied")}
@@ -46,7 +49,7 @@ export const CopyStatus: FC<Props> = ({
       ) : status === "failed" ? (
         <span key={attempt}>
           <span className="text-danger">{t("copyFailed", "Couldn't copy")}</span>
-          <span className="sr-only"> {hint}</span>
+          <span className={failureHint ? undefined : "sr-only"}> {failureHint || hint}</span>
         </span>
       ) : null}
     </span>

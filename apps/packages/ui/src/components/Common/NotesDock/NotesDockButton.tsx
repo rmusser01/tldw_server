@@ -42,14 +42,14 @@ export const NotesDockButton: React.FC<NotesDockButtonProps> = ({
     appearance === "ghost"
       ? classNames(
           "flex items-center justify-center",
-          "p-2 rounded-lg",
+          "size-8 shrink-0 rounded-lg [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11",
           isOpen ? "bg-surface text-text" : "text-text-muted",
           "hover:bg-surface hover:text-text",
           "focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         )
       : classNames(
           "flex items-center justify-center",
-          "w-9 h-9 rounded-full",
+          "size-10 shrink-0 rounded-lg [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11",
           "bg-primary hover:bg-primaryStrong",
           "text-primary-foreground hover:text-primary-strong-foreground shadow-sm",
           "transition-colors duration-150",

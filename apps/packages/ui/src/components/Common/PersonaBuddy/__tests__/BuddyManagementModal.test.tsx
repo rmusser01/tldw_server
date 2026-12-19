@@ -101,13 +101,21 @@ it("explains how to attach an avatar when the chat list is empty", async () => {
   )
   expect(message).toHaveAttribute("role", "status")
 
-  fireEvent.change(screen.getByRole("combobox", { name: "Scope" }), {
+  fireEvent.change(screen.getByRole("combobox", { name: "Use avatar in" }), {
     target: { value: "workspace" }
   })
   expect(screen.getByRole("combobox", { name: "Workspace" })).toHaveTextContent(
     "Reading room"
   )
 })
+it("explains a changed account without showing diagnostics when loading chats", async () => {
+  mocks.listChats.mockRejectedValueOnce(new Error("request_config_scope_changed"))
+  render(<BuddyManagementModal {...props} />)
+  const alert = await screen.findByRole("alert")
+  expect(alert).toHaveTextContent("Could not load chats. The active server or account changed.")
+  expect(alert).not.toHaveTextContent("request_config_scope_changed")
+})
+
 it("Cancel does not attach the selected avatar or change a Persona", async () => {
   render(<BuddyManagementModal {...props} />)
   await screen.findByRole("option", { name: "Research" })
@@ -129,7 +137,7 @@ it("attaches existing artwork to a named conversation without requiring a Person
   render(<BuddyManagementModal {...props} />)
   await screen.findByRole("option", { name: "Research" })
   fireEvent.click(screen.getByRole("button", { name: "Use Duck" }))
-  fireEvent.change(screen.getByLabelText("Conversation"), {
+  fireEvent.change(screen.getByLabelText("Chat"), {
     target: { value: "chat" }
   })
   fireEvent.click(screen.getByRole("button", { name: "Apply" }))
@@ -184,16 +192,19 @@ it("reviews a downloaded pack and reuses the saved avatar after attachment fails
   expect(mocks.previewBuddyArchive).toHaveBeenCalledWith(file, expect.any(AbortSignal))
   expect(mocks.importBuddyArchive).not.toHaveBeenCalled()
 
-  fireEvent.change(screen.getByLabelText("Conversation"), { target: { value: "chat" } })
+  fireEvent.change(screen.getByLabelText("Chat"), { target: { value: "chat" } })
   fireEvent.click(screen.getByRole("button", { name: "Apply" }))
-  expect(screen.getByLabelText("Scope")).toBeDisabled()
-  expect(screen.getByLabelText("Conversation location")).toBeDisabled()
-  expect(screen.getByLabelText("Conversation")).toBeDisabled()
+  expect(screen.getByLabelText("Use avatar in")).toBeDisabled()
+  expect(screen.getByLabelText("Chat location")).toBeDisabled()
+  expect(screen.getByLabelText("Chat")).toBeDisabled()
   expect(screen.getByRole("button", { name: "Use Duck" })).toBeDisabled()
   expect(mocks.putBuddyAttachment).not.toHaveBeenCalled()
   await act(async () => { finishUpload(imported) })
-  expect(await screen.findByRole("alert")).toHaveTextContent("Stale attachment")
-  expect(screen.getByLabelText("Scope")).toBeEnabled()
+  const alert = await screen.findByRole("alert")
+  expect(alert).toHaveTextContent("Avatar saved to Your avatars.")
+  expect(alert).toHaveTextContent("Refresh and try attaching it again.")
+  expect(alert).not.toHaveTextContent("Stale attachment")
+  expect(screen.getByLabelText("Use avatar in")).toBeEnabled()
   expect(refresh).toHaveBeenCalledOnce()
   expect(mocks.importBuddyArchive).toHaveBeenCalledWith(reviewed, expect.any(AbortSignal))
   expect(screen.getByRole("button", { name: "Use Moss" })).toHaveAttribute("aria-pressed", "true")
@@ -238,7 +249,7 @@ it("resolves a composer conversation into its workspace before allowing Apply", 
   await waitFor(() =>
     expect(
       screen.getByRole("combobox", {
-        name: "Conversation location"
+        name: "Chat location"
       })
     ).toHaveValue("ws")
   )
@@ -293,7 +304,7 @@ it("waits for preview and prevents follow-up attachment writes after unmount", a
   expect(use).toBeDisabled()
   fireEvent.click(screen.getByRole("button", { name: "Load preview" }))
   fireEvent.click(use)
-  fireEvent.change(screen.getByLabelText("Conversation"), {
+  fireEvent.change(screen.getByLabelText("Chat"), {
     target: { value: "chat" }
   })
   fireEvent.click(screen.getByRole("button", { name: "Apply" }))
@@ -360,7 +371,7 @@ it("preserves staged target edits when the same entry-point target is supplied a
     />
   )
   await screen.findByRole("option", { name: "Next conversation" })
-  fireEvent.change(screen.getByLabelText("Conversation"), {
+  fireEvent.change(screen.getByLabelText("Chat"), {
     target: { value: "next" }
   })
   view.rerender(
@@ -369,7 +380,7 @@ it("preserves staged target edits when the same entry-point target is supplied a
       target={{ scope_type: "conversation", scope_id: "chat" }}
     />
   )
-  expect(screen.getByLabelText("Conversation")).toHaveValue("next")
+  expect(screen.getByLabelText("Chat")).toHaveValue("next")
 })
 
 it("retains saved artwork without attaching or replacing the new draft after retargeting during creation", async () => {
@@ -430,7 +441,7 @@ it("retains saved artwork without attaching or replacing the new draft after ret
   expect(
     screen.getByRole("button", { name: "Use Saved Lens" })
   ).toBeInTheDocument()
-  expect(screen.getByLabelText("Conversation")).toHaveValue("next")
+  expect(screen.getByLabelText("Chat")).toHaveValue("next")
   expect(screen.getByRole("status")).toHaveTextContent("Avatar artwork saved")
   fireEvent.click(
     screen.getByRole("button", { name: "Use this avatar", hidden: true })
@@ -482,7 +493,7 @@ it("reports the saved old workspace default without attaching or overwriting a r
   )
   fireEvent.click(screen.getByRole("button", { name: "Use Duck" }))
   fireEvent.change(
-    await screen.findByLabelText("Default Persona for new conversations"),
+    await screen.findByLabelText("Default character for new chats"),
     { target: { value: "guide" } }
   )
   fireEvent.click(screen.getByRole("button", { name: "Apply" }))
@@ -495,7 +506,7 @@ it("reports the saved old workspace default without attaching or overwriting a r
   )
   await waitFor(() =>
     expect(
-      screen.getByLabelText("Default Persona for new conversations")
+      screen.getByLabelText("Default character for new chats")
     ).toHaveValue("")
   )
   await act(async () => {
@@ -513,7 +524,7 @@ it("reports the saved old workspace default without attaching or overwriting a r
     screen.getByLabelText("Workspace", { selector: "select" })
   ).toHaveValue("next")
   expect(
-    screen.getByLabelText("Default Persona for new conversations")
+    screen.getByLabelText("Default character for new chats")
   ).toHaveValue("")
   expect(screen.getByRole("status")).toHaveTextContent(
     "previous workspace default was saved"
@@ -574,7 +585,7 @@ it.each(["attachment", "refresh"])(
     expect(mocks.putBuddyAttachment).toHaveBeenCalledTimes(1)
     expect(callbacks.onApplied).toHaveBeenCalledTimes(1)
     expect(callbacks.onClose).not.toHaveBeenCalled()
-    expect(screen.getByLabelText("Conversation")).toHaveValue("next")
+    expect(screen.getByLabelText("Chat")).toHaveValue("next")
     expect(screen.getByRole("status")).toHaveTextContent(
       "previous avatar attachment was saved"
     )
@@ -608,7 +619,7 @@ it.each([
     fireEvent.click(screen.getByRole("button", { name: "Use Duck" }))
     for (const [index, choice] of choices.entries()) {
       expect(choice).toHaveValue(chats[index].id)
-      fireEvent.change(screen.getByLabelText("Conversation"), {
+      fireEvent.change(screen.getByLabelText("Chat"), {
         target: { value: choice.getAttribute("value") }
       })
       fireEvent.click(screen.getByRole("button", { name: "Apply" }))
@@ -640,7 +651,7 @@ it("updates management date labels for the active locale without changing the se
   ])
   const { rerender } = render(<BuddyManagementModal {...props} />)
   await screen.findAllByRole("option", { name: /Research/ })
-  fireEvent.change(screen.getByLabelText("Conversation"), {
+  fireEvent.change(screen.getByLabelText("Chat"), {
     target: { value: "one" }
   })
   const dateLabel = (locale: string) =>
@@ -660,5 +671,5 @@ it("updates management date labels for the active locale without changing the se
   expect(
     screen.getByRole("option", { name: `${dateLabel("de-DE")} — Research` })
   ).toHaveValue("one")
-  expect(screen.getByLabelText("Conversation")).toHaveValue("one")
+  expect(screen.getByLabelText("Chat")).toHaveValue("one")
 })

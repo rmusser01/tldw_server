@@ -23,7 +23,7 @@ export type InspectorRailProps = ChatWorkspaceRuntimeStatus & {
 }
 
 const panelClass = "rounded-md border border-border bg-surface px-3 py-2"
-const headingClass = "text-[11px] font-semibold text-text-muted"
+const headingClass = "text-label uppercase font-semibold text-text-muted"
 const valueClass = "mt-1 text-sm font-medium text-text"
 const mutedClass = "mt-1 text-xs text-text-muted"
 const getRuntimeRecoveryCopy = ({
@@ -46,9 +46,7 @@ const getRuntimeRecoveryCopy = ({
   }
 
   if (historyLoading) return "Wait for chat history before sending."
-  if (historyLoadError) {
-    return "Reopen the conversation to load its history before sending."
-  }
+  if (historyLoadError) return historyLoadError
 
   if (sendError) {
     return "Draft and staged context were preserved for retry."

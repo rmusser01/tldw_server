@@ -224,7 +224,7 @@ function ReactionPanel({
         }}
       >
         <summary className="cursor-pointer text-text-muted">
-          {t("buddyReactions.title", "Buddy reactions")}
+          {t("buddyReactions.title", "Avatar reactions")}
         </summary>
         <div className="mt-2 flex flex-col items-start gap-2 rounded-lg border border-border p-3">
           <p>
@@ -237,7 +237,7 @@ function ReactionPanel({
             <p>
               {t(
                 "buddyReactions.attached",
-                "Your attached Buddy takes priority over a Persona link."
+                "Your attached avatar takes priority over linked artwork."
               )}
             </p>
           ) : linked ? (
@@ -251,14 +251,14 @@ function ReactionPanel({
                 unlink.current = null
               }}
             >
-              {t("buddyReactions.unlink", "Unlink Persona")}
+              {t("buddyReactions.unlink", "Unlink artwork")}
             </button>
           ) : (
             <div className="flex flex-wrap items-center gap-3">
               <label>
-                {t("buddyReactions.artwork", "Persona artwork")}{" "}
+                {t("buddyReactions.artwork", "Character artwork")}{" "}
                 <select
-                  className="rounded border border-border bg-background p-1"
+                  className="rounded-lg border border-border bg-bg p-1"
                   value={id}
                   disabled={pending}
                   onChange={(e) => setId(e.target.value)}
@@ -267,9 +267,9 @@ function ReactionPanel({
                     {profiles?.length === 0
                       ? t(
                           "buddyReactions.empty",
-                          "No Persona with Buddy artwork"
+                          "No characters have avatar artwork"
                         )
-                      : t("buddyReactions.choose", "Choose Persona artwork")}
+                      : t("buddyReactions.choose", "Choose character artwork")}
                   </option>
                   {profiles?.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -284,7 +284,7 @@ function ReactionPanel({
                 disabled={pending || !id}
                 onClick={() => void perform("link")}
               >
-                {t("buddyReactions.link", "Link Persona")}
+                {t("buddyReactions.link", "Link artwork")}
               </button>
             </div>
           )}
@@ -325,7 +325,7 @@ function ReactionPanel({
             <p role="alert">
               {t(
                 "buddyReactions.error",
-                "Could not verify this chat or artwork. Reopen Buddy reactions to try again."
+                "Could not verify this chat or artwork. Reopen Avatar reactions to try again."
               )}
             </p>
           )}

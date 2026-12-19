@@ -96,7 +96,7 @@ const serverPromptMenuKey = (prompt: ServerPromptBrief) =>
   `__server_prompt__:${prompt.uuid || prompt.id}`
 
 const PromptSourceBadge: React.FC<{ label: string }> = ({ label }) => (
-  <span className="ml-auto flex-shrink-0 rounded border border-border px-1 text-[10px] leading-4 text-text-subtle">
+  <span className="ml-auto max-w-[50%] shrink-0 whitespace-normal rounded border border-border px-1 text-caption [overflow-wrap:anywhere] leading-4 text-text-subtle">
     {label}
   </span>
 )

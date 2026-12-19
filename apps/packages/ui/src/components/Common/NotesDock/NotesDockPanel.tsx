@@ -22,6 +22,7 @@ import type { ServicePromptTargetConfig } from "@/services/tldw/TldwApiClient"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { classNames } from "@/libs/class-name"
 import { useNavigate } from "react-router-dom"
@@ -39,8 +40,8 @@ import TaskChecklistPreview, {
 import TaskActivityNotice from "@/components/Notes/TaskActivityNotice"
 import { NotesConflictDiffModal } from "@/components/Notes/NotesConflictDiffModal"
 import { WikilinkSuggestionList } from "@/components/Notes/WikilinkSuggestionList"
-import { getActiveWikilinkQuery, insertWikilinkAtCursor, type WikilinkCandidate } from "@/components/Notes/wikilinks"
-import { useComposerCombobox } from "@/hooks/useComposerCombobox"
+import { getActiveWikilinkQuery, getWikilinkSuggestions, insertWikilinkAtCursor, lookupWikilinkTitles, type WikilinkCandidate } from "@/components/Notes/wikilinks"
+import { handleSuggestionKey, hasSuggestionModifier, isComposerComposing, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
 import { fetchNoteDetailSummary, searchNotesByTitle } from "@/services/notes-workspace"
 import { toggleChecklistItemMarker } from "@/components/Notes/task-markdown"
 import {
@@ -191,6 +192,14 @@ const ensurePortalRoot = () => {
   if (typeof document === "undefined") return null
   return document.getElementById("tldw-portal-root") || document.body
 }
+
+const formatNoteWriteError = (
+  error: unknown,
+  summary: string,
+  translate: Parameters<typeof formatServerRequestErrorToast>[2]
+) => formatServerRequestErrorToast(error, summary, translate, "reviewSavedReplyNote", {
+  connectionRecovery: "reviewSavedReplyNote"
+})
 
 export const NotesDockPanel: React.FC = () => {
   const { t } = useTranslation(["option", "common", "playground"])
@@ -501,7 +510,11 @@ export const NotesDockPanel: React.FC = () => {
       } catch (error) {
         if (requestId !== fetchRequestIdRef.current || !operation.isCurrent()) return
         setNotesList([])
-        message.error(t("option:notesDock.loadError", "Failed to load notes"))
+        message.error(formatServerRequestErrorToast(
+          error,
+          t("option:notesSearch.requestErrors.loadNotes", { defaultValue: "Could not load notes." }),
+          t
+        ))
       } finally {
         if (requestId === fetchRequestIdRef.current && mountedRef.current) {
           setLoadingList(false)
@@ -557,7 +570,13 @@ export const NotesDockPanel: React.FC = () => {
         originalNote: detail
       }))
     } catch (error) {
-      if (operation.isCurrent()) message.error(t("option:notesDock.loadDetailError", "Failed to open note"))
+      if (operation.isCurrent()) {
+        message.error(formatServerRequestErrorToast(
+          error,
+          t("option:notesSearch.requestErrors.openNote", { defaultValue: "Could not open this note." }),
+          t
+        ))
+      }
     } finally { operation.release() }
   }
 
@@ -722,7 +741,11 @@ export const NotesDockPanel: React.FC = () => {
       if (error?.status === 409 || error?.message?.includes("version")) {
         setConflictLocalId(note.localId)
       } else {
-        message.error(t("option:notesDock.saveError", "Failed to save note"))
+        message.error(formatNoteWriteError(
+          error,
+          t("option:notesSearch.requestErrors.noteSaveUnconfirmed", { defaultValue: "Could not confirm the note was saved." }),
+          t
+        ))
       }
       return false
     } finally {
@@ -808,7 +831,11 @@ export const NotesDockPanel: React.FC = () => {
             )
           )
         } else {
-          message.error(t("option:notesSearch.taskUpdateError", "Task update failed"))
+          message.error(formatNoteWriteError(
+            error,
+            t("option:notesSearch.requestErrors.taskUpdateUnconfirmed", { defaultValue: "Could not confirm the task update." }),
+            t
+          ))
         }
       } finally { operation.release() }
     },
@@ -842,8 +869,14 @@ export const NotesDockPanel: React.FC = () => {
         await markTaskActivityRead(eventId, { dismissed: true }, dockRequestOptions(snapshot))
         if (!isCurrent()) return
         setTaskActivityEvents((current) => current.filter((item) => item !== event))
-      } catch {
-        if (isCurrent()) message.error(t("option:notesSearch.taskActivityDismissError", "Failed to dismiss task activity"))
+      } catch (error) {
+        if (isCurrent()) {
+          message.error(formatNoteWriteError(
+            error,
+            t("option:notesSearch.requestErrors.dismissActivityUnconfirmed", { defaultValue: "Could not confirm that the activity was dismissed." }),
+            t
+          ))
+        }
       } finally {
         operation.release()
         if (dismissingTaskActivityOperationRef.current === operation) {
@@ -902,43 +935,54 @@ export const NotesDockPanel: React.FC = () => {
   // [[ suggestions, as on /notes, searched under the note's own account (R2-XS-02).
   const contentTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [editorCursor, setEditorCursor] = useState<number | null>(null)
-  const [linkIndex, setLinkIndex] = useState(0)
   const [dismissedLinkKey, setDismissedLinkKey] = useState<string | null>(null)
-  const [linkMatches, setLinkMatches] = useState<WikilinkCandidate[]>([])
+  const [linkMatches, setLinkMatches] = useState<WikilinkCandidate[] | null>(null)
   const typedLink = activeNote && editorCursor != null && !editorDisabled
     ? getActiveWikilinkQuery(activeNote.content, editorCursor)
     : null
-  const linkKey = typedLink ? `${typedLink.start}:${typedLink.query}` : null
+  const linkKey = typedLink ? `${activeNote?.localId}:${typedLink.start}:${typedLink.query}` : null
   const activeLink = linkKey !== dismissedLinkKey ? typedLink : null
   const linkQuery = activeLink?.query.trim() ?? ""
   const linkScope = activeNote?.requestScope
-  useEffect(() => setLinkIndex(0), [linkKey])
+  if (dismissedLinkKey !== null && dismissedLinkKey !== linkKey) setDismissedLinkKey(null)
   useEffect(() => {
-    if (!linkQuery) { setLinkMatches([]); return }
+    // While the lookup is pending, Escape belongs to the picker. An empty result releases it.
+    setLinkMatches(null)
+    if (!linkQuery) return
     let cancelled = false
+    let operation: DockOperation | null = null
     const timer = window.setTimeout(async () => {
-      const operation = captureDockOperation(undefined, false, linkScope)
-      if (!operation) return
+      operation = captureDockOperation(undefined, false, linkScope)
+      let results: WikilinkCandidate[] = []
       try {
+        if (!operation) return
         const snapshot = await operation.ready
-        const matches = await searchNotesByTitle(linkQuery, 20, dockRequestOptions(snapshot))
-        if (!cancelled && operation.isCurrent()) setLinkMatches(matches)
+        const matches = await lookupWikilinkTitles(linkQuery, term =>
+          searchNotesByTitle(term, 20, dockRequestOptions(snapshot))
+        )
+        if (operation.isCurrent()) results = matches
       } catch {
         // Suggestions are optional; typing goes on without them.
-      } finally { operation.release() }
+      } finally {
+        operation?.release()
+        if (!cancelled) setLinkMatches(results)
+      }
     }, 200)
-    return () => { cancelled = true; window.clearTimeout(timer) }
-  }, [captureDockOperation, linkQuery, linkScope])
-  const linkSuggestions = (activeLink
-    ? (linkQuery ? linkMatches : notesList.map(({ note }) => ({ id: String(note.id), title: String(note.title || "") })))
-    : []
-  ).filter((candidate) => candidate.title && candidate.id !== String(activeNote?.id) &&
-    candidate.title.toLowerCase().includes(linkQuery.toLowerCase())).slice(0, 8)
-  const linkTitleCounts = new Map<string, number>()
-  for (const candidate of linkSuggestions) {
-    const key = candidate.title.toLowerCase()
-    linkTitleCounts.set(key, (linkTitleCounts.get(key) || 0) + 1)
-  }
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+      operation?.release()
+    }
+  }, [captureDockOperation, linkKey, linkQuery, linkScope])
+  const linkPending = linkQuery ? linkMatches === null : loadingList
+  const linkSuggestions = activeLink ? getWikilinkSuggestions(
+    linkQuery ? linkMatches ?? [] : notesList.map(({ note }) => ({ id: String(note.id), title: String(note.title || "") })),
+    linkQuery,
+    activeNote?.id == null ? null : String(activeNote.id)
+  ) : []
+  const [linkIndex, setLinkIndex] = useSuggestionSelection(
+    linkSuggestions, activeLink ? linkKey : null, { loading: linkPending }
+  )
   const linkCombobox = useComposerCombobox({
     open: linkSuggestions.length > 0,
     count: linkSuggestions.length,
@@ -946,9 +990,7 @@ export const NotesDockPanel: React.FC = () => {
   })
   const applyDockLink = (candidate: WikilinkCandidate) => {
     if (!activeNote || !activeLink) return
-    // A title shared by several notes is ambiguous, so link the picked note by id.
-    const ambiguous = (linkTitleCounts.get(candidate.title.toLowerCase()) || 0) > 1
-    const next = insertWikilinkAtCursor(activeNote.content, activeLink, candidate.title, ambiguous ? candidate.id : null)
+    const next = insertWikilinkAtCursor(activeNote.content, activeLink, candidate.title, candidate.ambiguous ? candidate.id : null)
     updateNote(activeNote.localId, { content: next.content })
     setEditorCursor(next.cursor)
     window.requestAnimationFrame(() => {
@@ -957,20 +999,17 @@ export const NotesDockPanel: React.FC = () => {
     })
   }
   const handleContentKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    const count = linkSuggestions.length
-    if (count === 0 || event.nativeEvent.isComposing) return
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault()
-      setLinkIndex((index) => (index + (event.key === "ArrowDown" ? 1 : count - 1)) % count)
-    } else if (event.key === "Enter" || event.key === "Tab") {
-      event.preventDefault()
-      applyDockLink(linkSuggestions[Math.min(linkIndex, count - 1)])
-    } else if (event.key === "Escape") {
-      // Close the suggestions, not the dock.
-      event.preventDefault()
-      event.stopPropagation()
-      setDismissedLinkKey(linkKey)
-    }
+    if (!activeLink || (!linkSuggestions.length && !linkPending) || event.defaultPrevented || isComposerComposing(event)) return
+    handleSuggestionKey(event, {
+      items: linkSuggestions,
+      activeIndex: linkIndex,
+      setActiveIndex: setLinkIndex,
+      select: applyDockLink,
+      dismiss: () => {
+        event.stopPropagation()
+        setDismissedLinkKey(linkKey)
+      }
+    })
   }
   const trackContentCursor = (event: React.SyntheticEvent<HTMLTextAreaElement>) =>
     setEditorCursor(event.currentTarget.selectionStart)
@@ -1106,7 +1145,7 @@ export const NotesDockPanel: React.FC = () => {
       role="dialog"
       aria-label={t("option:notesDock.title", "Quick note")}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && !unsavedModalOpen) {
+        if (event.key === "Escape" && !unsavedModalOpen && !event.defaultPrevented && !isComposerComposing(event) && !hasSuggestionModifier(event)) {
           event.stopPropagation()
           handleRequestClose()
         }
@@ -1282,7 +1321,7 @@ export const NotesDockPanel: React.FC = () => {
                             <p className="truncate text-xs font-medium text-text">
                               {note.title || t("option:notesSearch.untitledNote", "Untitled note")}
                             </p>
-                            <p className="line-clamp-2 text-[11px] text-text-subtle">
+                            <p className="line-clamp-2 text-caption text-text-subtle">
                               {archivePreviews.get(note) || t("option:notesDock.empty", "No content")}
                             </p>
                             {note.keywords && note.keywords.length > 0 && (
@@ -1405,7 +1444,7 @@ export const NotesDockPanel: React.FC = () => {
               <div
                 role="alert"
                 aria-label={t("option:notesSearch.saveStatusAriaLabel", "Note save status")}
-                className="mt-2 flex flex-wrap items-center gap-2 rounded border border-danger/50 bg-danger/10 px-2 py-1 text-[11px] text-danger"
+                className="mt-2 flex flex-wrap items-center gap-2 rounded border border-danger/50 bg-danger/10 px-2 py-1 text-caption text-danger"
               >
                 <span className="min-w-0 flex-1">
                   {t(
@@ -1497,7 +1536,6 @@ export const NotesDockPanel: React.FC = () => {
                 open={linkSuggestions.length > 0}
                 listboxId={linkCombobox.listboxId}
                 suggestions={linkSuggestions}
-                displayCounts={linkTitleCounts}
                 selectionIndex={linkIndex}
                 onApply={applyDockLink}
                 activeQuery={activeLink?.query}
@@ -1540,7 +1578,7 @@ export const NotesDockPanel: React.FC = () => {
                       type="button"
                       onClick={() => handleCloseNoteTab(note.localId)}
                       className={classNames(
-                        "rounded-full text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                        "rounded-lg text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
                         note.localId === activeNoteId && "text-primary hover:text-primary"
                       )}
                       aria-label={t("option:notesDock.closeTab", "Close note")}

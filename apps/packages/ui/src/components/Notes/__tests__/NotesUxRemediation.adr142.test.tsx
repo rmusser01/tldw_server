@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesStudioView from "../NotesStudioView"
 import NotesConflictDiffModal from "../NotesConflictDiffModal"
-import NotesInspectorRail from "../NotesInspectorRail"
+import NotesInspectorRail, { type NotesInspectorTab } from "../NotesInspectorRail"
 import NotesAttachmentsPanel from "../NotesAttachmentsPanel"
 import NotesTasksWorkspace from "../NotesTasksWorkspace"
 import {
@@ -122,7 +122,9 @@ describe("ADR-142 Notes UX Remediation", () => {
     )
 
     expect(await screen.findByText("Server Title")).toBeInTheDocument()
-    expect(screen.getByText("Server Line 2")).toBeInTheDocument()
+    expect(screen.getByText("Your title")).toHaveClass("text-label", "uppercase")
+    expect(screen.getByText("Server title")).not.toHaveClass("ant-typography")
+    expect(within(screen.getByText("Server Line 2")).getByText("2")).toHaveClass("text-caption")
     expect(screen.getByText("Local Line 2")).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("notes-conflict-diff-keep-mine"))
@@ -187,6 +189,65 @@ describe("ADR-142 Notes UX Remediation", () => {
     expect(screen.getByTestId("notes-conflict-diff-take-theirs")).toBeDisabled()
   })
 
+  function Inspector({ outline = true, tasks = true }: { outline?: boolean; tasks?: boolean }) {
+    const [selected, setSelected] = React.useState<NotesInspectorTab>("all")
+    return (
+      <NotesInspectorRail open activeTab={selected} onTabChange={setSelected} onClose={vi.fn()}
+        hasOutline={outline} hasLinks hasTasks={tasks} hasFiles={false} hasSources={false}
+        outlineContent={<span>Outline body</span>} linksContent={<span>Links body</span>}
+        tasksContent={<span>Tasks body</span>} />
+    )
+  }
+
+  it("links inspector sections locally and moves through visible tabs without intercepting shortcuts", () => {
+    render(<><Inspector /><Inspector outline={false} /></>)
+    const [first, second] = screen.getAllByRole("complementary")
+    const scope = within(first)
+    const [all, outline, links, tasks] = scope.getAllByRole("tab")
+    for (const tab of screen.getAllByRole("tab")) {
+      expect(document.getElementById(tab.id)).toBe(tab)
+      const panel = document.getElementById(tab.getAttribute("aria-controls")!)
+      expect(panel).toHaveAttribute("role", "tabpanel")
+      expect(panel?.closest("aside")).toBe(tab.closest("aside"))
+      expect(tab.tabIndex).toBe(tab.getAttribute("aria-selected") === "true" ? 0 : -1)
+    }
+    expect(scope.getAllByText("Outline body")).toHaveLength(1)
+    all.focus()
+    expect(fireEvent.keyDown(all, { key: "ArrowRight", altKey: true })).toBe(true)
+    expect(all).toHaveFocus()
+    fireEvent.keyDown(all, { key: "ArrowRight" })
+    expect(outline).toHaveFocus()
+    expect(outline.tabIndex).toBe(0)
+    expect(all.tabIndex).toBe(-1)
+    expect(scope.getByRole("tabpanel", { name: "Outline" })).toHaveTextContent("Outline body")
+    expect(scope.queryByText("Links body")).toBeNull()
+    fireEvent.keyDown(outline, { key: "End" })
+    expect(tasks).toHaveFocus()
+    fireEvent.keyDown(tasks, { key: "ArrowRight" })
+    expect(all).toHaveFocus()
+    fireEvent.keyDown(all, { key: "ArrowLeft" })
+    expect(tasks).toHaveFocus()
+    fireEvent.keyDown(tasks, { key: "ArrowLeft" })
+    expect(links).toHaveFocus()
+    fireEvent.keyDown(links, { key: "Home" })
+    expect(all).toHaveFocus()
+    expect(within(second).getByRole("tabpanel", { name: "All" })).toBeVisible()
+  })
+
+  it("retains inspector focus when a selected section disappears or the tab list collapses", () => {
+    const view = render(<Inspector />)
+    const outline = screen.getByRole("tab", { name: "Outline" })
+    outline.focus()
+    fireEvent.click(outline)
+    view.rerender(<Inspector outline={false} />)
+    expect(screen.getByRole("tab", { name: "All", selected: true })).toHaveFocus()
+    view.rerender(<Inspector outline={false} tasks={false} />)
+    expect(screen.queryByRole("tablist")).toBeNull()
+    expect(screen.queryByRole("tabpanel")).toBeNull()
+    expect(screen.getByText("Links body")).toBeVisible()
+    expect(screen.getByRole("button", { name: "Hide inspector" })).toHaveFocus()
+  })
+
   it("switches sections and collapses in NotesInspectorRail", () => {
     const onTabChange = vi.fn()
     const onClose = vi.fn()
@@ -208,6 +269,8 @@ describe("ADR-142 Notes UX Remediation", () => {
 
     expect(screen.getByTestId("outline-slot")).toBeInTheDocument()
     expect(screen.queryByTestId("links-slot")).not.toBeInTheDocument()
+    expect(screen.getByText("Inspector")).toHaveClass("text-label", "uppercase")
+    expect(screen.getByText("Inspector")).not.toHaveClass("ant-typography")
     const outlineTab = screen.getByTestId("notes-inspector-tab-outline")
     expect(outlineTab).toHaveAttribute("aria-selected", "true")
     expect(outlineTab).toHaveClass("bg-primary", "text-primary-foreground")
@@ -236,10 +299,49 @@ describe("ADR-142 Notes UX Remediation", () => {
     renderWithQuery(<NotesAttachmentsPanel noteId="n-1" isOnline />)
     const activeFilter = screen.getByTestId("notes-attachments-filter-live")
     expect(activeFilter).toHaveAttribute("aria-pressed", "true")
-    expect(activeFilter).toHaveClass("bg-primary", "text-primary-foreground")
+    expect(activeFilter).toHaveClass("bg-primary", "text-primary-foreground", "text-control")
+    expect(screen.getByText("Attachments")).toHaveClass("text-label", "uppercase")
 
     expect(await screen.findByText("diagram.png")).toBeInTheDocument()
-    expect(screen.getByTestId("notes-attachment-blob-pending")).toBeInTheDocument()
+    expect(screen.getByTestId("notes-attachment-blob-pending")).toHaveClass("text-caption")
+  })
+
+  it("announces a failed comparison and keeps both version choices disabled", async () => {
+    mockBgRequest.mockRejectedValue({ status: 412, code: "request_config_scope_changed", message: "private detail" })
+    render(
+      <NotesConflictDiffModal
+        open noteId="n-1" localTitle="Local" localContent="Unsaved"
+        onClose={vi.fn()} onKeepMine={vi.fn()} onTakeTheirs={vi.fn()}
+      />
+    )
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent("Could not load the server version for comparison. The active server or account changed.")
+    expect(alert).not.toHaveTextContent("private detail")
+    expect(screen.getByTestId("notes-conflict-diff-keep-mine")).toBeDisabled()
+    expect(screen.getByTestId("notes-conflict-diff-take-theirs")).toBeDisabled()
+  })
+
+  it.each([
+    ["Delete attachment", "Could not confirm the attachment was deleted."],
+    ["Restore", "Could not confirm the attachment was restored."],
+    ["Rename attachment", "Could not confirm the attachment was renamed."],
+    ["Load more attachments", "Could not load more attachments."]
+  ])("explains %s failures without exposing the response", async (action, summary) => {
+    mockBgRequest.mockResolvedValueOnce({
+      items: [{ attachment_id: "file-1", file_name: "diagram.png", deleted: action === "Restore", etag: "v1" }],
+      next_cursor: "next", has_more: true
+    }).mockRejectedValue({ status: 500, message: "private detail" })
+    renderWithQuery(<NotesAttachmentsPanel noteId="n-1" isOnline />)
+    fireEvent.click(await screen.findByRole("button", { name: action }))
+    if (action === "Rename attachment") {
+      fireEvent.change(screen.getByRole("textbox", { name: "Rename attachment" }), { target: { value: "figure.png" } })
+      fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    }
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent(summary)
+    expect(alert).toHaveTextContent(action === "Load more attachments" ? "Try again." : "Check Active and Deleted before trying again.")
+    expect(alert).not.toHaveTextContent("private detail")
+    if (action === "Rename attachment") expect(screen.getByRole("textbox", { name: "Rename attachment" })).toHaveValue("figure.png")
   })
 
   it("offers Undo after an attachment is deleted (R2-SAF-05)", async () => {

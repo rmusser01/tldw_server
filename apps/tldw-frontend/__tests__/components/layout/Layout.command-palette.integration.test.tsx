@@ -21,6 +21,7 @@ const messageState = vi.hoisted(() => ({
 // Keep both production layouts, nested override effects, palette hosts/renderers,
 // shortcut listeners, and help host/store real. Other shell surfaces are unrelated.
 vi.mock("antd", () => ({
+  message: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
   Drawer: () => null,
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>
 }))
@@ -193,14 +194,14 @@ for (const { name, Layout } of layouts) {
       const trigger = screen.getByRole("button", { name: "Focus before palette" })
       trigger.focus()
       fireEvent.keyDown(trigger, { key: "k", ctrlKey: true })
-      const input = await screen.findByRole("textbox", { name: "Search commands" })
+      const input = await screen.findByRole("combobox", { name: "Search commands" })
       await waitFor(() => expect(input).toHaveFocus())
       fireEvent.change(input, { target: { value: "go to settings" } })
 
       view.rerender(tree(!initiallyHidden))
       await waitFor(() => expect(Boolean(screen.queryByTestId("shell-header"))).toBe(initiallyHidden))
       expect(input.isConnected).toBe(true)
-      expect(screen.getByRole("textbox", { name: "Search commands" })).toBe(input)
+      expect(screen.getByRole("combobox", { name: "Search commands" })).toBe(input)
       expect(input).toHaveValue("go to settings")
       expect(input).toHaveFocus()
       expect(screen.getAllByRole("dialog", { name: "Search commands" })).toHaveLength(1)
@@ -238,7 +239,7 @@ for (const { name, Layout } of layouts) {
       const trigger = screen.getByRole("button", { name: "Focus before palette" })
       trigger.focus()
       fireEvent.keyDown(trigger, { key: "k", ctrlKey: true })
-      const input = await screen.findByRole("textbox", { name: "Search commands" })
+      const input = await screen.findByRole("combobox", { name: "Search commands" })
       fireEvent.change(input, { target: { value: "Switch Model" } })
       fireEvent.click(screen.getByRole("option", { name: /^Switch Model/ }))
     }
@@ -272,7 +273,7 @@ it.each(layouts)("$name keeps one current prompt command after nested header cha
   const tree = (hidden: boolean) => <MemoryRouter><Layout><Layout hideHeader={hidden}><div>Route</div></Layout></Layout></MemoryRouter>
   const view = render(tree(false))
   act(() => window.dispatchEvent(new CustomEvent("tldw:open-command-palette")))
-  const input = await screen.findByRole("textbox", { name: "Search commands" })
+  const input = await screen.findByRole("combobox", { name: "Search commands" })
   await waitFor(() => expect(input).toHaveFocus())
   fireEvent.change(input, { target: { value: "Current prompt" } })
   promptState.commands = [{ id: "prompt-current", label: "Current prompt", icon: null, action: currentAction, category: "prompt" }]
@@ -305,7 +306,7 @@ it('lets the compact debug page own one real command palette inside its hidden W
   await waitFor(() =>
     expect(screen.getAllByRole('dialog', { name: 'Search commands' })).toHaveLength(1)
   );
-  const input = screen.getByRole('textbox', { name: 'Search commands' });
+  const input = screen.getByRole('combobox', { name: 'Search commands' });
   await waitFor(() => expect(input).toHaveFocus());
   fireEvent.change(input, { target: { value: 'Toggle Sidebar' } });
   fireEvent.click(screen.getByRole('option', { name: /^Toggle Sidebar/ }));
@@ -330,9 +331,9 @@ it('keeps the Find destination focused after the real palette closes', async () 
   const trigger = screen.getByRole('button', { name: 'Compact trigger' });
   trigger.focus();
   fireEvent.keyDown(trigger, { key: 'k', ctrlKey: true });
-  const input = await screen.findByRole('textbox', { name: 'Search commands' });
+  const input = await screen.findByRole('combobox', { name: 'Search commands' });
   await waitFor(() => expect(input).toHaveFocus());
-  fireEvent.click(screen.getByRole('option', { name: /^Find conversations/ }));
+  fireEvent.click(screen.getByRole('option', { name: /^Find chats/ }));
   await waitFor(() =>
     expect(screen.queryByRole('dialog', { name: 'Search commands' })).not.toBeInTheDocument()
   );
@@ -356,7 +357,7 @@ it('cancels the old close focus return when a real palette reopens before its ti
   const trigger = screen.getByRole('button', { name: 'Compact trigger' });
   trigger.focus();
   fireEvent.keyDown(trigger, { key: 'k', ctrlKey: true });
-  const input = await screen.findByRole('textbox', { name: 'Search commands' });
+  const input = await screen.findByRole('combobox', { name: 'Search commands' });
   await waitFor(() => expect(input).toHaveFocus());
   const oldReturn = vi.spyOn(trigger, 'focus');
   vi.useFakeTimers();
@@ -368,7 +369,7 @@ it('cancels the old close focus return when a real palette reopens before its ti
     expect(screen.getByRole('dialog', { name: 'Search commands' })).toBeInTheDocument();
     act(() => vi.runOnlyPendingTimers());
     expect(oldReturn).not.toHaveBeenCalled();
-    expect(screen.getByRole('textbox', { name: 'Search commands' })).toHaveFocus();
+    expect(screen.getByRole('combobox', { name: 'Search commands' })).toHaveFocus();
   } finally {
     vi.useRealTimers();
   }

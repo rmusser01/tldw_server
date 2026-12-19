@@ -119,7 +119,7 @@
   /* Highlighted code follows the same monospace setting as inline code. */
   --font-mono: var(--font-family-mono);
   --font-size-body: 14px;
-  --font-size-message: 15px;
+  --font-size-message: 16px;
   --font-size-caption: 12px;
   --font-size-label: 11px;
   --radius-sm: 2px;
@@ -336,31 +336,31 @@ body {
   }
 
   .timeline-toolbar {
-    @apply flex items-center justify-between gap-4 border-b border-border bg-surface2 px-4 py-3 max-md:flex-wrap max-md:gap-2;
+    @apply flex flex-wrap items-center justify-between gap-2 overflow-y-auto border-b border-border bg-surface2 px-3 py-2;
+    max-height: 60%;
   }
 
   .toolbar-left {
-    @apply flex items-center;
+    @apply flex min-w-0 items-center break-words;
   }
 
   .toolbar-center {
-    @apply flex flex-1 items-center justify-center max-md:order-3 max-md:basis-full max-md:w-full;
+    @apply flex min-w-0 flex-wrap items-center justify-center gap-2;
+    flex: 1 1 28rem;
+  }
+
+  .timeline-search-fields {
+    @apply grid min-w-0 flex-1 gap-2;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+    max-width: 26rem;
+  }
+
+  .timeline-search-fields > * {
+    @apply min-w-0;
   }
 
   .toolbar-right {
-    @apply flex items-center;
-  }
-
-  .timeline-search-input {
-    @apply rounded-none;
-  }
-
-  .toolbar-center .ant-space-compact {
-    @apply max-md:!w-full;
-  }
-
-  .toolbar-center .ant-input-affix-wrapper {
-    @apply max-md:flex-1;
+    @apply flex min-w-0 items-center;
   }
 
   .panel-card {
@@ -397,7 +397,7 @@ body {
   /* Density for custom inputs */
   [data-density="compact"] .panel-input {
     padding: round(calc(var(--spacing-unit) * 1.5), 1px) round(calc(var(--spacing-unit) * 2.5), 1px);
-    font-size: 13px;
+    @apply text-control;
   }
   [data-density="comfortable"] .panel-input {
     padding: round(calc(var(--spacing-unit) * 2.5), 1px) round(calc(var(--spacing-unit) * 3.5), 1px);
@@ -420,7 +420,7 @@ body {
 
   /* ===== Button variants (custom components only) ===== */
   [data-button-style="square"]  .tldw-btn { border-radius: var(--radius-sm); }
-  [data-button-style="rounded"] .tldw-btn { border-radius: var(--radius-md); }
+  [data-button-style="rounded"] .tldw-btn { border-radius: var(--radius-lg); }
   [data-button-style="pill"]    .tldw-btn { border-radius: 9999px; }
 
   /* ===== Input variants (custom components only) ===== */
@@ -1021,13 +1021,13 @@ body {
   padding-left: 8px !important;
   padding-right: 8px !important;
   line-height: 1.25 !important;
-  font-size: 12px !important;
+  font-size: var(--font-size-caption) !important;
 }
 
 .menu-density-compact .ant-dropdown-menu-item-group-title {
   padding: 6px 8px 4px 8px !important;
   line-height: 1.25 !important;
-  font-size: 11px !important;
+  font-size: var(--font-size-caption) !important;
 }
 
 .menu-density-comfortable .ant-dropdown-menu-item,
@@ -1037,13 +1037,13 @@ body {
   padding-left: 12px !important;
   padding-right: 12px !important;
   line-height: 1.4 !important;
-  font-size: 14px !important;
+  font-size: var(--font-size-body) !important;
 }
 
 .menu-density-comfortable .ant-dropdown-menu-item-group-title {
   padding: 8px 12px 6px 12px !important;
   line-height: 1.35 !important;
-  font-size: 12px !important;
+  font-size: var(--font-size-caption) !important;
 }
 
 @keyframes gradient-border {
@@ -1613,6 +1613,12 @@ a[href]:focus-visible:not([class*="focus:"]):not([class*="focus-visible:"]) {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  /* Even a brief transition on inset coordinates skews popup measurement. */
+  .ant-dropdown,
+  .ant-select-dropdown {
+    transition: none !important;
   }
 }
 

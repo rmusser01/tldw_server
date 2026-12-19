@@ -6,6 +6,7 @@ import {
   buildWikilinkNoteHref,
   collectWikilinkTargets,
   getActiveWikilinkQuery,
+  getWikilinkSuggestions,
   insertWikilinkAtCursor,
   parseWikilinkHref,
   parseWikilinkResolutions,
@@ -18,6 +19,24 @@ const TARGET_ID = "22222222-2222-4222-8222-222222222222"
 const OTHER_ID = "33333333-3333-4333-8333-333333333333"
 
 describe("notes wikilink utilities", () => {
+  it.each(["source", "title"] as const)("keeps exact normalized titles above partial matches in %s order", order => {
+    const partials = Array.from({ length: 8 }, (_, i) => ({ id: String(i), title: `Reading list ${i}` }))
+    const exact = { id: TARGET_ID, title: "Reading   list" }
+    const options = getWikilinkSuggestions([...partials, exact], "reading list", null, order)
+    expect(options).toHaveLength(8)
+    expect(options[0]).toEqual({ ...exact, ambiguous: false })
+    expect(options.slice(1).map(item => item.id)).toEqual(partials.slice(0, 7).map(item => item.id))
+  })
+
+  it("counts the open note as a title collision but never suggests it", () => {
+    const target = { id: TARGET_ID, title: "Reading list" }
+    const current = { id: OTHER_ID, title: "Reading  List" }
+    expect(getWikilinkSuggestions([current, target], "reading list", OTHER_ID))
+      .toEqual([{ ...target, ambiguous: true }])
+    expect(getWikilinkSuggestions([target, target], "reading", null))
+      .toEqual([{ ...target, ambiguous: false }])
+  })
+
   it("tokenizes wikilinks with positions", () => {
     const content = "See [[Alpha Note]] and [[Beta Note]]."
     const tokens = tokenizeWikilinks(content)

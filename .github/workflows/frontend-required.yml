@@ -758,6 +758,11 @@ jobs:
         working-directory: apps/tldw-frontend
         run: bun run lint
 
+      - name: Check Chat and Notes Tailwind color output
+        if: inputs.tldw_frontend_changed == 'true'
+        working-directory: apps/packages/ui
+        run: bunx vitest run chat-notes-color-classes.guard.test.ts
+
       - name: Run WebUI typecheck
         if: inputs.tldw_frontend_changed == 'true'
         working-directory: apps/tldw-frontend

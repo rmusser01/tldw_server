@@ -416,7 +416,7 @@ export const PlaygroundImageGenModal: React.FC<PlaygroundImageGenModalProps> =
                   type="button"
                   disabled={busy}
                   onClick={onRetryReferenceImages}
-                  className="min-h-11 rounded px-2 underline focus-visible:outline focus-visible:outline-2 disabled:opacity-60"
+                  className="min-h-11 rounded-lg px-2 underline focus-visible:outline focus-visible:outline-2 disabled:opacity-60"
                 >
                   {t("common:retry", "Retry")}
                 </button>

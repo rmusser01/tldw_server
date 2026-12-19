@@ -9,7 +9,7 @@ export const PlaygroundSettings = () => {
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="flex items-center justify-center w-8 h-8 rounded-full transition-colors duration-200 focus:outline-none"
+          className="flex items-center justify-center w-8 h-8 rounded-lg transition-colors duration-200 focus:outline-none"
           aria-label="Chat settings"
           title="Chat settings">
           <svg

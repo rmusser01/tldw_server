@@ -60,7 +60,7 @@ export const VoiceChatIndicator: React.FC<VoiceChatIndicatorProps> = ({
       <button
         type="button"
         onClick={onStop}
-        className="ml-2 rounded-full p-1 hover:bg-surface2 transition"
+        className="ml-2 rounded-lg p-1 hover:bg-surface2 transition"
         aria-label={t("playground:voiceChat.stop", "Stop voice chat")}
         title={t("playground:voiceChat.stop", "Stop voice chat") as string}
       >

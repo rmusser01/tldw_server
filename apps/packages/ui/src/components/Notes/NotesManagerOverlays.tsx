@@ -1,6 +1,7 @@
 import { flushSync } from "react-dom"
 import React from "react"
-import { Button, Checkbox, Input, Modal, Select, Typography } from "antd"
+import { MetaText } from "@/components/Common/MetaText"
+import { Button, Checkbox, Input, Modal, Select } from "antd"
 import type { TFunction } from "i18next"
 
 import KeywordPickerModal from "@/components/Notes/KeywordPickerModal"
@@ -172,16 +173,15 @@ const NotesManagerOverlays: React.FC<NotesManagerOverlaysProps> = ({
           className="space-y-3"
           data-testid="notes-assist-keyword-suggestions-modal"
         >
-          <Typography.Text
-            type="secondary"
-            className="block text-xs text-text-muted"
+          <MetaText
+            className="block"
             data-testid="notes-assist-keyword-source"
           >
             {t("option:notesSearch.assistKeywordsSource", {
               defaultValue:
                 "Based on word frequency in this note. Tags you already use are ticked; tick any others you want to add.",
             })}
-          </Typography.Text>
+          </MetaText>
           <div className="flex items-center gap-2">
             <Button
               size="small"
@@ -268,14 +268,11 @@ const NotesManagerOverlays: React.FC<NotesManagerOverlaysProps> = ({
         ]}
       >
         <div className="space-y-3" data-testid="notes-keyword-manager-modal">
-          <Typography.Text
-            type="secondary"
-            className="block text-xs text-text-muted"
-          >
+          <MetaText className="block">
             {t("option:notesSearch.keywordManagerHelp", {
               defaultValue: "Rename, merge, or delete tags from one place.",
             })}
-          </Typography.Text>
+          </MetaText>
           <Input
             allowClear
             value={kw.keywordManagerQuery}
@@ -287,17 +284,17 @@ const NotesManagerOverlays: React.FC<NotesManagerOverlaysProps> = ({
           />
           <div className="max-h-80 overflow-auto rounded-lg border border-border bg-surface2 p-2">
             {kw.keywordManagerLoading ? (
-              <Typography.Text type="secondary" className="text-xs text-text-muted">
+              <MetaText>
                 {t("option:notesSearch.keywordManagerLoading", {
                   defaultValue: "Loading tags...",
                 })}
-              </Typography.Text>
+              </MetaText>
             ) : kw.keywordManagerVisibleItems.length === 0 ? (
-              <Typography.Text type="secondary" className="text-xs text-text-muted">
+              <MetaText>
                 {t("option:notesSearch.keywordManagerEmpty", {
                   defaultValue: "No tags found.",
                 })}
-              </Typography.Text>
+              </MetaText>
             ) : (
               <div className="space-y-2">
                 {kw.keywordManagerVisibleItems.map((item) => (
@@ -390,14 +387,11 @@ const NotesManagerOverlays: React.FC<NotesManagerOverlaysProps> = ({
         })}
       >
         <div className="space-y-2">
-          <Typography.Text
-            type="secondary"
-            className="block text-xs text-text-muted"
-          >
+          <MetaText className="block">
             {t("option:notesSearch.keywordManagerRenameHelp", {
               defaultValue: "Choose a new name for this tag.",
             })}
-          </Typography.Text>
+          </MetaText>
           <Input
             autoFocus
             value={kw.keywordRenameDraft?.nextKeyword ?? ""}
@@ -435,25 +429,21 @@ const NotesManagerOverlays: React.FC<NotesManagerOverlaysProps> = ({
         })}
       >
         <div className="space-y-2">
-          <Typography.Text
-            type="secondary"
-            className="block text-xs text-text-muted"
-          >
+          <MetaText className="block">
             {t("option:notesSearch.keywordManagerMergeHelp", {
               defaultValue:
                 "Move all links from the source tag to the selected target tag.",
             })}
-          </Typography.Text>
-          <Typography.Text
-            type="danger"
-            className="block text-xs"
+          </MetaText>
+          <span
+            className="block text-caption text-danger"
             data-testid="notes-keyword-merge-warning"
           >
             {t("option:notesSearch.keywordManagerMergeWarning", {
               defaultValue:
                 "This will permanently combine these tags. The source tag will be deleted. This cannot be undone.",
             })}
-          </Typography.Text>
+          </span>
           <div className="text-xs text-text-muted">
             {t("option:notesSearch.keywordManagerMergeSourceLabel", {
               defaultValue: "Source",
@@ -510,15 +500,12 @@ const NotesManagerOverlays: React.FC<NotesManagerOverlaysProps> = ({
         })}
       >
         <div className="space-y-3" data-testid="notes-import-modal">
-          <Typography.Text
-            type="secondary"
-            className="block text-xs text-text-muted"
-          >
+          <MetaText className="block">
             {t("option:notesSearch.importModalHelp", {
               defaultValue:
                 "Upload JSON exports, Markdown (.md/.markdown), or plain text (.txt) files. Choose how to handle imported IDs that already exist.",
             })}
-          </Typography.Text>
+          </MetaText>
           <div className="space-y-1">
             <label
               htmlFor="notes-import-strategy"
@@ -530,7 +517,7 @@ const NotesManagerOverlays: React.FC<NotesManagerOverlaysProps> = ({
             </label>
             <select
               id="notes-import-strategy"
-              className="w-full rounded-md border border-border bg-surface px-2 py-1.5 text-sm text-text"
+              className="w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-sm text-text"
               value={imp.importDuplicateStrategy}
               onChange={(event) =>
                 imp.setImportDuplicateStrategy(
@@ -556,15 +543,14 @@ const NotesManagerOverlays: React.FC<NotesManagerOverlaysProps> = ({
               </option>
             </select>
             {imp.importDuplicateStrategy === 'overwrite' && (
-              <Typography.Text
-                type="danger"
-                className="block mt-1 text-xs"
+              <span
+                className="block mt-1 text-caption text-danger"
                 data-testid="notes-import-overwrite-warning"
               >
                 {t("option:notesSearch.importOverwriteWarning", {
                   defaultValue: "Warning: Existing notes with matching IDs will be permanently replaced. This cannot be undone.",
                 })}
-              </Typography.Text>
+              </span>
             )}
           </div>
           <div

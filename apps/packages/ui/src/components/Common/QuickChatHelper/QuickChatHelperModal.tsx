@@ -8,7 +8,7 @@ import { useQuickChat } from "@/hooks/useQuickChat"
 import { usePromptLocalAuthority } from "@/hooks/usePromptLocalAuthority"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { useQuickChatStore } from "@/store/quick-chat"
-import { QuickChatMessage } from "./QuickChatMessage"
+import { QuickChatTranscript } from "./QuickChatTranscript"
 import { QuickChatInput } from "./QuickChatInput"
 import { browser } from "wxt/browser"
 import { useConnectionPhase, useIsConnected } from "@/hooks/useConnectionState"
@@ -19,7 +19,6 @@ import { buildQuickChatPopoutState } from "./popout-state"
 import { useLocation, useNavigate } from "react-router-dom"
 import { useStartTutorial } from "@/hooks/useStartTutorial"
 import { getTutorialHelpPath } from "@/tutorials/help-path"
-import { smoothScrollBehavior } from "@/utils/reduced-motion"
 
 const EMPTY_POP_OUT_TOOLTIP_STYLES = {
   root: { maxWidth: "200px" }
@@ -35,7 +34,6 @@ export const QuickChatHelperModal: React.FC<Props> = ({ open, onClose, getTutori
   const { t } = useTranslation(["option", "common"])
   const navigate = useNavigate()
   const location = useLocation()
-  const messagesEndRef = useRef<HTMLDivElement>(null)
   const { assistantMode, setAssistantMode } = useQuickChatStore()
   const startTutorial = useStartTutorial()
   const owner = usePromptLocalAuthority()
@@ -75,14 +73,6 @@ export const QuickChatHelperModal: React.FC<Props> = ({ open, onClose, getTutori
     return document.getElementById("tldw-portal-root") || document.body
   }, [])
 
-  // Scroll to bottom when messages change or streaming completes
-  useEffect(() => {
-    if (!messagesEndRef.current || messages.length === 0) {
-      return
-    }
-    messagesEndRef.current.scrollIntoView({ behavior: smoothScrollBehavior() })
-  }, [messages, isStreaming])
-
   const handlePopOut = useCallback(() => {
     // Serialize current state to sessionStorage
     const ownerId = popoutOwnerRef.current
@@ -113,12 +103,12 @@ export const QuickChatHelperModal: React.FC<Props> = ({ open, onClose, getTutori
   const title = t("option:quickChatHelper.title", "Quick Chat Helper")
   const emptyState = t(
     "option:quickChatHelper.emptyState",
-    "Start a quick side chat to keep your main thread clean."
+    "Ask a question here without adding it to your main chat."
   )
   const popOutLabel = t("option:quickChatHelper.popOutButton", "Pop out")
   const popOutDisabledTooltip = t(
     "option:quickChatHelper.popOutDisabled",
-    "Pop-out is disabled when there are no messages. Start a conversation first."
+    "Pop-out is disabled when there are no messages. Start a chat first."
   )
   const popoutAccountHint = t("option:quickChatHelper.popOutAccountUnavailable", "Reconnect to your account before opening a pop-out.")
   const connectionLabel = isConnectionReady
@@ -251,7 +241,7 @@ export const QuickChatHelperModal: React.FC<Props> = ({ open, onClose, getTutori
           <span
             role="status"
             aria-live="polite"
-            className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-medium ${connectionBadgeClass}`}
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-caption font-medium ${connectionBadgeClass}`}
           >
             <span className={`h-1.5 w-1.5 rounded-full ${connectionDotClass}`} />
             <span>{connectionLabel}</span>
@@ -291,49 +281,34 @@ export const QuickChatHelperModal: React.FC<Props> = ({ open, onClose, getTutori
             />
           </div>
         ) : (
-          <div
+          <QuickChatTranscript
             className="flex-1 overflow-y-auto px-1 py-2"
-            role="log"
-            aria-live="polite"
-            aria-label={t("common:chatMessages", "Chat messages")}>
-            {messages.length === 0 ? (
-              <div
-                id="quick-chat-description"
-                className="flex flex-col items-center justify-center h-full text-text-subtle text-center px-4">
-                <p className="text-sm">
-                  {docsModeActive
-                    ? t(
-                        "option:quickChatHelper.docsEmptyState",
-                        "Ask what you want to achieve and I will search indexed docs to suggest tools and steps."
-                      )
-                    : emptyState}
-                </p>
-                {!hasModel && !docsModeActive && (
-                  <div className="mt-3 flex items-center gap-2 text-warn text-xs">
-                    <AlertCircle className="h-4 w-4" />
-                    <span>
-                      {t(
-                        "option:quickChatHelper.noModelWarning",
-                        "Select a model in the main chat or choose one here."
-                      )}
-                    </span>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <>
-                {messages.map((message, index) => (
-                  <QuickChatMessage
-                    key={message.id}
-                    message={message}
-                    isStreaming={isStreaming}
-                    isLast={index === messages.length - 1}
-                  />
-                ))}
-                <div ref={messagesEndRef} />
-              </>
-            )}
-          </div>
+            messages={messages}
+            isStreaming={isStreaming}>
+            <div
+              id="quick-chat-description"
+              className="flex flex-col items-center justify-center h-full text-text-subtle text-center px-4">
+              <p className="text-sm">
+                {docsModeActive
+                  ? t(
+                      "option:quickChatHelper.docsEmptyState",
+                      "Ask what you want to achieve and I will search indexed docs to suggest tools and steps."
+                    )
+                  : emptyState}
+              </p>
+              {!hasModel && !docsModeActive && (
+                <div className="mt-3 flex items-center gap-2 text-warn text-xs">
+                  <AlertCircle className="h-4 w-4" />
+                  <span>
+                    {t(
+                      "option:quickChatHelper.noModelWarning",
+                      "Select a model in the main chat or choose one here."
+                    )}
+                  </span>
+                </div>
+              )}
+            </div>
+          </QuickChatTranscript>
         )}
 
         {/* Input area */}

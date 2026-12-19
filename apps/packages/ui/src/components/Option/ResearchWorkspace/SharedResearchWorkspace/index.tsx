@@ -1,6 +1,7 @@
 import React from "react"
 import { Link } from "react-router-dom"
 import { useTranslation } from "react-i18next"
+import { ChatTranscriptNavigation } from "@/components/Common/ChatTranscriptNavigation"
 import { useMobile } from "@/hooks/useMediaQuery"
 import { SharedWorkspaceChatPane } from "./SharedWorkspaceChatPane"
 import { SharedWorkspaceHeader } from "./SharedWorkspaceHeader"
@@ -41,10 +42,10 @@ const SharedWorkspaceUnavailable: React.FC<UnavailableProps> = ({
             "This shared workspace isn't available."
           )}
         </h1>
-        {detail ? <p className="text-sm text-text-muted">{detail}</p> : null}
+        {detail ? <p className="text-body text-text-muted">{detail}</p> : null}
         <Link
           to="/shared"
-          className="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-primary outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
+          className="inline-flex min-h-11 items-center rounded-lg px-3 text-body font-medium text-primary outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
         >
           {t(
             "sharedWorkspace.returnToShared",
@@ -106,7 +107,7 @@ const LoadedSharedWorkspace: React.FC<{ shareId: number }> = ({ shareId }) => {
         className="flex h-full min-h-0 w-full flex-1 items-center justify-center bg-bg p-6 text-text"
         aria-live="polite"
       >
-        <h1 className="text-lg font-semibold">
+        <h1 className="text-xl font-semibold">
           {t("sharedWorkspace.loading", "Loading shared workspace")}
         </h1>
       </section>
@@ -161,7 +162,7 @@ const LoadedSharedWorkspace: React.FC<{ shareId: number }> = ({ shareId }) => {
               "sharedWorkspace.panesLabel",
               "Shared workspace panes"
             )}
-            className="grid h-11 shrink-0 grid-cols-2 border-b border-border bg-surface px-2"
+            className="grid min-h-11 shrink-0 grid-cols-2 border-b border-border bg-surface px-2"
           >
             {(["sources", "chat"] as const).map((pane) => (
               <button
@@ -180,7 +181,7 @@ const LoadedSharedWorkspace: React.FC<{ shareId: number }> = ({ shareId }) => {
                   event.preventDefault()
                   activateMobilePane(pane === "sources" ? "chat" : "sources", true)
                 }}
-                className="h-11 border-b-2 border-transparent px-3 text-sm font-medium capitalize outline-none aria-selected:border-primary aria-selected:text-primary focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
+                className="min-h-11 [overflow-wrap:anywhere] border-b-2 border-transparent px-3 text-body font-medium capitalize outline-none aria-selected:border-primary aria-selected:text-primary focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
               >
                 {pane === "sources"
                   ? t("sharedWorkspace.sources", "Sources")
@@ -202,18 +203,20 @@ const LoadedSharedWorkspace: React.FC<{ shareId: number }> = ({ shareId }) => {
             role="tabpanel"
             aria-labelledby="shared-workspace-chat-tab"
             hidden={activePane !== "chat"}
-            className="min-h-0 min-w-0 flex-1 overflow-hidden"
+            className="relative min-h-0 min-w-0 flex-1 overflow-hidden"
           >
-            {chatPane}
+            <ChatTranscriptNavigation>{chatPane}</ChatTranscriptNavigation>
           </section>
         </div>
       ) : (
         <div
           data-testid="shared-workspace-desktop-grid"
-          className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(18rem,0.72fr)_minmax(0,1.28fr)] overflow-hidden"
+          className="relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(18rem,0.72fr)_minmax(0,1.28fr)] overflow-hidden"
         >
-          {sourcesPane}
-          {chatPane}
+          <ChatTranscriptNavigation>
+            {sourcesPane}
+            {chatPane}
+          </ChatTranscriptNavigation>
         </div>
       )}
 

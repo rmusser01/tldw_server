@@ -1,4 +1,5 @@
 import React from "react"
+import userEvent from "@testing-library/user-event"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -316,6 +317,53 @@ describe("NotesManagerPage stage 23 responsive mobile layout", () => {
     const grid = await screen.findByTestId("notes-split-grid")
     expect(grid.className.split(/\s+/)).not.toContain("h-full")
     expect(grid.className).toContain("lg:h-full")
+  })
+
+  it.each([760, 1440])("skips to the inspector and resumes writing at %ipx without changing the note address", async (width) => {
+    setViewportWidth(width)
+    localStorage.setItem("notes-inspector-open", "false")
+    const user = userEvent.setup()
+    renderPage()
+    const editor = await screen.findByRole("textbox", { name: "Note content" })
+    expect(screen.queryByRole("link", { name: "Skip to note inspector" })).toBeNull()
+    fireEvent.change(editor, {
+      target: { value: Array.from({ length: 24 }, (_, index) => "## Section " + index).join("\n\n") }
+    })
+    const toggle = await screen.findByTestId("notes-inspector-toggle")
+    const address = location.href
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    expect(toggle).not.toHaveAttribute("aria-controls")
+    toggle.focus()
+    await user.keyboard("{Enter}")
+    const rail = await screen.findByTestId("notes-inspector-rail")
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    expect(toggle).toHaveAttribute("aria-controls", rail.id)
+    await user.tab()
+    const skip = screen.getByRole("link", { name: "Skip to note inspector" })
+    expect(skip).toHaveFocus()
+    expect(skip).toHaveAttribute("href", "#" + rail.id)
+    await user.keyboard("{Enter}")
+    expect(rail).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole("link", { name: "Back to editor" })).toHaveFocus()
+    await user.keyboard("{Enter}")
+    expect(editor).toHaveFocus()
+    expect(location.href).toBe(address)
+    expect(rail).toBeInTheDocument()
+    if (width === 760) {
+      await user.click(screen.getByRole("button", { name: "More actions" }))
+      await user.click(await screen.findByRole("menuitem", { name: "Preview" }))
+    } else {
+      await user.click(screen.getByRole("button", { name: "Preview" }))
+    }
+    await user.click(screen.getByRole("link", { name: "Back to editor" }))
+    expect(screen.getByTestId("notes-editor-region")).toHaveFocus()
+    expect(location.href).toBe(address)
+    await user.click(screen.getByTestId("notes-inspector-close"))
+    expect(toggle).toHaveFocus()
+    expect(toggle).not.toHaveAttribute("aria-controls")
+    expect(skip).not.toBeInTheDocument()
+    expect(rail).not.toBeInTheDocument()
   })
 
   it("keeps a long narrow note and its outline in separate scroll areas", async () => {

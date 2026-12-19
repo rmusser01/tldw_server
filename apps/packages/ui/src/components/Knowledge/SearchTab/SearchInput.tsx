@@ -93,7 +93,7 @@ export const SearchInput: React.FC<SearchInputProps> = ({
         </Checkbox>
 
         {error && (
-          <span className="text-xs text-error" role="alert">
+          <span className="text-xs text-danger" role="alert">
             {error}
           </span>
         )}

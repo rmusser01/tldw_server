@@ -91,9 +91,9 @@ for (const surface of ["web", "extension"]) {
           await expect(input).toBeEditable({ timeout: 75000 })
         }
         const frame = page.getByTestId("persona-visual-frame")
-        const settings = page.getByText("Buddy reactions", { exact: true })
+        const settings = page.getByText("Avatar reactions", { exact: true })
         const unlink = page.getByRole("button", {
-          name: "Unlink Persona",
+          name: "Unlink artwork",
           exact: true
         })
         if (!control) {
@@ -101,13 +101,13 @@ for (const surface of ["web", "extension"]) {
             await expect(frame).toHaveAttribute("data-visual-state", "idle")
           await settings.click()
           if (shell) {
-            await page.getByLabel("Persona artwork").selectOption("owl")
+            await page.getByLabel("Character artwork").selectOption("owl")
             await page
-              .getByRole("button", { name: "Link Persona", exact: true })
+              .getByRole("button", { name: "Link artwork", exact: true })
               .click()
             await expect(unlink).toBeVisible()
           } else {
-            await expect(page.getByLabel("Persona artwork")).toHaveCount(0)
+            await expect(page.getByLabel("Character artwork")).toHaveCount(0)
           }
         }
         await expect(frame.first()).toHaveAttribute("data-visual-state", "idle")

@@ -1,6 +1,6 @@
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, renderHook } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { useNotesListManagement } from "../useNotesListManagement"
 
@@ -32,16 +32,14 @@ vi.mock("@/services/settings/registry", async (importOriginal) => {
   return { ...actual, getSetting: mocks.getSetting, setSetting: mocks.setSetting }
 })
 
-const wrapper = ({ children }: { children: React.ReactNode }) => (
-  <QueryClientProvider
-    client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    {children}
-  </QueryClientProvider>
-)
+const QueryWrapper = ({ children }: { children: React.ReactNode }) => {
+  const [client] = React.useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>
+}
 
 const renderList = (keywordTokens: string[], notebookKeywordTokens: string[]) =>
   renderHook(
-    () =>
+    (picked: string[]) =>
       useNotesListManagement({
         isOnline: true,
         message: mocks.message as any,
@@ -49,11 +47,11 @@ const renderList = (keywordTokens: string[], notebookKeywordTokens: string[]) =>
         queryClient: new QueryClient(),
         t: (key: string, options?: { defaultValue?: string; tags?: string }) =>
           options?.defaultValue ? options.defaultValue.replace("{{tags}}", options.tags ?? "") : key,
-        keywordTokens,
+        keywordTokens: picked,
         setKeywordTokens: mocks.setKeywordTokens,
         notebookKeywordTokens
       }),
-    { wrapper }
+    { wrapper: QueryWrapper, initialProps: keywordTokens }
   )
 
 const lastSearch = (): URLSearchParams => {
@@ -70,6 +68,28 @@ describe("useNotesListManagement saved filters (decision 19)", () => {
     mocks.getSetting.mockResolvedValue(null)
     mocks.setSetting.mockResolvedValue(undefined)
     mocks.bgRequest.mockResolvedValue({ items: [], total: 0, pagination: { total: 0 } })
+  })
+
+  it("reloads after removing a picked tag that also satisfied Any through a saved filter", async () => {
+    const { result, rerender } = renderList(["Work", "red", "blue"], ["work"])
+    act(() => result.current.setTagMatch("any"))
+    await waitFor(() => expect(lastSearch().getAll("tokens")).toEqual(["work"]))
+    rerender(["red", "blue"])
+    await waitFor(() => expect(lastSearch().getAll("tokens")).toEqual(["red", "blue"]))
+    expect(lastSearch().get("tokens_match")).toBe("any")
+    expect(lastSearch().getAll("required_tokens")).toEqual(["work"])
+  })
+
+  it("drops all-matching selection when the tag union stays the same but Any changes", async () => {
+    mocks.bgRequest.mockResolvedValue({ items: [{ id: 1, title: "Work" }], total: 1 })
+    const { result, rerender } = renderList(["work", "blue"], ["work"])
+    act(() => result.current.setTagMatch("any"))
+    await waitFor(() => expect(result.current.rawNotes).toHaveLength(1))
+    await act(async () => result.current.bulkSelectionControls.onSelectAllMatching())
+    await waitFor(() => expect(result.current.bulkSelectionControls.matching?.count).toBe(1))
+    rerender(["blue"])
+    expect(result.current.bulkSelectionControls.matching).toBeNull()
+    expect(result.current.selectedBulkNotes).toHaveLength(0)
   })
 
   it("matches every tag of a saved filter even when the toggle says any", async () => {

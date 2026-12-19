@@ -6,6 +6,8 @@
  * `limit` (default 100, max 1000) and `offset`, ignores unknown params such as
  * page/results_per_page, and reports the library size as `pagination.total`.
  */
+import { createInstance } from "i18next";
+import option from "@/assets/locale/en/option.json";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useNotesExport, type UseNotesExportDeps } from "../useNotesExport";
@@ -75,6 +77,9 @@ const installServer = (notes: ServerNote[], options: ServeOptions = {}) => {
 const exportedJson = async () =>
   JSON.parse(await exportedBlobs[0].text()) as Array<{ id: number }>;
 
+const i18n = createInstance();
+void i18n.init({ lng: "en", resources: { en: { option } }, initAsync: false });
+
 const deps = (overrides: Partial<UseNotesExportDeps> = {}): UseNotesExportDeps => ({
   message: {
     info: vi.fn(),
@@ -83,7 +88,7 @@ const deps = (overrides: Partial<UseNotesExportDeps> = {}): UseNotesExportDeps =
     error: vi.fn(),
   } as unknown as UseNotesExportDeps["message"],
   confirmDanger: vi.fn(async () => true),
-  t: (key) => key,
+  t: (key, opts) => String(i18n.t(key, opts)),
   listMode: "active",
   query: "",
   effectiveKeywordTokens: [],
@@ -149,22 +154,64 @@ describe("useNotesExport paging (NL-02)", () => {
     expect(options.message.error).not.toHaveBeenCalled();
   });
 
-  it("downloads the collected notes when a later request fails", async () => {
-    vi.mocked(bgRequest)
-      .mockImplementationOnce(async ({ path }) => serveNotesList(String(path), makeNotes(250)))
-      .mockRejectedValueOnce(new Error("Failed to fetch"));
-    const options = deps({ total: 250 });
+  it.each(["exportAll", "exportAllCSV", "exportAllJSON"] as const)(
+    "announces the partial file and recovery only once for %s", async (action) => {
+      vi.mocked(bgRequest)
+        .mockImplementationOnce(async ({ path }) => serveNotesList(String(path), makeNotes(250)))
+        .mockRejectedValueOnce(new Error("request_config_scope_changed"));
+      const options = deps({ total: 250 });
+      const { result } = renderHook(() => useNotesExport(options));
+      await act(async () => { await result.current[action](); });
+
+      expect(exportedBlobs).toHaveLength(1);
+      if (action === "exportAllJSON") expect(await exportedJson()).toHaveLength(100);
+      else expect(await exportedBlobs[0].text()).toContain("Body 100");
+      expect(options.message.warning).toHaveBeenCalledExactlyOnceWith(
+        "Exported 100 of 250 matching notes. The active server or account changed. Reopen the page and try again.",
+      );
+      expect(options.message.success).not.toHaveBeenCalled();
+      expect(options.message.error).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reports a failed export if none of the reported matches arrive", async () => {
+    vi.mocked(bgRequest).mockResolvedValueOnce({ items: [], total: 5 });
+    const options = deps();
     const { result } = renderHook(() => useNotesExport(options));
-
-    await act(async () => {
-      await result.current.exportAllJSON();
-    });
-
-    expect(await exportedJson()).toHaveLength(100);
-    expect(options.message.warning).toHaveBeenCalledWith(
-      "Export completed with partial data. 1 batch failed.",
+    await act(async () => { await result.current.exportAllJSON(); });
+    expect(exportedBlobs).toHaveLength(0);
+    expect(options.message.error).toHaveBeenCalledExactlyOnceWith(
+      "Could not export notes. Try exporting again.",
     );
-    expect(options.message.error).not.toHaveBeenCalled();
+    expect(options.message.info).not.toHaveBeenCalled();
+  });
+
+  it("warns when a server repeats a page without reporting a total", async () => {
+    installServer(makeNotes(250), { ignoreOffset: true, omitTotal: true });
+    const options = deps();
+    const { result } = renderHook(() => useNotesExport(options));
+    await act(async () => { await result.current.exportAllJSON(); });
+    expect(await exportedJson()).toHaveLength(100);
+    expect(options.message.warning).toHaveBeenCalledExactlyOnceWith(
+      "The file contains 100 notes and may be incomplete. Try exporting again.",
+    );
+    expect(options.message.success).not.toHaveBeenCalled();
+  });
+
+  it("explains the request cap without reporting success", async () => {
+    const options = deps({
+      query: "Body",
+      fetchFilteredNotesRaw: async (_, _tokens, page, size) => ({
+        items: Array.from({ length: size }, (_, i) => ({ id: page * size + i })),
+        total: 100001,
+      }),
+    });
+    const { result } = renderHook(() => useNotesExport(options));
+    await act(async () => { await result.current.exportAll(); });
+    expect(options.message.warning).toHaveBeenCalledExactlyOnceWith(
+      "Exported 100000 of 100001 matching notes. Narrow your search to export fewer notes at a time.",
+    );
+    expect(options.message.success).not.toHaveBeenCalled();
   });
 
   it("exports 500 notes as 500 unique notes in ceil(500/limit) limit/offset requests", async () => {
@@ -187,6 +234,7 @@ describe("useNotesExport paging (NL-02)", () => {
     expect(exported).toHaveLength(500);
     expect(new Set(exported.map((note) => note.id)).size).toBe(500);
     expect(options.message.warning).not.toHaveBeenCalled();
+    expect(options.message.success).toHaveBeenCalledTimes(1);
     expect(result.current.exportProgress).toBeNull();
   });
 

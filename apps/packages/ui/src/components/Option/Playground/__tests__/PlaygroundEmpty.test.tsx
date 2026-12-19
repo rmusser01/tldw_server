@@ -1,7 +1,9 @@
 import React from "react";
+import userEvent from "@testing-library/user-event";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { PlaygroundEmpty } from "../PlaygroundEmpty";
+import { empty } from "@/assets/locale/en/playground.json";
 
 const openHelpModal = vi.fn();
 const navigate = vi.fn();
@@ -84,8 +86,8 @@ describe("PlaygroundEmpty", () => {
 
     expect(shell).toHaveAttribute("data-ds-component", "EmptyState");
     expect(
-      within(shell).getByRole("heading", { name: "Start a new chat" }),
-    ).toBeInTheDocument();
+      within(shell).getByRole("heading", { name: "Start a new chat", level: 2 }),
+    ).toHaveClass("text-xl");
     expect(
       within(shell).getByRole("button", { name: "Start chatting" }),
     ).toBeInTheDocument();
@@ -114,6 +116,41 @@ describe("PlaygroundEmpty", () => {
     expect(
       screen.queryByText("Start with a guided mode:"),
     ).not.toBeInTheDocument();
+  });
+
+  it("links each keyboard launcher only to its own open modes", async () => {
+    const user = userEvent.setup();
+    render(<><PlaygroundEmpty /><PlaygroundEmpty /></>);
+    const launchers = screen.getAllByRole("button", { name: "Explore chat modes" });
+    for (const launcher of launchers) {
+      expect(launcher).not.toHaveAttribute("aria-controls");
+      launcher.focus();
+      await user.keyboard("{Enter}");
+      const deck = document.getElementById(launcher.getAttribute("aria-controls")!);
+      expect(launcher.closest('[data-testid="playground-empty-shell"]')).toContainElement(deck);
+      await user.tab();
+      expect(within(deck!).getByRole("button", { name: /General chat/i })).toHaveFocus();
+    }
+    await user.tab({ shift: true });
+    await user.keyboard(" ");
+    expect(launchers[1]).toHaveFocus();
+    expect(launchers[1]).not.toHaveAttribute("aria-controls");
+    expect(launchers[0]).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("keeps the mode launcher and starter copy in the linted English catalog", () => {
+    render(<PlaygroundEmpty />);
+    fireEvent.click(screen.getByRole("button", { name: "Explore chat modes" }));
+    for (const key of [
+      "modeTitle", "modeBody", "exploreModes", "tipSlash", "tipPrompt",
+      ...["General", "Compare", "Character", "Knowledge", "Research"].flatMap(
+        mode => [`starter${mode}Title`, `starter${mode}Body`],
+      ),
+    ]) {
+      const label = (empty as Record<string, string>)[key];
+      expect(label, key).toBeTruthy();
+      expect(screen.getByText(label)).toBeInTheDocument();
+    }
   });
 
   it("keeps starter modes behind a discoverable launcher on first render", () => {

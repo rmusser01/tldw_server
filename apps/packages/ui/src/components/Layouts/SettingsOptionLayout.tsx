@@ -197,7 +197,7 @@ export const SettingsLayout = ({ children }: { children: React.ReactNode }) => {
               >
                 <div className="flex items-center justify-between mb-3">
                   <button
-                    className="text-xs border rounded px-2 py-1 text-text  disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="text-xs border rounded-lg px-2 py-1 text-text  disabled:opacity-50 disabled:cursor-not-allowed"
                     disabled={!sidepanelSupported}
                     onClick={async () => {
                       await setSetting(UI_MODE_SETTING, "sidePanel");
@@ -228,7 +228,7 @@ export const SettingsLayout = ({ children }: { children: React.ReactNode }) => {
                         navigate(destination);
                       }
                     }}
-                    className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text"
+                    className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text"
                     data-testid="settings-nav-select"
                   >
                     {mobileCurrentNavItem ? null : (
@@ -264,7 +264,7 @@ export const SettingsLayout = ({ children }: { children: React.ReactNode }) => {
                         "settings:navigation.filterPlaceholder",
                         "Find a setting",
                       )}
-                      className="w-full rounded-md border border-border bg-surface px-2 py-1.5 text-sm text-text placeholder:text-text-subtle"
+                      className="w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-sm text-text placeholder:text-text-subtle"
                       data-testid="settings-nav-filter"
                     />
                   </div>
@@ -308,7 +308,7 @@ export const SettingsLayout = ({ children }: { children: React.ReactNode }) => {
                                     isActive
                                       ? "border border-border bg-surface2 text-text"
                                       : "border border-transparent text-text-muted hover:text-text hover:bg-surface2",
-                                    "group flex items-center gap-x-3 rounded-md py-2 pl-2 pr-3 text-sm font-semibold",
+                                    "group flex items-center gap-x-3 rounded-lg py-2 pl-2 pr-3 text-sm font-semibold",
                                   )}
                                   aria-current={isActive ? "page" : undefined}
                                   data-testid={`settings-nav-link-${item.to.replace(
@@ -360,7 +360,7 @@ export const SettingsLayout = ({ children }: { children: React.ReactNode }) => {
                   <div className="mt-4 hidden lg:block">
                     <button
                       type="button"
-                      className="text-xs border rounded px-2 py-1 text-text-muted hover:text-text hover:bg-surface2"
+                      className="text-xs border rounded-lg px-2 py-1 text-text-muted hover:text-text hover:bg-surface2"
                       onClick={toggleBetaBadgesVisibility}
                       data-testid="settings-beta-badges-toggle"
                     >
@@ -379,7 +379,7 @@ export const SettingsLayout = ({ children }: { children: React.ReactNode }) => {
               <div className="absolute right-4 top-4 flex items-center gap-1 lg:right-0 lg:top-6 lg:translate-x-[-1rem]">
                 <button
                   type="button"
-                  className="inline-flex size-9 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text"
+                  className="inline-flex size-10 items-center justify-center rounded-lg [@media(pointer:coarse)]:size-11 text-text-muted hover:bg-surface2 hover:text-text"
                   onClick={openHelp}
                   aria-label={helpLabel}
                   title={helpLabel}
@@ -387,7 +387,7 @@ export const SettingsLayout = ({ children }: { children: React.ReactNode }) => {
                   <HelpCircle className="size-4" aria-hidden="true" />
                 </button>
                 <button
-                  className="inline-flex items-center gap-1 text-xs border rounded px-2 py-1 text-text  hover:bg-surface2 "
+                  className="inline-flex items-center gap-1 text-xs border rounded-lg px-2 py-1 text-text  hover:bg-surface2 "
                   title={t("common:close", "Close")}
                   onClick={(e) => {
                     e.preventDefault();
@@ -404,7 +404,7 @@ export const SettingsLayout = ({ children }: { children: React.ReactNode }) => {
               <div className="mx-auto w-full min-w-0 max-w-4xl space-y-8 sm:space-y-10">
                 <h1
                   id="settings-route-heading"
-                  className="text-2xl font-semibold text-text"
+                  className="text-xl [overflow-wrap:anywhere] font-semibold text-text"
                 >
                   {routeHeadingLabel}
                 </h1>

@@ -141,6 +141,39 @@ const ownedCapture = (
   }
 }
 
+it("keeps reviewed legacy rows separate and groups only genuine replies in the same projection", () => {
+  const base = ownedCapture("local-history-v1:profile")
+  const [user, assistant] = base.rows
+  const interpretation = { kind: "legacy_linear_v1", projection_id: "reviewed" } as const
+  const reply = { ...assistant, parent_id: "second", legacy_projection_id: "reviewed" }
+  const rows = [user, { ...user, id: "second" }, reply]
+  const display = formatSelectedHistory({
+    ...base,
+    rows,
+    view: { ...base.view, interpretation },
+    snapshot: {
+      ...base.snapshot,
+      interpretation_status: { ...interpretation, ordered_path_ids: ["u", "second"] },
+      nodes: [
+        ...rows,
+        { ...user, id: "omitted" },
+        { ...reply, id: "alternate" },
+        { ...reply, id: "unrelated", legacy_projection_id: "other" }
+      ]
+    },
+    selected_content: [
+      base.selected_content[0],
+      { ...base.selected_content[0], id: "second", message: "Follow-up" },
+      base.selected_content[1]
+    ]
+  })
+  expect(display.messages.map(row => row.id)).toEqual(["u", "second", "a"])
+  expect(display.messages[0].variants).toBeUndefined()
+  expect(display.messages[1].variants).toBeUndefined()
+  expect(display.messages[2].variants?.map(row => row.id)).toEqual(["a", "alternate"])
+  expect(display.history.map(row => row.content)).toEqual(["Question", "Follow-up", "Answer"])
+})
+
 it("leaves serverMessageId unset on a locally owned capture, whose ids are local rows", () => {
   const display = formatSelectedHistory(ownedCapture("local-history-v1:profile"))
 

@@ -84,6 +84,12 @@ describe("history review presentation (CC-04)", () => {
     expect(chronologicalHistoryNodes(cyclic).map((row) => row.id).sort()).toEqual(["x", "y"])
   })
 
+  it("keeps code and checklist text but omits assistant reasoning even in a cut-off preview", () => {
+    expect(plainHistoryPreview("<think>notes</think>## Summary\n- [x] See [[Plan|draft]]", "assistant")).toBe("Summary See draft")
+    expect(plainHistoryPreview("Visible <reason>unfinished", "assistant")).toBe("Visible")
+    expect(plainHistoryPreview("Use `<think>` and `**literal**`", "user")).toBe("Use <think> and **literal**")
+  })
+
   it("turns markdown previews into plain text", () => {
     expect(plainHistoryPreview("## Title\n\n**Bold** and _soft_ `code` [link](https://x.test)")).toBe(
       "Title Bold and soft code link"

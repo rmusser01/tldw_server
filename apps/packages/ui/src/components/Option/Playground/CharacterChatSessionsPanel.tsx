@@ -155,7 +155,7 @@ const CharacterSessionList = ({
         const actionTitle = duplicateTitle
           ? t(
               "characterChatSessions.titleReference",
-              "{{title}}, session {{id}}",
+              "{{title}}, chat {{id}}",
               { title, id: session.id },
             )
           : title;
@@ -201,7 +201,7 @@ const CharacterSessionList = ({
                   <p className="mt-1 text-caption text-text-muted">
                     {t(
                       "characterChatSessions.sessionReference",
-                      "Session {{id}}",
+                      "Chat {{id}}",
                       { id: session.id },
                     )}
                   </p>
@@ -406,13 +406,13 @@ export const CharacterChatSessionsPanel = ({
           ? "characterChatSessions.allCharacterListLabel"
           : "characterChatSessions.currentCharacterListLabel",
         currentView.all
-          ? "All sessions for {{name}}"
-          : "Recent sessions for {{name}}",
+          ? "All chats for {{name}}"
+          : "Recent chats for {{name}}",
         { name: activeCharacterName },
       )
     : t(
         "characterChatSessions.currentCharacterFallbackLabel",
-        "Recent character sessions",
+        "Recent character chats",
       );
 
   const historyFeedback = (
@@ -428,7 +428,7 @@ export const CharacterChatSessionsPanel = ({
         <p role="status" className={cockpitRailStyles.muted}>
           {t(
             "characterChatSessions.offlineCached",
-            "Reconnect to load or resume character sessions. Showing the last loaded page.",
+            "Reconnect to load or resume character chats. Showing the last loaded page.",
           )}
         </p>
       );
@@ -437,7 +437,7 @@ export const CharacterChatSessionsPanel = ({
         <p role="status" className={cockpitRailStyles.emptyInset}>
           {t(
             "characterChatSessions.unavailable",
-            "Connect to your server to view character sessions.",
+            "Connect to your server to view character chats.",
           )}
         </p>
       );
@@ -483,7 +483,7 @@ export const CharacterChatSessionsPanel = ({
     )
       return (
         <p role="status" className={cockpitRailStyles.emptyInset}>
-          {t("characterChatSessions.loading", "Loading character sessions...")}
+          {t("characterChatSessions.loading", "Loading character chats...")}
         </p>
       );
     if (failed || query.isShowingStaleData)
@@ -496,16 +496,16 @@ export const CharacterChatSessionsPanel = ({
             {count > 0
               ? t(
                   "characterChatSessions.stale",
-                  "Showing character sessions from the last successful refresh.",
+                  "Showing character chats from the last successful refresh.",
                 )
               : query.sidebarRefreshState === "recoverable-error"
                 ? t(
                     "characterChatSessions.refreshFailed",
-                    "Unable to refresh character sessions right now.",
+                    "Unable to refresh character chats right now.",
                   )
                 : t(
                     "characterChatSessions.loadFailed",
-                    "Character sessions could not be loaded.",
+                    "Character chats could not be loaded.",
                   )}
           </p>
           <button
@@ -516,7 +516,7 @@ export const CharacterChatSessionsPanel = ({
               if (canDispatch()) void query.refetch();
             }}
           >
-            {t("characterChatSessions.retry", "Retry character sessions")}
+            {t("characterChatSessions.retry", "Retry character chats")}
           </button>
         </div>
       );
@@ -531,210 +531,202 @@ export const CharacterChatSessionsPanel = ({
           : currentView.page > 1
             ? t(
                 "characterChatSessions.pageEmpty",
-                "No sessions on this page. Return to the previous page to see earlier results.",
+                "No chats on this page. Return to the previous page to see earlier results.",
               )
             : hasCharacter
               ? t(
                   "characterChatSessions.characterEmpty",
-                  "No conversations with this character yet.",
+                  "No chats with this character yet.",
                 )
               : t(
                   "characterChatSessions.empty",
-                  "No character conversations yet.",
+                  "No character chats yet.",
                 )}
       </p>
     );
   };
 
   return (
-    <section
-      role="region"
-      aria-label={t(
-        "characterChatSessions.regionLabel",
-        "Character chat sessions",
-      )}
+    <PlaygroundRailSection
+      label={t("characterChatSessions.regionLabel", "Character chats")}
+      title={t("characterChatSessions.title", "Character chats")}
     >
-      <PlaygroundRailSection
-        label={t("characterChatSessions.label", "Character sessions")}
-        title={t("characterChatSessions.title", "Character conversations")}
-      >
-        <p className={cockpitRailStyles.value}>
-          {t("characterChatSessions.resumeTitle", "Resume role-play")}
-        </p>
-        <p className={cockpitRailStyles.muted}>
-          {t(
-            "characterChatSessions.resumeDetail",
-            "Recent character conversations stay separate from saved setups.",
+      <p className={cockpitRailStyles.value}>
+        {t("characterChatSessions.resumeTitle", "Resume role-play")}
+      </p>
+      <p className={cockpitRailStyles.muted}>
+        {t(
+          "characterChatSessions.resumeDetail",
+          "Recent character chats stay separate from saved setups.",
+        )}
+      </p>
+      {lastSession ? (
+        <button
+          type="button"
+          disabled={!canResume}
+          onClick={() => select(lastSession)}
+          aria-label={t(
+            "characterChatSessions.resumeLastAction",
+            "Resume last character chat: {{title}}",
+            { title: lastSessionTitle },
           )}
-        </p>
-        {lastSession ? (
+          className={cn(
+            cockpitRailStyles.action,
+            "mt-3 w-full justify-center",
+          )}
+        >
+          {t(
+            "characterChatSessions.resumeLast",
+            "Resume last character chat",
+          )}
+        </button>
+      ) : null}
+      <div
+        className="mt-3 space-y-2"
+        aria-busy={primary.isFetching || undefined}
+      >
+        {!supportedCharacter ? (
+          <p role="status" className={cockpitRailStyles.emptyInset}>
+            {t(
+              "characterChatSessions.localCard",
+              "Save this character on the server to see its chats.",
+            )}
+          </p>
+        ) : (
+          historyFeedback(primary, sessions.length, true)
+        )}
+        {unverifiedSessions && supportedCharacter && ownerCurrent ? (
+          <p role="alert" className={cockpitRailStyles.emptyInset}>
+            {t(
+              "characterChatSessions.unverified",
+              "Some chats on this page could not be verified for this character. Retry to refresh.",
+            )}
+            <button
+              type="button"
+              disabled={!canResume || primary.isFetching}
+              onClick={() => {
+                if (canDispatch()) void primary.refetch();
+              }}
+              className={cn(cockpitRailStyles.action, "mt-2")}
+            >
+              {t("characterChatSessions.retry", "Retry character chats")}
+            </button>
+          </p>
+        ) : null}
+        {supportedCharacter ? (
+          <CharacterSessionList
+            label={listLabel}
+            sessions={sessions}
+            activeCharacterId={characterId}
+            activeCharacterName={activeCharacterName}
+            activeServerChatId={activeServerChatId}
+            canResume={canResume}
+            onSelectSession={select}
+          />
+        ) : null}
+        {supportedCharacter && ownerCurrent && enabled ? (
           <button
             type="button"
-            disabled={!canResume}
-            onClick={() => select(lastSession)}
-            aria-label={t(
-              "characterChatSessions.resumeLastAction",
-              "Resume last character chat: {{title}}",
-              { title: lastSessionTitle },
-            )}
-            className={cn(
-              cockpitRailStyles.action,
-              "mt-3 w-full justify-center",
-            )}
+            aria-expanded={currentView.all}
+            onClick={() => changeView({ all: !currentView.all, page: 1 })}
+            className={cockpitRailStyles.action}
           >
-            {t(
-              "characterChatSessions.resumeLast",
-              "Resume last character chat",
-            )}
+            {currentView.all
+              ? t(
+                  "characterChatSessions.backToRecent",
+                  "Back to recent chats",
+                )
+              : hasCharacter
+                ? t(
+                    "characterChatSessions.allSessions",
+                    "All chats for this character",
+                  )
+                : t(
+                    "characterChatSessions.allCharacters",
+                    "All character chats",
+                  )}
           </button>
         ) : null}
-        <div
-          className="mt-3 space-y-2"
-          aria-busy={primary.isFetching || undefined}
-        >
-          {!supportedCharacter ? (
-            <p role="status" className={cockpitRailStyles.emptyInset}>
-              {t(
-                "characterChatSessions.localCard",
-                "Server sessions are available for characters saved on this server.",
-              )}
-            </p>
-          ) : (
-            historyFeedback(primary, sessions.length, true)
-          )}
-          {unverifiedSessions && supportedCharacter && ownerCurrent ? (
-            <p role="alert" className={cockpitRailStyles.emptyInset}>
-              {t(
-                "characterChatSessions.unverified",
-                "Some sessions in this page could not be verified for this character. Retry to refresh.",
-              )}
-              <button
-                type="button"
-                disabled={!canResume || primary.isFetching}
-                onClick={() => {
-                  if (canDispatch()) void primary.refetch();
-                }}
-                className={cn(cockpitRailStyles.action, "mt-2")}
-              >
-                {t("characterChatSessions.retry", "Retry character sessions")}
-              </button>
-            </p>
-          ) : null}
-          {supportedCharacter ? (
-            <CharacterSessionList
-              label={listLabel}
-              sessions={sessions}
-              activeCharacterId={characterId}
-              activeCharacterName={activeCharacterName}
-              activeServerChatId={activeServerChatId}
-              canResume={canResume}
-              onSelectSession={select}
-            />
-          ) : null}
-          {supportedCharacter && ownerCurrent && enabled ? (
+        {currentView.all && supportedCharacter && ownerCurrent ? (
+          <nav
+            aria-label={t(
+              "characterChatSessions.pagination",
+              "Character chat pages",
+            )}
+            className="flex flex-wrap items-center gap-2"
+          >
             <button
               type="button"
-              aria-expanded={currentView.all}
-              onClick={() => changeView({ all: !currentView.all, page: 1 })}
               className={cockpitRailStyles.action}
-            >
-              {currentView.all
-                ? t(
-                    "characterChatSessions.backToRecent",
-                    "Back to recent sessions",
-                  )
-                : hasCharacter
-                  ? t(
-                      "characterChatSessions.allSessions",
-                      "All sessions for this character",
-                    )
-                  : t(
-                      "characterChatSessions.allCharacters",
-                      "All character sessions",
-                    )}
-            </button>
-          ) : null}
-          {currentView.all && supportedCharacter && ownerCurrent ? (
-            <nav
+              disabled={currentView.page === 1}
               aria-label={t(
-                "characterChatSessions.pagination",
-                "Character sessions pages",
+                "characterChatSessions.previousPage",
+                "Previous page of chats",
               )}
-              className="flex flex-wrap items-center gap-2"
+              onClick={() => changeView({ page: currentView.page - 1 })}
             >
-              <button
-                type="button"
-                className={cockpitRailStyles.action}
-                disabled={currentView.page === 1}
-                aria-label={t(
-                  "characterChatSessions.previousPage",
-                  "Previous sessions page",
+              {t("characterChatSessions.previous", "Previous")}
+            </button>
+            <span role="status" className={cockpitRailStyles.muted}>
+              {t("characterChatSessions.page", "Page {{page}}", {
+                page: currentView.page,
+              })}
+            </span>
+            <button
+              type="button"
+              className={cockpitRailStyles.action}
+              disabled={
+                !canResume || primary.isFetching || !hasNext || primaryError
+              }
+              aria-label={t(
+                "characterChatSessions.nextPage",
+                "Next page of chats",
+              )}
+              onClick={() => changeView({ page: currentView.page + 1 })}
+            >
+              {t("characterChatSessions.next", "Next")}
+            </button>
+          </nav>
+        ) : null}
+      </div>
+      {hasCharacter && ownerCurrent && enabled ? (
+        <div className="mt-3">
+          <button
+            type="button"
+            aria-expanded={currentView.other}
+            onClick={() => changeView({ other: !currentView.other })}
+            className={cockpitRailStyles.action}
+          >
+            {t(
+              "characterChatSessions.otherRecents",
+              "Recent chats with other characters",
+            )}
+          </button>
+          {currentView.other ? (
+            <div className="mt-2 space-y-2">
+              <p className={cockpitRailStyles.muted}>
+                {t(
+                  "characterChatSessions.otherSample",
+                  "A sample from the {{count}} most recent character chats; older chats may not appear here.",
+                  { count: previewLimit },
                 )}
-                onClick={() => changeView({ page: currentView.page - 1 })}
-              >
-                {t("characterChatSessions.previous", "Previous")}
-              </button>
-              <span role="status" className={cockpitRailStyles.muted}>
-                {t("characterChatSessions.page", "Page {{page}}", {
-                  page: currentView.page,
-                })}
-              </span>
-              <button
-                type="button"
-                className={cockpitRailStyles.action}
-                disabled={
-                  !canResume || primary.isFetching || !hasNext || primaryError
-                }
-                aria-label={t(
-                  "characterChatSessions.nextPage",
-                  "Next sessions page",
+              </p>
+              {historyFeedback(other, otherSessions.length, false)}
+              <CharacterSessionList
+                label={t(
+                  "characterChatSessions.otherCharactersListLabel",
+                  "Other character chats",
                 )}
-                onClick={() => changeView({ page: currentView.page + 1 })}
-              >
-                {t("characterChatSessions.next", "Next")}
-              </button>
-            </nav>
+                sessions={otherSessions}
+                activeServerChatId={activeServerChatId}
+                canResume={canResume}
+                onSelectSession={select}
+              />
+            </div>
           ) : null}
         </div>
-        {hasCharacter && ownerCurrent && enabled ? (
-          <div className="mt-3">
-            <button
-              type="button"
-              aria-expanded={currentView.other}
-              onClick={() => changeView({ other: !currentView.other })}
-              className={cockpitRailStyles.action}
-            >
-              {t(
-                "characterChatSessions.otherRecents",
-                "Recent chats with other characters",
-              )}
-            </button>
-            {currentView.other ? (
-              <div className="mt-2 space-y-2">
-                <p className={cockpitRailStyles.muted}>
-                  {t(
-                    "characterChatSessions.otherSample",
-                    "A sample from the {{count}} most recent character chats; older chats may not appear here.",
-                    { count: previewLimit },
-                  )}
-                </p>
-                {historyFeedback(other, otherSessions.length, false)}
-                <CharacterSessionList
-                  label={t(
-                    "characterChatSessions.otherCharactersListLabel",
-                    "Other character sessions",
-                  )}
-                  sessions={otherSessions}
-                  activeServerChatId={activeServerChatId}
-                  canResume={canResume}
-                  onSelectSession={select}
-                />
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </PlaygroundRailSection>
-    </section>
+      ) : null}
+    </PlaygroundRailSection>
   );
 };
 

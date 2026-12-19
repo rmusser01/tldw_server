@@ -50,6 +50,9 @@ const TROUBLESHOOT_PATTERN =
 export const QUICK_CHAT_DEFAULT_PROJECT_DOCS_NAMESPACE = "project_docs"
 
 export const normalizeQuickChatDocsMediaIds = (value: unknown): number[] => {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value > 0 ? [value] : []
+  }
   if (Array.isArray(value)) {
     return value
       .map((item) => Number(item))

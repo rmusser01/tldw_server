@@ -53,7 +53,7 @@ export const TemporaryChatBadge: React.FC<TemporaryChatBadgeProps> = ({
         onClick={onClick}
         disabled={!onClick}
         className={`
-          inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium
+          inline-flex items-center gap-1 px-2 py-1 rounded-pill text-xs font-medium
           bg-purple-100 text-purple-700 border border-purple-200
           dark:bg-purple-900/40 dark:text-purple-300 dark:border-purple-700
           hover:bg-purple-200 dark:hover:bg-purple-900/60
@@ -72,7 +72,7 @@ export const TemporaryChatBadge: React.FC<TemporaryChatBadgeProps> = ({
         )}
       >
         <BsIncognito className="size-3" aria-hidden="true" />
-        <span>{t("sidepanel:temporaryBadge.label", "Temp")}</span>
+        <span>{t("sidepanel:temporaryBadge.label", "Temporary chat")}</span>
       </button>
     </Tooltip>
   )

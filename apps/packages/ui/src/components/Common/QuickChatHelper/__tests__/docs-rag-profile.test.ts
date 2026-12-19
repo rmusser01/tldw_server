@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { buildQuickChatDocsRagProfile } from "../docs-rag-profile"
+import { buildQuickChatDocsRagProfile, normalizeQuickChatDocsMediaIds } from "../docs-rag-profile"
 
 describe("buildQuickChatDocsRagProfile", () => {
   it("uses synopsis-focused retrieval settings for summary-style queries", () => {
@@ -46,6 +46,22 @@ describe("buildQuickChatDocsRagProfile", () => {
     expect(profile.options.index_namespace).toBe("official_docs")
     expect(profile.options.include_media_ids).toEqual([21, 55, 89])
     expect(profile.options.sources).toEqual(["media_db"])
+  })
+
+  it.each([
+    [" 21 ", [21]],
+    ["21, 55", [21, 55]],
+    ["[21, 55]", [21, 55]],
+    ["", undefined],
+    ["invalid", undefined],
+    ["-1", undefined],
+    ["1.5", undefined]
+  ] as const)("applies the stored project filter %j to strict requests", (raw, expected) => {
+    const profile = buildQuickChatDocsRagProfile({
+      query: "Where is setup documented?",
+      scope: { projectDocsMediaIds: normalizeQuickChatDocsMediaIds(raw) }
+    })
+    expect(profile.options.include_media_ids).toEqual(expected)
   })
 
   it("allows non-strict mode fallback to broader sources", () => {

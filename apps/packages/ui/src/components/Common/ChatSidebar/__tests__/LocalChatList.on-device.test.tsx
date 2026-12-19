@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -154,7 +155,9 @@ vi.mock("@/components/Common/confirm-danger", () => ({
   useConfirmDanger: () => vi.fn(),
 }));
 vi.mock("@/components/Common/MarkdownPreview", () => ({
-  MarkdownPreview: ({ content }: { content: string }) => <p>{content}</p>,
+  MarkdownPreview: ({ content, nestHeadings }: { content: string; nestHeadings?: boolean }) => (
+    <p data-nested={nestHeadings}>{content}</p>
+  ),
 }));
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
@@ -191,7 +194,7 @@ function mount(
           <HistorySelectionProvider>
             <Probe />
             <div data-chat-sidebar={sidebarShell ? "" : undefined}>
-              {sidebarShell && <input aria-label="Find conversations" />}
+              {sidebarShell && <input aria-label="Find chats" />}
               <LocalChatList
                 searchQuery=""
                 selectedChatId={null}
@@ -253,6 +256,7 @@ beforeEach(() => {
         role: "assistant",
         name: "Cedar",
         content: "Stored reply",
+        modelName: "tldw:example",
         createdAt: 1,
         images: ["data:image/png;base64,AA=="],
         parent_message_id: "q",
@@ -396,6 +400,48 @@ it("deduplicates IDs across pages before grouping", async () => {
   ).toHaveLength(1);
 });
 
+it.each([
+  ["assistant", "<think>draft</think>## **See** [guide](https://example.org)\n`project_id`", "See guide project_id"],
+  ["assistant", "<think>unfinished draft", ""],
+  ["user", "<think>literal example</think> **C#** and project_id", "literal example C# and project_id"],
+  ["assistant", "x".repeat(89) + "😀long", "x".repeat(89) + "😀…"],
+])("shows a plain history excerpt for %s content %s", async (role, content, expected) => {
+  const lastMessage = Object.freeze({ role, content });
+  io.page.mockResolvedValue({
+    histories: [owned, { ...owned, id: "other", title: "Other chat" }],
+    hasMore: false,
+    totalCount: 2,
+  });
+  io.metadata.mockResolvedValue(new Map([
+    ["owned", { messageCount: 1, lastMessage }],
+    ["other", { messageCount: 1, lastMessage: { role: "user", content: "Loaded excerpt" } }],
+  ]));
+  mount();
+  const row = await screen.findByRole("button", { name: "Owned local chat" });
+  await screen.findByText("Loaded excerpt");
+  if (expected) expect(row).toHaveTextContent(expected);
+  expect(row).not.toHaveTextContent(/draft|https:|\*\*/);
+  expect(lastMessage.content).toBe(content);
+});
+
+it("changes local row spacing without replacing the selected search result", async () => {
+  io.metadata.mockResolvedValue(new Map([["owned", { lastMessage: { content: "Selected excerpt" } }]]));
+  const view = mount("/chat", undefined, { selectedChatId: owned.id, searchQuery: "Owned" });
+  await screen.findByText("Selected excerpt");
+  const row = screen.getByRole("button", { name: "Owned local chat" });
+  expect(row).toHaveClass("py-2");
+  const reads = io.page.mock.calls.length;
+  row.focus();
+  view.rerenderList({ compact: true });
+  expect(row).toHaveFocus();
+  expect(row).toHaveClass("py-1", "[@media(pointer:coarse)]:min-h-11");
+  expect(row).toHaveAttribute("aria-current", "true");
+  expect(row).toHaveTextContent("Selected excerpt");
+  view.rerenderList({ compact: false });
+  expect(row).toHaveClass("py-2");
+  expect(io.page).toHaveBeenCalledTimes(reads);
+});
+
 it("keeps earlier excerpts visible while loading and retrying only the new page's previews", async () => {
   const second = { ...owned, id: "second", title: "Second chat" };
   io.page.mockImplementation(async (page: number) => ({
@@ -483,6 +529,26 @@ it("previews stored alternatives in Temporary without changing real Core or H1 o
     "Alternative reply 2 of 2",
   );
   expect(screen.getByRole("dialog").querySelector("img")).not.toBeNull();
+  const transcript = screen.getByRole("region", { name: "Stored messages" });
+  expect(transcript).not.toHaveAttribute("aria-live");
+  expect(transcript).toHaveAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
+  expect(transcript).toHaveAttribute("tabindex", "0");
+  expect(within(transcript).getAllByRole("heading", { level: 2 })).toHaveLength(2);
+  const [first, last] = within(transcript).getAllByRole("article");
+  expect(first).toHaveAccessibleName(/Assistant.*Cedar.*example.*1 of 2/);
+  expect(last).toHaveAccessibleName(/Assistant.*Cedar.*2 of 2/);
+  expect(first).not.toHaveAccessibleName(/tldw:/);
+  expect(within(first).getByText("Stored reply")).toHaveAttribute("data-nested", "true");
+  transcript.focus();
+  fireEvent.keyDown(transcript, { key: "ArrowDown", altKey: true });
+  expect(first).toHaveFocus();
+  fireEvent.keyDown(first, { key: "ArrowDown", altKey: true });
+  expect(last).toHaveFocus();
+  fireEvent.keyDown(last, { key: "ArrowUp", altKey: true });
+  expect(first).toHaveFocus();
+  transcript.focus();
+  fireEvent.keyDown(transcript, { key: "ArrowUp", altKey: true });
+  expect(last).toHaveFocus();
   expect(useStoreMessageOption.getState()).toMatchObject({
     temporaryChat: true,
     chatDraftAddress: source.chatDraftAddress,
@@ -496,6 +562,29 @@ it("previews stored alternatives in Temporary without changing real Core or H1 o
   expect(io.bookmark.mock.calls.length).toBe(bookmarkCalls);
   expect(mounted.selected).not.toHaveBeenCalled();
 });
+it("keeps stored preview roles distinct and skips invalid timestamps", async () => {
+  useStoreMessageOption.getState().setTemporaryChat(true);
+  io.preview.mockResolvedValueOnce({
+    historyInfo: owned,
+    messages: [
+      { id: "u", role: "user", content: "Question", createdAt: 1000 },
+      { id: "system", role: "system", content: "Guidance" },
+      { id: "tool", role: "tool", name: "Search", content: "Result", createdAt: NaN },
+      { id: "a", role: "assistant", modelId: "tldw:example", content: "Answer", clusterId: "compare" }
+    ]
+  });
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Preview chat: Owned local chat" }));
+  const transcript = await screen.findByRole("region", { name: "Stored messages" });
+  const [user, system, tool, reply] = within(transcript).getAllByRole("article");
+  const time = new Date(1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  expect(user).toHaveAccessibleName(`You, ${time}, Chat item 1 of 4`);
+  expect(system).toHaveAccessibleName("System, Chat item 2 of 4");
+  expect(tool).toHaveAccessibleName(/Tool.*Search.*3 of 4/);
+  expect(tool).not.toHaveAccessibleName(/Invalid Date/);
+  expect(reply).toHaveAccessibleName(/Assistant.*example.*4 of 4/);
+  expect(reply).toHaveTextContent("Comparison result");
+});
 it("does not publish a held Temporary preview after New", async () => {
   useStoreMessageOption.getState().setTemporaryChat(true);
   const pending = deferred<unknown>();
@@ -507,6 +596,11 @@ it("does not publish a held Temporary preview after New", async () => {
     }),
   );
   await waitFor(() => expect(io.preview).toHaveBeenCalled());
+  const loading = within(screen.getByRole("dialog")).getByRole("status");
+  expect(loading).toHaveTextContent("Loading…");
+  expect(loading.querySelector("p div")).toBeNull();
+  expect(loading.querySelector("[aria-busy]")).toBeNull();
+  expect(loading.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
   act(() => useStoreMessageOption.getState().startNewChatDraft());
   await act(async () => {
     pending.resolve({
@@ -557,7 +651,11 @@ it("uses real English loading and date labels", async () => {
   const pending = deferred<unknown>();
   io.page.mockReturnValue(pending.promise);
   mount();
-  expect(await screen.findByText("Loading…")).toBeInTheDocument();
+  const loading = await screen.findByText("Loading…");
+  expect(loading).toHaveRole("status");
+  expect(loading).toHaveTextContent("Loading…");
+  expect(loading.querySelector("[aria-busy]")).toBeNull();
+  expect(loading.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
   await act(async () => {
     pending.resolve({ histories: [owned], totalCount: 1, hasMore: false });
     await pending.promise;
@@ -1499,7 +1597,7 @@ it("returns to Find after matching Server results remove the cached preview trig
   await user.keyboard("{Escape}");
   await waitFor(() =>
     expect(
-      screen.getByRole("textbox", { name: "Find conversations" }),
+      screen.getByRole("textbox", { name: "Find chats" }),
     ).toHaveFocus(),
   );
 });

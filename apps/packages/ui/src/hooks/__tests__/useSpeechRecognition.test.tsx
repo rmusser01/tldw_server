@@ -113,7 +113,7 @@ describe("useSpeechRecognition", () => {
     })
 
     expect(result.current.isListening).toBe(false)
-    expect(onEnd).toHaveBeenCalledTimes(1)
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(false)
     expect(onError).toHaveBeenCalledTimes(1)
     const stopFailureEvent = onError.mock.calls[0]?.[0] as any
     expect(stopFailureEvent?.error).toBe("stop-failed")
@@ -138,8 +138,37 @@ describe("useSpeechRecognition", () => {
 
     expect(result.current.isListening).toBe(false)
     expect(onError).toHaveBeenCalledTimes(1)
-    expect(onEnd).toHaveBeenCalledTimes(1)
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(false)
     expect((recognitionInstance as any)?.onend).toBeNull()
+  })
+
+  it.each([true, false])("ends a failed session without restarting or submitting (autoStop %s)", (autoStop) => {
+    installSpeechRecognition()
+    const onEnd = vi.fn()
+    const onError = vi.fn()
+    const { result } = renderHook(() => useSpeechRecognition({ onEnd, onError, autoStop }))
+    act(() => result.current.start())
+    act(() => {
+      recognitionInstance?.onresult?.(makeResultEvent("partial"))
+      recognitionInstance?.onerror?.(Object.assign(new Event("error"), { error: "network" }))
+      recognitionInstance?.onend?.()
+      vi.runOnlyPendingTimers()
+    })
+    expect(result.current.isListening).toBe(false)
+    expect(recognitionInstance?.start).toHaveBeenCalledTimes(1)
+    expect(recognitionInstance?.onresult).toBeNull()
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(false)
+
+    act(() => result.current.start({ autoStop: true }))
+    act(() => recognitionInstance?.onend?.())
+    expect(onEnd).toHaveBeenLastCalledWith(false)
+    act(() => result.current.start({ autoStop: true }))
+    act(() => {
+      recognitionInstance?.onresult?.(makeResultEvent("hello"))
+      recognitionInstance?.onend?.()
+    })
+    expect(onEnd).toHaveBeenLastCalledWith(true)
   })
 
   it("cleans up recognition listeners and stops capture on unmount", () => {
@@ -191,6 +220,6 @@ describe("useSpeechRecognition", () => {
     act(() => {
       vi.advanceTimersByTime(1)
     })
-    expect(onEnd).toHaveBeenCalledTimes(1)
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(true)
   })
 })

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useCallback, useRef } from 'react'
 import { useShortcutConfig, type ShortcutConfig } from './useShortcutConfig'
 import { useRouteTransitionStore } from '@/store/route-transition'
+import { isComposerComposing } from "@/hooks/useComposerCombobox"
 import { isEditableTarget } from "@/utils/editable-target"
 
 export { isMac } from '../useKeyboardShortcuts'
@@ -19,6 +20,7 @@ export interface KeyboardShortcutConfig {
   shortcut: KeyboardShortcut
   action: () => void
   enabled?: boolean
+  when?: (event: KeyboardEvent) => boolean
   description?: string
   ignoreIfEditable?: boolean
 }
@@ -104,11 +106,12 @@ export const executeKeyboardShortcuts = (
   event: KeyboardEvent,
   shortcuts: KeyboardShortcutConfig[]
 ) => {
+  if (isComposerComposing(event)) return
   const activeElement =
     typeof document === "undefined" ? null : document.activeElement
   const editable =
     isEditableTarget(event.target) || isEditableTarget(activeElement)
-  shortcuts.forEach(({ shortcut, action, enabled = true, ignoreIfEditable = false }) => {
+  shortcuts.forEach(({ shortcut, action, enabled = true, ignoreIfEditable = false, when }) => {
     if (!enabled) return
     if (editable) {
       if (ignoreIfEditable && !firesInsideEditable(shortcut)) return
@@ -132,6 +135,7 @@ export const executeKeyboardShortcuts = (
     const metaMatches = event.metaKey === metaKey
 
     if (keyMatches && ctrlMatches && altMatches && shiftMatches && metaMatches) {
+      if (when && !when(event)) return
       if (preventDefault) {
         event.preventDefault()
       }
@@ -224,6 +228,13 @@ export const useFocusShortcuts = (
       shortcut: configuredShortcuts.focusTextarea,
       action: focusTextarea,
       enabled,
+      when: event => {
+        const composer = textareaRef.current
+        if (!composer || event.defaultPrevented) return false
+        const target = event.target instanceof Element ? event.target : document.activeElement
+        const dialog = 'dialog, [role="dialog"], [role="alertdialog"]'
+        return target?.closest(dialog) === composer.closest(dialog)
+      },
       description: 'Focus textarea'
     }
   ]

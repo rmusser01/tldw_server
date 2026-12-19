@@ -576,6 +576,7 @@ export function useNotesWikilinkRename(deps: UseNotesWikilinkRenameDeps) {
       openPromptsRef.current.set(key, prompt)
       notificationRef.current.open({
         key,
+        role: "status",
         message: (
           <span className="font-medium text-text" data-testid="notes-wikilink-rename-prompt">
             {one

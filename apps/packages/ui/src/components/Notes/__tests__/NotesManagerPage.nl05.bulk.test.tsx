@@ -257,7 +257,7 @@ describe("NotesManagerPage NL-05 bulk runs", () => {
     fireEvent.click(screen.getByTestId("notes-bulk-delete"))
 
     const progress = await screen.findByTestId("notes-bulk-progress")
-    expect(progress).toHaveTextContent("Deleting 0/2")
+    expect(progress).toHaveTextContent("Moving to Trash 0/2")
     for (const testId of ["notes-bulk-export", "notes-bulk-assign-keywords", "notes-bulk-delete", "notes-bulk-clear-selection"]) {
       expect(screen.getByTestId(testId)).toBeDisabled()
     }
@@ -266,7 +266,7 @@ describe("NotesManagerPage NL-05 bulk runs", () => {
     expect(mockPromptBulkAddTags).not.toHaveBeenCalled()
 
     pending.n1.resolve({})
-    await waitFor(() => expect(screen.getByTestId("notes-bulk-progress")).toHaveTextContent("Deleting 1/2"))
+    await waitFor(() => expect(screen.getByTestId("notes-bulk-progress")).toHaveTextContent("Moving to Trash 1/2"))
     pending.n2.resolve({})
 
     await waitFor(() => expect(screen.queryByTestId("notes-bulk-progress")).not.toBeInTheDocument())
@@ -284,7 +284,10 @@ describe("NotesManagerPage NL-05 bulk runs", () => {
     await selectRows("n1")
     expect(within(region).getAllByText("1 selected")).toHaveLength(1)
 
-    fireEvent.click(screen.getByTestId("notes-bulk-clear-selection"))
+    const clear = screen.getByTestId("notes-bulk-clear-selection")
+    clear.focus()
+    fireEvent.click(clear)
+    expect(screen.getByTestId("notes-open-button-n1")).toHaveFocus()
     expect(screen.queryByTestId("notes-bulk-actions-bar")).not.toBeInTheDocument()
     expect(within(region).getByText("0 selected")).toBeInTheDocument()
     expect(screen.getByTestId("live-announcer-polite")).toBe(region)
@@ -324,16 +327,49 @@ describe("NotesManagerPage NL-05 bulk runs", () => {
     fireEvent.click(screen.getByTestId("notes-bulk-delete"))
 
     const failures = await screen.findByTestId("notes-bulk-failures")
-    expect(failures).toHaveTextContent("Delete failed for 1:")
+    expect(failures).toHaveTextContent("Moves to check (1)")
+    expect(within(failures).queryByRole("status")).toBeNull()
+    expect(mockMessageWarning).toHaveBeenCalledTimes(1)
+    expect(mockMessageWarning).toHaveBeenCalledWith(
+      "Could not confirm the move to Trash for 1 note. Check Notes and Trash before trying again."
+    )
     expect(within(failures).getByText("Beta")).toBeInTheDocument()
     expect(failures).not.toHaveTextContent("Alpha")
 
-    fireEvent.click(within(failures).getByTestId("notes-bulk-retry"))
+    const retry = within(failures).getByTestId("notes-bulk-retry")
+    retry.focus()
+    fireEvent.click(retry)
+    await waitFor(() => expect(screen.getByTestId("notes-undo-undo")).toHaveFocus())
 
     await waitFor(() => expect(callsTo("DELETE", "n2")).toHaveLength(2))
     await waitFor(() => expect(screen.queryByTestId("notes-bulk-failures")).not.toBeInTheDocument())
     expect(callsTo("DELETE", "n1")).toHaveLength(1)
     expect(mockConfirmDanger).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["Beta", "Untitled note"],
+    ["  ", "Untitled note (1)"]
+  ])("keeps internal IDs out of the warning and retry list alongside %j", async (otherTitle, label) => {
+    mockPromptBulkAddTags.mockResolvedValue(["research"])
+    serve((_request, path, method) => {
+      if (path.startsWith("/api/v1/notes/?")) {
+        return { items: [{ ...ACTIVE_NOTES[0], title: "" }, { ...ACTIVE_NOTES[1], title: otherTitle }], pagination: { total: 2 } }
+      }
+      if (method !== "PUT") return undefined
+      if (noteIdOf(path) === "n1" && callsTo("PUT", "n1").length === 1) throw new Error("server unavailable")
+      return { id: noteIdOf(path), version: 2, keywords: ["research"] }
+    })
+    renderPage()
+    await selectRows("n1", "n2")
+    fireEvent.click(screen.getByTestId("notes-bulk-assign-keywords"))
+    const failures = await screen.findByTestId("notes-bulk-failures")
+    expect(within(failures).getByText(label)).toBeInTheDocument()
+    expect(mockMessageWarning).toHaveBeenCalledWith(expect.stringContaining('for "' + label + '"'))
+    fireEvent.click(within(failures).getByTestId("notes-bulk-retry"))
+    await waitFor(() => expect(screen.queryByTestId("notes-bulk-failures")).toBeNull())
+    expect(callsTo("PUT", "n1")).toHaveLength(2)
+    expect(callsTo("PUT", "n2")).toHaveLength(1)
   })
 
   it("retries failed tag additions with the same tags, without asking again", async () => {
@@ -352,7 +388,12 @@ describe("NotesManagerPage NL-05 bulk runs", () => {
     fireEvent.click(screen.getByTestId("notes-bulk-assign-keywords"))
 
     const failures = await screen.findByTestId("notes-bulk-failures")
-    expect(failures).toHaveTextContent("Adding tags failed for 1:")
+    expect(failures).toHaveTextContent("Tag changes to check (1)")
+    expect(within(failures).queryByRole("status")).toBeNull()
+    expect(mockMessageWarning).toHaveBeenCalledTimes(1)
+    expect(mockMessageWarning).toHaveBeenCalledWith(
+      'Could not confirm the tag changes for "Alpha". Refresh Notes and check the tags before trying again.'
+    )
     expect(within(failures).getByText("Alpha")).toBeInTheDocument()
 
     fireEvent.click(within(failures).getByTestId("notes-bulk-retry"))
@@ -364,6 +405,63 @@ describe("NotesManagerPage NL-05 bulk runs", () => {
     expect(retried.body?.keywords).toEqual(["research"])
   })
 
+  it.each([
+    ["DELETE", "notes-bulk-delete", "Could not confirm the move to Trash for 1 note."],
+    ["PUT", "notes-bulk-assign-keywords", 'Could not confirm the tag changes for "Alpha".']
+  ])("reports rate limits for %s without leaking the request", async (method, button, summary) => {
+    mockPromptBulkAddTags.mockResolvedValue(["research"])
+    serve((_request, _path, verb) => {
+      if (verb === method) throw Object.assign(new Error("internal request"), { status: 429 })
+    })
+    renderPage()
+    await selectRows("n1")
+    fireEvent.click(screen.getByTestId(button))
+    await screen.findByTestId("notes-bulk-retry")
+    expect(mockMessageWarning).toHaveBeenCalledWith(summary + " Wait a moment and try again.")
+  })
+
+  it.each([
+    ["DELETE", "notes-bulk-delete"],
+    ["PUT", "notes-bulk-assign-keywords"]
+  ])("prioritizes a server or account change over earlier %s failures", async (method, button) => {
+    mockPromptBulkAddTags.mockResolvedValue(["research"])
+    serve((_request, path, verb) => {
+      if (verb !== method) return
+      if (noteIdOf(path) === "n1") throw Object.assign(new Error("internal rate limit"), { status: 429 })
+      throw { status: 412, details: { detail: { code: "request_config_scope_changed" } } }
+    })
+    renderPage()
+    await selectRows("n1", "n2")
+    fireEvent.click(screen.getByTestId(button))
+    await screen.findByTestId("notes-bulk-retry")
+    expect(mockMessageWarning).toHaveBeenCalledTimes(1)
+    expect(mockMessageWarning).toHaveBeenCalledWith(expect.stringMatching(
+      /The active server or account changed. Reopen the page and try again.$/
+    ))
+  })
+
+  it.each([false, true])("returns focus to Retry unless the user moved away (%s)", async (moveAway) => {
+    const pending = deferred()
+    let attempts = 0
+    serve((_request, _path, method) => {
+      if (method !== "DELETE") return
+      if (++attempts === 1) throw new Error("unavailable")
+      return pending.promise
+    })
+    renderPage()
+    await selectRows("n1")
+    fireEvent.click(screen.getByTestId("notes-bulk-delete"))
+    const retry = await screen.findByTestId("notes-bulk-retry")
+    retry.focus()
+    fireEvent.click(retry)
+    await screen.findByTestId("notes-bulk-progress")
+    const elsewhere = screen.getByTestId("notes-open-button-n2")
+    if (moveAway) elsewhere.focus()
+    pending.reject(new Error("unavailable"))
+    const nextRetry = await screen.findByTestId("notes-bulk-retry")
+    expect(moveAway ? elsewhere : nextRetry).toHaveFocus()
+  })
+
   it("dismisses the failure list", async () => {
     serve((_request, path, method) => {
       if (method === "DELETE" && noteIdOf(path) === "n1") throw new Error("server unavailable")
@@ -373,7 +471,10 @@ describe("NotesManagerPage NL-05 bulk runs", () => {
     await selectRows("n1")
     fireEvent.click(screen.getByTestId("notes-bulk-delete"))
     const failures = await screen.findByTestId("notes-bulk-failures")
-    fireEvent.click(within(failures).getByTestId("notes-bulk-dismiss-failures"))
+    const dismiss = within(failures).getByTestId("notes-bulk-dismiss-failures")
+    dismiss.focus()
+    fireEvent.click(dismiss)
+    expect(screen.getByTestId("notes-open-button-n1")).toHaveFocus()
     await waitFor(() => expect(screen.queryByTestId("notes-bulk-failures")).not.toBeInTheDocument())
   })
 })
@@ -480,6 +581,24 @@ describe("NotesManagerPage NL-05 bulk delete Undo", () => {
     )
   })
 
+  it("keeps recovery on Undo when no restore can be confirmed", async () => {
+    serveDeletableLibrary({ failRestoreOnce: "n1" })
+    renderPage()
+    await selectRows("n1")
+    fireEvent.click(screen.getByTestId("notes-bulk-delete"))
+    const offer = await screen.findByTestId("notes-undo")
+    fireEvent.click(within(offer).getByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(within(offer).getByRole("status")).toHaveTextContent(
+      "Could not confirm whether the note was restored. Refresh Trash and check which notes remain before trying again."
+    ))
+    expect(mockMessageWarning).not.toHaveBeenCalled()
+    expect(mockMessageSuccess).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("notes-bulk-retry"))
+    await waitFor(() => expect(mockMessageSuccess).toHaveBeenCalledWith("Restored 1 note"))
+    expect(screen.queryByTestId("notes-undo-undo")).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId("notes-bulk-failures")).not.toBeInTheDocument())
+  })
+
   it("lists the notes Undo could not restore, and Retry restores only those", async () => {
     serveDeletableLibrary({ failRestoreOnce: "n2" })
     renderPage()
@@ -491,8 +610,11 @@ describe("NotesManagerPage NL-05 bulk delete Undo", () => {
     fireEvent.click(within(offer).getByRole("button", { name: "Undo" }))
 
     const failures = await screen.findByTestId("notes-bulk-failures")
-    expect(failures).toHaveTextContent("Restore failed for 1:")
-    expect(mockMessageSuccess).toHaveBeenCalledWith({ content: "Restored 1 note", announcement: "Restored 1 of 2 notes." })
+    expect(failures).toHaveTextContent("Restores to check (1)")
+    expect(within(failures).queryByRole("status")).toBeNull()
+    expect(mockMessageWarning).toHaveBeenCalledTimes(1)
+    expect(mockMessageWarning).toHaveBeenCalledWith("Confirmed 1 of 2 restores. Refresh Trash and check which notes remain before trying again.")
+    expect(mockMessageSuccess).not.toHaveBeenCalled()
     await waitFor(() => expect(within(offer).getByRole("status")).toBeEmptyDOMElement())
     expect(within(failures).getByText("Beta")).toBeInTheDocument()
 
@@ -574,6 +696,28 @@ describe("NotesManagerPage NL-05 select all", () => {
     await waitFor(() => expect(callsTo("DELETE")).toHaveLength(5))
     expect(await screen.findByTestId("notes-undo")).toHaveTextContent("Moved 5 notes to Trash.")
     expect(mockConfirmDanger).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [Object.assign(new Error("private selection error"), { status: 429 }), "Wait a moment and try again."],
+    [{ status: 412, details: { detail: { code: "request_config_scope_changed" } } }, "The active server or account changed. Reopen the page and try again."],
+    [new Error("private selection error"), "Try again."]
+  ] as const)("keeps page selection and explains a failed gather (%s)", async (error, recovery) => {
+    const library = makeLibrary(5)
+    serve((_request, path, method) => {
+      if (method !== "GET" || !path.startsWith("/api/v1/notes/?")) return undefined
+      if (listParams(path).get("limit") === "100") throw error
+      return { items: library.slice(0, 3), pagination: { total: library.length } }
+    })
+    renderPage()
+    await screen.findByTestId("notes-select-checkbox-m3")
+    fireEvent.click(screen.getByTestId("notes-select-all-page"))
+    fireEvent.click(await screen.findByTestId("notes-bulk-select-all-matching"))
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalledExactlyOnceWith(
+      "Could not select all matching notes. " + recovery
+    ))
+    expect(screen.getByTestId("notes-bulk-selected-count")).toHaveTextContent("3 selected")
+    expect(screen.getByTestId("notes-bulk-select-all-matching")).toBeEnabled()
   })
 
   it("goes back to the page selection when a row is unchecked after Select all matching", async () => {
@@ -724,6 +868,57 @@ describe("NotesManagerPage NL-05 Trash", () => {
     mockClearSetting.mockResolvedValue(undefined)
   })
 
+  it("identifies both actions by the full title even when the row is shortened", async () => {
+    const title = "Long note ".repeat(10) + "final"
+    serveTrash(undefined, { trash: TRASH_NOTES.map(note => note.id === "t2" ? { ...note, title } : note) })
+    renderPage()
+    await openTrash()
+    for (const [id, action] of [["restore", "Restore"], ["trash-purge", "Delete permanently"]]) {
+      const button = screen.getByTestId("notes-" + id + "-t2")
+      expect(button).toHaveAccessibleName(action + " " + title)
+      expect(button).toHaveClass("!text-control", "min-h-7", "[@media(pointer:coarse)]:min-h-11", "!whitespace-normal")
+    }
+  })
+
+  it.each([
+    ["t1", "t2"], ["t2", "t3"], ["t3", "t2"]
+  ])("moves keyboard focus from restored %s to the selection checkbox for %s", async (id, neighbor) => {
+    serveTrash()
+    renderPage()
+    await openTrash()
+    const restore = screen.getByTestId("notes-restore-" + id)
+    restore.focus()
+    fireEvent.click(restore)
+    await waitFor(() => expect(restore).not.toBeInTheDocument())
+    expect(screen.getByTestId("notes-select-checkbox-" + neighbor)).toHaveFocus()
+  })
+
+  it("leaves focus at the user's new position when a delayed restore completes", async () => {
+    const pending = deferred()
+    serveTrash(() => pending.promise)
+    renderPage()
+    await openTrash()
+    const restore = screen.getByTestId("notes-restore-t1")
+    restore.focus()
+    fireEvent.click(restore)
+    const elsewhere = screen.getByTestId("notes-select-checkbox-t3")
+    elsewhere.focus()
+    pending.resolve({ id: "t1", version: 9, deleted: false })
+    await waitFor(() => expect(restore).not.toBeInTheDocument())
+    expect(elsewhere).toHaveFocus()
+  })
+
+  it("returns focus to the list region after the last Trash row leaves", async () => {
+    serveTrash(undefined, { trash: TRASH_NOTES.slice(0, 1) })
+    renderPage()
+    await openTrash()
+    const restore = screen.getByTestId("notes-restore-t1")
+    restore.focus()
+    fireEvent.click(restore)
+    await waitFor(() => expect(restore).not.toBeInTheDocument())
+    expect(screen.getByTestId("notes-list-region")).toHaveFocus()
+  })
+
   it("stays in Trash after a restore and offers Open note in the toast", async () => {
     serveTrash()
     renderPage()
@@ -806,10 +1001,16 @@ describe("NotesManagerPage NL-05 Trash", () => {
     fireEvent.click(await screen.findByTestId("notes-bulk-restore"))
 
     const failures = await screen.findByTestId("notes-bulk-failures")
-    expect(failures).toHaveTextContent("Restore failed for 1:")
+    expect(failures).toHaveTextContent("Restores to check (1)")
+    expect(within(failures).queryByRole("status")).toBeNull()
+    expect(mockMessageWarning).toHaveBeenCalledTimes(1)
+    expect(mockMessageWarning).toHaveBeenCalledWith("Confirmed 1 of 2 restores. Refresh Trash and check which notes remain before trying again.")
+    expect(mockMessageSuccess).not.toHaveBeenCalled()
     expect(within(failures).getByText("Draft plan")).toBeInTheDocument()
 
-    fireEvent.click(within(failures).getByTestId("notes-bulk-retry"))
+    const retry = within(failures).getByTestId("notes-bulk-retry")
+    retry.focus()
+    fireEvent.click(retry)
     await waitFor(() =>
       expect(restoreCalls().filter((path) => path.includes("/t2/"))).toEqual([
         "/api/v1/notes/t2/restore?expected_version=5",
@@ -817,6 +1018,7 @@ describe("NotesManagerPage NL-05 Trash", () => {
       ])
     )
     await waitFor(() => expect(screen.queryByTestId("notes-bulk-failures")).not.toBeInTheDocument())
+    await waitFor(() => expect(document.getElementById("notes-list-region")).toHaveFocus())
   })
 
   it("searches Trash on the server, and shows a no-results state with Clear", async () => {
@@ -847,6 +1049,23 @@ describe("NotesManagerPage NL-05 Trash", () => {
     expect(screen.getByTestId("notes-trash-search")).toHaveValue("")
   })
 
+  it("reports the restored fraction after cancellation and leaves unattempted notes selected", async () => {
+    const pending = deferred()
+    serveTrash(() => pending.promise)
+    renderPage()
+    await openTrash()
+    await selectRows("t1", "t2")
+    fireEvent.click(screen.getByTestId("notes-bulk-restore"))
+    await waitFor(() => expect(restoreCalls()).toHaveLength(1))
+    fireEvent.click(screen.getByTestId("notes-bulk-cancel"))
+    pending.resolve({ id: "t1", version: 9, deleted: false })
+    await waitFor(() => expect(screen.queryByTestId("notes-bulk-progress")).not.toBeInTheDocument())
+    expect(mockMessageSuccess).toHaveBeenCalledWith("Restored 1 of 2 notes.")
+    expect(restoreCalls()).toHaveLength(1)
+    expect(screen.getByTestId("notes-select-checkbox-t2")).toBeChecked()
+    expect(screen.queryByTestId("notes-bulk-failures")).not.toBeInTheDocument()
+  })
+
   it("disables each row's Restore while a bulk restore runs", async () => {
     const pending = deferred()
     serveTrash((id) => (id === "t1" ? pending.promise : { id, version: 9, deleted: false }))
@@ -861,6 +1080,25 @@ describe("NotesManagerPage NL-05 Trash", () => {
     await waitFor(() => expect(screen.queryByTestId("notes-bulk-progress")).not.toBeInTheDocument())
     expect(screen.getByTestId("notes-restore-t3")).not.toBeDisabled()
   })
+
+  it.each([{}, { id: "t1" }, { id: "other", deleted: false }, { id: "t1", deleted: true }])(
+    "keeps an unconfirmed restore available for Retry after detail %j",
+    async (detail) => {
+      serveTrash(() => { throw Object.assign(new Error("internal limit"), { status: 429 }) }, {
+        activeDetail: () => detail
+      })
+      renderPage()
+      await openTrash()
+      fireEvent.click(screen.getByTestId("notes-select-checkbox-t1"))
+      fireEvent.click(await screen.findByTestId("notes-bulk-restore"))
+      await waitFor(() => expect(mockMessageWarning).toHaveBeenCalledWith(
+        "Could not confirm whether the note was restored. Wait a moment and try again."
+      ))
+      expect(mockMessageSuccess).not.toHaveBeenCalled()
+      expect(screen.getByTestId("notes-bulk-retry")).toBeEnabled()
+      expect(screen.getByTestId("notes-select-checkbox-t1")).toBeChecked()
+    }
+  )
 
   it("counts a note that already left Trash as restored, not failed", async () => {
     serveTrash(

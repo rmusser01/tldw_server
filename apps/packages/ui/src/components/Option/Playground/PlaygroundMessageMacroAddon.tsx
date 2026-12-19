@@ -48,28 +48,15 @@ export const PlaygroundMessageMacroAddon: React.FC<
     () => extractChatMacroMetadata(metadataExtra),
     [metadataExtra]
   )
-  const [cancelledStatus, setCancelledStatus] = React.useState<string | null>(
-    null
-  )
-
   if (!metadata) return null
-
-  const effectiveMetadata = cancelledStatus
-    ? { ...metadata, status: cancelledStatus }
-    : metadata
 
   return (
     <div className="mt-2 px-1" data-testid={`playground-macro-card-${metadata.run_id}`}>
       <MacroStatusCard
-        metadata={effectiveMetadata}
+        key={metadata.run_id}
+        metadata={metadata}
         onOpenDetail={onOpenDetail}
-        onCancel={(runId) => {
-          void cancelChatMacroRun(runId)
-            .then((res) => {
-              if (res.ok) setCancelledStatus("cancelled")
-            })
-            .catch(() => null)
-        }}
+        onCancel={cancelChatMacroRun}
       />
     </div>
   )

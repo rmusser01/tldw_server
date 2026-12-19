@@ -7,8 +7,8 @@ import {
 } from "@tanstack/react-query";
 import { useLiveQuery } from "dexie-react-hooks";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Button, Image, Modal, Spin } from "antd";
-import { MessageSquare, PinIcon } from "lucide-react";
+import { Button, Modal } from "antd";
+import { Loader2, MessageSquare, PinIcon } from "lucide-react";
 import { db } from "@/db/dexie/schema";
 import {
   pageAssistDatabase,
@@ -31,10 +31,16 @@ import {
 } from "@/hooks/chat/useHistorySelection";
 import { captureChatDraftLoad } from "@/hooks/chat/chat-draft-transition";
 import { requestSettingsNavigation } from "@/utils/settings-return";
-import { MarkdownPreview } from "@/components/Common/MarkdownPreview";
+import { StoredChatTranscript } from "./StoredChatTranscript";
+import { toChatTurnPreview } from "@/utils/plain-text-preview";
 import { cn } from "@/libs/utils";
 
+const loadingIcon = (
+  <Loader2 aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
+);
+
 export interface LocalChatListProps {
+  compact?: boolean;
   searchQuery: string;
   selectedChatId?: string | null;
   onSelectChat?: (chatId: string) => void;
@@ -43,6 +49,19 @@ export interface LocalChatListProps {
   visibleServerChats?: VisibleServerChats | null;
   className?: string;
 }
+
+function selectExcerpts(
+  metadata: Awaited<ReturnType<typeof pageAssistDatabase.getHistoriesWithMetadata>>,
+) {
+  const excerpts = new Map<string, string>();
+  metadata.forEach(({ lastMessage }, id) => {
+    if (lastMessage) {
+      excerpts.set(id, toChatTurnPreview(lastMessage.content, lastMessage.role, 90));
+    }
+  });
+  return excerpts;
+}
+
 type PreviewData = NonNullable<
   Awaited<ReturnType<typeof pageAssistDatabase.getOnDeviceChatPreview>>
 >;
@@ -116,6 +135,7 @@ const returnPreviewFocus = (
 
 /** Discovery only: management/migration needs a separately qualified write path. */
 export function LocalChatList({
+  compact = false,
   searchQuery,
   selectedChatId,
   onSelectChat,
@@ -167,6 +187,12 @@ export function LocalChatList({
   const previewOnlyNow = React.useRef(previewOnly);
   previewOnlyNow.current = previewOnly;
   const [preview, setPreview] = React.useState<Preview | null>(null);
+  const loadingStatus = (
+    <div role="status" className="flex items-center gap-2">
+      {loadingIcon}
+      {t("common:loading.title", { defaultValue: "Loading…" })}
+    </div>
+  );
   const [loadingId, setLoadingId] = React.useState<string | null>(null);
   const [selectionFailed, setSelectionFailed] = React.useState(false);
   const listRoot = React.useRef<HTMLDivElement>(null);
@@ -335,6 +361,7 @@ export function LocalChatList({
   }, [history.data, scope, readOptions, query]);
   const previewQueries = useQueries({
     queries: previewPages.map((ids) => ({
+      select: selectExcerpts,
       queryKey: ["historyMetadata", "on-device", profileId, ownerKey, includeCachedServerChats, ids],
       queryFn: async () => {
         if (!scope?.isCurrent())
@@ -354,9 +381,7 @@ export function LocalChatList({
   });
   const excerpts = new Map<string, string>();
   for (const page of previewQueries) {
-    page.data?.forEach(({ lastMessage }, id) => {
-      if (lastMessage) excerpts.set(id, lastMessage.content);
-    });
+    page.data?.forEach((excerpt, id) => excerpts.set(id, excerpt));
   }
   const failedPreviews = previewQueries.filter((page) => page.isError);
   const load = useLoadLocalConversation(
@@ -614,22 +639,6 @@ export function LocalChatList({
     preview?.isCurrent()
       ? preview
       : null;
-  const alternatives = React.useMemo(() => {
-    const replies = new Map<string, PreviewData["messages"]>();
-    for (const row of visiblePreview?.data?.messages ?? []) {
-      if (
-        row.role !== "assistant" ||
-        !row.parent_message_id ||
-        row.messageType?.includes("compare") ||
-        row.clusterId
-      )
-        continue;
-      const group = replies.get(row.parent_message_id) ?? [];
-      group.push(row);
-      replies.set(row.parent_message_id, group);
-    }
-    return replies;
-  }, [visiblePreview?.data]);
   const previewLifetime = React.useRef({
     scope,
     draftRevision,
@@ -721,10 +730,7 @@ export function LocalChatList({
       {!storage ||
       storage.epoch !== profileRetry ||
       (ready && history.isPending) ? (
-        <div role="status" className="p-3">
-          <Spin size="small" />{" "}
-          {t("common:loading.title", { defaultValue: "Loading…" })}
-        </div>
+        <div className="p-3">{loadingStatus}</div>
       ) : storage.status === "error" ? (
         error(
           t("common:chatSidebar.local.readError", {
@@ -775,9 +781,7 @@ export function LocalChatList({
             {group.items.map((row) => {
               const title =
                 row.title || t("common:untitled", { defaultValue: "Untitled" });
-              const excerpt = excerpts.get(row.id)
-                ?.replace(/[#*_`~\[\]]/g, "")
-                .slice(0, 90);
+              const excerpt = excerpts.get(row.id);
               return (
                 <button
                   key={row.id}
@@ -815,7 +819,8 @@ export function LocalChatList({
                     void select(row);
                   }}
                   className={cn(
-                    "w-full rounded-md px-2 py-2 text-left text-sm hover:bg-surface [&[aria-current=true]]:bg-surface",
+                    "w-full rounded-lg px-2 text-left text-sm hover:bg-surface [&[aria-current=true]]:bg-surface",
+                    compact ? "py-1 [@media(pointer:coarse)]:min-h-11" : "py-2",
                     focusRing,
                   )}
                 >
@@ -828,7 +833,7 @@ export function LocalChatList({
                     {row.is_pinned && (
                       <PinIcon aria-hidden="true" className="size-3 shrink-0" />
                     )}
-                    {loadingId === row.id && <Spin size="small" />}
+                    {loadingId === row.id && loadingIcon}
                   </span>
                   {row.server_chat_id && (
                     <span className="block text-xs text-text-muted">
@@ -845,7 +850,7 @@ export function LocalChatList({
                         : row.server_scope_type !== "global"
                           ? " · " +
                             t("common:chatSidebar.local.cachedUnknownScope", {
-                              defaultValue: "Chat scope unknown",
+                              defaultValue: "Workspace unknown",
                             })
                           : ""}
                     </span>
@@ -957,12 +962,7 @@ export function LocalChatList({
                   "Your Temporary chat stays open. These are stored messages in time order; alternatives and comparison results may be included.",
               })}
         </p>
-        {visiblePreview?.status === "loading" && (
-          <p role="status">
-            <Spin size="small" />{" "}
-            {t("common:loading.title", { defaultValue: "Loading…" })}
-          </p>
-        )}
+        {visiblePreview?.status === "loading" && loadingStatus}
         {visiblePreview?.status === "error" &&
           error(
             t("common:chatSidebar.local.previewReadError", {
@@ -986,88 +986,7 @@ export function LocalChatList({
           </p>
         )}
         {visiblePreview?.status === "ready" && (
-          <div
-            tabIndex={0}
-            aria-label={t("common:chatSidebar.local.storedMessages", {
-              defaultValue: "Stored messages",
-            })}
-            className={cn("max-h-[55vh] overflow-y-auto space-y-4", focusRing)}
-          >
-            {!visiblePreview.data?.messages.length && (
-              <p role="status">
-                {t("common:chatSidebar.local.noMessages", {
-                  defaultValue: "No stored messages in this chat.",
-                })}
-              </p>
-            )}
-            {visiblePreview.data?.messages.map((row) => {
-              const comparison =
-                row.messageType?.includes("compare") || !!row.clusterId;
-              const siblings =
-                !comparison && row.parent_message_id
-                  ? (alternatives.get(row.parent_message_id) ?? [])
-                  : [];
-              const role = t(`common:chatSidebar.local.roles.${row.role}`, {
-                defaultValue: row.role,
-              });
-              const images = [
-                ...new Set([
-                  ...(row.images ?? []),
-                  ...(row.image ? [row.image] : []),
-                ]),
-              ].filter(Boolean);
-              return (
-                <article key={row.id} className="border-b border-border pb-3">
-                  <p className="text-sm font-semibold">
-                    {row.name || role}
-                    {row.name && row.name !== role && (
-                      <span className="ml-2 text-xs font-normal text-text-muted">
-                        {role}
-                      </span>
-                    )}
-                  </p>
-                  {siblings.length > 1 && (
-                    <p className="text-xs text-text-muted">
-                      {t("common:chatSidebar.local.alternative", {
-                        defaultValue:
-                          "Alternative reply {{index}} of {{count}}",
-                        index:
-                          siblings.findIndex((other) => other.id === row.id) +
-                          1,
-                        count: siblings.length,
-                      })}
-                    </p>
-                  )}
-                  {comparison && (
-                    <p className="text-xs text-text-muted">
-                      {row.role === "assistant"
-                        ? t("common:chatSidebar.local.comparison", {
-                            defaultValue: "Comparison result",
-                          })
-                        : t("common:chatSidebar.local.comparisonPrompt", {
-                            defaultValue: "Comparison prompt",
-                          })}
-                    </p>
-                  )}
-                  <MarkdownPreview content={row.content} />
-                  {images.map((src, index) => (
-                    <Image
-                      preview={false}
-                      key={src}
-                      src={src}
-                      loading="lazy"
-                      alt={t("common:chatSidebar.local.image", {
-                        defaultValue: "Image {{index}} from {{speaker}}",
-                        index: index + 1,
-                        speaker: row.name || role,
-                      })}
-                      className="mt-2 max-w-full rounded"
-                    />
-                  ))}
-                </article>
-              );
-            })}
-          </div>
+          <StoredChatTranscript messages={visiblePreview.data?.messages ?? []} />
         )}
       </Modal>
     </div>

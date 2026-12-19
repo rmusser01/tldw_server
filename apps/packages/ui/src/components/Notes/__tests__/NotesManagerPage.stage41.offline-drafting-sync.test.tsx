@@ -336,6 +336,7 @@ describe('NotesManagerPage stage 41 offline drafting and sync', () => {
     expect(screen.getByTestId('notes-save-status')).not.toHaveAttribute('data-state', 'saved')
     expect(screen.queryByText('All changes saved')).not.toBeInTheDocument()
     expect(screen.getByTestId('notes-editor-revision-meta')).toHaveTextContent('Not saved yet')
+    expect(screen.getByTestId('notes-editor-revision-meta')).not.toHaveTextContent('Stored on')
 
     expect(mockMessageInfo).toHaveBeenCalledWith(
       'Saved locally. Sync will resume when connection returns.'
@@ -463,6 +464,9 @@ describe('NotesManagerPage stage 41 offline drafting and sync', () => {
     view.rerender(<NotesManagerPage />)
     await waitFor(() => expect(queued().map(draft => [draft.key, draft.syncState])).toEqual([['draft:new', 'error']]))
     expect(titleInput()).toHaveValue('Second')
+    expect(mockMessageWarning).toHaveBeenCalledWith(expect.stringContaining('Synced {{saved}} of {{total}} offline drafts.'))
+    expect(mockMessageSuccess).not.toHaveBeenCalledWith('Synced {{count}} queued offline draft(s).')
+    expect(queued()[0].lastError).not.toContain('Service unavailable')
     act(() => window.dispatchEvent(new Event('online')))
     await waitFor(() => expect(queued()).toHaveLength(0))
     const creates = postCreateCalls().map(([request]) => request)
@@ -470,6 +474,56 @@ describe('NotesManagerPage stage 41 offline drafting and sync', () => {
     expect(creates[0].headers['Idempotency-Key']).toBe('original-create-key')
     expect(creates[2].headers['Idempotency-Key']).toBe('original-create-key')
     expect(creates[2].body).toEqual(body)
+  })
+
+  it.each([
+    [401, 'private_account_details', 'Sign in again'],
+    [403, 'private_policy_details', 'does not have permission'],
+    [413, 'private_size_details', 'less content'],
+    [404, 'private_note_details', 'still available'],
+    [503, 'notes_provenance_encryption_unsupported', 'Source history is unavailable'],
+    [422, 'private_validation_details', 'Check the title and content'],
+    [429, 'private_limit_details', 'Wait a moment'],
+    [503, 'private_server_details', 'Check the server connection'],
+    [412, 'request_config_scope_changed', 'Copy your edits before reopening Notes']
+  ] as const)('explains a %s sync failure without storing raw details', async (status, reason, hint) => {
+    const standardRequest = mockBgRequest.getMockImplementation()!
+    mockBgRequest.mockImplementation(async request => {
+      if (request.method === 'POST' && request.path === '/api/v1/notes/') {
+        throw Object.assign(new Error(reason), { status, code: reason === 'request_config_scope_changed' ? reason : undefined })
+      }
+      return standardRequest(request)
+    })
+    mockOnlineState.value = false
+    const view = renderPage()
+    await waitFor(() => expect(screen.getByTestId('notes-offline-sync-status')).toBeInTheDocument())
+    changeDraft('Offline draft', 'Keep this text')
+    fireEvent.click(screen.getByTestId('notes-save-button'))
+    await waitFor(() => expect(queued()).toHaveLength(1))
+    mockOnlineState.value = true
+    view.rerender(<NotesManagerPage />)
+    await waitFor(() => expect(queued()[0]?.syncState).toBe('error'))
+    const feedback = screen.getByTestId('notes-offline-sync-status')
+    expect(feedback).toHaveTextContent(hint)
+    expect(feedback).toHaveAttribute('role', 'status')
+    expect(feedback).not.toHaveTextContent(reason)
+    expect(window.localStorage.getItem(OFFLINE_QUEUE_KEY)).not.toContain(reason)
+    expect(queued()[0].content).toBe('Keep this text')
+    expect(mockMessageSuccess).not.toHaveBeenCalled()
+  })
+
+  it('removes legacy error text on hydration without discarding the draft', async () => {
+    mockOnlineState.value = false
+    window.localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify({
+      'draft:new': {
+        key: 'draft:new', title: 'Legacy draft', content: 'Retained', keywords: [],
+        syncState: 'error', lastError: 'private server response'
+      }
+    }))
+    renderPage()
+    await waitFor(() => expect(titleInput()).toHaveValue('Legacy draft'))
+    expect(queued()[0].lastError).toBeNull()
+    expect(queued()[0].content).toBe('Retained')
   })
 
   it('recovers a persisted queued draft and syncs it once online', async () => {

@@ -1,3 +1,5 @@
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
+import { describeChatShareLinkRequestError, describeWorkspaceChatError, formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { useResearchActorScene } from "./useResearchActorScene"
 import { projectWorkspaceRagSources } from "@/utils/workspace-rag-sources"
 import { isChatSubmitSuccess } from "@/hooks/chat/chat-action-utils"
@@ -11,6 +13,8 @@ import {
 } from "@/utils/research-web-capture"
 import type { ScopedRequestOptions } from "@/services/tldw/TldwApiClient"
 import React from "react"
+import { SlashCommandMenu, type SlashCommandItem } from "@/components/Sidepanel/Chat/SlashCommandMenu"
+import { handleSuggestionKey, isComposerComposing, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
 import { serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
 import { useTranslation } from "react-i18next"
 import {
@@ -35,7 +39,11 @@ import {
 import { EvidenceDrawer, type EvidenceCitationTarget } from "../EvidenceDrawer"
 import { Modal, Tag, Tooltip, Input, Slider, Switch, Button, message } from "antd"
 import type { InputRef } from "antd"
-import { useVirtualizer } from "@tanstack/react-virtual"
+import { ChatReplyAnnouncerProvider } from "@/components/Common/Playground/ChatReplyAnnouncer"
+import { ChatTranscriptNavigation } from "@/components/Common/ChatTranscriptNavigation"
+import { VirtualChatTimeline, type ChatTimelineNavigation } from "../../Playground/VirtualChatTimeline"
+import { usePageAssist } from "@/context"
+import { isReplyRequestPending } from "@/hooks/chat/pending-reply"
 import {
   DEGRADED_STATE_LABEL,
   getDesignSystemState
@@ -116,12 +124,6 @@ import { WORKSPACE_TASK_SOURCE_CONTEXT_LIMIT } from "../workspace-task-prefill"
 
 const { TextArea } = Input
 const VISIBLE_SOURCE_TAG_COUNT = 5
-
-// Stage 3 (WP-04): windowed transcript rendering. Below this row count the
-// transcript keeps plain flow layout (matching the web Playground's
-// VirtualChatTimeline enable gate); above it only the visible window plus
-// overscan mounts.
-const CHAT_VIRTUALIZATION_MIN_MESSAGES = 100
 
 // Stable row identity for messages that reach the transcript without id or
 // serverMessageId (older persisted sessions): the fallback is keyed by
@@ -423,7 +425,7 @@ const ChatContextIndicator: React.FC<{
   return (
     <div className="min-w-0">
       <div className="flex items-center gap-2">
-        <span className="shrink-0 text-xs font-medium text-text-muted">
+        <span className="shrink-0 text-caption font-medium text-text-muted">
           <FileText className="mr-1 inline h-3 w-3" />
           {t("playground:chat.usingSourcesLabel", "Sources:")}
         </span>
@@ -448,7 +450,7 @@ const ChatContextIndicator: React.FC<{
             <button
               type="button"
               onClick={() => setShowAllSources(true)}
-              className="shrink-0 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary transition hover:bg-primary/15"
+              className="min-h-7 shrink-0 rounded-lg border border-primary/40 bg-primary/10 px-2 py-0.5 text-caption font-medium text-primary transition hover:bg-primary/15"
               aria-label={t("playground:chat.showMoreSources", "Show more sources")}
             >
               +{hiddenSourceCount}{" "}
@@ -459,7 +461,7 @@ const ChatContextIndicator: React.FC<{
             <button
               type="button"
               onClick={() => setShowAllSources(false)}
-              className="shrink-0 rounded-full border border-border bg-surface2 px-2 py-0.5 text-xs font-medium text-text-muted transition hover:bg-surface"
+              className="min-h-7 shrink-0 rounded-lg border border-border bg-surface2 px-2 py-0.5 text-caption font-medium text-text-muted transition hover:bg-surface"
               aria-label={t("playground:chat.showFewerSources", "Show fewer sources")}
             >
               {t("playground:chat.showLess", "Show less")}
@@ -486,7 +488,7 @@ const RetrievalDiagnosticsPanel: React.FC<{
       : displayLevel === "medium"
         ? "text-warn"
         : displayLevel === "low"
-          ? "text-error"
+          ? "text-danger"
           : "text-text-muted"
   const confidenceText =
     displayLevel === "high"
@@ -515,7 +517,7 @@ const RetrievalDiagnosticsPanel: React.FC<{
 
   return (
     <details
-      className="rounded-md border border-border bg-surface2/40 px-3 py-2 text-xs text-text-muted"
+      className="rounded-lg border border-border bg-surface2/40 px-3 py-2 text-caption text-text-muted [overflow-wrap:anywhere]"
       onToggle={(event) => {
         void trackResearchWorkspaceTelemetry({
           type: "diagnostics_toggled",
@@ -713,7 +715,7 @@ const WorkspaceChatEmpty: React.FC<{
       type="button"
       data-testid={`workspace-chat-empty-prompt-chip-${index}`}
       onClick={() => onExamplePromptSelect(example)}
-      className="block rounded-md bg-surface2 px-3 py-2 text-left text-xs font-medium text-text hover:bg-primary/10 hover:text-primary"
+      className="block min-h-8 max-w-full rounded-lg bg-surface2 px-3 py-2 text-left [overflow-wrap:anywhere] text-caption font-medium text-text hover:bg-primary/10 hover:text-primary"
     >
       {example}
     </button>
@@ -743,14 +745,14 @@ const WorkspaceChatEmpty: React.FC<{
           type="button"
           data-testid="workspace-chat-add-source-button"
           onClick={onAddSource}
-          className="inline-flex items-center gap-1.5 rounded-md bg-primary/10 px-3 py-2 text-sm font-medium text-primary hover:bg-primary/20"
+          className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-primary/10 px-3 py-2 text-body font-medium text-primary hover:bg-primary/20"
         >
           <Plus className="h-4 w-4" />
           {t("playground:chat.addFirstSource", "Add your first source")}
         </button>
       ) : promptButton(examples[0], 0)}
-      <details className="text-xs text-text-muted" data-testid="workspace-chat-empty-guidance">
-        <summary className="w-fit cursor-pointer rounded py-1">
+      <details className="text-caption text-text-muted" data-testid="workspace-chat-empty-guidance">
+        <summary className="min-h-7 w-fit max-w-full cursor-pointer rounded-lg py-1">
           {t("playground:chat.moreWaysToStart", "More ways to start")}
         </summary>
         <div className="mt-2 space-y-2">
@@ -772,7 +774,7 @@ const WorkspaceChatEmpty: React.FC<{
                       type="button"
                       data-testid={`workspace-template-card-${template.id}`}
                       onClick={() => onCreateFromTemplate(template)}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1.5 text-text hover:bg-surface2"
+                      className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-border px-2 py-1 text-text hover:bg-surface2"
                     >
                       <Icon className="h-3.5 w-3.5" />
                       {template.label}
@@ -782,7 +784,7 @@ const WorkspaceChatEmpty: React.FC<{
               </div>
             </>
           )}
-          <Link to="/knowledge" className="inline-block rounded py-1 text-primary hover:underline">
+          <Link to="/knowledge" className="inline-block min-h-7 rounded-lg py-1 text-primary hover:underline">
             {t("playground:chat.knowledgeHintLink", "Try Knowledge QA →")}
           </Link>
         </div>
@@ -816,7 +818,7 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
   onDraftChange?: (value: string, origin?: "edit" | "submit") => void
   getSubmitLease?: () => () => boolean
   draft?: string
-  slashCommands?: Array<{ name: string; description: string }>
+  slashCommands?: SlashCommandItem[]
 }>(function SimpleChatInput({
   onSubmit,
   onStop,
@@ -839,8 +841,7 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
   const { t } = useTranslation(["playground", "common"])
   const [localValue, setValue] = React.useState("")
   const value = draft ?? localValue
-  const [showSlashMenu, setShowSlashMenu] = React.useState(false)
-  const [slashMenuIndex, setSlashMenuIndex] = React.useState(0)
+  const [allowSuggestions, setAllowSuggestions] = React.useState(false)
   const inputRef = React.useRef<InputRef>(null)
   const valueRef = React.useRef("")
   React.useLayoutEffect(() => {
@@ -867,19 +868,21 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
   const filteredSlashCommands = React.useMemo(() => {
     if (!value.startsWith("/") || value.includes(" ")) return []
     const query = value.slice(1).toLowerCase()
-    return slashCommands.filter((cmd) =>
-      cmd.name.toLowerCase().startsWith(query)
-    )
+    return slashCommands.filter(cmd => cmd.command.toLowerCase().startsWith(query))
   }, [value, slashCommands])
 
-  React.useEffect(() => {
-    setShowSlashMenu(filteredSlashCommands.length > 0 && value.startsWith("/") && !value.includes(" "))
-    setSlashMenuIndex(0)
-  }, [filteredSlashCommands.length, value])
-
-  const selectSlashCommand = (cmd: { name: string }) => {
-    updateValue(`/${cmd.name} `)
-    setShowSlashMenu(false)
+  const showSlashMenu = allowSuggestions && filteredSlashCommands.length > 0 &&
+    !isLoading && !isPreparingContext && !isChatUnavailable
+  const [slashMenuIndex, setSlashMenuIndex] = useSuggestionSelection(
+    filteredSlashCommands, showSlashMenu ? value : null
+  )
+  const { listboxId, inputProps } = useComposerCombobox({
+    open: showSlashMenu,
+    count: filteredSlashCommands.length,
+    activeIndex: slashMenuIndex
+  })
+  const selectSlashCommand = (cmd: SlashCommandItem) => {
+    updateValue("/" + cmd.command + " ")
   }
 
   const shouldClearSubmittedDraft = (result: unknown): boolean => {
@@ -906,7 +909,6 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
     const isCurrent = getSubmitLease?.() ?? (() => true)
     if (!isCurrent()) return
     updateValue("", "submit")
-    setShowSlashMenu(false)
     try {
       const result = await onSubmit(trimmed)
       if (isCurrent() && !shouldClearSubmittedDraft(result) && valueRef.current === "") {
@@ -921,29 +923,14 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Slash command menu navigation
-    if (showSlashMenu && filteredSlashCommands.length > 0) {
-      if (e.key === "ArrowDown") {
-        e.preventDefault()
-        setSlashMenuIndex((prev) => Math.min(prev + 1, filteredSlashCommands.length - 1))
-        return
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault()
-        setSlashMenuIndex((prev) => Math.max(prev - 1, 0))
-        return
-      }
-      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
-        e.preventDefault()
-        selectSlashCommand(filteredSlashCommands[slashMenuIndex])
-        return
-      }
-      if (e.key === "Escape") {
-        e.preventDefault()
-        setShowSlashMenu(false)
-        return
-      }
-    }
+    if (e.defaultPrevented || isComposerComposing(e)) return
+    if (showSlashMenu && handleSuggestionKey(e, {
+      items: filteredSlashCommands,
+      activeIndex: slashMenuIndex,
+      setActiveIndex: setSlashMenuIndex,
+      select: selectSlashCommand,
+      dismiss: () => setAllowSuggestions(false)
+    })) return
 
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault()
@@ -958,9 +945,9 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
   }
 
   return (
-    <div className="rounded-xl border border-border bg-surface p-2 focus-within:border-primary">
+    <div className="rounded-lg border border-border bg-surface p-2 focus-within:border-primary">
       {isChatUnavailable && (
-        <div className="px-3 py-2 text-xs text-warning bg-warning/10 border-b border-warning/20 flex flex-wrap items-center gap-2 rounded-t-md">
+        <div className="px-3 py-2 text-caption text-warn bg-warn/10 border-b border-warn/20 flex flex-wrap items-center gap-2 rounded-t-lg">
           <WifiOff className="h-3.5 w-3.5 shrink-0" />
           <span>
             {chatUnavailableMessage ||
@@ -973,7 +960,7 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
         </div>
       )}
       {!isChatUnavailable && isSendBlocked && sendBlockedMessage && (
-        <div className="px-3 py-2 text-xs text-warning bg-warning/10 border-b border-warning/20 flex flex-wrap items-center gap-2 rounded-t-md">
+        <div className="px-3 py-2 text-caption text-warn bg-warn/10 border-b border-warn/20 flex flex-wrap items-center gap-2 rounded-t-lg">
           <AlertCircle className="h-3.5 w-3.5 shrink-0" />
           <span>{sendBlockedMessage}</span>
           {modelRecovery}
@@ -981,40 +968,26 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
       )}
       <form onSubmit={handleSubmit} className="space-y-1">
         <div className="relative flex-1">
-          {/* Slash command autocomplete dropdown (UX-006) */}
-          {showSlashMenu && filteredSlashCommands.length > 0 && (
-            <div
-              role="listbox"
-              className="absolute bottom-full left-0 z-20 mb-1 max-h-48 w-full overflow-y-auto rounded-lg border border-border bg-surface shadow-lg"
-            >
-              {filteredSlashCommands.map((cmd, idx) => (
-                <button
-                  key={cmd.name}
-                  type="button"
-                  role="option"
-                  aria-selected={idx === slashMenuIndex}
-                  onClick={() => selectSlashCommand(cmd)}
-                  className={`flex w-full items-start gap-2 px-3 py-2 text-left text-sm transition ${
-                    idx === slashMenuIndex
-                      ? "bg-primary/10 text-text"
-                      : "text-text-muted hover:bg-surface2"
-                  }`}
-                >
-                  <span className="shrink-0 font-mono text-xs text-primary">/{cmd.name}</span>
-                  {cmd.description && (
-                    <span className="truncate text-xs text-text-muted">
-                      {cmd.description}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
+          <SlashCommandMenu
+            open={showSlashMenu}
+            commands={filteredSlashCommands}
+            activeIndex={slashMenuIndex}
+            onActiveIndexChange={setSlashMenuIndex}
+            onSelect={selectSlashCommand}
+            className="absolute bottom-full left-0 mb-1 w-full"
+            listboxId={listboxId}
+          />
           <TextArea
             ref={inputRef}
+            {...inputProps}
+            onFocus={() => setAllowSuggestions(true)}
+            onBlur={() => setAllowSuggestions(false)}
             aria-label={t("playground:chat.messageInputLabel", "Chat message")}
             value={value}
-            onChange={(e) => updateValue(e.target.value)}
+            onChange={(e) => {
+              setAllowSuggestions(true)
+              updateValue(e.target.value)
+            }}
             onKeyDown={handleKeyDown}
             placeholder={
               isChatUnavailable
@@ -1029,7 +1002,7 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
             autoSize={{ minRows: 1, maxRows: 6 }}
             disabled={isLoading || isPreparingContext || isChatUnavailable}
             variant="borderless"
-            className="text-sm !text-text placeholder:!text-text-muted"
+            className="text-body !text-text placeholder:!text-text-muted"
           />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1038,7 +1011,7 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
             <button
               type="button"
               onClick={onStop}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 bg-error text-white transition hover:bg-error/90"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 bg-danger text-white transition hover:bg-danger/90"
               aria-label={t("common:stop", "Stop")}
               title={t("common:stop", "Stop") as string}
             >
@@ -1053,7 +1026,7 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
                 isChatUnavailable ||
                 isSendBlocked
               }
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 bg-primary text-white transition hover:bg-primaryStrong disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 bg-primary text-white transition hover:bg-primaryStrong disabled:cursor-not-allowed disabled:opacity-50"
               aria-label={
                 isChatUnavailable
                   ? isChatUnavailableReason === "capability"
@@ -1181,7 +1154,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const isMobile = useMobile()
   const navigate = useNavigate()
   const location = useLocation()
-  const [messageApi, messageContextHolder] = message.useMessage()
+  const [localMessage, messageContextHolder] = message.useMessage()
+  const messageApi = useAnnouncingMessage(localMessage)
 
   // Workspace store
   const selectedSourceIds = useWorkspaceStore((s) => s.selectedSourceIds)
@@ -1305,9 +1279,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [preparingSourceContext, setPreparingSourceContext] =
     React.useState(false)
   const [sharingConversation, setSharingConversation] = React.useState(false)
-  const [slashCommands, setSlashCommands] = React.useState<
-    Array<{ name: string; description: string }>
-  >([])
+  const shareButton = React.useRef<HTMLButtonElement>(null)
+  const [manualShare, setManualShare] = React.useState<{ url: string; isCurrent: () => boolean } | null>(null)
+  React.useEffect(() => {
+    if (manualShare && !manualShare.isCurrent()) setManualShare(null)
+  })
+  const [slashCommands, setSlashCommands] = React.useState<SlashCommandItem[]>([])
   const [composerModels, setComposerModels] =
     React.useState<ChatComposerModel[]>([])
   const slashCommandsFetchedRef = React.useRef(false)
@@ -1420,46 +1397,19 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const {
     containerRef,
     isAutoScrollToBottom,
+    pauseAutoScroll,
     autoScrollToBottom,
     hasUnseenMessages
   } = useSmartScroll(messages, streaming, 120)
 
-  // Stage 3 (WP-04): windowed transcript rendering. Copies the proven
-  // Sidepanel/Chat/body.tsx useVirtualizer wiring (overscan 3,
-  // measureElement, stable getItemKey) onto the smart-scroll container, gated
-  // by the same >100-row threshold the web Playground's VirtualChatTimeline
-  // uses so short conversations keep plain flow layout. Stream
-  // stick-to-bottom behavior is preserved by useSmartScroll above (its
-  // messages-effect pins the container to the bottom during streaming, which
-  // slides the virtual window to the end index where the streaming row
-  // mounts).
-  const chatVirtualizationEnabled =
-    messages.length > CHAT_VIRTUALIZATION_MIN_MESSAGES
-  const chatRowVirtualizer = useVirtualizer({
-    count: messages.length,
-    enabled: chatVirtualizationEnabled,
-    getScrollElement: () => containerRef.current,
-    getItemKey: (index) => stableMessageId(messages[index]),
-    estimateSize: () => 120,
-    overscan: 3,
-    measureElement: (el) => el?.getBoundingClientRect().height || 120
-  })
-  const chatVirtualRows = chatVirtualizationEnabled
-    ? chatRowVirtualizer.getVirtualItems()
-    : null
-  // Flow-layout rows for the non-virtualized path share the virtual row
-  // shape so the transcript body below has a single render loop.
-  const chatRenderRows: Array<{
-    index: number
-    key: React.Key
-    start: number
-  }> =
-    chatVirtualRows ??
-    messages.map((message, index) => ({
-      index,
-      key: stableMessageId(message),
-      start: 0
-    }))
+  const { controller } = usePageAssist()
+  const requestPending = isReplyRequestPending(controller, messages)
+  const timeline = React.useRef<ChatTimelineNavigation | null>(null)
+  // Workspace turns are one-to-one with messages, even as the reply text changes.
+  const messageBlocks = React.useMemo(
+    () => new Map(Array.from({ length: messages.length }, (_, index) => [index, index] as const)),
+    [messages.length]
+  )
 
   // Per-message retrieval diagnostics cache (WP-04): buildRetrievalDiagnostics
   // walks every source object per bot row. Memoizing by message id and
@@ -2000,10 +1950,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     messages, saveOwnedChatSession, serverChatId, storeHydrated, workspaceId, workspaceSessionId
   ])
 
-  // Chat search focus targets may point at a row outside the virtualized
-  // window (WP-04): scroll its index into range first. The range change
-  // re-mounts the row and re-runs this effect (chatFocusTargetInRange flips),
-  // which then reveals and highlights the mounted element as before.
   const chatFocusTargetIndex = React.useMemo(() => {
     const messageId = chatFocusTarget?.messageId
     if (!messageId) return -1
@@ -2012,50 +1958,36 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         getWorkspaceChatSearchMessageId(message, index) === messageId
     )
   }, [chatFocusTarget?.messageId, messages])
-  const chatFocusTargetInRange =
-    !chatVirtualizationEnabled ||
-    (chatVirtualRows?.some((row) => row.index === chatFocusTargetIndex) ??
-      false)
 
   React.useEffect(() => {
-    const targetMessageId = chatFocusTarget?.messageId
-    if (!targetMessageId) return
-
-    if (chatFocusTargetIndex >= 0 && !chatFocusTargetInRange) {
-      chatRowVirtualizer.scrollToIndex(chatFocusTargetIndex, {
-        align: "center"
-      })
-      return
-    }
-
-    const targetElement = chatMessageItemRefs.current[targetMessageId]
-    if (!targetElement) {
+    const id = chatFocusTarget?.messageId
+    if (!id) return
+    let cancelled = false
+    const reveal = async () => {
+      if (chatFocusTargetIndex >= 0 && !chatMessageItemRefs.current[id]) {
+        await timeline.current?.reveal(chatFocusTargetIndex)
+      }
+      if (cancelled) return
+      const target = chatMessageItemRefs.current[id]
+      if (target) {
+        target.scrollIntoView({ behavior: smoothScrollBehavior(), block: "nearest" })
+        setHighlightedChatMessageId(id)
+      }
       clearChatFocusTarget()
-      return
     }
-
-    const revealTimer = window.setTimeout(() => {
-      targetElement.scrollIntoView({ behavior: smoothScrollBehavior(), block: "nearest" })
-      setHighlightedChatMessageId(targetMessageId)
-      clearChatFocusTarget()
-    }, 0)
-    const highlightTimer = window.setTimeout(() => {
-      setHighlightedChatMessageId((current) =>
-        current === targetMessageId ? null : current
-      )
-    }, 1800)
-
+    // Wait for the scroll parent to attach before asking for a virtual row.
+    const timer = window.setTimeout(() => void reveal(), 0)
     return () => {
-      window.clearTimeout(revealTimer)
-      window.clearTimeout(highlightTimer)
+      cancelled = true
+      window.clearTimeout(timer)
     }
-  }, [
-    chatFocusTarget,
-    chatFocusTargetIndex,
-    chatFocusTargetInRange,
-    chatRowVirtualizer,
-    clearChatFocusTarget
-  ])
+  }, [chatFocusTarget, chatFocusTargetIndex, clearChatFocusTarget, workspaceSessionId])
+
+  React.useEffect(() => {
+    if (!highlightedChatMessageId) return
+    const timer = window.setTimeout(() => setHighlightedChatMessageId(null), 1800)
+    return () => window.clearTimeout(timer)
+  }, [highlightedChatMessageId])
 
   const captureRequests = React.useRef(new Set<AbortController>())
   React.useEffect(
@@ -2097,6 +2029,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           .map((source) => source.id)
       )
     }
+    const selectionChanged = new Error("Research source selection or account changed")
     const initialEffectiveSelection = effectiveSelection(initial)
     const retire = () => controller.abort()
     const selection = JSON.stringify([
@@ -2126,9 +2059,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             )
         )
       )
-        throw new Error(
-          "Research source selection or account changed. Retry your question."
-        )
+        throw selectionChanged
     }
     const stop = useWorkspaceStore.subscribe(() => {
       try {
@@ -2174,12 +2105,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           return false
         }
       }
-      if (!controller.signal.aborted)
-        setSubmitError(
-          reason instanceof Error
-            ? reason.message
-            : "Snapshot changed outside refresh"
-        )
+      if (!controller.signal.aborted && viewIsCurrent()) {
+        setSubmitError(reason === selectionChanged
+          ? t("playground:chat.selectionChanged", "Research source selection or account changed. Retry your question.")
+          : formatServerRequestErrorToast(reason, t("playground:chat.sourceCheckFailed", "Could not check the selected sources."), t))
+      }
       return false
     } finally {
       scope?.scopeSignal.removeEventListener("abort", retire)
@@ -2450,6 +2380,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     setSubmitError(null)
     return withCurrentCaptureHeads(
       async (options, assertCurrent = () => {}, controller) => {
+        let submitting = false
         try {
           const tldwTurn = durableCheckpoint
             ? { user_message_id: reprepareUUID ?? crypto.randomUUID() }
@@ -2479,6 +2410,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           }
           assertCurrent()
           if (!isCurrent() || !viewIsCurrent()) return false
+          submitting = true
           const submitResult = await onSubmit({
             message: preparedMessage,
             image: "",
@@ -2508,13 +2440,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           return true
         } catch (reason) {
           if (!isCurrent()) return false
-          if (options) throw reason
-          setSubmitError(
-            t(
-              "playground:chat.connectionError",
-              "Unable to reach server. Please check your connection and retry."
-            )
-          )
+          if (options && !submitting) throw reason
+          setSubmitError(describeWorkspaceChatError("send", reason, t))
           return false
         }
       }
@@ -2702,11 +2629,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         })
 
         const undoMessageKey = `workspace-chat-clear-undo-${undoHandle.id}`
-        const maybeOpen = (
-          messageApi as { open?: (config: unknown) => void }
-        ).open
         const clearContent = t("playground:chat.cleared", "Chat cleared.")
-        const messageConfig = {
+        messageApi.open({
+          announcement: clearContent + " " + t("common:undo.action", "Undo"),
           key: undoMessageKey,
           type: "warning",
           duration: WORKSPACE_UNDO_WINDOW_MS / 1000,
@@ -2727,17 +2652,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               {t("common:undo.action", "Undo")}
             </Button>
           )
-        }
-        if (typeof maybeOpen === "function") {
-          maybeOpen(messageConfig)
-        } else {
-          const maybeWarning = (
-            messageApi as { warning?: (content: string) => void }
-          ).warning
-          if (typeof maybeWarning === "function") {
-            maybeWarning(clearContent)
-          }
-        }
+        })
       }
     })
   }
@@ -2778,14 +2693,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       })
 
       const undoMessageKey = `workspace-message-delete-undo-${undoHandle.id}`
-      const maybeOpen = (
-        messageApi as { open?: (config: unknown) => void }
-      ).open
       const deleteContent = t(
         "playground:chat.messageDeleted",
         "Message deleted."
       )
-      const messageConfig = {
+      messageApi.open({
+        announcement: deleteContent + " " + t("common:undo.action", "Undo"),
         key: undoMessageKey,
         type: "warning",
         duration: WORKSPACE_UNDO_WINDOW_MS / 1000,
@@ -2806,17 +2719,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             {t("common:undo.action", "Undo")}
           </Button>
         )
-      }
-      if (typeof maybeOpen === "function") {
-        maybeOpen(messageConfig)
-      } else {
-        const maybeWarning = (
-          messageApi as { warning?: (content: string) => void }
-        ).warning
-        if (typeof maybeWarning === "function") {
-          maybeWarning(deleteContent)
-        }
-      }
+      })
     },
     [
       captureChatReferenceOwner,
@@ -2983,9 +2886,19 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     Record<string, InlineClaimCheckResult>
   >({})
 
+  // A different chat can reuse a message ID. Retire pending work even on A → B → A.
+  const chatViewRevision = React.useRef(0)
+  React.useLayoutEffect(() => {
+    setInlineClaimChecks({})
+    setManualShare(null)
+    setSharingConversation(false)
+    return () => { chatViewRevision.current += 1 }
+  }, [workspaceSessionId, serverChatId])
+
   const handleVerifyAnswerClaims = React.useCallback(
     async (messageKey: string, answerText: string, questionText: string) => {
       if (!answerText.trim() || queryableSelectedSources.length === 0) return
+      const revision = chatViewRevision.current
       setInlineClaimChecks((prev) => ({
         ...prev,
         [messageKey]: {
@@ -3007,6 +2920,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           enable_generation: false,
           answer_override: answerText
         } as Record<string, unknown>)
+        if (chatViewRevision.current !== revision) return
         const metadata = isRecord((response as any)?.metadata)
           ? ((response as any).metadata as Record<string, unknown>)
           : {}
@@ -3084,6 +2998,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           }
         }))
       } catch (error) {
+        if (chatViewRevision.current !== revision) return
         setInlineClaimChecks((prev) => ({
           ...prev,
           [messageKey]: {
@@ -3092,10 +3007,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             refuted: 0,
             unverified: 0,
             claims: [],
-            error:
-              error instanceof Error
-                ? error.message
-                : t("playground:chat.claimVerifyFailed", "Claim verification failed.")
+            error: formatServerRequestErrorToast(error, t("playground:chat.claimVerifyFailed", "Could not verify claims."), t)
           }
         }))
       }
@@ -3250,6 +3162,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   // Share conversation handler (UX-044)
   const handleShareConversation = React.useCallback(async () => {
     if (!serverChatId || sharingConversation) return
+    const owner = captureChatReferenceOwner()
+    const currentView = checkpoint.fence()
+    const revision = chatViewRevision.current
+    const isCurrent = () => chatViewRevision.current === revision && Boolean(owner?.isCurrent() && currentView())
+    if (!isCurrent()) {
+      messageApi.error(describeWorkspaceChatError("scope", null, t))
+      return
+    }
+    setManualShare(null)
     setSharingConversation(true)
     try {
       const result = await tldwClient.createConversationShareLink(
@@ -3259,28 +3180,30 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         },
         chatScope ? { scope: chatScope } : undefined
       )
+      if (!isCurrent()) return
       const shareUrl = buildConversationShareUrl(window.location.origin, {
         share_path: result?.share_path ?? null,
         token: result?.token ?? null
       })
-      if (shareUrl) {
-        await navigator.clipboard.writeText(String(shareUrl))
-        messageApi.success(
-          t("playground:chat.shareUrlCopied", "Share link copied to clipboard")
-        )
-      } else {
-        messageApi.info(
-          t("playground:chat.shareLinkCreated", "Share link created")
-        )
+      if (!shareUrl) {
+        messageApi.warning(t("common:requestError.chatShareCreatedAddressUnavailable", "Share link created. Refresh the share links to find it."))
+        return
       }
-    } catch {
-      messageApi.error(
-        t("playground:chat.shareError", "Failed to create share link")
-      )
+      try {
+        await navigator.clipboard.writeText(shareUrl)
+      } catch {
+        if (!isCurrent()) return
+        setManualShare({ url: shareUrl, isCurrent })
+        messageApi.warning(t("common:requestError.chatShareCreatedCopyFailed", "Share link created. Select the link below to copy it manually."))
+        return
+      }
+      if (isCurrent()) messageApi.success(t("common:share.notification.createdAndCopied", "Share link created and copied to clipboard."))
+    } catch (error) {
+      if (isCurrent()) messageApi.error(describeChatShareLinkRequestError(error, t, "create"))
     } finally {
-      setSharingConversation(false)
+      if (chatViewRevision.current === revision) setSharingConversation(false)
     }
-  }, [chatScope, serverChatId, sharingConversation, messageApi, t])
+  }, [captureChatReferenceOwner, checkpoint.fence, chatScope, serverChatId, sharingConversation, messageApi, t])
 
   // Fetch slash commands once (UX-006)
   React.useEffect(() => {
@@ -3302,8 +3225,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 isRecord(cmd) && typeof cmd.name === "string"
             )
             .map((cmd: { name: string; description?: string }) => ({
-              name: String(cmd.name),
-              description: String(cmd.description || "")
+              id: cmd.name,
+              command: cmd.name,
+              label: String(cmd.description || "")
             }))
         )
       }).catch(() => {
@@ -3462,13 +3386,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             )
           : null
   const showConnectionBanner = isConnectionUnavailable
-  const connectionDescription =
-    submitError ||
-    connectionState.lastError ||
-    t(
-      "playground:chat.connectionErrorGeneric",
-      "Unable to reach server. Please retry."
-    )
+  const connectionDescription = submitError || formatServerRequestErrorToast(
+    connectionState.lastError, t("playground:chat.connectionBanner", "Unable to reach server."), t, "connection"
+  )
   const responseSettingsLabel = t("playground:composer.groups.responseSettings", "Response settings")
   const usesSelectedSources = effectiveChatMode === "rag" || (includeFullSourceContents && hasQueryableSelectedSources)
   const sourceCount = sourceScopeSources.length
@@ -3499,64 +3419,32 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const contentMaxWidthClass = "max-w-none"
 
   return (
-    <div className="flex h-full w-full min-h-0 flex-1 flex-col">
+    <div className="relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col">
+      <ChatTranscriptNavigation onSkip={pauseAutoScroll}>
       {messageContextHolder}
 
-      <header className="flex min-h-12 shrink-0 items-center gap-1.5 border-b border-border bg-surface px-4 py-1.5">
-        <h2 className="mr-auto text-sm font-semibold text-text">{t("playground:chat.title", "Chat")}</h2>
-              {hasQueryableSelectedSources && (
-                <div
-                  role="group"
-                  aria-label={t("playground:chat.groundingModeAria", "Verification strictness")}
-                  data-testid="workspace-grounding-mode-toggle"
-                  className="inline-flex items-center rounded-full border border-border/70 bg-surface/80 p-0.5"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={groundingMode === "fast"}
-                    onClick={() => setGroundingMode("fast")}
-                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition ${
-                      groundingMode === "fast"
-                        ? "bg-surface2 text-text"
-                        : "text-text-muted hover:text-text"
-                    }`}
-                  >
-                    {t("playground:chat.groundingFast", "Fast grounded")}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={groundingMode === "strict"}
-                    onClick={() => setGroundingMode("strict")}
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition ${
-                      groundingMode === "strict"
-                        ? "bg-primary/15 text-primary"
-                        : "text-text-muted hover:text-text"
-                    }`}
-                  >
-                    <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                    {t("playground:chat.groundingStrict", "Strict (claim-checked)")}
-                  </button>
-                </div>
-              )}
-              {workspaceId && (
-                <Tooltip
-                  title={t(
-                    "playground:chat.launchDeepResearchTooltip",
-                    "Launch a phased Deep Research run linked to this workspace"
-                  )}
-                >
-                  <Link
-                    to={`/research?from=research-workspace&source_workspace_id=${encodeURIComponent(workspaceId)}`}
-                    data-testid="chat-launch-deep-research"
-                    className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-surface/80 px-2 py-1 text-xs text-text-muted transition hover:bg-surface2 hover:text-primary"
-                  >
-                    <Microscope className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span className="hidden xl:inline">
-                      {t("playground:chat.deepResearchShort", "Deep Research")}
-                    </span>
-                  </Link>
-                </Tooltip>
-              )}
+      <header className="flex min-h-12 min-w-0 shrink-0 flex-wrap items-center gap-1.5 border-b border-border bg-surface px-4 py-1.5">
+        <h2 className="mr-auto min-w-0 text-body font-semibold text-text [overflow-wrap:anywhere]">{t("playground:chat.title", "Chat")}</h2>
+        {workspaceId && (
+          <Tooltip
+            title={t(
+              "playground:chat.launchDeepResearchTooltip",
+              "Launch a phased Deep Research run linked to this workspace"
+            )}
+          >
+            <Link
+              to={`/research?from=research-workspace&source_workspace_id=${encodeURIComponent(workspaceId)}`}
+              data-testid="chat-launch-deep-research"
+              aria-label={t("playground:chat.deepResearchShort", "Deep Research")}
+              className="inline-flex min-h-8 min-w-8 items-center justify-center gap-1 rounded-lg border border-border/70 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 bg-surface/80 px-2 py-1 text-caption text-text-muted transition hover:bg-surface2 hover:text-primary"
+            >
+              <Microscope className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden xl:inline">
+                {t("playground:chat.deepResearchShort", "Deep Research")}
+              </span>
+            </Link>
+          </Tooltip>
+        )}
         {onStartWorkspaceTask && (
           <Tooltip
             title={t(
@@ -3567,7 +3455,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             <button
               type="button"
               onClick={handleStartWorkspaceTask}
-              className="inline-flex items-center justify-center rounded p-1.5 text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 transition hover:bg-surface2 hover:text-text"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg p-1.5 text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 transition hover:bg-surface2 hover:text-text"
               aria-label={t(
                 "playground:chat.startWorkspaceTask",
                 "Start workspace task"
@@ -3583,14 +3471,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         )}
         {serverChatId && hasMessages && (
           <Tooltip
-            title={t("playground:chat.shareConversation", "Share conversation")}
+            title={t("playground:header.shareConversation", "Share chat")}
           >
             <button
               type="button"
+              ref={shareButton}
               onClick={handleShareConversation}
-              disabled={sharingConversation}
-              className="inline-flex items-center justify-center rounded p-1.5 text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 transition hover:bg-surface2 hover:text-text disabled:opacity-50"
-              aria-label={t("playground:chat.shareConversation", "Share conversation")}
+              aria-disabled={sharingConversation}
+              aria-busy={sharingConversation || undefined}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg p-1.5 text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 transition hover:bg-surface2 hover:text-text disabled:opacity-50"
+              aria-label={t("playground:header.shareConversation", "Share chat")}
             >
               {sharingConversation ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -3604,30 +3494,73 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           <button
             type="button"
             onClick={handleClearChat}
-            className="inline-flex items-center justify-center rounded p-1.5 text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 transition hover:bg-surface2 hover:text-text"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg p-1.5 text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 transition hover:bg-surface2 hover:text-text"
             aria-label={t("playground:chat.clearChat", "Clear chat")}
             title={t("playground:chat.clearChat", "Clear chat") as string}
           >
             <Trash2 className="h-4 w-4" />
           </button>
         )}
+        {hasQueryableSelectedSources && (
+          <div
+            role="group"
+            aria-label={t("playground:chat.groundingModeAria", "Verification strictness")}
+            data-testid="workspace-grounding-mode-toggle"
+            className="inline-flex min-w-0 max-w-full items-stretch rounded-lg border border-border/70 bg-surface/80 p-0.5"
+          >
+            <button
+              type="button"
+              aria-pressed={groundingMode === "fast"}
+              onClick={() => setGroundingMode("fast")}
+              className={`min-h-7 min-w-0 rounded-lg px-2 py-0.5 text-caption font-medium [overflow-wrap:anywhere] transition ${
+                groundingMode === "fast"
+                  ? "bg-surface2 text-text"
+                  : "text-text-muted hover:text-text"
+              }`}
+            >
+              {t("playground:chat.groundingFast", "Fast grounded")}
+            </button>
+            <button
+              type="button"
+              aria-pressed={groundingMode === "strict"}
+              onClick={() => setGroundingMode("strict")}
+              className={`inline-flex min-h-7 min-w-0 items-center justify-center gap-1 rounded-lg px-2 py-0.5 text-caption font-medium [overflow-wrap:anywhere] transition ${
+                groundingMode === "strict"
+                  ? "bg-primary/15 text-primary"
+                  : "text-text-muted hover:text-text"
+              }`}
+            >
+              <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+              {t("playground:chat.groundingStrict", "Strict (claim-checked)")}
+            </button>
+          </div>
+        )}
       </header>
 
+      {manualShare?.isCurrent() && (
+        <div className="flex flex-wrap items-end gap-2 px-4 py-2 text-body">
+          <label className="min-w-0 flex-1">
+            {t("common:requestError.chatShareManualCopyLabel", "Share link to copy")}
+            <Input readOnly value={manualShare.url} onFocus={event => event.target.select()} />
+          </label>
+          <Button onClick={() => {
+            setManualShare(null)
+            shareButton.current?.focus()
+          }}>
+            {t("common:dismiss", "Dismiss")}
+          </Button>
+        </div>
+      )}
+
       {showConnectionBanner && (
-        <div className="border-b border-error/30 bg-error/5 px-4 py-2">
+        <div className="border-b border-danger/30 bg-danger/5 px-4 py-2">
           <div className={`mx-auto flex w-full ${contentMaxWidthClass} items-center justify-between gap-3`}>
-            <div className="flex min-w-0 items-center gap-2 text-sm text-error">
+            <div className="flex min-w-0 items-center gap-2 text-body text-danger">
               <AlertCircle className="h-4 w-4 shrink-0" />
-              <span className="truncate">
+              <span role="alert" className="min-w-0 [overflow-wrap:anywhere]">
                 {submitError === "Snapshot changed outside refresh"
-                  ? t(
-                      "playground:sources.snapshotChanged",
-                      "Snapshot changed outside refresh",
-                    )
-                  : `${t(
-                      "playground:chat.connectionBanner",
-                      "Unable to reach server",
-                    )}: ${connectionDescription}`}
+                  ? t("playground:sources.snapshotChanged", "Snapshot changed outside refresh")
+                  : connectionDescription}
               </span>
             </div>
             <button
@@ -3635,7 +3568,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               onClick={() => {
                 void handleRetryConnection()
               }}
-              className="shrink-0 rounded border border-error/40 bg-surface px-2 py-1 text-xs font-medium text-error transition hover:bg-error/10"
+              className="min-h-7 shrink-0 rounded-lg border border-danger/40 bg-surface px-2 py-1 text-caption font-medium text-danger transition hover:bg-danger/10"
             >
               <RotateCcw className="mr-1 inline h-3.5 w-3.5" />
               {t("common:retry", "Retry")}
@@ -3647,10 +3580,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={containerRef}
-          role="log"
-          aria-live="polite"
-          aria-relevant="additions"
-          aria-label={t("playground:aria.chatTranscript", "Chat messages")}
+          data-chat-scroll-container=""
           className="custom-scrollbar flex-1 min-h-0 overflow-x-hidden overflow-y-auto px-4"
         >
           <div className={`mx-auto flex min-h-full w-full ${contentMaxWidthClass} flex-col pb-6`}>
@@ -3661,22 +3591,23 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 onOpenModelSettings={() => navigate("/settings/tldw")}
               />
             ) : null}
-            {hasMessages ? (
-              <div className="py-4">
-                <div
-                  style={
-                    chatVirtualRows
-                      ? {
-                          height: chatRowVirtualizer.getTotalSize(),
-                          width: "100%",
-                          position: "relative"
-                        }
-                      : undefined
-                  }
-                >
-                {chatRenderRows.map((virtualRow) => {
-                  const idx = virtualRow.index
-                  const msg = messages[idx]
+            <ChatReplyAnnouncerProvider>
+            <div className={hasMessages ? "py-4" : undefined}>
+              <VirtualChatTimeline
+                key={workspaceSessionId}
+                blocks={messages}
+                getKey={(index) => stableMessageId(messages[index])}
+                messageBlocks={messageBlocks}
+                scrollParentRef={containerRef}
+                navigationRef={timeline}
+                log={{
+                  label: t("playground:aria.chatTranscript", "Chat messages"),
+                  busy: streaming || isProcessing || requestPending,
+                  onNavigate: pauseAutoScroll,
+                  formatTurnLabel: (current, total) =>
+                    t("playground:aria.chatTurnPosition", "Chat item {{current}} of {{total}}", { current, total })
+                }}
+                renderBlock={(msg, idx) => {
                   const diagnostics = msg.isBot
                     ? getRowRetrievalDiagnostics(msg)
                     : null
@@ -3688,37 +3619,21 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     highlightedChatMessageId === chatSearchMessageId
 
                   return (
-                    <div
-                      key={virtualRow.key}
-                      ref={
-                        chatVirtualRows
-                          ? chatRowVirtualizer.measureElement
-                          : undefined
-                      }
-                      data-index={idx}
-                      style={
-                        chatVirtualRows
-                          ? {
-                              position: "absolute",
-                              top: 0,
-                              left: 0,
-                              transform: `translateY(${virtualRow.start}px)`,
-                              width: "100%"
-                            }
-                          : undefined
-                      }
-                      className="pb-4"
-                    >
+                    <div className="w-full min-w-0 pb-4">
                       <div
                         data-chat-message-id={chatSearchMessageId}
                         ref={(element) => {
                           chatMessageItemRefs.current[chatSearchMessageId] = element
                         }}
-                        className={`space-y-2 rounded-md transition ${
+                        className={`space-y-2 rounded-lg transition ${
                           isHighlighted ? "ring-2 ring-primary/40 bg-primary/5 p-1.5" : ""
                         }`}
                       >
                       <PlaygroundMessage
+                        dynamicUISurface="workspace"
+                        headingOffset={1}
+                        isPending={requestPending && idx === messages.length - 1}
+                        onStopStreaming={handleStopStreaming}
                         isBot={msg.isBot}
                         role={msg.role}
                         message={msg.message}
@@ -3810,8 +3725,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         temporaryChat={false}
                       />
                       {msg.isBot && provenanceEnabled && (
-                        <div className="space-y-1.5 px-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0 space-y-1.5 px-2 [overflow-wrap:anywhere]">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
                             <div className="flex flex-wrap items-center gap-1.5">
                               {(() => {
                                 const check = inlineClaimChecks[chatSearchMessageId]
@@ -3819,7 +3734,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                                   return (
                                     <span
                                       data-testid={`chat-claim-verified-badge-${idx}`}
-                                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                      className={`inline-flex items-center gap-1 rounded-pill px-2 py-0.5 text-caption font-medium ${
                                         check.refuted > 0
                                           ? "bg-danger/10 text-danger"
                                           : check.supported > 0
@@ -3840,14 +3755,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                                 }
                                 if (diagnostics?.claimsVerified === true) {
                                   return (
-                                    <span className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
+                                    <span className="inline-flex items-center gap-1 rounded-pill bg-success/10 px-2 py-0.5 text-caption font-medium text-success">
                                       <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                                       {t("playground:chat.claimCheckedStatus", "Claim-checked")}
                                     </span>
                                   )
                                 }
                                 return (
-                                  <span className="rounded-full bg-surface2 px-2 py-0.5 text-[11px] text-text-muted">
+                                  <span className="rounded-pill bg-surface2 px-2 py-0.5 text-caption text-text-muted">
                                     {groundingMode === "strict"
                                       ? t("playground:chat.strictGroundingDraft", "Strict mode · awaiting claim check")
                                       : t("playground:chat.fastGroundedLabel", "Fast grounded (unverified)")}
@@ -3868,7 +3783,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                                     prevUserMsg
                                   )
                                 }}
-                                className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface2 disabled:opacity-50"
+                                className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text hover:bg-surface2 disabled:opacity-50"
                               >
                                 <ShieldCheck className="h-3 w-3 text-primary" aria-hidden="true" />
                                 {inlineClaimChecks[chatSearchMessageId]?.status === "verifying"
@@ -3878,13 +3793,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                             )}
                           </div>
                           {inlineClaimChecks[chatSearchMessageId]?.status === "error" && (
-                            <p className="text-[11px] text-error">
+                            <p role="alert" className="text-caption text-danger [overflow-wrap:anywhere]">
                               {inlineClaimChecks[chatSearchMessageId]?.error}
                             </p>
                           )}
                           {inlineClaimChecks[chatSearchMessageId]?.status === "done" &&
                             inlineClaimChecks[chatSearchMessageId].claims.length > 0 && (
-                              <details className="rounded border border-border bg-surface2/40 px-2.5 py-1.5 text-xs">
+                              <details className="rounded-lg border border-border bg-surface2/40 px-2.5 py-1.5 text-caption">
                                 <summary className="cursor-pointer font-medium text-text-muted">
                                   {t("playground:chat.inspectVerifiedClaims", "Inspect {{count}} checked claims", {
                                     count: inlineClaimChecks[chatSearchMessageId].claims.length
@@ -3894,10 +3809,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                                   {inlineClaimChecks[chatSearchMessageId].claims.map((claimRow, cIdx) => (
                                     <li
                                       key={`${claimRow.text.slice(0, 24)}-${cIdx}`}
-                                      className="flex items-start justify-between gap-2 rounded bg-surface px-2 py-1"
+                                      className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-surface px-2 py-1"
                                     >
-                                      <span className="text-text">{claimRow.text}</span>
-                                      <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-text-muted">
+                                      <span className="min-w-0 flex-1 basis-40 text-text">{claimRow.text}</span>
+                                      <span className="max-w-full rounded-lg bg-surface2 px-1.5 py-0.5 text-caption font-semibold uppercase text-text-muted">
                                         {claimRow.status}
                                       </span>
                                     </li>
@@ -3911,10 +3826,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       </div>
                     </div>
                   )
-                })}
-                </div>
-              </div>
-            ) : (
+                }}
+              />
+            </div>
+            </ChatReplyAnnouncerProvider>
+            {!hasMessages && (
               <div className="flex flex-1 flex-col justify-center">
                 <WorkspaceChatEmpty
                   usesSelectedSources={usesSelectedSources}
@@ -3955,7 +3871,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       >
         <div className="mx-auto w-full px-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-2 sm:px-4">
           {dropZoneActive && (
-            <div className="mb-2 rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-xs text-primary">
+            <div className="mb-2 rounded-lg border border-primary/40 bg-primary/10 px-3 py-2 text-caption text-primary">
               {t(
                 "playground:chat.dropZoneHint",
                 "Drop source to scope chat and start a source-specific question."
@@ -3963,7 +3879,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </div>
           )}
           {temporarySourceScope && (
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere] rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-caption">
               <p className="text-text">
                 {t(
                   "playground:chat.dragScopedTemporary",
@@ -3974,7 +3890,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               <button
                 type="button"
                 onClick={() => restoreTemporaryScope("manual")}
-                className="rounded border border-border bg-surface px-2 py-1 text-text-muted transition hover:text-text"
+                className="min-h-7 rounded-lg border border-border bg-surface px-2 py-1 text-text-muted transition hover:text-text"
               >
                 {t(
                   "playground:chat.restorePreviousSelection",
@@ -3984,12 +3900,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </div>
           )}
           {sourceQueryabilityMessage && (
-            <p className="mb-2 text-xs text-text-muted">
+            <p className="mb-2 text-caption text-text-muted">
               {sourceQueryabilityMessage}
             </p>
           )}
           {hasQueryableSelectedSources && effectiveChatMode === "normal" && (
-            <p className="mb-2 text-xs text-warn">
+            <p className="mb-2 text-caption text-warn">
               {includeFullSourceContents
                 ? t("playground:chat.generalModeWithFullSourcesHint", "Full source text is included. Retrieval is off.")
                 : t(
@@ -3999,7 +3915,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </p>
           )}
           {preparingSourceContext && (
-            <p className="mb-2 flex items-center gap-1.5 text-xs text-text-muted">
+            <p className="mb-2 flex items-center gap-1.5 text-caption text-text-muted">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               {t(
                 "playground:chat.preparingSourceContext",
@@ -4010,7 +3926,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           {isChatCapabilityWarn && chatCapabilityMessage && (
             <div
               data-testid="workspace-chat-capability-status"
-              className="mb-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning"
+              className="mb-2 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-caption text-warn"
             >
               {chatCapabilityMessage}
             </div>
@@ -4026,7 +3942,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             getSubmitLease={checkpoint.fence}
             composerTools={
               <>
-                <span aria-live="polite" className="mr-auto inline-flex min-w-0 items-center gap-1.5 px-2 text-xs text-text-muted">
+                <span aria-live="polite" className="mr-auto inline-flex min-w-0 items-center gap-1.5 px-2 text-caption text-text-muted [overflow-wrap:anywhere]">
                   <Layers aria-hidden className="h-3.5 w-3.5 shrink-0" />
                   <span>{scopeLabel}</span>
                 </span>
@@ -4036,7 +3952,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   title={responseSettingsLabel}
                   aria-haspopup="dialog"
                   onClick={() => setResponseSettingsOpen(true)}
-                  className="flex h-9 w-9 items-center justify-center rounded-lg text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 hover:bg-surface2 hover:text-text"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-muted [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 hover:bg-surface2 hover:text-text"
                 >
                   <SlidersHorizontal className="h-4 w-4" />
                 </button>
@@ -4055,7 +3971,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             isPreparingContext={preparingSourceContext}
             isChatUnavailable={isChatUnavailable}
             isChatUnavailableReason={
-              isChatCapabilityBlocked && !isConnectionUnavailable
+              !hasConnectionFailure && (isChatCapabilityBlocked || Boolean(submitError))
                 ? "capability"
                 : "connection"
             }
@@ -4108,7 +4024,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             <button
               type="button"
               onClick={() => setPreferredChatMode("normal")}
-              className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
+              className={`min-h-8 rounded-lg px-2.5 py-1 text-caption font-medium transition ${
                 effectiveChatMode === "normal"
                   ? "bg-primary text-white"
                   : "text-text-muted hover:text-text"
@@ -4124,7 +4040,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 type="button"
                 disabled={Boolean(ragModeDisabledMessage)}
                 onClick={() => setPreferredChatMode("rag")}
-                className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
+                className={`min-h-8 rounded-lg px-2.5 py-1 text-caption font-medium transition ${
                   effectiveChatMode === "rag"
                     ? "bg-primary text-white"
                     : "text-text-muted hover:text-text"
@@ -4138,13 +4054,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               <button
                 type="button"
                 onClick={() => setPreferredChatMode(null)}
-                className="text-xs text-text-muted transition hover:text-text hover:underline"
+                className="min-h-8 rounded-lg px-2 text-caption text-text-muted transition hover:text-text hover:underline"
               >
                 {t("playground:chat.modeAuto", "Auto")}
               </button>
             )}
           </div>
-          <label className="flex items-center justify-between gap-2 text-sm text-text">
+          <label className="flex items-center justify-between gap-2 text-body text-text">
             <span>{t("playground:chat.responseStyleCompactLabel", "Style")}</span>
             <select
               aria-label={t("playground:chat.responseStyleAria", "Response style")}
@@ -4152,7 +4068,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               onChange={(event) =>
                 setResponseStyle(event.target.value as ChatResponseStyle)
               }
-              className="rounded border border-border bg-surface px-2 py-1.5 text-sm text-text"
+              className="min-h-8 min-w-0 rounded-lg border border-border bg-surface px-2 py-1 text-body text-text"
             >
               {CHAT_RESPONSE_STYLE_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
@@ -4161,7 +4077,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               ))}
             </select>
           </label>
-          <label className="flex items-center justify-between gap-2 text-sm text-text">
+          <label className="flex items-center justify-between gap-2 text-body text-text">
             <span>{t("playground:chat.responseLengthCompactLabel", "Length")}</span>
             <select
               aria-label={t("playground:chat.responseLengthAria", "Answer length")}
@@ -4169,7 +4085,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               onChange={(event) =>
                 setResponseLength(event.target.value as ChatResponseLength)
               }
-              className="rounded border border-border bg-surface px-2 py-1.5 text-sm text-text"
+              className="min-h-8 min-w-0 rounded-lg border border-border bg-surface px-2 py-1 text-body text-text"
             >
               {CHAT_RESPONSE_LENGTH_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
@@ -4180,7 +4096,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </label>
           {hasQueryableSelectedSources && (
             <label
-              className="flex items-center justify-between gap-2 text-sm text-text"
+              className="flex items-center justify-between gap-2 text-body text-text"
               title={
                 t(
                   "playground:chat.includeFullSourcesHint",
@@ -4211,7 +4127,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               onClick={() =>
                 setShowAdvancedRagSettings((current) => !current)
               }
-              className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-surface/80 px-2 py-1 text-xs text-text-muted transition hover:bg-surface2 hover:text-text"
+              className="inline-flex min-h-8 items-center justify-center gap-1 rounded-lg border border-border/70 bg-surface/80 px-2 py-1 text-caption text-text-muted transition hover:bg-surface2 hover:text-text"
               aria-expanded={showAdvancedRagSettings}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -4229,7 +4145,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             <div className="mb-2 rounded-lg border border-border/70 bg-surface2/40 p-3">
               <div className="space-y-3">
                 <div>
-                  <div className="mb-1 flex items-center justify-between text-xs text-text-muted">
+                  <div className="mb-1 flex items-center justify-between text-caption text-text-muted">
                     <span>{t("playground:chat.ragTopK", "Top K")}</span>
                     <span className="font-medium text-text">{resolvedTopK}</span>
                   </div>
@@ -4243,7 +4159,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   />
                 </div>
                 <div>
-                  <div className="mb-1 flex items-center justify-between text-xs text-text-muted">
+                  <div className="mb-1 flex items-center justify-between text-caption text-text-muted">
                     <span>
                       {t(
                         "playground:chat.ragSimilarityThreshold",
@@ -4267,7 +4183,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   />
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-xs text-text-muted">
+                  <span className="text-caption text-text-muted">
                     {t("playground:chat.ragReranking", "Enable reranking")}
                   </span>
                   <Switch
@@ -4280,7 +4196,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               </div>
             </div>
           )}
-          <p className="text-xs text-text-muted">
+          <p className="text-caption text-text-muted">
             {t("playground:chat.inputKeyboardHint", "Enter or Cmd/Ctrl+Enter to send, Shift+Enter for new line")}
           </p>
         </div>
@@ -4309,6 +4225,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           }
         }}
       />
+      </ChatTranscriptNavigation>
     </div>
   )
 }
