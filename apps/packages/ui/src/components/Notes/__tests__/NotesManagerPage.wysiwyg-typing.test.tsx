@@ -184,7 +184,8 @@ const MARKDOWN_PLACEHOLDER = "Write your note here... (Markdown supported)"
 const INITIAL_NOTES: Record<string, { title: string; content: string }> = {
   "note-a": { title: "Alpha note", content: "Alpha source body" },
   "note-b": { title: "Beta note", content: "Beta source body" },
-  "note-c": { title: "Table note", content: "| a | b |\n| --- | --- |\n| 1 | 2 |" }
+  "note-c": { title: "Table note", content: "| a | b |\n| --- | --- |\n| 1 | 2 |" },
+  "note-d": { title: "Indented code note", content: "    print(1)" }
 }
 
 const renderPage = () => {
@@ -288,7 +289,7 @@ describe("NotesManagerPage WYSIWYG typing (NE-01)", { timeout: 60_000 }, () => {
             pagination: { total_items: Object.keys(serverNotes).length, total_pages: 1 }
           }
         }
-        const noteMatch = path.match(/^\/api\/v1\/notes\/(note-[abc])$/)
+        const noteMatch = path.match(/^\/api\/v1\/notes\/(note-[a-d])$/)
         if (noteMatch && serverNotes[noteMatch[1]]) {
           const id = noteMatch[1]
           if (method === "PUT" && conflictOnPut) {
@@ -389,7 +390,7 @@ describe("NotesManagerPage WYSIWYG typing (NE-01)", { timeout: 60_000 }, () => {
     )
   })
 
-  it("keeps a note with a table in Markdown, because a Rich edit would rewrite it (ADR-031)", async () => {
+  it("opens a note with a table in Rich, now that the bridge keeps its rows (TASK-16452)", async () => {
     renderPage()
     fireEvent.click(await screen.findByTestId("notes-open-button-note-c"))
     const textarea = await screen.findByPlaceholderText(MARKDOWN_PLACEHOLDER)
@@ -397,10 +398,22 @@ describe("NotesManagerPage WYSIWYG typing (NE-01)", { timeout: 60_000 }, () => {
 
     fireEvent.click(screen.getByTestId("notes-input-mode-wysiwyg"))
 
+    const editor = await screen.findByTestId("notes-wysiwyg-editor")
+    expect(editor.querySelectorAll("tbody td")).toHaveLength(2)
+  })
+
+  it("keeps a note with indented code in Markdown, because a Rich edit would rewrite it (ADR-031)", async () => {
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-open-button-note-d"))
+    const textarea = await screen.findByPlaceholderText(MARKDOWN_PLACEHOLDER)
+    await waitFor(() => expect(textarea).toHaveValue("    print(1)"))
+
+    fireEvent.click(screen.getByTestId("notes-input-mode-wysiwyg"))
+
     await waitFor(() => {
       expect(screen.queryByTestId("notes-wysiwyg-editor")).not.toBeInTheDocument()
     })
-    expect(screen.getByPlaceholderText(MARKDOWN_PLACEHOLDER)).toHaveValue("| a | b |\n| --- | --- |\n| 1 | 2 |")
+    expect(screen.getByPlaceholderText(MARKDOWN_PLACEHOLDER)).toHaveValue("    print(1)")
   })
 
   it("suggests notes beyond the loaded page while typing a Rich [[link (R2-LNK-01)", async () => {
