@@ -41,6 +41,7 @@ async def shutdown_resource_cleanup(
         in_pytest_for_tts_shutdown=in_pytest_for_tts_shutdown,
         guard_exceptions=startup_guard_exceptions,
     )
+    await _shutdown_vlm_resources(guard_exceptions=startup_guard_exceptions)
     await _shutdown_http_client(
         guard_exceptions=startup_guard_exceptions,
     )
@@ -148,6 +149,18 @@ async def _shutdown_tts_resource_manager(
         logger.info("App Shutdown: TTS resource manager shutdown complete")
     except guard_exceptions as exc:
         logger.exception(f"App Shutdown: Error shutting down TTS resource manager: {exc}")
+
+
+async def _shutdown_vlm_resources(
+    *,
+    guard_exceptions: tuple[type[BaseException], ...],
+) -> None:
+    try:
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.VLM.resource_cache import clear_resources
+
+        await asyncio.to_thread(clear_resources)
+    except guard_exceptions as exc:
+        logger.exception(f"App Shutdown: Error releasing VLM resources: {exc}")
 
 
 async def _shutdown_http_client(

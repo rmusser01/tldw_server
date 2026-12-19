@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from ..base import VLMBackend, VLMDetection, VLMResult
+from ..resource_cache import use_resource
 
 
 def _convert_pdf(converter: Any, pdf_path: str, max_pages: int | None) -> tuple[Any, int, int]:
@@ -139,10 +140,7 @@ class DoclingVLMBackend(VLMBackend):
     """
 
     name = "docling"
-
-    def __init__(self):
-        self._converter = None
-        self._loaded = False
+    provider_modules = ("docling.document_converter",)
 
     @classmethod
     def available(cls) -> bool:
@@ -152,13 +150,11 @@ class DoclingVLMBackend(VLMBackend):
             return False
         return True
 
-    def _lazy_load(self):
-        if self._loaded:
-            return
+    @staticmethod
+    def _load_converter() -> Any:
         from docling.document_converter import DocumentConverter
 
-        self._converter = DocumentConverter()
-        self._loaded = True
+        return DocumentConverter()
 
     def describe(self) -> dict[str, Any]:
         return {"name": self.name, "available": self.available()}
@@ -183,8 +179,8 @@ class DoclingVLMBackend(VLMBackend):
         """Convert only the requested prefix and report coverage independently of detections."""
         if max_pages is not None and max_pages < 1:
             raise ValueError("max_pages must be positive")
-        self._lazy_load()
-        result, submitted, total = _convert_pdf(self._converter, pdf_path, max_pages)
+        with use_resource((self.name,), self._load_converter) as converter:
+            result, submitted, total = _convert_pdf(converter, pdf_path, max_pages)
         doc = getattr(result, "document", None)
         status = getattr(result, "status", None)
         successful = doc is not None and (status is None or getattr(status, "value", status) == "success")
