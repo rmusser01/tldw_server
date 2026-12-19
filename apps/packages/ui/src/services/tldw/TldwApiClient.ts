@@ -1663,6 +1663,15 @@ const PROVIDERS_STATUS_CACHE_TTL_MS = 60_000
 let providersStatusCache: { at: number; revision: number; value: TldwProvidersStatus } | null = null
 let providersStatusInFlight: { revision: number; request: Promise<TldwProvidersStatus> } | null = null
 
+// A provider-key write changes what the status reports, so it drops the cached answer.
+const invalidateProvidersStatusCache = () => {
+  providersStatusCache = null
+}
+// Saves that announce themselves this way, such as saveSetupProvider, change it too.
+if (typeof window !== "undefined") {
+  window.addEventListener("tldw:config-updated", invalidateProvidersStatusCache)
+}
+
 const getProvidersStatusCached = async (): Promise<TldwProvidersStatus> => {
   const revision = getAuthConnectionRevision()
   const now = Date.now()
@@ -2185,7 +2194,7 @@ export class TldwApiClientBase {
     key_hint: string
     updated_at: string
   }> {
-    return await this.request<{
+    const saved = await this.request<{
       provider: string
       status: string
       key_hint: string
@@ -2200,6 +2209,8 @@ export class TldwApiClientBase {
         ...opts,
       }
     })
+    invalidateProvidersStatusCache()
+    return saved
   }
 
   async testUserProviderKey(
@@ -2227,6 +2238,7 @@ export class TldwApiClientBase {
       path: `/api/v1/users/keys/${encodeURIComponent(provider)}`,
       method: "DELETE"
     })
+    invalidateProvidersStatusCache()
   }
 
   async getDefaultCharacterPreference(options?: ScopedRequestOptions): Promise<string | null> {
@@ -2637,17 +2649,6 @@ export class TldwApiClientBase {
 
 
 
-  async getMediaIngestJob(
-    jobId: number | string,
-    options?: { timeoutMs?: number }
-  ): Promise<any> {
-    return await bgRequest<any>({
-      path: `/api/v1/media/ingest/jobs/${encodeURIComponent(String(jobId))}`,
-      method: "GET",
-      timeoutMs: options?.timeoutMs
-    })
-  }
-
   async listMediaIngestJobs(
     params: {
       batch_id: string
@@ -2715,42 +2716,9 @@ export class TldwApiClientBase {
     })
   }
 
-  async updateMediaKeywords(
-    mediaId: string | number,
-    payload: { keywords: string[]; mode?: "add" | "remove" | "set" },
-    options?: { suppressBackendUnavailableEvent?: boolean; signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
-  ): Promise<{ media_id: number; keywords: string[] }> {
-    const id = encodeURIComponent(String(mediaId))
-    return await bgRequest<{ media_id: number; keywords: string[] }>({
-      path: `/api/v1/media/${id}/keywords`,
-      method: "PATCH",
-      body: payload,
-      ...requestScopeFields(options?.requestScope),
-      headers: { ...requestScopeFields(options?.requestScope).headers, "Content-Type": "application/json" },
-      abortSignal: options?.signal,
-      suppressBackendUnavailableEvent: options?.suppressBackendUnavailableEvent
-    })
-  }
 
 
 
-
-
-  async reprocessMedia(
-    mediaId: string | number,
-    options?: Record<string, unknown>,
-    requestOptions?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
-  ): Promise<any> {
-    const id = encodeURIComponent(String(mediaId))
-    return await bgRequest<any>({
-      path: `/api/v1/media/${id}/reprocess`,
-      method: "POST",
-      body: options || {},
-      ...requestScopeFields(requestOptions?.requestScope),
-      headers: { ...requestScopeFields(requestOptions?.requestScope).headers, "Content-Type": "application/json" },
-      abortSignal: requestOptions?.signal
-    })
-  }
 
 
   async getMediaDetails(
@@ -2779,215 +2747,6 @@ export class TldwApiClientBase {
     })
   }
 
-  async getDocumentOutline(
-    mediaId: string | number,
-    options?: { signal?: AbortSignal }
-  ): Promise<{
-    media_id: number
-    has_outline: boolean
-    entries: Array<{ level: number; title: string; page: number }>
-    total_pages: number
-  }> {
-    const id = encodeURIComponent(String(mediaId))
-    return await bgRequest<{
-      media_id: number
-      has_outline: boolean
-      entries: Array<{ level: number; title: string; page: number }>
-      total_pages: number
-    }>({
-      path: `/api/v1/media/${id}/outline`,
-      method: "GET",
-      abortSignal: options?.signal
-    })
-  }
-
-  async getDocumentNavigation(
-    mediaId: string | number,
-    options?: Parameters<typeof mediaMethods.getDocumentNavigation>[1]
-  ) {
-    return await mediaMethods.getDocumentNavigation(mediaId, options)
-  }
-
-  async generateDocumentInsights(
-    mediaId: string | number,
-    options?: {
-      categories?: string[]
-      model?: string
-      max_content_length?: number
-      force?: boolean
-      signal?: AbortSignal
-    }
-  ): Promise<{
-    media_id: number
-    insights: Array<{
-      category: string
-      title: string
-      content: string
-      confidence?: number
-    }>
-    model_used: string
-    cached: boolean
-  }> {
-    const id = encodeURIComponent(String(mediaId))
-    const body: Record<string, unknown> = {}
-    if (options?.categories) body.categories = options.categories
-    if (options?.model) body.model = options.model
-    if (options?.max_content_length) body.max_content_length = options.max_content_length
-    if (options?.force) body.force = options.force
-
-    return await bgRequest<{
-      media_id: number
-      insights: Array<{
-        category: string
-        title: string
-        content: string
-        confidence?: number
-      }>
-      model_used: string
-      cached: boolean
-    }>({
-      path: `/api/v1/media/${id}/insights`,
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body,
-      abortSignal: options?.signal
-    })
-  }
-
-  async getDocumentFigures(
-    mediaId: string | number,
-    options?: {
-      minSize?: number
-      signal?: AbortSignal
-    }
-  ): Promise<{
-    media_id: number
-    has_figures: boolean
-    figures: Array<{
-      id: string
-      page: number
-      width: number
-      height: number
-      format: string
-      data_url?: string
-      caption?: string
-      bbox?: number[]
-    }>
-    total_count: number
-  }> {
-    const id = encodeURIComponent(String(mediaId))
-    const minSize = options?.minSize ?? 50
-    return await bgRequest<{
-      media_id: number
-      has_figures: boolean
-      figures: Array<{
-        id: string
-        page: number
-        width: number
-        height: number
-        format: string
-        data_url?: string
-        caption?: string
-        bbox?: number[]
-      }>
-      total_count: number
-    }>({
-      path: `/api/v1/media/${id}/figures?min_size=${minSize}`,
-      method: "GET",
-      abortSignal: options?.signal
-    })
-  }
-
-  async getDocumentReferences(
-    mediaId: string | number,
-    options?: {
-      enrich?: boolean
-      referenceIndex?: number
-      offset?: number
-      limit?: number
-      parseCap?: number
-      search?: string
-      signal?: AbortSignal
-    }
-  ): Promise<{
-    media_id: number
-    has_references: boolean
-    references: Array<{
-      raw_text: string
-      title?: string
-      authors?: string
-      year?: number
-      venue?: string
-      doi?: string
-      arxiv_id?: string
-      url?: string
-      citation_count?: number
-      semantic_scholar_id?: string
-      open_access_pdf?: string
-    }>
-    enrichment_source?: string
-    enriched_count?: number
-    enrichment_limited?: boolean
-    total_detected?: number
-    truncated?: boolean
-    offset?: number
-    limit?: number
-    returned_count?: number
-    total_available?: number
-    has_more?: boolean
-    next_offset?: number | null
-  }> {
-    const id = encodeURIComponent(String(mediaId))
-    const enrich = options?.enrich !== false
-    const referenceIndex =
-      typeof options?.referenceIndex === "number"
-        ? `&reference_index=${options.referenceIndex}`
-        : ""
-    const offset =
-      typeof options?.offset === "number" ? `&offset=${Math.max(0, options.offset)}` : ""
-    const limit =
-      typeof options?.limit === "number" ? `&limit=${Math.max(1, options.limit)}` : ""
-    const parseCap =
-      typeof options?.parseCap === "number" ? `&parse_cap=${Math.max(1, options.parseCap)}` : ""
-    const search =
-      typeof options?.search === "string" && options.search.trim().length > 0
-        ? `&search=${encodeURIComponent(options.search.trim())}`
-        : ""
-    return await bgRequest<{
-      media_id: number
-      has_references: boolean
-      references: Array<{
-        raw_text: string
-        title?: string
-        authors?: string
-        year?: number
-        venue?: string
-        doi?: string
-        arxiv_id?: string
-        url?: string
-        citation_count?: number
-        semantic_scholar_id?: string
-        open_access_pdf?: string
-      }>
-      enrichment_source?: string
-      enriched_count?: number
-      enrichment_limited?: boolean
-      total_detected?: number
-      truncated?: boolean
-      offset?: number
-      limit?: number
-      returned_count?: number
-      total_available?: number
-      has_more?: boolean
-      next_offset?: number | null
-    }>({
-      path: `/api/v1/media/${id}/references?enrich=${enrich}${referenceIndex}${offset}${limit}${parseCap}${search}`,
-      method: "GET",
-      abortSignal: options?.signal,
-      timeoutMs: 45000
-    })
-  }
-
   // Translation Methods
   async translate(
     text: string,
@@ -3002,150 +2761,7 @@ export class TldwApiClientBase {
     return await mediaMethods.translate(text, targetLanguage, options)
   }
 
-  // Document Annotations Methods
-  async listAllAnnotations(
-    params?: Parameters<typeof mediaMethods.listAllAnnotations>[0],
-    options?: Parameters<typeof mediaMethods.listAllAnnotations>[1]
-  ) {
-    return await mediaMethods.listAllAnnotations(params, options)
-  }
 
-  async createMediaFileStreamToken(
-    mediaId: string | number,
-    fileType = "original",
-    options?: Parameters<typeof mediaMethods.createMediaFileStreamToken>[2]
-  ) {
-    return await mediaMethods.createMediaFileStreamToken(mediaId, fileType, options)
-  }
-
-  async listAnnotations(
-    mediaId: string | number,
-    options?: Parameters<typeof mediaMethods.listAnnotations>[1]
-  ) {
-    return await mediaMethods.listAnnotations(mediaId, options)
-  }
-
-  async createAnnotation(
-    mediaId: string | number,
-    annotation: Parameters<typeof mediaMethods.createAnnotation>[1],
-    options?: Parameters<typeof mediaMethods.createAnnotation>[2]
-  ) {
-    return await mediaMethods.createAnnotation(mediaId, annotation, options)
-  }
-
-  async updateAnnotation(
-    mediaId: string | number,
-    annotationId: string,
-    updates: Parameters<typeof mediaMethods.updateAnnotation>[2],
-    options?: Parameters<typeof mediaMethods.updateAnnotation>[3]
-  ) {
-    return await mediaMethods.updateAnnotation(mediaId, annotationId, updates, options)
-  }
-
-  async deleteAnnotation(
-    mediaId: string | number,
-    annotationId: string,
-    options?: Parameters<typeof mediaMethods.deleteAnnotation>[2]
-  ) {
-    return await mediaMethods.deleteAnnotation(mediaId, annotationId, options)
-  }
-
-  async syncAnnotations(
-    mediaId: string | number,
-    annotations: Parameters<typeof mediaMethods.syncAnnotations>[1],
-    clientIds?: string[],
-    options?: Parameters<typeof mediaMethods.syncAnnotations>[3]
-  ) {
-    return await mediaMethods.syncAnnotations(mediaId, annotations, clientIds, options)
-  }
-
-  // Reading Progress Methods
-  async getReadingProgress(
-    mediaId: string | number,
-    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
-  ): Promise<{
-    media_id: number
-    has_progress?: boolean
-    current_page?: number
-    total_pages?: number
-    zoom_level?: number
-    view_mode?: "single" | "continuous" | "thumbnails"
-    percent_complete?: number
-    cfi?: string
-    last_read_at?: string
-  }> {
-    const id = encodeURIComponent(String(mediaId))
-    return await bgRequest<{
-      media_id: number
-      has_progress?: boolean
-      current_page?: number
-      total_pages?: number
-      zoom_level?: number
-      view_mode?: "single" | "continuous" | "thumbnails"
-      percent_complete?: number
-      cfi?: string
-      last_read_at?: string
-    }>({
-      path: `/api/v1/media/${id}/progress`,
-      method: "GET",
-      ...requestScopeFields(options?.requestScope),
-      abortSignal: options?.signal
-    })
-  }
-
-  async updateReadingProgress(
-    mediaId: string | number,
-    progress: {
-      current_page: number
-      total_pages: number
-      zoom_level?: number
-      view_mode?: "single" | "continuous" | "thumbnails"
-      cfi?: string
-      percentage?: number
-    },
-    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
-  ): Promise<{
-    media_id: number
-    current_page: number
-    total_pages: number
-    zoom_level: number
-    view_mode: "single" | "continuous" | "thumbnails"
-    percent_complete: number
-    cfi?: string
-    last_read_at: string
-  }> {
-    const id = encodeURIComponent(String(mediaId))
-    return await bgRequest<{
-      media_id: number
-      current_page: number
-      total_pages: number
-      zoom_level: number
-      view_mode: "single" | "continuous" | "thumbnails"
-      percent_complete: number
-      cfi?: string
-      last_read_at: string
-    }>({
-      path: `/api/v1/media/${id}/progress`,
-      method: "PUT",
-      headers: { ...requestScopeFields(options?.requestScope).headers, "Content-Type": "application/json" },
-      body: progress,
-      ...requestScopeFields(options?.requestScope),
-      abortSignal: options?.signal
-    })
-  }
-
-  async deleteReadingProgress(
-    mediaId: string | number,
-    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
-  ): Promise<void> {
-    const id = encodeURIComponent(String(mediaId))
-    await bgRequest<void>({
-      path: `/api/v1/media/${id}/progress`,
-      method: "DELETE",
-      ...requestScopeFields(options?.requestScope),
-      abortSignal: options?.signal
-    })
-  }
 
 
   async listNoteFolders(): Promise<{
@@ -3183,84 +2799,8 @@ export class TldwApiClientBase {
     })
   }
 
-  async listNotes(
-    params?: {
-      page?: number
-      results_per_page?: number
-      limit?: number
-      offset?: number
-      include_keywords?: boolean
-      legacy_aliases?: boolean
-    },
-    options?: { signal?: AbortSignal }
-  ): Promise<any> {
-    const limit = params?.limit ?? params?.results_per_page
-    const offset = params?.offset ?? (
-      params?.page != null && limit != null
-        ? Math.max(0, (params.page - 1) * limit)
-        : undefined
-    )
-    const query = this.buildQuery({
-      limit,
-      offset,
-      include_keywords: params?.include_keywords,
-      legacy_aliases: params?.legacy_aliases
-    } as Record<string, any>)
-    return await bgRequest<any>({
-      path: `/api/v1/notes/${query}`,
-      method: "GET",
-      abortSignal: options?.signal
-    })
-  }
-
-  async searchNotes(
-    query: string,
-    params?: NoteSearchParams,
-    options?: ScopedRequestOptions,
-  ): Promise<any> {
-    return collectionsMethods.searchNotes.call(this, query, params, options)
-  }
 
 
-
-
-
-
-
-
-
-   async searchCharacters(query: string, params?: Record<string, any>, options?: ScopedRequestOptions): Promise<any[]> {
-    const scopeFields = requestScopeFields(options?.requestScope)
-    const qp = this.buildQuery({ query, ...(params || {}) })
-    const base = await this.resolveApiPath("characters.search", [
-      "/api/v1/characters/search",
-      "/api/v1/characters/search/"
-    ])
-    return await bgRequest<any[]>({
-      ...scopeFields,
-      ...(options?.signal ? { abortSignal: options.signal } : {}),
-      path: appendPathQuery(base, qp),
-      method: 'GET'
-    })
-  }
-
-  async filterCharactersByTags(
-    tags: string[],
-    options?: { match_all?: boolean; limit?: number; offset?: number }
-  ): Promise<any[]> {
-    const qp = this.buildQuery({
-      tags,
-      ...(options || {})
-    })
-    const base = await this.resolveApiPath("characters.filter", [
-      "/api/v1/characters/filter",
-      "/api/v1/characters/filter/"
-    ])
-    return await bgRequest<any[]>({
-      path: appendPathQuery(base, qp),
-      method: 'GET'
-    })
-  }
 
   async getCharacter(id: string | number, options?: ScopedRequestOptions & { forceRefresh?: boolean }): Promise<any> {
     const cid = String(id)
@@ -3314,157 +2854,6 @@ export class TldwApiClientBase {
     return request
   }
 
-  async listCharacterVersions(
-    id: string | number,
-    options?: { limit?: number }
-  ): Promise<CharacterVersionListResponse> {
-    const cid = String(id)
-    const query = this.buildQuery({
-      limit: options?.limit ?? 50
-    })
-    const template = await this.resolveApiPath("characters.versions", [
-      "/api/v1/characters/{id}/versions",
-      "/api/v1/characters/{id}/versions/"
-    ])
-    const path = appendPathQuery(this.fillPathParams(template, cid), query)
-    const response = await bgRequest<any>({
-      path,
-      method: "GET"
-    })
-
-    const items = Array.isArray(response?.items)
-      ? response.items
-      : Array.isArray(response)
-        ? response
-        : []
-    return {
-      items: items.map((item: any) => ({
-        change_id:
-          typeof item?.change_id === "number" && Number.isFinite(item.change_id)
-            ? item.change_id
-            : Number(item?.change_id || 0),
-        version:
-          typeof item?.version === "number" && Number.isFinite(item.version)
-            ? item.version
-            : Number(item?.version || 0),
-        operation: String(item?.operation || "update"),
-        timestamp: item?.timestamp ?? null,
-        client_id: item?.client_id ?? null,
-        payload:
-          item?.payload && typeof item.payload === "object" && !Array.isArray(item.payload)
-            ? item.payload
-            : {}
-      })),
-      total:
-        typeof response?.total === "number" && Number.isFinite(response.total)
-          ? response.total
-          : items.length
-    }
-  }
-
-
-
-
-  async importCharacterFile(
-    file: File,
-    options?: { allowImageOnly?: boolean }
-  ): Promise<any> {
-    const data = await file.arrayBuffer()
-    const name = file.name || "character-card"
-    const type = file.type || "application/octet-stream"
-    const path = await this.resolveApiPath("characters.import", [
-      "/api/v1/characters/import",
-      "/api/v1/characters/import/"
-    ])
-    const fields = options?.allowImageOnly
-      ? { allow_image_only: true }
-      : undefined
-    return await this.upload<any>({
-      path,
-      method: "POST",
-      fileFieldName: "character_file",
-      file: { name, type, data },
-      fields
-    })
-  }
-
-  async exportCharacter(
-    id: string | number,
-    options?: { format?: 'v3' | 'v2' | 'json'; includeWorldBooks?: boolean }
-  ): Promise<any> {
-    const cid = String(id)
-    const params = new URLSearchParams()
-    if (options?.format) {
-      params.set('format', options.format)
-    }
-    if (options?.includeWorldBooks) {
-      params.set('include_world_books', 'true')
-    }
-    const qp = params.toString() ? `?${params.toString()}` : ''
-    const template = await this.resolveApiPath("characters.export", [
-      "/api/v1/characters/{id}/export",
-      "/api/v1/characters/{id}/export/"
-    ])
-    const path = appendPathQuery(this.fillPathParams(template, cid), qp)
-    return await bgRequest<any>({
-      path,
-      method: 'GET'
-    })
-  }
-
-
-
-
-
-
-
-  // Character messages
-  async listCharacterMessages(session_id: string | number): Promise<any[]> {
-    const sid = String(session_id)
-    const query = this.buildQuery({ session_id: sid })
-    const template = await this.resolveApiPath("characterChatMessages.list", [
-      "/api/v1/character-chat/sessions/{session_id}/messages",
-      "/api/v1/character-messages",
-      "/api/v1/character_messages"
-    ])
-    const path = template.includes("{")
-      ? this.fillPathParams(template, sid)
-      : appendPathQuery(template, query)
-    return await bgRequest<any[]>({ path, method: 'GET' })
-  }
-
-  async sendCharacterMessage(session_id: string | number, content: string, options?: { extra?: Record<string, any> }): Promise<any> {
-    const sid = String(session_id)
-    const body = { content, session_id: sid, ...(options?.extra || {}) }
-    const template = await this.resolveApiPath("characterChatMessages.send", [
-      "/api/v1/character-chat/sessions/{session_id}/messages",
-      "/api/v1/character_messages",
-      "/api/v1/character-messages"
-    ])
-    const path = template.includes("{")
-      ? this.fillPathParams(template, sid)
-      : template
-    return await bgRequest<any>({
-      path,
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body
-    })
-  }
-
-  async * streamCharacterMessage(session_id: string | number, content: string, options?: { extra?: Record<string, any> }): AsyncGenerator<any> {
-    const sid = String(session_id)
-    const body = { content, session_id: sid, ...(options?.extra || {}) }
-    const template = await this.resolveApiPath("characterChatMessages.stream", [
-      "/api/v1/character-chat/sessions/{session_id}/messages/stream",
-      "/api/v1/character_messages/stream",
-      "/api/v1/character-messages/stream"
-    ])
-    const path = this.fillPathParams(template, sid)
-    for await (const line of bgStream({ path, method: 'POST', headers: { 'Content-Type': 'application/json' }, body })) {
-      try { yield JSON.parse(line) } catch {}
-    }
-  }
 
 
 
@@ -3499,12 +2888,6 @@ export class TldwApiClientBase {
     return list.map((c) => chatRagMethods.normalizeChatSummary(c))
   }
 
-  async listChatsWithMeta(
-    params?: Record<string, any>,
-    options?: { signal?: AbortSignal; scope?: ChatScope; requestScope?: ServicePromptRequestScope }
-  ): Promise<{ chats: ServerChatSummary[]; total: number }> {
-    return chatRagMethods.listChatsWithMeta.call(this as unknown as TldwApiClientCore, params, options)
-  }
 
   async createChat(
     payload: Record<string, any>,
@@ -3984,15 +3367,6 @@ export class TldwApiClientBase {
   }
 
 
-
-  async persistCharacterCompletion(
-    chat_id: string | number,
-    payload: Record<string, any>,
-    options?: { scope?: ChatScope; signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
-  ): Promise<any> {
-    return chatRagMethods.persistCharacterCompletion.call(this as any, chat_id, payload, options)
-  }
-
   async *streamCharacterChatCompletion(
     chat_id: string | number,
     payload?: Record<string, any>,
@@ -4027,32 +3401,8 @@ export class TldwApiClientBase {
     }
   }
 
-  // Message (single) APIs
-  async getMessage(
-    message_id: string | number,
-    options?: { scope?: ChatScope } & ScopedRequestOptions
-  ): Promise<any> {
-    return chatRagMethods.getMessage.call(this as unknown as TldwApiClientCore, message_id, options)
-  }
 
-  async editMessage(
-    message_id: string | number,
-    content: string,
-    expectedVersion: number,
-    chatId?: string | number,
-    options?: { pinned?: boolean; scope?: ChatScope } & ScopedRequestOptions
-  ): Promise<any> {
-    return chatRagMethods.editMessage.call(this as unknown as TldwApiClientCore, message_id, content, expectedVersion, chatId, options)
-  }
 
-  async deleteMessage(
-    message_id: string | number,
-    expectedVersion: number,
-    chatId?: string | number,
-    options?: { scope?: ChatScope; requireLeaf?: boolean; expectedRevision?: string } & ScopedRequestOptions
-  ): Promise<void> {
-    return chatRagMethods.deleteMessage.call(this as unknown as TldwApiClientCore, message_id, expectedVersion, chatId, options)
-  }
 
 
 
@@ -4442,48 +3792,6 @@ export class TldwApiClientBase {
     }
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Data Tables API
-  // ─────────────────────────────────────────────────────────────────────────
-
-
-  async updateDataTable(
-    tableId: string,
-    payload: { name?: string; description?: string },
-    options?: ScopedRequestOptions
-  ): Promise<any> {
-    const id = encodeURIComponent(tableId)
-    return await bgRequest<any>({
-      path: `/api/v1/data-tables/${id}`,
-      method: "PATCH",
-      ...requestScopeFields(options?.requestScope),
-      abortSignal: options?.signal,
-      headers: { "Content-Type": "application/json", ...requestScopeFields(options?.requestScope).headers },
-      body: payload
-    })
-  }
-
-  async saveDataTableContent(
-    tableId: string,
-    payload: {
-      columns: DataTableColumn[]
-      rows: Record<string, any>[]
-    },
-    options?: ScopedRequestOptions
-  ): Promise<any> {
-    const id = encodeURIComponent(tableId)
-    const body = buildContentPayload(payload.columns, payload.rows)
-    const response = await bgRequest<any>({
-      path: `/api/v1/data-tables/${id}/content`,
-      method: "PUT",
-      ...requestScopeFields(options?.requestScope),
-      abortSignal: options?.signal,
-      headers: { "Content-Type": "application/json", ...requestScopeFields(options?.requestScope).headers },
-      body
-    })
-    return response?.table ? mapApiDetailToUi(response) : response
-  }
-
 
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -4497,173 +3805,18 @@ export class TldwApiClientBase {
     return await mediaMethods.createImageArtifact(request, options)
   }
 
-  // ─────────────────────────────────────────────────────────────────────────────
-  // Collections / Reading List API
-  // ─────────────────────────────────────────────────────────────────────────────
 
 
 
 
 
 
-  async updateReadingItem(
-    itemId: string,
-    data: {
-      status?: string
-      favorite?: boolean
-      tags?: string[]
-      notes?: string
-      title?: string
-    }
-  ): Promise<any> {
-    const path = `/api/v1/reading/items/${encodeURIComponent(itemId)}` as const
-    return await bgRequest<any>({
-      path,
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: data
-    })
-  }
-
-
-
-
-  async listReadingSavedSearches(
-    params?: { limit?: number; offset?: number }
-  ): Promise<ReadingSavedSearchListResponse> {
-    const query = new URLSearchParams()
-    if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
-      query.set("limit", String(Math.max(1, Math.floor(params.limit))))
-    }
-    if (typeof params?.offset === "number" && Number.isFinite(params.offset)) {
-      query.set("offset", String(Math.max(0, Math.floor(params.offset))))
-    }
-    const qs = query.toString()
-    const path = `/api/v1/reading/saved-searches${qs ? `?${qs}` : ""}` as const
-    const data = await bgRequest<any>({ path, method: "GET" })
-    const items: ReadingSavedSearch[] = Array.isArray(data?.items)
-      ? data.items.map((row: any) => ({
-          id: String(row?.id ?? ""),
-          name: String(row?.name ?? ""),
-          query:
-            row?.query && typeof row.query === "object" && !Array.isArray(row.query)
-              ? row.query
-              : {},
-          sort: row?.sort ?? undefined,
-          created_at: row?.created_at ?? undefined,
-          updated_at: row?.updated_at ?? undefined
-        }))
-      : []
-    return {
-      items,
-      total: Number.isFinite(data?.total) ? Number(data.total) : items.length,
-      limit:
-        Number.isFinite(data?.limit) && Number(data.limit) > 0
-          ? Number(data.limit)
-          : params?.limit ?? 50,
-      offset:
-        Number.isFinite(data?.offset) && Number(data.offset) >= 0
-          ? Number(data.offset)
-          : params?.offset ?? 0
-    }
-  }
 
 
 
 
 
 
-  async summarizeReadingItem(
-    itemId: string,
-    options?: {
-      provider?: string
-      model?: string
-      prompt?: string
-      system_prompt?: string
-      temperature?: number
-      recursive?: boolean
-      chunked?: boolean
-    }
-  ): Promise<{ summary: string; provider: string; model?: string }> {
-    const path = `/api/v1/reading/items/${encodeURIComponent(itemId)}/summarize` as const
-    return await bgRequest<any>({
-      path,
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: options || {}
-    })
-  }
-
-  async generateReadingItemTts(
-    itemId: string,
-    options?: { model?: string; voice?: string }
-  ): Promise<{ audio_url: string }> {
-    const path = `/api/v1/reading/items/${encodeURIComponent(itemId)}/tts` as const
-    const legacy = !options?.model || !options?.voice ? await getTldwTTSSelection("legacy") : undefined
-    const model = options?.model || legacy?.model
-    const voice = options?.voice || legacy?.voice
-    const data = await bgRequest<ArrayBuffer>({
-      path,
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: {
-        model,
-        voice,
-        response_format: "mp3",
-        stream: false,
-      },
-      responseType: "arrayBuffer"
-    })
-    const blob = new Blob([data], { type: "audio/mpeg" })
-    return { audio_url: URL.createObjectURL(blob) }
-  }
-
-
-
-  async updateHighlight(
-    highlightId: string,
-    data: { note?: string; color?: string; state?: string }
-  ): Promise<any> {
-    const path = `/api/v1/reading/highlights/${encodeURIComponent(highlightId)}` as const
-    const highlight = await bgRequest<any>({
-      path,
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: data
-    })
-    return {
-      ...highlight,
-      id: String(highlight.id),
-      item_id: String(highlight.item_id),
-      color: highlight.color || "yellow",
-      state: highlight.state || "active",
-      anchor_strategy: highlight.anchor_strategy || "fuzzy_quote"
-    }
-  }
-
-
-
-
-  async updateOutputTemplate(
-    templateId: string,
-    data: {
-      name?: string
-      description?: string
-      body?: string
-      is_default?: boolean
-      type?: string
-      format?: string
-    }
-  ): Promise<any> {
-    const path = `/api/v1/outputs/templates/${encodeURIComponent(templateId)}` as const
-    const template = await bgRequest<any>({
-      path,
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: data
-    })
-    return { ...template, id: String(template.id) }
-  }
 
 
 
