@@ -5,11 +5,10 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.api.v1.API_Deps.Watchlists_DB_Deps import get_watchlists_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
+from tldw_Server_API.app.api.v1.API_Deps.Watchlists_DB_Deps import get_watchlists_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import watchlists as watchlists_endpoint
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
-
 
 pytestmark = pytest.mark.integration
 
@@ -47,6 +46,11 @@ def test_schedule_preview_uses_apscheduler_combined_day_semantics(client: TestCl
     assert response.json() == {
         "next_run_at": "2027-02-01T08:00:00Z",
         "following_run_at": "2027-03-01T08:00:00Z",
+        "next_runs": [
+            "2027-02-01T08:00:00Z",
+            "2027-03-01T08:00:00Z",
+            "2027-11-01T08:00:00Z",
+        ],
     }
 
 
@@ -60,11 +64,16 @@ def test_schedule_preview_returns_annual_next_and_following(client: TestClient):
     assert response.json() == {
         "next_run_at": "2027-01-01T08:00:00Z",
         "following_run_at": "2028-01-01T08:00:00Z",
+        "next_runs": [
+            "2027-01-01T08:00:00Z",
+            "2028-01-01T08:00:00Z",
+            "2029-01-01T08:00:00Z",
+        ],
     }
 
 
-def test_schedule_preview_preserves_dst_fold_offsets(client: TestClient):
-    FrozenDateTime.current = datetime(2026, 10, 31, 8, 31, tzinfo=timezone.utc)
+def test_schedule_preview_preserves_dst_fold_offsets(client: TestClient, monkeypatch):
+    monkeypatch.setattr(FrozenDateTime, "current", datetime(2026, 10, 31, 8, 31, tzinfo=timezone.utc))
 
     response = client.post(
         "/api/v1/watchlists/schedules/preview",
@@ -75,6 +84,11 @@ def test_schedule_preview_preserves_dst_fold_offsets(client: TestClient):
     assert response.json() == {
         "next_run_at": "2026-11-01T01:30:00-07:00",
         "following_run_at": "2026-11-01T01:30:00-08:00",
+        "next_runs": [
+            "2026-11-01T01:30:00-07:00",
+            "2026-11-01T01:30:00-08:00",
+            "2026-11-02T01:30:00-08:00",
+        ],
     }
 
 
@@ -102,7 +116,4 @@ def test_schedule_preview_route_keeps_auth_ownership_and_rate_dependencies():
 
     assert get_request_user in dependencies
     assert get_watchlists_db_for_user in dependencies
-    assert "watchlists.read" in {
-        getattr(dependency, "_tldw_rate_limit_resource", None)
-        for dependency in dependencies
-    }
+    assert "watchlists.read" in {getattr(dependency, "_tldw_rate_limit_resource", None) for dependency in dependencies}

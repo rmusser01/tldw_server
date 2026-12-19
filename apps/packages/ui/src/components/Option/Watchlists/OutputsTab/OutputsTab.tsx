@@ -28,6 +28,7 @@ import {
 import { useTranslation } from "react-i18next"
 import { Alert, Badge, type BadgeVariant } from "@/components/ui/primitives"
 import { useInvalidateWatchlists, useWatchlistsAccountGeneration, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
+import { ReplacementReportNotice } from "../shared/ReplacementReportNotice"
 import { useWatchlistsStore } from "@/store/watchlists"
 import {
   createWatchlistOutput,
@@ -146,6 +147,8 @@ export const OutputsTab: React.FC = () => {
   const outputMetadataLabels = useMemo(() => createOutputMetadataLabels(t), [t])
 
   // Store state
+  const replacementReport = useWatchlistsStore(s => s.replacementReport)
+  const setReplacementReport = useWatchlistsStore(s => s.setReplacementReport)
   const reportSelection = useWatchlistsStore(s => s.reportSelection)
   const outputsPage = useWatchlistsStore((s) => s.outputsPage)
   const outputsPageSize = useWatchlistsStore((s) => s.outputsPageSize)
@@ -175,6 +178,7 @@ export const OutputsTab: React.FC = () => {
   const [customTitle, setCustomTitle] = useState("")
   const [regenLoading, setRegenLoading] = useState(false)
   const [outputsLiveAnnouncement, setOutputsLiveAnnouncement] = useState("")
+  const createReportRef = useRef<HTMLButtonElement>(null)
   const [reportBuilderOpen, setReportBuilderOpen] = useState(false)
   const regenOutputIsAudio = useMemo(() => isAudioOutput(regenOutput), [regenOutput])
   const [deliveryStatusFilter, setDeliveryStatusFilter] = useState<string | null>(null)
@@ -1119,12 +1123,19 @@ export const OutputsTab: React.FC = () => {
           <Button
             type="primary"
             icon={<PlusCircle className="h-4 w-4" />}
-            onClick={() => setReportBuilderOpen(true)}
+            ref={createReportRef}
+            onClick={() => replacementReport ? setActiveTab("items") : setReportBuilderOpen(true)}
           >
-            {t("watchlists:reports.builder.createReport", "Create report")}
+            {replacementReport
+              ? t("watchlists:outputs.reselect", "Select updates")
+              : t("watchlists:reports.builder.createReport", "Create report")}
           </Button>
         </div>
       </div>
+
+      {replacementReport && (
+        <ReplacementReportNotice title={replacementReport} onCancel={() => setReplacementReport(null)} />
+      )}
 
       {/* Description */}
       <div className="text-sm text-text-muted">
@@ -1206,6 +1217,7 @@ export const OutputsTab: React.FC = () => {
       {/* Output Preview Drawer */}
       <OutputPreviewDrawer
         output={selectedOutput}
+        returnFocusRef={createReportRef}
         open={outputPreviewOpen}
         onClose={closeOutputPreview}
       />
@@ -1256,6 +1268,7 @@ export const OutputsTab: React.FC = () => {
               <p>{t("watchlists:outputs.missingOriginals", "Original inputs unavailable. Select updates again to create a new report.")}</p>
               <Button onClick={() => {
                 setRegenOpen(false)
+                setReplacementReport(regenOutput?.title || t("watchlists:outputs.untitledReplacement", "Untitled report"))
                 setActiveTab("items")
               }}>{t("watchlists:outputs.reselect", "Select updates")}</Button>
             </div>

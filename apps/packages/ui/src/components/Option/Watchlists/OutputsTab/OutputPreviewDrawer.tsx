@@ -115,6 +115,7 @@ type UnknownDeliveryConfirmState = {
 }
 
 interface OutputPreviewDrawerProps {
+  returnFocusRef?: React.RefObject<HTMLElement | null>
   output: WatchlistOutput | null | undefined
   open: boolean
   onClose: () => void
@@ -131,6 +132,7 @@ const useSafeNavigate = () => {
 export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
   output,
   open,
+  returnFocusRef,
   onClose
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
@@ -352,9 +354,10 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
 
     if (wasOpenRef.current) {
       wasOpenRef.current = false
-      restoreFocusToElement(restoreFocusTargetRef.current)
+      const launch = restoreFocusTargetRef.current
+      restoreFocusToElement(launch?.isConnected && launch !== document.body ? launch : returnFocusRef?.current ?? null)
     }
-  }, [open])
+  }, [open, returnFocusRef])
 
   const artifactErrorMessage = useCallback((artifactError: unknown) => {
     const translate = tRef.current
@@ -943,6 +946,11 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             <Tooltip title={t("common:close", "Close")}>
               <Button
                 ref={closeButtonRef}
+                onKeyDown={event => {
+                  if (event.key !== "Escape") return
+                  event.stopPropagation()
+                  onClose()
+                }}
                 type="text"
                 icon={<X className="h-4 w-4" aria-hidden />}
                 onClick={onClose}
@@ -1112,6 +1120,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             {isHtmlFormat && viewMode === "rendered" ? (
               <div
                 className="p-4 bg-surface rounded-lg border border-border overflow-auto max-h-[calc(100vh-200px)]"
+                tabIndex={0}
                 data-testid="output-preview-html-rendered"
               >
                 <div
@@ -1122,6 +1131,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             ) : isMarkdownFormat && viewMode === "rendered" ? (
               <div
                 className="p-4 bg-surface rounded-lg border border-border overflow-auto max-h-[calc(100vh-200px)]"
+                tabIndex={0}
                 data-testid="output-preview-markdown-rendered"
               >
                 <div
@@ -1132,6 +1142,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             ) : (
               <pre
                 className="p-4 bg-bg text-text rounded-lg font-mono text-xs overflow-auto max-h-[calc(100vh-200px)] whitespace-pre-wrap border border-border"
+                tabIndex={0}
                 data-testid="output-preview-source"
               >
                 {content}
@@ -1139,7 +1150,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             )}
           </div>
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-4" role="region" aria-label={displayTitle} tabIndex={0}>
             {renderAudioArtifactGraph()}
             {renderStageRetryControls()}
             {renderDiagnosticsDisclosure()}

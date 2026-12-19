@@ -30,7 +30,7 @@ export const ExpiryInput = ({ value, onChange }: { value: string; onChange: (val
     <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
       <label htmlFor="alert-expiry">{label}</label>
       <input id="alert-expiry" type="datetime-local" aria-describedby="alert-expiry-help"
-        className="rounded border border-border bg-surface p-2 text-text"
+        className="min-w-0 max-w-full rounded border border-border bg-surface p-2 text-text"
         value={value} onChange={event => onChange(event.currentTarget.value)} />
       <span id="alert-expiry-help">
         {Number.isFinite(date.getTime()) && (

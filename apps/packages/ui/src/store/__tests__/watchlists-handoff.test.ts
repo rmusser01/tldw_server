@@ -22,3 +22,14 @@ it("keeps report inputs across tabs but clears them on a different Watchlist", (
   expect(state().reportSelection).toBeNull()
   state().resetStore()
 })
+
+it("keeps replacement context only while selecting updates in the same Watchlist", () => {
+  const state = useWatchlistsStore.getState
+  state().setSelectedWatchlistId(1)
+  state().setReplacementReport("Original")
+  state().setActiveTab("items")
+  expect(state().replacementReport).toBe("Original")
+  state().setSelectedWatchlistId(2)
+  expect(state().replacementReport).toBeNull()
+  state().resetStore()
+})

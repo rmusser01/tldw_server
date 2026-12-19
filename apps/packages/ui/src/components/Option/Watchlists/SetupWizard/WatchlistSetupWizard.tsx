@@ -69,7 +69,7 @@ export interface WatchlistSetupWizardProps {
   onCreateWatchlist: (payload: WatchlistCreate) => Promise<WatchlistContainer>
   onCreateSources: (
     watchlistId: number,
-    sources: WatchlistSourceCreate[],
+    newSources: WatchlistSourceCreate[],
     recordCreated: RecordCreatedSource
   ) => Promise<number[]>
   onUpdateSource: (sourceId: number, source: WatchlistSourceUpdate) => Promise<WatchlistSource>

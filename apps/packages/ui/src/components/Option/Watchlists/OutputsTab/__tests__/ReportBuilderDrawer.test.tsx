@@ -567,3 +567,21 @@ it.each(["selected", "queued"])("requires a source choice before generating from
     expect.objectContaining({ item_ids: [source === "selected" ? 102 : 101] })
   ))
 })
+
+it("keeps exclusions separate when comparing checked and queued updates", async () => {
+  setupQueueMocks()
+  render(<ReportBuilderDrawer open selectedWatchlist={newsWatchlist}
+    checkedItems={[queuedItem, excludedItem]} onClose={vi.fn()} onCreated={vi.fn()} />)
+  const queue = await screen.findByRole("radio", { name: /1 queued/ })
+  const checked = screen.getByRole("radio", { name: /2 selected/ })
+  fireEvent.click(checked)
+  fireEvent.click(await screen.findByTestId("report-builder-checkbox-101"))
+  fireEvent.click(queue)
+  expect(await screen.findByTestId("report-builder-checkbox-101")).toBeChecked()
+  fireEvent.click(checked)
+  await waitFor(() => expect(screen.getByTestId("report-submit-scope")).toHaveTextContent("1 selected"))
+  fireEvent.click(screen.getByRole("button", { name: /Proceed with warnings|Generate report/ }))
+  await waitFor(() => expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledWith(
+    expect.objectContaining({ item_ids: [102] })
+  ))
+})
