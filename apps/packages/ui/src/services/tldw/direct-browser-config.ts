@@ -1,7 +1,13 @@
 import { createSafeStorage } from "@/utils/safe-storage"
-import { COOKIE_SESSION_CONFIG_KEY } from "@/services/tldw/browser-networking"
+import {
+  COOKIE_SESSION_CONFIG_KEY,
+  getQuickstartWebUiServerUrl
+} from "@/services/tldw/browser-networking"
 import { isCookieSessionConfigInvalidated } from "@/services/tldw/runtime-auth-override"
-import { resolveEffectiveTldwConfig } from "@/services/tldw/single-user-credential"
+import {
+  getBuildTimeApiKey,
+  resolveEffectiveTldwConfig
+} from "@/services/tldw/single-user-credential"
 import type { CredentialStorage } from "@/services/tldw/single-user-credential"
 import type { TldwConfig } from "@/services/tldw/TldwApiClient"
 
@@ -32,13 +38,36 @@ const getQuickstartWebUiCookie = async (
   return { cookieSession, expectedCookieOrigin }
 }
 
+/**
+ * Adds the build-time API key to a keyless config, as `TldwConfigService.initialize`
+ * and the extension worker do; never under quickstart or a cookie session.
+ */
+export const withBuildTimeApiKey = <
+  T extends { authSource?: unknown; apiKey?: unknown }
+>(
+  config: T | null
+): T | null => {
+  if (
+    !config ||
+    config.authSource === "cookie-session" ||
+    (typeof config.apiKey === "string" && config.apiKey) ||
+    getQuickstartWebUiServerUrl()
+  ) {
+    return config
+  }
+  const apiKey = getBuildTimeApiKey()
+  return apiKey ? { ...config, apiKey } : config
+}
+
 export const resolveDirectBrowserConfig = async (
   storage: DirectRuntimeStorage
 ): Promise<TldwConfig | null> =>
-  await resolveEffectiveTldwConfig(
-    {
-      persistent: storage,
-      session: createSafeStorage({ area: "session" })
-    },
-    await getQuickstartWebUiCookie(storage)
+  withBuildTimeApiKey(
+    await resolveEffectiveTldwConfig(
+      {
+        persistent: storage,
+        session: createSafeStorage({ area: "session" })
+      },
+      await getQuickstartWebUiCookie(storage)
+    )
   )
