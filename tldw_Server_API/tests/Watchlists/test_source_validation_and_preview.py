@@ -601,3 +601,34 @@ async def test_build_source_preview_custom_max_bytes_timeout_guards_and_whitespa
     assert whitespace_rules["list_url"] == "   "
     assert draft_preview.diagnostics is not None
     assert any("entry_selector" in err for err in draft_preview.diagnostics.selector_errors)
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize("fail", [False, True])
+async def test_watchlist_discovery_uses_disposable_fingerprint_history(monkeypatch, tmp_path, fail):
+    """Unowned discovery must never consult or poison persisted article history."""
+    from tldw_Server_API.app.core.Watchlists import fetchers
+    from tldw_Server_API.app.core.Web_Scraping import enhanced_web_scraping as enhanced
+
+    monkeypatch.setattr(enhanced, "get_database_dir", lambda: tmp_path)
+    monkeypatch.setattr(fetchers, "_is_test_mode", lambda: False)
+    monkeypatch.setattr(fetchers, "_check_url_allowed_for_tenant", lambda *_args: True)
+    persisted = enhanced.ContentDeduplicator()
+    persisted.add_content("local", "material")
+    paths = []
+    seen = []
+
+    async def discover(self, url, **kwargs):
+        paths.append(self.deduplicator.storage_path)
+        seen.append(self.deduplicator.check_and_record(url, "material"))
+        if fail:
+            raise ValueError("discovery interrupted")
+        return [{"url": url}]
+
+    monkeypatch.setattr(enhanced.EnhancedWebScraper, "scrape_sitemap", discover)
+    url = "https://example.com/sitemap.xml"
+    await fetchers.fetch_site_top_links(url, method="sitemap")
+    assert seen == [False]
+    assert not paths[0].parent.exists()
+    assert persisted.is_duplicate(url, "material")
