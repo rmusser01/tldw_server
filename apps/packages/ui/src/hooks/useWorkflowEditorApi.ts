@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
 import { compileWorkflowCanvas, nameStepsInMessage, reopenWorkflowDefinition, workflowCanvasKey, workflowInputSchema } from "@/services/workflow-editor-definition"
-import { controlWorkflowRun, getWorkflowDefinition, getWorkflowInvestigation, getWorkflowRun, getWorkflowRunSteps, listWorkflowDefinitions, preflightWorkflowDefinition, reviewWorkflowStep, runSavedWorkflow, saveWorkflowDefinition, type WorkflowRequestOptions } from "@/services/tldw/workflows"
+import { controlWorkflowRun, getWorkflowDefinition, getWorkflowInvestigation, getWorkflowRun, getWorkflowRunSteps, listWorkflowDefinitions, preflightWorkflowDefinition, retryWorkflowRun, reviewWorkflowStep, runSavedWorkflow, saveWorkflowDefinition, type WorkflowRequestOptions } from "@/services/tldw/workflows"
 import { stepLabel, useWorkflowEditorStore, type WorkflowEditorState } from "@/store/workflow-editor"
 import type { SavedWorkflowDefinition, SavedWorkflowSummary, ServerWorkflowRun, WorkflowInputValidator, WorkflowRunStepSummary, StepExecutionState } from "@/types/workflow-editor"
 
@@ -60,6 +60,9 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
   const runBinding = useRef<{ id: string; view: number; workflowId: number; version: number; owner: ServicePromptSnapshot } | null>(null)
   const refreshRef = useRef<(binding: NonNullable<typeof runBinding.current>) => Promise<void>>(async () => {})
   const savedVersion = useRef<{ runId: string; definition: SavedWorkflowDefinition | null } | null>(null)
+  const lastEndedAt = useRef<string | null>(null)
+  /** After a retry POST the server can still answer with the old failure; skip it until `until`. */
+  const retryWatch = useRef<{ runId: string; endedAt: string | null; until: number } | null>(null)
   const failedSaveKey = useRef<string | null>(null)
   const [ready, setReady] = useState(false)
   const [pending, setPending] = useState(false)
@@ -190,6 +193,12 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
         const [run, steps] = await Promise.all([getWorkflowRun(binding.id, options), getWorkflowRunSteps(binding.id, options)])
         if (!currentRun(binding)) return
         if (run.workflow_id !== binding.workflowId || run.definition_version !== binding.version) throw new Error("Workflow status belongs to a different saved version.")
+        const watch = retryWatch.current
+        if (watch?.runId === binding.id && run.status === "failed" && (run.ended_at ?? null) === watch.endedAt && Date.now() < watch.until) {
+          pollTimer.current = setTimeout(() => void refresh(binding), 1500)
+          return
+        }
+        retryWatch.current = null
         let definition: SavedWorkflowDefinition | null = null
         if (run.status === "waiting_human" || run.status === "waiting_approval") {
           definition = await runDefinition(binding, binding.workflowId)
@@ -244,6 +253,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
       }
     })()
     const outputs = run.outputs || null
+    lastEndedAt.current = run.ended_at ?? null
     useWorkflowEditorStore.setState({
       runId: run.run_id, status: run.status === "succeeded" ? "completed" : run.status,
       runWorkflowId: run.workflow_id ?? null, runWorkflowVersion: run.definition_version ?? null,
@@ -362,6 +372,22 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
     finally { if (isCurrent() && currentRun(binding)) await refresh(binding) }
   })
 
+  const retry = () => perform(async (_snapshot, _view, options, isCurrent) => {
+    const binding = runBinding.current
+    if (!binding || !currentRun(binding)) throw new Error("No current server run is connected.")
+    stopPolling()
+    retryWatch.current = { runId: binding.id, endedAt: lastEndedAt.current, until: Date.now() + 15_000 }
+    const result = await retryWorkflowRun(binding.id, options)
+    if (!isCurrent() || !currentRun(binding)) return
+    if (result === "applied" || result === "already_applied") {
+      useWorkflowEditorStore.setState({ status: "queued", runInvestigation: null, runInvestigationError: null, error: null, completedAt: undefined })
+      await refresh(binding)
+      return
+    }
+    retryWatch.current = null
+    throw new Error(`Retry refused: ${result === "not_found" ? "the run no longer exists" : "the run is no longer in a failed state"}.`)
+  })
+
   const review = (action: "approve" | "reject") => perform(async (_snapshot, _view, options, isCurrent) => {
     const binding = runBinding.current
     const step = useWorkflowEditorStore.getState().pendingApproval?.nodeId
@@ -370,7 +396,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
     if (isCurrent() && currentRun(binding)) await refresh(binding)
   })
 
-  return { ready, pending, error, output, definitions, save, list, open, run, control, review, inspect }
+  return { ready, pending, error, output, definitions, save, list, open, run, control, retry, review, inspect }
 }
 
 export type WorkflowEditorApi = ReturnType<typeof useWorkflowEditorApi>

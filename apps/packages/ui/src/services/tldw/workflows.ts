@@ -143,6 +143,9 @@ export const controlWorkflowRun = async (runId: string, action: "pause" | "resum
   if (result.result !== "applied" && result.result !== "already_applied") throw new Error(`Workflow ${action} was refused: ${result.result}.`)
 }
 
+export const retryWorkflowRun = async (runId: string, options: WorkflowRequestOptions): Promise<"applied" | "already_applied" | "invalid_state" | "not_found"> =>
+  z.object({ ok: z.literal(true), result: z.enum(["applied", "already_applied", "invalid_state", "not_found"]) }).parse(await bgRequest({ path: `/api/v1/workflows/runs/${encodeURIComponent(runId)}/retry`, method: "POST", ...scoped(options) })).result
+
 export const reviewWorkflowStep = async (runId: string, stepId: string, action: "approve" | "reject", options: WorkflowRequestOptions): Promise<void> => {
   const result = z.object({ ok: z.literal(true) }).passthrough().parse(await bgRequest({ path: `/api/v1/workflows/runs/${encodeURIComponent(runId)}/steps/${encodeURIComponent(stepId)}/${action}`, method: "POST", body: {}, ...scoped(options) }))
   if (!result.ok) throw new Error("Workflow review was not acknowledged.")

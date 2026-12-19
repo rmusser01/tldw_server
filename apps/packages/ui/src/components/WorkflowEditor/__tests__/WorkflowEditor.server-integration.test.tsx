@@ -1,3 +1,4 @@
+import { MemoryRouter } from "react-router-dom"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
@@ -413,6 +414,110 @@ describe("workflow editor server integration", () => {
     expect(await screen.findByText("Control permission denied")).toBeInTheDocument()
     expect(useWorkflowEditorStore.getState().status).toBe("running")
     expect(useWorkflowEditorStore.getState().runId).toBe("actual-running")
+  })
+
+  describe("retrying a failed run", () => {
+    const failedRun = { run_id: "actual-failed", workflow_id: 17, user_id: "1", definition_version: 1, status: "failed", inputs: {}, error: "boom", ended_at: "2026-12-19T10:00:05Z" }
+    const seedFailed = () => useWorkflowEditorStore.setState({ workflowId: "17", workflowVersion: 1, ownerScopeKey: "workflow-owner-1", runId: "actual-failed", runWorkflowId: 17, runWorkflowVersion: 1, status: "failed" })
+    const investigation = (failure: Record<string, unknown>) => ({ run_id: "actual-failed", status: "failed", schema_version: 1, derived_from_event_seq: 1, primary_failure: failure, attempts: [], recommended_actions: [], evidence: {} })
+    const serve = (failure: Record<string, unknown>, extra?: (request: { path: string; method: string }) => unknown) => io.request.mockImplementation(async (request: { path: string; method: string }) => {
+      const custom = extra?.(request)
+      if (custom !== undefined) return custom
+      if (request.path.endsWith("/steps")) return { run_id: "actual-failed", steps: [] }
+      if (request.path.endsWith("/investigation")) return investigation(failure)
+      if (request.path.endsWith("/actual-failed")) return failedRun
+      throw new Error(`Unexpected request: ${request.path}`)
+    })
+    const posts = () => io.request.mock.calls.map(([request]) => request).filter((request) => request.method === "POST")
+
+    it("retries a run the server reports as safe to retry and follows the new attempt", async () => {
+      seedFailed()
+      let retried = false
+      let reads = 0
+      serve({ category: "runtime", retry_recommendation: "safe" }, ({ path, method }) => {
+        if (method === "POST") { retried = true; return { ok: true, result: "applied" } }
+        if (retried && path.endsWith("/actual-failed")) { reads += 1; return reads === 1 ? failedRun : { ...failedRun, status: reads === 2 ? "running" : "succeeded", error: null, outputs: { text: "ok" }, ended_at: reads === 2 ? null : "2026-12-19T10:00:09Z" } }
+        return undefined
+      })
+      render(<WorkflowEditor validateInputs={validateInputs} />)
+      const retry = await screen.findByRole("button", { name: "Retry failed step" })
+      await waitFor(() => expect(retry).toBeEnabled())
+      fireEvent.click(retry)
+      fireEvent.click(retry)
+      await waitFor(() => expect(useWorkflowEditorStore.getState().status).toBe("completed"), { timeout: 9000 })
+      expect(useWorkflowEditorStore.getState().runId).toBe("actual-failed")
+      expect(posts().map((request) => request.path)).toEqual(["/api/v1/workflows/runs/actual-failed/retry"])
+      expect(screen.queryByRole("button", { name: "Retry failed step" })).not.toBeInTheDocument()
+    }, 30_000)
+
+    it("shows a refused retry as refused", async () => {
+      seedFailed()
+      serve({ category: "runtime", retry_recommendation: "safe" }, ({ method }) => method === "POST" ? { ok: true, result: "invalid_state" } : undefined)
+      render(<WorkflowEditor validateInputs={validateInputs} />)
+      const retry = await screen.findByRole("button", { name: "Retry failed step" })
+      await waitFor(() => expect(retry).toBeEnabled())
+      const stepReads = () => io.request.mock.calls.filter(([request]) => request.path.endsWith("/steps")).length
+      const before = stepReads()
+      fireEvent.click(retry)
+      expect(await screen.findByText("Retry refused: the run is no longer in a failed state.")).toBeInTheDocument()
+      expect(screen.queryByText(/invalid_state/)).not.toBeInTheDocument()
+      expect(useWorkflowEditorStore.getState().status).toBe("failed")
+      expect(stepReads()).toBe(before)
+    })
+
+    it("asks before retrying a step whose retry needs review", async () => {
+      seedFailed()
+      serve({ category: "runtime", retry_recommendation: "conditional" }, ({ method }) => method === "POST" ? { ok: true, result: "applied" } : undefined)
+      render(<WorkflowEditor validateInputs={validateInputs} />)
+      const retry = await screen.findByRole("button", { name: "Retry failed step" })
+      await waitFor(() => expect(retry).toBeEnabled())
+      fireEvent.click(retry)
+      expect((await screen.findAllByText("Retry the failed step?")).length).toBeGreaterThan(0)
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+      await act(async () => { await Promise.resolve() })
+      expect(posts()).toHaveLength(0)
+      fireEvent.click(retry)
+      await screen.findAllByText("Retry the failed step?")
+      fireEvent.click(screen.getAllByRole("button", { name: "Retry" }).at(-1) as HTMLElement)
+      await waitFor(() => expect(posts()).toHaveLength(1))
+    })
+
+    it("offers no Retry for an unsafe failure and says why", async () => {
+      seedFailed()
+      serve({ category: "definition", retry_recommendation: "unsafe", retryable: true })
+      render(<WorkflowEditor validateInputs={validateInputs} />)
+      expect(await screen.findByText("Retry isn't offered: the workflow or its inputs need a change first.")).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: "Retry failed step" })).not.toBeInTheDocument()
+      expect(screen.getByText("Not safe to retry")).toBeInTheDocument()
+      expect(screen.queryByText("Retryable")).not.toBeInTheDocument()
+    })
+
+    it("says nothing about retry while diagnostics load or when they fail", async () => {
+      seedFailed()
+      let fail: () => void = () => {}
+      io.request.mockImplementation(async ({ path }: { path: string }) => {
+        if (path.endsWith("/steps")) return { run_id: "actual-failed", steps: [] }
+        if (path.endsWith("/investigation")) return new Promise((_resolve, reject) => { fail = () => reject(new Error("Diagnostics are down")) })
+        return failedRun
+      })
+      render(<WorkflowEditor validateInputs={validateInputs} />)
+      expect(await screen.findByText("Loading run diagnostics...")).toBeInTheDocument()
+      expect(screen.queryByText(/Retry isn't offered/)).not.toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: "Retry failed step" })).not.toBeInTheDocument()
+      await waitFor(() => expect(typeof fail).toBe("function"))
+      act(() => fail())
+      expect(await screen.findByText("Diagnostics unavailable")).toBeInTheDocument()
+      expect(screen.queryByText(/Retry isn't offered/)).not.toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: "Retry failed step" })).not.toBeInTheDocument()
+    })
+
+    it("names the fix for a rejected provider key", async () => {
+      seedFailed()
+      serve({ category: "runtime", retry_recommendation: "safe", error_summary: "The provider rejected the credential while listing its models." })
+      render(<MemoryRouter><WorkflowEditor validateInputs={validateInputs} /></MemoryRouter>)
+      expect(await screen.findByText(/API key is missing or was rejected/)).toBeInTheDocument()
+      expect(screen.getByRole("link", { name: "Open provider keys" })).toHaveAttribute("href", "/settings/provider-keys")
+    })
   })
 
   it("refuses a held Save result after canonical owner invalidation", async () => {

@@ -33,7 +33,9 @@ import { Alert } from "@/components/ui/primitives"
 import type { StepExecutionStatus } from "@/types/workflow-editor"
 import type { WorkflowEditorApi } from "@/hooks/useWorkflowEditorApi"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
+import { SafeRouterLink } from "@/components/Option/ResearchWorkspace/SafeRouterLink"
 import { RunOutput } from "./RunOutput"
+import { knownFailureFix } from "./failure-fixes"
 
 const { TextArea } = Input
 
@@ -207,6 +209,14 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
     void api?.run(inputJson)
   }
 
+  const recommendation = runInvestigation?.primary_failure?.retry_recommendation
+  const failureFix = knownFailureFix(runInvestigation?.primary_failure?.error_summary, error)
+  const unsafeReason = { definition: "the workflow or its inputs need a change first.", policy: "a policy refused this step." }[runInvestigation?.primary_failure?.category ?? ""] ?? "the server says repeating this step isn't safe."
+  const handleRetry = async () => {
+    if (recommendation === "conditional" && !(await confirmDanger({ title: "Retry the failed step?", content: "This step may already have had side effects, such as a message sent or a file written. Check them before retrying.", okText: "Retry" }))) return
+    void api?.retry()
+  }
+
   const handleApprove = () => {
     if (!pendingApproval) return
     void api?.review("approve")
@@ -346,6 +356,11 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
 
         {status === "failed" && runId && (
           <div className="mb-4">
+            {failureFix && <Alert variant="info" className="mb-3">{failureFix.text} <SafeRouterLink to={failureFix.to}>{failureFix.linkLabel}</SafeRouterLink></Alert>}
+            {(recommendation === "safe" || recommendation === "conditional") && (
+              <Button size="small" icon={<RotateCcw className="w-4 h-4" />} onClick={() => void handleRetry()} disabled={!api?.ready || api.pending} className="mb-3">Retry failed step</Button>
+            )}
+            {recommendation === "unsafe" && <p className="mb-3 text-xs text-text-subtle">Retry isn't offered: {unsafeReason}</p>}
             {runInvestigationLoading ? (
               <div className="rounded-lg border border-border p-3">
                 <Spin size="small" />
