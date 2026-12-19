@@ -4,7 +4,7 @@
 **Date:** 2026-12-15
 **Backfilled from:** not backfilled
 **Decision owner:** Frontend maintainers
-**Related task:** TASK-16492
+**Related task:** TASK-16819
 **Related spec/plan:** [Chat and Notes review, CC-12 and N25](../Design/2026-10-02-notes-chat-ux-review.md)
 
 ## Decision

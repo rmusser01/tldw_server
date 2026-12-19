@@ -2,7 +2,7 @@
 
 The [shared workspace proposal](../specs/2026-12-18-3132-shared-workspace-design.md) describes the five trials, the existing page layouts and the decisions awaiting review.
 
-TASK-16550 · #3132 S6 · [UX review](../../Design/2026-10-02-notes-chat-ux-review.md#83-strategic-bets-larger-redesigns)
+TASK-16875 · #3132 S6 · [UX review](../../Design/2026-10-02-notes-chat-ux-review.md#83-strategic-bets-larger-redesigns)
 
 **ADR required: no.** [ADR-151](../../ADR/151-webui-chat-workbench-consolidation-and-offline-shell.md) keeps the WebUI Chat workbench and retires Casual/Pro. This trial only changes spacing inside the existing lists. Both pages keep their current address handling and skip links.
 
@@ -51,7 +51,7 @@ Verify row actions on a touch device and listen for the current chat and toggle 
 
 ## Companion trial for save details
 
-TASK-16551 · #3132 S6. This independent prototype reuses the save state each page supplies. It leaves the existing save, retry and announcement logic in place.
+TASK-16876 · #3132 S6. This independent prototype reuses the save state each page supplies. It leaves the existing save, retry and announcement logic in place.
 
 In the disposable WebUI profile, run `localStorage.setItem("ff_workspaceSaveDetails", "true")` and reload. Use `localStorage.removeItem("ff_workspaceSaveDetails")` and reload to restore the original headers.
 
@@ -115,7 +115,7 @@ For TASK-16797, check both themes at 1920, 1440, 1024, 768, 390 and 320 px. Chec
 
 ## Companion trial for editable titles
 
-TASK-16554 · #3132 S6. Run `localStorage.setItem("ff_workspaceTitle", "true")` in the disposable WebUI profile and reload. To restore the usual headings, run `localStorage.removeItem("ff_workspaceTitle")` and reload.
+TASK-16879 · #3132 S6. Run `localStorage.setItem("ff_workspaceTitle", "true")` in the disposable WebUI profile and reload. To restore the usual headings, run `localStorage.removeItem("ff_workspaceTitle")` and reload.
 
 Ask participants to rename a saved chat and a saved note by keyboard and touch. Check whether the pencil helps them find the action, whether they can cancel a chat rename and whether they notice focus moving to the existing note title field. Include long titles, high zoom and screen reader navigation by heading. Check that entering Notes Studio preview removes the action until the title field returns.
 
