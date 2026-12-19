@@ -1363,6 +1363,10 @@ async def list_tool_catalogs(
     if user is None and principal is None and not metadata:
         raise HTTPException(status_code=403, detail="Authentication required")
 
+    scope_norm = scope.strip().lower()
+    if scope_norm not in {"all", "global", "org", "team"}:
+        raise HTTPException(status_code=422, detail="Invalid scope value")
+
     admin_all = _is_catalog_admin_context(http_request, user, principal)
 
     org_ids: set[int] = set()
@@ -1387,7 +1391,7 @@ async def list_tool_catalogs(
             uid = int(user.sub)
         except _MCP_UNIFIED_NONCRITICAL_EXCEPTIONS:
             uid = None
-        if uid is not None:
+        if uid is not None and scope_norm in {"all", "org"}:
             try:
                 memberships = await _orgs_teams.list_org_memberships_for_user(uid)
                 for m in memberships:
@@ -1399,6 +1403,7 @@ async def list_tool_catalogs(
             except _MCP_UNIFIED_NONCRITICAL_EXCEPTIONS:
                 logger.debug("MCP tool catalogs: org membership lookup failed")
 
+        if uid is not None and scope_norm in {"all", "team"}:
             try:
                 memberships = await _orgs_teams.list_active_team_memberships_for_user(uid)
                 for membership in memberships:
@@ -1410,10 +1415,6 @@ async def list_tool_catalogs(
                         continue
             except _MCP_UNIFIED_NONCRITICAL_EXCEPTIONS:
                 logger.debug("MCP tool catalogs: team membership lookup failed")
-
-    scope_norm = scope.strip().lower()
-    if scope_norm not in {"all", "global", "org", "team"}:
-        raise HTTPException(status_code=422, detail="Invalid scope value")
 
     result_rows = await admin_tool_catalog_service.list_visible_tool_catalogs(
         db,
