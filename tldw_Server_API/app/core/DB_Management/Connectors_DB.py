@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 
@@ -131,7 +133,109 @@ async def fetch_owner_source_health(db: Any, user_id: int, *, is_postgres: bool)
     ]
 
 
-async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
+@asynccontextmanager
+async def _sqlite_cleanup(db: Any) -> AsyncIterator[None]:
+    """Keep the request's short write atomic and nest inside existing worker transactions."""
+    if isinstance(db, _FileItemSQLiteConnection):
+        db = db._connection
+    if hasattr(db, "transaction") and not db.in_transaction:
+        async with db.transaction():
+            yield
+        return
+
+    # Raw SQLite savepoints work both in autocommit and inside a caller's
+    # transaction. Managed AuthNZ connections provide guarded equivalents.
+    managed = hasattr(db, "create_savepoint")
+    if managed:
+        await db.create_savepoint("connector_cleanup")
+    else:
+        await db.execute("SAVEPOINT connector_cleanup")
+    try:
+        yield
+    except BaseException:
+        if managed:
+            await db.rollback_savepoint("connector_cleanup")
+        else:
+            await db.execute("ROLLBACK TO connector_cleanup")
+        raise
+    finally:
+        if managed:
+            await db.release_savepoint("connector_cleanup")
+        else:
+            await db.execute("RELEASE connector_cleanup")
+
+
+async def _repair_sqlite_orphans(db: Any) -> None:
+    """Repair disconnected legacy rows once, after all connector tables exist."""
+    # This table is created transactionally with the repair. The same PRAGMA
+    # probe as other SQLite upgrades keeps the normal read path free of claims.
+    if await _sqlite_column_names(db, "external_connector_disconnect_repair_v1"):
+        return
+    async with _sqlite_cleanup(db):
+        await db.execute(
+            "CREATE TABLE IF NOT EXISTS external_connector_disconnect_repair_v1 "
+            "(id INTEGER PRIMARY KEY, repaired_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+        )
+        # A second initializer may have waited for the first writer to commit.
+        claim = await db.execute("INSERT OR IGNORE INTO external_connector_disconnect_repair_v1 (id) VALUES (1)")
+        if not claim.rowcount:
+            return
+        await db.execute("DELETE FROM external_sources WHERE account_id NOT IN (SELECT id FROM external_accounts)")
+        await db.execute("DELETE FROM external_items WHERE source_id NOT IN (SELECT id FROM external_sources)")
+        await db.execute(
+            "DELETE FROM external_item_events WHERE external_item_id NOT IN (SELECT id FROM external_items)"
+        )
+        await db.execute(
+            "DELETE FROM external_reference_items WHERE source_id NOT IN (SELECT id FROM external_sources)"
+        )
+        await db.execute(
+            "DELETE FROM external_source_sync_state WHERE source_id NOT IN (SELECT id FROM external_sources)"
+        )
+        await db.execute(
+            "DELETE FROM external_file_sync_page_items WHERE source_id NOT IN (SELECT id FROM external_sources)"
+        )
+        await db.execute(
+            "UPDATE external_webhook_receipts SET source_id = NULL "
+            "WHERE source_id IS NOT NULL AND source_id NOT IN (SELECT id FROM external_sources)"
+        )
+
+
+async def disconnect_account(db: Any, user_id: int, account_id: int, *, is_postgres: bool) -> None:
+    """Disconnect one owned account without scheduling unrelated sources for rescan."""
+    await _ensure_connector_schema(db, is_postgres=is_postgres)
+    if is_postgres:
+        # The foreign keys perform the cascade and detach retained receipts.
+        await db.execute("DELETE FROM external_accounts WHERE id = $1 AND user_id = $2", account_id, user_id)
+        return
+
+    async with _sqlite_cleanup(db):
+        owner = await db.execute("SELECT 1 FROM external_accounts WHERE id = ? AND user_id = ?", (account_id, user_id))
+        if not await owner.fetchone():
+            return
+        for statement in (
+            "UPDATE external_webhook_receipts SET source_id = NULL "
+            "WHERE source_id IN (SELECT id FROM external_sources WHERE account_id = ?)",
+            "DELETE FROM external_item_events WHERE external_item_id IN "
+            "(SELECT i.id FROM external_items i JOIN external_sources s ON i.source_id = s.id WHERE s.account_id = ?)",
+            "DELETE FROM external_items WHERE source_id IN (SELECT id FROM external_sources WHERE account_id = ?)",
+            "DELETE FROM external_reference_items "
+            "WHERE source_id IN (SELECT id FROM external_sources WHERE account_id = ?)",
+            "DELETE FROM external_source_sync_state "
+            "WHERE source_id IN (SELECT id FROM external_sources WHERE account_id = ?)",
+            "DELETE FROM external_file_sync_page_items "
+            "WHERE source_id IN (SELECT id FROM external_sources WHERE account_id = ?)",
+            "DELETE FROM external_sources WHERE account_id = ?",
+        ):
+            await db.execute(statement, (account_id,))
+        await db.execute("DELETE FROM external_accounts WHERE id = ? AND user_id = ?", (account_id, user_id))
+
+
+async def ensure_connectors_tables(db: Any, *, is_postgres: bool) -> None:
+    await _ensure_connector_schema(db, is_postgres=is_postgres)
+    await _mark_sources_needing_rescan(db, is_postgres=is_postgres)
+
+
+async def _ensure_connector_schema(db: Any, *, is_postgres: bool) -> None:
     if is_postgres:
         await db.execute(
             """
@@ -458,7 +562,8 @@ async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
         )
 
     await db.execute(_FILE_SYNC_PAGE_ITEMS_DDL)
-    await _mark_sources_needing_rescan(db, is_postgres=is_postgres)
+    if not is_postgres:
+        await _repair_sqlite_orphans(db)
 
 
 class _FileItemSQLiteConnection:
