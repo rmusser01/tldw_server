@@ -430,6 +430,34 @@ def _expand_dollar_rows(text: str) -> str:
     return "\n".join(lines)
 
 
+_UNIT_TABLE = re.compile(
+    r"(?im)^\((thousand|million|billion|trillion)s of units(?:\.[^()\n]{0,120})?\)\n{1,2}"
+    r"(?:[# *]*table [^\n|]{1,320}\n{1,2})?"
+    r"(?P<header>\|[^\n]+\|\n)(?:\|[ :\-]+)+\|\n"
+)
+
+
+def _expand_unit_tables(text: str) -> str:
+    """Scale only bare data cells in a table with an explicit adjacent unit declaration."""
+    lines = text.split("\n")
+    for match in _UNIT_TABLE.finditer(text):
+        columns = match["header"].count("|")
+        start = text.count("\n", 0, match.end())
+        for index in range(start, len(lines)):
+            line = lines[index]
+            if not line.startswith("|") or not line.endswith("|") or line.count("|") != columns:
+                break
+            cells = line[1:-1].split("|")
+            if len(cells) < 2 or not any(c.isalpha() for c in cells[0]):
+                continue
+            for col, cell in enumerate(cells[1:], 1):
+                value = cell.strip(" \t*_")
+                if re.fullmatch(_AMOUNT, value):
+                    cells[col] = _scaled_amount(value, match[1])
+            lines[index] = "|" + "|".join(cells) + "|"
+    return "\n".join(lines)
+
+
 CITATION_CHECKS = ("actors_match", "conditions_preserved", "scope_preserved")
 _CITATION_VERIFY_SCHEMA = {
     "type": "object",
@@ -1575,7 +1603,10 @@ class HybridClaimVerifier:
         should_check_numbers = bool(
             (claim.claim_type == ClaimType.STATISTIC and claim.extracted_values.get("numbers"))
             or (nums_dates["numbers"] and numeric_precision_mode in {"strict", "academic"})
-            or (self._strict_citation_support and re.search(r"\$\s*\d", claim_text))
+            or (self._strict_citation_support and (
+                re.search(r"\$\s*\d", claim_text)
+                or (nums_dates["numbers"] and any("|" in doc.content for doc in candidate_docs))
+            ))
         )
         if should_check_numbers:
             try:
@@ -1603,7 +1634,10 @@ class HybridClaimVerifier:
                         numeric_docs = [replace(doc, content=JOINED_RATE.sub(r"\1-per", doc.content))
                                         for doc in numeric_docs]
                     if "|" in source:
-                        expanded = [replace(doc, content=_expand_dollar_rows(doc.content)) for doc in numeric_docs]
+                        expanded = [
+                            replace(doc, content=_expand_unit_tables(_expand_dollar_rows(doc.content)))
+                            for doc in numeric_docs
+                        ]
                         if any(a.content != b.content for a, b in zip(expanded, numeric_docs)):
                             numeric_docs = expanded
                             numeric_text = _SCALED_VALUE.sub(lambda m: _scaled_amount(m[1], m[2]), numeric_text)

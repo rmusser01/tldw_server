@@ -1931,3 +1931,39 @@ def test_split_list_shows_exact_boundary_text_only_for_adjacent_same_speaker(off
     assert (json.dumps(a + b) in passage_guidance(evidence)) is joined
     assert compatible_finding("propositions-v29", claim, evidence) is not joined
     assert compatible_finding("propositions-v29", claim, {"P1": evidence["P1"]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value,expected", [("7.6", "supported"), ("7.8", "unsupported"), ("76", "unsupported")])
+async def test_decimal_table_cells_preserve_precision_for_percent_prose(value, expected):
+    """The numeric guard must retain the decimal point when reading a table."""
+    table = "**Table 2. Percent change in fares**\n\n|Route|Rate|\n|---|---|\n|Rural|7.6|"
+    report = await verify_cited_text(
+        f"Rural fares increased {value} percent. [P1]", {"P1": {"text": table}},
+        provider="openai", model="test", analyze_fn=lambda *a, **kw: response(),
+    )
+    assert report["findings"][0]["status"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value,expected", [("43,000", "supported"), ("44,000", "unsupported"), ("43", "unsupported")])
+async def test_thousands_of_units_requires_explicit_table_scale_and_exact_value(value, expected):
+    table = "(Thousands of Units. Subject to rounding.)\n\n**Table 2. Orders**\n\n" \
+            "|Month|Large|Small|\n|---|---|---|\n|**2025**|||\n|May|43|12|"
+    report = await verify_cited_text(
+        f"Large orders in May 2025 were {value} units. [P1]", {"P1": {"text": table}},
+        provider="openai", model="test", analyze_fn=lambda *a, **kw: response(),
+    )
+    assert report["findings"][0]["status"] == expected
+    assert report["evidence"]["P1"]["text_sha256"] == hashlib.sha256(table.encode()).hexdigest()
+
+
+def test_table_checks_refresh_old_receipts_without_reusing_decimal_judgments():
+    from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import compatible_finding, passage_guidance
+
+    evidence = {"P3": {"text": "|Line|Mon|Tue|\n|---|---|---|\n|Blue|10|12|"}}
+    assert "column" in passage_guidance(evidence) and "row" in passage_guidance(evidence)
+    assert not compatible_finding("propositions-v36", "Blue reached 12 on Monday.", evidence)
+    assert not compatible_finding("propositions-v36", "Revenue rose 2.3 percent.", {})
+    assert compatible_finding("propositions-v36", "Access is free.", {})
+    assert compatible_finding("propositions-v37", "Blue reached 10 on Monday.", evidence)

@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 import threading
+from collections import Counter
 from contextlib import nullcontext
 from dataclasses import replace
 from typing import Any
@@ -95,15 +96,24 @@ _TABLE_RULE = re.compile(r"\|(?:[ \t]*:?-{3,}:?[ \t]*\|){2,}")
 
 
 def _named_table(query: str, content: str, pages: list[dict[str, Any]], budget: int) -> tuple[int, int] | None:
-    """Find a unique numbered caption followed by a pipe table on the same physical page."""
+    """Resolve a unique number or an exact multiword title adjoining a same-page table."""
     labels = _TABLE_LABEL.findall(query)
-    if len(labels) != 1 or not pages or budget <= 0:
+    if len(labels) > 1 or not pages or budget <= 0 or len(query) > 2000:
         return None
-    caption = re.compile(
-        r"(?im)^[ \t#*_]{0,24}table[ \t]+" + re.escape(labels[0]) + r"\b(?![./–—-]\w)[^\n]{0,320}\n"
-    )
+    if labels:
+        caption = re.compile(
+            r"(?im)^[ \t#*_]{0,24}table[ \t]+" + re.escape(labels[0]) + r"\b(?![./–—-]\w)[^\n]{0,320}\n"
+        )
+    else:
+        if not re.search(r"\btable\b", query, re.I):
+            return None
+        caption = re.compile(r"(?m)^[#*_][^|\n]{1,320}\n(?=\n?\|)")
     candidate = None
     for match in caption.finditer(content):
+        if not labels:
+            title = re.split(r"\s+[–—-]\s+|:", match[0], maxsplit=1)[0].strip(" \t#*_\n")
+            if len(_context_terms(title)) < 3 or not re.search(r"\b" + re.escape(title) + r"\s+table\b", query, re.I):
+                continue
         cursor = match.end()
         if content.startswith("\n", cursor):
             cursor += 1
@@ -124,6 +134,11 @@ def _named_table(query: str, content: str, pages: list[dict[str, Any]], budget: 
     units = re.search(r"(?m)^\([^\n()]{1,175}\)[ \t]*\n{1,2}\Z", lead)
     if units:
         start -= len(lead) - units.start()
+    # The measure itself may be a section heading above the scale.
+    lead = content[max(page["start_char"], start - 320):start]
+    heading = re.search(r"(?m)^#{1,6}[ \t]+(?![*_]*[Tt]able \d)[^\n|]{1,290}\n{1,2}\Z", lead)
+    if heading:
+        start -= len(lead) - heading.start()
     stop = min(page["end_char"], start + budget)
     row_ends: list[int] = []
     columns = 0
@@ -149,6 +164,63 @@ def _named_table(query: str, content: str, pages: list[dict[str, Any]], budget: 
         row_ends.append(boundary)
         cursor = boundary + 1
     return (start, row_ends[-1]) if len(row_ends) >= 3 else None
+
+
+_NOTE_REF = re.compile(r"<sup>(\d{1,3}(?:,\s*\d{1,3}){0,7})</sup>", re.I)
+_NOTE_START = re.compile(r"(?m)^(?:>[ \t]*)?(\d{1,3})[ \t]+(?=[A-Z])|(?<=[.!?]) +(\d{1,3})[ \t]+(?=[A-Z])")
+
+
+def _referenced_note(
+    query: str, docs: list[Document], content: str, pages: list[dict[str, Any]], budget: int,
+) -> tuple[int, int] | None:
+    """Use a spare result only for a uniquely linked definition adding a requested detail."""
+    if len(docs) < 2 or budget <= 0 or len(query) > 2000:
+        return None
+    terms = _context_terms(query)
+    retained = _context_terms(" ".join(doc.content for doc in docs[:-1]))
+    last_terms = (terms & _context_terms(docs[-1].content)) - retained
+    references: dict[int, set[str]] = {}
+    for doc in docs[:-1]:
+        if doc.page_number is None or len(doc.metadata["page_spans"]) != 1:
+            continue
+        for ref in _NOTE_REF.finditer(doc.content):
+            references.setdefault(doc.page_number, set()).update(re.findall(r"\d+", ref[1]))
+    if not references:
+        return None
+
+    matches: list[tuple[int, int]] = []
+    for page in pages:
+        numbers = references.get(page["page_number"])
+        if not numbers:
+            continue
+        local = " ".join(d.content for d in docs[:-1] if d.page_number == page["page_number"])
+        needed = terms - _context_terms(local)
+        if not needed:
+            continue
+        lo, hi = page["start_char"], page["end_char"]
+        markers = list(_NOTE_START.finditer(content, lo, hi))
+        counts = Counter(m[1] or m[2] for m in markers)
+        for i, marker in enumerate(markers):
+            number = marker[1] or marker[2]
+            if number not in numbers or counts[number] != 1:
+                continue
+            start = marker.start(1 if marker[1] else 2)
+            # Do not interpret an ordinary number after a sentence as an inline
+            # note unless this paragraph already starts with a numbered note.
+            if marker[2]:
+                split = content.rfind("\n\n", lo, start)
+                para = split + 2 if split >= 0 else lo
+                if not _NOTE_START.match(content, para, start):
+                    continue
+            stop = markers[i + 1].start() if i + 1 < len(markers) else hi
+            newline = content.find("\n", start, stop)
+            end = newline if newline >= 0 else stop
+            if end - start > min(1400, budget):
+                continue
+            detail = _context_terms(content[start:end])
+            if needed & detail and last_terms <= detail:
+                matches.append((start, end))
+    return matches[0] if len(matches) == 1 else None
 
 
 def _missing_paragraph(
@@ -195,15 +267,32 @@ def _missing_paragraph(
 
 def _prioritize_pdf_detail(documents: list[Document], query: str, content: str, pages: list[dict[str, Any]],
                            owner: dict[str, Any], budget: int) -> None:
-    """Use one slot for a unique numbered table or an otherwise absent query topic."""
+    """Use one slot for a named table, a referenced note or an absent query topic."""
     if not documents or owner["type"] != "pdf" or any(
         d.source != DataSource.MEDIA_DB or d.metadata.get("media_id") != owner["media_id"]
         or d.start_char is None or d.end_char is None or not d.metadata.get("page_spans") for d in documents
     ):
         return
-    table = bool(_TABLE_LABEL.search(query))
-    target = (_named_table(query, content, pages, budget) if table
-              else _missing_paragraph(query, documents, content, budget))
+    target = _named_table(query, content, pages, budget)
+    table = target is not None
+    index = 0 if table else len(documents) - 1
+    if not table and not _TABLE_LABEL.search(query):
+        if any("<sup>" in doc.content for doc in documents):
+            # Offer the lowest-ranked redundant hit before dropping any original
+            # information. The note finder checks that the offered slot is safe.
+            for i in range(index, 0, -1):
+                doc = documents[i]
+                if any(d.start_char is not None and d.end_char is not None
+                       and doc.start_char is not None and doc.end_char is not None
+                       and d.start_char <= doc.start_char and doc.end_char <= d.end_char
+                       for d in documents[:i]):
+                    index = i
+                    break
+            ordered = documents[:index] + documents[index + 1:] + [documents[index]]
+            target = _referenced_note(query, ordered, content, pages, budget)
+        if not target:
+            index = len(documents) - 1
+            target = _missing_paragraph(query, documents, content, budget)
     if not target:
         return
     start, end = target
@@ -214,13 +303,13 @@ def _prioritize_pdf_detail(documents: list[Document], query: str, content: str, 
     if len(spans) != 1:
         return
     page = spans[0]["page_number"]
-    kind, index = ("table", 0) if table else ("text", -1)
+    kind = "table" if table else "text"
     metadata = dict(owner, chunk_type=kind, retrieval_method=f"pdf_{kind}_locator",
                     start_char=start, end_char=end, page_number=page, page_spans=spans)
     hit = Document(id=f"media:{owner['media_id']}:{kind}:{start}:{end}", content=content[start:end],
                    metadata=metadata, score=documents[index].score, start_char=start, end_char=end, page_number=page)
     if not table:
-        documents[-1] = hit
+        documents[index] = hit
         return
     # Keep the result count and all other relative ranks. Replace a redundant row first.
     redundant = next((i for i, d in enumerate(documents)
@@ -372,9 +461,9 @@ async def expand_media_context(
     Neighbor chunks extend the original seed. Hidden parents are removed and
     outdated excerpts remain unexpanded. Cancellation stops the worker before
     its next database read. Single-source search can complete sentences and
-    table rows. An explicit table number can reserve one result for an exact
-    caption and its rows. A multi-part request may recover a unique topic in
-    the last slot if doing so retains the other matched terms.
+    table rows. An explicit table number or title can reserve one result for
+    a caption and its rows. A referenced note or missing topic may replace
+    a redundant hit if doing so retains the other matched terms.
     """
     stats = {
         "context_expanded_count": 0,

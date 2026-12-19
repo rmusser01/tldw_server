@@ -259,11 +259,54 @@ _CONTINUATION = re.compile(r"(?:These|Those|This|Such|It|They|Its|Their)\b")
 _LIST_MARKER = re.compile(r"[ \t]*\d{1,3}[.)]\s*")
 
 
+_TABLE_TOP = re.compile(r"(?m)^\|[^\n]{1,900}\|\n\|(?:[ \t]*:?-{3,}:?[ \t]*\|){2,}[ \t]*(?:\n|$)")
+_RUN_IN_HEADING = re.compile(
+    r"(?m)^(?:#{1,6}[ \t]+[^\n]{1,90}|(?P<mark>\*{1,2}|_{1,2})[A-Z][^*_\n]{1,80}(?P=mark))(?=\s|$)"
+)
+
+
+def _focused_table_end(source: str, start: int, end: int) -> int | None:
+    """Keep a bounded Markdown table with its caption, scale and complete rows."""
+    top = _TABLE_TOP.search(source, start, min(len(source), end + 1800))
+    if not top or top.start() > end:
+        return None
+    # Include short adjoining caption lines only. Never attach arbitrary body text.
+    left = top.start()
+    for _ in range(3):
+        prefix = source[max(start, left - 350):left]
+        caption = re.search(r"(?m)^(?:[#*(]|Table \d)[^|\n]{1,320}\n{1,2}\Z", prefix)
+        if not caption:
+            break
+        left -= len(prefix) - caption.start()
+    if left > start:
+        return left
+    limit = min(len(source), start + 3200)
+    pos = top.end()
+    if pos > limit:
+        return None
+    while pos < limit and source[pos] == "|":
+        boundary = source.find("\n", pos, limit)
+        if boundary < 0 and limit < len(source):
+            break
+        stop = boundary if boundary >= 0 else limit
+        if not source[pos:stop].rstrip().endswith("|") or _TABLE_TOP.match(source, pos, limit):
+            break
+        pos = min(stop + 1, limit)
+    return pos
+
+
 def _focused_passage_end(source: str, start: int) -> int:
     """Move a break before the governing paragraph when a continuation would lose it."""
     end = _excerpt_end(source, start, len(source), 1000)
+    if table_end := _focused_table_end(source, start, end):
+        return table_end
     if end == len(source):
         return end
+    # A run-in heading can change the speaker in the middle of a hit. Start
+    # that perspective with its own ID so its proposed action stays with it.
+    for heading in _RUN_IN_HEADING.finditer(source, start, end):
+        if heading.start() > start and source[heading.start() - 2:heading.start()] == "\n\n":
+            return heading.start()
     previous = source[start:end]
     # A short bulleted list is one proposition. Move its lead into the next
     # passage instead of orphaning the last item under a different ID.
@@ -333,7 +376,10 @@ def build_section_extraction_prompt(
         # An exhaustive actor-by-actor inventory crowds out explanations in a short brief.
         coverage = FOCUSED_QA_COVERAGE + ANSWER_QUALIFICATIONS + (
             "Before drafting, list each part of the question privately and find a passage for each. "
-            "For every view give its proposed action as well as its reasoning when available. "
+            "For a comparison, check each side separately for the position, reasoning, proposed action, "
+            "mechanism and limits. Read through the end of each view for concrete steps after its rationale. "
+            "Do not borrow proposals from other topics with similar headings. "
+            "For table claims cite the label, column headers, units, row and any status notes together. "
             "State requested units, time periods and estimate or forecast status for every series. "
             "Keep the source's exact subject, qualifiers and alternatives with the action. "
             "Omit unrequested assertions. Cite every necessary passage at the claim, including both "

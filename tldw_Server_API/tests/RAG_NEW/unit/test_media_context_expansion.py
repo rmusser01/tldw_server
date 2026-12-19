@@ -692,3 +692,84 @@ async def test_missing_topic_keeps_the_only_result_for_another_requested_detail(
     got, _ = await expand(docs, OwnedParentReader(text), enable_parent_expansion=False, verify_locations=True,
                           finish_pdf_sentences=True, query="Summarize the garden rules for seedlings. Give the closing date.")
     assert second in [doc.content for doc in got]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["unique", "duplicate", "different", "short", "next_page", "unbound"])
+async def test_named_caption_includes_the_final_row_only_for_a_unique_table(case):
+    """A clipped total must remain traceable to the same caption, page and version."""
+    title = "Rail Traffic by Route" if case != "short" else "Traffic"
+    table = f"# **{title} – National totals**\n\n|Route|Passengers|\n|---|---|\n|West|29|\n|All|56|"
+    text = table + "\n\n" + (table if case == "duplicate" else "") + " " * 550
+    db = OwnedParentReader(text)
+    if case == "next_page":
+        db.metadata["page_map"][0]["end_char"] = text.index("|All")
+        db.metadata["page_map"][1]["start_char"] = text.index("|All")
+    start = text.index("|Route")
+    first = seed(text, start, text.index("\n|All"))
+    name = title if case != "different" else "Rail Traffic by Region"
+    hits, _ = await expand([first], db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=case != "unbound", query=f"In the {name} table, what was the total?")
+    if case == "unique":
+        assert hits[0].content == table == text[hits[0].start_char:hits[0].end_char]
+        assert hits[0].metadata["retrieval_method"] == "pdf_table_locator"
+    else:
+        assert "|All|56|" not in hits[0].content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["joined", "quoted", "wrong", "duplicate", "unrelated", "other_page", "only_hit"])
+async def test_referenced_note_is_local_unique_and_relevant(case):
+    """An incidental number or a different page must never establish a note link."""
+    head = "Late arrivals fell in the spring.<sup>6, 7</sup>"
+    definition = "7 Sampling omitted overnight services."
+    prefix = "> " if case == "quoted" else "6 Coverage changed. "
+    body = prefix + (definition if case != "wrong" else "8 Sampling omitted overnight services.")
+    text = head + "\n\nSchedules.\n\n" + body + "\n\n" + (definition if case == "duplicate" else "") + " " * 700
+    db = OwnedParentReader(text)
+    if case == "other_page":
+        db.metadata["page_map"][0]["end_char"] = text.index(body)
+        db.metadata["page_map"][1]["start_char"] = text.index(body)
+    docs = [seed(text, 0, len(head)) for _ in range(1 if case == "only_hit" else 2)]
+    hits, _ = await expand(docs, db, enable_parent_expansion=False, verify_locations=True, finish_pdf_sentences=True,
+                           query="Report late arrivals" if case == "unrelated" else "Why did overnight arrivals fall?")
+    assert hits[0].content == head and len(hits) == len(docs)
+    if case in {"joined", "quoted"}:
+        note = hits[1]
+        assert note.content == definition == text[note.start_char:note.end_char]
+        assert note.page_number == 1 and note.metadata["media_id"] == "1"
+    else:
+        assert all(hit.content == head for hit in hits)
+
+
+@pytest.mark.asyncio
+async def test_table_measure_above_units_is_citable_but_stays_within_its_page():
+    intro = "Annual report.\n\n"
+    subject = "### **Containers shipped overseas**\n\n"
+    table = "(Thousands of units)\n\n#### Table 5. Monthly rate\n\n|Month|Large|\n|---|---|\n|April|13|"
+    text = intro + subject + table + "\n" + " " * 450
+    db = OwnedParentReader(text)
+    first = seed(text, 0, len(intro))
+    hits, _ = await expand([first], db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=True, query="What does Table 5 show?")
+    assert hits[0].content == subject + table
+
+
+@pytest.mark.asyncio
+async def test_note_uses_redundant_slot_and_ignores_term_on_another_page():
+    """Mentioning a similar issue elsewhere cannot stand in for the linked note."""
+    main = "The ferry closed.<sup>8</sup>"
+    note = "8 Overnight sailings were suspended."
+    gap = " " * 100
+    other = "Overnight freight schedule. Weekend rates."
+    text = main + "\n\n" + note + "\n\n" + gap + other
+    db = OwnedParentReader(text)
+    docs = [
+        seed(text, 0, len(main)),
+        seed(text, text.index(other), text.index(" Weekend")),
+        seed(text, 0, len(main)),
+        seed(text, text.index("Weekend"), len(text)),
+    ]
+    hits, _ = await expand(docs, db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=True, query="Explain overnight ferry services and weekend rates.")
+    assert [hit.content for hit in hits] == [main, "Overnight freight schedule.", note, "Weekend rates."]

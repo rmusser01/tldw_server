@@ -14,7 +14,7 @@ from .citation_relationships import (
 from .citation_scope_checks import scope_conflict, source_review
 from .citation_syntax import CITATION_RUN
 
-SUPPORT_PROTOCOL = "propositions-v36"
+SUPPORT_PROTOCOL = "propositions-v37"
 _OPEN_LIST = re.compile(r"\b(?:and|or|including)(?: other)?\s*$", re.I)
 JOINED_RATE = re.compile(r"(\$\s*\d[\d,.]*\s+(?:thousand|million|billion|trillion))per(?=-year\b)", re.I)
 _BACKWARD_REJECTION = r"\b(?:this|that) (?:claim|argument|assertion) is (?:false|wrong|incorrect)\s*:"
@@ -134,9 +134,18 @@ def _passage_links(cited: Mapping[str, Any]) -> tuple[list[str], dict[str, str]]
 def passage_guidance(cited: Mapping[str, Any]) -> str:
     """Give the verifier source order and bounded views of split lists."""
     links, boundaries = _passage_links(cited)
+    table = ""
+    if any("|" in (row.get("text") or "") for row in cited.values()):
+        table = (
+            "For each figure locate its row and trace its column through every header level. "
+            "Check the measure, scale, period and revision markers. A heading above the units "
+            "inside the cited text can identify the measure. Read adjacent fragments of split "
+            "labels only where their alignment is clear. If ambiguous, report insufficient evidence. "
+            "Finding a number elsewhere in the table cannot support a different cell. "
+        )
     if not links:
-        return ""
-    guidance = ("Source offsets: " + "; ".join(links) + ". Read a sentence across adjacent excerpts, including "
+        return table
+    guidance = (table + "Source offsets: " + "; ".join(links) + ". Read a sentence across adjacent excerpts, including "
                 "its full subject list and qualifiers. Preserve speaker changes. Never fill gaps or infer missing text.")
     if boundaries:
         guidance += (
@@ -158,6 +167,12 @@ def compatible_finding(protocol: str | None, text: str, cited: Mapping[str, Any]
     if protocol == SUPPORT_PROTOCOL:
         return True
     passages = [row.get("text") or "" for row in (cited or {}).values()]
+    if any("|" in passage for passage in passages) or re.search(r"\d\.\d", CITATION_RUN.sub(" ", text)) or any(
+        re.search(r"\d\.\d", passage) for passage in passages
+    ):
+        return False
+    if protocol == "propositions-v36":
+        return True
     if source_review(passages):
         return False
     if protocol == "propositions-v35":

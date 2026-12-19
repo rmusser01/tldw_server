@@ -3,7 +3,8 @@
 import json
 
 import pytest
-from hypothesis import given, settings, strategies as st
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.Claims_Extraction.workspace_citations import render_answer_headings
 from tldw_Server_API.app.core.Prompt_Management.service_prompts import _RAG_ANSWER_DEFAULT
@@ -113,6 +114,7 @@ def test_only_exact_terminal_citation_echoes_can_be_removed(claim, labels, expec
 @pytest.mark.parametrize("stage", ["qa", "qa_repair"])
 def test_runner_preserves_prose_and_projects_each_bound_id_once(tmp_path, stage: str) -> None:
     from Helper_Scripts.Evals.run_political_pdf_eval import Runner
+
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import local_citation_gaps
 
     summary = "Ink dries [P2][P7]."
@@ -145,3 +147,25 @@ def test_runner_preserves_prose_and_projects_each_bound_id_once(tmp_path, stage:
     assert text.count("[P2]") == 2 and text.count("[P7]") == 3
     assert "Limitations: After drying." in text
     assert not any(gap["reason"] == "citation_without_claim" for gap in local_citation_gaps(text, {"P2", "P7"}))
+
+
+def test_compact_table_keeps_caption_units_and_final_cells_under_one_id():
+    """The row used for comparison and its column labels should be citable together."""
+    table = "(Thousands of units)\n\n# Table 4. Shipments\n\n|Month|Large|Small|\n|---|---|---|\n" + (
+        "|January|31|12|\n" * 84 + "|February|35|18|"
+    )
+    source = "Previous report. " * 41 + "\n\n" + table + "\n\n# Unrelated section\n\nNew topic."
+    _, spans = build_section_extraction_prompt("Shipping", "Compare February.", source, focused_qa=True)
+    assert "".join(s["text"] for s in spans) == source
+    assert any(s["text"].strip() == table for s in spans)
+
+
+@pytest.mark.parametrize("heading", ["_Minority opinion._", "**A different perspective**", "### Other options"])
+def test_comparison_preserves_the_second_positions_action(heading):
+    before = "Previous review. " * 45
+    view = heading + " The board considers longer trips too costly. " * 4 + "It proposes shorter voyages. " * 4
+    source = before + "\n\n" + view
+    prompt, spans = build_section_extraction_prompt("Fleet", "Compare the two plans.", source, focused_qa=True)
+    assert any(view in s["text"] for s in spans)
+    assert "".join(s["text"] for s in spans) == source
+    assert "each side" in prompt and "mechanism" in prompt
