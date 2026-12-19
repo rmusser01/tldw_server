@@ -1588,6 +1588,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_session_error_mapping.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_settings_merge.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_group_chat_scope_resolution.py
+              tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_turn_participants.py
           - name: chat-character-unit-persona
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_persona_exemplar_embeddings.py
@@ -3393,6 +3394,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_session_error_mapping.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_settings_merge.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_group_chat_scope_resolution.py
+              tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_turn_participants.py
           - name: chat-character-unit-persona
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_persona_exemplar_embeddings.py
@@ -4937,6 +4939,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_session_error_mapping.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_settings_merge.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_group_chat_scope_resolution.py
+              tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_turn_participants.py
           - name: chat-character-unit-persona
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_persona_exemplar_embeddings.py
