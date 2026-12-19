@@ -407,6 +407,12 @@ ws://localhost:8000/api/v1/mcp/ws?client_id=<id>&api_key=<api_key>
 
 ### HTTP Endpoints
 - `POST /api/v1/mcp/request` - Process MCP request
+- `POST /api/v1/mcp/request/batch` - Process a JSON-RPC array. This route and
+  WebSocket batches use `MCP_MAX_BATCH_ITEMS` (1–1000, default 100 for missing
+  or invalid values). Each notification also counts. Oversized arrays return
+  one `-32600` error with a null ID before dispatch, including arrays entirely
+  made of notifications. Accepted responses follow request order and omit
+  notifications. HTTP returns 204 when all accepted items are notifications.
 - `GET /api/v1/mcp/status` - Server status
 - `GET /api/v1/mcp/metrics` - Server metrics (admin only)
 - `GET /api/v1/mcp/tools` - List available tools (auth required; RBAC-filtered)

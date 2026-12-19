@@ -20,6 +20,7 @@ from typing import Any, Optional
 
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 from loguru import logger
+from mcp_unified.jsonrpc_limits import jsonrpc_batch_limit_error
 
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import is_single_user_ip_allowed
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
@@ -213,7 +214,11 @@ def _replace_explicit_null_jsonrpc_ids(payload: Any, sentinels: set[str]) -> Any
             return request_payload
         return payload
     if isinstance(payload, list):
-        return [_replace_explicit_null_jsonrpc_ids(item, sentinels) for item in payload]
+        # Nested arrays are invalid members. Do not descend into their contents.
+        return [
+            _replace_explicit_null_jsonrpc_ids(item, sentinels) if isinstance(item, dict) else item
+            for item in payload
+        ]
     return payload
 
 
@@ -1856,6 +1861,10 @@ class MCPServer:
                 await stream.send_json(mcp_response_to_json(parse_error_response(f"Parse error: {str(e)}")))
                 continue
 
+            if isinstance(data, list) and (error := jsonrpc_batch_limit_error(len(data))):
+                await stream.send_json(mcp_response_to_json(invalid_request_response(error)))
+                continue
+
             # Check message size
             message_size = len(json.dumps(data))
             if message_size > self.config.ws_max_message_size:
@@ -2164,6 +2173,8 @@ class MCPServer:
         """
         Handle a batch of HTTP MCP requests with consistent session semantics.
         """
+        if error := jsonrpc_batch_limit_error(len(requests)):
+            return [invalid_request_response(error)]
         # Pull session_id and safe_config from metadata when present
         session_id: Optional[str] = None
         safe_cfg: dict[str, Any] = {}
