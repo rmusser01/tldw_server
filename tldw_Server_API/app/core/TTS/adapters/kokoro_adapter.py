@@ -44,7 +44,7 @@ from ..tts_exceptions import (
 )
 from ..tts_resource_manager import get_resource_manager as _get_resource_manager
 from ..tts_validation import validate_tts_request
-from ..utils import hold_tts_engine, parse_bool, run_tts_blocking_next, tts_model_load_lock
+from ..utils import hold_tts_engine, open_tts_stream, parse_bool, tts_model_load_lock
 from .base import AudioFormat, ProviderStatus, TTSAdapter, TTSCapabilities, TTSRequest, TTSResponse, VoiceInfo
 
 _ENGLISH_VOICE_RE = re.compile(r"^[ab][fm]_[a-z]+$")
@@ -340,6 +340,7 @@ class KokoroAdapter(TTSAdapter):
         self.kokoro_instance = None
         self.model_pt = None
         self.kokoro_pt_model = None  # KModel when using PyTorch backend
+        self._inference_lock = asyncio.Lock()
         self.kokoro_pt_pipelines = {}
         self.tokenizer = None
         self.audio_normalizer = None
@@ -880,31 +881,13 @@ class KokoroAdapter(TTSAdapter):
 
         try:
             chunk_count = 0
-            # Stream audio chunks
-            if self.use_onnx:
-                base_iter = self.kokoro_instance.create_stream(
-                    text,
-                    voice=self._resolve_onnx_voice(voice),
-                    speed=request.speed,
-                    lang=lang
-                )
-                # Wrap sync iterators into async for uniform consumption
-                import inspect
-                if hasattr(base_iter, "__aiter__") or inspect.isasyncgen(base_iter):
-                    stream_iter = base_iter
-                else:
-                    sync_iterator = iter(base_iter)
-                    sentinel = object()
 
-                    async def _async_wrap():
-                        """Adapt Kokoro ONNX's synchronous stream iterator for async streaming."""
-                        while True:
-                            item = await run_tts_blocking_next(sync_iterator, sentinel)
-                            if item is sentinel:
-                                break
-                            yield item
-                    stream_iter = _async_wrap()
-            else:
+            def open_stream() -> Any:
+                """Resolve voices and construct synchronous pipelines on the engine worker."""
+                if self.use_onnx:
+                    return self.kokoro_instance.create_stream(
+                        text, voice=self._resolve_onnx_voice(voice), speed=request.speed, lang=lang
+                    )
                 # Use Kokoro PyTorch pipeline if available
                 try:
                     from kokoro.pipeline import KPipeline  # type: ignore
@@ -951,69 +934,57 @@ class KokoroAdapter(TTSAdapter):
                 if is_recipe(voice):
                     voice_path = self._resolve_voice_style(voice, _load_pt_style)
 
-                sync_iterator = iter(
-                    pipeline(text, voice=voice_path, speed=request.speed, model=self.kokoro_pt_model)
-                )
-                sentinel = object()
+                return pipeline(text, voice=voice_path, speed=request.speed, model=self.kokoro_pt_model)
 
-                async def _async_iter():
-                    """Adapt Kokoro PyTorch's synchronous stream iterator for async streaming."""
-                    while True:
-                        result = await run_tts_blocking_next(sync_iterator, sentinel)
-                        if result is sentinel:
-                            break
-                        yield result
-
-                stream_iter = _async_iter()
-
-            async for item in stream_iter:
-                if alignment_out is not None and getattr(item, "tokens", None):
-                    try:
-                        text_index = getattr(item, "text_index", None)
-                        if text_index is None:
-                            alignment_out.extend(item.tokens)
-                        else:
-                            for token in item.tokens:
-                                try:
-                                    meta = getattr(token, "_", None)
-                                    if meta is None:
-                                        meta = token.Underscore()
-                                        token._ = meta
-                                    meta["segment_index"] = text_index
-                                except _KOKORO_NONCRITICAL_EXCEPTIONS:
-                                    pass
-                                alignment_out.append(token)
-                    except _KOKORO_NONCRITICAL_EXCEPTIONS:
-                        pass
-                samples_chunk, sr_chunk = self._unpack_stream_item(item)
-                if samples_chunk is not None and len(samples_chunk) > 0:
-                    # Heuristic de-duplication for providers that may repeat phrases
-                    with suppress(_KOKORO_NONCRITICAL_EXCEPTIONS):
-                        samples_chunk = self._dedupe_repeated_audio(samples_chunk)
-                    chunk_count += 1
-
-                    # Create writer on first chunk so we can pass the true SR
-                    if writer is None:
+            async with open_tts_stream(self._inference_lock, open_stream) as stream_iter:
+                async for item in stream_iter:
+                    if alignment_out is not None and getattr(item, "tokens", None):
                         try:
-                            effective_sr = int(sr_chunk) if sr_chunk else self.sample_rate
+                            text_index = getattr(item, "text_index", None)
+                            if text_index is None:
+                                alignment_out.extend(item.tokens)
+                            else:
+                                for token in item.tokens:
+                                    try:
+                                        meta = getattr(token, "_", None)
+                                        if meta is None:
+                                            meta = token.Underscore()
+                                            token._ = meta
+                                        meta["segment_index"] = text_index
+                                    except _KOKORO_NONCRITICAL_EXCEPTIONS:
+                                        pass
+                                    alignment_out.append(token)
                         except _KOKORO_NONCRITICAL_EXCEPTIONS:
-                            effective_sr = self.sample_rate
-                        writer = StreamingAudioWriter(
-                            format=request.format.value,
-                            sample_rate=effective_sr,
-                            channels=1,
+                            pass
+                    samples_chunk, sr_chunk = self._unpack_stream_item(item)
+                    if samples_chunk is not None and len(samples_chunk) > 0:
+                        # Heuristic de-duplication for providers that may repeat phrases
+                        with suppress(_KOKORO_NONCRITICAL_EXCEPTIONS):
+                            samples_chunk = self._dedupe_repeated_audio(samples_chunk)
+                        chunk_count += 1
+
+                        # Create writer on first chunk so we can pass the true SR
+                        if writer is None:
+                            try:
+                                effective_sr = int(sr_chunk) if sr_chunk else self.sample_rate
+                            except _KOKORO_NONCRITICAL_EXCEPTIONS:
+                                effective_sr = self.sample_rate
+                            writer = StreamingAudioWriter(
+                                format=request.format.value,
+                                sample_rate=effective_sr,
+                                channels=1,
+                            )
+
+                        # Normalize float32 samples to int16
+                        normalized_chunk = self.audio_normalizer.normalize(
+                            samples_chunk,
+                            target_dtype=np.int16
                         )
 
-                    # Normalize float32 samples to int16
-                    normalized_chunk = self.audio_normalizer.normalize(
-                        samples_chunk,
-                        target_dtype=np.int16
-                    )
-
-                    # Write chunk and get encoded bytes
-                    async for encoded_bytes in stream_audio_chunks(writer, normalized_chunk):
-                        yield encoded_bytes
-                        logger.debug(f"{self.provider_name}: Yielded chunk {chunk_count}, {len(encoded_bytes)} bytes")
+                        # Write chunk and get encoded bytes
+                        async for encoded_bytes in stream_audio_chunks(writer, normalized_chunk):
+                            yield encoded_bytes
+                            logger.debug(f"{self.provider_name}: Yielded chunk {chunk_count}, {len(encoded_bytes)} bytes")
 
             # Finalize stream
             if writer is not None:
@@ -1042,18 +1013,9 @@ class KokoroAdapter(TTSAdapter):
     ) -> bytes:
         """Generate complete audio from Kokoro"""
         if self.use_onnx:
-            onnx_voice = self._resolve_onnx_voice(voice)
-            # Use synchronous Kokoro.create in a worker thread and post-process
-            import asyncio as _asyncio
-            loop = _asyncio.get_event_loop()
-            samples, sr = await loop.run_in_executor(
-                None,
-                self.kokoro_instance.create,  # type: ignore[arg-type]
-                text,
-                onnx_voice,
-                float(request.speed),
-                lang,
-            )
+            async with hold_tts_engine(self._inference_lock) as run:
+                onnx_voice = await run(self._resolve_onnx_voice, voice)
+                samples, sr = await run(self.kokoro_instance.create, text, onnx_voice, float(request.speed), lang)
 
             try:
                 original_len = len(samples)

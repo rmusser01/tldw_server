@@ -119,3 +119,44 @@ async def test_blockwise_sampler_applies_length_and_steps(blockwise_echo_backend
     assert len(audio) == length * 2
     blocks = (length + adapter.DEFAULT_BLOCK_SIZE - 1) // adapter.DEFAULT_BLOCK_SIZE
     assert model.call_count == blocks * steps
+
+
+@pytest.mark.parametrize("stream,chunks", [(False, False), (False, True), (True, True)])
+async def test_echo_inference_allows_event_loop_progress(echo_backend, stream, chunks):
+    import asyncio
+    import threading
+
+    adapter, _, inference = echo_backend
+    loop = asyncio.get_running_loop()
+
+    def sample(**kwargs):
+        pulse = threading.Event()
+        loop.call_soon_threadsafe(pulse.set)
+        assert pulse.wait(2), "sampling blocked other requests"
+        return object()
+
+    inference.sample_euler_cfg_independent_guidances.side_effect = sample
+    response = await adapter.generate(request_for(stream, chunks, {}))
+    assert b"".join([part async for part in response.audio_stream]) if stream else response.audio_data
+
+
+async def test_echo_blockwise_waits_for_consumer_and_runs_off_loop(blockwise_echo_backend):
+    import threading
+
+    adapter, model = blockwise_echo_backend
+    calls = []
+    generate = model.side_effect
+
+    def tracked(**kwargs):
+        calls.append(threading.get_ident())
+        return generate(**kwargs)
+
+    model.side_effect = tracked
+    response = await adapter.generate(request_for(True, False, {"num_steps": 1, "sequence_length": 320}))
+    stream = response.audio_stream
+    try:
+        assert await stream.__anext__()
+        assert len(calls) == 1
+        assert calls[0] != threading.get_ident()
+    finally:
+        await stream.aclose()

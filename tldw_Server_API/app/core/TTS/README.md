@@ -1,5 +1,18 @@
 # TTS (Text-to-Speech) Module
 
+## Local inference and disconnects
+
+Kokoro and Echo blockwise synthesis pull the next synchronous chunk only when the
+consumer asks for it. A slow client can hold that engine while the iterator is open.
+Close a partially consumed stream with `aclose()` to release it. Native async
+streams continue on their event loop.
+
+A disconnect stops new pulls. A native call already running can finish on its worker.
+Requests sharing that engine wait for the call and iterator cleanup before using it
+again. Chatterbox waits for native voice processing before removing temporary audio.
+VibeVoice retains the input through the worker call and skips generation if the
+request disconnects during preprocessing.
+
 ## 1. Descriptive of Current Feature Set
 
 - Purpose: Unified, production-grade TTS across local and cloud engines with OpenAI-compatible APIs, streaming, and voice management.
