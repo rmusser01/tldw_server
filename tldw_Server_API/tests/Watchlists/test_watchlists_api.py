@@ -1929,7 +1929,8 @@ def test_output_summaries_return_a_quota_refusal_as_402(client_with_user, monkey
     assert r.json()["total"] == 0
 
 
-def test_output_renders_article_fallback_then_an_uncached_provider_answer(client_with_user, monkeypatch):
+@pytest.mark.parametrize("layout", ["template", "grouped", "formatted", "md", "html"])
+def test_output_renders_article_fallback_then_an_uncached_provider_answer(client_with_user, monkeypatch, layout):
     from types import SimpleNamespace
 
     from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as summarization
@@ -1982,23 +1983,44 @@ def test_output_renders_article_fallback_then_an_uncached_provider_answer(client
         tags=[],
         status="ingested",
     )
-    CollectionsDatabase.for_user(555).create_output_template(
-        "summary-proof", "briefing", "md", "{{ items[0].llm_summary or items[0].summary }}", None, False
-    )
     payload = {
         "run_id": run.id,
-        "template_name": "summary-proof",
         "summarize": True,
         "summarize_prompt": "Describe: {text}",
         "llm_provider": "openai",
         "llm_model": "article-model",
     }
-    for expected in ("Display excerpt.", "Adapter answer."):
+    if layout in {"template", "grouped", "formatted"}:
+        template = "{{ items[0].llm_summary or items[0].summary }}"
+        if layout == "grouped":
+            payload["grouping"] = {"group_by": "tag"}
+            template = "{% set row = groups[0]['items'][0] %}{{ row.llm_summary or row.summary }}"
+        elif layout == "formatted":
+            template = (
+                "{{ items_markdown[0] }} | {{ items_html[0] }} | "
+                "{{ items[0].markdown_line }} | {{ items[0].html_entry }} | {{ items[0].summary }}"
+            )
+        CollectionsDatabase.for_user(555).create_output_template(
+            "summary-proof", "briefing", "md", template, None, False
+        )
+        payload["template_name"] = "summary-proof"
+    else:
+        payload["format"] = layout
+    # A failed provider result must miss again, then a successful output is reusable.
+    for expected in ("Display excerpt.", "Adapter answer.", "Adapter answer."):
         output = client_with_user.post("/api/v1/watchlists/outputs", json=payload)
         assert output.status_code == 200, output.text
         file = client_with_user.get(f"/api/v1/watchlists/outputs/{output.json()['id']}/download")
         assert file.status_code == 200, file.text
-        assert file.text == expected
+        if layout in {"template", "grouped"}:
+            assert file.text == expected
+        elif layout == "formatted":
+            *entries, original = file.text.split(" | ")
+            assert original == "Display excerpt."
+            assert len(entries) == 4 and all(expected in entry for entry in entries)
+        else:
+            assert expected in file.text
+            assert ("Display excerpt." in file.text) == (expected == "Display excerpt.")
     assert captured == [("article-model", f"Describe: {source}")] * 2
 
 

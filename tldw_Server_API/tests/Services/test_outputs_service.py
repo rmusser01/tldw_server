@@ -370,3 +370,156 @@ def test_custom_exact_tag_rules_match_tag_identities() -> None:
     groups = {group["name"]: [item["id"] for item in group["items"]] for group in outputs_service.group_items(items, group_by="custom", custom_rules=rules)}
 
     assert groups == {"AI": [1], "Streets": [2], "Uncategorized": [3]}
+
+
+@pytest.fixture
+def stored_article(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db = WatchlistsDatabase.for_user(555)
+    job = db.create_job(
+        name="Briefing", description=None, scope_json="{}", schedule_expr=None, schedule_timezone="UTC",
+        active=True, max_concurrency=1, per_host_delay_ms=0, retry_policy_json=None, output_prefs_json=None,
+    )
+    feed = db.create_source(
+        name="Source", url="https://example.org/news", source_type="rss",
+        active=True, settings_json=None, tags=[], group_ids=[],
+    )
+    run = db.create_run(job.id, status="finished")
+    row = db.record_scraped_item(
+        run_id=run.id, job_id=job.id, source_id=feed.id, media_id=None, media_uuid=None,
+        url="https://example.org/item", title="Title", summary="Excerpt", content="Full story",
+        published_at=None, tags=[], status="ingested",
+    )
+    item = {"id": row.id, "title": row.title, "summary": row.summary, "content": row.content}
+    return db, item
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cached_article_uses_current_source_and_generation_inputs(adapter, stored_article, monkeypatch):
+    db, item = stored_article
+    settings = dict(_LLM, custom_prompt="Describe {text}", template_revision="v1")
+
+    async def generate():
+        results = await outputs_service.summarize_items_for_output([dict(item)], db=db, **settings)
+        return results[0]["llm_summary"]
+
+    assert await generate() == "Model summary."
+    adapter.reply = "A fresh answer"
+    assert await generate() == "Model summary."
+    assert adapter.sent() == "Describe Full story"
+    monkeypatch.setattr(summarization, "load_and_log_configs", lambda: {})
+    settings.pop("model_override")
+    for model in ("default-one", "default-two"):
+        monkeypatch.setenv("DEFAULT_MODEL_OPENAI", model)
+        before = len(adapter.requests)
+        await generate()
+        await generate()
+        assert len(adapter.requests) == before + 1
+        assert adapter.requests[-1]["model"] == model
+    settings["model_override"] = _LLM["model_override"]
+    await generate()
+    for field, value in (
+        ("api_name", "groq"), ("model_override", "different"), ("custom_prompt", "Explain {text}"),
+        ("template_revision", "v2"),
+    ):
+        before = len(adapter.requests)
+        settings[field] = value
+        assert await generate() == "A fresh answer"
+        assert await generate() == "A fresh answer"
+        assert len(adapter.requests) == before + 1
+    for body, expected in (("Edited", "Edited"), ("  ", "Excerpt"), (None, "Title")):
+        item["content"] = body
+        if body is None:
+            item["summary"] = None
+        before = len(adapter.requests)
+        await generate()
+        assert len(adapter.requests) == before + 1
+        assert adapter.requests[-1]["messages"][0]["content"] == f"Explain {expected}"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_content_only_summary_preserves_article_limit(adapter):
+    text = "x" * outputs_service._SUMMARIZE_MAX_CHARS
+    await outputs_service.summarize_items_for_output([{"content": text + "overflow"}], **_LLM)
+    assert text in adapter.sent()
+    assert "overflow" not in adapter.sent()
+
+
+@pytest.mark.unit
+def test_summary_template_revision_tracks_edits_with_the_same_name() -> None:
+    revision = outputs_service.summary_template_revision
+    template = SimpleNamespace(name="Brief", body="First", version=1)
+    original = revision(template)
+    template.version = 2
+    second = revision(template)
+    template.body = "Second"
+    assert len({original, second, revision(template), revision(None)}) == 4
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_id", [1, True, 1.0])
+async def test_article_cache_never_reuses_an_answer_for_different_text(adapter, second_id):
+    """Distinct articles can arrive with colliding IDs in an output batch."""
+    stored = {}
+    db = SimpleNamespace(get_article_summaries=lambda keys: {}, save_article_summaries=stored.update)
+    items = [{"id": 1, "content": "First article"}, {"id": second_id, "content": "Second article"}]
+
+    await outputs_service.summarize_items_for_output(items, db=db, **_LLM)
+
+    assert len(adapter.requests) == 2
+    assert "Second article" in adapter.requests[1]["messages"][0]["content"]
+    if type(second_id) is int:
+        assert not stored
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_article_cache_reuses_identical_rows_but_skips_empty_text(adapter):
+    """A blank duplicate must not inherit another row's generated answer."""
+    stored = {}
+    db = SimpleNamespace(get_article_summaries=lambda keys: {}, save_article_summaries=stored.update)
+    article = {"id": 7, "content": "Matching article"}
+    items = [dict(article), dict(article), {"id": 7}]
+
+    await outputs_service.summarize_items_for_output(items, db=db, **_LLM)
+
+    assert [row["llm_summary"] for row in items] == ["Model summary.", "Model summary.", ""]
+    assert len(adapter.requests) == 1
+    assert stored[7][1] == "Model summary."
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_article_summary_uses_the_default_model_selected_before_cache_lookup(adapter, stored_article, monkeypatch):
+    """A configuration reload during storage I/O must not mislabel the provider's reply."""
+    monkeypatch.setattr(summarization, "load_and_log_configs", lambda: {})
+    monkeypatch.setenv("DEFAULT_MODEL_OPENAI", "first-model")
+
+    db, item = stored_article
+    lookup = db.get_article_summaries
+
+    def read(keys):
+        monkeypatch.setenv("DEFAULT_MODEL_OPENAI", "next-model")
+        return lookup(keys)
+
+    monkeypatch.setattr(db, "get_article_summaries", read)
+    for _ in range(3):
+        await outputs_service.summarize_items_for_output([dict(item)], api_name="openai", db=db)
+    assert [req["model"] for req in adapter.requests] == ["first-model", "next-model"]
+
+
+@pytest.mark.unit
+def test_summary_cache_uses_the_scoped_mlx_path_before_environment_defaults(monkeypatch):
+    monkeypatch.setenv("MLX_MODEL_PATH", "server-model")
+    scoped = SimpleNamespace(app_config={"mlx": {"model_path": "request-model"}})
+    monkeypatch.setattr(summarization, "scoped_provider_credentials", lambda provider: scoped)
+    model, keys = outputs_service._article_cache_keys(
+        [{"id": 1}], [("content", "Body")], "mlx", None, None, None, None
+    )
+    assert model == "request-model"
+    assert set(keys) == {1}
