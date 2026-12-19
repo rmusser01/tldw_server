@@ -544,7 +544,7 @@ class TestUnifiedPipeline:
                     assert isinstance(content, str)
                     assert "[REDACTED]" in content
                     assert not any("Security filter failed" in err for err in (errors or []))
-                    assert security_report == {"pii_detected": [[{"type": "person_name"}], [{"type": "person_name"}]]}
+                    assert security_report == {"pii_detected": [[{"type": "person_name"}]]}
 
     @pytest.mark.asyncio
     async def test_unified_pipeline_security_filter_rejects_invalid_sensitivity_level(self):
@@ -578,7 +578,8 @@ class TestUnifiedPipeline:
 
                     errors = getattr(result, 'errors', None) if not isinstance(result, dict) else result.get('errors', [])
 
-                    assert any("Invalid sensitivity_level 'topsecret'" in err for err in (errors or []))
+                    assert "Security filter failed: Invalid sensitivity_level" in errors
+                    assert not result.documents
 
     @pytest.mark.asyncio
     async def test_unified_pipeline_security_filter_awaits_async_detector_fallback(self):

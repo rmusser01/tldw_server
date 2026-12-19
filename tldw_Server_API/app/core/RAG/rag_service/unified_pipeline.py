@@ -2476,6 +2476,8 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
             await _augment.augment_passages(rcfg, state)
 
             # ========== GAP ANALYSIS / FOLLOW-UPS (optional) ==========
+            if rcfg.retrieval.enable_gap_analysis:
+                await _filters.apply_security_filter(rcfg, state)
             await _augment.run_gap_analysis(rcfg, state)
 
             # ========== INSTRUCTION-INJECTION FILTERING (pre-reranking) ==========
@@ -2489,6 +2491,7 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
 
             # ========== PROGRESSIVE EVIDENCE ACCUMULATION ==========
             await _processing.run_evidence_accumulation(rcfg, state)
+            await _filters.apply_security_filter(rcfg, state)
 
             # Apply personalization priors (pre-rerank) if requested
             try:
@@ -2508,6 +2511,7 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
             # ========== SELF-CORRECTING RAG: QUERY REWRITING LOOP (Stage 2) ==========
             # When document grading shows low relevance, rewrite query and retry retrieval
             await _self_correct.run_rewrite_loop(rcfg, state)
+            await _filters.apply_security_filter(rcfg, state)
 
             # ========== RERANKING ==========
             if stage_rankings is not None:
@@ -2519,9 +2523,11 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
             # ========== SELF-CORRECTING RAG: WEB SEARCH FALLBACK (Stage 3) ==========
             # When local retrieval has low relevance, fall back to web search
             await _post_retrieval.run_web_fallback(rcfg, state)
+            await _filters.apply_security_filter(rcfg, state)
 
             # ========== WHY THESE SOURCES (metadata) ==========
             _post_retrieval.explain_and_expand_sources(rcfg, state)
+            await _filters.apply_security_filter(rcfg, state)
 
             await _post_retrieval.build_citations_and_chains(rcfg, state)
 

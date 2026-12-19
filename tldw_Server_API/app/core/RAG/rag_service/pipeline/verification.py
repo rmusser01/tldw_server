@@ -214,6 +214,7 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                                             key=lambda x: getattr(x, "score", 0.0),
                                             reverse=True,
                                         )[: max(state.top_k, 10)]
+                                        await up._filters.apply_security_filter(rcfg, state)
                                         state.result.metadata.setdefault("numeric_fidelity", {})
                                         state.result.metadata["numeric_fidelity"]["retry_docs_added"] = len(numeric_added)
                                         # Attempt quick regeneration if generator is available
@@ -420,6 +421,8 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
             include_media_ids=rcfg.scope.include_media_ids,
             include_note_ids=rcfg.scope.include_note_ids,
             enable_security_filter=rcfg.safety.enable_security_filter,
+            **({"resolved_request": state.resolved_request, "workspace_id": state.workspace_id}
+               if rcfg.safety.enable_security_filter else {}),
             detect_pii=rcfg.safety.detect_pii,
             redact_pii=rcfg.safety.redact_pii,
             sensitivity_level=rcfg.safety.sensitivity_level,
@@ -614,6 +617,8 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
         if adopt:
             # Replace documents, citations and answer with rerun outputs
             state.result.documents = new_result.documents
+            if rcfg.safety.enable_security_filter:
+                state.result.security_report = new_result.security_report
             state.result.citations = new_result.citations
             state.result.metadata.update(dict((new_result.metadata or {}).items()))
             state.result.generated_answer = new_result.generated_answer

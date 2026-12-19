@@ -122,6 +122,7 @@ class PipelineState:
         "retrieval_top_k",
         "runtime_user_id",
         "security_excluded_counts",
+        "security_page",
         "source_failures",
         "source_status_retriever",
         "workspace_id",
@@ -190,6 +191,7 @@ class PipelineState:
 
     def __init__(self, rcfg: RagRunConfig) -> None:
         self.rcfg = rcfg
+        self.security_page: dict[tuple[int, str, str], list[dict[str, Any]]] = {}
         for group, name in MUTATED_PARAMS:
             setattr(self, name, getattr(getattr(rcfg, group), name))
 
