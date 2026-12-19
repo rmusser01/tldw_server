@@ -722,6 +722,7 @@ jobs:
               tldw_Server_API/tests/Writing/test_manuscript_schema_contract.py
               tldw_Server_API/tests/Writing/test_manuscript_world_plot_db.py
               tldw_Server_API/tests/Writing/test_tokenizer_resolver_unit.py
+              tldw_Server_API/tests/Writing/test_writing_tokenizer_work.py
               tldw_Server_API/tests/Writing/test_writing_error_mapping.py
               tldw_Server_API/tests/Writing/test_writing_manuscripts_import.py
               tldw_Server_API/tests/Writing/test_writing_owner_postgres.py
@@ -2595,6 +2596,7 @@ jobs:
               tldw_Server_API/tests/Writing/test_manuscript_schema_contract.py
               tldw_Server_API/tests/Writing/test_manuscript_world_plot_db.py
               tldw_Server_API/tests/Writing/test_tokenizer_resolver_unit.py
+              tldw_Server_API/tests/Writing/test_writing_tokenizer_work.py
               tldw_Server_API/tests/Writing/test_writing_error_mapping.py
               tldw_Server_API/tests/Writing/test_writing_manuscripts_import.py
               tldw_Server_API/tests/Writing/test_writing_owner_postgres.py

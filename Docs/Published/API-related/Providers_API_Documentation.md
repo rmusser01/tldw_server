@@ -141,6 +141,19 @@ llama.cpp capability example:
   - config: `Local-API.llama_cpp_thinking_budget_param`
 - `reserved_extra_body_keys` is the list UIs should treat as first-class/reserved when editing raw `extra_body`.
 
+#### Tokenizers in the writing playground
+
+`GET /api/v1/writing/capabilities` reuses the provider inventory's tokenizer results, including skipped probes.
+If the requested model has no result, the route uses the time left in a two-second probe budget. A timeout
+reports the tokenizer as unavailable.
+
+`POST /api/v1/writing/tokenize` and `POST /api/v1/writing/detokenize` use provider-supplied token pieces
+when available. If a remote tokenizer has no batch support, the fallback decodes at most 32 distinct IDs
+with a two-second budget. If either limit is exceeded, the response still contains the token IDs or the
+full decoded text, with `strings: null` and a warning in `meta.warnings`. Set `options.include_strings` to
+`false` on tokenization to skip piece lookups. Use the returned `text` for reconstruction because a
+multibyte character can span tokens.
+
 #### Your own provider key
 - A signed-in user's request lists each commercial provider the user's own stored key serves on that key, also
   when the server has no key for it. "Serves" is the test chat uses for the user's own key: BYOK is on, the
