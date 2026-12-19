@@ -134,3 +134,33 @@ def test_subject_can_contain_initials_without_splicing_new_sentences():
     source = {"P1": "The U.S. Forest Service may issue permits."}
     row = dict(ROW, actor="The U.S. Forest Service", action="may issue permits", condition="")
     assert evidence_plan(json.dumps({"claims": [row]}), source) == [row]
+
+
+@pytest.mark.parametrize("actor", ["Their reports", "They", "Its members", "Her decisions"])
+def test_outline_excludes_unresolved_subjects_instead_of_reassigning_duties(actor):
+    source = {"P1": f"All clubs hire staff. Senior auditors sign reports. {actor} must be independent."}
+    exact = dict(ROW, actor="Senior auditors", action="sign reports", condition="")
+    unresolved = dict(ROW, actor=actor, action="must be independent", condition="")
+    assert evidence_plan(json.dumps({"claims": [unresolved, exact]}), source) == [exact]
+
+
+@pytest.mark.parametrize("actor", ["operators", "licensed operators", "Only licensed operators", ""])
+def test_scope_limited_subject_is_kept_whole_in_the_outline(actor):
+    source = {"P1": "Only licensed operators in coastal districts may apply."}
+    row = dict(ROW, actor=actor, action="may apply", condition="")
+    full = dict(row, actor="Only licensed operators in coastal districts")
+    assert evidence_plan(json.dumps({"claims": [row, full]}), source) == [full]
+
+
+def test_explicit_possessive_and_passive_clauses_remain_supported():
+    source = {"P1": "Clubs and their members may apply. Records must be retained."}
+    first = dict(ROW, actor="Clubs and their members", action="may apply", condition="")
+    second = dict(first, actor="", action="Records must be retained")
+    assert evidence_plan(json.dumps({"claims": [first, second]}), source) == [first, second]
+
+
+@pytest.mark.parametrize("actor", ["", "proposals"])
+def test_pronoun_cannot_be_hidden_by_shortening_the_subject(actor):
+    source = {"P1": "Applicants meet a panel. Their proposals require approval."}
+    row = dict(ROW, actor=actor, action="require approval", condition="")
+    assert evidence_plan(json.dumps({"claims": [row]}), source) == []

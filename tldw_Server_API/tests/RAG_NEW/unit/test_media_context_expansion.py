@@ -790,3 +790,110 @@ async def test_note_competition_respects_reference_rank_not_physical_page_order(
     hits, _ = await expand([*docs, docs[0]], OwnedParentReader(text), enable_parent_expansion=False,
                            verify_locations=True, finish_pdf_sentences=True, query="Compare regional winter shipments")
     assert hits[-1].content == (second if reverse else first)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query, caption", [
+    ("Give the total in Coastal Ferry Fares for visitors. Explain the notes.",
+     "Coastal Ferry Fares – Visitors"),
+    ("Use the data table for Figure 7 to compare fares.", "Data table for Figure 7. Prices"),
+])
+async def test_scoped_caption_keeps_final_rows_and_only_its_referenced_definitions(query, caption):
+    """An adjacent display note must not detach a table from its verified caption."""
+    rows = "|Port|Fares<sup>1, 2</sup>|\n|---|---|\n|East|11|\n|All|21|"
+    table = f"### **{caption}**\n\n##### <u>[Rounded]</u>\n\n{rows}"
+    wanted = table + "\n\n1 Includes transfers.\n\n2 Excludes tax."
+    text = wanted + "\n\n3 Other conditions.\n\n### **Ports**\n\n" + rows + "\n\n1 No transfers." + " " * 550
+    doc = seed(text, 0, text.index("\n"), chunk_type="heading")
+    hits, _ = await expand([doc], OwnedParentReader(text), enable_parent_expansion=False,
+                           verify_locations=True, finish_pdf_sentences=True, query=query)
+    assert hits[0].content == wanted == text[hits[0].start_char:hits[0].end_char]
+
+
+@pytest.mark.parametrize("case", ["ambiguous", "unrequested", "prefix", "page", "budget"])
+def test_caption_locator_respects_caption_identity_page_and_note_budget(case):
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _named_table
+
+    table = "### Data table for Figure 7. Fares\n\n|Class|Fare<sup>1</sup>|\n|---|---|\n|West|39|"
+    text = table + "\n\n1 Excludes tax.\n\n"
+    if case == "ambiguous":
+        text += table
+    query = {"prefix": "Table for Figure 70", "unrequested": "Compare Figure 7 trends"}.get(
+        case, "Use the table for Figure 7.")
+    end = len(table) + 6 if case == "page" else len(text)
+    limit = len(table) + 5 if case == "budget" else len(text)
+    found = _named_table(query, text, [{"start_char": 0, "end_char": end}], limit)
+    assert found == ((0, len(table)) if case in {"page", "budget"} else None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["continue", "page", "section", "heading", "paragraph"])
+async def test_vector_finishes_interrupted_conditional_across_soft_wrap_only(boundary):
+    lead = "If all buses switch to electric"
+    remainder = " power by early spring,\n\noperators will save 12 percent."
+    if boundary == "heading":
+        remainder = " power by early spring,\n\n## More options."
+    if boundary == "paragraph":
+        remainder = " power by early spring,\n\nOperators save 12 percent."
+    text = lead + remainder + "\n\nOther topics." + " " * 240
+    db = OwnedParentReader(text)
+    cut = text.index("\n\n")
+    if boundary == "page":
+        db.metadata["page_map"][0]["end_char"] = db.metadata["page_map"][1]["start_char"] = cut
+    doc = seed(text, 0, len(lead), retrieval_method="vector", section_start=0,
+               section_end=cut if boundary == "section" else len(text))
+    hits, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=True, query="Compare the projected savings.")
+    assert hits[0].content == (lead + remainder if boundary == "continue" else lead)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["recover", "duplicate", "essential", "unrelated", "page"])
+async def test_summary_uses_redundant_rank_for_unique_missing_section(mode):
+    """Shared report vocabulary must not hide a requested second period."""
+    omitted = "### Harbor traffic in spring\n\nHarbor traffic doubled in spring.\n\nTrips reached 44."
+    current = "### Harbor traffic in autumn\n\nHarbor traffic slowed in autumn."
+    text = omitted + "\n\n" + current + "\n\nAll-time peak in spring.\n\n"
+    if mode == "duplicate":
+        text += omitted + "\n\n"
+    text += " " * 800
+    db = OwnedParentReader(text)
+    if mode == "page":
+        db.metadata["page_map"][0]["end_char"] = db.metadata["page_map"][1]["start_char"] = 44
+    start = text.index("Harbor traffic slowed")
+    end = text.index("\n\n", start)
+    docs = [seed(text, start, end), seed(text, text.index("All-time"), text.index("All-time") + 24)]
+    if mode != "essential":
+        docs.insert(0, seed(text, start + 7, end))
+    question = "Summarize harbor traffic in spring and autumn. Compare trips."
+    if mode == "unrelated":
+        question = "Summarize autumn traffic. Compare bridges."
+    hits, _ = await expand(docs, db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=True, query=question)
+    assert (omitted in [hit.content for hit in hits]) == (mode == "recover")
+    assert hits[-1].content == docs[-1].content
+    assert len(hits) == len(docs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["recover", "irrelevant", "table", "page", "new_heading", "oversize"])
+async def test_compare_restores_matching_section_lead_when_only_the_last_measure_was_ranked(case):
+    title = "### Autumn passenger traffic"
+    intro = "Passenger traffic rose in autumn. Trips rose from 14 to 21."
+    extra = {"table": "|area|trips|\n|---|---|\n|west|21|", "new_heading": "## Expenses",
+             "oversize": "x" * 1800}.get(case, "")
+    last = "Fares fell by 12 percent in autumn."
+    section = "\n\n".join(s for s in (title, intro, extra, last) if s)
+    text = "Background.\n\n" + section + "\n\n## Other\n\n" + " " * 2800
+    start, end = text.index(title), text.index("\n\n## Other")
+    db = OwnedParentReader(text)
+    if case == "page":
+        db.metadata["page_map"][0]["end_char"] = db.metadata["page_map"][1]["start_char"] = text.index(last)
+    doc = seed(text, text.index(last), end, chunk_type="text", section_start=start, section_end=end)
+    question = "Compare autumn and spring passenger traffic, trips and fares."
+    if case == "irrelevant":
+        question = "Compare autumn and spring fare revenue."
+    hits, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=True, query=question)
+    assert hits[0].content == (section if case == "recover" else last)
+    assert hits[0].content == text[hits[0].start_char:hits[0].end_char]

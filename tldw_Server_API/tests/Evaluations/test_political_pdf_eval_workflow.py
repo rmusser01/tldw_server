@@ -197,8 +197,11 @@ def test_eval_checks_target_index_before_search_or_paid_qa(
         assert results[-1]["checks"]["vector_ready"] is False
 
 
-def test_reference_and_retrieved_qa_preserve_public_responses(runner_module, config_file, tmp_path):
+@pytest.mark.parametrize("provider,budget", [("openai", 1000), ("deepseek", 128000)])
+def test_reference_and_retrieved_qa_preserve_public_responses(runner_module, config_file, tmp_path, provider, budget):
     config = json.loads(config_file.read_text())
+    config["models"][0].update(provider=provider, max_tokens=budget)
+    config_file.write_text(json.dumps(config))
     calls = []
 
     def server(**kwargs):
@@ -214,7 +217,8 @@ def test_reference_and_retrieved_qa_preserve_public_responses(runner_module, con
             return httpx.Response(200, json={"results": [{"content": "The regional offices.", "metadata": {"media_id": 7, "page_number": 1}}], "errors": []})
         assert path == "/api/v1/chat/completions"
         assert "expected facts" not in json.dumps(kwargs["json"])
-        assert kwargs["json"]["api_provider"] == "openai"
+        assert kwargs["json"]["api_provider"] == provider
+        assert kwargs["json"]["max_tokens"] == budget
         assert kwargs["json"]["save_to_db"] is False
         content = '{"summary":"Regional offices.","evidence":[{"claim":"Keep offices","source_span_ids":["P1"]}]}'
         return httpx.Response(200, json={"model": "returned-model", "choices": [{"finish_reason": "stop", "message": {"content": content}}], "usage": {"prompt_tokens": 20, "completion_tokens": 10}})
@@ -1364,3 +1368,19 @@ def test_frozen_briefs_require_exact_short_case_set_and_strict_mode(runner_modul
         strict_config.write_text(json.dumps(config))
         with pytest.raises(ValueError, match="Frozen"):
             runner_module.load_plan(strict_config)
+
+
+@pytest.mark.parametrize("budget", [128000, 128001, 0, True, 12.5, "500", None])
+def test_explicit_writer_budget_respects_chat_admission(runner_module, config_file, budget):
+    """Plan the full allowance without silently clipping it or admitting non-integers."""
+    config = json.loads(config_file.read_text())
+    config["models"][0].update(provider="deepseek", model="deepseek-flash", max_tokens=budget)
+    config_file.write_text(json.dumps(config))
+    if budget == 128000:
+        from tldw_Server_API.app.core.Chat.chat_validators import validate_max_tokens
+
+        model = runner_module.load_plan(config_file)["config"]["models"][0]
+        assert validate_max_tokens(model["max_tokens"]) == 128000
+    else:
+        with pytest.raises(ValueError):
+            runner_module.load_plan(config_file)

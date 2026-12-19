@@ -131,7 +131,11 @@ def load_plan(config_path: Path) -> dict:
     keys = set()
     for model in config["models"]:
         fields(model, "key provider model max_tokens temperature top_p reasoning_effort")
-        if not all(isinstance(model.get(key), str) and model[key].strip() for key in ("key", "provider", "model")) or not re.fullmatch(r"[A-Za-z0-9_.-]+", model["key"]) or model["key"] in keys or not 1 <= model["max_tokens"] <= 32768:
+        # Match chat admission. A writer's output allowance can include reasoning tokens.
+        budget = model.get("max_tokens")
+        if (not all(isinstance(model.get(key), str) and model[key].strip() for key in ("key", "provider", "model"))
+                or not re.fullmatch(r"[A-Za-z0-9_.-]+", model["key"]) or model["key"] in keys
+                or type(budget) is not int or not 1 <= budget <= 128_000):
             raise ValueError("Models require unique keys, exact provider/model IDs and bounded token budgets")
         keys.add(model["key"])
     fields(config.get("summary", {}), "sections artifact_type max_tokens temperature top_p summary_instruction job_ids resume_artifact_ids wait_seconds")

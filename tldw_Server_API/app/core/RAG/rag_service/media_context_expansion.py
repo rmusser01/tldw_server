@@ -76,7 +76,7 @@ def _list_item_start(content: str, start: int, end: int, limit: int, page_map: l
 
 
 def _sentence_end(content: str, end: int, limit: int, page_map: list[dict[str, Any]]) -> int:
-    """Complete a clipped vector tail only within its verified page and paragraph."""
+    """Finish a clipped sentence on one verified page, allowing a lowercase soft wrap."""
     if not re.search(r"[A-Za-z]\s*$", content[max(0, end - 16):end]):
         return end
     page_end = next((row["end_char"] for row in page_map if row["start_char"] < end < row["end_char"]), end)
@@ -86,7 +86,12 @@ def _sentence_end(content: str, end: int, limit: int, page_map: list[dict[str, A
         return end
     # Require an actual boundary in the canonical source, not just the end of the window.
     match = re.search(r"""[.!?]["'”’)]*(?=\s|$)""", content[end:upper + 1])
-    if not match or match.end() > len(tail) or "\n" in tail[:match.end()]:
+    if not match or match.end() > len(tail):
+        return end
+    continuation = tail[:match.end()]
+    if "\n" in continuation and not re.fullmatch(
+        r"[^|\n]*[a-z,]\n{1,2}[a-z][^|\n]*", continuation
+    ):
         return end
     return end + match.end()
 
@@ -95,29 +100,48 @@ _TABLE_LABEL = re.compile(r"\btable[ \t]+([0-9]{1,5}(?:\.[0-9]{1,5})?[a-z]?)\b(?
 _TABLE_RULE = re.compile(r"\|(?:[ \t]*:?-{3,}:?[ \t]*\|){2,}")
 
 
+_FIGURE_TABLE = re.compile(r"\btable for (?:figure|fig\.)[ \t]+(\d{1,5}[a-z]?)\b(?![./–—-]\w)", re.I)
+_TABLE_HINT = re.compile(r"(?:#{1,6} +)?(?:<u>)?\[[^\n|]{1,240}\](?:</u>)?\n{1,2}")
+
+
+def _caption_matches(query: str, caption: str, figures: list[str]) -> bool:
+    """Require a figure link or an exact descriptive title, never a partial term hit."""
+    if figures:
+        ref = _FIGURE_TABLE.search(caption)
+        return bool(ref and ref[1].casefold() == figures[0].casefold())
+    title = re.split(r"\s+[–—-]\s+|:", caption, maxsplit=1)[0].strip(" \t#*_\n")
+    if len(_context_terms(title)) < 3:
+        return False
+    return bool(re.search(r"\b" + re.escape(title) + r"\s+(?:table|for)\b", query, re.I))
+
+
 def _named_table(query: str, content: str, pages: list[dict[str, Any]], budget: int) -> tuple[int, int] | None:
     """Resolve a unique number or an exact multiword title adjoining a same-page table."""
+    if not pages or budget <= 0 or len(query) > 2000:
+        return None
     labels = _TABLE_LABEL.findall(query)
-    if len(labels) > 1 or not pages or budget <= 0 or len(query) > 2000:
+    figures = _FIGURE_TABLE.findall(query)
+    if len(labels) + len(figures) > 1:
         return None
     if labels:
         caption = re.compile(
             r"(?im)^[ \t#*_]{0,24}table[ \t]+" + re.escape(labels[0]) + r"\b(?![./–—-]\w)[^\n]{0,320}\n"
         )
     else:
-        if not re.search(r"\btable\b", query, re.I):
+        if not re.search(r"\b(?:table|for)\b", query, re.I):
             return None
-        caption = re.compile(r"(?m)^[#*_][^|\n]{1,320}\n(?=\n?\|)")
+        caption = re.compile(r"(?m)^[#*_][^|\n]{1,320}\n")
     candidate = None
     for match in caption.finditer(content):
-        if not labels:
-            title = re.split(r"\s+[–—-]\s+|:", match[0], maxsplit=1)[0].strip(" \t#*_\n")
-            if len(_context_terms(title)) < 3 or not re.search(r"\b" + re.escape(title) + r"\s+table\b", query, re.I):
-                continue
         cursor = match.end()
         if content.startswith("\n", cursor):
             cursor += 1
+        hint = _TABLE_HINT.match(content, cursor)
+        if hint:
+            cursor = hint.end()
         if not content.startswith("|", cursor):
+            continue
+        if not labels and not _caption_matches(query, match[0], figures):
             continue
         # Resolve ambiguity before applying any length cutoffs.
         if candidate is not None:
@@ -163,7 +187,23 @@ def _named_table(query: str, content: str, pages: list[dict[str, Any]], budget: 
             return None
         row_ends.append(boundary)
         cursor = boundary + 1
-    return (start, row_ends[-1]) if len(row_ends) >= 3 else None
+    if len(row_ends) < 3:
+        return None
+    end = row_ends[-1]
+    references = {n for ref in _NOTE_REF.finditer(content, start, end) for n in re.findall(r"\d+", ref[1])}
+    # Definitions attached to this table have local numbering. Stop at any intervening text.
+    while references:
+        note = _TABLE_NOTE.match(content, end, min(len(content), stop + 1))
+        if not note or note[1] not in references or note.end() > stop:
+            break
+        if note.end() < len(content) and content[note.end()] != "\n":
+            break
+        end = note.end()
+        references.remove(note[1])
+    return start, end
+
+
+_TABLE_NOTE = re.compile(r"\n{1,2}(\d{1,3})[ \t]+[A-Z][^|\n]{1,480}(?=\n|\Z)")
 
 
 _NOTE_REF = re.compile(r"<sup>(\d{1,3}(?:,\s*\d{1,3}){0,7})</sup>", re.I)
@@ -270,6 +310,53 @@ def _missing_paragraph(
     return best
 
 
+def _redundant_rank(documents: list[Document]) -> int | None:
+    """Offer only an excerpt wholly contained by another, preferring the lowest rank."""
+    for i in reversed(range(len(documents))):
+        doc = documents[i]
+        if doc.start_char is None or doc.end_char is None:
+            continue
+        for j, other in enumerate(documents):
+            if j == i or other.start_char is None or other.end_char is None:
+                continue
+            if other.start_char <= doc.start_char and doc.end_char <= other.end_char:
+                return i
+    return None
+
+
+_SECTION_HEADING = re.compile(r"(?m)^#{1,6}[ \t]+[^\n|]{1,240}$")
+
+
+def _missing_section(
+    query: str, docs: list[Document], content: str, pages: list[dict[str, Any]], budget: int,
+) -> tuple[int, int] | None:
+    """Recover one complete short report section for an omitted side of a comparison."""
+    if budget <= 0 or len(query) > 2000 or not re.search(r"\b(?:compare|contrast|versus|both)\b", query, re.I):
+        return None
+    terms = _context_terms(query)
+    candidate = None
+    for page in pages:
+        lo, hi = page["start_char"], page["end_char"]
+        headings = list(_SECTION_HEADING.finditer(content, lo, hi))
+        for i, heading in enumerate(headings):
+            if len(terms & _context_terms(heading[0])) < 2:
+                continue
+            start = heading.start()
+            end = headings[i + 1].start() if i + 1 < len(headings) else hi
+            if end - start > min(1600, budget):
+                continue
+            body = content[heading.end():end].strip()
+            if not body.endswith((".", "!", "?")) or "|" in body or len(terms & _context_terms(body)) < 3:
+                continue
+            if any(d.start_char is not None and d.end_char is not None
+                   and d.start_char < end and d.end_char > heading.end() for d in docs):
+                continue
+            if candidate is not None:
+                return None
+            candidate = start, start + len(content[start:end].rstrip())
+    return candidate
+
+
 def _prioritize_pdf_detail(documents: list[Document], query: str, content: str, pages: list[dict[str, Any]],
                            owner: dict[str, Any], budget: int) -> None:
     """Use one slot for a named table, a referenced note or an absent query topic."""
@@ -282,19 +369,15 @@ def _prioritize_pdf_detail(documents: list[Document], query: str, content: str, 
     table = target is not None
     index = 0 if table else len(documents) - 1
     if not table and not _TABLE_LABEL.search(query):
+        redundant = _redundant_rank(documents)
         if any("<sup>" in doc.content for doc in documents):
-            # Offer the lowest-ranked redundant hit before dropping any original
-            # information. The note finder checks that the offered slot is safe.
-            for i in range(index, 0, -1):
-                doc = documents[i]
-                if any(d.start_char is not None and d.end_char is not None
-                       and doc.start_char is not None and doc.end_char is not None
-                       and d.start_char <= doc.start_char and doc.end_char <= d.end_char
-                       for d in documents[:i]):
-                    index = i
-                    break
+            if redundant is not None and redundant > 0:
+                index = redundant
             ordered = documents[:index] + documents[index + 1:] + [documents[index]]
             target = _referenced_note(query, ordered, content, pages, budget)
+        if not target and redundant is not None:
+            index = redundant
+            target = _missing_section(query, documents, content, pages, budget)
         if not target:
             index = len(documents) - 1
             target = _missing_paragraph(query, documents, content, budget)
@@ -425,6 +508,24 @@ def _comparison_terms(query: str) -> set[str]:
     words = set(re.findall(r"\b[a-z]{4,}\b", query.casefold()))
     return words.difference({"compare", "contrast", "agree", "disagree", "differ", "versus", "both",
                              "that", "which", "their", "what", "does", "with", "they", "this", "from"})
+
+
+def _comparison_start(
+    content: str, start: int, end: int, section_start: int, pages: list[dict[str, Any]],
+    terms: set[str], budget: int,
+) -> int:
+    """Include the other measures of a short matching section when only its tail ranked."""
+    if start - section_start > budget or end - section_start > 1600:
+        return start
+    if not any(page["start_char"] <= section_start < end <= page["end_char"] for page in pages):
+        return start
+    heading = _SECTION_HEADING.match(content, section_start, start)
+    if not heading or len(_context_terms(heading[0]) & terms) < 2:
+        return start
+    lead = content[heading.end():start]
+    if "|" in lead or _SECTION_HEADING.search(lead) or len(_context_terms(lead) & terms) < 2:
+        return start
+    return section_start
 
 
 def _comparison_end(content: str, end: int, limit: int, page_map: list[dict[str, Any]], terms: set[str]) -> int:
@@ -632,9 +733,15 @@ async def expand_media_context(
                       and not include_sibling_chunks and owner_metadata["type"] == "pdf"
                       and metadata.get("chunk_type") == "text" and metadata.get("retrieval_method") != "vector"
                       and section_start is not None and section_end is not None
-                      and 0 <= section_start <= start < end < section_end <= len(content)):
-                    expanded_end = _comparison_end(content, end, min(section_end, end + remaining), page_map, terms)
-                    remaining -= expanded_end - end
+                      and 0 <= section_start <= start < end <= section_end <= len(content)):
+                    if end < section_end:
+                        expanded_end = _comparison_end(content, end, min(section_end, end + remaining), page_map, terms)
+                        remaining -= expanded_end - end
+                    if section_start < start and expanded_end == section_end:
+                        expanded_start = _comparison_start(
+                            content, start, expanded_end, section_start, page_map, terms, neighbor_budget,
+                        )
+                        neighbor_budget -= start - expanded_start
                 spans = page_spans_for_range(page_map, expanded_start, expanded_end)
                 cleaned.update(start_char=expanded_start, end_char=expanded_end)
                 if spans:
