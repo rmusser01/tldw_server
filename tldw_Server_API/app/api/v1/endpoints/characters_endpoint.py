@@ -209,7 +209,6 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
     RestoreWindowExpiredError,
 )
-from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
 import tldw_Server_API.app.core.Character_Chat.character_limits as _character_limits
 import tldw_Server_API.app.core.Character_Chat.character_rate_limiter as _character_rate_limiter
@@ -1230,22 +1229,18 @@ async def create_character_exemplars_endpoint(
                         created = db.add_character_exemplar(character_id, flattened)
                         created_items.append(_convert_db_exemplar_to_response_model(created))
                         created_rows_for_sync.append(created)
-                await await_owned_worker(
-                    asyncio.to_thread(
-                        _sync_exemplar_embeddings_best_effort,
-                        db=db,
-                        character_id=character_id,
-                        exemplars=created_rows_for_sync,
-                    )
+                await _persona_exemplar_embeddings.run_exemplar_worker(
+                    _sync_exemplar_embeddings_best_effort,
+                    db=db,
+                    character_id=character_id,
+                    exemplars=created_rows_for_sync,
                 )
                 return created_items
 
             flattened = _flatten_character_exemplar_payload(exemplar_payload.model_dump(exclude_none=False))
             created = db.add_character_exemplar(character_id, flattened)
-            await await_owned_worker(
-                asyncio.to_thread(
-                    _sync_exemplar_embeddings_best_effort, db=db, character_id=character_id, exemplars=[created]
-                )
+            await _persona_exemplar_embeddings.run_exemplar_worker(
+                _sync_exemplar_embeddings_best_effort, db=db, character_id=character_id, exemplars=[created]
             )
             return _convert_db_exemplar_to_response_model(created)
     except InputError as e:
@@ -1328,10 +1323,8 @@ async def update_character_exemplar_endpoint(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Exemplar '{exemplar_id}' not found for character {character_id}.",
                 )
-            await await_owned_worker(
-                asyncio.to_thread(
-                    _sync_exemplar_embeddings_best_effort, db=db, character_id=character_id, exemplars=[updated]
-                )
+            await _persona_exemplar_embeddings.run_exemplar_worker(
+                _sync_exemplar_embeddings_best_effort, db=db, character_id=character_id, exemplars=[updated]
             )
             return _convert_db_exemplar_to_response_model(updated)
     except InputError as e:
@@ -1379,10 +1372,8 @@ async def delete_character_exemplar_endpoint(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail=f"Failed to delete exemplar '{exemplar_id}'.",
                 )
-            await await_owned_worker(
-                asyncio.to_thread(
-                    _delete_exemplar_embeddings_best_effort, db=db, character_id=character_id, exemplar_ids=[exemplar_id]
-                )
+            await _persona_exemplar_embeddings.run_exemplar_worker(
+                _delete_exemplar_embeddings_best_effort, db=db, character_id=character_id, exemplar_ids=[exemplar_id]
             )
 
             return CharacterExemplarDeletionResponse(
@@ -1425,7 +1416,7 @@ async def search_character_exemplars_endpoint(
                 detail=f"Character with ID {character_id} not found.",
             )
 
-        results, total = await asyncio.to_thread(
+        results, total = await _persona_exemplar_embeddings.run_exemplar_worker(
             _search_character_exemplars_hybrid_best_effort,
             db=db,
             character_id=character_id,
@@ -1498,7 +1489,7 @@ async def select_character_exemplars_debug_endpoint(
 
             embedding_callback = _embedding_callback
 
-        selected_result = await asyncio.to_thread(
+        selected_result = await _persona_exemplar_embeddings.run_exemplar_worker(
             _persona_exemplar_selector.select_character_exemplars,
             db=db,
             character_id=character_id,

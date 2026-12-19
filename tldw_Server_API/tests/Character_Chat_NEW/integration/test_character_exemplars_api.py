@@ -5,9 +5,13 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from anyio.to_thread import current_default_thread_limiter
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 
 from tldw_Server_API.app.api.v1.endpoints import characters_endpoint as characters_endpoint_module
 from tldw_Server_API.app.api.v1.schemas.character_schemas import CharacterExemplarIn, CharacterExemplarUpdate
+from tldw_Server_API.app.core.Character_Chat.modules import persona_exemplar_embeddings as embeddings
 
 pytestmark = pytest.mark.integration
 
@@ -118,6 +122,13 @@ async def test_exemplar_create_can_publish_while_another_collection_is_embedding
     finally:
         release_slow.set()
         await asyncio.wait_for(slow_create, timeout=5)
+
+
+def _heartbeat(loop: asyncio.AbstractEventLoop) -> bool:
+    """Wait for an unrelated callback on the ASGI loop while a synchronous hook is running."""
+    beat = threading.Event()
+    loop.call_soon_threadsafe(beat.set)
+    return beat.wait(timeout=2)
 
 
 class TestCharacterExemplarEndpoints:
@@ -565,13 +576,17 @@ class TestCharacterExemplarEndpoints:
     ):
         char_id = self._create_character(test_client, auth_headers, "Exemplar API Character Embedding Sync")
 
+        loop = test_client.portal.call(asyncio.get_running_loop)
+        beats = []
         observed: dict[str, list] = {"upserts": [], "deletes": []}
 
         def _fake_upsert(**kwargs):
+            beats.append(_heartbeat(loop))
             observed["upserts"].append(kwargs)
-            return len(kwargs.get("exemplars") or [])
+            raise RuntimeError("optional index unavailable")
 
         def _fake_delete(**kwargs):
+            beats.append(_heartbeat(loop))
             observed["deletes"].append(kwargs)
             return len(kwargs.get("exemplar_ids") or [])
 
@@ -611,7 +626,8 @@ class TestCharacterExemplarEndpoints:
         )
         assert delete_response.status_code == 200
 
-        assert len(observed["upserts"]) >= 2
+        assert beats == [True, True, True]
+        assert len(observed["upserts"]) == 2
         assert len(observed["deletes"]) == 1
         assert observed["deletes"][0]["character_id"] == char_id
         assert observed["deletes"][0]["exemplar_ids"] == [exemplar_id]
@@ -698,3 +714,83 @@ class TestCharacterExemplarEndpoints:
             assert page["pagination"]["has_more"] == (offset + 10 < 250)
             assert page["pagination"]["next_offset"] == (offset + 10 if offset + 10 < 250 else None)
             assert hybrid.json() == page
+
+    @pytest.mark.parametrize("mode", ["hit", "miss", "unavailable"])
+    def test_search_and_debug_scoring_leave_the_loop_responsive(self, test_client, auth_headers, monkeypatch, mode):
+        loop = test_client.portal.call(asyncio.get_running_loop)
+        character = self._create_character(test_client, auth_headers, f"Search {mode}")
+        path = f"/api/v1/characters/{character}/exemplars"
+        monkeypatch.setattr(embeddings, "upsert_character_exemplar_embeddings", lambda **kwargs: 0)
+        rows = [{"text": "Boardroom advice"}, {"text": "A semantic answer"}]
+        created = test_client.post(path, json=rows, headers=auth_headers)
+        assert created.status_code == 201
+        lexical, semantic = [row["id"] for row in created.json()]
+        beats = []
+        batches = []
+
+        def index(**kwargs):
+            beats.append(_heartbeat(loop))
+            return {lexical: 0.0, semantic: 1.0} if mode == "hit" else {}
+
+        def embed(texts, *_args):
+            batches.append(texts)
+            beats.append(_heartbeat(loop))
+            return [[-1.0, 0.0] if text == rows[0]["text"] else [1.0, 0.0] for text in texts]
+
+        monkeypatch.setattr(embeddings, "score_exemplars_with_vector_index", index)
+        helpers = (None, None) if mode == "unavailable" else (embed, lambda: {})
+        monkeypatch.setattr(embeddings, "_load_embedding_helpers", lambda: helpers)
+        response = test_client.post(
+            path + "/search", json={"query": "Boardroom", "use_embedding_scores": True}, headers=auth_headers
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["items"][0]["id"] == (lexical if mode == "unavailable" else semantic)
+        debug = test_client.post(
+            path + "/select/debug",
+            json={"user_turn": "Boardroom", "selection_config": {"use_embedding_scores": True}},
+            headers=auth_headers,
+        )
+        assert debug.status_code == 200, debug.text
+        assert debug.json()["selected"] and debug.json()["scores"]
+        assert len(batches) == (2 if mode == "miss" else 0)
+        assert beats == [True] * (2 + len(batches))
+
+
+async def test_cancelled_search_drains_worker_before_releasing_capacity(character_db, monkeypatch):
+    app = FastAPI()
+    app.include_router(characters_endpoint_module.router, prefix="/characters")
+    app.dependency_overrides[characters_endpoint_module.get_chacha_db_for_user] = lambda: character_db
+    character = character_db.add_character_card({"name": "Cancel", "system_prompt": "Respond."})
+    row = character_db.add_character_exemplar(character, {"text": "Boardroom advice"})
+    url = f"/characters/{character}/exemplars/search"
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    limiter = current_default_thread_limiter()
+    initial = limiter.borrowed_tokens
+
+    def slow(*_args, **_kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        release.wait(timeout=10)
+        finished.set()
+        return {row["id"]: 1.0}
+
+    monkeypatch.setattr(embeddings, "score_exemplars_with_embeddings", slow)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        payload = {"query": "Boardroom", "use_embedding_scores": True}
+        task = asyncio.create_task(client.post(url, json=payload))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=10)
+            task.cancel()
+            await asyncio.sleep(0)
+            draining = not task.done() and not finished.is_set()
+            held = limiter.borrowed_tokens
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert draining and finished.is_set()
+        assert held > initial
+        assert limiter.borrowed_tokens == initial
+        assert (await client.post(url, json=payload)).status_code == 200

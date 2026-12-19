@@ -5,16 +5,37 @@ from __future__ import annotations
 import math
 import re
 from functools import lru_cache
-from typing import Any, Callable
+from typing import Any, Callable, ParamSpec, TypeVar
 
 from fastapi import HTTPException
 from loguru import logger
+from starlette.concurrency import run_in_threadpool
 
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 
 CreateEmbeddingsFn = Callable[[list[str], dict[str, Any], str | None], list[list[float]]]
 GetEmbeddingConfigFn = Callable[[], dict[str, Any]]
 VectorScoreFn = Callable[..., dict[str, float]]
+
+
+_Args = ParamSpec("_Args")
+_Result = TypeVar("_Result")
+
+
+async def run_exemplar_worker(
+    action: Callable[_Args, _Result], /, *args: _Args.args, **kwargs: _Args.kwargs
+) -> _Result:
+    """Run vector work under the shared thread limiter and drain before request teardown."""
+
+    def run() -> _Result:
+        # Selection can read the request's ChaCha handle before scoring.
+        # Join the propagated operation or own one when called without middleware.
+        with chacha_operation():
+            return action(*args, **kwargs)
+
+    return await await_owned_worker(run_in_threadpool(run))
 
 
 def _is_fatal_base_exception(exc: BaseException) -> bool:
@@ -486,6 +507,7 @@ def score_exemplars_with_embeddings(
 __all__ = [
     "build_character_exemplar_collection_name",
     "delete_character_exemplar_embeddings",
+    "run_exemplar_worker",
     "score_exemplars_with_embeddings",
     "score_exemplars_with_vector_index",
     "upsert_character_exemplar_embeddings",
