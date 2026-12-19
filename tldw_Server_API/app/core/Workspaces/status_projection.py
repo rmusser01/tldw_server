@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.media_db import api as media_db_api
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
 from tldw_Server_API.app.core.Workspaces.context import build_workspace_core_context
 
 _ACTIVE_JOB_STATUSES = frozenset({"queued", "processing", "running", "retrying"})
@@ -25,6 +27,7 @@ def build_source_status_projection(
     sources: list[dict[str, Any]],
     media_db: Any | None = None,
     jobs: list[dict[str, Any]] | None = None,
+    workspace_sources: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build the source status response payload for a workspace.
 
@@ -32,9 +35,12 @@ def build_source_status_projection(
     workspace membership is stored in ChaChaNotes, text/indexing readiness lives
     in the Media DB, and in-flight ingestion progress belongs to Jobs.
     """
-    job_index = _build_job_index(jobs or [])
+    # Preview projects one row, but a legacy identifier must be unique across the workspace.
+    job_index = _build_job_index(workspace_id, workspace_sources or sources, jobs or [])
+    media_ids = [mid for source in sources if (mid := _positive_media_id(source)) is not None]
+    media_rows = _get_media_rows(media_db, media_ids)
     statuses = [
-        _build_source_status(source, media_db=media_db, job_index=job_index)
+        _build_source_status(source, media_rows=media_rows, matched_job=job_index.get(source["id"]))
         for source in sources
     ]
     return {
@@ -62,12 +68,7 @@ def derive_workspace_source_media_status(
         "selected": True,
         "added_at": "",
     }
-    return _status_from_media(
-        source,
-        media,
-        media_db=media_db,
-        media_id=int(resolved_media_id or 0),
-    )
+    return _status_from_media(source, media)
 
 
 def build_workspace_capability_projection(
@@ -205,17 +206,12 @@ def _has_retrieval_capable_selected_sources(status_projection: dict[str, Any]) -
 def _build_source_status(
     source: dict[str, Any],
     *,
-    media_db: Any | None,
-    job_index: dict[str, dict[str, Any]],
+    media_rows: dict[int, dict[str, Any]],
+    matched_job: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    matched_job = _match_job_for_source(source, job_index)
-    media_id = _coerce_int(source.get("media_id"))
-    media = _get_media(media_db, media_id) if media_id is not None and media_id > 0 else None
-    media_status = (
-        _status_from_media(source, media, media_db=media_db, media_id=media_id)
-        if media is not None and media_id is not None
-        else None
-    )
+    media_id = _positive_media_id(source)
+    media = media_rows.get(media_id) if media_id is not None else None
+    media_status = _status_from_media(source, media) if media is not None else None
     if media_status is not None and _should_prefer_media_status_over_job(matched_job, media_status):
         if matched_job and _is_active_job(matched_job):
             return _attach_stale_job(media_status, matched_job)
@@ -227,7 +223,7 @@ def _build_source_status(
     if matched_job and _is_failed_job(matched_job):
         return _status_from_failed_job(source, matched_job)
 
-    if media_id is None or media_id <= 0:
+    if media_id is None:
         return _base_status(
             source,
             state="missing_media",
@@ -236,7 +232,7 @@ def _build_source_status(
             progress_message="Workspace source does not have a media item yet.",
         )
 
-    if media is None:
+    if media_status is None:
         return _base_status(
             source,
             state="missing_media",
@@ -245,15 +241,12 @@ def _build_source_status(
             progress_message="Media item is missing or unavailable.",
         )
 
-    return media_status or _status_from_media(source, media, media_db=media_db, media_id=media_id)
+    return media_status
 
 
 def _status_from_media(
     source: dict[str, Any],
     media: dict[str, Any],
-    *,
-    media_db: Any | None,
-    media_id: int,
 ) -> dict[str, Any]:
     source = {**source, "catalog_item_version": media.get("version")}
     text_ready = _media_has_text(media)
@@ -480,13 +473,23 @@ def _summarize_sources(statuses: list[dict[str, Any]]) -> dict[str, int]:
     return summary
 
 
-def _get_media(media_db: Any | None, media_id: int) -> dict[str, Any] | None:
-    if media_db is None:
+def _positive_media_id(row: dict[str, Any]) -> int | None:
+    """Ignore missing IDs and values outside both databases' signed integer range."""
+    raw = row.get("media_id")
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
         return None
+    media_id = _coerce_int(raw)
+    return media_id if media_id is not None and 0 < media_id < 2**63 else None
+
+
+def _get_media_rows(media_db: Any | None, media_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """Read readiness conservatively when the optional Media store is unavailable."""
+    if media_db is None or not media_ids:
+        return {}
     try:
-        return media_db_api.get_media_status_by_id(media_db, media_id)
+        return media_db_api.get_media_status_by_ids(media_db, media_ids)
     except (AttributeError, DatabaseError, RuntimeError, TypeError, ValueError):
-        return None
+        return {}
 
 
 def _media_has_text(media: dict[str, Any]) -> bool:
@@ -549,57 +552,99 @@ def _grounded_question_action(
     return _allowed(True)
 
 
-def _build_job_index(jobs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    index: dict[str, dict[str, Any]] = {}
-    for job in jobs:
-        for key in _job_match_keys(job):
-            existing = index.get(key)
-            if existing is None or _job_sort_value(job) > _job_sort_value(existing):
-                index[key] = job
-    return index
+def _identity_values(rows: tuple[dict[str, Any], ...], aliases: tuple[str, ...]) -> set[str]:
+    """Only absent or blank identifiers permit fallback to a weaker match."""
+    values = (row.get(alias) for row in rows for alias in aliases)
+    return {key for value in values if value is not None and (key := str(value).strip())}
 
 
-def _match_job_for_source(source: dict[str, Any], job_index: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
-    for key in _source_match_keys(source):
-        job = job_index.get(key)
-        if job is not None:
-            return job
+def workspace_job_fields(job: dict[str, Any]) -> tuple[set[str], dict[str, Any], dict[str, Any]]:
+    """Return all explicit scopes and the normalized job payload and result."""
+    payload = _normalize_mapping(job.get("payload"))
+    result = _normalize_mapping(job.get("result"))
+    scopes = _identity_values((job, payload, result), ("workspace_id",))
+    return scopes, payload, result
+
+
+def _job_match(
+    by_key: dict[tuple[str, str], str | None], payload: dict[str, Any], result: dict[str, Any]
+) -> tuple[int, str] | None:
+    """Resolve only the strongest supplied identity, never a weaker key after an ID mismatch."""
+    for strength, field, aliases in (
+        (4, "id", ("workspace_source_id", "source_id")),
+        (3, "media_id", ("media_id",)),
+        (2, "url", ("source", "url", "input_ref", "original_filename")),
+        (1, "title", ("title",)),
+    ):
+        values = _identity_values((payload, result), aliases)
+        if not values:
+            continue
+        if field == "media_id":
+            values = {str(_coerce_int(value)) for value in values}
+        # A removed source or stale media ID is still a conflicting identifier.
+        # URL aliases, by contrast, can include a separate original filename.
+        if field in {"id", "media_id"} and len(values) != 1:
+            return None
+        candidates = {by_key[field, value] for value in values if (field, value) in by_key}
+        if len(candidates) != 1 or None in candidates:
+            return None
+        source_id = candidates.pop()
+        return (strength, source_id) if source_id is not None else None
     return None
 
 
-def _source_match_keys(source: dict[str, Any]) -> set[str]:
-    keys: set[str] = set()
-    media_id = _coerce_int(source.get("media_id"))
-    if media_id is not None and media_id > 0:
-        keys.add(f"media:{media_id}")
-    for field in ("id", "url", "title"):
-        raw = source.get(field)
-        if raw:
-            keys.add(f"{field}:{str(raw).strip()}")
-    return keys
+def _matching_workspace_jobs(
+    workspace_id: str, sources: list[dict[str, Any]], jobs: list[dict[str, Any]]
+) -> Iterator[tuple[dict[str, Any], bool, int, str]]:
+    """Resolve each job against the same identities for source status and context."""
+    if not jobs or not sources:
+        return
+    by_key: dict[tuple[str, str], str | None] = {}
+    for source in sources:
+        for field in ("id", "media_id", "url", "title"):
+            value = _positive_media_id(source) if field == "media_id" else source.get(field)
+            if key := str(value or "").strip():
+                # A repeated key cannot identify one source.
+                by_key[field, key] = None if (field, key) in by_key else source["id"]
+
+    for job in jobs:
+        scopes, payload, result = workspace_job_fields(job)
+        if scopes and scopes != {workspace_id}:
+            continue
+        match = _job_match(by_key, payload, result)
+        if match is None:
+            continue
+        strength, source_id = match
+        yield job, bool(scopes), strength, source_id
 
 
-def _job_match_keys(job: dict[str, Any]) -> set[str]:
-    keys: set[str] = set()
-    payload = _normalize_mapping(job.get("payload"))
-    result = _normalize_mapping(job.get("result"))
-    for container in (payload, result):
-        media_id = _coerce_int(container.get("media_id"))
-        if media_id is not None and media_id > 0:
-            keys.add(f"media:{media_id}")
-    for field in ("source_id", "workspace_source_id"):
-        raw = payload.get(field) or result.get(field)
-        if raw:
-            keys.add(f"id:{str(raw).strip()}")
-    for field in ("source", "url", "input_ref", "original_filename"):
-        raw = payload.get(field) or result.get(field)
-        if raw:
-            keys.add(f"url:{str(raw).strip()}")
-    for field in ("title",):
-        raw = payload.get(field) or result.get(field)
-        if raw:
-            keys.add(f"title:{str(raw).strip()}")
-    return keys
+def active_workspace_jobs(
+    workspace_id: str, sources: list[dict[str, Any]], jobs: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Context lists only explicitly scoped jobs with a unique source or media ID."""
+    return [
+        job
+        for job, scoped, strength, _ in _matching_workspace_jobs(workspace_id, sources, jobs)
+        if scoped and strength >= 3 and _is_active_job(job)
+    ]
+
+
+def _build_job_index(
+    workspace_id: str, sources: list[dict[str, Any]], jobs: list[dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """Prefer exact identifiers, then explicit workspace scope, then the latest attempt."""
+    index: dict[str, dict[str, Any]] = {}
+    ranks: dict[str, tuple[int, bool, str, int, str]] = {}
+    for job, scoped, strength, source_id in _matching_workspace_jobs(workspace_id, sources, jobs):
+        rank = (strength, scoped, *_job_sort_value(job), str(job.get("uuid") or ""))
+        previous = ranks.get(source_id)
+        if previous and not scoped and strength <= 2 and previous[:2] == rank[:2]:
+            # Several unscoped jobs share this URL/title. None is attributable.
+            index.pop(source_id, None)
+        elif previous is None or rank > previous:
+            ranks[source_id] = rank
+            index[source_id] = job
+    return index
 
 
 def _normalize_mapping(value: Any) -> dict[str, Any]:
@@ -715,7 +760,7 @@ def _job_error_code(job: dict[str, Any]) -> str | None:
 
 
 def _job_sort_value(job: dict[str, Any]) -> tuple[str, int]:
-    created_at = str(job.get("created_at") or "")
+    created_at = utc_iso_sort_key(job.get("created_at")) or ""
     return created_at, _coerce_int(job.get("id")) or 0
 
 
