@@ -41,6 +41,8 @@ def mock_db():
     mock_ctx.__enter__ = MagicMock(return_value=mock_conn)
     mock_ctx.__exit__ = MagicMock(return_value=None)
     mock.get_connection.return_value = mock_ctx
+    mock_ctx.execute.return_value.fetchone.return_value = None
+    mock.savepoint_transaction.return_value = mock_ctx
 
     return mock
 
@@ -56,11 +58,9 @@ class TestChatDictionaryService:
 
     def test_init_creates_tables(self, mock_db):
         """Test that initialization creates necessary tables."""
-        mock_conn = MagicMock()
-        mock_db.get_connection.return_value.__enter__ = MagicMock(return_value=mock_conn)
-        mock_db.get_connection.return_value.__exit__ = MagicMock(return_value=None)
+        mock_conn = mock_db.savepoint_transaction().__enter__()
 
-        service = ChatDictionaryService(mock_db)
+        ChatDictionaryService(mock_db)
 
         # Should create two tables
         assert mock_conn.execute.call_count >= 2

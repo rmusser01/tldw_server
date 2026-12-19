@@ -67,7 +67,7 @@ from tldw_Server_API.app.core.Character_Chat.regex_safety import (
     safe_compile_regex as _safe_compile_regex,
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema
+from tldw_Server_API.app.core.DB_Management.chacha import dictionary_schema, postgres_schema
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -647,7 +647,9 @@ class ChatDictionaryService:
                 with self.db.transaction() as conn:
                     postgres_schema._verify_dictionary_schema_postgres(self.db.ctx, conn)
                 return
-            with self._connection() as conn:
+            with dictionary_schema.sqlite_dictionary_upgrade(self.db) as conn:
+                if conn is None:
+                    return
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS chat_dictionaries (
@@ -756,10 +758,7 @@ class ChatDictionaryService:
                 self._ensure_dictionary_default_token_budget_column(conn)
                 self._ensure_dictionary_metadata_columns(conn)
                 self._ensure_dictionary_version_history_table(conn)
-                self._normalize_all_entry_sort_orders(conn)
-
-                conn.commit()
-                logger.info("Chat dictionary tables initialized")
+            logger.info("Chat dictionary tables initialized")
         except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to initialize dictionary tables: {e}")
             raise CharactersRAGDBError(f"Failed to initialize dictionary tables: {e}") from e
@@ -1074,50 +1073,6 @@ class ChatDictionaryService:
             if "already exists" in message:
                 return
             raise
-
-    def _normalize_all_entry_sort_orders(self, conn: Any) -> None:
-        """Normalize sort_order values to a contiguous 1..N sequence per dictionary."""
-        dict_rows = conn.execute("SELECT id FROM chat_dictionaries").fetchall()
-        dictionary_ids: list[int] = []
-        for row in dict_rows:
-            if isinstance(row, dict):
-                raw_id = row.get("id")
-            elif hasattr(row, "_mapping"):
-                raw_id = row._mapping.get("id")
-            else:
-                raw_id = row[0] if row else None
-            if raw_id is None:
-                continue
-            dictionary_ids.append(int(raw_id))
-
-        for dictionary_id in dictionary_ids:
-            self._normalize_dictionary_entry_sort_order(conn, dictionary_id)
-
-    def _normalize_dictionary_entry_sort_order(self, conn: Any, dictionary_id: int) -> None:
-        """Normalize a single dictionary's entry order to contiguous sort_order values."""
-        rows = conn.execute(
-            """
-            SELECT id
-            FROM dictionary_entries
-            WHERE dictionary_id = ?
-            ORDER BY COALESCE(sort_order, id), id
-            """,
-            (dictionary_id,),
-        ).fetchall()
-
-        for index, row in enumerate(rows, start=1):
-            if isinstance(row, dict):
-                entry_id = row.get("id")
-            elif hasattr(row, "_mapping"):
-                entry_id = row._mapping.get("id")
-            else:
-                entry_id = row[0] if row else None
-            if entry_id is None:
-                continue
-            conn.execute(
-                "UPDATE dictionary_entries SET sort_order = ? WHERE id = ?",
-                (index, int(entry_id)),
-            )
 
     # --- Dictionary CRUD Operations ---
 
@@ -2571,7 +2526,7 @@ class ChatDictionaryService:
             True if deleted successfully
         """
         try:
-            with self._connection() as conn:
+            with self.db.savepoint_transaction() as conn:
                 dictionary_id_row = conn.execute(
                     "SELECT dictionary_id FROM dictionary_entries WHERE id = ?",
                     (entry_id,),
@@ -2586,6 +2541,8 @@ class ChatDictionaryService:
                 cursor = conn.execute("DELETE FROM dictionary_entries WHERE id = ?", (entry_id,))
 
                 if cursor.rowcount > 0:
+                    if dictionary_id_for_entry is not None:
+                        dictionary_schema.normalize_entry_order(conn, int(dictionary_id_for_entry))
                     if record_snapshot and dictionary_id_for_entry is not None:
                         self._create_dictionary_version_snapshot(
                             conn,
@@ -2593,7 +2550,6 @@ class ChatDictionaryService:
                             change_type="entry_delete",
                             summary=f"Deleted entry {int(entry_id)}",
                         )
-                    conn.commit()
                     logger.info(f"Deleted dictionary entry {entry_id}")
                     self._invalidate_cache()
                     return True
@@ -4301,12 +4257,6 @@ class ChatDictionaryService:
                 except (TypeError, ValueError):
                     usage_count = 0
 
-                sort_order_raw = raw_entry.get("sort_order")
-                try:
-                    sort_order = int(sort_order_raw) if sort_order_raw is not None else index
-                except (TypeError, ValueError):
-                    sort_order = index
-
                 # SQLite allocates rowids for NULL; PostgreSQL's SERIAL needs its sequence.
                 id_value = (
                     "COALESCE(?, nextval(pg_get_serial_sequence('dictionary_entries', 'id')))"
@@ -4348,7 +4298,8 @@ class ChatDictionaryService:
                         timed_effects_json,
                         bool(raw_entry.get("enabled", True)),
                         bool(raw_entry.get("case_sensitive", True)),
-                        sort_order,
+                        # Snapshots are in execution order, even when legacy deletes left gaps.
+                        index,
                         usage_count,
                         raw_entry.get("last_used_at"),
                         raw_entry.get("created_at"),
