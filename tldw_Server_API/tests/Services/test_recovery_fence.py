@@ -11,6 +11,15 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="local POSIX fence")
 EVIDENCE = "a" * 64
 
 
+def test_documented_controller_uses_the_worker_fence():
+    from tldw_Server_API.app.core import recovery_fence as documented
+    from tldw_Server_API.app.core.Utils import recovery_fence as worker
+
+    assert documented.Controller is worker.Controller
+    assert documented.Refused is worker.Refused
+    assert documented.require_connection is worker.require_connection
+
+
 def _line(process):
     if not select.select([process.stdout], [], [], 15)[0]:
         process.kill()
