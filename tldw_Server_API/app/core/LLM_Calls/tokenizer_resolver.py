@@ -83,12 +83,6 @@ PROVIDER_NATIVE_TOKENIZER_CONFIG: dict[str, dict[str, str]] = {
         "api_key_field": "aphrodite_api_key",
         "label": "aphrodite",
     },
-    "custom_openai_api": {
-        "section": "API",
-        "endpoint_field": "custom_openai_api_ip",
-        "api_key_field": "custom_openai_api_key",
-        "label": "custom-openai-api",
-    },
 }
 PROVIDER_NATIVE_TOKENIZER_CONFIG.update(
     {
@@ -98,7 +92,7 @@ PROVIDER_NATIVE_TOKENIZER_CONFIG.update(
             "api_key_field": custom_openai_config_option_names(provider_number, "key")[0],
             "label": custom_openai_provider_name(provider_number),
         }
-        for provider_number in iter_custom_openai_provider_numbers(start=3)
+        for provider_number in iter_custom_openai_provider_numbers()
     }
 )
 
@@ -1214,25 +1208,24 @@ def resolve_provider_native_tokenizer(
             error=f"Provider-native tokenizer config unavailable: {exc}",
         )
 
-    if not parser.has_section(section) or not parser.has_option(section, endpoint_field):
+    custom_number = custom_openai_provider_number(provider_key)
+
+    def configured_option(suffix: str, field: str) -> str | None:
+        """Read only this slot's option names, in the shared configuration order."""
+        names = custom_openai_config_option_names(custom_number, suffix) if custom_number is not None else (field,)
+        for name in names:
+            if value := _safe_config_string(parser, section, name):
+                return value
+        return None
+
+    endpoint = configured_option("ip", endpoint_field)
+    if not endpoint:
         return _unavailable_resolution(
             strict_mode_effective=strict_flag,
             error="Provider-native tokenizer endpoint is not configured",
         )
 
-    endpoint = parser.get(section, endpoint_field, fallback="").strip()
-    if not endpoint or endpoint.startswith("<"):
-        return _unavailable_resolution(
-            strict_mode_effective=strict_flag,
-            error="Provider-native tokenizer endpoint is not configured",
-        )
-
-    api_key = None
-    if api_key_field and parser.has_option(section, api_key_field):
-        raw_api_key = _safe_config_string(parser, section, api_key_field) or ""
-        if raw_api_key and not raw_api_key.startswith("<"):
-            api_key = raw_api_key
-
+    api_key = configured_option("key", api_key_field)
     base_url = normalize_native_tokenizer_base_url(endpoint)
     if not base_url:
         return _unavailable_resolution(
@@ -1240,7 +1233,7 @@ def resolve_provider_native_tokenizer(
             error="Provider-native tokenizer endpoint is invalid",
         )
 
-    if custom_openai_provider_number(provider_key) is not None and _is_openai_host_url(base_url):
+    if custom_number is not None and _is_openai_host_url(base_url):
         return _unavailable_resolution(
             strict_mode_effective=strict_flag,
             error=f"{provider_key} endpoint points to OpenAI-hosted API; provider-native tokenizer endpoint is unavailable",
