@@ -163,21 +163,43 @@ async def test_zip64_comment_and_exact_metadata_boundary(upload, tmp_path, monke
     assert (result.file_count, result.bytes_received) == (2, 6)
 
 
+@pytest.mark.parametrize("kind", ["zip", "tar"])
+@pytest.mark.parametrize("stage", ["before-write", "during-write", "during-close"])
 @pytest.mark.parametrize("cancellations", [1, 2])
-async def test_cancel_waits_for_workspace_worker(upload, tmp_path, monkeypatch, cancellations):
-    """Disconnect and shutdown must both wait for the archive writer to finish."""
-    archive = _archive("tar", ["first"], b"saved")
+async def test_cancel_waits_for_workspace_worker(upload, tmp_path, monkeypatch, kind, stage, cancellations):
+    """Join the writer, discard its unpublished file and leave committed members alone."""
+    archive = _archive(kind, ["first", "active", "later"], b"saved")
+    if stage != "before-write":
+        (tmp_path / "active").write_bytes(b"previous")
     started = asyncio.Event()
     release = threading.Event()
     loop = asyncio.get_running_loop()
-    original = sandbox._stream_reader_to_target_sync
+    method = {
+        "before-write": "_stream_reader_to_target_sync",
+        "during-write": "_write_fd_chunk_sync",
+        "during-close": "close",
+    }[stage]
+    original = getattr(sandbox.os if method == "close" else sandbox, method)
+    calls = 0
 
     def delayed(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls != 2:
+            return original(*args, **kwargs)
+        if stage != "before-write":
+            original(*args, **kwargs)
         loop.call_soon_threadsafe(started.set)
         assert release.wait(timeout=5)
-        return original(*args, **kwargs)
+        if stage == "before-write":
+            return original(*args, **kwargs)
+        return None
 
-    monkeypatch.setattr(sandbox, "_stream_reader_to_target_sync", delayed)
+    if method == "close":
+        # Only pause descriptor closes in the endpoint, never the event loop.
+        monkeypatch.setattr(sandbox, "os", SimpleNamespace(**{**vars(sandbox.os), "close": delayed}))
+    else:
+        monkeypatch.setattr(sandbox, method, delayed)
     task = asyncio.create_task(upload(archive))
     try:
         await asyncio.wait_for(started.wait(), timeout=2)
@@ -190,4 +212,7 @@ async def test_cancel_waits_for_workspace_worker(upload, tmp_path, monkeypatch, 
         release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert (tmp_path / "first").read_bytes() == b"saved"
+    expected = {"first": b"saved"}
+    if stage != "before-write":
+        expected["active"] = b"previous"
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == expected

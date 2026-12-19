@@ -389,6 +389,10 @@ The existing workspace byte limit still counts the net size of replacements.
 Files are published individually. If payload extraction fails or exceeds the
 workspace byte limit, completed files remain, including files from earlier
 parts of the request. The incomplete file does not replace an existing file.
+If the server receives a cancellation during archive extraction, it waits
+for the active writer before releasing the workspace lock. Files already
+published remain in place. The worker discards the current staged file
+and stops before publishing later members.
 
 ## Start a run (one‑shot or session)
 POST `/api/v1/sandbox/runs`

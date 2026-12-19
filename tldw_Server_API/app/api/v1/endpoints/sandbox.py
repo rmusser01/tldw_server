@@ -414,12 +414,19 @@ def _write_fd_chunk_sync(fd: int, chunk: bytes) -> None:
     os.write(fd, chunk)
 
 
-def _finalize_temp_target_sync(fd: int, temp_path: str, target: str) -> None:
+def _finalize_temp_target_sync(
+    fd: int, temp_path: str, target: str, *, cancelled: threading.Event | None = None
+) -> None:
+    """Own the descriptor and check for cancellation after close, just before publication."""
     try:
         os.close(fd)
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        pass
-    os.replace(temp_path, target)
+        if cancelled is not None and cancelled.is_set():
+            raise asyncio.CancelledError
+        os.replace(temp_path, target)
+    except (OSError, asyncio.CancelledError):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp_path)
+        raise
 
 
 def _cleanup_temp_target_sync(fd: int, temp_path: str) -> None:
@@ -440,11 +447,17 @@ def _stream_reader_to_target_sync(
     chunk_size: int,
     workspace_used: int,
     cap_bytes: int,
+    cancelled: threading.Event,
 ) -> tuple[int, int]:
+    """Discard staged data if cancellation arrives before publication."""
+    if cancelled.is_set():
+        raise asyncio.CancelledError
     fd, temp_path, existing_size = _prepare_temp_target_sync(target)
     file_bytes = 0
     try:
         while True:
+            if cancelled.is_set():
+                raise asyncio.CancelledError
             chunk = read_chunk(chunk_size)
             if not chunk:
                 break
@@ -453,11 +466,11 @@ def _stream_reader_to_target_sync(
                 raise HTTPException(status_code=413, detail="workspace_cap_exceeded")
             _write_fd_chunk_sync(fd, chunk)
             file_bytes += len(chunk)
-        _finalize_temp_target_sync(fd, temp_path, target)
-        return file_bytes, workspace_used - existing_size + file_bytes
-    except Exception:
+    except (Exception, asyncio.CancelledError):
         _cleanup_temp_target_sync(fd, temp_path)
         raise
+    _finalize_temp_target_sync(fd, temp_path, target, cancelled=cancelled)
+    return file_bytes, workspace_used - existing_size + file_bytes
 
 
 def _upload_archive_sync(
@@ -466,6 +479,7 @@ def _upload_archive_sync(
     is_zip: bool,
     ws_root: str,
     budget: ArchiveBudget,
+    cancelled: threading.Event,
     workspace_used: int,
     cap_bytes: int,
     chunk_size: int,
@@ -478,6 +492,7 @@ def _upload_archive_sync(
         size, workspace_used = _stream_reader_to_target_sync(
             target,
             reader.read,
+            cancelled=cancelled,
             chunk_size=chunk_size,
             workspace_used=workspace_used,
             cap_bytes=cap_bytes,
@@ -490,6 +505,8 @@ def _upload_archive_sync(
         check_zip_directory(source, budget)
         with zipfile.ZipFile(source) as zf:
             for entry in zf.infolist():
+                if cancelled.is_set():
+                    raise asyncio.CancelledError
                 if entry.is_dir() or (entry.external_attr >> 16) & 0xF000 == 0xA000:
                     continue
                 target = safe_join(ws_root, entry.filename)
@@ -499,6 +516,8 @@ def _upload_archive_sync(
     else:
         with checked_tar(source, budget, cap_bytes) as tf:
             for member in tf:
+                if cancelled.is_set():
+                    raise asyncio.CancelledError
                 if not (member.isdir() or member.isfile()):
                     continue
                 target = safe_join(ws_root, member.name)
@@ -1067,17 +1086,18 @@ async def upload_files(
                             raise HTTPException(status_code=413, detail="workspace_cap_exceeded")
                         await asyncio.to_thread(_write_fd_chunk_sync, fd, chunk)
                         file_bytes += len(chunk)
-                    await asyncio.to_thread(_finalize_temp_target_sync, fd, temp_path, target)
-                    return file_bytes, workspace_used - existing_size + file_bytes
                 except Exception:
                     await asyncio.to_thread(_cleanup_temp_target_sync, fd, temp_path)
                     raise
+                await asyncio.to_thread(_finalize_temp_target_sync, fd, temp_path, target)
+                return file_bytes, workspace_used - existing_size + file_bytes
 
             workspace_used = await asyncio.to_thread(_workspace_usage_bytes_sync, ws_root)
 
             for up in files:
                 lower = (up.filename or "").lower()
                 if lower.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".zip")):
+                    cancelled = threading.Event()
                     worker = asyncio.create_task(
                         asyncio.to_thread(
                             _upload_archive_sync,
@@ -1085,6 +1105,7 @@ async def upload_files(
                             is_zip=lower.endswith(".zip"),
                             ws_root=ws_root,
                             budget=budget,
+                            cancelled=cancelled,
                             workspace_used=workspace_used,
                             cap_bytes=cap_bytes,
                             chunk_size=chunk_size,
@@ -1093,6 +1114,7 @@ async def upload_files(
                     try:
                         added, size, workspace_used = await asyncio.shield(worker)
                     except asyncio.CancelledError:
+                        cancelled.set()
                         # A second cancellation cannot stop a running thread. Keep the
                         # workspace locked until publication ends, then propagate the first.
                         drain = asyncio.gather(worker, return_exceptions=True)
