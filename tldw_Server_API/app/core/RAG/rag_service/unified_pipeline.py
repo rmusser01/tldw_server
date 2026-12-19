@@ -16,9 +16,7 @@ Design Philosophy:
 import asyncio
 import calendar
 import copy
-import hashlib
 import inspect
-import json
 import math
 import os
 import re
@@ -286,12 +284,6 @@ async def _invoke_cache_callable(callable_obj: Callable[..., Any], *args: Any, *
     if inspect.isawaitable(value):
         return await value
     return value
-
-
-def _cache_identity_digest(value: dict[str, Any]) -> str:
-    """Return a deterministic short digest for cache identity components."""
-    encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()[:20]
 
 
 def _resolve_security_user_id(user_id: Any, feedback_user_id: Any) -> str:

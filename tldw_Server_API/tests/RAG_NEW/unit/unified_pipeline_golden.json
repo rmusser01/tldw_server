@@ -3052,7 +3052,7 @@
         "method": "call",
         "args": [],
         "kwargs": {
-          "namespace": "owner:dfdbc9a8acf5230ce32e|authorization:f908b3137593c5478004|workspace:afc9fd43215b48b63010|retrieval:14692c962576f23b046f"
+          "namespace": "owner:dfdbc9a8acf5230ce32e|authorization:f908b3137593c5478004|workspace:afc9fd43215b48b63010|retrieval:1f08fc81c2c957210b66"
         }
       },
       {
@@ -3122,7 +3122,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -3133,7 +3134,7 @@
         "method": "call",
         "args": [],
         "kwargs": {
-          "namespace": "owner:dfdbc9a8acf5230ce32e|authorization:f908b3137593c5478004|workspace:afc9fd43215b48b63010|retrieval:14692c962576f23b046f"
+          "namespace": "owner:dfdbc9a8acf5230ce32e|authorization:f908b3137593c5478004|workspace:afc9fd43215b48b63010|retrieval:1f08fc81c2c957210b66"
         }
       },
       {

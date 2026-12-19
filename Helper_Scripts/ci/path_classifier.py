@@ -191,6 +191,7 @@ _RAG_NEW_INTEGRATION = [
     "test_rag_stream_parity",
     "test_rag_strict_extractive_nli_api",
     "test_research_planner_outcomes",
+    "test_semantic_cache_pipeline_scope",
 ]
 _RAG_OLD = [
     "test_unified_pipeline_document_serialization",
