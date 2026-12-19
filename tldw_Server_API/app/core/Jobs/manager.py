@@ -39,7 +39,7 @@ from tldw_Server_API.app.core.DB_Management.jobs_transaction_helpers import (
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection,
 )
-from tldw_Server_API.app.core.exceptions import BadRequestError
+from tldw_Server_API.app.core.exceptions import BadRequestError, DailyJobQuotaExceeded
 from tldw_Server_API.app.core.Security.crypto import (
     decrypt_json_blob,
     decrypt_json_blob_with_key,
@@ -3263,6 +3263,8 @@ class JobManager:
         """Map an admission result to the public create_job return row."""
 
         if result.outcome is OperationOutcome.ADMISSION_REJECTED:
+            if result.admission_rejection_reason is AdmissionRejectionReason.DAILY_QUOTA_EXCEEDED:
+                raise DailyJobQuotaExceeded(result.message)
             if result.admission_rejection_reason is AdmissionRejectionReason.QUOTA_EXCEEDED:
                 raise ValueError(result.message or "Quota exceeded")  # noqa: TRY003
             raise ValueError(result.message or "Admission rejected")  # noqa: TRY003
@@ -4022,6 +4024,7 @@ class JobManager:
         request_id: str | None = None,
         trace_id: str | None = None,
         owner_scope_admission: OwnerScopeAdmissionPolicy | None = None,
+        submits_per_day_quota: int = 0,
         expired_lease_policy: ExpiredLeasePolicy = ExpiredLeasePolicy.CONSUME_RETRY,
         quarantine_threshold: int | None = None,
         fair_share_exempt: bool = False,
@@ -4044,6 +4047,7 @@ class JobManager:
             idempotency_key: If provided, duplicate creates return the same row.
             job_uuid: Server-generated identity for a producer that stages input before admission.
             owner_scope_admission: Optional transactional owner/job-scope limits.
+            submits_per_day_quota: Positive per-owner/domain creation limit for the UTC day (zero disables).
             expired_lease_policy: Behavior when a processing lease expires.
             quarantine_threshold: Optional consecutive-failure quarantine limit.
             fair_share_exempt: Skip the per-user fair-share limit (not the priority adjustment,
@@ -4242,6 +4246,7 @@ class JobManager:
                     now=_now_dt,
                     max_queued_quota=max_queued_quota,
                     submits_per_minute_quota=submits_per_minute_quota,
+                    submits_per_day_quota=submits_per_day_quota,
                     counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                     advisory_xact_lock_key=advisory_xact_lock_key,
                     replay_only_error=replay_only_error,
@@ -4318,6 +4323,7 @@ class JobManager:
                             now=_now_dt,
                             max_queued_quota=max_queued_quota,
                             submits_per_minute_quota=submits_per_minute_quota,
+                            submits_per_day_quota=submits_per_day_quota,
                             counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                             replay_only_error=replay_only_error,
                             begin_immediate=(
@@ -4373,6 +4379,7 @@ class JobManager:
         request_id: str | None = None,
         trace_id: str | None = None,
         owner_scope_admission: OwnerScopeAdmissionPolicy | None = None,
+        submits_per_day_quota: int = 0,
         expired_lease_policy: ExpiredLeasePolicy = ExpiredLeasePolicy.CONSUME_RETRY,
         quarantine_threshold: int | None = None,
         fair_share_exempt: bool = False,
@@ -4396,6 +4403,7 @@ class JobManager:
             request_id=request_id,
             trace_id=trace_id,
             owner_scope_admission=owner_scope_admission,
+            submits_per_day_quota=submits_per_day_quota,
             expired_lease_policy=expired_lease_policy,
             quarantine_threshold=quarantine_threshold,
             fair_share_exempt=fair_share_exempt,
