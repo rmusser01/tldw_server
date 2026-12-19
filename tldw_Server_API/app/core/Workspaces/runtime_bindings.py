@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from pathlib import PurePath, PureWindowsPath
 from typing import Any
 
@@ -50,7 +51,7 @@ _PATH_METADATA_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 _WRITE_STATUSES = WORKSPACE_RUNTIME_BINDING_STATUSES - {"archived"}
-_RUNTIME_BINDING_USER_FIELDS = (
+_RUNTIME_BINDING_STATE_FIELDS = (
     "binding_kind",
     "owner_domain",
     "locator_ref",
@@ -100,19 +101,22 @@ def normalize_runtime_binding_payload(data: Mapping[str, Any]) -> dict[str, Any]
     )
     raw_path_hint = _optional_string(data.get("path_hint"), "path_hint", max_length=1024)
     path_hint = redacted_path_hint(raw_path_hint) if raw_path_hint is not None else None
-    metadata, _metadata_json = normalize_runtime_binding_json_object(
+    # Check size and secrets before redaction so shortening a path cannot
+    # bring an oversized descriptor under the raw input limit.
+    original_metadata, metadata_json = normalize_runtime_binding_json_object(
         data.get("metadata", data.get("metadata_json")),
         field_name="metadata",
         max_bytes=WORKSPACE_RUNTIME_BINDING_MAX_METADATA_BYTES,
         reject_secrets=True,
     )
-    metadata, metadata_redacted_fields = _redact_path_like_metadata(metadata, "metadata")
-    metadata, metadata_json = normalize_runtime_binding_json_object(
-        metadata,
-        field_name="metadata",
-        max_bytes=WORKSPACE_RUNTIME_BINDING_MAX_METADATA_BYTES,
-        reject_secrets=True,
-    )
+    metadata, metadata_redacted_fields = _redact_path_like_metadata(original_metadata, "metadata")
+    if metadata != original_metadata:
+        metadata, metadata_json = normalize_runtime_binding_json_object(
+            metadata,
+            field_name="metadata",
+            max_bytes=WORKSPACE_RUNTIME_BINDING_MAX_METADATA_BYTES,
+            reject_secrets=True,
+        )
     redaction_report = _default_redaction_report()
     redacted_fields = list(redaction_report.get("redacted_fields") or [])
     for field_name in metadata_redacted_fields:
@@ -163,17 +167,27 @@ def runtime_binding_response_payload(row: Mapping[str, Any]) -> dict[str, Any]:
     return item
 
 
-def runtime_binding_payload_changed(
-    existing: Mapping[str, Any] | None,
-    requested: Mapping[str, Any],
-) -> bool:
-    """Return true when a runtime binding write changes user-controlled fields."""
-    if existing is None:
-        return True
-    if existing.get("deleted") in (True, 1, "1", "true", "True"):
-        return True
-    normalized = normalize_runtime_binding_payload(requested)
-    return any(existing.get(field_name) != normalized.get(field_name) for field_name in _RUNTIME_BINDING_USER_FIELDS)
+class ValidatedRuntimeBinding:
+    """Keep a server-normalized snapshot independent of mutable request fields."""
+
+    __slots__ = ("__payload",)
+
+    def __init__(self, data: Mapping[str, Any]) -> None:
+        self.__payload = normalize_runtime_binding_payload(data)
+
+    def as_dict(self) -> dict[str, Any]:
+        """Expose normalized fields without sharing nested data with the request."""
+        return deepcopy(self.__payload)
+
+    def storage_values(self) -> dict[str, str | None]:
+        """Bind scalar fields and already serialized JSON, never caller-supplied reports."""
+        return {key: value for key, value in self.__payload.items() if key not in {"metadata", "redaction_report"}}
+
+    def matches_active(self, row: Mapping[str, Any]) -> bool:
+        """Compare a stored descriptor with this snapshot, including derived redactions."""
+        return not row.get("deleted") and all(
+            row.get(key) == self.__payload[key] for key in _RUNTIME_BINDING_STATE_FIELDS
+        )
 
 
 def record_runtime_binding_activity_event(
