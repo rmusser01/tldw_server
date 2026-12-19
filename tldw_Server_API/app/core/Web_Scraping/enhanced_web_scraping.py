@@ -115,7 +115,12 @@ from tldw_Server_API.app.core.Web_Scraping.scoring import (
 from tldw_Server_API.app.core.Web_Scraping.scoring import (
     PathDepthScorer as PathDepthScorer,
 )
-from tldw_Server_API.app.core.Web_Scraping.scraper_router import DEFAULT_HANDLER, ScraperRouter
+from tldw_Server_API.app.core.Web_Scraping.scraper_router import (
+    DEFAULT_HANDLER,
+    ScrapePlan,
+    ScraperRouter,
+    resolve_yaml_plan,
+)
 from tldw_Server_API.app.core.Web_Scraping.summary_execution import record_web_summary, run_web_summary
 from tldw_Server_API.app.core.Web_Scraping.ua_profiles import build_browser_headers, profile_to_impersonate
 from tldw_Server_API.app.core.Web_Scraping.url_utils import normalize_for_crawl as normalize_for_crawl
@@ -918,16 +923,20 @@ class EnhancedWebScraper:
 
     def _resolve_scrape_plan(
         self, url: str, *, configuration: Mapping[str, Any] | None = None
-    ) -> tuple[dict[str, Any], str, str]:
+    ) -> tuple[ScrapePlan, str, str]:
         ws_cfg = (self.config if configuration is None else configuration) or {}
         rules_path = ws_cfg.get("custom_scrapers_yaml_path", _default_rules_path())
-        rules = ScraperRouter.load_rules_from_yaml(rules_path)
         ua_mode = str(ws_cfg.get("web_scraper_ua_mode", "fixed") or "fixed")
         respect_robots_default = ws_cfg.get("web_scraper_respect_robots", True)
         if isinstance(respect_robots_default, str):
             respect_robots_default = is_truthy(respect_robots_default)
-        router = ScraperRouter(rules, ua_mode=ua_mode, default_respect_robots=bool(respect_robots_default))
-        plan = router.resolve(url)
+        plan = resolve_yaml_plan(
+            ScraperRouter,
+            url,
+            rules_path,
+            ua_mode=ua_mode,
+            default_respect_robots=bool(respect_robots_default),
+        )
 
         backend_choice = str(getattr(plan, "backend", "auto") or "auto").lower().strip()
         if backend_choice not in {"auto", "curl", "httpx", "playwright"}:
