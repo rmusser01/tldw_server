@@ -1499,3 +1499,78 @@ def test_trigger_source_sync_endpoint_uses_repair_rescan_when_source_requires_it
     assert body["provider"] == "drive"
     assert body["job"]["type"] == "repair_rescan"
     assert queued_requests[0]["job_type"] == "repair_rescan"
+
+
+@pytest.mark.integration
+def test_onedrive_browse_positions_are_bound_to_account_and_folder(connectors_client, monkeypatch):
+    """Only a current position for this account and folder may fetch another page."""
+    from secrets import token_urlsafe
+
+    from tldw_Server_API.app.core.External_Sources import connectors_service, onedrive
+
+    client, headers = connectors_client
+    marker = token_urlsafe()
+    url = "/api/v1/connectors/providers/onedrive/sources/browse"
+    folder = "folder!42"
+    first = "https://graph.microsoft.com/v1.0/me/drive/items/folder!42/children"
+    following = first + "?%24skiptoken=A%2BB%3D&$select=id"
+    seen = []
+
+    async def account(db, user_id, account_id):
+        return {"id": account_id, "user_id": user_id, "provider": "onedrive"}
+
+    async def tokens(db, user_id, account_id):
+        return {"access_token": marker}
+
+    async def email(*args):
+        return None
+
+    async def fetch(**kwargs):
+        import httpx
+
+        seen.append(kwargs)
+        page = (
+            {"value": [{"id": "one"}], "@odata.nextLink": following} if len(seen) == 1 else {"value": [{"id": "two"}]}
+        )
+        return httpx.Response(200, json=page, request=httpx.Request("GET", kwargs["url"]))
+
+    monkeypatch.setattr(connectors_service, "get_account_for_user", account)
+    monkeypatch.setattr(connectors_service, "get_account_tokens", tokens)
+    monkeypatch.setattr(connectors_service, "get_account_email", email)
+    monkeypatch.setattr(onedrive, "afetch", fetch)
+    monkeypatch.setenv("CONNECTOR_ONEDRIVE_CLIENT_SECRET", token_urlsafe(32))
+
+    def browse(**options):
+        params = {"account_id": 41, "parent_remote_id": folder, **options}
+        return client.get(url, params=params, headers=headers)
+
+    response = browse()
+    assert response.status_code == 200, response.text
+    cursor = response.json()["next_cursor"]
+    assert cursor and cursor != following
+    assert marker not in response.text
+    assert response.json()["pagination"]["next_cursor"] == cursor
+    for params in [
+        {"cursor": "https://other.example.invalid/page"},
+        {"cursor": following},
+        {"cursor": ""},
+        {"cursor": cursor + "x"},
+        {"cursor": cursor, "account_id": 42},
+        {"cursor": cursor, "parent_remote_id": "root"},
+    ]:
+        rejected = browse(**params)
+        assert rejected.status_code == 400, rejected.text
+        assert "Invalid OneDrive cursor" in rejected.text
+        assert len(seen) == 1
+    second = browse(cursor=cursor)
+    assert second.status_code == 200
+    assert second.json()["items"][0]["id"] == "two"
+    assert [req["url"] for req in seen] == [first, following]
+    assert seen[1]["params"] is None
+    assert all(req["allow_redirects"] is False for req in seen)
+    monkeypatch.setattr(onedrive, "time", lambda: 1e12)
+    expired = browse(cursor=cursor)
+    assert expired.status_code == 400
+    assert "Invalid OneDrive cursor" in expired.text
+    assert len(seen) == 2
+    assert all(req["headers"]["Authorization"] == f"Bearer {marker}" for req in seen)

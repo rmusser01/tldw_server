@@ -1,14 +1,57 @@
 from __future__ import annotations
 
+import hmac
+import json
 import os
+import re
 from datetime import UTC, datetime, timedelta
+from time import time
 from typing import Any
-from urllib.parse import parse_qs, quote, urlencode, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse, urlsplit
 
 from tldw_Server_API.app.core.http_client import afetch
+from tldw_Server_API.app.core.Utils.base64url import encode_segment, verify_signed_token
 
 from .connector_base import BaseConnector
 from .sync_adapter import FileSyncChange, FileSyncWebhookSubscription
+
+_GRAPH_ORIGIN = "https://graph.microsoft.com"
+_DELTA_PATH = "/v1.0/me/drive/root/delta"
+_CURSOR_SECONDS = 900
+_CURSOR_LIMIT = 16384
+
+
+class InvalidOneDriveCursor(ValueError):
+    """The supplied browse position is invalid or has expired."""
+
+
+class OneDrivePaginationUnavailable(RuntimeError):
+    """There is no stable key or account identity for a browse cursor."""
+
+
+def _graph_link(link: Any, path: str) -> str:
+    """Accept only continuations for the requested Graph resource, preserving the exact query."""
+    if not isinstance(link, str) or not link or len(link) > _CURSOR_LIMIT:
+        raise ValueError("Invalid Graph continuation")
+    if "#" in link or "\\" in link or any(ord(c) <= 32 or ord(c) == 127 for c in link):
+        raise ValueError("Invalid Graph continuation")
+    parsed = urlsplit(link)
+    if parsed.scheme != "https" or parsed.netloc.lower() not in {"graph.microsoft.com", "graph.microsoft.com:443"}:
+        raise ValueError("Invalid Graph origin")
+    if parsed.path != path:
+        # Graph may put the delta token in an OData function argument instead of the query.
+        if path != _DELTA_PATH or not re.fullmatch(re.escape(path) + r"\(token='[^'/]+'\)", parsed.path):
+            raise ValueError("Invalid Graph resource")
+    return link
+
+
+def _children_path(parent: str) -> str:
+    """Keep a remote item ID in a single path segment."""
+    if parent in {"", "root"}:
+        return "/v1.0/me/drive/root/children"
+    if parent in {".", ".."}:
+        raise InvalidOneDriveCursor("Invalid OneDrive folder")
+    return f"/v1.0/me/drive/items/{quote(parent, safe='!')}/children"
 
 
 def _has_facet(item: dict[str, Any], name: str) -> bool:
@@ -118,6 +161,34 @@ class OneDriveConnector(BaseConnector):
             "scope": tok.get("scope"),
         }
 
+    def _cursor_key(self, account: dict[str, Any], path: str) -> bytes:
+        """Separate browse signatures by provider, account, owner and resource."""
+        if not self.client_secret or not account.get("id") or not account.get("user_id"):
+            raise OneDrivePaginationUnavailable("OneDrive pagination unavailable")
+        scope = json.dumps(["onedrive-browse-v1", self.client_id, account["user_id"], account["id"], path])
+        return hmac.digest(self.client_secret.encode(), scope.encode(), "sha256")
+
+    def _browse_cursor(self, account: dict[str, Any], path: str, link: Any) -> str:
+        """Wrap the provider position in a short-lived signed cursor."""
+        url = _graph_link(link, path)
+        payload = f"{int(time()) + _CURSOR_SECONDS}\n{url}".encode()
+        signature = hmac.digest(self._cursor_key(account, path), payload, "sha256")
+        encoded = f"{encode_segment(payload)}.{encode_segment(signature)}"
+        if len(encoded) > _CURSOR_LIMIT:
+            raise ValueError("Graph continuation too large")
+        return encoded
+
+    def _browse_url(self, account: dict[str, Any], path: str, cursor: str) -> str:
+        """Verify client input before constructing a credentialed Graph request."""
+        try:
+            raw = verify_signed_token(cursor, self._cursor_key(account, path), max_encoded_len=_CURSOR_LIMIT)
+            expiry, link = raw.decode().split("\n", 1)
+            if int(expiry) <= time():
+                raise ValueError("Expired cursor")
+            return _graph_link(link, path)
+        except ValueError as exc:
+            raise InvalidOneDriveCursor("Invalid OneDrive cursor") from exc
+
     async def list_files(
         self,
         account: dict[str, Any],
@@ -129,12 +200,9 @@ class OneDriveConnector(BaseConnector):
         token = self._access_token_from_account(account)
         if not token:
             return [], None
+        path = _children_path(parent_remote_id)
+        url = _GRAPH_ORIGIN + path if cursor is None else self._browse_url(account, path, cursor)
         headers = {"Authorization": f"Bearer {token}"}
-        url = cursor or (
-            "https://graph.microsoft.com/v1.0/me/drive/root/children"
-            if parent_remote_id in {"", "root"}
-            else f"https://graph.microsoft.com/v1.0/me/drive/items/{parent_remote_id}/children"
-        )
         params: dict[str, Any] | None = None if cursor else {
             "$top": max(1, min(int(page_size), 200)),
             "$select": "id,name,size,lastModifiedDateTime,webUrl,eTag,cTag,parentReference,file,folder,deleted",
@@ -145,8 +213,11 @@ class OneDriveConnector(BaseConnector):
             headers=headers,
             params=params,
             timeout=30,
+            allow_redirects=False,
         )
         try:
+            if cursor is not None and getattr(resp, "status_code", None) in {400, 410}:
+                raise InvalidOneDriveCursor("Invalid OneDrive cursor")
             resp.raise_for_status()
             data = resp.json() or {}
         finally:
@@ -170,11 +241,12 @@ class OneDriveConnector(BaseConnector):
                     "parentReference": item.get("parentReference") or {},
                 }
             )
-        return items, data.get("@odata.nextLink")
+        following = data.get("@odata.nextLink")
+        return items, self._browse_cursor(account, path, following) if following is not None else None
 
     async def _read_delta_page(self, token: str, cursor: str | None, page_size: int) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {token}"}
-        url = cursor or "https://graph.microsoft.com/v1.0/me/drive/root/delta"
+        url = _GRAPH_ORIGIN + _DELTA_PATH if cursor is None else _graph_link(cursor, _DELTA_PATH)
         params: dict[str, Any] | None = None if cursor else {
             "$top": max(1, min(int(page_size), 200)),
             "$select": "id,name,size,eTag,cTag,lastModifiedDateTime,webUrl,parentReference,file,folder,deleted,root",
@@ -185,6 +257,7 @@ class OneDriveConnector(BaseConnector):
             headers=headers,
             params=params,
             timeout=30,
+            allow_redirects=False,
         )
         try:
             resp.raise_for_status()
@@ -193,6 +266,9 @@ class OneDriveConnector(BaseConnector):
             close = getattr(resp, "aclose", None)
             if callable(close):
                 await close()
+        for name in ("@odata.nextLink", "@odata.deltaLink"):
+            if data.get(name) is not None:
+                _graph_link(data[name], _DELTA_PATH)
         return data
 
     async def list_snapshot(
@@ -217,8 +293,7 @@ class OneDriveConnector(BaseConnector):
                 # Graph can repeat an item across pages. Its final occurrence wins.
                 records[ident] = item
             link = page.get("@odata.nextLink") or page.get("@odata.deltaLink")
-            parsed = urlparse(link or "")
-            if parsed.scheme != "https" or parsed.netloc != "graph.microsoft.com" or link in seen_links:
+            if not link or link in seen_links:
                 raise ValueError("OneDrive catalog requires a valid continuation or terminal delta link")
             if not page.get("@odata.nextLink"):
                 break

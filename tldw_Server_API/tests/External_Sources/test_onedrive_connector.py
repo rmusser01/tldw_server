@@ -45,10 +45,11 @@ async def test_onedrive_delta_returns_drive_and_item_identity(monkeypatch: pytes
                 "file": {"mimeType": "application/pdf", "hashes": {"quickXorHash": "hash-1"}},
             }
         ],
-        "@odata.deltaLink": "https://graph.microsoft.com/delta-token",
+        "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=terminal",
     }
 
-    async def _fake_afetch(*, method, url, headers=None, params=None, timeout=None):
+    async def _fake_afetch(*, method, url, headers=None, params=None, timeout=None, allow_redirects=True):
+        assert not allow_redirects
         assert method == "GET"
         assert url == "https://graph.microsoft.com/v1.0/me/drive/root/delta"
         return _Resp(payload)
@@ -68,7 +69,7 @@ async def test_onedrive_delta_returns_drive_and_item_identity(monkeypatch: pytes
     assert first.metadata["drive_id"] == "drive-123"
     assert first.remote_parent_id == "parent-1"
     assert next_cursor is None
-    assert delta_link == "https://graph.microsoft.com/delta-token"
+    assert delta_link == "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=terminal"
 
 
 @pytest.mark.unit
@@ -248,3 +249,106 @@ async def test_onedrive_item_facets_across_reads(monkeypatch, facet, is_deleted,
         assert changes[0].metadata["is_folder"] is is_folder
     assert metadata["deleted"] is is_deleted
     assert metadata["is_folder"] is is_folder
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["list_files", "list_changes"])
+@pytest.mark.parametrize(
+    "position",
+    [
+        "https://other.example.invalid/page",
+        "http://graph.microsoft.com/v1.0/me/drive/root/delta?next=1",
+        "https://graph.microsoft.com:444/v1.0/me/drive/root/delta?next=1",
+        "https://graph.microsoft.com/v1.0/subscriptions?next=1",
+        "https://graph.microsoft.com/v1.0/me/drive/root/delta?next=1#fragment",
+    ],
+)
+async def test_invalid_onedrive_continuation_never_reaches_transport(monkeypatch, operation, position):
+    from tldw_Server_API.app.core.External_Sources import onedrive
+
+    seen = []
+
+    async def fetch(**kwargs):
+        seen.append(kwargs["url"])
+        return _Resp({"value": []})
+
+    monkeypatch.setattr(onedrive, "afetch", fetch)
+    connector = OneDriveConnector(client_secret=token_urlsafe())
+    account = {"id": 7, "user_id": 3, "access_token": token_urlsafe()}
+    with pytest.raises(ValueError):
+        if operation == "list_files":
+            await connector.list_files(account, "root", cursor=position)
+        else:
+            await connector.list_changes(account, cursor=position)
+    assert not seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["list_files", "list_snapshot", "list_changes"])
+async def test_wrong_graph_resource_is_never_published_or_followed(monkeypatch, operation):
+    from tldw_Server_API.app.core.External_Sources import onedrive
+
+    seen = []
+
+    async def fetch(**kwargs):
+        seen.append(kwargs["url"])
+        if len(seen) > 1:
+            pytest.fail("Fetched an unrelated provider resource")
+        return _Resp({"value": [], "@odata.nextLink": "https://graph.microsoft.com/v1.0/subscriptions?page=2"})
+
+    monkeypatch.setattr(onedrive, "afetch", fetch)
+    connector = OneDriveConnector(client_secret=token_urlsafe())
+    account = {"id": 7, "user_id": 3, "access_token": token_urlsafe()}
+    with pytest.raises(ValueError):
+        if operation == "list_files":
+            await connector.list_files(account, "root")
+        elif operation == "list_snapshot":
+            await connector.list_snapshot(account, "root", source_type="folder", recursive=True)
+        else:
+            await connector.list_changes(account)
+    assert len(seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_onedrive_next_page_survives_token_refresh_but_not_an_owner_change(monkeypatch):
+    from tldw_Server_API.app.core.External_Sources import onedrive
+
+    link = "https://graph.microsoft.com:443/v1.0/me/drive/root/children?$skiptoken=a%2Bb"
+    seen = []
+
+    async def fetch(**kwargs):
+        seen.append(kwargs["url"])
+        return _Resp({"@odata.nextLink": link} if len(seen) == 1 else {"value": []})
+
+    monkeypatch.setattr(onedrive, "afetch", fetch)
+    connector = OneDriveConnector(client_secret=token_urlsafe())
+    account = {"id": 7, "user_id": 3, "access_token": token_urlsafe()}
+    _, cursor = await connector.list_files(account, "root")
+    with pytest.raises(onedrive.InvalidOneDriveCursor):
+        await connector.list_files({**account, "user_id": 4}, "root", cursor=cursor)
+    assert len(seen) == 1
+    assert await connector.list_files({**account, "access_token": token_urlsafe()}, "root", cursor=cursor) == ([], None)
+    assert seen[-1] == link
+
+
+@pytest.mark.asyncio
+async def test_onedrive_delta_accepts_persisted_odata_query_and_function(monkeypatch):
+    from tldw_Server_API.app.core.External_Sources import onedrive
+
+    endpoint = "https://graph.microsoft.com/v1.0/me/drive/root/delta"
+    links = [endpoint + "?token=one%2Btwo", endpoint + "(token='next%3D')"]
+    seen = []
+
+    async def fetch(**kwargs):
+        assert kwargs["allow_redirects"] is False
+        assert kwargs["params"] is None
+        seen.append(kwargs["url"])
+        return _Resp({"@odata.nextLink": links[1]} if len(seen) == 1 else {"@odata.deltaLink": links[0]})
+
+    monkeypatch.setattr(onedrive, "afetch", fetch)
+    connector = OneDriveConnector()
+    account = {"access_token": token_urlsafe()}
+    _, more, _ = await connector.list_changes(account, cursor=links[0])
+    _, _, end = await connector.list_changes(account, cursor=more)
+    assert seen == links
+    assert end == links[0]
