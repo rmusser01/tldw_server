@@ -267,3 +267,145 @@ def test_prune_user_notifications_archives_and_deletes(collections_db: Collectio
     )
     assert archived2 == 0
     assert deleted2 == 1
+
+
+def test_notification_preferences_omit_or_clear_no_flags(collections_db: CollectionsDatabase) -> None:
+    """An empty or null patch preserves explicit false values."""
+    db = collections_db
+    db.update_notification_preferences(reminder_enabled=False, job_failed_enabled=False)
+    db.update_notification_preferences()
+    updated = db.update_notification_preferences(reminder_enabled=None, job_completed_enabled=False)
+    assert (updated.reminder_enabled, updated.job_completed_enabled, updated.job_failed_enabled) == (
+        False,
+        False,
+        False,
+    )
+
+
+def test_notification_prune_retries_after_a_failed_page(collections_db, monkeypatch):
+    """A late failure rolls back that page's archive and delete together."""
+    db = collections_db
+    backend = db.backend
+    backend.execute_many(
+        "INSERT INTO user_notifications (user_id, kind, title, message, severity, created_at, archived_at) "
+        "VALUES (?, 'old', 'title', 'body', 'info', '2020-01-01', ?)",
+        [(db.user_id, archived) for _ in range(600) for archived in (None, "2020-01-01")],
+    )
+    execute = backend.execute
+    deletes = 0
+
+    def fail_second_delete(query, *args, **kwargs):
+        nonlocal deletes
+        if query.startswith("DELETE FROM user_notifications"):
+            deletes += 1
+            if deletes == 2:
+                raise RuntimeError("interrupted cleanup")
+        return execute(query, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backend, "execute", fail_second_delete)
+        with pytest.raises(RuntimeError, match="interrupted cleanup"):
+            db.prune_user_notifications(now_iso="2026-01-01", retention_days_by_kind={"old": 1})
+
+    archived, deleted = db.prune_user_notifications(now_iso="2026-01-01", retention_days_by_kind={"old": 1})
+    assert 0 < archived == deleted < 600
+    assert db.count_user_notifications(include_archived=True) == 600
+
+
+def test_notification_prune_defers_deliveries_after_scan_started(collections_db, monkeypatch):
+    """New deliveries wait for the next run, even with immediate expiry."""
+    db = collections_db
+    backend = db.backend
+    insert = (
+        "INSERT INTO user_notifications (user_id, kind, title, message, severity, created_at) "
+        "VALUES (?, 'old', 'title', 'body', 'info', '2020-01-01')"
+    )
+    backend.execute_many(insert, [(db.user_id,)] * 300)
+    execute = backend.execute
+    delivered = False
+
+    def deliver_during_cleanup(query, *args, **kwargs):
+        nonlocal delivered
+        result = execute(query, *args, **kwargs)
+        if not delivered and query.startswith("SELECT id, kind, created_at"):
+            execute(insert, (db.user_id,))
+            delivered = True
+        return result
+
+    monkeypatch.setattr(backend, "execute", deliver_during_cleanup)
+    for expected in [(300, 0), (1, 300), (0, 1)]:
+        assert (
+            db.prune_user_notifications(now_iso="2026-01-01", retention_days_by_kind={"old": 1}, archive_grace_days=0)
+            == expected
+        )
+
+
+def test_notification_prune_minimum_write_budget(collections_db: CollectionsDatabase) -> None:
+    """Page reads must fit the same three bindings as a single archive update."""
+    import sqlite3
+
+    db = collections_db
+    db.backend.execute_many(
+        "INSERT INTO user_notifications (user_id, kind, title, message, severity, created_at) "
+        "VALUES (?, 'old', 'title', 'body', 'info', '2025-01-01')",
+        [(db.user_id,)] * 251,
+    )
+    conn = db.backend.get_pool().get_connection()
+    previous = conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 3)
+    try:
+        assert db.prune_user_notifications(now_iso="2026-01-01", retention_days_by_kind={"old": 1}) == (251, 0)
+        assert db.prune_user_notifications(now_iso="2026-02-01") == (0, 251)
+    finally:
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, previous)
+
+
+@pytest.mark.parametrize("archived", [False, True])
+def test_notification_prune_rechecks_reused_sqlite_ids(collections_db, monkeypatch, archived):
+    """A purge and new delivery can reuse the last ID between the scan and write."""
+    db = collections_db
+    neighbor = db.create_user_notification(
+        kind="reminder_due",
+        title="Due",
+        message="body",
+        severity="info",
+        retention_until="2026-01-02",
+    )
+    old = db.create_user_notification(
+        kind="reflection",
+        title="Old",
+        message="body",
+        severity="info",
+        link_type="companion_reflection",
+        link_id="old",
+        retention_until="2025-01-01",
+    )
+    if archived:
+        assert db.prune_user_notifications(now_iso="2025-01-01") == (1, 0)
+
+    execute = db.backend.execute
+    replaced = False
+
+    def replace_after_scan(query, *args, **kwargs):
+        nonlocal replaced
+        result = execute(query, *args, **kwargs)
+        if not replaced and query.startswith("SELECT id, kind, created_at"):
+            replaced = True
+            assert db.delete_user_notifications_by_link(link_type="companion_reflection", link_ids=["old"]) == 1
+            fresh = db.create_user_notification(
+                kind="job_completed",
+                title="New",
+                message="body",
+                severity="info",
+                retention_until="2026-01-01" if archived else None,
+            )
+            assert fresh.id == old.id
+            if archived:
+                assert db.prune_user_notifications(now_iso="2026-01-01") == (1, 0)
+        return result
+
+    monkeypatch.setattr(db.backend, "execute", replace_after_scan)
+    assert db.prune_user_notifications(now_iso="2026-01-02") == (1, 0)
+    assert db.get_user_notification(neighbor.id).archived_at == "2026-01-02T00:00:00+00:00"
+    row = db.get_user_notification(old.id)
+    assert row.title == "New"
+    assert row.archived_at == ("2026-01-01T00:00:00+00:00" if archived else None)
