@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from datetime import datetime, timezone
 from functools import lru_cache, partial
 from types import SimpleNamespace
@@ -225,7 +225,10 @@ from tldw_Server_API.app.core.Character_Chat.emote_directives import (
     resolve_character_emote_completion,
     validate_emote_events_for_text,
 )
-from tldw_Server_API.app.core.Character_Chat.modules.character_chat import _content_length_for_guardrails
+from tldw_Server_API.app.core.Character_Chat.modules.character_chat import (
+    _content_length_for_guardrails,
+    post_character_completion,
+)
 from tldw_Server_API.app.core.Character_Chat.modules.character_generation_presets import (
     resolve_character_generation_settings,
 )
@@ -288,6 +291,7 @@ from tldw_Server_API.app.core.LLM_Calls.routing import (
 )
 from tldw_Server_API.app.core.LLM_Calls.routing import auto_select as _auto_select
 from tldw_Server_API.app.core.LLM_Calls.sse import (
+    SSE_CONTROL_FIELD_PREFIXES,
     ensure_sse_line,
     is_done_line,
     normalize_provider_line,
@@ -666,6 +670,23 @@ async def _execute_character_provider_call(
         )
 
 
+def _character_provider_frames(chunk: Any) -> Iterator[Any]:
+    """Keep the last delta when one provider read includes the terminal SSE event."""
+    text = chunk.decode("utf-8", errors="replace") if isinstance(chunk, (bytes, bytearray)) else chunk
+    if not isinstance(text, str):
+        yield chunk
+        return
+    wire = text.lstrip("\ufeff\u200b\u200c\u200d\u2060").lstrip()
+    if not wire[:6].lower().startswith(("data:", ":", *SSE_CONTROL_FIELD_PREFIXES)):
+        yield chunk
+        return
+
+    # Only blank lines delimit events. Keep event fields and multiline data together.
+    for frame in wire.replace("\r\n", "\n").replace("\r", "\n").split("\n\n"):
+        if frame.strip():
+            yield frame
+
+
 async def _iterate_character_provider_stream(
     source: Any,
     *,
@@ -706,7 +727,8 @@ async def _iterate_character_provider_stream(
                 )
             except StopAsyncIteration:
                 return
-            yield chunk
+            for frame in _character_provider_frames(chunk):
+                yield frame
 
     iterator = await _run_bounded_character_sync_call(
         lambda: iter(source),
@@ -727,7 +749,8 @@ async def _iterate_character_provider_stream(
         )
         if finished:
             return
-        yield chunk
+        for frame in _character_provider_frames(chunk):
+            yield frame
 
 
 async def _close_character_provider_stream(
@@ -3817,9 +3840,11 @@ def _maybe_trigger_character_memory_extraction(
     if not isinstance(extraction_cfg, dict) or not extraction_cfg.get("enabled"):
         return
 
-    interval = int(extraction_cfg.get("intervalMessages", 10))
-    if interval < 1:
-        interval = 10
+    interval = extraction_cfg.get("intervalMessages", 10)
+    if not isinstance(interval, int) or isinstance(interval, bool) or not 1 <= interval <= 2**63 - 1:
+        # This optional step runs after the turn has already committed.
+        logger.warning("Ignoring invalid stored character memory interval")
+        return
 
     counter_key = f"{user_id}:{chat_id}"
     count = _extraction_message_counters.get(counter_key, 0) + 1
@@ -7009,7 +7034,8 @@ async def character_chat_completion(
     - Enforces per-minute completion limiter (per-user)
     - Builds message context from the chat (and optional appended user message)
     - Calls provider via unified chat function
-    - Persists appended user message and assistant reply when save_to_db is true
+    - With save_to_db enabled, the optional user message, assistant reply and
+      reply metadata commit together before enrichment begins.
 
     Streaming behavior:
     - When `stream=True`, the response is returned as SSE and the assistant
@@ -7552,11 +7578,12 @@ async def character_chat_completion(
                     payload = provider_stream_error_payload("provider_unavailable")
                     return sse_data(payload), True
 
-                for line in lines:
-                    if not line.lower().startswith("data:"):
-                        continue
+                data_lines = [line for line in lines if line.lower().startswith("data:")]
+                if len(data_lines) == 1 and is_done_line(data_lines[0]):
+                    return sse_done(), False
+                for line in data_lines:
                     payload_text = line.partition(":")[2].strip()
-                    if not payload_text or is_done_line(line):
+                    if not payload_text:
                         continue
                     if payload_text.lower().startswith("error:"):
                         payload = provider_stream_error_payload("provider_unavailable")
@@ -7964,39 +7991,6 @@ async def character_chat_completion(
                 actor_id=active_character_id,
                 mood_label=resolved_mood_label,
             )
-            # Persist appended user message first, if any
-            if body.append_user_message:
-                appended_user_id = _Character_Chat_Lib_facade.post_message_to_conversation(
-                    db=db,
-                    conversation_id=chat_id,
-                    character_name=char_label,
-                    message_content=body.append_user_message,
-                    is_user_message=True,
-                    sender_override="user",
-                    owner_user_id=current_user.id,
-                )
-                if not appended_user_id:
-                    raise HTTPException(
-                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                        detail="Failed to persist appended user message"
-                    )
-
-            # Persist assistant response (tool_calls stored in metadata only)
-            assistant_content_for_storage = assistant_text if assistant_text else " "
-            assistant_msg_id = _Character_Chat_Lib_facade.post_message_to_conversation(
-                db=db,
-                conversation_id=chat_id,
-                character_name=char_label,
-                message_content=assistant_content_for_storage,
-                is_user_message=False,
-                parent_message_id=appended_user_id,
-                owner_user_id=current_user.id,
-            )
-            if not assistant_msg_id:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Failed to persist assistant message"
-                )
             metadata_extra: dict[str, Any] = {
                 "speaker_character_id": active_character_id,
                 "speaker_character_name": char_label,
@@ -8020,14 +8014,19 @@ async def character_chat_completion(
                 metadata_extra["prompt_guardrails"] = turn_prompt_guardrail_diagnostics
             if visual_identity_metadata:
                 metadata_extra.update(visual_identity_metadata)
-            try:
-                db.add_message_metadata(
-                    assistant_msg_id,
+            appended_user_id, assistant_msg_id = await await_owned_worker(
+                run_in_threadpool(
+                    post_character_completion,
+                    db,
+                    chat_id,
+                    character_name=char_label,
+                    user_message=body.append_user_message,
+                    assistant_message=assistant_text,
                     tool_calls=validated_tool_calls,
-                    extra=metadata_extra,
+                    metadata_extra=metadata_extra,
+                    owner_user_id=current_user.id,
                 )
-            except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"Non-fatal: failed to persist assistant metadata: {exc}")
+            )
             saved = True
 
             # --- Character memory extraction trigger (opt-in) ---
