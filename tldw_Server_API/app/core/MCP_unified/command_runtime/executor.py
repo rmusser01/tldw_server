@@ -72,18 +72,13 @@ class CommandRuntimeExecutor:
         step_indices = self._build_step_indices(chain)
         last_exit_code = 0
         last_stdout: Any = ""
-        last_stderr: Any = ""
         last_stdout_spill: CommandSpillReference | None = None
-        last_stderr_spill: CommandSpillReference | None = None
         last_stdout_binary = False
-        last_stderr_binary = False
         steps: list[CommandExecutionStep] = []
-        aggregate_stderr_parts: list[Any] = []
         aggregate_raw_stderr_parts: list[Any] = []
         aggregate_stderr_spills: list[CommandSpillReference] = []
         aggregate_stderr_binary = False
         aggregate_textual_stderr = False
-        latest_stderr_spill: CommandSpillReference | None = None
 
         for segment_index, segment in enumerate(chain.segments):
             if segment_index > 0:
@@ -95,7 +90,6 @@ class CommandRuntimeExecutor:
 
             pipeline_stdin = ""
             segment_stdout_spill: CommandSpillReference | None = None
-            segment_stderr_spill: CommandSpillReference | None = None
             segment_stdout_binary = False
             segment_exit_code = 0
             segment_terminal_stdout: Any = ""
@@ -157,10 +151,7 @@ class CommandRuntimeExecutor:
                 if not step_stderr_binary and (self._has_content(step_stderr) or segment_stderr_spill is not None):
                     aggregate_textual_stderr = True
                 if segment_stderr_spill is not None:
-                    latest_stderr_spill = segment_stderr_spill
                     aggregate_stderr_spills.append(segment_stderr_spill)
-                if self._has_content(stored_stderr):
-                    aggregate_stderr_parts.append(stored_stderr)
                 if self._has_content(step_stderr):
                     aggregate_raw_stderr_parts.append(step_stderr)
 
@@ -185,23 +176,20 @@ class CommandRuntimeExecutor:
 
             last_exit_code = segment_exit_code
             last_stdout = segment_terminal_stdout
-            last_stderr = self._combine_fragments(aggregate_raw_stderr_parts)
             last_stdout_spill = segment_stdout_spill
-            last_stderr_spill = latest_stderr_spill
             last_stdout_binary = segment_stdout_binary
-            last_stderr_binary = aggregate_stderr_binary and not aggregate_textual_stderr
 
         return CommandExecutionResult(
             stdout=last_stdout,
-            stderr=last_stderr,
+            stderr=self._combine_fragments(aggregate_raw_stderr_parts),
             exit_code=last_exit_code,
             duration_ms=max(0.0, (time.perf_counter() - start) * 1000.0),
             steps=steps,
             stdout_spill=last_stdout_spill,
-            stderr_spill=last_stderr_spill,
+            stderr_spill=aggregate_stderr_spills[-1] if aggregate_stderr_spills else None,
             stderr_spills=aggregate_stderr_spills,
             stdout_is_binary=last_stdout_binary,
-            stderr_is_binary=last_stderr_binary,
+            stderr_is_binary=aggregate_stderr_binary and not aggregate_textual_stderr,
             stderr_contains_binary=aggregate_stderr_binary,
         )
 
@@ -222,6 +210,18 @@ class CommandRuntimeExecutor:
         kind: str,
         force: bool = False,
     ) -> CommandSpillReference | None:
+        if not force:
+            limit = self.spill_threshold_bytes
+            if type(value) is bytes and len(value) <= limit:
+                return None
+            if type(value) is str and len(value) <= limit:
+                if value.isascii():
+                    return None
+                if len(value) <= limit // 4:
+                    # Each code point takes at most four UTF-8 bytes. Validate
+                    # short non-ASCII text to keep strict surrogate errors.
+                    value.encode("utf-8")
+                    return None
         return await asyncio.to_thread(self._spill_payload, value, kind=kind, force=force)
 
     def _binary_pipe_error(self, existing_stderr: Any) -> str:
