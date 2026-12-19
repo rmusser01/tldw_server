@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from tldw_Server_API.app.core.Character_Chat import chacha_db_provider as provider
+from tldw_Server_API.app.core.DB_Management.chacha.default_character_state import DefaultCharacterState
 from tldw_Server_API.app.core.DB_Management.chacha.runtime import ChaChaRuntimeManager
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Utils.app_services import app_services
@@ -30,6 +31,7 @@ class _FakeDB:
     """Minimal stand-in accepted by the ChaCha instance cache."""
 
     def __init__(self, label: str) -> None:
+        self.default_character_state = DefaultCharacterState()
         self.label = label
 
     def close_all_connections(self) -> None:
@@ -140,8 +142,8 @@ async def test_soft_failed_ensure_clears_marker_and_retries(
     await _drain(runtime)
 
     assert ensure_calls == [None, 7]
-    # After the successful retry the marker stays set — one ensure per instance.
-    assert getattr(db, "_default_char_ensure_pending", False) is True
+    # The successfully seeded ID survives further warm accesses.
+    assert db.default_character_state.character_id == 7
 
 
 async def test_unhealthy_instance_still_evicted(

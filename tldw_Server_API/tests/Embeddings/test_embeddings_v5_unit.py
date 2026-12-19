@@ -848,8 +848,8 @@ class TestLLMBudgetGuardrails:
 
         # Force the auth governor to report the key as over budget
         class _FakeGov:
-            async def check_llm_budget_for_api_key(self, principal, key_id):  # type: ignore[override]
-                _ = (principal, key_id)
+            async def check_llm_budget_for_api_key(self, principal, key_id, *, limits=None):  # type: ignore[override]
+                _ = (principal, key_id, limits)
                 return {
                     "over": True,
                     "limits": {"llm_budget_day_usd": 0},
@@ -901,8 +901,8 @@ class TestLLMBudgetGuardrails:
 
         # Force the auth governor to report the key as over budget
         class _FakeGov:
-            async def check_llm_budget_for_api_key(self, principal, key_id):  # type: ignore[override]
-                _ = (principal, key_id)
+            async def check_llm_budget_for_api_key(self, principal, key_id, *, limits=None):  # type: ignore[override]
+                _ = (principal, key_id, limits)
                 return {
                     "over": True,
                     "limits": {"llm_budget_day_tokens": 0},

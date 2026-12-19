@@ -49,6 +49,11 @@ _MEDIA_INGEST_NONCRITICAL_EXCEPTIONS = (
 )
 
 
+def workflow_ingest_root() -> Path:
+    """Return the configured parent for workflow download work directories."""
+    return Path(os.getenv("WORKFLOWS_TMP", ".tmp")) / "workflows"
+
+
 def _prepare_media_ingest_inputs(
     config: dict[str, Any],
     context: dict[str, Any],
@@ -367,7 +372,7 @@ async def run_media_ingest_adapter(config: dict[str, Any], context: dict[str, An
 
             # Attempt yt-dlp via subprocess for better isolation
             ydl_format = download.get("ydl_format", "bestvideo+bestaudio/best")
-            workdir = Path(os.getenv("WORKFLOWS_TMP", ".tmp")) / "workflows"
+            workdir = workflow_ingest_root()
             step_dir = workdir / f"ingest_{int(time.time()*1000)}_{idx}"
             step_dir.mkdir(parents=True, exist_ok=True)
             log_dir = step_dir / "logs"

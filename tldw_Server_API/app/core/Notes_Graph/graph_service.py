@@ -9,7 +9,7 @@ import os
 import time
 from collections import Counter, deque
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 
 from loguru import logger
 
@@ -1341,8 +1341,6 @@ class NoteGraphService:
         field = "last_modified" if req.time_range_field == "updated_at" else "created_at"
 
         filtered: list[str] = []
-        start_naive = self._to_utc_naive(tr.start) if tr.start else None
-        end_naive = self._to_utc_naive(tr.end) if tr.end else None
         for nid in note_ids:
             row = note_map.get(nid)
             if not row:
@@ -1350,46 +1348,32 @@ class NoteGraphService:
             if nid == req.center_note_id:
                 filtered.append(nid)
                 continue
-            val = row.get(field)
-            if val is None:
-                filtered.append(nid)
-                continue
-            ts_naive = self._to_utc_naive(val)
-            if ts_naive is None:
-                filtered.append(nid)
-                continue
-
-            if start_naive:
-                if ts_naive < start_naive:
+            instant = self._stored_utc(row.get(field))
+            if instant is not None:
+                if tr.start is not None and instant < tr.start:
                     continue
-            if end_naive:
-                if ts_naive > end_naive:
+                if tr.end is not None and instant > tr.end:
                     continue
             filtered.append(nid)
         return filtered
 
     @staticmethod
-    def _to_utc_naive(value: str | datetime | None) -> datetime | None:
-        """Normalize datetimes to UTC-naive values for consistent comparisons."""
-        if value is None:
-            return None
-        if isinstance(value, str):
-            try:
+    def _stored_utc(value: str | datetime | None) -> datetime | None:
+        """Use the request's UTC convention, retaining legacy notes with unusable timestamps."""
+        try:
+            if isinstance(value, str):
                 value = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            except (ValueError, TypeError):
-                return None
-        if not isinstance(value, datetime):
+            return as_utc(value) if isinstance(value, datetime) else None
+        except (TypeError, ValueError):
             return None
-        if value.tzinfo is not None:
-            return value.astimezone(timezone.utc).replace(tzinfo=None)
-        return value
 
     def _order_note_ids(self, note_ids: list[str], note_map: dict[str, dict]) -> list[str]:
         """Order note IDs by updated timestamp descending, then ID ascending."""
+
         def _sort_key(note_id: str) -> tuple[float, str]:
             row = note_map.get(note_id, {})
-            ts = self._to_utc_naive(row.get("last_modified"))
-            sort_ts = ts.replace(tzinfo=timezone.utc).timestamp() if ts is not None else 0.0
+            ts = self._stored_utc(row.get("last_modified"))
+            sort_ts = ts.timestamp() if ts is not None else 0.0
             return (-sort_ts, note_id)
 
         return sorted(dict.fromkeys(note_ids), key=_sort_key)

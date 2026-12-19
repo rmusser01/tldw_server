@@ -537,7 +537,7 @@ async def list_vector_store_users(current_user: User = Depends(get_request_user)
                 # Count stores via meta DB
                 try:
                     _vector_store_meta_db.init_meta_db(uid)
-                    store_count = len(_vector_store_meta_db.list_stores(uid))
+                    store_count = _vector_store_meta_db.count_stores(uid)
                 except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
                     store_count = 0
                 # Count batches
@@ -630,8 +630,7 @@ async def update_vector_store(
                 error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
             _vector_store_meta_db.init_meta_db(uid_str)
-            rows = _vector_store_meta_db.list_stores(uid_str)
-            if any(r.get('id') == store_id for r in rows):
+            if _vector_store_meta_db.get_store_by_id(uid_str, store_id) is not None:
                 meta_rename_store(uid_str, store_id, payload.name)
             else:
                 # Not present: register with the new name
@@ -1272,8 +1271,7 @@ async def delete_vector(
     )
     try:
         _vector_store_meta_db.init_meta_db(uid)
-        rows = _vector_store_meta_db.list_stores(uid)
-        if not any(r.get('id') == store_id for r in rows):
+        if _vector_store_meta_db.get_store_by_id(uid, store_id) is None:
             raise HTTPException(status_code=404, detail="Vector store not found")
     except HTTPException:
         raise
@@ -1907,11 +1905,9 @@ async def get_vector_store(
             error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
         _vector_store_meta_db.init_meta_db(uid)
-        rows = _vector_store_meta_db.list_stores(uid)
-        for r in rows:
-            if r.get('id') == store_id:
-                md['name'] = r.get('name', md.get('name', store_id))
-                break
+        row = _vector_store_meta_db.get_store_by_id(uid, store_id)
+        if row is not None:
+            md['name'] = row.get('name', md.get('name', store_id))
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
         pass
     return {
