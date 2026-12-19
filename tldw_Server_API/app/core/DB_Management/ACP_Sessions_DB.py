@@ -1007,6 +1007,16 @@ class ACPSessionsDB:
             return None
         return self._row_to_dict(row)
 
+    def get_owned_sessions(self, session_ids: list[str], user_id: int) -> list[dict[str, Any]]:
+        """Fetch only sessions belonging to this run history's owner."""
+        if not session_ids:
+            return []
+        rows = self._get_conn().execute(
+            "SELECT * FROM sessions WHERE user_id = ? AND session_id IN (SELECT value FROM json_each(?))",
+            (user_id, json.dumps(session_ids)),
+        )
+        return [self._row_to_dict(row) for row in rows]
+
     def close_session(self, session_id: str) -> None:
         """Mark a session as closed."""
         self.set_session_status(session_id, "closed")

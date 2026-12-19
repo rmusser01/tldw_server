@@ -677,36 +677,32 @@ async def _enrich_task_runs(
     run_summary_mode: RunSummaryMode = _RUN_SUMMARY_MODE_FULL,
 ) -> list[dict[str, Any]]:
     use_redacted_summaries = run_summary_mode == _RUN_SUMMARY_MODE_REDACTED
-    session_ids = [str(run.session_id) for run in runs if getattr(run, "session_id", None)]
-    session_store: Any | None = None
+    session_ids = list(dict.fromkeys(str(run.session_id) for run in runs if getattr(run, "session_id", None)))
+    records = {}
+    counts = {}
     if session_ids:
         try:
             from tldw_Server_API.app.services.admin_acp_sessions_service import get_acp_session_store
 
-            session_store = await get_acp_session_store()
+            store = await get_acp_session_store()
+            records = await store.get_run_sessions(session_ids, user_id)
         except Exception:
-            logger.warning("Failed to load ACP session store for orchestration run history")
+            logger.warning("Failed to load ACP sessions for orchestration run history")
+    if records:
+        try:
+            from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import _acp_count_audit_events
+
+            counts = await _run_sync(lambda: _acp_count_audit_events(session_ids=set(records), user_id=user_id))
+        except Exception:
+            logger.warning("Failed to count ACP audit events for orchestration run history")
 
     enriched: list[dict[str, Any]] = []
     for run in runs:
         run_dict = run.to_dict()
         session_id = str(run.session_id) if getattr(run, "session_id", None) else None
-        session_record = None
-        audit_event_count = 0
         if session_id:
-            if session_store is not None and hasattr(session_store, "get_session"):
-                try:
-                    candidate = await session_store.get_session(session_id)
-                    if candidate is not None and int(getattr(candidate, "user_id", user_id)) == int(user_id):
-                        session_record = candidate
-                except Exception:
-                    logger.warning("Failed to load ACP session {} for run history", session_id)
-            try:
-                from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import _acp_list_audit_events
-
-                audit_event_count = len(_acp_list_audit_events(session_id=session_id))
-            except Exception:
-                audit_event_count = 0
+            session_record = records.get(session_id)
+            audit_event_count = counts.get(session_id, 0)
             run_dict["session"] = _session_info(
                 session_id,
                 session_record,
@@ -1660,8 +1656,10 @@ async def list_projects(
                 canonical_workspace_source=canonical_filter_source,
             ):
                 continue
-            d["task_summary"] = db.get_project_summary(p.id)
             results.append(d)
+        summaries = db.get_project_summaries([row["id"] for row in results])
+        for row in results:
+            row["task_summary"] = summaries[row["id"]]
         return results
 
     rows = await _run_sync(_list)

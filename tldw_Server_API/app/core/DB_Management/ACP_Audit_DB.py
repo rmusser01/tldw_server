@@ -10,7 +10,8 @@ import os
 import sqlite3
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
 
@@ -61,6 +62,22 @@ def _event_timestamp_seconds(event: dict[str, Any]) -> float | None:
         return None
 
 
+def _metadata_key(payload: Any) -> str:
+    """Use the same order-independent identity as the detailed ACP history."""
+    try:
+        return json.dumps(payload or {}, sort_keys=True, default=str)
+    except TypeError:
+        return str(payload)
+
+
+def _stored_metadata_key(raw: str | None) -> str:
+    """Decode only persisted rows that share a timestamp and action."""
+    try:
+        return _metadata_key(json.loads(raw) if raw else {})
+    except (json.JSONDecodeError, TypeError):
+        return _metadata_key({})
+
+
 class ACPAuditDB:
     """SQLite-backed audit event store with in-memory hot cache."""
 
@@ -93,6 +110,7 @@ class ACPAuditDB:
             os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
             conn = sqlite3.connect(self._db_path, timeout=10)
             configure_sqlite_connection(conn)
+            conn.create_function("acp_metadata_key", 1, _stored_metadata_key, deterministic=True)
             self._conn_local.conn = conn
         return conn
 
@@ -144,7 +162,7 @@ class ACPAuditDB:
         with self._buffer_lock:
             if self._closed:
                 raise RuntimeError("ACP audit writer is closed")
-            self._hot_cache.append(event)
+            self._hot_cache.append(deepcopy(event))
             self._write_buffer.append(row)
         return event
 
@@ -180,6 +198,88 @@ class ACPAuditDB:
             with self._buffer_lock:
                 del self._write_buffer[:len(batch)]
             return len(batch)
+
+    def count_session_events(
+        self,
+        session_ids: set[str],
+        user_id: int,
+        memory_events: list[dict[str, Any]],
+    ) -> dict[str, int]:
+        """Count retained identities without loading a detail page for each session."""
+        if not session_ids:
+            return {}
+        self.flush()
+        cutoff = time.time() - self._retention_days * 86400
+        with self._buffer_lock:
+            cached = list(self._hot_cache)
+            pending = self._write_buffer.copy()
+        # A failed flush may leave more events than either bounded cache holds.
+        hot = {
+            (sid, stamp, action, _stored_metadata_key(raw))
+            for stamp, action, sid, owner, raw in pending
+            if owner == user_id and sid in session_ids and datetime.fromisoformat(stamp).timestamp() >= cutoff
+        }
+        for event in [*cached, *memory_events]:
+            sid = str(event.get("session_id") or "")
+            if sid not in session_ids or event.get("user_id") != user_id:
+                continue
+            timestamp = _event_timestamp_seconds(event)
+            if timestamp is not None and timestamp < cutoff:
+                continue
+            hot.add(
+                (
+                    sid,
+                    str(event.get("timestamp") or ""),
+                    str(event.get("action") or ""),
+                    _metadata_key(event.get("metadata")),
+                )
+            )
+
+        try:
+            return self._count_retained(session_ids, user_id, cutoff, hot)
+        except (OSError, sqlite3.Error) as exc:
+            logger.warning("ACP audit read failed ({}), counting cached events only", type(exc).__name__)
+            return dict(Counter(key[0] for key in hot))
+
+    def _count_retained(
+        self,
+        session_ids: set[str],
+        user_id: int,
+        cutoff: float,
+        hot: set[tuple[str, str, str, str]],
+    ) -> dict[str, int]:
+        """Reconcile the memory snapshot with durable event identities."""
+        self._ensure_schema()
+        # Keep payloads out of the window. Only timestamp/action collisions
+        # (including a durable event still cached) require a metadata comparison.
+        rows = self._get_conn().execute(
+            """
+            WITH candidates(sid, stamp, action, stored_id, hot_key) AS (
+                SELECT session_id, timestamp, event_type, id, NULL
+                  FROM acp_audit_events
+                 WHERE user_id = ? AND created_at >= ?
+                   AND session_id IN (SELECT value FROM json_each(?))
+                UNION ALL
+                SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'),
+                       json_extract(value, '$[2]'), NULL, json_extract(value, '$[3]')
+                  FROM json_each(?)
+            ), tagged AS (
+                SELECT *, count(*) OVER (PARTITION BY sid, stamp, action) AS copies
+                  FROM candidates
+            ), identities AS (
+                SELECT DISTINCT sid, stamp, action,
+                       CASE WHEN copies = 1 THEN NULL
+                            WHEN stored_id IS NULL THEN hot_key
+                            ELSE (SELECT acp_metadata_key(payload_json)
+                                    FROM acp_audit_events WHERE id = tagged.stored_id)
+                       END AS metadata_key
+                  FROM tagged
+            )
+            SELECT sid, count(*) FROM identities GROUP BY sid
+            """,
+            (user_id, cutoff, json.dumps(sorted(session_ids)), json.dumps(list(hot))),
+        )
+        return dict(rows)
 
     def query_events(
         self,
@@ -227,12 +327,13 @@ class ACPAuditDB:
 
     def get_hot_cache(self, *, session_id: str | None = None) -> list[dict[str, Any]]:
         """Get events from in-memory hot cache."""
-        if session_id:
-            return [
-                dict(e) for e in self._hot_cache
-                if str(e.get("session_id")) == str(session_id)
-            ]
-        return [dict(e) for e in self._hot_cache]
+        with self._buffer_lock:
+            cached = list(self._hot_cache)
+        return [
+            deepcopy(event)
+            for event in cached
+            if not session_id or str(event.get("session_id")) == str(session_id)
+        ]
 
     def purge_old_events(self, *, now: float | None = None) -> int:
         """Remove events older than retention_days. Returns count deleted."""
@@ -247,12 +348,13 @@ class ACPAuditDB:
                 (cutoff,),
             )
         deleted = cursor.rowcount
-        retained_hot_cache = []
-        for event in self._hot_cache:
-            event_timestamp = _event_timestamp_seconds(event)
-            if event_timestamp is None or event_timestamp >= cutoff:
-                retained_hot_cache.append(event)
-        self._hot_cache = deque(retained_hot_cache, maxlen=self._hot_cache.maxlen)
+        with self._buffer_lock:
+            retained_hot_cache = []
+            for event in self._hot_cache:
+                event_timestamp = _event_timestamp_seconds(event)
+                if event_timestamp is None or event_timestamp >= cutoff:
+                    retained_hot_cache.append(event)
+            self._hot_cache = deque(retained_hot_cache, maxlen=self._hot_cache.maxlen)
         if deleted:
             logger.info("Purged {} old ACP audit events (retention={}d)", deleted, retention_days)
         return deleted
