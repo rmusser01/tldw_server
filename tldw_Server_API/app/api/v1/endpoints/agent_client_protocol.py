@@ -1392,14 +1392,9 @@ async def acp_session_stream(
 
         outgoing = stream
 
-        # Register this WebSocket with the session.
-        # NOTE: client.register_websocket uses the runner's internal
-        # broadcast mechanism which does not currently expose a
-        # from_sequence parameter.  Replay of missed events on
-        # reconnect requires wiring a WSBroadcaster with the
-        # session's shared event bus.  For now we pass
-        # last_sequence through when a bus-backed broadcaster is
-        # available; otherwise fall back to the existing path.
+        # The bus provides replay and bus-only events. The runner supplies
+        # live updates directly in the legacy WebSocket envelope.
+        runner_live = False
         bus = get_session_event_bus(session_id)
         if bus is not None and last_sequence > 0:
             from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.ws_broadcaster import (
@@ -1407,7 +1402,10 @@ async def acp_session_stream(
             )
 
             async def _ws_send_str(msg: str) -> None:
-                await outgoing.send_json(json.loads(msg))
+                event = json.loads(msg)
+                if runner_live and event["payload"].get("type") == "update":
+                    return
+                await outgoing.send_json(event)
 
             reconnect_conn_id = f"ws-{session_id}-{id(stream)}"
             reconnect_broadcaster = await start_reconnect_replay(
@@ -1417,6 +1415,7 @@ async def acp_session_stream(
                 from_sequence=last_sequence,
             )
         sender = await client.register_websocket(session_id, send_callback)
+        runner_live = True
         outgoing = sender or stream
         if isinstance(sender, SessionWebSocketSender):
             async def close_failed_delivery() -> None:
@@ -3993,13 +3992,10 @@ async def acp_session_events_stream(
     client = await get_runner_client()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
 
-    # Verify session exists in the store
-    store = await get_acp_session_store()
-    rec = await store.get_session(session_id)
-    if not rec:
+    _, record = await _require_persisted_session_access(session_id=session_id, user_id=int(user.id))
+    bus = get_session_event_bus(session_id)
+    if record.status != "active" or bus is None or bus.owner_id != int(user.id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
-
-    bus = get_or_create_session_event_bus(session_id)
     consumer = SSEConsumer(
         from_sequence=max(0, last_event_id),
         heartbeat_interval=15.0,

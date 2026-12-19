@@ -67,9 +67,30 @@ _OPENAI_STYLE_TOKEN_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")
 _DNS_RESOLUTION_CACHE: dict[str, tuple[float, tuple[str, ...]]] = {}
 
 
+class _SessionUpdates(deque[dict[str, Any]]):
+    """Report overwritten polling entries exactly once on the next retained update."""
+
+    def __init__(self) -> None:
+        super().__init__(maxlen=ACP_SESSION_UPDATE_QUEUE_MAXLEN)
+        self._dropped = 0
+
+    def append(self, item: dict[str, Any], /) -> None:
+        if len(self) == self.maxlen:
+            self._dropped += 1
+        super().append(item)
+
+    def popleft(self) -> dict[str, Any]:
+        item = super().popleft()
+        if not self._dropped:
+            return item
+        lost, self._dropped = self._dropped, 0
+        # The original dict may also be referenced by the WS and replay buffer.
+        return {**item, "dropped_updates": lost}
+
+
 def make_session_update_queue() -> deque[dict[str, Any]]:
-    """Create a bounded FIFO queue for ACP ``session/update`` payloads."""
-    return deque(maxlen=ACP_SESSION_UPDATE_QUEUE_MAXLEN)
+    """Create an independently bounded polling FIFO for each session."""
+    return _SessionUpdates()
 
 
 def bounded_session_update_payload(payload: dict[str, Any]) -> dict[str, Any]:
