@@ -1339,6 +1339,7 @@ jobs:
           - name: rag-new-unit-pipeline
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_reranking_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_advanced_reranking_execution.py
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_retrieval_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_flashrank_reranker_init.py
               tldw_Server_API/tests/RAG_NEW/unit/test_functional_pipeline.py
@@ -3164,6 +3165,7 @@ jobs:
           - name: rag-new-unit-pipeline
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_reranking_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_advanced_reranking_execution.py
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_retrieval_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_flashrank_reranker_init.py
               tldw_Server_API/tests/RAG_NEW/unit/test_functional_pipeline.py
@@ -4708,6 +4710,7 @@ jobs:
           - name: rag-new-unit-pipeline
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_reranking_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_advanced_reranking_execution.py
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_retrieval_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_flashrank_reranker_init.py
               tldw_Server_API/tests/RAG_NEW/unit/test_functional_pipeline.py
