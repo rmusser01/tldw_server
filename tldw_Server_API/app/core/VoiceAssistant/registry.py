@@ -326,6 +326,11 @@ class VoiceCommandRegistry:
         enabled = [c for c in commands if c.enabled]
         return sorted(enabled, key=lambda c: c.priority, reverse=True)
 
+    def get_visible_commands(self, user_id: int, persona_id: str | None) -> list[VoiceCommand]:
+        """Return enabled system commands and the active library for classification and help."""
+        # None in get_all_commands means all libraries, while an empty scope selects the legacy bucket.
+        return self.get_all_commands(user_id, persona_id=persona_id or "")
+
     def refresh_user_commands(
         self,
         db,

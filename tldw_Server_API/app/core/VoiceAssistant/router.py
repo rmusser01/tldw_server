@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.Persona.connections import (
 )
 
 from .intent_parser import IntentParser, get_intent_parser
+from .llm import VoiceProviderError, chat_messages, request_reply
 from .registry import VoiceCommandRegistry, get_voice_command_registry
 from .schemas import (
     ActionResult,
@@ -42,6 +43,16 @@ from .workflow_handler import VoiceWorkflowHandler, get_voice_workflow_handler
 
 _PERSONA_CONNECTION_MEMORY_TYPE = "persona_connection"
 _EXTERNAL_ACTION_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}
+
+
+def _provider_failure(exc: VoiceProviderError) -> ActionResult:
+    """Report only the public code and message."""
+    return ActionResult(
+        success=False,
+        action_type=ActionType.LLM_CHAT,
+        response_text=str(exc),
+        error_message=exc.code,
+    )
 
 
 def _build_external_payload(
@@ -248,7 +259,7 @@ class VoiceCommandRouter:
 
             # Add user turn to history
             await self.session_manager.add_turn(
-                session.session_id, "user", text
+                session.session_id, "user", text, {"persona_id": persona_id}
             )
 
             # Build context for parser
@@ -258,32 +269,36 @@ class VoiceCommandRouter:
                 "last_action_result": session.last_action_result,
             }
 
-            # Parse intent
-            parsed = await self.parser.parse(
-                text,
-                user_id,
-                context,
-                persona_id=persona_id,
-            )
-            logger.debug(
-                f"Parsed intent: {parsed.intent.action_type} "
-                f"(method={parsed.match_method}, confidence={parsed.intent.confidence:.2f})"
-            )
-
-            # Execute action
-            result = await self._execute_intent(
-                parsed.intent,
-                session,
-                db=db,
-                persona_id=persona_id,
-            )
+            try:
+                parsed = await self.parser.parse(text, user_id, context, persona_id=persona_id)
+            except VoiceProviderError as exc:
+                # Record a failed fallback through the normal session and analytics path.
+                parsed = ParsedIntent(
+                    intent=VoiceIntent(action_type=ActionType.LLM_CHAT, raw_text=text),
+                    match_method="llm",
+                )
+                result = _provider_failure(exc)
+            else:
+                logger.debug(
+                    f"Parsed intent: {parsed.intent.action_type} "
+                    f"(method={parsed.match_method}, confidence={parsed.intent.confidence:.2f})"
+                )
+                result = await self._execute_intent(parsed.intent, session, db=db, persona_id=persona_id)
 
             # Add assistant response to history
             await self.session_manager.add_turn(
                 session.session_id,
                 "assistant",
                 result.response_text,
-                {"action_type": result.action_type.value, "success": result.success},
+                {
+                    "action_type": result.action_type.value,
+                    "success": result.success,
+                    "persona_id": persona_id,
+                    "conversation": (
+                        result.success and parsed.intent.action_type == ActionType.LLM_CHAT
+                        and parsed.intent.command_id is None
+                    ),
+                },
             )
 
             # Store action result
@@ -687,7 +702,7 @@ class VoiceCommandRouter:
         elif intent.action_type == ActionType.WORKFLOW:
             return await self._execute_workflow(intent, session)
         elif intent.action_type == ActionType.LLM_CHAT:
-            return await self._execute_llm_chat(intent, session)
+            return await self._execute_llm_chat(intent, session, persona_id=persona_id)
         else:
             return ActionResult(
                 success=False,
@@ -737,6 +752,8 @@ class VoiceCommandRouter:
 
         handler = self._custom_handlers.get(action)
         if handler:
+            if handler == self._handle_help:
+                return await self._handle_help(intent, session, persona_id=persona_id)
             return await handler(intent, session)
 
         return ActionResult(
@@ -1141,33 +1158,23 @@ class VoiceCommandRouter:
         self,
         intent: VoiceIntent,
         session: VoiceSessionContext,
+        *,
+        persona_id: str | None = None,
     ) -> ActionResult:
         """Execute a general LLM chat response."""
         message = intent.action_config.get("message", intent.raw_text)
 
         try:
-            from tldw_Server_API.app.core.LLM_Calls import gateway as llm_gateway
-            from tldw_Server_API.app.core.LLM_Calls.provider_results import extract_response_content
-
-            # Build conversation context
-            session.get_context_messages(max_turns=5)
+            # Registered commands supply their own standalone message.
+            history = session.conversation_history if intent.command_id is None else []
+            messages = chat_messages(history, message, persona_id=persona_id, exchanges=2)
 
             # System prompt for voice assistant
             system_prompt = """You are a helpful voice assistant. Keep your responses concise and natural-sounding for speech.
 Avoid using markdown, code blocks, or special formatting.
 Respond conversationally and get straight to the point."""
 
-            llm_response = await llm_gateway.perform_chat_api_call_async(
-                messages_payload=[{"role": "user", "content": message}],
-                system_message=system_prompt,
-                api_endpoint="openai",
-                api_key=None,
-                temp=0.7,
-                max_tokens=150,
-                streaming=False,
-                llm_surface="voice.assistant",
-            )
-            response = extract_response_content(llm_response)
+            response = await request_reply(messages, system_prompt, temperature=0.7, max_tokens=150)
 
             if not response:
                 response = "I'm not sure how to respond to that."
@@ -1179,6 +1186,8 @@ Respond conversationally and get straight to the point."""
                 response_text=response,
             )
 
+        except VoiceProviderError as exc:
+            return _provider_failure(exc)
         except ImportError:
             return ActionResult(
                 success=False,
@@ -1237,9 +1246,11 @@ Respond conversationally and get straight to the point."""
         self,
         intent: VoiceIntent,
         session: VoiceSessionContext,
+        *,
+        persona_id: str | None = None,
     ) -> ActionResult:
         """Handle help command."""
-        commands = self.registry.get_all_commands(session.user_id)
+        commands = self.registry.get_visible_commands(session.user_id, persona_id)
         command_names = [cmd.name for cmd in commands[:5]]
 
         response = f"You can say things like: {', '.join(command_names)}. You can also ask me general questions."
