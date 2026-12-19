@@ -31,6 +31,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Sequence
+from contextlib import ExitStack
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -75,6 +76,7 @@ from tldw_Server_API.app.core.exceptions import (
     STTTranscriptionError,
     TranscriptionCancelled,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import whisper_model_cache as model_cache
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.model_utils import (
     is_qwen_vllm_prefixed_selector,
     qwen_vllm_batch_configured,
@@ -2732,26 +2734,11 @@ class WhisperModel:
         return getattr(self._delegate, name)
 
 # Model unloading functions
-def unload_whisper_model():
-    """
-    Unloads the global faster-whisper model instance and triggers garbage collection.
-
-    This function is intended to free up resources, particularly GPU memory,
-    used by the loaded Whisper model. It deletes the reference to the global
-    `whisper_model_instance` (if it exists and was set by `get_whisper_model` or
-    directly) and also clears the `whisper_model_cache`.
-
-    Note:
-        If `whisper_model_instance` was not the sole reference to the model object
-        (e.g., if it's also in `whisper_model_cache` and that cache is used),
-        deleting it alone might not free memory until the cache is also cleared
-        or the Python garbage collector reclaims the object. This function now
-        explicitly clears the cache.
-    """
+def unload_whisper_model() -> None:
+    """Retire all Whisper variants. Active inference retains its engine until release."""
     global whisper_model_instance
-    whisper_model_instance = None  # kept for backward compat
-    with whisper_model_cache_lock:
-        whisper_model_cache.clear()
+    whisper_model_instance = None
+    whisper_model_cache.clear()
     gc.collect()
 
 
@@ -2791,8 +2778,9 @@ def unload_all_transcription_models():
 
     logging.info("Unloaded all transcription models from memory")
 
-whisper_model_cache = {}
-whisper_model_cache_lock = threading.Lock()
+WHISPER_MODEL_CACHE_SIZE = max(1, _coerce_int(os.getenv("STT_WHISPER_MODEL_CACHE_SIZE")) or 2)
+whisper_model_cache = model_cache.WhisperModelCache()
+
 
 def get_whisper_model(
     model_name: str,
@@ -2803,6 +2791,7 @@ def get_whisper_model(
     local_files_only: bool = False,
     allow_device_fallback: bool = True,
     execution_route: SttExecutionRoute | None = None,
+    _lease: ExitStack | None = None,
 ) -> Any | tuple[None, dict[str, Any]] | SttLoadedRuntime:
     """
     Retrieves or initializes a `WhisperModel` instance, using a cache.
@@ -2825,6 +2814,8 @@ def get_whisper_model(
             "/path/to/model", "openai/whisper-large-v3").
         device: The device to load the model on ("cpu", "cuda").
         check_download_status: If True, check if model needs downloading and return status.
+        _lease: Inference callers supply a stack that stays open until all lazy
+            segments are consumed. Without a lease this is a warmup lookup.
 
     Returns:
         A `WhisperModel` instance, or a tuple (None, status_dict) if check_download_status
@@ -2868,112 +2859,61 @@ def get_whisper_model(
             )
         allow_device_fallback = False
 
-    cache_key = (
+    cache_key = model_cache.ModelKey(
         normalized_model_name,
         device,
         compute_type,
         local_files_only,
-    ) if execution_route is not None else (
-        normalized_model_name,
-        device,
-        compute_type,
+        allow_device_fallback and "cuda" in device.lower(),
     )
-
-    with whisper_model_cache_lock:
-        # If checking download status and model not in cache
-        if check_download_status and cache_key not in whisper_model_cache:
-            if not check_model_exists(normalized_model_name):
-                return None, {
-                    'status': 'model_downloading',
-                    'message': (
-                        f'Model {normalized_model_name} is not available locally and will be '
-                        'downloaded on first use. This may take several minutes '
-                        'depending on your internet connection.'
-                    ),
-                    'model': normalized_model_name
-                }
-
-        if cache_key not in whisper_model_cache:
-            logging.info(
-                "Initializing planned local faster-whisper model"
-                if execution_route is not None
-                else f"Cache miss. Initializing WhisperModel for key: {cache_key}"
-            )
-            try:
-                # This now calls the *corrected* WhisperModel.__init__
-                load_kwargs: dict[str, Any] = {
-                    "model_size_or_path": normalized_model_name,
-                    "device": device,
-                    "compute_type": compute_type,
-                }
-                if local_files_only:
-                    load_kwargs["local_files_only"] = True
-                instance = WhisperModel(**load_kwargs)
-                whisper_model_cache[cache_key] = instance
-            except (ValueError, RuntimeError) as e:
-                if execution_route is not None:
-                    raise RuntimeError(
-                        f"Planned faster-whisper {device.upper()} initialization failed"
-                    ) from None
-                # Check if the error is related to CUDA not being available
-                if (
-                    allow_device_fallback
-                    and "cuda" in device.lower()
-                    and ("CUDA" in str(e) or "cuda" in str(e).lower())
-                ):
-                    logging.warning(f"CUDA initialization failed for {normalized_model_name}: {e}. Falling back to CPU.")
-                    # Try again with CPU
-                    cpu_compute_type = "int8"
-                    cpu_cache_key = (normalized_model_name, "cpu", cpu_compute_type)
-
-                    if cpu_cache_key not in whisper_model_cache:
-                        try:
-                            instance = WhisperModel(
-                                model_size_or_path=normalized_model_name,
-                                device="cpu",
-                                compute_type=cpu_compute_type
-                            )
-                            whisper_model_cache[cpu_cache_key] = instance
-                            # Also cache it under the original key to avoid retrying CUDA
-                            whisper_model_cache[cache_key] = instance
-                            logging.info("Successfully initialized WhisperModel on CPU as fallback")
-                            return instance
-                        except (ValueError, RuntimeError) as cpu_e:
-                            logging.error(f"Failed to initialize WhisperModel on CPU as well: {cpu_e}")
-                            raise RuntimeError(f"Failed to initialize model on both CUDA and CPU: {cpu_e}") from cpu_e
-                    else:
-                        # Use existing CPU instance
-                        instance = whisper_model_cache[cpu_cache_key]
-                        whisper_model_cache[cache_key] = instance  # Cache under original key too
-                        return instance
-                else:
-                    logging.error(f"Fatal error creating whisper model instance for key {cache_key}: {e}")
-                    raise  # Re-raise the exception
-        else:
-            logging.debug(
-                "Reusing planned local faster-whisper model"
-                if execution_route is not None
-                else f"Cache hit. Reusing existing WhisperModel instance for key: {cache_key}"
-            )
-
-        instance = whisper_model_cache[cache_key]
-        if execution_route is None:
-            return instance
-        effective_device = _effective_attr(instance, "device")
-        effective_compute_type = _effective_attr(instance, "compute_type")
-        if effective_device is None or effective_compute_type is None:
-            raise STTExecutionPlanError(
-                "faster-whisper did not expose effective device and compute type"
-            )
-        return SttLoadedRuntime(
-            components=(instance,),
-            actual_execution=actual_execution_from_route(
-                execution_route,
-                device=effective_device,
-                compute_type=effective_compute_type,
-                dtype=None,
+    if check_download_status and cache_key not in whisper_model_cache and not check_model_exists(normalized_model_name):
+        return None, {
+            "status": "model_downloading",
+            "message": (
+                f"Model {normalized_model_name} is not available locally and will be "
+                "downloaded on first use. This may take several minutes "
+                "depending on your internet connection."
             ),
+            "model": normalized_model_name,
+        }
+
+    def load(key: model_cache.ModelKey) -> Any:
+        kwargs: dict[str, Any] = {
+            "model_size_or_path": key.name,
+            "device": key.device,
+            "compute_type": key.compute_type,
+        }
+        if local_files_only:
+            kwargs["local_files_only"] = True
+        try:
+            return WhisperModel(**kwargs)
+        except (ValueError, RuntimeError):
+            if execution_route is not None:
+                raise RuntimeError(
+                    f"Planned faster-whisper {device.upper()} initialization failed"
+                ) from None
+            raise
+
+    instance = whisper_model_cache.get_or_load(
+        cache_key, load, capacity=WHISPER_MODEL_CACHE_SIZE, lease=_lease
+    )
+    if execution_route is None:
+        return instance
+    effective_device = _effective_attr(instance, "device")
+    effective_compute_type = _effective_attr(instance, "compute_type")
+    if effective_device is None or effective_compute_type is None:
+        raise STTExecutionPlanError(
+            "faster-whisper did not expose effective device and compute type"
         )
+    return SttLoadedRuntime(
+        components=(instance,),
+        actual_execution=actual_execution_from_route(
+            execution_route,
+            device=effective_device,
+            compute_type=effective_compute_type,
+            dtype=None,
+        ),
+    )
 
 
 # Transcribe .wav into .segments.json
@@ -3886,41 +3826,49 @@ def _speech_to_text_planned(
     model_path = str(runtime.get(_RUNTIME_MODEL_PATH) or "")
     device = str(runtime.get(_RUNTIME_DEVICE) or "")
     compute_type = str(runtime.get(_RUNTIME_COMPUTE_TYPE) or "")
-    loaded = get_whisper_model(
-        model_path,
-        device,
-        check_download_status=False,
-        compute_type_override=compute_type,
-        local_files_only=True,
-        allow_device_fallback=False,
-        execution_route=route,
-    )
-    loaded = validate_stt_loaded_runtime(loaded, route)
-    model = loaded.components[0]
-    options: dict[str, Any] = {
-        "beam_size": 5,
-        "best_of": 5,
-        "vad_filter": False,
-        "task": execution_plan.task,
-    }
-    if execution_plan.language:
-        options["language"] = execution_plan.language
-    if execution_plan.word_timestamps:
-        options["word_timestamps"] = True
-    if execution_plan.prompt:
-        options["initial_prompt"] = execution_plan.prompt
-    segments_raw, info = model.transcribe(audio_input, **options)
-    segments: list[dict[str, Any]] = []
-    for segment in segments_raw:
-        segments.append(
-            {
-                "start_seconds": segment.start,
-                "end_seconds": segment.end,
-                "Time_Start": segment.start,
-                "Time_End": segment.end,
-                "Text": segment.text.strip(),
-            }
+    with ExitStack() as lease:
+        loaded = get_whisper_model(
+            model_path,
+            device,
+            check_download_status=False,
+            compute_type_override=compute_type,
+            local_files_only=True,
+            allow_device_fallback=False,
+            execution_route=route,
+            _lease=lease,
         )
+        loaded = validate_stt_loaded_runtime(loaded, route)
+        model = loaded.components[0]
+        options: dict[str, Any] = {
+            "beam_size": 5,
+            "best_of": 5,
+            "vad_filter": False,
+            "task": execution_plan.task,
+        }
+        if execution_plan.language:
+            options["language"] = execution_plan.language
+        if execution_plan.word_timestamps:
+            options["word_timestamps"] = True
+        if execution_plan.prompt:
+            options["initial_prompt"] = execution_plan.prompt
+        _check_cancel(cancel_check, label="whisper transcribe")
+        segments_raw, info = model.transcribe(audio_input, **options)
+        if callable(close_segments := getattr(segments_raw, "close", None)):
+            lease.callback(close_segments)
+        _check_cancel(cancel_check, label="whisper segments")
+        segments: list[dict[str, Any]] = []
+        for segment in segments_raw:
+            _check_cancel(cancel_check, label="whisper segments")
+            segments.append(
+                {
+                    "start_seconds": segment.start,
+                    "end_seconds": segment.end,
+                    "Time_Start": segment.start,
+                    "Time_End": segment.end,
+                    "Text": segment.text.strip(),
+                }
+            )
+    _check_cancel(cancel_check, label="whisper segments")
     text = " ".join(str(segment["Text"]) for segment in segments).strip()
     if not text:
         raise STTTranscriptionError("No transcription produced")
@@ -4302,54 +4250,60 @@ def speech_to_text(
         if combined_prompt:
             transcribe_options["initial_prompt"] = combined_prompt
 
-        # Get model instance (cached)
-        whisper_model_instance = get_whisper_model(
-            whisper_model,
-            processing_choice,
-            check_download_status=False,
-        )
+        with ExitStack() as lease:
+            # Get model instance (cached)
+            whisper_model_instance = get_whisper_model(
+                whisper_model,
+                processing_choice,
+                check_download_status=False,
+                _lease=lease,
+            )
 
-        # Perform transcription (supports numpy arrays directly)
-        _check_cancel(cancel_check, label="whisper transcribe")
-        segments_raw, info = whisper_model_instance.transcribe(audio_path_for_model, **transcribe_options)
+            # Perform transcription (supports numpy arrays directly)
+            _check_cancel(cancel_check, label="whisper transcribe")
+            segments_raw, info = whisper_model_instance.transcribe(audio_path_for_model, **transcribe_options)
+            if callable(close_segments := getattr(segments_raw, "close", None)):
+                lease.callback(close_segments)
 
-        detected_lang = getattr(info, "language", None)
-        lang_prob = getattr(info, "language_probability", None)
-        if detected_lang:
-            logging.info(f"speech-to-text: Detected language: {detected_lang} (Confidence: {lang_prob:.2f})")
+            detected_lang = getattr(info, "language", None)
+            lang_prob = getattr(info, "language_probability", None)
+            if detected_lang:
+                logging.info(f"speech-to-text: Detected language: {detected_lang} (Confidence: {lang_prob:.2f})")
 
-        segments = []
-        for segment_chunk in segments_raw:
             _check_cancel(cancel_check, label="whisper segments")
-            chunk = {
-                "start_seconds": segment_chunk.start,
-                "end_seconds": segment_chunk.end,
-                "Time_Start": segment_chunk.start,
-                "Time_End": segment_chunk.end,
-                "Text": segment_chunk.text.strip() # Strip whitespace from text
-            }
-            if word_timestamps and hasattr(segment_chunk, 'words') and segment_chunk.words:
+            segments = []
+            for segment_chunk in segments_raw:
+                _check_cancel(cancel_check, label="whisper segments")
+                chunk = {
+                    "start_seconds": segment_chunk.start,
+                    "end_seconds": segment_chunk.end,
+                    "Time_Start": segment_chunk.start,
+                    "Time_End": segment_chunk.end,
+                    "Text": segment_chunk.text.strip() # Strip whitespace from text
+                }
+                if word_timestamps and hasattr(segment_chunk, 'words') and segment_chunk.words:
+                    try:
+                        words_list = []
+                        for w in segment_chunk.words:
+                            words_list.append({
+                                "start": float(w.start) if w.start is not None else None,
+                                "end": float(w.end) if w.end is not None else None,
+                                "word": getattr(w, 'word', getattr(w, 'text', '')).strip(),
+                            })
+                        if words_list:
+                            chunk["words"] = words_list
+                    except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS:
+                        pass
+                logging.debug(f"Segment: {chunk}")
                 try:
-                    words_list = []
-                    for w in segment_chunk.words:
-                        words_list.append({
-                            "start": float(w.start) if w.start is not None else None,
-                            "end": float(w.end) if w.end is not None else None,
-                            "word": getattr(w, 'word', getattr(w, 'text', '')).strip(),
-                        })
-                    if words_list:
-                        chunk["words"] = words_list
+                    from .Audio_Custom_Vocabulary import postprocess_text_if_enabled
+                    chunk["Text"] = postprocess_text_if_enabled(chunk["Text"]) or chunk["Text"]
                 except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS:
                     pass
-            logging.debug(f"Segment: {chunk}")
-            try:
-                from .Audio_Custom_Vocabulary import postprocess_text_if_enabled
-                chunk["Text"] = postprocess_text_if_enabled(chunk["Text"]) or chunk["Text"]
-            except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS:
-                pass
-            segments.append(chunk)
-            logging.debug(f"Segment: [{chunk['start_seconds']:.2f}-{chunk['end_seconds']:.2f}] {chunk['Text'][:100]}...")
+                segments.append(chunk)
+                logging.debug(f"Segment: [{chunk['start_seconds']:.2f}-{chunk['end_seconds']:.2f}] {chunk['Text'][:100]}...")
 
+        _check_cancel(cancel_check, label="whisper segments")
         if segments and include_metadata_header:
             segments[0]["Text"] = (
                 f"This text was transcribed using whisper model: {whisper_model}\n"
