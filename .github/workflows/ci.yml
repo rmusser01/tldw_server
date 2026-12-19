@@ -2028,6 +2028,7 @@ jobs:
               tldw_Server_API/tests/Services/test_persona_*.py
               tldw_Server_API/tests/Services/test_phase5_crawl_outcomes.py
               tldw_Server_API/tests/Services/test_phase5_webscraping_authorization.py
+              tldw_Server_API/tests/Services/test_scraping_submission_ownership.py
               tldw_Server_API/tests/Services/test_pr3436_observation_snapshot.py
               tldw_Server_API/tests/Services/test_placeholder_*.py
               tldw_Server_API/tests/Services/test_recovery_fence.py
