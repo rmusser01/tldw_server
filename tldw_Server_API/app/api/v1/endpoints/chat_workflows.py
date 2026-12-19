@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
@@ -60,11 +59,6 @@ from tldw_Server_API.app.core.DB_Management.ChatWorkflows_DB import (
 
 
 router = APIRouter(prefix="/api/v1/chat-workflows", tags=["chat-workflows"])
-
-
-def _utcnow_iso() -> str:
-    """Return the current UTC timestamp in ISO-8601 format."""
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _json_loads(value: str | None, *, default: Any) -> Any:
@@ -371,17 +365,16 @@ async def _build_run_response(
     run: dict[str, Any],
 ) -> dict[str, Any]:
     """Build the canonical run response, including current question state."""
-    answers = [
-        _serialize_answer(answer)
-        for answer in await _db_call_async(db, "list_answers", run["run_id"])
-    ]
+    answer_rows = run["answers"] if "answers" in run else await _db_call_async(db, "list_answers", run["run_id"])
+    answers = [_serialize_answer(answer) for answer in answer_rows]
     current_question: str | None = None
     current_step_kind: str | None = None
     current_prompt: str | None = None
     current_round_index: int | None = None
     rounds: list[dict[str, Any]] = []
     if run.get("status") == "active":
-        current_step = await service.get_current_step(run["run_id"])
+        # A submission result already projects the step, including read-only replay.
+        current_step = run["current_step"] if "current_step" in run else await service.get_current_step(run["run_id"])
         if current_step is not None:
             current_question = current_step.get("displayed_question")
             current_step_kind = str(current_step.get("step_type") or "question_step")
@@ -674,13 +667,13 @@ async def answer_run_step(
     service: ChatWorkflowService = Depends(_get_service),
 ) -> dict[str, Any]:
     """Submit an answer for the run's current step."""
-    run = _require_run_access(
+    _require_run_access(
         await _db_call_async(db, "get_run", run_id),
         user_context=user_context,
     )
 
     try:
-        await service.record_answer(
+        result = await service.record_answer(
             run_id=run_id,
             step_index=payload.step_index,
             answer_text=payload.answer_text,
@@ -691,10 +684,7 @@ async def answer_run_step(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    updated_run = _require_run_access(
-        await _db_call_async(db, "get_run", run_id),
-        user_context=user_context,
-    )
+    updated_run = _require_run_access(result, user_context=user_context)
     return await _build_run_response(db=db, service=service, run=updated_run)
 
 
@@ -718,7 +708,7 @@ async def respond_to_run_round(
     )
 
     try:
-        await service.respond_to_round(
+        result = await service.respond_to_round(
             run_id=run_id,
             round_index=round_index,
             user_message=payload.user_message,
@@ -729,10 +719,7 @@ async def respond_to_run_round(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    updated_run = _require_run_access(
-        await _db_call_async(db, "get_run", run_id),
-        user_context=user_context,
-    )
+    updated_run = _require_run_access(result, user_context=user_context)
     return await _build_run_response(db=db, service=service, run=updated_run)
 
 
@@ -752,25 +739,15 @@ async def cancel_run(
         await _db_call_async(db, "get_run", run_id),
         user_context=user_context,
     )
-    if run.get("status") == "completed":
+    updated_run = _require_run_access(
+        await _db_call_async(db, "cancel_run", run_id, tenant_id=run["tenant_id"], user_id=run["user_id"]),
+        user_context=user_context,
+    )
+    if updated_run["status"] == "completed":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Completed runs cannot be canceled",
         )
-    if run.get("status") != "canceled":
-        await _db_call_async(
-            db,
-            "update_run",
-            run_id,
-            status="canceled",
-            canceled_at=_utcnow_iso(),
-        )
-        await _db_call_async(db, "append_event", run_id, "run_canceled", {"status": "canceled"})
-
-    updated_run = _require_run_access(
-        await _db_call_async(db, "get_run", run_id),
-        user_context=user_context,
-    )
     return await _build_run_response(db=db, service=service, run=updated_run)
 
 
