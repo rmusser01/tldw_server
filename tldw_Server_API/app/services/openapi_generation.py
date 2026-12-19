@@ -8,6 +8,7 @@ from types import FunctionType
 from typing import Any
 
 from fastapi.openapi import utils
+from fastapi.openapi.models import Components
 
 # Keep a single Pydantic dump well below the size of the server's route and
 # schema maps. The Rust serializer holds the GIL for the duration of a dump.
@@ -55,8 +56,10 @@ def _validate_document(**data: Any) -> utils.OpenAPI | dict[str, Any]:
     for name, entries in (("paths", paths), ("components", schemas)):
         items = iter(entries.items())
         while batch := dict(islice(items, _BATCH_SIZE)):
-            value = batch if name == "paths" else {"schemas": batch}
-            part = utils.OpenAPI(openapi=header.openapi, info=header.info, **{name: value})
+            if name == "paths":
+                part = utils.OpenAPI(openapi=header.openapi, info=header.info, paths=batch)
+            else:
+                part = utils.OpenAPI(openapi=header.openapi, info=header.info, components=Components(schemas=batch))
             rendered = part.model_dump(mode="json", by_alias=True, exclude_none=True)
             if name == "paths":
                 output["paths"].update(rendered["paths"])
