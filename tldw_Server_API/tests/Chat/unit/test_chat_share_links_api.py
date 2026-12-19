@@ -190,6 +190,27 @@ def test_share_link_write_preserves_valid_roleplay_authority(tmp_path):
     ]
 
 
+def test_share_link_write_uses_request_owner_when_verified_row_has_empty_client_id(tmp_path, monkeypatch):
+    db = CharactersRAGDB(db_path=str(tmp_path / "share-owner.db"), client_id="17")
+    client = _build_app(db, user_id=17)
+    conversation_id = _seed_roleplay_conversation(db, client_id="17")
+    verify = chat_router._verify_conversation_ownership
+
+    def verify_then_omit_owner(*args, **kwargs):
+        # The initial access check still runs against the actual owner.
+        return {**verify(*args, **kwargs), "client_id": ""}
+
+    monkeypatch.setattr(chat_router, "_verify_conversation_ownership", verify_then_omit_owner)
+    response = client.post(
+        f"/api/v1/chat/conversations/{conversation_id}/share-links",
+        json={"permission": "view"},
+    )
+
+    assert response.status_code == 200, response.text
+    state = db.conversation_resume_store.get_roleplay_resume_state(conversation_id, owner_client_id="17")
+    assert state["settings"]["knowledge_qa_share_links"][0]["created_by_user_id"] == "17"
+
+
 def test_share_link_rejects_public_projection_overflow_atomically(tmp_path):
     db = CharactersRAGDB(db_path=str(tmp_path / "roleplay-share-limit.db"), client_id="1")
     client = _build_app(db, user_id=1)
@@ -306,7 +327,7 @@ def test_share_link_settings_write_uses_version_cas_and_surfaces_conflict():
             db,
             "conversation-1",
             [{"id": "share-1"}],
-            conversation={"id": "conversation-1", "character_id": 1, "client_id": "1"},
+            owner_client_id="1",
             expected_settings_version=settings_version,
         )
 
@@ -365,7 +386,7 @@ def test_share_link_settings_write_expects_absent_row_on_first_write():
         db,
         "conversation-1",
         [{"id": "share-1"}],
-        conversation={"id": "conversation-1", "character_id": 1, "client_id": "1"},
+        owner_client_id="1",
         expected_settings_version=settings_version,
     )
 
@@ -373,13 +394,9 @@ def test_share_link_settings_write_expects_absent_row_on_first_write():
 
 
 def test_share_link_writer_uses_transactional_conversation_identity(monkeypatch):
-    stale_conversation = {
-        "id": "conversation-1",
-        "character_id": 1,
-        "client_id": "1",
-    }
     current_conversation = {
-        **stale_conversation,
+        "id": "conversation-1",
+        "client_id": "1",
         "version": 2,
         "character_id": 2,
         "assistant_kind": "character",
@@ -391,7 +408,6 @@ def test_share_link_writer_uses_transactional_conversation_identity(monkeypatch)
 
     class _RacingDB:
         conversation_resume_store = property(lambda self: self)
-        client_id = "1"
 
         def __init__(self) -> None:
             self.owner_client_id: str | None = None
@@ -445,7 +461,7 @@ def test_share_link_writer_uses_transactional_conversation_identity(monkeypatch)
         db,
         "conversation-1",
         [{"id": "share-1"}],
-        conversation=stale_conversation,
+        owner_client_id="1",
         expected_settings_version=3,
     )
 
