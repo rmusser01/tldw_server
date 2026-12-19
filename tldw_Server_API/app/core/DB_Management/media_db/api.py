@@ -3,6 +3,7 @@
 import contextlib
 import json
 from collections.abc import Iterator, Sequence
+from itertools import batched
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from loguru import logger
@@ -1005,6 +1006,61 @@ def get_unvectorized_max_chunk_index(
     return reader.get_unvectorized_max_chunk_index(media_id)
 
 
+def get_unvectorized_anchor_indices_for_offsets(
+    db: MediaDbLike | MediaDbReadLike,
+    offsets: Sequence[tuple[int, int]],
+) -> dict[tuple[int, int], int]:
+    """Resolve (media ID, character offset) pairs to the first active covering chunk."""
+    db_instance = unwrap_media_database_like(db)
+    anchors: dict[tuple[int, int], int] = {}
+    pairs = list(dict.fromkeys(offsets))
+    if not pairs:
+        return anchors
+    if not is_media_database_like(db_instance):
+        read_batch = getattr(db_instance, "get_unvectorized_anchor_indices_for_offsets", None)
+        if callable(read_batch):
+            anchors = read_batch(pairs)
+            return anchors
+        # Older read adapters only expose the single-offset operation.
+        read_one = getattr(db_instance, "get_unvectorized_anchor_index_for_offset", None)
+        if callable(read_one):
+            for pair in pairs:
+                try:
+                    index = read_one(*pair)
+                except (DatabaseError, AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
+                    logger.debug("Chunk anchor lookup failed for media {}: {}", pair[0], exc)
+                    continue
+                if index is not None:
+                    anchors[pair] = index
+        return anchors
+
+    try:
+        # One page per statement, with a fixed number of bound values per hit.
+        for batch in batched(pairs, 100):
+            values = ", ".join(["(CAST(? AS BIGINT), CAST(? AS BIGINT))"] * len(batch))
+            params = tuple(value for pair in batch for value in pair)
+            # SQLite's execute_query collects rows only for statements starting with SELECT.
+            query_template = """
+                SELECT r.media_id, r.approx_offset, MIN(c.chunk_index) AS chunk_index
+                FROM (
+                    WITH requested(media_id, approx_offset) AS (VALUES {values})
+                    SELECT * FROM requested
+                ) r
+                JOIN Media m ON m.id = r.media_id AND m.system_operation_id IS NULL
+                JOIN UnvectorizedMediaChunks c ON c.media_id = r.media_id
+                WHERE c.deleted = ? AND c.start_char <= r.approx_offset AND c.end_char > r.approx_offset
+                GROUP BY r.media_id, r.approx_offset
+            """
+            cursor = db_instance.execute_query(
+                query_template.format(values=values), (*params, _deleted_false_value(db_instance)),
+            )
+            for row in cursor.fetchall():
+                anchors[(int(row["media_id"]), int(row["approx_offset"]))] = int(row["chunk_index"])
+    except Exception as exc:
+        _raise_read_error("get_unvectorized_anchor_indices_for_offsets", exc)
+    return anchors
+
+
 def get_unvectorized_anchor_index_for_offset(
     db: MediaDbLike | MediaDbReadLike,
     media_id: int,
@@ -1632,6 +1688,7 @@ __all__ = [
     "get_media_by_url",
     "has_unvectorized_chunks",
     "get_unvectorized_anchor_index_for_offset",
+    "get_unvectorized_anchor_indices_for_offsets",
     "get_unvectorized_chunk_by_index",
     "get_unvectorized_chunk_count",
     "get_unvectorized_chunk_index_by_uuid",
