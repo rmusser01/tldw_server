@@ -7,6 +7,7 @@ import hashlib
 import inspect
 import re
 import traceback
+from collections import Counter
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from copy import deepcopy
@@ -391,13 +392,14 @@ class GatewayExternalRuntimeManager:
             configured = {server.id: server for server in definitions}
             for server_id, server in self._servers.items():
                 configured.setdefault(server_id, server.model_copy(deep=True))
+            tool_counts = Counter(tool.server_id for tool in self._virtual_tools.values())
             snapshots = [
                 (
                     server_id,
                     server.model_copy(deep=True),
                     self._transports.get(server_id),
                     self._last_errors.get(server_id),
-                    self._count_tools_for_server(server_id),
+                    tool_counts[server_id],
                 )
                 for server_id, server in sorted(configured.items())
             ]
@@ -993,9 +995,6 @@ class GatewayExternalRuntimeManager:
             for name, tool in self._virtual_tools.items()
             if tool.server_id != server_id
         }
-
-    def _count_tools_for_server(self, server_id: str) -> int:
-        return sum(1 for tool in self._virtual_tools.values() if tool.server_id == server_id)
 
     def _replace_server_resources(
         self,
