@@ -2282,117 +2282,78 @@ class ConversationStore:
         offset: int = 0,
         client_id: str | None = None,
     ) -> list[dict[str, Any]]:
+        """Page live title hits, normalizing each score against the full filtered set."""
         if not title_query.strip():
             logger.warning("Empty title_query provided for conversation search. Returning empty list.")
             return []
 
         client_filter = self._ctx.client_id if client_id is None else client_id
-        normalized_character_scope = self._normalize_conversation_character_scope(character_scope)
-
-        def _title_search_sort_key(row: dict[str, Any]) -> tuple[float, float, str]:
-            sort_value = row.get("last_modified") or row.get("created_at")
-            sort_dt: datetime | None = None
-            if isinstance(sort_value, datetime):
-                sort_dt = sort_value
-            elif isinstance(sort_value, str):
-                try:
-                    sort_dt = datetime.fromisoformat(sort_value.replace("Z", "+00:00"))
-                except ValueError:
-                    sort_dt = None
-            if sort_dt is not None and sort_dt.tzinfo is None:
-                sort_dt = sort_dt.replace(tzinfo=timezone.utc)
-            recency_key = -(sort_dt.astimezone(timezone.utc).timestamp()) if sort_dt is not None else 0.0
-            return (-(row.get("bm25_norm") or 0), recency_key, row.get("id") or "")
+        scope = self._conversation_character_scope_clause(character_scope, column="c.character_id")
+        if limit <= 0 or offset < 0:
+            return []
 
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             tsquery = self._postgres_tsquery(title_query)
             if not tsquery:
-                logger.debug("Conversation title query normalized to empty tsquery for input '{}'", title_query)
                 return []
-
-            base_query = """
-                SELECT c.*, ts_rank(c.conversations_fts_tsv, to_tsquery('english', ?)) AS bm25_raw
+            candidates = """
+                SELECT c.id AS hit_id, COALESCE(c.last_modified, c.created_at) AS modified,
+                       ts_rank(c.conversations_fts_tsv, to_tsquery('english', ?)) AS bm25_raw
                 FROM conversations c
-                WHERE c.deleted = FALSE
-                  AND c.conversations_fts_tsv @@ to_tsquery('english', ?)
+                WHERE c.deleted = FALSE AND c.conversations_fts_tsv @@ to_tsquery('english', ?)
             """
-            params_list: list[Any] = [tsquery, tsquery]
-            filters: list[str] = []
-            if character_id is not None:
-                filters.append("c.character_id = ?")
-                params_list.append(character_id)
-            elif normalized_character_scope != "all":
-                filters.append(
-                    self._conversation_character_scope_clause(
-                        normalized_character_scope,
-                        column="c.character_id",
-                    )
+            params: list[Any] = [tsquery, tsquery]
+            strongest = "MAX"
+            ordering = 'bm25_raw DESC, modified DESC, hit_id COLLATE "C" ASC'
+        else:
+            if uses_search_operators(title_query):
+                match = self._resolve_sqlite_fts_match_query(
+                    "conversations_fts", FTSQueryTranslator.normalize_query(title_query, "sqlite")
                 )
-            if client_filter is not None:
-                filters.append("c.client_id = ?")
-                params_list.append(client_filter)
-            if filters:
-                base_query += " AND " + " AND ".join(filters)
-
-            cursor = self._ctx.execute_query(base_query, tuple(params_list), read_only=True)
-            rows = [dict(row) for row in cursor.fetchall()]
-            if not rows:
+            else:
+                match = sqlite_note_search_match(title_query) if note_search_phrases(title_query)[0] else ""
+            if not match:
                 return []
-            max_score = max([row.get("bm25_raw", 0) or 0 for row in rows]) or 0
-            for row in rows:
-                raw = row.get("bm25_raw", 0) or 0
-                row["bm25_norm"] = (raw / max_score) if max_score else 0
-            rows.sort(key=_title_search_sort_key)
-            return rows[offset: offset + limit]
+            candidates = """
+                SELECT c.id AS hit_id,
+                       COALESCE(tldw_utc_timestamp(COALESCE(NULLIF(c.last_modified, ''), c.created_at)),
+                                '1970-01-01T00:00:00.000000+00:00') AS modified,
+                       bm25(conversations_fts) AS bm25_raw
+                FROM conversations_fts JOIN conversations c ON conversations_fts.rowid = c.rowid
+                WHERE conversations_fts MATCH ? AND c.deleted = 0
+            """
+            params = [match]
+            # SQLite BM25 scores are negative. Preserve their sign in the public raw score.
+            strongest = "MIN"
+            ordering = "bm25_raw ASC, modified DESC, hit_id ASC"
 
-        if uses_search_operators(title_query):  # Syntax the index rejects searches as a literal.
-            sqlite_fts_query = self._resolve_sqlite_fts_match_query(
-                "conversations_fts", FTSQueryTranslator.normalize_query(title_query, "sqlite")
-            )
-        else:  # Plain text by the search box rules; no words means no query.
-            sqlite_fts_query = sqlite_note_search_match(title_query) if note_search_phrases(title_query)[0] else ""
-        if not sqlite_fts_query:
-            logger.debug(
-                "Conversation title query normalized to empty sqlite FTS query for input '{}'",
-                title_query,
-            )
-            return []
-
-        filters: list[str] = ["conversations_fts MATCH ?", "c.deleted = 0"]
-        params_filters: list[Any] = [sqlite_fts_query]
         if character_id is not None:
-            filters.append("c.character_id = ?")
-            params_filters.append(character_id)
-        elif normalized_character_scope != "all":
-            filters.append(
-                self._conversation_character_scope_clause(
-                    normalized_character_scope,
-                    column="c.character_id",
-                )
-            )
+            candidates += " AND c.character_id = ?"
+            params.append(character_id)
+        elif scope:
+            candidates += " AND " + scope
         if client_filter is not None:
-            filters.append("c.client_id = ?")
-            params_filters.append(client_filter)
+            candidates += " AND c.client_id = ?"
+            params.append(client_filter)
 
-        where_clause = " AND ".join(filters)
-        select_query = """
-            SELECT c.*, bm25(conversations_fts) AS bm25_raw
-            FROM conversations_fts
-            JOIN conversations c ON conversations_fts.rowid = c.rowid
-            WHERE {where_clause}
-        """.format_map(locals())  # nosec B608
-
-        cursor = self._ctx.execute_query(select_query, tuple(params_filters), read_only=True)
+        # Materialize only the ranking keys. SQLite FTS5 needs bm25() evaluated
+        # in the MATCH query before the window function can consume its result.
+        query = f"""
+            WITH hits AS MATERIALIZED ({candidates}),
+            page AS (
+                SELECT hits.*, {strongest}(bm25_raw) OVER () AS top_score
+                FROM hits ORDER BY {ordering} LIMIT ? OFFSET ?
+            )
+            SELECT c.*, page.bm25_raw, page.top_score
+            FROM page JOIN conversations c ON c.id = page.hit_id
+            ORDER BY {ordering}
+        """  # nosec B608 - only fixed dialect and scope fragments, values are bound
+        cursor = self._ctx.execute_query(query, (*params, limit, offset), read_only=True)
         rows = [dict(row) for row in cursor.fetchall()]
-        if not rows:
-            return []
-        max_bm25 = max([-1 * (row.get("bm25_raw", 0) or 0) for row in rows]) or 0
         for row in rows:
-            raw = -1 * (row.get("bm25_raw", 0) or 0)
-            row["bm25_norm"] = (raw / max_bm25) if max_bm25 else 0
-
-        rows.sort(key=_title_search_sort_key)
-        return rows[offset: offset + limit]
+            top = row.pop("top_score")
+            row["bm25_norm"] = (row["bm25_raw"] or 0) / top if top else 0
+        return rows
 
     def _normalize_conversation_search_order(self, order_by: str | None) -> str:
         if order_by is None:
