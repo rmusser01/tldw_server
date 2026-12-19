@@ -9,6 +9,8 @@ legacy_env_file=
 # vs .authnz_initialized_multi_user). Changing AUTH_MODE will re-trigger init.
 RUN_AUTH_INIT_ON_START="${TLDW_RUN_AUTH_INIT_ON_START:-1}"
 
+incoming_byok_key="${BYOK_ENCRYPTION_KEY:-}"
+incoming_secondary_key="${BYOK_SECONDARY_ENCRYPTION_KEY:-}"
 incoming_auth_mode="${AUTH_MODE:-}"
 incoming_api_key="${SINGLE_USER_API_KEY:-}"
 incoming_database_url="${DATABASE_URL:-}"
@@ -75,12 +77,12 @@ PY
 }
 
 load_env_file() {
-  if [ ! -f "$ENV_FILE" ]; then
+  if [ ! -f "${1:-$ENV_FILE}" ]; then
     return
   fi
 
   parsed_env_file="$(mktemp "${TMPDIR:-/tmp}/tldw-env.XXXXXX")"
-  if "$PYTHON_BIN" - "$ENV_FILE" > "$parsed_env_file" <<'PY'
+  if "$PYTHON_BIN" - "${1:-$ENV_FILE}" > "$parsed_env_file" <<'PY'
 import re
 import shlex
 import sys
@@ -174,91 +176,23 @@ has_existing_auth_state() {
     [ -f "${AUTH_MARKER_FILE}" ]
 }
 
-count_existing_byok_payloads() {
-  "$PYTHON_BIN" - <<'PY'
-import os
-import sqlite3
-import sys
-from urllib.parse import unquote, urlparse
-
-TABLES = ("user_provider_secrets", "org_provider_secrets")
-
-
-def count_sqlite(database_url: str) -> int:
-    parsed = urlparse(database_url)
-    raw_path = unquote(parsed.path or "")
-    if raw_path.startswith("//"):
-        raw_path = raw_path[1:]
-    db_path = raw_path if os.path.isabs(raw_path) else os.path.abspath(raw_path or "./Databases/users.db")
-    if not os.path.exists(db_path):
-        return 0
-
-    conn = sqlite3.connect(db_path)
-    try:
-        total = 0
-        for table in TABLES:
-            try:
-                row = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
-            except sqlite3.Error:
-                continue
-            total += int((row or (0,))[0] or 0)
-        return total
-    finally:
-        conn.close()
-
-
-def count_postgres(database_url: str) -> int:
-    import psycopg
-
-    total = 0
-    with psycopg.connect(database_url) as conn:
-        with conn.cursor() as cur:
-            for table in TABLES:
-                cur.execute("SELECT to_regclass(%s)", (table,))
-                row = cur.fetchone()
-                if not row or row[0] is None:
-                    continue
-                cur.execute(f"SELECT COUNT(*) FROM {table}")
-                count_row = cur.fetchone()
-                total += int((count_row or (0,))[0] or 0)
-    return total
-
-
-database_url = (os.getenv("DATABASE_URL") or "sqlite:///./Databases/users.db").strip()
-try:
-    if database_url.startswith("postgres"):
-        result = count_postgres(database_url)
-    else:
-        result = count_sqlite(database_url)
-except Exception as exc:  # pragma: no cover - shell guard path
-    print(f"error:{exc}", file=sys.stderr)
-    sys.exit(1)
-
-sys.stdout.write(str(result))
-PY
-}
-
-ensure_env_file() {
-  if [ -f "$ENV_FILE" ]; then
-    return
+check_byok_generation() {
+  marker=0
+  if has_existing_auth_state; then
+    marker=1
   fi
-  mkdir -p "$(dirname "$ENV_FILE")"
-  tmp_file="$(mktemp "${ENV_FILE}.tmp.XXXXXX")"
-  chmod 600 "$tmp_file"
-  if [ -n "$legacy_env_file" ] && [ -f "$legacy_env_file" ]; then
-    cat "$legacy_env_file" > "$tmp_file"
-    echo "[entrypoint] Adopting the existing configuration in $ENV_FILE."
-  else
-    generated_key="$(generate_single_user_key)"
-    cat > "$tmp_file" <<EOF
-AUTH_MODE=single_user
-SINGLE_USER_API_KEY=$generated_key
-DATABASE_URL=sqlite:///./Databases/users.db
-EOF
-    echo "[entrypoint] Created $ENV_FILE with generated SINGLE_USER_API_KEY."
+  # Keep database credentials out of argv and driver diagnostics out of startup logs.
+  if ! count=$(printf '%s' "$DATABASE_URL" | "$PYTHON_BIN" -m tldw_Server_API.app.core.DB_Management.byok_preflight \
+      "$AUTH_MODE" "${TLDW_USER_DB_BACKEND:-}" "$marker" 2>/dev/null); then
+    echo "[entrypoint] Cannot inspect AuthNZ storage. Refusing to auto-generate BYOK_ENCRYPTION_KEY. Verify the database and provide the prior key explicitly." >&2
+    exit 1
   fi
-  mv "$tmp_file" "$ENV_FILE"
-  chmod 600 "$ENV_FILE"
+  case "$count" in
+    0) return ;;
+    ""|*[!0-9]*) echo "[entrypoint] Could not validate BYOK_ENCRYPTION_KEY storage." >&2 ;;
+    *) echo "[entrypoint] Refusing to auto-generate BYOK_ENCRYPTION_KEY because ${count} encrypted BYOK payload(s) already exist. Reuse the previous key or configure BYOK_SECONDARY_ENCRYPTION_KEY for rotation." >&2 ;;
+  esac
+  exit 1
 }
 
 process_env_multi_user=0
@@ -288,15 +222,26 @@ if [ "$process_env_multi_user" = "0" ]; then
   exec 9< "$env_dir"
   "$PYTHON_BIN" -S -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
   bootstrap_locked=1
-  ensure_env_file
 fi
 
 if [ -f "$ENV_FILE" ]; then
   load_env_file
+elif [ -n "$legacy_env_file" ]; then
+  # Read the original settings under the lock without publishing them yet.
+  load_env_file "$legacy_env_file"
 fi
 if [ -n "$legacy_env_file" ]; then
   export TLDW_ENV_FILE="$ENV_FILE"
 fi
+
+# Keep the existing file precedence for real keys. A blank or placeholder
+# in the file must not hide an explicitly supplied process key.
+case "${BYOK_ENCRYPTION_KEY:-}" in
+  ""|CHANGE_ME*) [ -z "$incoming_byok_key" ] || export BYOK_ENCRYPTION_KEY="$incoming_byok_key" ;;
+esac
+case "${BYOK_SECONDARY_ENCRYPTION_KEY:-}" in
+  ""|CHANGE_ME*) [ -z "$incoming_secondary_key" ] || export BYOK_SECONDARY_ENCRYPTION_KEY="$incoming_secondary_key" ;;
+esac
 
 file_auth_mode="${AUTH_MODE:-}"
 file_single_user_key="${SINGLE_USER_API_KEY:-}"
@@ -321,9 +266,6 @@ if [ -n "$incoming_jobs_db_url_override" ]; then
 fi
 
 AUTH_MODE="${AUTH_MODE:-single_user}"
-if [ "$AUTH_MODE" = "multi_user" ]; then
-  process_env_multi_user=1
-fi
 database_url_derived=0
 jobs_db_url_derived=0
 if [ "$AUTH_MODE" = "multi_user" ]; then
@@ -389,6 +331,21 @@ fi
 # Derive mode-specific marker so switching AUTH_MODE re-triggers init.
 AUTH_MARKER_FILE="${AUTH_MARKER_DIR}/.authnz_initialized_${AUTH_MODE}"
 
+# Inspect before the first config write, including creation of a missing env file.
+case "${BYOK_ENCRYPTION_KEY:-}" in
+  ""|CHANGE_ME*) check_byok_generation ;;
+esac
+
+# Defer adoption until the configured database has passed inspection. Fresh
+# installs use the same atomic upserts as rotations, under the bootstrap lock.
+if [ -n "$legacy_env_file" ] && [ -f "$legacy_env_file" ] && [ ! -f "$ENV_FILE" ]; then
+  tmp_file="$(mktemp "${ENV_FILE}.tmp.XXXXXX")"
+  chmod 600 "$tmp_file"
+  cat "$legacy_env_file" > "$tmp_file"
+  mv "$tmp_file" "$ENV_FILE"
+  echo "[entrypoint] Adopting the existing configuration in $ENV_FILE."
+fi
+
 if [ "$AUTH_MODE" != "$file_auth_mode" ]; then
   upsert_env "AUTH_MODE" "$AUTH_MODE"
 fi
@@ -435,17 +392,6 @@ for mcp_var in MCP_JWT_SECRET MCP_API_KEY_SALT BYOK_ENCRYPTION_KEY; do
   eval current_val="\${$mcp_var:-}"
   case "$current_val" in
     ""|CHANGE_ME*)
-      if [ "$mcp_var" = "BYOK_ENCRYPTION_KEY" ]; then
-        if existing_byok_payloads="$(count_existing_byok_payloads 2>/dev/null)"; then
-          if [ "${existing_byok_payloads:-0}" -gt 0 ]; then
-            echo "[entrypoint] Refusing to auto-generate BYOK_ENCRYPTION_KEY because ${existing_byok_payloads} encrypted BYOK payload(s) already exist. Reuse the previous key or configure BYOK_SECONDARY_ENCRYPTION_KEY for rotation." >&2
-            exit 1
-          fi
-        elif has_existing_auth_state; then
-          echo "[entrypoint] Existing auth state was detected but BYOK_ENCRYPTION_KEY could not be validated. Refusing to auto-generate a replacement key; provide the prior key explicitly." >&2
-          exit 1
-        fi
-      fi
       new_val="$(generate_key)"
       eval export "$mcp_var=$new_val"
       upsert_env "$mcp_var" "$new_val"
