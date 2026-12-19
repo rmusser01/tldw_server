@@ -1783,6 +1783,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_evaluations_crud_*.py
               tldw_Server_API/tests/Evaluations/test_evaluations_datasets_*.py
               tldw_Server_API/tests/Evaluations/test_evaluations_migration_cli.py
+              tldw_Server_API/tests/Evaluations/test_synthetic_eval_migration.py
               tldw_Server_API/tests/Evaluations/test_evaluations_postgres_crud.py
               tldw_Server_API/tests/Evaluations/test_evaluations_rag_pipeline_*.py
               tldw_Server_API/tests/Evaluations/test_evaluations_stage*.py
