@@ -108,6 +108,11 @@ _PRIVATE_STATE_KEYS = frozenset(
     {
         "options",
         "executionoptions",
+        "configuration",
+        "customprompt",
+        "systemprompt",
+        "summarypromptoverrides",
+        "useragent",
         "executionpayload",
         "payload",
         "context",

@@ -46,7 +46,6 @@ from tldw_Server_API.app.core.exceptions import NetworkError
 from tldw_Server_API.app.core.http_client import afetch
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import (
     exception_type_for_log,
-    redact_url_for_log,
 )
 
 #
@@ -86,6 +85,7 @@ from tldw_Server_API.app.core.Web_Scraping.filters import (
     URLPatternFilter as URLPatternFilter,
 )
 from tldw_Server_API.app.core.Web_Scraping.handlers import resolve_handler
+from tldw_Server_API.app.core.Web_Scraping.observability import scrape_url_for_log
 from tldw_Server_API.app.core.Web_Scraping.outbound_policy import (
     WebOutboundPolicyDecision,
 )
@@ -386,7 +386,7 @@ async def _get_web_scraping_rg_governor():
         except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS as exc:  # pragma: no cover - optional path
             logger.debug(
                 "Web scraping RG governor init failed; using diagnostics-only compatibility shim: {}",
-                exc,
+                exception_type_for_log(exc),
             )
             return None
 
@@ -425,7 +425,7 @@ async def _maybe_enforce_with_rg_web_scraping() -> Optional[dict[str, object]]:
             "policy_id": policy_id,
         }
     except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS as exc:
-        logger.debug("Web scraping RG reserve failed: {}", exc)
+        logger.debug("Web scraping RG reserve failed: {}", exception_type_for_log(exc))
         return None
 
 
@@ -576,8 +576,8 @@ class ContentDeduplicator:
             if existing["url"] != url:
                 logger.info(
                     "Duplicate content found: {} duplicates {}",
-                    redact_url_for_log(url),
-                    redact_url_for_log(existing["url"]),
+                    scrape_url_for_log(url),
+                    scrape_url_for_log(existing["url"]),
                 )
                 return True
 
@@ -1329,7 +1329,7 @@ class EnhancedWebScraper:
         except asyncio.CancelledError:
             raise
         except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS as e:
-            logger.error("Failed to scrape {} ({})", redact_url_for_log(url), exception_type_for_log(e))
+            logger.error("Failed to scrape {} ({})", scrape_url_for_log(url), exception_type_for_log(e))
             return _attach_preflight(_failed_scrape_result(url, e))
 
     async def _scrape_with_trafilatura(

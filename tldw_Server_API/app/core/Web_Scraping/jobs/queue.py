@@ -25,7 +25,7 @@ from ..contracts.execution import PageData
 from ..runtime.controls import ParentControls, ParentStop, WorkHandle, positive_integer
 from .admission import Admission, AdmissionLease, JobPayload, QueueRejected, SnapshotTooLarge
 from .models import JobPriority, JobStatus, QueueLimits, QueueStopReport, ScrapingJob
-from .projections import History
+from .projections import History, public_state_string
 
 TERMINAL = frozenset({JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED})
 PageExecutor = Callable[[JobPayload, ParentControls | None], WorkHandle[PageData]]
@@ -139,7 +139,7 @@ class ProcessLocalJobQueue:
         cancelled = loop.create_future()
         for future in (completion, drained, subscriber, cancelled):
             future.add_done_callback(_observe)
-        public = replace(job, metadata={}, context=None, result=None, error=None)
+        public = replace(job, url=public_state_string(job.url), metadata={}, context=None, result=None, error=None)
         entry = _Entry(
             public,
             payload,
