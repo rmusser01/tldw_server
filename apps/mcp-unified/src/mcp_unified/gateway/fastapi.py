@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import heapq
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -15,10 +16,10 @@ from fastapi.routing import APIRoute
 from loguru import logger
 from pydantic import BaseModel, ConfigDict
 
-from mcp_unified.storage.models import CredentialGrant, ExternalServerDefinition
 from mcp_unified.interfaces.storage import AuditStore
 from mcp_unified.package_metadata import package_metadata_summary
 from mcp_unified.profiles import MCPProfile
+from mcp_unified.storage.models import CredentialGrant, ExternalServerDefinition
 
 from .admin_auth import (
     DefaultGatewayAdminPermissionChecker,
@@ -78,7 +79,6 @@ from .lifecycle import (
     GatewayExternalRuntimeLifecycleConfig,
     normalize_external_runtime_lifecycle_config,
 )
-from .profiles import GatewayProfileManagementError, GatewayProfileManager
 from .policy_explain import (
     GatewayPolicyExplainError,
     GatewayPolicyExplainService,
@@ -88,6 +88,7 @@ from .policy_explain import (
     parse_policy_explain_request,
     parse_profile_tool_preview_request,
 )
+from .profiles import GatewayProfileManagementError, GatewayProfileManager
 from .runtime import GatewayRequestContext, GatewayRuntime
 
 _PROFILE_HEADER_NAMES = ("x-mcp-profile", "x-mcp-profile-id")
@@ -589,48 +590,53 @@ class _GatewayAdminRouteRateLimiter:
         self.max_requests = max(1, int(max_requests))
         self.window_seconds = max(1.0, float(window_seconds))
         self.max_keys = max(1, int(max_keys))
-        self._hits_by_key: dict[str, deque[float]] = {}
+        self._hits_by_key: dict[str, tuple[int, deque[float]]] = {}
+        # One entry per key. Its time is a lower bound until the key reaches
+        # the front. The serial preserves insertion order for equal timestamps.
+        self._oldest: list[tuple[float, int, str]] = []
+        self._serial = 0
         self._lock = asyncio.Lock()
 
     async def allow(self, key: str) -> bool:
         """Return whether one request is within this limiter's window."""
-
-        now = time.monotonic()
-        cutoff = now - self.window_seconds
         async with self._lock:
-            self._prune_locked(cutoff)
-            hits = self._hits_by_key.setdefault(key, deque())
+            now = time.monotonic()
+            cutoff = now - self.window_seconds
+            need_space = key not in self._hits_by_key and len(self._hits_by_key) == self.max_keys
+            self._prune_locked(cutoff, need_space=need_space)
+            bucket = self._hits_by_key.get(key)
+            hits: deque[float] = bucket[1] if bucket else deque()
             while hits and hits[0] <= cutoff:
                 hits.popleft()
             if len(hits) >= self.max_requests:
                 return False
+            if not hits:
+                self._serial += 1
+                self._hits_by_key[key] = (self._serial, hits)
+                if bucket is None:
+                    heapq.heappush(self._oldest, (now, self._serial, key))
             hits.append(now)
-            if len(self._hits_by_key) > self.max_keys:
-                self._prune_oldest_key_locked()
             return True
 
-    def _prune_locked(self, cutoff: float) -> None:
-        empty_keys: list[str] = []
-        for key, hits in self._hits_by_key.items():
+    def _prune_locked(self, cutoff: float, *, need_space: bool) -> None:
+        """Refresh one expired head, or find the exact eviction victim at capacity."""
+        while self._oldest:
+            oldest, _, key = self._oldest[0]
+            if oldest > cutoff:
+                if need_space:
+                    heapq.heappop(self._oldest)
+                    del self._hits_by_key[key]
+                return
+            serial, hits = self._hits_by_key[key]
             while hits and hits[0] <= cutoff:
                 hits.popleft()
             if not hits:
-                empty_keys.append(key)
-        for key in empty_keys:
-            del self._hits_by_key[key]
-
-    def _prune_oldest_key_locked(self) -> None:
-        oldest_key: str | None = None
-        oldest_hit: float | None = None
-        for key, hits in self._hits_by_key.items():
-            if not hits:
-                oldest_key = key
-                break
-            if oldest_hit is None or hits[0] < oldest_hit:
-                oldest_key = key
-                oldest_hit = hits[0]
-        if oldest_key is not None:
-            del self._hits_by_key[oldest_key]
+                heapq.heappop(self._oldest)
+                del self._hits_by_key[key]
+                return
+            heapq.heapreplace(self._oldest, (hits[0], serial, key))
+            if not need_space:
+                return
 
 
 async def _parse_json_body(request: Request) -> Any:
