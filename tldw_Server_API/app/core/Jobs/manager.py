@@ -840,77 +840,45 @@ class JobManager:
         tx = getattr(conn, "transaction", None)
         return tx() if callable(tx) else conn
 
-    def _pg_cursor(self, conn):
-        from psycopg.rows import dict_row  # type: ignore
+    def _pg_cursor(self, conn: Any) -> Any:
+        """Install the entire Jobs scope before handing out a cursor."""
+        from psycopg import ProgrammingError, sql
+        from psycopg.pq import TransactionStatus
+        from psycopg.rows import dict_row
 
-        cur = conn.cursor(row_factory=dict_row)
+        in_transaction = getattr(getattr(conn, "info", None), "transaction_status", None) == TransactionStatus.INTRANS
+        if not in_transaction and getattr(conn, "autocommit", False) is True:
+            raise ProgrammingError("Jobs cursor setup requires a transaction")
 
-        def _is_serialization_failure(exc: Exception) -> bool:
-            try:
-                from psycopg import errors as pg_errors  # type: ignore
-            except _JOB_NONCRITICAL_EXCEPTIONS:
-                return False
-            return isinstance(exc, pg_errors.SerializationFailure)
+        # Nest a savepoint only inside a caller's transaction. On an idle
+        # connection, SET LOCAL starts the implicit transaction and must not
+        # commit it before the Jobs query.
+        guard = conn.transaction() if in_transaction else contextlib.nullcontext()
+        with guard, conn.cursor(row_factory=dict_row) as cur:
+            role = os.getenv("JOBS_PG_RLS_ROLE", "").strip()
+            if role:
+                cur.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(role)))
 
-        # Apply per-transaction RLS via SET LOCAL to avoid cross-request leakage
-        role = str(os.getenv("JOBS_PG_RLS_ROLE", "")).strip()
-        if role:
-            try:
-                import re as _re
-
-                if _re.match(r"^[A-Za-z0-9_]+$", role):
-                    cur.execute(f"SET ROLE {role}")
-            except _JOB_NONCRITICAL_EXCEPTIONS as exc:
-                if _is_serialization_failure(exc):
-                    raise
-                with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                    conn.rollback()
-        try:
-            from psycopg import sql as _sql  # type: ignore
-
-            def _set_local(name: str, value: str | None) -> None:
-                """Bind a tenant GUC for this transaction only.
-
-                SET LOCAL dies with the transaction, so a value cannot ride a
-                pooled connection into the next request. An absent value is
-                written as the empty string rather than RESET: the policies
-                NULLIF it and fail closed, so "unset" now means "no rows".
-                """
+            # Write even absent settings to replace a preceding cursor's scope.
+            # The policies NULLIF the empty owner, denying owner-scoped reads.
+            for name, value in (
+                ("app.is_admin", "true" if self._RLS_IS_ADMIN.get() else "false"),
+                ("app.domain_allowlist", self._RLS_DOMAIN_ALLOWLIST.get()),
+                ("app.owner_user_id", self._RLS_OWNER_USER_ID.get()),
+            ):
                 cur.execute(
-                    _sql.SQL("SET LOCAL {} = {}").format(
-                        _sql.SQL(name),
-                        _sql.Literal("" if value is None else str(value)),
+                    sql.SQL("SET LOCAL {} = {}").format(
+                        sql.SQL(name), sql.Literal("" if value is None else str(value))
                     )
                 )
-
-            is_admin = bool(JobManager._RLS_IS_ADMIN.get())
-            _set_local("app.is_admin", "true" if is_admin else "false")
-            _set_local("app.domain_allowlist", JobManager._RLS_DOMAIN_ALLOWLIST.get())
-            _set_local("app.owner_user_id", JobManager._RLS_OWNER_USER_ID.get())
-            if JobManager._is_truthy(os.getenv("JOBS_PG_RLS_DEBUG", "")):
-                try:
-                    cur.execute(
-                        "SELECT "
-                        "current_setting('app.is_admin', true) AS is_admin, "
-                        "current_setting('app.domain_allowlist', true) AS domain_allowlist, "
-                        "current_setting('app.owner_user_id', true) AS owner_user_id"
-                    )
-                    row = cur.fetchone()
-                    print(f"[jobs-rls-debug] settings={row}")
-                except _JOB_NONCRITICAL_EXCEPTIONS:
-                    pass
-        except _JOB_NONCRITICAL_EXCEPTIONS as exc:
-            if _is_serialization_failure(exc):
-                raise
-            # Non-fatal: continue without RLS context if GUCs unavailable.
-            # Some Postgres installations reject unknown GUCs (custom parameters).
-            # If any SET LOCAL fails, the transaction enters an aborted state.
-            # Roll back to clear the error so subsequent statements can proceed.
-            # Safe to continue because the owner predicate is fail-closed: an
-            # unset app.owner_user_id yields no rows rather than every row.
-            with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                conn.rollback()
-        return cur
+            if self._is_truthy(os.getenv("JOBS_PG_RLS_DEBUG", "")):
+                cur.execute(
+                    "SELECT current_setting('app.is_admin') AS is_admin, "
+                    "current_setting('app.domain_allowlist') <> '' AS domain_set, "
+                    "current_setting('app.owner_user_id') <> '' AS owner_set"
+                )
+                logger.debug("Jobs RLS settings {}", cur.fetchone())
+        return conn.cursor(row_factory=dict_row)
 
     @staticmethod
     def _normalize_notes_semantic_health_sweep_row(row: Any) -> dict[str, Any]:
@@ -9885,7 +9853,7 @@ class JobManager:
 
         placeholder = "%s" if self.backend == "postgres" else "?"
         query = (
-            f"SELECT * FROM jobs{where_clause} "
+            f"SELECT * FROM jobs{where_clause} "  # nosec B608 -- fixed prune predicates and placeholders, values are bound
             f"AND domain={placeholder} AND queue={placeholder} "
             f"AND job_type={placeholder} AND status IN "
             "('completed','failed','cancelled','quarantined') ORDER BY id"
