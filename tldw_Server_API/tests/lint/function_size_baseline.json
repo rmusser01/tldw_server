@@ -284,10 +284,10 @@
     "params": 1,
     "reason": "moved from tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase.ensure_schema (TASK-15721.1345)"
   },
-  "tldw_Server_API.app.core.DB_Management.Connectors_DB:ensure_connectors_tables": {
-    "lines": 345,
+  "tldw_Server_API.app.core.DB_Management.Connectors_DB:_install_version_one": {
+    "lines": 328,
     "params": 2,
-    "reason": null
+    "reason": "moved from tldw_Server_API.app.core.DB_Management.Connectors_DB:ensure_connectors_tables (#5030)"
   },
   "tldw_Server_API.app.core.DB_Management.Guardian_DB:GuardianDB._ensure_schema": {
     "lines": 330,
