@@ -1659,6 +1659,7 @@ jobs:
           - name: llm-adapters-unit
             paths: >-
               tldw_Server_API/tests/LLM_Adapters/unit
+              tldw_Server_API/tests/LLM_Adapters/test_local_provider_options.py
               tldw_Server_API/tests/LLM_Adapters/benchmarks
           - name: llm-adapters-chat-endpoint
             paths: >-
@@ -3464,6 +3465,7 @@ jobs:
           - name: llm-adapters-unit
             paths: >-
               tldw_Server_API/tests/LLM_Adapters/unit
+              tldw_Server_API/tests/LLM_Adapters/test_local_provider_options.py
               tldw_Server_API/tests/LLM_Adapters/benchmarks
           - name: llm-adapters-chat-endpoint
             paths: >-
@@ -5008,6 +5010,7 @@ jobs:
           - name: llm-adapters-unit
             paths: >-
               tldw_Server_API/tests/LLM_Adapters/unit
+              tldw_Server_API/tests/LLM_Adapters/test_local_provider_options.py
               tldw_Server_API/tests/LLM_Adapters/benchmarks
           - name: llm-adapters-chat-endpoint
             paths: >-

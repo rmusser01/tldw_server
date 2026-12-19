@@ -120,8 +120,6 @@ PRIVATE_COERCER_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/core/Jobs/queue_stats.py": 1,
     "tldw_Server_API/app/core/Jobs/settings.py": 2,
     "tldw_Server_API/app/core/LLM_Calls/cache_intents.py": 1,
-    "tldw_Server_API/app/core/LLM_Calls/extra_body_compat_catalog.py": 1,
-    "tldw_Server_API/app/core/LLM_Calls/llamacpp_request_extensions.py": 1,
     "tldw_Server_API/app/core/LLM_Calls/local_cache_diagnostics.py": 1,
     "tldw_Server_API/app/core/LLM_Calls/provider_readiness.py": 1,
     "tldw_Server_API/app/core/LLM_Calls/routing/candidate_pool.py": 1,
