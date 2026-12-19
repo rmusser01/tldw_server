@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
@@ -19,7 +20,8 @@ from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeam
 from tldw_Server_API.app.core.Provider_Credentials.repos.user_provider_secrets_repo import (
     AuthnzUserProviderSecretsRepo,
 )
-from tldw_Server_API.app.core.UserProfiles.limits_precedence import most_generous_values
+from tldw_Server_API.app.core.Usage.quota_resolver import profile_quota_summary
+from tldw_Server_API.app.core.UserProfiles.limits_precedence import effective_limits, most_generous_values
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import (
     OrgProfileOverridesRepo,
     TeamProfileOverridesRepo,
@@ -77,6 +79,21 @@ _PROFILE_NONCRITICAL_EXCEPTIONS = (
     UserNotFoundError,
     ValueError,
 )
+
+
+@dataclass
+class _OverrideLayers:
+    """One response's rows, including partial group reads and a failed user read."""
+
+    user: list[dict[str, Any]] = field(default_factory=list)
+    orgs: list[dict[str, Any]] = field(default_factory=list)
+    teams: list[dict[str, Any]] = field(default_factory=list)
+    user_error: Exception | None = None
+    complete: bool = False
+
+    def quota_limits(self) -> dict[str, int | float]:
+        """A failed cold quota lookup is unlimited, never a partial set of limits."""
+        return effective_limits(self.user, self.teams, self.orgs) if self.complete else {}
 
 
 class UserProfileService:
@@ -347,9 +364,10 @@ class UserProfileService:
         except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Lockout lookup failed for user {}: {}", identity.get("id"), exc)
 
-    async def _build_memberships(self, user_id: int) -> dict[str, Any]:
-        orgs = await self._orgs_repo.list_org_memberships_for_user(user_id)
-        teams = await self._orgs_repo.list_memberships_for_user(user_id)
+    async def _build_memberships(
+        self, orgs: list[dict[str, Any]], teams: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Display all memberships, including those ineligible for overrides."""
         org_ids = [
             int(row["org_id"])
             for row in orgs
@@ -383,7 +401,7 @@ class UserProfileService:
         if not org_ids:
             return summaries
         try:
-            from tldw_Server_API.app.core.External_Sources.connectors_service import get_policy
+            from tldw_Server_API.app.core.External_Sources.connectors_service import get_policies
             from tldw_Server_API.app.core.External_Sources.policy import (
                 get_default_policy_from_env,
             )
@@ -391,10 +409,14 @@ class UserProfileService:
             logger.debug("Org policy helpers unavailable: {}", exc)
             return summaries
 
-        async def _load_with_conn(conn) -> None:
-            for org_id in sorted(set(org_ids)):
+        async def _load_with_conn(conn: Any) -> None:
+            ids = sorted(set(org_ids))
+            policies = await get_policies(conn, ids)
+            for org_id in ids:
                 try:
-                    policy = await get_policy(conn, int(org_id))
+                    policy = policies.get(org_id, {})
+                    if policy is None:
+                        continue
                     source = "db" if policy else "env_default"
                     if not policy:
                         policy = get_default_policy_from_env(int(org_id))
@@ -416,27 +438,68 @@ class UserProfileService:
             logger.debug("Org policy summary connection failure: {}", exc)
         return summaries
 
-    async def _get_membership_ids(self, user_id: int) -> tuple[list[int], list[int]]:
-        orgs = await self._orgs_repo.list_org_memberships_for_user(user_id)
-        teams = await self._orgs_repo.list_active_team_memberships_for_user(user_id)
-        org_ids = sorted(
+    @staticmethod
+    def _active_org_ids(orgs: list[dict[str, Any]]) -> list[int]:
+        """Match the active status predicate used by the quota resolver."""
+        return sorted(
             {
                 int(row["org_id"])
                 for row in orgs
-                if row.get("org_id") is not None
-                and row.get("status") in (None, "active")
+                if row.get("org_id") is not None and row.get("status") in (None, "active")
             }
         )
-        team_ids = sorted(
-            {
-                int(row["team_id"])
-                for row in teams
-                if row.get("team_id") is not None
-            }
-        )
-        return org_ids, team_ids
 
-    async def _build_quotas(self, user: dict[str, Any]) -> dict[str, Any]:
+    async def _get_membership_ids(self, user_id: int) -> tuple[list[int], list[int]]:
+        """Read active memberships when the display section is not requested."""
+        orgs = await self._orgs_repo.list_org_memberships_for_user(user_id)
+        teams = await self._orgs_repo.list_active_team_memberships_for_user(user_id)
+        return self._active_org_ids(orgs), sorted(
+            {int(row["team_id"]) for row in teams if row.get("team_id") is not None}
+        )
+
+    async def _load_overrides(
+        self,
+        user_id: int,
+        membership_ids: tuple[list[int], list[int]] | None = None,
+        *,
+        memberships_requested: bool = False,
+    ) -> _OverrideLayers:
+        """Read each required family once, preserving successful earlier layers."""
+        layers = _OverrideLayers()
+        try:
+            repo = UserProfileOverridesRepo(self._db_pool)
+            await repo.ensure_tables()
+            layers.user = await repo.list_overrides_for_user(user_id)
+        except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
+            layers.user_error = exc
+            return layers
+
+        # A failed display read must not retry or supply partial limits to quotas.
+        if memberships_requested and membership_ids is None:
+            return layers
+        try:
+            org_ids, team_ids = membership_ids or await self._get_membership_ids(user_id)
+            if org_ids:
+                org_repo = OrgProfileOverridesRepo(self._db_pool)
+                await org_repo.ensure_tables()
+                layers.orgs = await org_repo.list_overrides_for_orgs(org_ids)
+            if team_ids:
+                team_repo = TeamProfileOverridesRepo(self._db_pool)
+                await team_repo.ensure_tables()
+                layers.teams = await team_repo.list_overrides_for_teams(team_ids)
+            layers.complete = True
+        except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
+            logger.debug("Org/team overrides unavailable for user {}: {}", user_id, type(exc).__name__)
+        return layers
+
+    async def _build_quotas(
+        self,
+        user: dict[str, Any],
+        *,
+        load_effective: Callable[[], Awaitable[dict[str, Any]]] | None = None,
+        include_sources: bool = False,
+    ) -> dict[str, Any]:
+        """Assemble quota blocks independently, sharing profile config when available."""
         user_id = int(user.get("id"))
         from tldw_Server_API.app.services.storage_quota_service import (
             get_storage_service,
@@ -531,11 +594,14 @@ class UserProfileService:
             logger.debug("Evaluations quotas unavailable for user {}: {}", user_id, exc)
 
         try:
-            effective = await self._build_effective_config(
-                user_id,
-                include_sources=False,
-                mask_secrets=True,
-            )
+            if load_effective is None:
+                effective = await self._build_effective_config(
+                    user_id, include_sources=False, mask_secrets=True
+                )
+            else:
+                effective = await load_effective()
+                if include_sources:
+                    effective = {key: entry["value"] for key, entry in effective.items()}
             quotas["prompt_studio"] = {
                 "limits": {
                     "max_concurrent_jobs": effective.get("limits.prompt_studio_max_concurrent_jobs"),
@@ -579,6 +645,7 @@ class UserProfileService:
         *,
         include_sources: bool,
         mask_secrets: bool,
+        layers: _OverrideLayers | None = None,
     ) -> dict[str, Any]:
         catalog = load_user_profile_catalog()
         catalog_map = self._catalog_entry_map(catalog)
@@ -587,31 +654,15 @@ class UserProfileService:
             for entry in catalog.entries
             if not str(entry.key).startswith(("identity.", "memberships."))
         ]
-        repo = UserProfileOverridesRepo(self._db_pool)
-        await repo.ensure_tables()
-        rows = await repo.list_overrides_for_user(user_id)
+        layers = layers or await self._load_overrides(user_id)
+        if layers.user_error is not None:
+            raise layers.user_error
         overrides = {
             str(row["key"]): row.get("value")
-            for row in rows
+            for row in layers.user
             if row.get("value") is not None
         }
-
-        org_rows: list[dict[str, Any]] = []
-        team_rows: list[dict[str, Any]] = []
-        try:
-            org_ids, team_ids = await self._get_membership_ids(user_id)
-            if org_ids:
-                org_repo = OrgProfileOverridesRepo(self._db_pool)
-                await org_repo.ensure_tables()
-                org_rows = await org_repo.list_overrides_for_orgs(org_ids)
-            if team_ids:
-                team_repo = TeamProfileOverridesRepo(self._db_pool)
-                await team_repo.ensure_tables()
-                team_rows = await team_repo.list_overrides_for_teams(team_ids)
-        except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("Org/team overrides unavailable for user {}: {}", user_id, exc)
-
-        inherited = self.resolve_group_config(org_rows, team_rows)
+        inherited = self.resolve_group_config(layers.orgs, layers.teams)
 
         effective: dict[str, Any] = {}
         for entry in entries:
@@ -658,60 +709,35 @@ class UserProfileService:
         user_id: int,
         *,
         mask_secrets: bool,
+        layers: _OverrideLayers | None = None,
     ) -> dict[str, Any]:
         catalog = load_user_profile_catalog()
         catalog_map = self._catalog_entry_map(catalog)
         raw: dict[str, Any] = {"user": [], "orgs": [], "teams": []}
 
-        repo = UserProfileOverridesRepo(self._db_pool)
-        await repo.ensure_tables()
-        user_rows = await repo.list_overrides_for_user(user_id)
-        for row in user_rows:
+        layers = layers or await self._load_overrides(user_id)
+        if layers.user_error is not None:
+            raise layers.user_error
+        for row in layers.user:
             key = str(row.get("key") or "")
-            if not key:
-                continue
-            raw["user"].append(self._build_raw_entry(row, key, catalog_map, mask_secrets=mask_secrets))
+            if key:
+                raw["user"].append(self._build_raw_entry(row, key, catalog_map, mask_secrets=mask_secrets))
 
         try:
-            org_ids, team_ids = await self._get_membership_ids(user_id)
-            if org_ids:
-                org_repo = OrgProfileOverridesRepo(self._db_pool)
-                await org_repo.ensure_tables()
-                org_rows = await org_repo.list_overrides_for_orgs(org_ids)
-                for row in org_rows:
+            for scope, rows, id_field in (
+                ("orgs", layers.orgs, "org_id"),
+                ("teams", layers.teams, "team_id"),
+            ):
+                for row in rows:
                     key = str(row.get("key") or "")
                     if not key:
                         continue
-                    org_id = row.get("org_id")
-                    raw["orgs"].append(
-                        self._build_raw_entry(
-                            row,
-                            key,
-                            catalog_map,
-                            mask_secrets=mask_secrets,
-                            org_id=int(org_id) if org_id is not None else None,
-                        )
-                    )
-            if team_ids:
-                team_repo = TeamProfileOverridesRepo(self._db_pool)
-                await team_repo.ensure_tables()
-                team_rows = await team_repo.list_overrides_for_teams(team_ids)
-                for row in team_rows:
-                    key = str(row.get("key") or "")
-                    if not key:
-                        continue
-                    team_id = row.get("team_id")
-                    raw["teams"].append(
-                        self._build_raw_entry(
-                            row,
-                            key,
-                            catalog_map,
-                            mask_secrets=mask_secrets,
-                            team_id=int(team_id) if team_id is not None else None,
-                        )
-                    )
+                    entry = self._build_raw_entry(row, key, catalog_map, mask_secrets=mask_secrets)
+                    if row.get(id_field) is not None:
+                        entry[id_field] = int(row[id_field])
+                    raw[scope].append(entry)
         except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("Raw override load failed for user {}: {}", user_id, exc)
+            logger.debug("Raw override load failed for user {}: {}", user_id, type(exc).__name__)
 
         return raw
 
@@ -722,8 +748,6 @@ class UserProfileService:
         catalog_map: dict[str, Any],
         *,
         mask_secrets: bool,
-        org_id: int | None = None,
-        team_id: int | None = None,
     ) -> dict[str, Any]:
         masked_value, masked, hint = self._mask_value(
             key,
@@ -741,10 +765,6 @@ class UserProfileService:
             entry["masked"] = True
         if hint:
             entry["hint"] = hint
-        if org_id is not None:
-            entry["org_id"] = org_id
-        if team_id is not None:
-            entry["team_id"] = team_id
         return entry
 
     @staticmethod
@@ -909,10 +929,26 @@ class UserProfileService:
                     labels={"scope": scope_label, "section": "identity"},
                 )
 
+        user_id = int(user["id"])
+        membership_ids: tuple[list[int], list[int]] | None = None
+        needs_layers = include_raw or bool(requested & {"quotas", "preferences", "effective_config"})
         if "memberships" in requested:
             section_start = time.perf_counter()
             try:
-                response["memberships"] = await self._build_memberships(int(user["id"]))
+                orgs = await self._orgs_repo.list_org_memberships_for_user(user_id)
+                teams = await self._orgs_repo.list_memberships_for_user(user_id, include_profile_status=needs_layers)
+                if needs_layers:
+                    org_ids = self._active_org_ids(orgs)
+                    active_orgs = set(org_ids)
+                    team_ids = sorted(
+                        {
+                            int(row["team_id"])
+                            for row in teams
+                            if row.get("override_eligible") and row.get("org_id") in active_orgs
+                        }
+                    )
+                    membership_ids = (org_ids, team_ids)
+                response["memberships"] = await self._build_memberships(orgs, teams)
             except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
                 logger.error("Failed to build memberships section: {}", exc)
                 section_errors["memberships"] = "failed_to_build"
@@ -929,10 +965,39 @@ class UserProfileService:
                     labels={"scope": scope_label, "section": "memberships"},
                 )
 
+        layers = _OverrideLayers()
+        if needs_layers:
+            layers = await self._load_overrides(
+                user_id, membership_ids, memberships_requested="memberships" in requested
+            )
+        effective_cache: dict[str, Any] | None = None
+        effective_error: Exception | None = None
+
+        async def _get_effective_config() -> dict[str, Any]:
+            nonlocal effective_cache, effective_error
+            if effective_cache is not None:
+                return effective_cache
+            if effective_error is not None:
+                raise effective_error
+            try:
+                effective_cache = await self._build_effective_config(
+                    user_id,
+                    layers=layers,
+                    include_sources=include_sources,
+                    mask_secrets=mask_secrets,
+                )
+                return effective_cache
+            except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
+                effective_error = exc
+                raise
+
         if "quotas" in requested:
             section_start = time.perf_counter()
             try:
-                response["quotas"] = await self._build_quotas(user)
+                with profile_quota_summary(user_id, layers.quota_limits()):
+                    response["quotas"] = await self._build_quotas(
+                        user, load_effective=_get_effective_config, include_sources=include_sources
+                    )
             except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
                 logger.error("Failed to build quotas section: {}", exc)
                 section_errors["quotas"] = "failed_to_build"
@@ -948,26 +1013,6 @@ class UserProfileService:
                     (time.perf_counter() - section_start) * 1000.0,
                     labels={"scope": scope_label, "section": "quotas"},
                 )
-
-        effective_cache: dict[str, Any] | None = None
-        effective_error: Exception | None = None
-
-        async def _get_effective_config() -> dict[str, Any]:
-            nonlocal effective_cache, effective_error
-            if effective_cache is not None:
-                return effective_cache
-            if effective_error is not None:
-                raise effective_error
-            try:
-                effective_cache = await self._build_effective_config(
-                    int(user["id"]),
-                    include_sources=include_sources,
-                    mask_secrets=mask_secrets,
-                )
-                return effective_cache
-            except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
-                effective_error = exc
-                raise
 
         if "preferences" in requested:
             section_start = time.perf_counter()
@@ -1036,7 +1081,8 @@ class UserProfileService:
         if include_raw:
             try:
                 response["raw_overrides"] = await self._build_raw_overrides(
-                    int(user["id"]),
+                    user_id,
+                    layers=layers,
                     mask_secrets=mask_secrets,
                 )
             except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
