@@ -49,7 +49,13 @@ def test_postgres_idempotency_filters_with_iso_and_z(monkeypatch):
     from_iso = _z(datetime.fromtimestamp(base, tz=timezone.utc) - timedelta(seconds=10))
     to_iso = _z(datetime.fromtimestamp(base, tz=timezone.utc) + timedelta(seconds=10))
 
-    # Window should include only the first (k1)
+    # Neither record falls in the ten seconds on either side of base.
+    assert st.list_idempotency(
+        endpoint="pgtest/sessions", created_at_from=from_iso, created_at_to=to_iso
+    ) == []
+
+    # Include the first record at base - 60s while excluding the second.
+    from_iso = _z(datetime.fromtimestamp(base, tz=timezone.utc) - timedelta(seconds=120))
     items = st.list_idempotency(endpoint="pgtest/sessions", created_at_from=from_iso, created_at_to=to_iso, limit=10, offset=0)
     keys = [it.get("key") for it in items]
     assert "pgtest-k1" in keys and "pgtest-k2" not in keys
