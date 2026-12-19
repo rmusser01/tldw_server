@@ -20,6 +20,24 @@ const LEGACY_DEFAULT_SELECTION = [
   "document-workspace"
 ]
 
+const PREVIOUS_DEFAULT_SELECTION = [
+  "quick-ingest",
+  "chat",
+  "chat-workspace",
+  "prompts",
+  "characters",
+  "deep-research",
+  "world-books",
+  "knowledge-qa",
+  "media",
+  "watchlists",
+  "document-workspace",
+  "flashcards",
+  "moderation-review",
+  "tts-playground",
+  "stt-playground"
+]
+
 describe("sidebar shortcut defaults", () => {
   const REQUESTED_DEFAULT_SELECTION = [
     "quick-ingest",
@@ -60,26 +78,29 @@ describe("sidebar shortcut defaults", () => {
   it("migrates the previous full default selection to the requested sidepanel order", () => {
     const normalized = normalizeSettingValue(
       SIDEBAR_SHORTCUT_SELECTION_SETTING,
-      [
-        "quick-ingest",
-        "chat",
-        "chat-workspace",
-        "prompts",
-        "characters",
-        "deep-research",
-        "world-books",
-        "knowledge-qa",
-        "media",
-        "watchlists",
-        "document-workspace",
-        "flashcards",
-        "moderation-review",
-        "tts-playground",
-        "stt-playground"
-      ]
+      PREVIOUS_DEFAULT_SELECTION
     )
 
     expect(normalized).toEqual(REQUESTED_DEFAULT_SELECTION)
+  })
+
+  it("keeps the prior list customized by removing the redundant Chat shortcut", () => {
+    const custom = PREVIOUS_DEFAULT_SELECTION.filter((id) => id !== "chat-workspace")
+    expect(normalizeSettingValue(SIDEBAR_SHORTCUT_SELECTION_SETTING, custom)).toEqual(custom)
+  })
+
+  it("preserves a reordered selection when merging the two Chat aliases", () => {
+    const custom = [
+      "chat-workspace",
+      "quick-ingest",
+      "chat",
+      ...PREVIOUS_DEFAULT_SELECTION.slice(3)
+    ]
+    expect(normalizeSettingValue(SIDEBAR_SHORTCUT_SELECTION_SETTING, custom)).toEqual([
+      "chat",
+      "quick-ingest",
+      ...PREVIOUS_DEFAULT_SELECTION.slice(3)
+    ])
   })
 
   it("maps stored moderation playground shortcuts to content rules", () => {
