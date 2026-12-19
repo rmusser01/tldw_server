@@ -171,6 +171,17 @@ def provide_content_jobs_worker_specs(
             enabled=route_enabled_predicate("AUDIO_JOBS_WORKER_ENABLED", "audio-jobs"),
         ),
         stop_event_worker_spec(
+            name="telegram_ask_jobs_task",
+            worker_service=_run_telegram_ask_jobs_worker_service,
+            category="jobs",
+            phase=ShutdownPhase.JOB_POLLER_QUIESCE,
+            enabled=partial(
+                _inprocess_content_worker_enabled,
+                flag_key="TELEGRAM_ASK_JOBS_WORKER_ENABLED",
+                route_key="telegram",
+            ),
+        ),
+        stop_event_worker_spec(
             name="tts_jobs_task",
             worker_service=_run_tts_jobs_worker_service,
             category="jobs",
@@ -1164,6 +1175,12 @@ def _run_audio_jobs_worker_service(stop_event: Any) -> Any:
     )
 
     return _run_audio_jobs_worker(stop_event)
+
+
+def _run_telegram_ask_jobs_worker_service(stop_event: Any) -> Any:
+    from tldw_Server_API.app.services.telegram_ask_worker import run_telegram_ask_worker
+
+    return run_telegram_ask_worker(stop_event)
 
 
 def _run_tts_jobs_worker_service(stop_event: Any) -> Any:

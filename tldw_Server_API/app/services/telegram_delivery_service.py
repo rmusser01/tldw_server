@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from tldw_Server_API.app.core.http_client import fetch
+from tldw_Server_API.app.core.http_client import RetryPolicy, fetch
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 
 _TELEGRAM_DELIVERY_NAMESPACE = uuid.UUID("8c8d4c1f-c899-4d13-819b-8178818ed020")
@@ -26,7 +26,7 @@ def _build_send_message_url(bot_token: str) -> str:
     return f"https://api.telegram.org/bot{bot_token}/sendMessage"
 
 
-def _build_delivery_correlation_id(
+def build_delivery_correlation_id(
     *,
     request_id: str,
     chat_id: int,
@@ -34,6 +34,7 @@ def _build_delivery_correlation_id(
     message_thread_id: int | None = None,
     reply_to_message_id: int | None = None,
 ) -> str:
+    """Identify one reply across retries before calling the transport."""
     material = json.dumps(
         {
             "request_id": request_id,
@@ -99,7 +100,7 @@ class TelegramDeliveryService:
         attempt: int = 1,
         timeout: float = 10.0,
     ) -> dict[str, Any]:
-        correlation_id = _build_delivery_correlation_id(
+        correlation_id = build_delivery_correlation_id(
             request_id=request_id,
             chat_id=chat_id,
             text=text,
@@ -137,9 +138,12 @@ class TelegramDeliveryService:
                 url=_build_send_message_url(bot_token),
                 json=payload,
                 timeout=timeout,
+                retry=RetryPolicy(attempts=1),
+                allow_redirects=False,
+                sensitive_observability=True,
             )
         except Exception as exc:
-            delivery_record["error"] = str(exc)
+            delivery_record["error"] = type(exc).__name__
             return delivery_record
 
         status_code = _coerce_int(getattr(response, "status_code", None))
@@ -152,6 +156,12 @@ class TelegramDeliveryService:
         delivery_record["status_code"] = status_code
         delivery_record["response_body"] = response_body
         delivery_record["telegram_message_id"] = telegram_message_id
-        if status_code is not None and 200 <= status_code < 300:
+        if (
+            status_code is not None
+            and 200 <= status_code < 300
+            and response_body is not None
+            and response_body.get("ok") is True
+            and telegram_message_id is not None
+        ):
             delivery_record["status"] = "sent"
         return delivery_record

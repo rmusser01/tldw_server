@@ -40,7 +40,7 @@ Per-surface keys
 - Implicit default: about 32 `analyze()` calls in 15 modules (reading summaries, watchlist outputs, the ingestion libraries, contextual embedding, the RAG rerank fallback) name no surface of their own and run as `media.summarization`, so `surface.media.summarization = false` turns moderation off for all of them. More precise surfaces for them are a follow-up.
 - Backstop: a call that names no surface is moderated as `unclassified` under the default policy, with one warning (`unsurfaced LLM call provider=...`) per provider per process. `surface.unclassified = false` narrows it like any other id. A new call site should name its surface; a lint fails the build when a gateway call site does not.
 - Moderated surfaces:
-  - chat: `chat.completions.router`, `chat.prompt_improvement`, `chat.document_generation`, `chat.macros`, `chat.dialogue_workflows`, `sharing.workspace_chat`
+  - chat: `chat.completions.router`, `chat.prompt_improvement`, `chat.document_generation`, `chat.macros`, `chat.dialogue_workflows`, `sharing.workspace_chat`, `telegram.ask`
   - messages and character: `messages`, `character.completion`, `character.roleplay_resume`, `character.router`, `character.memory_extraction`
   - voice: `voice.speech_chat`, `voice.chat_stream`, `voice.realtime`, `voice.assistant`
   - workflows, RAG and research: `workflows.step`, `rag.generation`, `rag.auxiliary`, `research`
