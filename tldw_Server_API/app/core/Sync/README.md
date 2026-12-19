@@ -51,6 +51,11 @@ Core implementation:
 - Restore manifests are metadata-only and must not include payload ciphertext,
   wrapped key blobs, or private plaintext.
 - Conflict records remain visible until the client resolves or dismisses them.
+- Resumable uploads accept one verified chunk per upload ID and index. Equal
+  retries return the same receipt. Conflicting content returns HTTP 409.
+  The session's missing indexes determine which bytes still need uploading.
+  If a commit fails after file publication, the next accepted write can
+  reclaim that unrecorded slot. Cancellation and expiry cleanup also remove it.
 
 ### Restore Flow
 
