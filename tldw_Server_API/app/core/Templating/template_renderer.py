@@ -18,6 +18,7 @@ from jinja2.sandbox import SandboxedEnvironment
 from loguru import logger
 
 from tldw_Server_API.app.core.Metrics import increment_counter, observe_histogram
+from tldw_Server_API.app.core.Templating.expression_checks import expression_violations, parse_expression
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.testing import is_truthy
 
@@ -255,25 +256,6 @@ class _RandomFacade:
 # -----------------------------
 
 
-_DISALLOWED_NODE_TYPES = (
-    nodes.For,
-    nodes.If,
-    nodes.Macro,
-    nodes.Block,
-    nodes.Import,
-    nodes.FromImport,
-    nodes.Include,
-    nodes.Assign,
-    nodes.AssignBlock,
-    nodes.CallBlock,
-    nodes.FilterBlock,
-    nodes.Extends,
-    nodes.With,
-    nodes.ScopedEvalContextModifier,
-    nodes.Mul,
-    nodes.Pow,
-)
-
 _ALLOWED_CALL_NAMES = {
     "choice",
     "iso_now",
@@ -285,10 +267,6 @@ _ALLOWED_CALL_NAMES = {
     "today",
     "upper",
     "user",
-}
-
-_ALLOWED_METHOD_CALLS_BY_ROOT = {
-    "match": frozenset({"end", "group", "groupdict", "groups", "start"}),
 }
 
 _COMPILED_TEMPLATE_CACHE: OrderedDict[str, Any] = OrderedDict()
@@ -330,41 +308,11 @@ def _clear_template_cache() -> None:
 
 def _validate_expression_only(template_src: str) -> nodes.Template:
     """Reject unsupported Jinja constructs before compiling the template."""
-    # Block statements/tags are intentionally unsupported for this feature.
-    if "{%" in template_src:
-        raise ValueError("Forbidden construct in template: BlockTag")
-
-    ast = _ENV.parse(template_src)
-
-    def _root_name(n: nodes.Node) -> str | None:
-        if isinstance(n, nodes.Name):
-            return n.name
-        if isinstance(n, nodes.Getattr):
-            return _root_name(n.node)
-        if isinstance(n, nodes.Getitem):
-            return _root_name(n.node)
-        return None
-
-    def _walk(n: nodes.Node) -> None:
-        if isinstance(n, _DISALLOWED_NODE_TYPES):
-            raise ValueError(f"Forbidden construct in template: {type(n).__name__}")
-        if isinstance(n, nodes.Call):
-            target = n.node
-            if isinstance(target, nodes.Name):
-                if target.name not in _ALLOWED_CALL_NAMES:
-                    raise ValueError(f"Forbidden callable in template: {target.name}")
-            elif isinstance(target, nodes.Getattr):
-                root = _root_name(target.node)
-                allowed_methods = _ALLOWED_METHOD_CALLS_BY_ROOT.get(str(root or ""))
-                if allowed_methods is None or target.attr not in allowed_methods:
-                    raise ValueError(f"Forbidden method call in template: {target.attr}")
-            else:
-                raise ValueError(f"Forbidden callable in template: {type(target).__name__}")
-        for child in n.iter_child_nodes():
-            _walk(child)
-
-    _walk(ast)
-    return ast
+    tree = parse_expression(template_src, _ENV)
+    for kind, name in expression_violations(tree, _ALLOWED_CALL_NAMES):
+        label = "callable" if kind == "function" else kind
+        raise ValueError(f"Forbidden {label} in template: {name}")
+    return tree
 
 
 # -----------------------------
