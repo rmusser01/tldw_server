@@ -12,11 +12,12 @@ import json
 import os
 import sqlite3
 import threading
+import weakref
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 from loguru import logger
@@ -39,6 +40,9 @@ from .backends.query_utils import (
     prepare_backend_statement,
 )
 from .sqlite_policy import configure_sqlite_connection
+
+if TYPE_CHECKING:
+    from .backends.postgresql_backend import PostgreSQLConnectionPool
 
 _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -571,6 +575,21 @@ _WORKFLOW_SUBMISSION_SCHEMA = """
 
 class WorkflowsDatabase:
     _CURRENT_SCHEMA_VERSION = 11
+    # A partial restore can leave a current marker without the tables it describes.
+    _REQUIRED_TABLES = frozenset(
+        {
+            "workflows",
+            "workflow_runs",
+            "workflow_step_runs",
+            "workflow_step_attempts",
+            "workflow_events",
+            "workflow_artifacts",
+            "workflow_research_waits",
+            "workflow_event_counters",
+            "workflow_webhook_dlq",
+            "workflow_submission_reservations",
+        }
+    )
     SUBMISSION_LEASE_SECONDS = 30
     """Workflow persistence adapter supporting SQLite and DatabaseBackend instances."""
 
@@ -610,28 +629,41 @@ class WorkflowsDatabase:
         self.db_path = str(db_path or DEFAULT_DB_PATH)
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         # Shared statement caches can return another thread's row (CPython #118172).
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, cached_statements=0)
+        primary = sqlite3.connect(self.db_path, check_same_thread=False, cached_statements=0)
+        self._conn = primary
+        self._sqlite_pool: list[sqlite3.Connection] = []
+        # Scheduled engines retain their adapter beyond the request. Close handles
+        # when its last owner releases it, even if sqlite3 still has reference cycles.
+        self._close_sqlite = weakref.finalize(self, self._close_handles, primary, self._sqlite_pool)
+        try:
+            self._configure_sqlite()
+        except BaseException:
+            self.close()
+            raise
+        logger.debug(f"Workflows DB initialized at {self.db_path}")
+
+    def _configure_sqlite(self) -> None:
         self._conn.row_factory = sqlite3.Row
         self._conn.create_function("workflow_utc", 1, _sqlite_workflow_utc, deterministic=True)
+        current = self._get_sqlite_schema_version()
         self._enable_wal()
-        self._create_schema()
+        if current < self._CURRENT_SCHEMA_VERSION:
+            self._create_schema()
         # Optional lightweight SQLite connection pool for high-churn operations
         try:
             pool_size = int(os.getenv("WORKFLOWS_SQLITE_POOL_SIZE", "0"))
         except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
             pool_size = 0
-        self._sqlite_pool: list[sqlite3.Connection] = []
         if pool_size and pool_size > 0:
             for _ in range(max(0, pool_size - 1)):
                 c = sqlite3.connect(self.db_path, check_same_thread=False, cached_statements=0)
+                self._sqlite_pool.append(c)
                 c.row_factory = sqlite3.Row
                 try:
                     configure_sqlite_connection(c)
                     c.execute("PRAGMA wal_autocheckpoint=1000;")
                 except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
                     pass
-                self._sqlite_pool.append(c)
-        logger.debug(f"Workflows DB initialized at {self.db_path}")
 
     # ------------------------------------------------------------------
     # Backend helpers
@@ -710,29 +742,20 @@ class WorkflowsDatabase:
     # Lifecycle helpers
     # ------------------------------------------------------------------
 
-    def close(self) -> None:
-        """Release database resources for both SQLite and backend modes."""
-        if self._using_backend():
-            if self.backend is not None:
-                try:
-                    pool = self.backend.get_pool()
-                except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:  # noqa: BLE001 - defensive
-                    return
-                if hasattr(pool, "close_all"):
-                    pool.close_all()
-            return
+    @staticmethod
+    def _close_handles(primary: sqlite3.Connection, pool: list[sqlite3.Connection]) -> None:
+        """Release all owned SQLite connections exactly once."""
+        for connection in pool:
+            with contextlib.suppress(sqlite3.Error):
+                connection.close()
+        pool.clear()
+        primary.close()
 
-        # Close pooled connections first
-        if hasattr(self, "_sqlite_pool") and self._sqlite_pool:
-            for c in self._sqlite_pool:
-                with contextlib.suppress(_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
-                    c.close()
-            self._sqlite_pool = []
-        if hasattr(self, "_conn") and self._conn is not None:
-            try:
-                self._conn.close()
-            finally:
-                self._conn = None
+    def close(self) -> None:
+        """Release owned SQLite handles. The injected PostgreSQL pool belongs to its caller."""
+        if not self._using_backend():
+            self._close_sqlite()
+            self._conn = None
 
     def close_connection(self) -> None:
         """Backward-compatible alias expected by older callers/tests."""
@@ -745,47 +768,87 @@ class WorkflowsDatabase:
         except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Failed to enable WAL on workflows DB: {e}")
 
+    @classmethod
+    def probe_schema(
+        cls, *, db_path: str | Path, backend: DatabaseBackend | None
+    ) -> dict[str, int | None]:
+        """Read readiness without creating an adapter, opening a writer or running migrations."""
+        if backend is None or backend.backend_type != BackendType.POSTGRESQL:
+            path = Path(db_path)
+            # SQLite is provisioned lazily. Keep the existing optional metadata contract.
+            if path.exists():
+                uri = path.resolve().as_uri() + "?mode=ro"
+                with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=1.0)) as reader:
+                    cls._read_sqlite_schema_version(reader)
+            return {"schema_version": None, "expected_version": None}
+
+        pool = cast("PostgreSQLConnectionPool", backend.get_pool())
+        with pool.connection(timeout=1.0) as reader:
+            with backend.transaction(connection=reader) as conn:
+                backend.execute("SET TRANSACTION READ ONLY", connection=conn)
+                backend.execute("SET LOCAL statement_timeout = '1s'", connection=conn)
+                if cls._can_migrate_backend(backend, conn):
+                    version = cls._read_backend_schema_version(backend, conn)
+                else:
+                    cls._validate_serving_schema_backend(backend, conn)
+                    version = cls._CURRENT_SCHEMA_VERSION
+                return {"schema_version": version, "expected_version": cls._CURRENT_SCHEMA_VERSION}
+
     def health_probe(self) -> dict[str, int | None]:
         """Run a trivial query; report schema/expected versions (backend deployments only).
 
         Raises on connectivity failure. A failure to read the version is not fatal.
         """
-        if not self._using_backend():
+        if self.backend is None:
             self._conn.cursor().execute("SELECT 1").fetchone()
             return {"schema_version": None, "expected_version": None}
-        with self.backend.transaction() as conn:  # type: ignore[union-attr]
+        with self.backend.transaction() as conn:
             self._execute_backend("SELECT 1", None, connection=conn)
             try:
                 return {
-                    "schema_version": self._read_backend_schema_version(conn),
+                    "schema_version": self._read_backend_schema_version(self.backend, conn),
                     "expected_version": int(self._CURRENT_SCHEMA_VERSION),
                 }
             except Exception:  # noqa: BLE001 - version is informational
                 return {"schema_version": None, "expected_version": None}
 
-    def _read_backend_schema_version(self, conn) -> int:
+    @classmethod
+    def _read_backend_schema_version(
+        cls, backend: DatabaseBackend, conn: Any, *, allow_uninitialized: bool = False
+    ) -> int:
         """Read the owner-provisioned migration row without creating or updating it."""
-        result = self.backend.execute("SELECT version FROM public.workflow_schema_version LIMIT 2", connection=conn)
+        result = backend.execute(
+            "SELECT version, (SELECT count(*) FROM pg_class "
+            "WHERE relnamespace='public'::regnamespace AND relkind IN ('r', 'p') "
+            "AND relname=ANY(%s)) AS table_count FROM public.workflow_schema_version LIMIT 2",
+            (sorted(cls._REQUIRED_TABLES),),
+            connection=conn,
+        )
+        if allow_uninitialized and not result.rows:
+            return 0
         if len(result.rows) != 1:
             raise WorkflowsSchemaError("Workflows migration version requires owner initialization")
-        value = result.scalar
+        value = result.one["version"]
         if type(value) is not int:
             raise WorkflowsSchemaError("Workflows migration version must be an integer")
+        if value == cls._CURRENT_SCHEMA_VERSION and result.one["table_count"] != len(cls._REQUIRED_TABLES):
+            raise WorkflowsSchemaError("Workflows schema is incomplete")
         return value
 
-    def _validate_serving_schema_backend(self, conn) -> None:
+    @classmethod
+    def _validate_serving_schema_backend(cls, backend: DatabaseBackend, conn: Any) -> None:
         """Require owner-migrated tables before an ordinary role serves data."""
         try:
-            if self._read_backend_schema_version(conn) != self._CURRENT_SCHEMA_VERSION:
+            if cls._read_backend_schema_version(backend, conn) != cls._CURRENT_SCHEMA_VERSION:
                 raise WorkflowsSchemaError("Workflows schema requires owner migration")
-            if self.backend.execute(
+            if backend.execute(
                 "SELECT has_table_privilege(current_user, 'public.workflow_schema_version', "
                 "'INSERT,UPDATE,DELETE,TRUNCATE') OR "
                 "has_any_column_privilege(current_user,'public.workflow_schema_version','INSERT,UPDATE')",
                 connection=conn,
             ).scalar:
                 raise WorkflowsSchemaError("Workflows runtime migration-version authority is unsafe")
-            if not self.backend.execute(
+            if not backend.execute(
                 "SELECT relrowsecurity AND relforcerowsecurity AND EXISTS "
                 "(SELECT 1 FROM pg_policy WHERE polrelid = c.oid AND polname = 'submission_owner') "
                 "FROM pg_class c WHERE oid = to_regclass('public.workflow_submission_reservations')",
@@ -819,10 +882,10 @@ class WorkflowsDatabase:
                 "SELECT id,tenant_id,run_id,url,body_json,attempts,next_attempt_at,last_error,created_at,lease_token "
                 "FROM public.workflow_webhook_dlq LIMIT 0",
             ):
-                self.backend.execute(query, connection=conn)
+                backend.execute(query, connection=conn)
             indexes = {
                 row["name"]: row
-                for row in self.backend.execute(
+                for row in backend.execute(
                     "SELECT i.relname AS name,t.relname AS table_name,x.indisvalid AND x.indisready AS ready,"
                     "x.indisunique AS is_unique, x.indimmediate AS immediate, pg_get_expr(x.indpred,x.indrelid) AS predicate, "
                     "pg_get_expr(x.indexprs,x.indrelid) AS expressions, "
@@ -876,31 +939,6 @@ class WorkflowsDatabase:
                     raise WorkflowsSchemaError("Workflows uniqueness requires owner migration")
         except BackendDatabaseError as exc:
             raise WorkflowsSchemaError("Workflows schema requires owner migration or runtime access") from exc
-
-    def _get_backend_schema_version(self, conn) -> int:
-        if not self.backend:
-            return 0
-
-        backend = self.backend
-        ident = backend.escape_identifier
-
-        backend.execute(
-            f"CREATE TABLE IF NOT EXISTS {ident('workflow_schema_version')} (version INTEGER NOT NULL)",  # nosec B608
-            connection=conn,
-        )
-
-        result = backend.execute(
-            f"SELECT version FROM {ident('workflow_schema_version')} LIMIT 1",  # nosec B608
-            connection=conn,
-        )
-        if not result.rows:
-            backend.execute(
-                f"INSERT INTO {ident('workflow_schema_version')} (version) VALUES (%s)",  # nosec B608
-                (0,),
-                connection=conn,
-            )
-            return 0
-        return int(result.scalar or 0)
 
     def _set_backend_schema_version(self, conn, version: int) -> None:
         if not self.backend:
@@ -1411,6 +1449,33 @@ class WorkflowsDatabase:
             connection=conn,
         )
 
+    @staticmethod
+    def _can_migrate_backend(backend: DatabaseBackend, conn: Any) -> bool:
+        """Only a schema creator or existing workflow table owner may migrate."""
+        result = backend.execute(
+            "SELECT CASE WHEN to_regclass('public.workflows') IS NULL "
+            "THEN has_schema_privilege(current_user,'public','CREATE') "
+            "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
+            "WHERE oid=to_regclass('public.workflows')),'USAGE') END",
+            connection=conn,
+        )
+        return bool(result.scalar)
+
+    @classmethod
+    def _owner_schema_version(cls, backend: DatabaseBackend, conn: Any) -> int:
+        """Check compatibility before issuing any schema statements."""
+        if not backend.execute(
+            "SELECT to_regclass('public.workflow_schema_version') IS NOT NULL", connection=conn
+        ).scalar:
+            return 0
+        return cls._check_version(cls._read_backend_schema_version(backend, conn, allow_uninitialized=True))
+
+    @classmethod
+    def _check_version(cls, version: int) -> int:
+        if version > cls._CURRENT_SCHEMA_VERSION:
+            raise WorkflowsSchemaError("Workflows schema version is newer than supported by this release.")
+        return version
+
     def _initialize_schema_backend(self, connection: Any | None = None) -> None:
         """Initialize the schema inside the caller's transaction when one is supplied."""
         if not self.backend:
@@ -1422,29 +1487,29 @@ class WorkflowsDatabase:
         try:
             transaction = backend.transaction() if connection is None else contextlib.nullcontext(connection)
             with transaction as conn:
-                can_migrate = backend.execute(
-                    "SELECT CASE WHEN to_regclass('public.workflows') IS NULL "
-                    "THEN has_schema_privilege(current_user,'public','CREATE') "
-                    "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
-                    "WHERE oid=to_regclass('public.workflows')),'USAGE') END",
-                    connection=conn,
-                ).scalar
-                if not can_migrate:
-                    self._validate_serving_schema_backend(conn)
+                if not self._can_migrate_backend(backend, conn):
+                    self._validate_serving_schema_backend(backend, conn)
+                    return
+                observed_version = self._owner_schema_version(backend, conn)
+                if observed_version == target_version:
+                    return
+                backend.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext('tldw.workflow_schema'))", connection=conn,
+                )
+                if observed_version == 0:
+                    backend.execute(
+                        "CREATE TABLE IF NOT EXISTS public.workflow_schema_version (version INTEGER NOT NULL)",
+                        connection=conn,
+                    )
+                # Another opener may have committed while we waited. Read its
+                # marker directly, even if the catalog lookup missed the table.
+                current_version = self._check_version(
+                    self._read_backend_schema_version(backend, conn, allow_uninitialized=True)
+                )
+                if current_version == target_version:
                     return
                 backend.create_tables(WORKFLOWS_POSTGRES_SCHEMA, connection=conn)
-                current_version = self._get_backend_schema_version(conn)
-
-                if current_version > target_version:
-                    raise WorkflowsSchemaError("Workflows schema version is newer than supported by this release.")
-
-                applied_version = current_version
-
-                if applied_version < target_version:
-                    applied_version = self._run_backend_migrations(conn, applied_version, target_version)
-
-                if applied_version != target_version:
-                    self._set_backend_schema_version(conn, target_version)
+                self._run_backend_migrations(conn, current_version, target_version)
         except WorkflowsSchemaError:
             raise
         except BackendDatabaseError as exc:
@@ -1454,20 +1519,33 @@ class WorkflowsDatabase:
             logger.error("Unexpected error while initialising workflows schema: {}", exc)
             raise
 
-    def _get_sqlite_schema_version(self) -> int:
-        self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS workflow_schema_version (version INTEGER NOT NULL)"
-        )
-        row = self._conn.execute(
-            "SELECT version FROM workflow_schema_version LIMIT 1"
-        ).fetchone()
-        if not row:
-            self._conn.execute(
-                "INSERT INTO workflow_schema_version (version) VALUES (0)"
-            )
-            self._conn.commit()
+    @classmethod
+    def _read_sqlite_schema_version(cls, conn: sqlite3.Connection) -> int:
+        """An absent version table denotes an uninitialized or legacy database."""
+
+        def table_names() -> set[str]:
+            return {
+                row[0].lower()
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'workflow%'")
+            }
+
+        tables = table_names()
+        if "workflow_schema_version" not in tables:
             return 0
-        return int(row[0] or 0)
+        rows = conn.execute("SELECT version FROM workflow_schema_version LIMIT 2").fetchall()
+        if not rows:
+            return 0
+        if len(rows) != 1 or type(rows[0][0]) is not int:
+            raise WorkflowsSchemaError("Workflows schema requires a single integer version")
+        version = cls._check_version(rows[0][0])
+        if version == cls._CURRENT_SCHEMA_VERSION and not cls._REQUIRED_TABLES.issubset(tables):
+            # A concurrent upgrader may have committed between the catalog and version reads.
+            if not cls._REQUIRED_TABLES.issubset(table_names()):
+                raise WorkflowsSchemaError("Workflows schema is incomplete")
+        return version
+
+    def _get_sqlite_schema_version(self) -> int:
+        return self._read_sqlite_schema_version(cast(sqlite3.Connection, self._conn))
 
     def _set_sqlite_schema_version(self, version: int) -> None:
         cur = self._conn.execute(
@@ -1479,7 +1557,6 @@ class WorkflowsDatabase:
                 "INSERT INTO workflow_schema_version (version) VALUES (?)",
                 (int(version),),
             )
-        self._conn.commit()
 
     def _sqlite_migrate_to_v8(self) -> None:
         cur = self._conn.cursor()
@@ -1574,7 +1651,6 @@ class WorkflowsDatabase:
             "CREATE INDEX IF NOT EXISTS idx_step_attempts_step_run_attempts "
             "ON workflow_step_attempts(step_run_id, attempt_number, started_at)"
         )
-        self._conn.commit()
 
     def _run_sqlite_migrations(self, current_version: int, target_version: int) -> int:
         applied_version = current_version
@@ -1587,20 +1663,16 @@ class WorkflowsDatabase:
             self._set_sqlite_schema_version(9)
             applied_version = 9
         if applied_version < 10 <= target_version:
-            # Other workers can have observed the same v9 before obtaining the write lock.
-            with self._conn:
-                self._conn.execute("BEGIN IMMEDIATE")
-                lease_column = self._conn.execute(
-                    "SELECT 1 FROM pragma_table_info('workflow_webhook_dlq') WHERE name = 'lease_token'"
-                ).fetchone()
-                if not lease_column:
-                    self._conn.execute("ALTER TABLE workflow_webhook_dlq ADD COLUMN lease_token TEXT")
-                self._conn.execute("UPDATE workflow_schema_version SET version = 10 WHERE version < 10")
+            lease_column = self._conn.execute(
+                "SELECT 1 FROM pragma_table_info('workflow_webhook_dlq') WHERE name = 'lease_token'"
+            ).fetchone()
+            if not lease_column:
+                self._conn.execute("ALTER TABLE workflow_webhook_dlq ADD COLUMN lease_token TEXT")
+            self._set_sqlite_schema_version(10)
             applied_version = 10
         if applied_version < 11 <= target_version:
-            with self._conn:
-                self._conn.execute(_WORKFLOW_SUBMISSION_SCHEMA)
-                self._conn.execute("UPDATE workflow_schema_version SET version = 11 WHERE version < 11")
+            self._conn.execute(_WORKFLOW_SUBMISSION_SCHEMA)
+            self._set_sqlite_schema_version(11)
             applied_version = 11
         return applied_version
 
@@ -1608,28 +1680,23 @@ class WorkflowsDatabase:
         cur = self._conn.cursor()
         try:
             cur.execute("ALTER TABLE workflow_runs ADD COLUMN metadata_json TEXT")
-            self._conn.commit()
         except sqlite3.OperationalError as exc:
-            message = str(exc).lower()
-            if "duplicate column name" in message or "already exists" in message:
-                with contextlib.suppress(sqlite3.Error):
-                    self._conn.rollback()
+            if "duplicate column name" in str(exc).lower():
                 return
-            with contextlib.suppress(sqlite3.Error):
-                self._conn.rollback()
-            raise
-        except sqlite3.Error:
-            with contextlib.suppress(sqlite3.Error):
-                self._conn.rollback()
+            self._conn.rollback()
             raise
 
     def _create_schema(self) -> None:
-        current_version = self._get_sqlite_schema_version()
-        if current_version > self._CURRENT_SCHEMA_VERSION:
-            raise WorkflowsSchemaError(
-                "Workflows schema version is newer than supported by this release."
-            )
+        """Serialize initialization and commit DDL, backfills and version atomically."""
+        with cast(sqlite3.Connection, self._conn) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current_version = self._read_sqlite_schema_version(conn)
+            if current_version == self._CURRENT_SCHEMA_VERSION:
+                return
+            conn.execute("CREATE TABLE IF NOT EXISTS workflow_schema_version (version INTEGER NOT NULL)")
+            self._apply_sqlite_schema(current_version)
 
+    def _apply_sqlite_schema(self, current_version: int) -> None:
         cur = self._conn.cursor()
         # Definitions
         cur.execute(
@@ -1790,7 +1857,6 @@ class WorkflowsDatabase:
         cur.execute("CREATE INDEX IF NOT EXISTS idx_events_run_seq ON workflow_events(run_id, event_seq)")
         # Ensure uniqueness of per-run event sequence
         cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_events_run_seq ON workflow_events(run_id, event_seq)")
-        self._conn.commit()
 
         # Optional per-run event counters for SQLite
         cur.execute(
@@ -1819,14 +1885,12 @@ class WorkflowsDatabase:
             );
             """
         )
-        self._conn.commit()
 
         # Attempt to add newly introduced columns if missing (SQLite tolerant pattern)
         for alter in [
             "ALTER TABLE workflow_runs ADD COLUMN tokens_input INTEGER",
             "ALTER TABLE workflow_runs ADD COLUMN tokens_output INTEGER",
             "ALTER TABLE workflow_runs ADD COLUMN cost_usd REAL",
-            "ALTER TABLE workflow_runs ADD COLUMN metadata_json TEXT",
             "ALTER TABLE workflow_step_runs ADD COLUMN tenant_id TEXT",
             "ALTER TABLE workflow_step_runs ADD COLUMN assigned_to TEXT",
             "ALTER TABLE workflow_step_runs ADD COLUMN pid INTEGER",
@@ -1837,24 +1901,19 @@ class WorkflowsDatabase:
         ]:
             try:
                 cur.execute(alter)
-                self._conn.commit()
-            except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
-                pass
+            except sqlite3.OperationalError as exc:
+                if "duplicate column name" not in str(exc).lower():
+                    raise
 
-        # Backfill step-run tenant_id from workflow_runs when possible
-        try:
-            cur.execute(
-                """
-                UPDATE workflow_step_runs
-                SET tenant_id = (
-                    SELECT tenant_id FROM workflow_runs WHERE workflow_runs.run_id = workflow_step_runs.run_id
-                )
-                WHERE tenant_id IS NULL OR tenant_id = ''
-                """
+        cur.execute(
+            """
+            UPDATE workflow_step_runs
+            SET tenant_id = (
+                SELECT tenant_id FROM workflow_runs WHERE workflow_runs.run_id = workflow_step_runs.run_id
             )
-            self._conn.commit()
-        except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
-            pass
+            WHERE tenant_id IS NULL OR tenant_id = ''
+            """
+        )
 
         # Artifacts table (v0.2)
         cur.execute(
@@ -1877,7 +1936,6 @@ class WorkflowsDatabase:
             );
             """
         )
-        self._conn.commit()
 
         cur.execute(
             """
@@ -1907,7 +1965,6 @@ class WorkflowsDatabase:
             "CREATE INDEX IF NOT EXISTS idx_workflow_research_wait_lookup "
             "ON workflow_research_waits(research_run_id, checkpoint_id, wait_status)"
         )
-        self._conn.commit()
 
         applied_version = self._run_sqlite_migrations(
             current_version,
