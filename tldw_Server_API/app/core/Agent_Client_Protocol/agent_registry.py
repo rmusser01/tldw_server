@@ -12,7 +12,9 @@ import shutil
 import threading
 import time
 from collections.abc import Callable
+from copy import copy
 from dataclasses import dataclass, field
+from functools import cache
 from typing import Any, Literal
 
 from loguru import logger
@@ -209,6 +211,14 @@ class AgentRegistryEntry:
 
     def check_availability(self) -> dict[str, Any]:
         """Check runtime availability of this agent."""
+        return self._availability(classify_agent_entrypoint(self), shutil.which)
+
+    def _availability(
+        self,
+        entrypoint: AgentEntrypointClassification,
+        resolve_command: Callable[[str], str | None],
+    ) -> dict[str, Any]:
+        """Report this row's availability using its type's selected entrypoint."""
         result: dict[str, Any] = {
             "type": self.type,
             "name": self.name,
@@ -221,7 +231,7 @@ class AgentRegistryEntry:
 
         # Check binary
         if self.command:
-            which_result = shutil.which(self.command)
+            which_result = resolve_command(self.command)
             result["binary_found"] = which_result is not None
             if which_result:
                 result["binary_path"] = which_result
@@ -253,7 +263,6 @@ class AgentRegistryEntry:
         else:
             result["status"] = "available"
 
-        entrypoint = classify_agent_entrypoint(self)
         result["is_configured"] = entrypoint.probe_state == "ready_to_probe"
         return result
 
@@ -510,9 +519,11 @@ class AgentRegistry:
             current_mtime = os.path.getmtime(self._yaml_path)
         except OSError:
             return
-        if current_mtime != self._last_mtime:
-            logger.info("Agent registry file changed, reloading")
-            self.load()
+        if current_mtime == self._last_mtime:
+            self._last_load_time = now
+            return
+        logger.info("Agent registry file changed, reloading")
+        self.load()
 
     @staticmethod
     def _load_json(val: Any, default: Any) -> Any:
@@ -590,6 +601,26 @@ class AgentRegistry:
             merged = [e for e in self._entries if e.type not in api_types]
             merged.extend(self._api_entries)
         return merged
+
+    def listing_snapshot(self) -> tuple[list[AgentRegistryEntry], str]:
+        """Capture ordered entries and default together before a listing yields control."""
+        with self._lock:
+            # API updates replace fields in place. Snapshot those fields before
+            # releasing the lock, without holding it during filesystem probes.
+            return [copy(entry) for entry in self.entries], self._default_type
+
+    def available_snapshot(self) -> tuple[list[tuple[dict[str, Any], AgentEntrypointClassification]], str]:
+        """Resolve each type and command once, retaining get_entry's first-match semantics."""
+        entries, default = self.listing_snapshot()
+        resolve_command = cache(shutil.which)
+        by_type: dict[str, AgentEntrypointClassification] = {}
+        available = []
+        for entry in entries:
+            if entry.type not in by_type:
+                by_type[entry.type] = classify_agent_entrypoint(entry, command_resolver=resolve_command)
+            entrypoint = by_type[entry.type]
+            available.append((entry._availability(entrypoint, resolve_command), entrypoint))
+        return available, default
 
     @property
     def default_type(self) -> str:
