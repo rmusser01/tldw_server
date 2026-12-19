@@ -146,7 +146,7 @@ async def _enforce_acp_prompt_guards(*, session_id: str, user_id: int) -> None:
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail=token_error,
             )
-        rec = await store.get_session(session_id)
+        rec = await store.get_session_metadata(session_id)
         if rec and rec.budget_exhausted:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1280,10 +1280,13 @@ async def _require_session_access(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
 
 
-async def _require_persisted_session_access(*, session_id: str, user_id: int) -> tuple[ACPSessionStore, SessionRecord]:
+async def _require_persisted_session_access(
+    *, session_id: str, user_id: int, include_messages: bool = False,
+) -> tuple[ACPSessionStore, SessionRecord]:
     """Authorize stored reads from the durable owner, without restoring execution."""
     store = await get_acp_session_store()
-    record = await store.get_session(session_id)
+    read = store.get_session if include_messages else store.get_session_metadata
+    record = await read(session_id)
     if record is None or record.user_id != int(user_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
     return store, record
@@ -3837,7 +3840,9 @@ async def acp_session_detail(
 ) -> ACPSessionDetailResponse:
     """Get detailed information about an ACP session."""
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="session_detail")
-    store, rec = await _require_persisted_session_access(session_id=session_id, user_id=int(user.id))
+    store, rec = await _require_persisted_session_access(
+        session_id=session_id, user_id=int(user.id), include_messages=True,
+    )
     runtime_available, has_websocket = await _session_runtime_presence(session_id=session_id, user_id=int(user.id))
     fork_lineage = await store.get_fork_lineage(session_id)
     detail = rec.to_detail_dict(
@@ -3901,7 +3906,9 @@ async def acp_session_events(
 ) -> dict[str, Any]:
     """Query persisted ACP session events/messages."""
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="events")
-    _store, rec = await _require_persisted_session_access(session_id=session_id, user_id=int(user.id))
+    _store, rec = await _require_persisted_session_access(
+        session_id=session_id, user_id=int(user.id), include_messages=True,
+    )
 
     events: list[dict[str, Any]] = []
     for idx, msg in enumerate(getattr(rec, "messages", []) or []):
@@ -3995,7 +4002,7 @@ async def acp_session_events_stream(
 
     # Verify session exists in the store
     store = await get_acp_session_store()
-    rec = await store.get_session(session_id)
+    rec = await store.get_session_metadata(session_id)
     if not rec:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
 
@@ -4049,7 +4056,9 @@ async def acp_session_artifacts(
 ) -> dict[str, Any]:
     """Query artifacts emitted in ACP session messages."""
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="artifacts")
-    _store, rec = await _require_persisted_session_access(session_id=session_id, user_id=int(user.id))
+    _store, rec = await _require_persisted_session_access(
+        session_id=session_id, user_id=int(user.id), include_messages=True,
+    )
 
     artifacts: list[dict[str, Any]] = []
     for msg in getattr(rec, "messages", []) or []:
@@ -4099,7 +4108,9 @@ async def acp_session_diagnostics(
 ) -> dict[str, Any]:
     """Return normalized, non-sensitive diagnostics for an ACP session."""
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="diagnostics")
-    _store, rec = await _require_persisted_session_access(session_id=session_id, user_id=int(user.id))
+    _store, rec = await _require_persisted_session_access(
+        session_id=session_id, user_id=int(user.id), include_messages=True,
+    )
 
     diagnostics = _extract_session_diagnostics(session_id, list(getattr(rec, "messages", []) or []))
     reconciliation = _acp_get_reconciliation(session_id)

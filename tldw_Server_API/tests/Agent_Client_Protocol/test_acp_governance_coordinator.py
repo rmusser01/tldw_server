@@ -569,7 +569,7 @@ async def test_runtime_policy_snapshot_refresh_is_singleflight(monkeypatch):
     calls = {"count": 0}
 
     class _Store:
-        async def get_session(self, session_id: str):
+        async def get_session_metadata(self, session_id: str):
             from tldw_Server_API.app.services.admin_acp_sessions_service import SessionRecord, SessionTokenUsage
 
             return SessionRecord(
