@@ -121,6 +121,7 @@ def read_messages_with_images(
     offset: int = 0,
     include_deleted: bool = False,
     for_completions: bool = False,
+    include_metadata: bool = False,
     image_byte_limit: int = MAX_CHAT_ATTACHMENT_READ_BYTES,
 ) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     """Read one complete attachment page after the caller verifies ownership.
@@ -132,6 +133,7 @@ def read_messages_with_images(
         offset: Number of messages to skip.
         include_deleted: Include soft-deleted message rows when requested.
         for_completions: Remove only proven generated image-text placeholders.
+        include_metadata: Also attach optional metadata for the response formatter.
         image_byte_limit: Maximum aggregate raw attachment bytes for this page.
 
     Returns:
@@ -159,7 +161,8 @@ def read_messages_with_images(
             detail="Saved chat attachments could not be read completely. Retry loading the conversation.",
         ) from exc
     attachment_urls = expand_message_images(
-        db, messages, for_completions=for_completions, image_byte_limit=image_byte_limit,
+        db, messages, for_completions=for_completions, include_metadata=include_metadata,
+        image_byte_limit=image_byte_limit,
     )
     return messages, attachment_urls
 
@@ -169,6 +172,7 @@ def expand_message_images(
     messages: list[dict[str, Any]],
     *,
     for_completions: bool = False,
+    include_metadata: bool = False,
     image_byte_limit: int = MAX_CHAT_ATTACHMENT_READ_BYTES,
 ) -> dict[str, list[str]]:
     """Expand a complete authorized page without rereading its protected rows.
@@ -196,13 +200,21 @@ def expand_message_images(
         if encoded_total > (image_byte_limit * 4 // 3) + 1024 * len(messages):
             raise HTTPException(status_code=413, detail="Chat attachments exceed the image read limit.")
         attachment_urls[message["id"]] = urls
-        if urls:
-            try:
-                metadata = db.get_message_metadata(message["id"], strict=True)
-            except CharactersRAGDBError as exc:
-                raise HTTPException(
-                    status_code=503, detail="Saved image options could not be read. Retry loading the conversation."
-                ) from exc
+
+    image_ids = {mid for mid, urls in attachment_urls.items() if urls}
+    selected = list(attachment_urls) if include_metadata else list(image_ids)
+    try:
+        by_id = db.get_message_metadata_map(selected, required_ids=image_ids) if selected else {}
+    except CharactersRAGDBError as exc:
+        raise HTTPException(
+            status_code=503, detail="Saved image options could not be read. Retry loading the conversation."
+        ) from exc
+
+    for message in messages:
+        metadata = by_id.get(message["id"])
+        if include_metadata:
+            message["metadata"] = metadata
+        if message["id"] in image_ids:
             extra = metadata.get("extra") if isinstance(metadata, dict) else None
             message["image_details"] = extra.get("image_details") if isinstance(extra, dict) else None
             if for_completions:

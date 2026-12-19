@@ -3952,6 +3952,18 @@ def _resolve_auto_summary_config(settings: dict[str, Any]) -> tuple[bool, int, i
     return enabled, threshold, window
 
 
+def _optional_message_metadata(
+    db: CharactersRAGDB, messages: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Read optional tools and pins for just the selected messages."""
+    ids = [str(row["id"]).strip() for row in messages if row.get("id") and not row.get("deleted")]
+    try:
+        return db.get_message_metadata_map(ids, required_ids=set()) if ids else {}
+    except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.debug("Optional message metadata unavailable: {}", type(exc).__name__)
+        return {}
+
+
 def _collect_pinned_message_ids(
     db: CharactersRAGDB,
     settings: dict[str, Any],
@@ -3968,17 +3980,7 @@ def _collect_pinned_message_ids(
             if text:
                 pinned_ids.add(text)
 
-    for message in prompt_messages:
-        message_id_raw = message.get("id")
-        if message_id_raw is None:
-            continue
-        message_id = str(message_id_raw).strip()
-        if not message_id:
-            continue
-        try:
-            metadata = db.get_message_metadata(message_id) or {}
-        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-            continue
+    for message_id, metadata in _optional_message_metadata(db, prompt_messages).items():
         extra = metadata.get("extra")
         if not isinstance(extra, dict):
             continue
@@ -9124,7 +9126,7 @@ async def export_chat_history(
                 "messages": []
             }
             message_metadata_extra: dict[str, Any] = {}
-            # Build messages with optional tool_calls per message
+            metadata_map = _optional_message_metadata(db, messages)
             for msg in messages:
                 if msg.get('deleted'):
                     continue
@@ -9135,10 +9137,7 @@ async def export_chat_history(
                     "timestamp": str(msg.get('timestamp', '')),
                     "has_image": bool(msg.get('image_data'))
                 }
-                try:
-                    md = db.get_message_metadata(msg.get('id'))
-                except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-                    md = None
+                md = metadata_map.get(str(msg.get("id") or ""))
                 role_for_tool_calls = _map_sender_to_role_with_participants(
                     msg.get('sender'),
                     primary_character_name,

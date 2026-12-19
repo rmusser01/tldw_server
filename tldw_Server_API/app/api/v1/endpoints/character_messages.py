@@ -339,10 +339,8 @@ def _verify_message_access(
     scope: ConversationScopeParams | None = None,
     *,
     include_deleted: bool = False,
-) -> dict[str, Any]:
-    """
-    Verify user has access to a message using DB abstractions.
-    """
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the message and the conversation that authorized its use."""
     message = db.get_message_by_id(message_id, include_deleted=include_deleted)
     if not message:
         raise HTTPException(
@@ -356,7 +354,7 @@ def _verify_message_access(
         scope,
     )
     message['client_id'] = conv.get('client_id')
-    return message
+    return message, conv
 
 
 def _resolve_message_scope(
@@ -442,7 +440,7 @@ async def _verify_message_send_access(
         ) from exc
 
     if message.parent_message_id and message.tldw_history_selection_v1 is None:
-        parent = _verify_message_access(db, message.parent_message_id, user.id, scope)
+        parent, _ = _verify_message_access(db, message.parent_message_id, user.id, scope)
         if parent.get("conversation_id") != chat_id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -606,7 +604,7 @@ async def send_message(
 
         # Resolve character/user names for placeholder handling and message sender defaults
         character_id = conversation.get('character_id')
-        character = db.get_character_card_by_id(character_id) if character_id else None
+        character = db.character_store.get_message_character(character_id) if character_id else None
         character_name = character.get('name', 'Assistant') if character else 'Assistant'
         user_name = conversation.get('user_name', 'User')
 
@@ -885,13 +883,7 @@ def _format_chat_completion_page(
         if include_message_ids and msg_id:
             base_message["message_id"] = msg_id
 
-        # If assistant message has tool_calls in metadata, include tool role messages (OpenAI-compatible)
-        md = None
-        try:
-            md = db.get_message_metadata(msg_id) if msg_id else None
-        except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS:
-            md = None
-
+        md = msg.get("metadata") or {}
         if include_metadata and md and md.get('extra') is not None and msg_id:
             metadata_extra_map[msg_id] = md.get('extra')
 
@@ -1038,6 +1030,7 @@ async def get_chat_messages(
 
         # Get messages (honor include_deleted and DB pagination)
         expand_images = include_images is True or format_for_completions is True
+        need_metadata = format_for_completions or include_metadata or include_tool_calls
         if include_history_recovery_v1 is True:
             from tldw_Server_API.app.core.Chat.persistence_service import native_history_owner_key
 
@@ -1059,13 +1052,14 @@ async def get_chat_messages(
                     detail="Saved chat attachments could not be read completely. Retry loading the conversation.",
                 ) from exc
             attachment_urls = await run_in_threadpool(
-                expand_message_images, db, messages, image_byte_limit=_message_store.MAX_CHAT_ATTACHMENT_READ_BYTES,
+                expand_message_images, db, messages, include_metadata=need_metadata,
+                image_byte_limit=_message_store.MAX_CHAT_ATTACHMENT_READ_BYTES,
             ) if expand_images else {}
         elif expand_images:
             messages, attachment_urls = await run_in_threadpool(
                 _chat_message_images.read_messages_with_images, db, chat_id, limit=limit, offset=offset, include_deleted=include_deleted,
                 image_byte_limit=_message_store.MAX_CHAT_ATTACHMENT_READ_BYTES,
-                for_completions=format_for_completions is True,
+                for_completions=format_for_completions is True, include_metadata=need_metadata,
             )
         else:
             messages = db.get_messages_for_conversation(
@@ -1073,9 +1067,12 @@ async def get_chat_messages(
             )
             attachment_urls = {}
 
-        if not messages:
-            messages = []
-        paginated = messages
+        if messages and need_metadata and not expand_images:
+            metadata_map = db.get_message_metadata_map([row["id"] for row in messages], required_ids=set())
+            for row in messages:
+                row["metadata"] = metadata_map.get(row["id"])
+
+        paginated = messages or []
         file_metadata = {}
         if not format_for_completions:
             with db.transaction() as conn:
@@ -1092,125 +1089,20 @@ async def get_chat_messages(
                 e,
                 exc_info=True,
             )
-            total_count = len(messages)
+            total_count = len(paginated)
 
-        # If character context or completions format requested
-        if include_character_context or format_for_completions:
-            # Get character info
-            character_id = conversation.get('character_id')
-            character = db.get_character_card_by_id(character_id) if character_id else None
-            character_name = character.get('name', 'Assistant') if character else 'Assistant'
-            user_name = conversation.get('user_name', 'User')
-
-            def _replace_text(value: Any) -> str:
-                if value is None:
-                    return ""
-                text = value if isinstance(value, str) else str(value)
-                if not text:
-                    return ""
-                try:
-                    return replace_placeholders(text, character_name, user_name)
-                except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.debug(
-                        "Placeholder replacement failed for chat_id={} value_type={}: {}",
-                        chat_id,
-                        type(value).__name__,
-                        exc,
-                    )
-                    return text
-
-            if format_for_completions:
-                formatted_messages, metadata_extra_map = _format_chat_completion_page(
-                    db, chat_id, paginated, attachment_urls,
-                    character=character, character_name=character_name, user_name=user_name,
-                    include_character_context=include_character_context, include_deleted=include_deleted,
-                    include_message_ids=include_message_ids, include_metadata=include_metadata,
-                    offset=offset, _replace_text=_replace_text,
-                )
-
-                pagination = build_offset_pagination_meta(
-                    total=total_count,
-                    limit=limit,
-                    offset=offset,
-                    count=len(paginated),
-                )
-                resp_obj: dict[str, Any] = {
-                    "character_name": character.get('name') if character else None,
-                    "character_id": character_id,
-                    "chat_id": chat_id,
-                    "messages": formatted_messages,
-                    "total": total_count,
-                    "limit": limit,
-                    "offset": offset,
-                    "pagination": pagination.model_dump(mode="json"),
-                    "has_more": pagination.has_more,
-                    "next_offset": pagination.next_offset,
-                    "usage_instructions": "Use these messages with POST /api/v1/chat/completions"
-                }
-                if include_metadata and metadata_extra_map:
-                    # Provide sidecar of metadata.extra without polluting message objects
-                    resp_obj["metadata_extra"] = metadata_extra_map
-                return resp_obj
-
-            # Otherwise return standard format with character info
-            # Build standard response messages, optionally including tool_calls
-            built_messages = []
-            for m in paginated:
-                msg_copy = dict(m)
-                if render_placeholders:
-                    msg_copy["content"] = _replace_text(msg_copy.get("content"))
-                resp = _convert_db_message_to_response(msg_copy).model_copy(update={"attachments": file_metadata.get(msg_copy["id"]) or None})
-                if expand_images:
-                    resp = resp.model_copy(update={"images": attachment_urls[resp.id]})
-                # Fetch metadata once if either flag is set (avoid duplicate queries)
-                if include_tool_calls or include_metadata:
-                    try:
-                        md = db.get_message_metadata(resp.id)
-                        if md:
-                            updates = {}
-                            if include_tool_calls and md.get('tool_calls') is not None:
-                                updates["tool_calls"] = md.get('tool_calls')
-                            if include_metadata and md.get('extra') is not None:
-                                updates["metadata_extra"] = md.get('extra')
-                            if updates:
-                                resp = resp.model_copy(update=updates)
-                    except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as e:
-                        logger.debug(f"character_messages: failed to include metadata in response: {e}")
-                built_messages.append(resp)
-            response = MessageListResponse(
-                messages=built_messages,
-                total=total_count,
-                limit=limit,
-                offset=offset,
-                pagination=build_offset_pagination_meta(
-                    total=total_count,
-                    limit=limit,
-                    offset=offset,
-                    count=len(built_messages),
-                ),
+        character_id = conversation.get("character_id")
+        character = None
+        if character_id and (render_placeholders or include_character_context or format_for_completions):
+            character = db.character_store.get_message_character(
+                character_id,
+                include_context=include_character_context,
+                include_prompt=include_character_context and format_for_completions and offset == 0,
             )
+        character_name = character.get("name", "Assistant") if character else "Assistant"
+        user_name = conversation.get("user_name", "User")
 
-            # Add character context as additional field
-            if character:
-                response_dict = response.model_dump()
-                response_dict['character_context'] = {
-                    "name": character_name,
-                    "description": _replace_text(character.get('description')),
-                    "personality": _replace_text(character.get('personality')),
-                    "system_prompt": _replace_text(character.get('system_prompt')),
-                }
-                return response_dict
-
-            return response
-
-        # Standard response (no character context)
-        built_messages = []
-        character_id = conversation.get('character_id')
-        character = db.get_character_card_by_id(character_id) if character_id else None
-        character_name = character.get('name', 'Assistant') if character else 'Assistant'
-        user_name = conversation.get('user_name', 'User')
-
-        def _replace_text_std(value: Any) -> str:
+        def _replace_text(value: Any) -> str:
             if value is None:
                 return ""
             text = value if isinstance(value, str) else str(value)
@@ -1227,40 +1119,73 @@ async def get_chat_messages(
                 )
                 return text
 
-        for m in paginated:
-            msg_copy = dict(m)
+        if format_for_completions:
+            formatted_messages, metadata_extra_map = _format_chat_completion_page(
+                db, chat_id, paginated, attachment_urls,
+                character=character, character_name=character_name, user_name=user_name,
+                include_character_context=include_character_context, include_deleted=include_deleted,
+                include_message_ids=include_message_ids, include_metadata=include_metadata,
+                offset=offset, _replace_text=_replace_text,
+            )
+            pagination = build_offset_pagination_meta(
+                total=total_count,
+                limit=limit,
+                offset=offset,
+                count=len(paginated),
+            )
+            resp_obj: dict[str, Any] = {
+                "character_name": character.get('name') if character else None,
+                "character_id": character_id,
+                "chat_id": chat_id,
+                "messages": formatted_messages,
+                "total": total_count,
+                "limit": limit,
+                "offset": offset,
+                "pagination": pagination.model_dump(mode="json"),
+                "has_more": pagination.has_more,
+                "next_offset": pagination.next_offset,
+                "usage_instructions": "Use these messages with POST /api/v1/chat/completions"
+            }
+            if include_metadata and metadata_extra_map:
+                # Provide sidecar of metadata.extra without polluting message objects
+                resp_obj["metadata_extra"] = metadata_extra_map
+            return resp_obj
+
+        built_messages = []
+        for row in paginated:
             if render_placeholders:
-                msg_copy["content"] = _replace_text_std(msg_copy.get("content"))
-            resp = _convert_db_message_to_response(msg_copy).model_copy(update={"attachments": file_metadata.get(msg_copy["id"]) or None})
+                row = {**row, "content": _replace_text(row.get("content"))}
+            item = _convert_db_message_to_response(row)
+            updates: dict[str, Any] = {"attachments": file_metadata.get(item.id) or None}
             if expand_images:
-                resp = resp.model_copy(update={"images": attachment_urls[resp.id]})
-            # Fetch metadata once if either flag is set (avoid duplicate queries)
-            if include_tool_calls or include_metadata:
-                try:
-                    md = db.get_message_metadata(resp.id)
-                    if md:
-                        updates = {}
-                        if include_tool_calls and md.get('tool_calls') is not None:
-                            updates["tool_calls"] = md.get('tool_calls')
-                        if include_metadata and md.get('extra') is not None:
-                            updates["metadata_extra"] = md.get('extra')
-                        if updates:
-                            resp = resp.model_copy(update=updates)
-                except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(f"character_messages: failed to include metadata (std): {e}")
-            built_messages.append(resp)
-        return MessageListResponse(
+                updates["images"] = attachment_urls[item.id]
+            metadata = row.get("metadata") or {}
+            if include_tool_calls:
+                updates["tool_calls"] = metadata.get("tool_calls")
+            if include_metadata:
+                updates["metadata_extra"] = metadata.get("extra")
+            built_messages.append(item.model_copy(update=updates))
+
+        response = MessageListResponse(
             messages=built_messages,
             total=total_count,
             limit=limit,
             offset=offset,
             pagination=build_offset_pagination_meta(
-                total=total_count,
-                limit=limit,
-                offset=offset,
-                count=len(built_messages),
+                total=total_count, limit=limit, offset=offset, count=len(built_messages),
             ),
         )
+        if include_character_context and character:
+            return {
+                **response.model_dump(),
+                "character_context": {
+                    "name": character_name,
+                    "description": _replace_text(character.get("description")),
+                    "personality": _replace_text(character.get("personality")),
+                    "system_prompt": _replace_text(character.get("system_prompt")),
+                },
+            }
+        return response
 
     except HTTPException:
         raise
@@ -1331,7 +1256,7 @@ async def get_message(
     """
     try:
         scope = _resolve_message_scope(scope_type, workspace_id)
-        message = _verify_message_access(db, message_id, current_user.id, scope)
+        message, _ = _verify_message_access(db, message_id, current_user.id, scope)
         if include_history_recovery_v1 is True:
             from tldw_Server_API.app.core.Chat.persistence_service import native_history_owner_key
 
@@ -1401,7 +1326,7 @@ async def edit_message(
         await rate_limiter.check_rate_limit(current_user.id, "message_edit")
 
         # Verify message access
-        message = _verify_message_access(
+        message, authorized = _verify_message_access(
             db,
             message_id,
             current_user.id,
@@ -1421,12 +1346,6 @@ async def edit_message(
             update_data.content is not None and str(update_data.content).strip()
         )
         metadata_updated = update_data.pinned is not None
-        conversation = db.get_conversation_by_id(message["conversation_id"])
-        if not isinstance(conversation, Mapping):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Chat session {message['conversation_id']} not found",
-            )
         with db.transaction() as conn:
             resume_state = db.conversation_resume_store.get_roleplay_resume_state(
                 message["conversation_id"],
@@ -1514,13 +1433,12 @@ async def edit_message(
                     raise InputError("Failed to update resumable chat settings")
 
         # Update conversation metadata (last_modified/version) via DB abstraction
-        conv = db.get_conversation_by_id(message["conversation_id"])
-        if conv and content_updated:
+        if content_updated:
             try:
                 db.update_conversation(
                     message["conversation_id"],
                     {},
-                    conv.get("version", 1),
+                    conversation["version"],
                 )
             except (ConflictError, CharactersRAGDBError) as e:
                 logger.warning(
@@ -1531,11 +1449,10 @@ async def edit_message(
                 )
 
         # Get character details for placeholders
-        conversation = db.get_conversation_by_id(message['conversation_id'])
-        character_id = conversation.get('character_id') if conversation else None
-        character = db.get_character_card_by_id(character_id) if character_id else None
+        character_id = conversation.get('character_id')
+        character = db.character_store.get_message_character(character_id) if character_id else None
         character_name = character.get('name', 'Assistant') if character else 'Assistant'
-        user_name = conversation.get('user_name', 'User') if conversation else 'User'
+        user_name = authorized.get('user_name', 'User')
 
         # Retrieve updated message with placeholder parameters
         updated_msg = retrieve_message_details(db, message_id, character_name, user_name)
@@ -1613,7 +1530,7 @@ async def delete_message(
         await rate_limiter.check_rate_limit(current_user.id, "message_delete")
 
         # Verify message access
-        message = _verify_message_access(db, message_id, current_user.id, scope)
+        message, _ = _verify_message_access(db, message_id, current_user.id, scope)
 
         # Check version
         if message.get('version', 1) != expected_version:
@@ -1791,7 +1708,7 @@ async def search_messages(
 
         # Resolve character/user names for placeholder-aware search
         character_id = conversation.get('character_id')
-        character = db.get_character_card_by_id(character_id) if character_id else None
+        character = db.character_store.get_message_character(character_id) if character_id else None
         character_name = character.get('name', 'Assistant') if character else 'Assistant'
         user_name = conversation.get('user_name', 'User')
         # Search messages with placeholder replacement
