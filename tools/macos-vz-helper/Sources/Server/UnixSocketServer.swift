@@ -687,6 +687,10 @@ final class UnixSocketServer {
             return "exec_timeout_invalid"
         case HelperServiceError.invalidExecOutputLimit:
             return "exec_output_limit_invalid"
+        case VZLinuxVMManagerError.idConflict:
+            return "vm_id_conflict"
+        case VZLinuxVMManagerError.stopUnconfirmed:
+            return "vm_stop_unconfirmed"
         case VZLinuxVMManagerError.bootNotImplemented:
             return "boot_not_implemented"
         case GuestBridgeError.guestReadinessNotImplemented:
