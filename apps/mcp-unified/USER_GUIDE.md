@@ -365,6 +365,21 @@ recommended, then check `policy_document.allowed_tools`, path grants, external
 server registration, credential grants, and approval/session state. Use
 `patch-profile` for small policy updates after creation.
 
+### Concurrent gateway edits
+
+A PATCH to a profile, credential grant, or external server applies only to the
+document the gateway read and validated. If another edit wins, HTTP 409 with
+`profile_patch_conflict`, `credential_grant_patch_conflict`, or
+`external_server_patch_conflict` means the gateway did not apply your change.
+Reload the resource and review the current values before retrying your patch.
+A retry runs validation and any applicable governance checks again. A deleted
+resource stays deleted.
+
+Injected management stores must accept the keyword-only `expected` document
+on `upsert_profile`, `upsert_grant`, and `update_server` where implemented.
+When supplied, compare and update atomically and raise `GatewayPatchConflictError`
+if the expected revision has changed. Never insert a missing row in this mode.
+
 ### Profile Tooling Discovery
 
 `list-presets` includes compact tooling discovery metadata for role presets.
