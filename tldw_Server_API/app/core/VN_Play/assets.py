@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from tldw_Server_API.app.core.VN_Play.models import VisualDirectiveResolution
@@ -44,32 +45,84 @@ _ASSET_TYPE_COLLECTION_ALIASES: dict[str, tuple[str, ...]] = {
 _VISUAL_IDENTITY_ACTOR_KINDS = {"character", "persona"}
 
 
+@dataclass(frozen=True, slots=True)
+class _Candidate:
+    """A manifest reference and the portion of its rank independent of the scene seed."""
+
+    item: Mapping[str, Any]
+    preferred_rank: int
+    identity_suffix: bytes
+
+    def sort_key(self, seed: bytes) -> tuple[int, str]:
+        """Preserve the original SHA-256 of seed|slot|item|variant."""
+        return self.preferred_rank, hashlib.sha256(seed + self.identity_suffix).hexdigest()
+
+
+class SceneAssetIndex:
+    """Index approved records on first use of each collection within one scene."""
+
+    def __init__(self, manifest: Mapping[str, Any]) -> None:
+        assets = manifest.get("assets")
+        self._assets = assets if isinstance(assets, Mapping) else {}
+        self._collections: dict[str, list[_Candidate]] = {}
+        self._slots: dict[tuple[str, str], list[_Candidate]] = {}
+
+    def _index_collection(self, key: str) -> None:
+        rows = self._assets.get(key)
+        candidates: list[_Candidate] = []
+        if isinstance(rows, Sequence) and not isinstance(rows, (str, bytes)):
+            for item in rows:
+                if not isinstance(item, Mapping) or not _is_approved_item(item):
+                    continue
+                slot = item.get("slot_key", "")
+                suffix = "|".join(("", str(slot), str(item.get("item_id", "")), str(item.get("variant_index", ""))))
+                candidate = _Candidate(item, 0 if item.get("preferred") else 1, suffix.encode("utf-8"))
+                candidates.append(candidate)
+                if isinstance(slot, str) and slot:
+                    self._slots.setdefault((key, slot), []).append(candidate)
+        self._collections[key] = candidates
+
+    def candidates(self, directive: Mapping[str, Any]) -> Iterator[_Candidate]:
+        """Match in alias order for typed directives and manifest order otherwise."""
+        keys = _collection_keys_for_asset_type(directive.get("asset_type")) or self._assets
+        slot = directive.get("slot_key")
+        requested = directive.get("labels")
+        for key in keys:
+            if key not in self._collections:
+                self._index_collection(key)
+            if isinstance(slot, str) and slot:
+                rows = self._slots.get((key, slot), [])
+            else:
+                rows = self._collections[key]
+            if not isinstance(requested, Mapping) or not requested:
+                yield from rows
+                continue
+            for candidate in rows:
+                if _matches_labels(candidate.item, requested):
+                    yield candidate
+
+
 def resolve_visual_directive(
-    manifest: Mapping[str, Any],
+    manifest: Mapping[str, Any] | SceneAssetIndex,
     directive: Mapping[str, Any],
     *,
     seed: str,
 ) -> VisualDirectiveResolution:
     """Resolve one visual directive against an approved VN asset manifest."""
     directive_dict = dict(directive)
-    candidates = [
-        item
-        for item in _iter_manifest_items(manifest, directive_dict.get("asset_type"))
-        if _is_approved_item(item)
-        and _matches_slot_key(item, directive_dict)
-        and _matches_labels(item, directive_dict)
-    ]
-    if not candidates:
+    index = manifest if isinstance(manifest, SceneAssetIndex) else SceneAssetIndex(manifest)
+    seed_bytes = seed.encode("utf-8")
+    selected = min(index.candidates(directive_dict), key=lambda candidate: candidate.sort_key(seed_bytes), default=None)
+    if selected is None:
         return VisualDirectiveResolution(
             applied=False,
             reason="asset_not_found",
             directive=directive_dict,
         )
 
-    selected = sorted(candidates, key=lambda item: _candidate_sort_key(item, seed))[0]
     return VisualDirectiveResolution(
         applied=True,
-        item=dict(selected),
+        item=dict(selected.item),
         directive=directive_dict,
     )
 
@@ -81,8 +134,9 @@ def resolve_scene_directives(
     seed: str,
 ) -> list[VisualDirectiveResolution]:
     """Resolve a set of visual directives with deterministic per-directive ordering."""
+    scene_assets = SceneAssetIndex(manifest)
     return [
-        resolve_visual_directive(manifest, directive, seed=f"{seed}:{index}")
+        resolve_visual_directive(scene_assets, directive, seed=f"{seed}:{index}")
         for index, directive in enumerate(directives)
     ]
 
@@ -144,27 +198,6 @@ def resolve_visual_identity_directive(
     return VisualDirectiveResolution(applied=True, item=item, directive=directive_dict)
 
 
-def _iter_manifest_items(
-    manifest: Mapping[str, Any],
-    asset_type: Any,
-) -> list[dict[str, Any]]:
-    assets = manifest.get("assets", {})
-    if not isinstance(assets, Mapping):
-        return []
-
-    collection_keys = _collection_keys_for_asset_type(asset_type)
-    if collection_keys is not None:
-        items: list[dict[str, Any]] = []
-        for collection_key in collection_keys:
-            items.extend(_list_of_dicts(assets.get(collection_key, [])))
-        return items
-
-    all_items: list[dict[str, Any]] = []
-    for items in assets.values():
-        all_items.extend(_list_of_dicts(items))
-    return all_items
-
-
 def _collection_keys_for_asset_type(asset_type: Any) -> list[str] | None:
     if not isinstance(asset_type, str) or not asset_type.strip():
         return None
@@ -181,46 +214,14 @@ def _is_approved_item(item: Mapping[str, Any]) -> bool:
     if isinstance(review_status, str) and review_status != "approved":
         return False
     status = item.get("status")
-    if isinstance(status, str) and status not in {"approved", "ready"}:
-        return False
-    return True
+    return not isinstance(status, str) or status in {"approved", "ready"}
 
 
-def _matches_slot_key(item: Mapping[str, Any], directive: Mapping[str, Any]) -> bool:
-    slot_key = directive.get("slot_key")
-    if not isinstance(slot_key, str) or not slot_key:
-        return True
-    return item.get("slot_key") == slot_key
-
-
-def _matches_labels(item: Mapping[str, Any], directive: Mapping[str, Any]) -> bool:
-    requested = directive.get("labels", {})
-    if not isinstance(requested, Mapping) or not requested:
-        return True
+def _matches_labels(item: Mapping[str, Any], requested: Mapping[str, Any]) -> bool:
     labels = item.get("labels", {})
     if not isinstance(labels, Mapping):
         return False
     return all(labels.get(key) == value for key, value in requested.items())
-
-
-def _candidate_sort_key(item: Mapping[str, Any], seed: str) -> tuple[int, str]:
-    preferred_rank = 0 if bool(item.get("preferred")) else 1
-    identity = "|".join(
-        [
-            seed,
-            str(item.get("slot_key", "")),
-            str(item.get("item_id", "")),
-            str(item.get("variant_index", "")),
-        ]
-    )
-    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
-    return (preferred_rank, digest)
-
-
-def _list_of_dicts(value: Any) -> list[dict[str, Any]]:
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
-        return []
-    return [dict(item) for item in value if isinstance(item, Mapping)]
 
 
 def _visual_identity_payload(directive: Mapping[str, Any]) -> dict[str, Any]:
