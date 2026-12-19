@@ -148,3 +148,49 @@ async def test_one_user_cannot_see_or_end_another_users_sessions(alice_sessions)
     client.delete(f"/api/v1/auth/sessions/{session_id_of(A)}", headers=bearer(bob))          # idempotent no-op
     client.post("/api/v1/auth/sessions/revoke-all?keep_current=true", headers=bearer(bob))
     assert {r["id"] for r in client.get("/api/v1/auth/sessions", headers=bearer(A)).json()} == alice_ids
+
+
+async def test_owner_bound_admin_revocation_sqlite(two_user_client, monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.tests.AuthNZ._session_revocation_checks import check_admin_session_revocation
+
+    await check_admin_session_revocation(
+        await get_db_pool(), two_user_client.bob_id, two_user_client.alice_id, monkeypatch
+    )
+
+
+@pytest.mark.parametrize("prefix", ["/api/v1/auth", "/api/v1/users"])
+async def test_owner_bound_revoke_no_enumeration(alice_sessions, prefix, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
+
+    listing = AsyncMock(return_value=[])
+    monkeypatch.setattr(AuthnzSessionsRepo, "get_active_sessions_for_user", listing)
+    path = f"{prefix}/sessions/{session_id_of(alice_sessions.B)}"
+    headers = bearer(alice_sessions.A)
+    client = alice_sessions.client
+    first = client.delete(path, headers=headers)
+    retry = client.delete(path, headers=headers)
+    listing.assert_not_awaited()
+    assert first.status_code == retry.status_code == 200
+    assert "note" not in first.json()["details"]
+    assert "note" in retry.json()["details"]
+    assert client.get("/api/v1/auth/sessions", headers=bearer(alice_sessions.B)).status_code == 401
+
+
+@pytest.mark.parametrize("prefix", ["/api/v1/auth", "/api/v1/users"])
+async def test_owner_bound_revoke_storage_unavailable(alice_sessions, prefix, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
+
+    write = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(AuthnzSessionsRepo, "revoke_session_record", write)
+    response = alice_sessions.client.delete(
+        f"{prefix}/sessions/{session_id_of(alice_sessions.B)}", headers=bearer(alice_sessions.A)
+    )
+    write.assert_awaited_once()
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Failed to revoke session"
+    assert alice_sessions.client.get("/api/v1/auth/sessions", headers=bearer(alice_sessions.B)).status_code == 200

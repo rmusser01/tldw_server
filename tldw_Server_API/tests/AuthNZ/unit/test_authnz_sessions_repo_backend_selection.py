@@ -63,8 +63,8 @@ class _SqliteConnWithFetchrowTrap:
     async def execute(self, query: str, params: Any) -> _Cursor:
         q = str(query).lower()
         self.execute_calls.append((str(query), params))
-        if "from sessions" in q and "where id = ?" in q:
-            return _Cursor((1, 2, "access-jti", "refresh-jti", "2026-01-01T00:00:00", "2026-01-08T00:00:00"))
+        if "returning id, user_id" in q and "where id = ?" in q:
+            return _Cursor({"id": 1, "user_id": 2, "access_jti": "access-jti", "refresh_jti": "refresh-jti"})
         return _Cursor(None)
 
 
@@ -132,15 +132,16 @@ async def test_revoke_session_record_postgres_backend_selection_uses_fetchrow():
 
     assert details is not None
     assert details["id"] == 1
-    assert conn.fetchrow_calls
-    assert "where id = $1" in conn.fetchrow_calls[0][0].lower()
-    assert conn.execute_calls
-    assert "update sessions" in conn.execute_calls[0][0].lower()
+    [(query, params)] = conn.fetchrow_calls
+    assert "where id = $3" in query.lower()
+    assert "update sessions" in query.lower()
+    assert params == (9, "admin", 5)
+    assert not conn.execute_calls
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("postgres", [False, True])
-async def test_revoke_session_record_scopes_select_and_update_to_expected_user(
+async def test_revoke_session_record_scopes_returning_update_to_expected_user(
     postgres: bool,
 ):
     conn = (
@@ -157,20 +158,14 @@ async def test_revoke_session_record_scopes_select_and_update_to_expected_user(
         reason="admin",
     )
 
-    if postgres:
-        select_query, select_params = conn.fetchrow_calls[0]
-        update_query, update_params = conn.execute_calls[0]
-        assert "where id = $1 and user_id = $2" in " ".join(select_query.lower().split())
-        assert "where id = $1 and user_id = $2" in " ".join(update_query.lower().split())
-        assert select_params == (5, 42)
-        assert update_params == (5, 42, 9, "admin")
-    else:
-        select_query, select_params = conn.execute_calls[0]
-        update_query, update_params = conn.execute_calls[1]
-        assert "where id = ? and user_id = ?" in " ".join(select_query.lower().split())
-        assert "where id = ? and user_id = ?" in " ".join(update_query.lower().split())
-        assert select_params == (5, 42)
-        assert update_params == (9, "admin", 5, 42)
+    calls = conn.fetchrow_calls if postgres else conn.execute_calls
+    [(query, params)] = calls
+    sql = " ".join(query.lower().split())
+    clause = "where id = $3 and user_id = $4" if postgres else "where id = ? and user_id = ?"
+    assert clause in sql
+    assert "update sessions" in sql
+    assert "returning id, user_id, access_jti, refresh_jti" in sql
+    assert params == (9, "admin", 5, 42)
 
 
 @pytest.mark.asyncio
