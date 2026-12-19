@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     resolve_trusted_database_path,
 )
@@ -757,7 +758,7 @@ class TopicMonitoringDB:
                 rows = cur.fetchall()
                 out: list[dict[str, Any]] = []
                 for r in rows:
-                    item = {key: r[key] for key in r.keys()}
+                    item = dict(r)
                     out.append(item)
                 return out
             finally:
@@ -778,17 +779,18 @@ class TopicMonitoringDB:
                     (int(alert_id),),
                 )
                 row = cur.fetchone()
-                return {key: row[key] for key in row.keys()} if row else None
+                return dict(row) if row else None
             finally:
                 conn.close()
 
     def mark_read(self, alert_id: int) -> bool:
+        """Mark an existing alert read, retaining the first timestamp on replay."""
         with self._lock:
             conn = self._connect()
             try:
                 now_iso = _utcnow_iso()
                 cur = conn.execute(
-                    "UPDATE topic_alerts SET is_read = 1, read_at = ? WHERE id = ?",
+                    "UPDATE topic_alerts SET is_read = 1, read_at = COALESCE(read_at, ?) WHERE id = ?",
                     (now_iso, int(alert_id)),
                 )
                 conn.commit()

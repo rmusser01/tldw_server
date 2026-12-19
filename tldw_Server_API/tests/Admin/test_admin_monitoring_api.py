@@ -113,6 +113,13 @@ async def test_admin_monitoring_rules_and_actions(tmp_path, fresh_services) -> N
         assert snooze_resp.json()["item"]["alert_identity"] == alert_identity
         assert snooze_resp.json()["item"]["snoozed_until"] == "2026-03-10T11:00:00Z"
 
+        replay_resp = client.post(
+            f"/api/v1/admin/monitoring/alerts/{alert_identity}/snooze",
+            json={"snoozed_until": "2026-03-10T06:00:00-05:00"},
+        )
+        assert replay_resp.status_code == 200, replay_resp.text
+        assert replay_resp.json() == snooze_resp.json()
+
         escalate_resp = client.post(
             f"/api/v1/admin/monitoring/alerts/{noncanonical_alert_identity}/escalate",
             json={"severity": "critical"},

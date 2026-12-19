@@ -34,6 +34,7 @@ from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import TopicMonit
 from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import (
     resolve_monitoring_alerts_db_path as _resolve_monitoring_alerts_db_path,
 )
+from tldw_Server_API.app.services.admin_monitoring_alerts_service import emit_alert_telemetry
 
 router = APIRouter()
 
@@ -269,6 +270,38 @@ async def delete_alert_rule(
         raise HTTPException(status_code=500, detail="Failed to delete alert rule") from exc
 
 
+async def _apply_overlay_action(
+    request: Request,
+    principal: AuthPrincipal,
+    alert_identity: str,
+    action: str,
+    audit_action: str,
+    details: dict[str, Any],
+) -> AdminAlertStateMutationResponse:
+    """Commit authoritative history before offering a separate telemetry event."""
+    repo = await _get_monitoring_repo()
+    state, changed = await repo.apply_alert_action(
+        alert_identity=alert_identity,
+        actor_user_id=_principal_actor_id(principal),
+        action=action,
+        details=details,
+    )
+    if changed:
+        await emit_alert_telemetry(
+            _emit_admin_audit_event(
+                request,
+                principal,
+                event_type="data.update",
+                category="system",
+                resource_type="monitoring_alert",
+                resource_id=alert_identity,
+                action=audit_action,
+                metadata=details,
+            )
+        )
+    return AdminAlertStateMutationResponse(item=AdminAlertStateResponse(**state))
+
+
 @router.post("/monitoring/alerts/{alert_identity}/assign", response_model=AdminAlertStateMutationResponse)
 async def assign_alert(
     alert_identity: str,
@@ -288,34 +321,18 @@ async def assign_alert(
             alert_identity,
             runtime_alerts_db,
         )
-        repo = await _get_monitoring_repo()
-        actor_id = _principal_actor_id(principal)
         event_action = "assigned" if payload.assigned_to_user_id is not None else "unassigned"
         audit_action = (
             "monitoring.alert.assign" if payload.assigned_to_user_id is not None else "monitoring.alert.unassign"
         )
-        state = await repo.upsert_alert_state(
-            alert_identity=canonical_alert_identity,
-            assigned_to_user_id=payload.assigned_to_user_id,
-            updated_by_user_id=actor_id,
-        )
-        await repo.append_alert_event(
-            alert_identity=canonical_alert_identity,
-            action=event_action,
-            actor_user_id=actor_id,
-            details_json=json.dumps({"assigned_to_user_id": payload.assigned_to_user_id}),
-        )
-        await _emit_admin_audit_event(
+        return await _apply_overlay_action(
             request,
             principal,
-            event_type="data.update",
-            category="system",
-            resource_type="monitoring_alert",
-            resource_id=canonical_alert_identity,
-            action=audit_action,
-            metadata={"assigned_to_user_id": payload.assigned_to_user_id},
+            canonical_alert_identity,
+            event_action,
+            audit_action,
+            {"assigned_to_user_id": payload.assigned_to_user_id},
         )
-        return AdminAlertStateMutationResponse(item=AdminAlertStateResponse(**state))
     except HTTPException:
         raise
     except asyncio.CancelledError:
@@ -339,30 +356,14 @@ async def snooze_alert(
             alert_identity,
             runtime_alerts_db,
         )
-        repo = await _get_monitoring_repo()
-        actor_id = _principal_actor_id(principal)
-        state = await repo.upsert_alert_state(
-            alert_identity=canonical_alert_identity,
-            snoozed_until=payload.snoozed_until.isoformat(),
-            updated_by_user_id=actor_id,
-        )
-        await repo.append_alert_event(
-            alert_identity=canonical_alert_identity,
-            action="snoozed",
-            actor_user_id=actor_id,
-            details_json=json.dumps({"snoozed_until": payload.snoozed_until.isoformat()}),
-        )
-        await _emit_admin_audit_event(
+        return await _apply_overlay_action(
             request,
             principal,
-            event_type="data.update",
-            category="system",
-            resource_type="monitoring_alert",
-            resource_id=canonical_alert_identity,
-            action="monitoring.alert.snooze",
-            metadata={"snoozed_until": payload.snoozed_until.isoformat()},
+            canonical_alert_identity,
+            "snoozed",
+            "monitoring.alert.snooze",
+            {"snoozed_until": payload.snoozed_until.isoformat()},
         )
-        return AdminAlertStateMutationResponse(item=AdminAlertStateResponse(**state))
     except HTTPException:
         raise
     except asyncio.CancelledError:
@@ -386,30 +387,14 @@ async def escalate_alert(
             alert_identity,
             runtime_alerts_db,
         )
-        repo = await _get_monitoring_repo()
-        actor_id = _principal_actor_id(principal)
-        state = await repo.upsert_alert_state(
-            alert_identity=canonical_alert_identity,
-            escalated_severity=payload.severity,
-            updated_by_user_id=actor_id,
-        )
-        await repo.append_alert_event(
-            alert_identity=canonical_alert_identity,
-            action="escalated",
-            actor_user_id=actor_id,
-            details_json=json.dumps({"severity": payload.severity}),
-        )
-        await _emit_admin_audit_event(
+        return await _apply_overlay_action(
             request,
             principal,
-            event_type="data.update",
-            category="system",
-            resource_type="monitoring_alert",
-            resource_id=canonical_alert_identity,
-            action="monitoring.alert.escalate",
-            metadata={"severity": payload.severity},
+            canonical_alert_identity,
+            "escalated",
+            "monitoring.alert.escalate",
+            {"severity": payload.severity},
         )
-        return AdminAlertStateMutationResponse(item=AdminAlertStateResponse(**state))
     except HTTPException:
         raise
     except asyncio.CancelledError:
