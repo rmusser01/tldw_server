@@ -536,7 +536,8 @@ def _editorial_from_config(config: Mapping[str, Any]) -> dict[str, Any]:
         "custom_instructions",
         "analysis_allowed",
     ):
-        if config.get(key) is not None:
+        # Jinja can render missing optional step inputs as the literal "None".
+        if config.get(key) is not None and config[key] != "None":
             editorial[key] = config[key]
     program_format = str(editorial.get("program_format") or "concise_briefing")
     editorial["program_format"] = program_format if program_format in _PROGRAM_PRESETS else "concise_briefing"
@@ -627,13 +628,14 @@ def _compose_local_source_grounded_script(
     program_format = str(editorial.get("program_format") or "concise_briefing").strip()
     item_limit = max(3, min(len(items), target_minutes * 2, 24))
     selected = items[:item_limit]
+    update_label = "update" if len(items) == 1 else "updates"
 
     sections: list[dict[str, str]] = [
         {
             "voice": fallback_marker,
             "text": _sanitize_spoken_text(
                 f"This is {show_name}. Here is the latest source-grounded {outcome_noun} "
-                f"from {len(items)} tracked updates."
+                f"from {len(items)} tracked {update_label}."
             ),
         }
     ]
@@ -662,7 +664,11 @@ def _compose_local_source_grounded_script(
         sections.append(
             {
                 "voice": fallback_marker,
-                "text": f"There are {remaining} additional tracked updates in the full text report.",
+                "text": (
+                    "There is 1 additional tracked update in the full text report."
+                    if remaining == 1
+                    else f"There are {remaining} additional tracked updates in the full text report."
+                ),
             }
         )
     sections.append(
