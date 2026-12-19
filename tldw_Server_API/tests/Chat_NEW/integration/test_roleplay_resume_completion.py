@@ -932,7 +932,7 @@ def test_protected_resume_generation_enforces_llm_quota(resume_api, monkeypatch,
 
 def test_protected_resume_generation_admits_an_over_limit_user_on_their_own_key(resume_api, monkeypatch) -> None:
     """Past a limit, a resume whose saved provider runs on the user's own key is let through unmarked (TASK-13956)."""
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
     from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as endpoint
     from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
     from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work
@@ -952,7 +952,7 @@ def test_protected_resume_generation_admits_an_over_limit_user_on_their_own_key(
         return {"choices": [{"message": {"role": "assistant", "content": "Resumed on your key."}}]}
 
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider_call)
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", own_key)
     refuse_llm_work(monkeypatch)
     response = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
 

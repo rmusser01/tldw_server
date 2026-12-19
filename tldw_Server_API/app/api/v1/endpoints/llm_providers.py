@@ -87,8 +87,8 @@ from tldw_Server_API.app.core.Security.egress import (
     URLPolicyResult,
 )
 import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
 import tldw_Server_API.app.core.Image_Generation.listing as _listing
+import tldw_Server_API.app.core.Provider_Credentials.own_key as _own_key
 import tldw_Server_API.app.core.LLM_Calls.provider_model_inventory as _provider_model_inventory
 import tldw_Server_API.app.core.LLM_Calls.provider_readiness as __provider_readiness
 import tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver as _tokenizer_resolver
@@ -1973,7 +1973,7 @@ async def _build_users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
                 disabled = True
             if disabled:
                 continue  # a disabled provider's stored key is never touched (a lookup can refresh an OAuth token)
-            handle = await _usage_quota_deps.users_own_key_credentials(user_id, provider, policy=False)
+            handle = await _own_key.users_own_key_credentials(user_id, provider, policy=False)
             if handle is not None:
                 own_keys[provider] = handle
     listing = await get_configured_providers_async(

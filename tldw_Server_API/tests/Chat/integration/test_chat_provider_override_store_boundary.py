@@ -583,7 +583,7 @@ def test_chat_refuses_before_moderation_what_the_key_may_not_run(
     """TASK-15582, TASK-15615: a model off allowed_models runs on the user's own key; on the server's key it is
     refused model_not_allowed before input moderation (and its topic monitoring and audit) runs. A disabled provider
     and a denied model are refused before moderation on every key. The own-key lookup is asked about a real user."""
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
     from tldw_Server_API.tests.helpers.llm_quota import users_own_key
 
     dispatch_calls: list[str] = []
@@ -606,13 +606,13 @@ def test_chat_refuses_before_moderation_what_the_key_may_not_run(
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.moderate_input_messages", moderate)
     if own_key:
         users_own_key(monkeypatch, "openai")
-        own_key_lookup = usage_quota_deps.users_own_key_serves
+        own_key_lookup = own_key_module.users_own_key_serves
 
         async def recording_lookup(user_id: Any, provider: str) -> bool:
             asked_user_ids.append(user_id)
             return await own_key_lookup(user_id, provider)
 
-        monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", recording_lookup)
+        monkeypatch.setattr(own_key_module, "users_own_key_serves", recording_lookup)
     overrides_module.set_llm_provider_overrides_cache_for_tests(
         {"openai": LLMProviderOverride(provider="openai", api_key="server-key", **override)}
     )

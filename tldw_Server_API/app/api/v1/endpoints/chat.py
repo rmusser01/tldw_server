@@ -294,7 +294,7 @@ async def _own_key_before_the_hosted_plan(current_user: Any, provider: str, bill
     """
     if not _enforcement.enforcement_enabled() or billing_org_id is None:
         return None
-    return await _usage_quota_deps.users_own_key_serves(getattr(current_user, "id", None), provider)
+    return await _own_key.users_own_key_serves(getattr(current_user, "id", None), provider)
 
 
 async def _override_error_before_the_key(
@@ -313,7 +313,7 @@ async def _override_error_before_the_key(
         error is not None
         and error.get("error_code") == "model_not_allowed"
         and not macro
-        and await _usage_quota_deps.users_own_key_serves(user_id, provider)
+        and await _own_key.users_own_key_serves(user_id, provider)
     ):
         return None
     return error
@@ -411,9 +411,9 @@ from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config, resolve_jwt_secret_key
 import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.billing_deps as _billing_deps
-import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
 import tldw_Server_API.app.core.AuthNZ.crypto_utils as _crypto_utils
 import tldw_Server_API.app.core.AuthNZ.rbac as _rbac
+import tldw_Server_API.app.core.Provider_Credentials.own_key as _own_key
 import tldw_Server_API.app.core.Billing.enforcement as _enforcement
 import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
 import tldw_Server_API.app.core.Chat.chat_metrics as _chat_metrics

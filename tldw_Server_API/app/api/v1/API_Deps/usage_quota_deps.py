@@ -2,24 +2,18 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict
 from typing import Any
 
 from fastapi import Depends, HTTPException, status
-from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
-from tldw_Server_API.app.core.Usage.llm_call_context import (
-    USER_KEY_SOURCE,
-    billed_credential_source,
-    mark_llm_quota_prechecked,
-)
+from tldw_Server_API.app.core.Provider_Credentials import own_key as _own_key
+from tldw_Server_API.app.core.Usage.llm_call_context import mark_llm_quota_prechecked
 from tldw_Server_API.app.core.Usage.quota_checks import (
-    as_quota_user_id,
     llm_quota_refusal,
     rag_queries_decision,
     seconds_until_utc_midnight,
@@ -68,90 +62,6 @@ def require_rag_query_quota(units: int = 1):
     return _check
 
 
-async def users_own_key_serves(user_id: Any, provider: str) -> bool:
-    """True when a call to ``provider`` for this user would use the user's own stored key, billed to that key.
-
-    The same first test credential resolution makes: BYOK on, the provider
-    allowlisted, and an active key. A provider whose endpoint the operator runs
-    (a custom OpenAI-compatible slot, a local server, a billed provider whose
-    base URL is not its vendor's) answers False, as does a failed lookup.
-    """
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-    from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
-    from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
-        is_byok_enabled,
-        is_provider_allowlisted,
-        load_server_config_snapshot,
-    )
-    from tldw_Server_API.app.core.Provider_Credentials.repos.user_provider_secrets_repo import (
-        AuthnzUserProviderSecretsRepo,
-    )
-
-    uid = as_quota_user_id(user_id)
-    try:
-        name = canonical_provider_name(provider)
-        if uid is None or billed_credential_source(name, USER_KEY_SOURCE) != USER_KEY_SOURCE:
-            return False
-        if not is_byok_enabled() or not is_provider_allowlisted(name):
-            return False
-        repo = AuthnzUserProviderSecretsRepo(await get_db_pool())
-        if await repo.fetch_secret_for_active_user(uid, name) is None:
-            return False
-        # Last, as the dearest test: the endpoint the server's config gives this provider.
-        snapshot = await asyncio.to_thread(load_server_config_snapshot)
-        return billed_credential_source(name, USER_KEY_SOURCE, snapshot) == USER_KEY_SOURCE
-    except Exception as error:  # noqa: BLE001 - a failed lookup refuses as before
-        logger.bind(exception_type=type(error).__name__).warning("Own-key lookup for the LLM quota failed")
-        return False
-
-
-async def users_own_key_credentials(
-    user_id: Any, provider: str | None, *, model: str | None = None, policy: bool = True
-) -> Any:
-    """A runtime-issued credential handle for the user's own stored key for ``provider``, or None (TASK-15426).
-
-    None unless ``users_own_key_serves`` holds, so a user without such a key keeps the server's key and
-    the call path it had. So does a resolution that fails or no longer finds the key. The runtime is
-    closed once the handle is issued: the handle keeps its key for the caller's calls.
-
-    ``policy=False`` is for the provider listing only (TASK-15583): it skips the admin override check, which the
-    listing applies itself to what it lists. Never pass it for a call.
-    """
-    if not provider or not await users_own_key_serves(user_id, provider):
-        return None
-    from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
-    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
-        capture_provider_override_call_snapshot,
-    )
-    from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import ProviderCredentialRuntime
-
-    # ponytail: resolved once and closed, so the handle is never refreshed (an OAuth key that expires mid-job
-    # fails its calls) and never marks the key used; hold the runtime open around the calls if either matters.
-    try:
-        runtime = ProviderCredentialRuntime(
-            user_id=as_quota_user_id(user_id),
-            team_ids=None,
-            org_ids=None,
-            trusted_base_url_override=False,
-            override_snapshot_resolver=capture_provider_override_call_snapshot if policy else None,
-        )
-        try:
-            handle = await runtime.resolve(provider, model=model)
-        finally:
-            await runtime.close()
-    except Exception as error:  # noqa: BLE001 - the server's key, as for a user without one
-        # A bounded code, never the message: a policy denial's code (TASK-15571), a resolution code, or the type.
-        # The request keeps the server's key, where an admin-disabled provider or model is refused too (TASK-15581).
-        reason = getattr(error, "policy_code", None) or (
-            error.code if isinstance(error, ByokResolutionError) else type(error).__name__
-        )
-        logger.bind(exception_type=type(error).__name__).warning(
-            "Own-key credential resolution for {} failed: {}", provider, reason
-        )
-        return None
-    return handle if handle.credential_source == USER_KEY_SOURCE else None
-
-
 async def enforce_llm_quota(
     user_id: Any,
     estimated_tokens: int = 1,
@@ -187,7 +97,7 @@ async def enforce_llm_quota_on_own_key(user_id: Any, provider: str | None, *, mo
     user's own key for it (``users_own_key_credentials``) as its answer; returns that handle, or None for the
     server's key (TASK-15426). An over-limit user is let through, unmarked, only when the handle was issued.
     """
-    handle = await users_own_key_credentials(user_id, provider, model=model)
+    handle = await _own_key.users_own_key_credentials(user_id, provider, model=model)
     await enforce_llm_quota(user_id, provider=provider, own_key=handle is not None)
     return handle
 
@@ -195,7 +105,7 @@ async def enforce_llm_quota_on_own_key(user_id: Any, provider: str | None, *, mo
 async def _own_key_serves_each(user_id: Any, providers: list[str]) -> bool:
     """``users_own_key_serves`` for each provider once, stopping at the first that is not the user's own key."""
     for name in dict.fromkeys(providers):
-        if not await users_own_key_serves(user_id, name):
+        if not await _own_key.users_own_key_serves(user_id, name):
             return False
     return True
 

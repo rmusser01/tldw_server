@@ -1412,7 +1412,7 @@ def test_document_generate_admits_an_over_limit_user_whose_provider_runs_on_thei
     authenticated_client, monkeypatch
 ):
     """Past a limit, a document whose provider runs on the user's own key is generated, unmarked (TASK-13956)."""
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
     from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
     from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work
 
@@ -1449,7 +1449,7 @@ def test_document_generate_admits_an_over_limit_user_whose_provider_runs_on_thei
 
     monkeypatch.setattr(chat_docs, "ProviderCredentialRuntime", OwnKeyRuntime)
     authenticated_client.app.dependency_overrides[get_document_generator_service] = lambda: OwnKeyStubService
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", own_key)
     refuse_llm_work(monkeypatch)
 
     response = authenticated_client.post("/api/v1/chat/documents/generate", json=_make_payload())

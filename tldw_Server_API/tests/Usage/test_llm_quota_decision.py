@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
 from tldw_Server_API.app.core.Usage import quota_checks
 from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
 
@@ -209,7 +210,7 @@ async def test_an_over_limit_user_whose_provider_runs_on_their_own_key_is_let_th
         await usage_quota_deps.enforce_llm_quota(7, provider=provider)
         return current_llm_call_context().prechecked
 
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", _own_key)
     _set_limits(monkeypatch, tokens=0)
     assert await asyncio.create_task(_enforce("openai")) is False
     for provider in ("anthropic", None):
@@ -245,7 +246,7 @@ async def test_several_providers_are_let_through_only_when_each_runs_on_the_user
         await usage_quota_deps.enforce_llm_quota(7, provider=providers)
         return current_llm_call_context().prechecked
 
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", _own_key)
     _set_limits(monkeypatch, tokens=0)
     if admitted:
         assert await asyncio.create_task(_enforce()) is False
@@ -264,7 +265,7 @@ async def test_own_key_answers_for_a_single_provider_only(monkeypatch: pytest.Mo
         looked_up.append(provider)
         return False
 
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", _own_key)
     _set_limits(monkeypatch, tokens=0)
     with pytest.raises(LLMQuotaExceededError) as refused:
         await usage_quota_deps.enforce_llm_quota(7, provider=["anthropic"], own_key=True)
@@ -318,7 +319,7 @@ async def test_users_own_key_serves_mirrors_the_first_test_of_credential_resolut
     monkeypatch.setattr(byok_helpers, "load_server_config_snapshot", lambda: snapshot)
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", _pool)
     monkeypatch.setattr(AuthnzUserProviderSecretsRepo, "fetch_secret_for_active_user", _fetch)
-    assert await usage_quota_deps.users_own_key_serves("7", requested) is expected
+    assert await own_key_module.users_own_key_serves("7", requested) is expected
 
 
 @pytest.mark.parametrize("lost", [None, "revoked", "user-deactivated"])
@@ -342,7 +343,7 @@ async def test_users_own_key_serves_reads_the_users_stored_key(
         await set_authnz_test_user_active(state["pool"], user_id, False)
     # The vendor's default host, whatever base URL this machine's config.txt or environment sets.
     monkeypatch.setattr(byok_helpers, "load_server_config_snapshot", dict)
-    assert await usage_quota_deps.users_own_key_serves(user_id, "openai") is (lost is None)
+    assert await own_key_module.users_own_key_serves(user_id, "openai") is (lost is None)
 
 
 async def test_the_users_own_key_credentials_are_a_runtime_handle_for_that_key_only(monkeypatch) -> None:
@@ -353,11 +354,11 @@ async def test_the_users_own_key_credentials_are_a_runtime_handle_for_that_key_o
     from tldw_Server_API.tests.helpers.llm_quota import users_own_key
 
     asked = users_own_key(monkeypatch, "openai")
-    handle = await usage_quota_deps.users_own_key_credentials(1, "openai")
+    handle = await own_key_module.users_own_key_credentials(1, "openai")
     assert is_runtime_issued_provider_call_credentials(handle, provider="openai")
     assert (handle.api_key, handle.credential_source) == ("sk-users-own-key", "user")
-    assert await usage_quota_deps.users_own_key_credentials(1, "anthropic") is None
-    assert await usage_quota_deps.users_own_key_credentials(1, None) is None
+    assert await own_key_module.users_own_key_credentials(1, "anthropic") is None
+    assert await own_key_module.users_own_key_credentials(1, None) is None
     assert asked == ["openai", "anthropic"]
 
 
@@ -374,7 +375,7 @@ async def test_a_failed_resolution_keeps_the_servers_key(monkeypatch) -> None:
         raise ByokResolutionError("credential_store_unavailable", name)
 
     monkeypatch.setattr(runtime_module, "resolve_byok_credentials", _down)
-    assert await usage_quota_deps.users_own_key_credentials(1, "openai") is None
+    assert await own_key_module.users_own_key_credentials(1, "openai") is None
 
 
 @pytest.mark.parametrize(
@@ -409,7 +410,7 @@ async def test_an_admin_disabled_own_key_keeps_no_handle_and_its_limit(
     warnings: list[str] = []
     sink = logger.add(lambda message: warnings.append(message.record["message"]), level="WARNING")
     try:
-        assert await usage_quota_deps.users_own_key_credentials(1, "openai") is None
+        assert await own_key_module.users_own_key_credentials(1, "openai") is None
     finally:
         logger.remove(sink)
     assert warnings == [f"Own-key credential resolution for openai failed: {reason}"]
@@ -453,7 +454,7 @@ async def test_an_own_key_keeps_its_handle_for_a_model_off_the_allowlist(monkeyp
         {"openai": LLMProviderOverride(provider="openai", allowed_models=["gpt-allowed"])}
     )
 
-    handle = await usage_quota_deps.users_own_key_credentials(1, "openai")
+    handle = await own_key_module.users_own_key_credentials(1, "openai")
 
     assert getattr(handle, "credential_source", None) == "user"
 
