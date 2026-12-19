@@ -60,6 +60,40 @@ def _random_sig_lists(rng: random.Random):
     return hist, req
 
 
+@pytest.mark.parametrize(
+    ("history", "request_text", "expected"),
+    [
+        ("a" * 200, "b" * 1000, (None, 0)),
+        ("b" + "a" * 199, "a" * 1000, (0, 199)),
+        ("ab" * 100, "x" * 200 + "ab" * 400, (200, 200)),
+    ],
+    ids=["disjoint", "repeated-prefix", "earliest-middle-match"],
+)
+def test_tail_overlap_has_linear_comparisons_without_request_slices(history, request_text, expected):
+    """Count work independently of CPU speed and the cost of hashing messages."""
+    comparisons = 0
+
+    class Signature:
+        def __init__(self, value: str) -> None:
+            self.value = value
+
+        def __eq__(self, other: object) -> bool:
+            nonlocal comparisons
+            comparisons += 1
+            return isinstance(other, Signature) and self.value == other.value
+
+    class RequestSignatures(list):
+        def __getitem__(self, key):
+            if isinstance(key, slice):
+                pytest.fail("overlap detection copied a request slice")
+            return super().__getitem__(key)
+
+    saved = [Signature(value) for value in history]
+    supplied = RequestSignatures(Signature(value) for value in request_text)
+    assert chat_service._find_history_tail_overlap(saved, supplied) == expected
+    assert comparisons <= 4 * (len(saved) + len(supplied))
+
+
 def test_overlap_trim_parity_randomized():
     """Seeded random conversations: new matcher == legacy (k, i) slice-scan."""
     rng = random.Random(20261006)
