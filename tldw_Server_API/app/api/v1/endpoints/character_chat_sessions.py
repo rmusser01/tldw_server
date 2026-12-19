@@ -8214,17 +8214,14 @@ async def list_chat_sessions(
                     conv["message_count"] = 0
                     continue
 
-                conv_id = conv.get("id")
-                if conv_id in message_counts:
-                    conv["message_count"] = message_counts.get(conv_id, 0)
-                    continue
-
-                # Bounded fallback: a per-conversation COUNT(*) — never
-                # materialize message rows just to count them.
-                try:
-                    conv["message_count"] = db.count_messages_for_conversation(conv_id)
-                except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-                    conv["message_count"] = 0
+                conv_id = str(conv["id"])
+                # Recover missing grouped results with an exact scalar count.
+                # An unavailable scalar read must reach the route's error handler.
+                conv["message_count"] = (
+                    message_counts[conv_id]
+                    if conv_id in message_counts
+                    else db.count_messages_for_conversation(conv_id)
+                )
         else:
             for conv in user_conversations:
                 conv["message_count"] = None
@@ -8236,20 +8233,11 @@ async def list_chat_sessions(
         )
         chats: list[ChatSessionListItem] = []
         workspace_visibility_cache: dict[str, bool] = {}
-        settings_map: dict[str, dict[str, Any]] = {}
-        if include_settings:
-            settings_ids = [str(conv["id"]) for conv in user_conversations if conv.get("id")]
-            if settings_ids:
-                if hasattr(db, "get_conversation_settings_for_ids"):
-                    settings_map = db.get_conversation_settings_for_ids(settings_ids)
-                else:
-                    # Compatibility fallback for DB objects exposing only the
-                    # per-conversation API.
-                    settings_map = {
-                        conv_id: row
-                        for conv_id in settings_ids
-                        if (row := db.get_conversation_settings(conv_id)) is not None
-                    }
+        settings_map = (
+            db.conversation_store.get_conversation_settings_for_ids([str(conv["id"]) for conv in user_conversations])
+            if include_settings and user_conversations
+            else {}
+        )
         for conv in user_conversations:
             settings_payload: Optional[dict[str, Any]] = None
             if include_settings:
@@ -8360,12 +8348,8 @@ async def update_chat_session(
             # db.update_conversation updates metadata and bumps version even if payload is empty
             db.update_conversation(chat_id, allowed_update, expected_version)
 
-        # Retrieve updated conversation
+        # The resume query already counts live messages alongside the tail fence.
         updated_conv = db.get_conversation_by_id(chat_id)
-        if updated_conv:
-            messages = db.get_messages_for_conversation(chat_id, limit=1000)
-            updated_conv['message_count'] = len(messages) if messages else 0
-
         return _convert_db_conversation_to_response(
             _attach_conversation_assistant_names(
                 db,

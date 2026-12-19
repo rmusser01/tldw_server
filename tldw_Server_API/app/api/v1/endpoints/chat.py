@@ -2400,10 +2400,7 @@ async def get_chat_conversation(
         conversation = _verify_conversation_ownership(db, conversation_id, current_user, scope)
         keyword_rows = db.get_keywords_for_conversation(conversation_id)
         keywords_list = [k.get("keyword") for k in keyword_rows if k.get("keyword")]
-        try:
-            message_count = db.count_messages_for_conversation(conversation_id)
-        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-            message_count = 0
+        message_count = db.count_messages_for_conversation(conversation_id)
 
         return ConversationListItem(
             id=conversation.get("id") or conversation_id,
@@ -2523,10 +2520,7 @@ async def update_chat_conversation(
                 logger.debug("Conversation clustering skipped after manual topic update: {}", exc)
 
         keywords_list = [k.get("keyword") for k in keyword_rows if k.get("keyword")]
-        try:
-            message_count = db.count_messages_for_conversation(conversation_id)
-        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-            message_count = 0
+        message_count = db.count_messages_for_conversation(conversation_id)
 
         return ConversationListItem(
             id=updated.get("id") or conversation_id,
