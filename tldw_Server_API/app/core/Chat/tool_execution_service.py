@@ -7,7 +7,6 @@ import time as _time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Callable
 
-import fastapi as _fastapi
 import loguru as _loguru
 from fastapi import HTTPException, status
 
@@ -19,6 +18,7 @@ import tldw_Server_API.app.core.Chat.tool_auto_exec as _tool_auto_exec
 import tldw_Server_API.app.core.exceptions as _exceptions
 import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
 import tldw_Server_API.app.core.LLM_Calls.structured_generation as _structured_generation
+from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Chat.call_state import NonStreamCall
@@ -336,14 +336,14 @@ async def run_non_stream_tool_autoexec(cst: "NonStreamCall") -> None:
                             if continuation_message_id:
                                 cst.assistant_message_id = continuation_message_id
                         cst.tool_auto_continue_meta["succeeded"] = True
-                except _fastapi.HTTPException:
+                except (HTTPException, MandatoryAuditWriteError):
                     raise
                 except _CHAT_NONCRITICAL_EXCEPTIONS as continue_err:
                     _loguru.logger.warning(
                         "Chat tool auto-continue skipped due to error: {}",
                         _chat_logging.exception_summary(continue_err),
                     )
-        except _fastapi.HTTPException:
+        except (HTTPException, MandatoryAuditWriteError):
             raise
         except _CHAT_NONCRITICAL_EXCEPTIONS as autoexec_err:
             _loguru.logger.warning(

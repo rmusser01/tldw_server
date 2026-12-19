@@ -350,7 +350,7 @@ async def _apply_output_moderation(
                 )
             if decision.action == "redact":
                 _track_output_redaction(runtime, req_user_id, decision)
-                await _audit_output_redaction(runtime, decision)
+                await _audit_output_decision(runtime, decision)
                 if target is not None:
                     set_choice_content(target, redacted_content)
                 else:
@@ -474,31 +474,18 @@ async def _handle_output_block(
     decision: _ModerationDecision,
     req_user_id: Any | None,
 ) -> None:
-    if runtime.audit_service and runtime.audit_context:
-        await write_mandatory_moderation_audit(
-            audit_service=runtime.audit_service,
-            audit_context=runtime.audit_context,
-            audit_event_type=runtime.audit_event_type,
-            action="moderation.output",
-            result="failure",
-            metadata={
-                "phase": "output",
-                "streaming": False,
-                "action": "block",
-                "pattern": decision.sample,
-            },
-        )
-        await _capture_review_item(
-            runtime,
-            phase="output",
-            action="block",
-            excerpt=decision.sample,
-            category=decision.category,
-            matched_pattern=decision.matched_pattern,
-            effective_policy=eff_policy,
-            source_id=_source_id(runtime),
-            user_id=_topic_user_id(req_user_id, runtime.client_id),
-        )
+    await _audit_output_decision(runtime, decision)
+    await _capture_review_item(
+        runtime,
+        phase="output",
+        action="block",
+        excerpt=decision.sample,
+        category=decision.category,
+        matched_pattern=decision.matched_pattern,
+        effective_policy=eff_policy,
+        source_id=_source_id(runtime),
+        user_id=_topic_user_id(req_user_id, runtime.client_id),
+    )
     _emit_completion_metric(runtime, "blocked")
     raise HTTPException(
         status_code=status.HTTP_400_BAD_REQUEST,
@@ -506,22 +493,21 @@ async def _handle_output_block(
     )
 
 
-async def _audit_output_redaction(
+async def _audit_output_decision(
     runtime: OutputModerationRuntime,
     decision: _ModerationDecision,
 ) -> None:
-    if not runtime.audit_service or not runtime.audit_context:
-        return
+    """Require durable audit for each nonstreaming block or redaction."""
     await write_mandatory_moderation_audit(
         audit_service=runtime.audit_service,
         audit_context=runtime.audit_context,
         audit_event_type=runtime.audit_event_type,
         action="moderation.output",
-        result="success",
+        result="failure" if decision.action == "block" else "success",
         metadata={
             "phase": "output",
             "streaming": False,
-            "action": "redact",
+            "action": decision.action,
             "pattern": decision.sample,
         },
     )
