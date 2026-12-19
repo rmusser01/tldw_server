@@ -1,15 +1,36 @@
 # Sync
 
-The Sync module currently contains two protocol generations:
+Current servers support [Sync v2](../../../../Docs/API/sync-v2.md) under
+`/api/v1/sync`. The `v1` in that path is the API version. The retired media
+protocol used `POST /api/v1/sync/send` and `GET /api/v1/sync/get`. Both routes
+now return HTTP 410 with the corresponding replacement URL.
 
-- Legacy media sync: `/api/v1/sync/send` and `/api/v1/sync/get`, backed by the
-  Media DB `sync_log`.
-- Sync v2: generic device, dataset, envelope, pull, conflict, key-recovery, and
-  restore-manifest APIs under the same `/api/v1/sync` route family.
+## Moving from the old demo to Sync v2
 
-Sync v2 is the forward path for Chatbook and future clients. The legacy
-media-only protocol remains available during migration and is treated as a
-compatibility path, not as a second long-term sync product.
+The `Sync_Client.py` demo is retired. Running the file directly or running
+`python -m tldw_Server_API.app.core.Sync.Sync_Client` exits with a migration
+notice and a nonzero status before opening a database or contacting the server.
+Changing the legacy endpoint URLs alone cannot convert sync-log entries or
+numeric change IDs into v2 envelopes and cursors.
+
+For a trial, open the running server's `/docs`, authenticate and use a test
+dataset. All paths below are relative to `/api/v1/sync`.
+
+1. Check `GET /capabilities` for supported domains, policies and limits.
+2. Register a device with `POST /devices/register` and enroll a dataset with
+   `POST /datasets/enroll`. Keep both IDs.
+3. Use `POST /push` with a v2 envelope for an enrolled domain. Check that the
+   envelope ID appears in `accepted` and review any rejections or conflicts.
+4. Call `GET /pull` with the same `dataset_id` and `device_id`. Set `cursor=0`
+   and `include_same_device_echoes=true` for this single-device trial. Verify
+   the envelope ID and use the returned `next_cursor` for subsequent pages.
+
+To try this flow against an isolated test API, run the existing integration
+test from the repository root with the project virtual environment active.
+
+```bash
+python -m pytest -q tldw_Server_API/tests/Sync/test_sync_v2_endpoints.py::test_pull_endpoint_accepts_m1_contract_limit_and_echo_aliases
+```
 
 ## Sync v2
 
@@ -84,80 +105,23 @@ that envelope before marking the conflict resolved.
 ### Operational Limits
 
 `SyncV2Settings` controls batch size, pull page size, payload bytes, attachment
-bytes, attachment feature support, and restore-manifest scan limits. Attachment
-upload is currently feature-detectable but returns not-enabled until persistence
-lands.
+bytes, attachment feature support, and restore-manifest scan limits. Check
+`GET /api/v1/sync/capabilities` before attempting an attachment upload.
 
-See `Docs/API/sync-v2.md` for endpoint details.
+## Compatibility with older media servers
 
-## 1. Descriptive of Current Feature Set
+Applications using an older server that still implements the media protocol
+can import `ClientSyncEngine` from `tldw_Server_API.app.core.Sync.Sync_Client`.
+Provide a local SQLite media database, a unique client ID, the legacy server
+URL and a separate state file for each client.
 
-- Purpose: Keep local client state (SQLite) and the server’s user‑scoped database consistent via an append‑only `sync_log` with incremental change IDs.
-- Capabilities:
-  - Client engine: push local changes, pull remote changes, apply in a single transaction, and persist progress markers in a state file.
-  - Server endpoints: accept client changes, apply with authoritative timestamps, return filtered deltas to the requesting client.
-  - Conflict handling: last‑write‑wins (LWW) using server authoritative timestamps; idempotency for duplicate/older updates.
-  - Batching and limits: configurable batch size for push/pull; efficient stream processing.
-- Inputs/Outputs:
-  - Inputs: `SyncLogEntry` records (entity, uuid, operation, version, timestamp, payload, client_id), client progress markers.
-  - Outputs: server responses with `changes: List[SyncLogEntry]` and `latest_change_id` for the user’s log.
-- Related Endpoints:
-  - POST `/api/v1/sync/send` — tldw_Server_API/app/api/v1/endpoints/sync.py:83
-  - GET `/api/v1/sync/get` — tldw_Server_API/app/api/v1/endpoints/sync.py:129
-  - Router mount — tldw_Server_API/app/main.py:3037
-- Related Schemas:
-  - `SyncLogEntry` — tldw_Server_API/app/api/v1/schemas/sync_server_models.py:18
-  - `ClientChangesPayload` — tldw_Server_API/app/api/v1/schemas/sync_server_models.py:50
-  - `ServerChangesResponse` — tldw_Server_API/app/api/v1/schemas/sync_server_models.py:80
+`run_sync_cycle()` reads the local `sync_log` after `last_local_log_id_sent`,
+pushes changes to `/send`, then pulls from `/get` after
+`last_server_log_id_processed`. The engine applies a remote batch in a
+transaction and saves its progress markers in the state file. Keep that file
+separate from v2 cursors.
 
-## 2. Technical Details of Features
-
-- Architecture & Data Flow:
-  - Client: Read local `sync_log` after `last_local_log_id_sent`, push to `/send`; then pull from `/get` after `last_server_log_id_processed`; apply in a single transaction; update progress markers.
-  - Server: Validate/auth, apply incoming changes with a single authoritative timestamp for the batch, return deltas excluding entries from the same client (`client_id != requesting_client_id`).
-- Key Classes/Functions:
-  - Client engine and operations — tldw_Server_API/app/core/Sync/Sync_Client.py:37 (ClientSyncEngine), :102 (run_sync_cycle), :131 (_push_local_changes), :184 (_pull_and_apply_remote_changes), :237 (_apply_remote_changes_batch)
-  - Server processor (sync endpoint logic) — tldw_Server_API/app/api/v1/endpoints/sync.py:200 (ServerSyncProcessor), :214 (apply_client_changes_batch)
-  - Endpoints — tldw_Server_API/app/api/v1/endpoints/sync.py:83 (POST /send), :129 (GET /get)
-- Dependencies:
-  - `MediaDatabase` transactions and typed exceptions for conflict/db errors.
-  - Central HTTP server; client uses `requests` (via Sync_Client).
-- Data Models & DB:
-  - `sync_log(change_id, entity, entity_uuid, operation, timestamp, client_id, version, payload)` tracked per‑user DB.
-  - Entities handled include `Media`, `Keywords`, junction `MediaKeywords` with explicit link/unlink paths.
-  - FTS updates are performed explicitly where triggers are disabled (see notes in Issues.md).
-- Configuration:
-  - Client defaults in Sync_Client.py (SERVER_API_URL, CLIENT_ID, STATE_FILE, DATABASE_PATH, SYNC_BATCH_SIZE); recommended to externalize via env or config.
-  - Server mount under `/api/v1/sync` (route policy‑gated in `main.py`).
-- Concurrency & Performance:
-  - Server performs blocking DB ops via `asyncio.to_thread` for predictable behavior; batch all changes in a single transaction.
-  - Client uses transactional apply; idempotent operations to tolerate retries.
-- Error Handling:
-  - Network/HTTP: robust logging; endpoints map to 500/409/4xx; client treats network errors as non‑fatal for pull when push failed.
-  - Conflicts: compare versions/client_id and fall back to LWW on server timestamp; idempotency skips duplicates/older versions.
-- Security:
-  - Endpoints require authenticated user (per‑user DB via `get_media_db_for_user`).
-  - Client follow-ups: add auth headers/tokens (see Issues.md recommendations).
-
-## 3. Developer-Related/Relevant Information for Contributors
-
-- Folder Structure:
-  - `Sync_Client.py` — client engine (state file, push/pull/apply).
-  - `Issues.md` — design review and improvement backlog.
-- Extension Points:
-  - Add new entity handlers if schema expands; ensure payload normalization and idempotency for create/update/delete/link/unlink.
-  - Consider adapter for alternative transports (e.g., queued jobs) if needed.
-- Coding Patterns:
-  - Keep SQL minimal and parameterized; use `MediaDatabase.transaction()` for all mutations.
-  - Prefer explicit, defensive payload parsing; maintain version/client_id invariants.
-- Tests:
-  - No dedicated tests yet. Add unit/integration tests under `tldw_Server_API/tests/Sync/` (client state transitions, conflict resolution, endpoint round‑trip with sqlite fixtures).
-- Local Dev Tips:
-  - Start server; configure `SERVER_API_URL`, `CLIENT_ID`, and `DATABASE_PATH` in `Sync_Client.py` (or via env) for quick trials.
-  - Exercise endpoints via `/docs`: POST `/api/v1/sync/send`, GET `/api/v1/sync/get`.
-- Pitfalls & Gotchas:
-  - Ensure `CLIENT_ID` uniqueness per device/instance; state file should be per‑client.
-  - Be mindful of FTS sync ordering when triggers are disabled (delete/update before main; insert after).
-  - Link/unlink operations for junction tables require UUID lookups; skip gracefully if parents don’t exist locally.
-- Follow-up candidates:
-  - Implement authenticated client requests; externalize configuration; add end‑to‑end tests and monitoring/metrics for sync volume and latency.
+The compatibility tests in `tldw_Server_API/tests/MediaDB2/test_sync_client.py`
+cover the importable engine. The neighboring `test_sync_endpoint_errors.py`
+checks the current server's HTTP 410 responses, and `test_sync_client_demo.py`
+checks both retired launch modes.
