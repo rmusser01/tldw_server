@@ -297,18 +297,19 @@ class TemplateProcessor:
                 method_options=method_options,
             )
             data["chunks"] = chunks
-        elif method == "rolling_summarize":
-            summaries = chunker.chunk_text_with_metadata(
+        elif method in {"rolling_summarize", "propositions"}:
+            results = chunker.chunk_text_with_metadata(
                 text=text, method=method, max_size=max_size, overlap=overlap, language=language_override,
                 **(extra_params or {}),
             )
-            data["chunks"] = [
-                {"text": item.text, "metadata": (
-                    {"offsets_valid": False} if data.get("source_changed") else
-                    {"start_index": item.metadata.start_char, "end_index": item.metadata.end_char}
-                )}
-                for item in summaries
-            ]
+            data["chunks"] = []
+            for item in results:
+                metadata = item.metadata.proposition_metadata()
+                if data.get("source_changed"):
+                    metadata["offsets_valid"] = False
+                else:
+                    metadata.update(start_index=item.metadata.start_char, end_index=item.metadata.end_char)
+                data["chunks"].append({"text": item.text, "metadata": metadata})
         else:
             chunks = chunker.chunk_text(
                 text=text,
