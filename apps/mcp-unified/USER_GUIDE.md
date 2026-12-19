@@ -251,6 +251,11 @@ mcp-unified-gateway get-default-profile \
   --config ./gateway.json
 ```
 
+An explicit profile takes precedence. Otherwise, the gateway uses the most
+recently updated enabled default with no principal or workspace. When two
+updates represent the same instant, the lower assignment ID in alphabetical
+order wins. If no assignment qualifies, the configured fallback applies.
+
 ### Know Which Tools Are Available
 
 The standalone gateway does not have one static global tool list. The effective
