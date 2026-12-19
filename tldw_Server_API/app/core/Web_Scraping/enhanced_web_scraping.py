@@ -15,7 +15,6 @@ Persistent caches:
 """
 
 import asyncio
-import atexit
 import contextlib
 import hashlib
 import json
@@ -39,6 +38,7 @@ import trafilatura
 from bs4 import BeautifulSoup
 from loguru import logger
 from playwright.async_api import Browser, async_playwright
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from tldw_Server_API.app.core.config import load_and_log_configs
@@ -768,12 +768,13 @@ class EnhancedWebScraper:
         per_host_limit = _as_int(self.config.get("connector_limit_per_host", 2), 2)
         self.cookie_manager = CookieManager(connector_limit=connector_limit, per_host_limit=per_host_limit)
         self.deduplicator = ContentDeduplicator()
-        max_completed_jobs = _as_int(self.config.get("max_completed_jobs", 1000), 1000)
-        self.job_queue = ScrapingJobQueue(
-            max_concurrent=_as_int(self.config.get("max_concurrent", 5), 5),
-            parent_scraper=self,  # Pass self reference to job queue
-            completed_retention=max_completed_jobs,
-        )
+        self._max_completed_jobs = _as_int(self.config.get("max_completed_jobs", 1000), 1000)
+        self._max_concurrent = _as_int(self.config.get("max_concurrent", 5), 5)
+        self.job_queue = self._new_queue()
+        self._lifecycle_lock = asyncio.Lock()
+        self._started = False
+        self._cleanup_task: asyncio.Task[None] | None = None
+        self._driver_start: asyncio.Task[None] | None = None
 
         # Playwright browser
         self._browser: Optional[Browser] = None
@@ -1114,10 +1115,39 @@ class EnhancedWebScraper:
         entry["updated_at"] = datetime.now().isoformat()
         self._progress[task_id] = entry
 
-    async def start(self):
-        """Start the scraper"""
-        await self.job_queue.start()
+    def _new_queue(self) -> ScrapingJobQueue:
+        """Retired queues remain closed, including across scraper restarts."""
+        return ScrapingJobQueue(
+            max_concurrent=self._max_concurrent,
+            parent_scraper=self,
+            completed_retention=self._max_completed_jobs,
+        )
 
+    async def start(self) -> None:
+        """Publish one live queue and optional browser, unwinding partial startup."""
+        async with self._lifecycle_lock:
+            if self._started:
+                return
+            if self._cleanup_task is not None:
+                await asyncio.shield(self._cleanup_task)
+                self._cleanup_task = None
+            if self.job_queue.get_status()["state"] == "stopped":
+                self.job_queue = self._new_queue()
+            try:
+                await self.job_queue.start()
+                await self._start_browser()
+            except BaseException:
+                await self._stop_locked()
+                raise
+            self._started = True
+            logger.info("Enhanced web scraper started")
+
+    async def _acquire_driver(self) -> None:
+        """Retain the driver even if the waiting caller leaves during acquisition."""
+        self._playwright = await async_playwright().start()
+
+    async def _start_browser(self) -> None:
+        """A missing driver or failed browser launch still permits HTTP scraping."""
         transport = resolve_browser_transport_decision(
             default_browser_transport_decision,
             component="enhanced_web_scraper",
@@ -1128,41 +1158,63 @@ class EnhancedWebScraper:
                 operation="start_browser",
                 reason=transport.reason,
             ).warning("Playwright browser startup skipped by transport policy.")
-        else:
-            try:
-                self._playwright = await async_playwright().start()
-                self._browser = await self._playwright.chromium.launch(
-                    headless=True, args=["--no-sandbox", "--disable-setuid-sandbox"]
-                )
-                logger.info("Playwright browser initialized successfully")
-            except ImportError:
-                logger.warning("Playwright not installed. Run: pip install playwright && playwright install chromium")
-                logger.warning("Web scraping will proceed without JavaScript rendering support")
+            return
+        try:
+            self._driver_start = asyncio.create_task(self._acquire_driver())
+            await asyncio.shield(self._driver_start)
+            self._driver_start = None
+            if self._playwright is None:
+                raise RuntimeError("Playwright driver unavailable")
+            self._browser = await self._playwright.chromium.launch(
+                headless=True, args=["--no-sandbox", "--disable-setuid-sandbox"]
+            )
+            logger.info("Playwright browser initialized successfully")
+        except (*_WEBSCRAPE_NONCRITICAL_EXCEPTIONS, PlaywrightError) as exc:
+            self._driver_start = None
+            logger.warning("Continuing without JavaScript rendering ({})", exception_type_for_log(exc))
+            if self._playwright is not None:
+                await self._playwright.stop()
                 self._playwright = None
-                self._browser = None
-            except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS as e:
-                logger.error("Failed to initialize Playwright browser ({})", exception_type_for_log(e))
-                logger.warning("Web scraping will proceed without JavaScript rendering support")
-                self._playwright = None
-                self._browser = None
 
-        # Ensure dedup flush on process exit
-        atexit.register(lambda: self.deduplicator.flush())
-        logger.info("Enhanced web scraper started")
+    async def stop(self) -> None:
+        """Close queue admission before releasing the resources used by its jobs."""
+        async with self._lifecycle_lock:
+            await self._stop_locked()
 
-    async def stop(self):
-        """Stop the scraper"""
-        await self.job_queue.stop()
-        await self.job_queue._drain()
+    async def _stop_locked(self) -> None:
+        """Retain cleanup ownership across cancelled waiters and retry failed closes."""
+        self._started = False
+        task = self._cleanup_task
+        if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
+            task = self._cleanup_task = asyncio.create_task(self._release_resources())
+            task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        await asyncio.shield(task)
 
-        if self._browser:
-            await self._browser.close()
-        if self._playwright:
-            await self._playwright.stop()
-        # Final flush
-        self.deduplicator.flush()
-
+    async def _release_resources(self) -> None:
+        """Drain physical work before closing the browser and then its driver."""
+        try:
+            await self.job_queue.stop()
+        finally:
+            await self.job_queue._drain()
+            await self._release_browser()
+        # Each mutation persists immediately. Flushing an older snapshot here
+        # or at process exit would overwrite updates from another instance.
         logger.info("Enhanced web scraper stopped")
+
+    async def _release_browser(self) -> None:
+        """Collect a late driver and attempt its release even if browser close fails."""
+        if self._driver_start is not None:
+            await asyncio.gather(self._driver_start, return_exceptions=True)
+            self._driver_start = None
+        try:
+            if self._browser is not None:
+                await self._browser.close()
+                self._browser = None
+        finally:
+            if self._playwright is not None:
+                await self._playwright.stop()
+                self._playwright = None
+                self._browser = None
 
     async def scrape_article(
         self,

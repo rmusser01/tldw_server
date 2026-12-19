@@ -21,7 +21,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 from urllib.parse import urljoin
 
-from defusedxml import ElementTree as ET
+from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 from loguru import logger
 from lxml import html
@@ -74,7 +74,7 @@ _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     ValueError,
     UnicodeDecodeError,
-    ET.ParseError,
+    ElementTree.ParseError,
     DefusedXmlException,
 )
 
@@ -487,8 +487,11 @@ async def fetch_site_top_links(
                 logger.debug(f"fetch_site_top_links scrape_sitemap blocked: {sitemap_to_use}")
                 return []
             scraper = EnhancedWebScraper()
-            # We only need URLs; call scrape_sitemap then pluck the url fields
-            results = await scraper.scrape_sitemap(sitemap_to_use, filter_func=is_content_page, max_urls=top_n)
+            # The sitemap path starts its own queue without launching a browser.
+            try:
+                results = await scraper.scrape_sitemap(sitemap_to_use, filter_func=is_content_page, max_urls=top_n)
+            finally:
+                await scraper.stop()
             urls = []
             for r in results:
                 u = r.get("url") or r.get("source_url")
@@ -905,7 +908,7 @@ def discover_hub_url(
 
     # Phase 2: Parse XML for <link rel="hub"> and <link rel="self">
     try:
-        root = ET.fromstring(xml_text)
+        root = ElementTree.fromstring(xml_text)
         atom_link_tag = "{http://www.w3.org/2005/Atom}link"
         # Search both direct children and descendants (RSS puts atom:link inside <channel>)
         for ln in list(root.findall(atom_link_tag)) + list(root.findall(".//" + atom_link_tag)) + list(root.findall("link")) + list(root.findall(".//link")):
