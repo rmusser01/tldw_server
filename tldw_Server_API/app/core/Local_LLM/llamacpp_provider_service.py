@@ -8,10 +8,10 @@ from typing import Any
 
 from starlette.concurrency import run_in_threadpool
 
+from tldw_Server_API.app.core.config import refresh_config_cache
 from tldw_Server_API.app.core.Local_LLM import handler_utils
 from tldw_Server_API.app.core.Local_LLM.llamacpp_config_lock import LockAcquisitionError, llamacpp_config_write_lock
 from tldw_Server_API.app.core.Setup import setup_manager
-from tldw_Server_API.app.core.config import refresh_config_cache
 
 PROVIDER_NAME = "llama"
 PROVIDER_SECTION = "Local-API"
@@ -40,7 +40,12 @@ async def use_managed_server_in_chat(llm_manager: Any) -> dict[str, Any]:
     handler = _require_handler(llm_manager)
     status = await _get_status(handler)
     endpoint = _endpoint_from_status_or_handler(status, handler)
+    result: dict[str, Any] = await run_in_threadpool(commit_provider_endpoint, endpoint)
+    return result
 
+
+def commit_provider_endpoint(endpoint: str) -> dict[str, Any]:
+    """Persist a ready runtime's endpoint and refresh the cache under one worker-owned lock."""
     try:
         with llamacpp_config_write_lock():
             setup_manager.update_config({PROVIDER_SECTION: {PROVIDER_ENDPOINT_FIELD: endpoint}})
