@@ -14,3 +14,15 @@ The [original review](../Reviews/WATCHLISTS_CREATION_UX_HCI_REVIEW_2026_12_11.md
 ## ADR assessment
 
 ADR-141 governs navigation. Proposed ADR-307 describes account scope, evidence and review. Proposed ADR-322 governs scheduler ownership. ADR-069 applies to API contracts. No new decision is needed for measurement, tests or explanatory copy. Proposed [ADR-335](../ADR/335-watchlists-interactive-operation-receipts.md) covers operation receipts and evaluation records. Scheduler task admission under proposed ADR-155 alone cannot cover an interrupted interactive request.
+
+## Next product decisions
+
+The 96 sessions covered creation and recovery. They did not measure demand for the features below. Validate the proposed order with people who use recurring reports.
+
+| Priority | Workflow and user question | What exists | Decision and validation |
+| --- | --- | --- | --- |
+| 1 | Compare revisions. Which sources or review decisions changed? | The report evidence endpoint returns included item IDs, source links and review state. The revision test retained both links while a review flag changed. Exclusion previews may be truncated. | Prototype a read-only comparison of two authorized snapshots. Separate added and removed IDs from changed review state and template version. Mark missing evidence as unavailable. Ask readers to explain the changes before sending a revision. |
+| 2 | Reuse a saved view. Can my filtered Updates become a monitor? | ItemsTab restores server presets with a local fallback. A preset can include search, review and queue state. A monitor has separate feed, filter, schedule and delivery settings. | Test copying supported filters into an unscheduled draft with a preview and an explicit list of omitted conditions. A saved view can contain time-relative or personal criteria. Editing it should never silently change recipients or a running monitor. Verify inclusion boundaries and time zones with the user before activation. |
+| 3 | Combine alerts. Will a daily digest include every match? | Scheduled written briefings already support a daily cadence. NotificationService separately batches hourly or daily in a bounded in-memory buffer. A batch can lose items at restart or when full. | Keep scheduled reports available. Defer an alert digest delivery promise until owner isolation, durable retention, restart recovery, limits, retry behavior and opt-out are specified. Simulate a crash before and after sending and reconcile each item before launch. |
+
+These are recommendations. A live link between a view and a monitor or a durable delivery mechanism would require its own design and ADR assessment.

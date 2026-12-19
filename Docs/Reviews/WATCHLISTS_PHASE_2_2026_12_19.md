@@ -49,3 +49,20 @@ Run the existing Playwright workflows in `apps/tldw-frontend/e2e/workflows/watch
 4. Select twelve updates while two others are queued. Confirm the reader announces which articles will be submitted. Interrupt delivery and check whether the user can recover without sending twice.
 
 Use test recipients and an isolated server. Browser tests and axe do not validate spoken announcements or human first clicks.
+
+## Rule, revision and speech checks
+
+- Trial and runtime matched on five compound-rule cases covering both clause orders, an exclusion, a missing clause and the wrong source. The assistant guards common English operators, explains the single-phrase limit and requires review. This heuristic cannot detect every formulation or language. No remote model was evaluated.
+- Both included URLs appeared in the exported Markdown and the excluded URL was absent. After a review and queue change a new version kept both selected IDs and captured the new review state. The first snapshot and original bytes were unchanged. These checks do not establish that every claim is supported or that a remote site will remain available.
+- The speech switch describes the requested provider, sample duration and unknowns. Cost, capacity and location depend on deployment. A provider override can differ from the actual engine if the server falls back.
+
+## Final verification
+
+| Check | Result |
+| --- | --- |
+| Focused UI | 164 tests passed across eight files |
+| Workflow suites | 12 passed in Chromium and 12 in WebKit. The script dialog test also passed after a Chromium recheck. |
+| Service and API | 46 focused operation checks, 40 alert and database checks, 23 evidence checks passed. A final subset of 28 passed after import sorting. Counts overlap. |
+| Static checks | 18 changed shared UI files had zero TypeScript diagnostics. OpenAPI fingerprint and path checks passed. Bandit found no additional non-assert findings across 19 Python files. Existing lint and formatting warnings remain. |
+
+The automated phase is complete. [Design and next product decisions](../Design/2026-12-19-watchlists-phase-2.md) covers the proposed order for comparison, saved views and digest work. Physical testing remains open.

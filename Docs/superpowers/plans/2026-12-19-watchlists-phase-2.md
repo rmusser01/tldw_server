@@ -33,4 +33,4 @@ Keep external recipients and production accounts out of test runs. Record test d
 ## Stage 4 · Explain tradeoffs
 
 - [x] 8. In OverviewTab/PipelineWizard.tsx show processing, capacity and price information beside audio selection. Test explicit providers and unknown defaults in PipelineWizard.test.tsx.
-- [ ] 9. Compare OutputsTab, monitor delivery and ItemsTab saved views against the requested revision, digest and scheduling workflows. Document candidate decisions, user impact and validation needs in the design. Check the final diff, tests and outstanding items.
+- [x] 9. Compare OutputsTab, monitor delivery and ItemsTab saved views against the requested revision, digest and scheduling workflows. Document candidate decisions, user impact and validation needs in the design. Check the final diff, tests and outstanding items.
