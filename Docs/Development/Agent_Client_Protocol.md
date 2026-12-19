@@ -722,6 +722,19 @@ SANDBOX_DOCKER_BIND_WORKSPACE=1
 The runner launches the downstream ACP agent based on:
 `~/.tldw-agent/config.yaml` (or the HOME specified in runner_env)
 
+### Dynamic agent registrations
+
+Workers that share the same ACP sessions database also share dynamic agent
+registrations. An API registration overrides an entry of the same type in
+`agents.yaml`. Deleting the registration restores the YAML entry. Updates
+and deletes only apply to dynamic registrations.
+
+The writing worker publishes changes after SQLite commits. Other workers
+check for database changes on the first catalog read after a one-second
+interval, independently of YAML reloads. Updates and deletes check for
+changes immediately. If a refresh fails, readers keep the last successful
+catalog and retry after the interval.
+
 ### Compatibility Status
 
 Configuration examples in this section document candidate downstream-agent
