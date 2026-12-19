@@ -963,7 +963,6 @@ class CharactersRAGDB:
         get_note_source_info = _store_signature(NoteStore.get_note_source_info)
         get_note_tag_edges = _store_signature(NoteStore.get_note_tag_edges)
         get_notes_batch = _store_signature(NoteStore.get_notes_batch)
-        get_notes_by_ids = _store_signature(NoteStore.get_notes_by_ids)
         ensure_note_studio_document = _store_signature(NoteStore.ensure_note_studio_document)
         update_note_studio_diagram_manifest = _store_signature(NoteStore.update_note_studio_diagram_manifest)
         upsert_note_studio_document = _store_signature(NoteStore.upsert_note_studio_document)

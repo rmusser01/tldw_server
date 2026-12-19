@@ -1942,7 +1942,7 @@ def import_flashcards_apkg(
             min(env_max_field_length, max_field_length) if max_field_length else env_max_field_length
         )
 
-        with SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b") as spool:
+        with tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b") as spool:
             media = APKGMediaPlan(spool, max_total_media_bytes=apkg_max_media_bytes)
             rows, errors = import_rows_from_apkg_file(
                 file.file,

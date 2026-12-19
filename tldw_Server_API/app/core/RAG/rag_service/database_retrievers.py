@@ -2420,14 +2420,12 @@ class MediaDBRetriever(BaseRetriever):
         return embeddings
 
     async def _retrieve_vector(self, query: str, media_type: Optional[str] = None, **kwargs) -> list[Document]:
-        """
-        Retrieve documents using vector search.
+        """Retrieve documents using vector search without changing shared defaults.
 
         Args:
             query: Search query text
             media_type: Optional media type filter
             query_max_results: Per-call limit, also forwarded to FTS fallback.
-                Shared retrievers keep their configured default across awaits.
 
         Returns:
             List of documents from vector search
