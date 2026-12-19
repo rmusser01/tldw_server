@@ -82,6 +82,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
     ACPGovernanceDeniedError,
     get_runner_client,
 )
+from tldw_Server_API.app.core.Agent_Client_Protocol.ssh_host_key import valid_host_key
 from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPResponseError
 from tldw_Server_API.app.core.AuthNZ.exceptions import InvalidTokenError, TokenExpiredError
 from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
@@ -1570,14 +1571,14 @@ async def acp_session_ssh(
         if not hasattr(client, "get_ssh_info"):
             await websocket.close(code=4404)
             return
-        try:
-            ssh_info = await client.get_ssh_info(session_id, user_id=user_id)
-        except TypeError:
-            ssh_info = await client.get_ssh_info(session_id)
+        ssh_info = await client.get_ssh_info(session_id, user_id=user_id)
         if not ssh_info:
             await websocket.close(code=4404)
             return
-        ssh_host, ssh_port, ssh_user, ssh_key = ssh_info
+        ssh_host, ssh_port, ssh_user, ssh_key, host_key = ssh_info
+        if not valid_host_key(host_key):
+            await websocket.close(code=4404)
+            return
     except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
         with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
             await websocket.close(code=4404)
@@ -1596,7 +1597,8 @@ async def acp_session_ssh(
 
     await websocket.accept(subprotocol=_acp_ws_subprotocol(websocket))
     ssh_proc: asyncio.subprocess.Process | None = None
-    temp_key_path: str | None = None
+    temporary_files = contextlib.ExitStack()
+    ssh_errors: tuple[type[Exception], ...] = _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS
     try:
         try:
             import asyncssh  # type: ignore
@@ -1604,13 +1606,16 @@ async def acp_session_ssh(
             asyncssh = None  # type: ignore[assignment]
 
         if asyncssh is not None:
+            ssh_errors = (*ssh_errors, asyncssh.Error)
             key = asyncssh.import_private_key(ssh_key)
+            expected = asyncssh.import_public_key(host_key)
             async with asyncssh.connect(
                 ssh_host,
                 port=int(ssh_port),
                 username=ssh_user,
                 client_keys=[key],
-                known_hosts=None,
+                config=None,
+                known_hosts=([expected], [], []),
             ) as conn:
                 process = await conn.create_process(term_type="xterm", term_size=(80, 24))
 
@@ -1654,28 +1659,31 @@ async def acp_session_ssh(
                     _write_input(),
                 )
         else:
-            with tempfile.NamedTemporaryFile("w", delete=False, prefix="acp_ssh_", suffix="_key") as tmp_key:
-                tmp_key.write(ssh_key)
-                temp_key_path = tmp_key.name
-            os.chmod(temp_key_path, 0o600)
+            key_file = temporary_files.enter_context(tempfile.NamedTemporaryFile("w", prefix="acp_ssh_"))
+            key_file.write(ssh_key)
+            key_file.flush()
+            hosts = temporary_files.enter_context(tempfile.NamedTemporaryFile("w", prefix="acp_hosts_"))
+            hosts.write(f"acp-sandbox {host_key}\n")
+            hosts.flush()
 
+            # A fixed lookup alias keeps the pin independent of port reuse and host formatting.
             ssh_proc = await asyncio.create_subprocess_exec(
                 "ssh",
-                "-i",
-                temp_key_path,
-                "-o",
-                "StrictHostKeyChecking=no",
-                "-o",
-                "UserKnownHostsFile=/dev/null",
-                "-o",
-                "IdentitiesOnly=yes",
-                "-p",
-                str(ssh_port),
-                f"{ssh_user}@{ssh_host}",
+                "-F", "/dev/null",
+                "-i", key_file.name,
+                "-o", "HostKeyAlias=acp-sandbox",
+                "-o", "StrictHostKeyChecking=yes",
+                "-o", f'UserKnownHostsFile="{hosts.name}"',
+                "-o", "GlobalKnownHostsFile=/dev/null",
+                "-o", "BatchMode=yes",
+                "-o", "IdentitiesOnly=yes",
+                "-p", str(ssh_port),
                 "-tt",
+                f"{ssh_user}@{ssh_host}",
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                # OpenSSH writes local connection diagnostics to stderr. The PTY combines remote output.
+                stderr=asyncio.subprocess.DEVNULL,
             )
 
             async def _read_output(reader: asyncio.StreamReader | None) -> None:
@@ -1712,32 +1720,31 @@ async def acp_session_ssh(
                         ssh_proc.stdin.write(msg["bytes"])
                         await ssh_proc.stdin.drain()
 
-            tasks = {
-                asyncio.create_task(_read_output(ssh_proc.stdout)),
-                asyncio.create_task(_read_output(ssh_proc.stderr)),
-                asyncio.create_task(_write_input()),
-            }
-            done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in pending:
-                task.cancel()
-            for task in pending:
-                with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                    await task
-            for task in done:
-                with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                    _ = task.result()
-    except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+            output = asyncio.create_task(_read_output(ssh_proc.stdout))
+            incoming = asyncio.create_task(_write_input())
+            try:
+                done, _ = await asyncio.wait({output, incoming}, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+                if output in done and await asyncio.wait_for(ssh_proc.wait(), timeout=2) != 0:
+                    await websocket.close(code=1011)
+            finally:
+                output.cancel()
+                incoming.cancel()
+                await asyncio.gather(output, incoming, return_exceptions=True)
+    except ssh_errors:
         with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
             await websocket.close(code=1011)
     finally:
-        if ssh_proc is not None and ssh_proc.returncode is None:
-            ssh_proc.terminate()
-            with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                await asyncio.wait_for(ssh_proc.wait(), timeout=2)
-        if temp_key_path:
-            with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                os.unlink(temp_key_path)
-        _acp_ws_release_quota(ws_quota_token)
+        try:
+            if ssh_proc is not None and ssh_proc.returncode is None:
+                with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                    ssh_proc.terminate()
+                    await asyncio.wait_for(ssh_proc.wait(), timeout=2)
+        finally:
+            _acp_ws_release_quota(ws_quota_token)
+            temporary_files.close()
+
 
 async def _handle_client_message(
     client: Any,

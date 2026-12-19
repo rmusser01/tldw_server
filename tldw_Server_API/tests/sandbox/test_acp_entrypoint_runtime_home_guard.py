@@ -31,3 +31,14 @@ def test_entrypoint_rejects_explicit_root_runtime_home_before_trim_and_fallback(
         pytest.fail(
             "Expected explicit ACP_RUNTIME_HOME='/' guard between assignment and trim/fallback logic"
         )
+
+
+@pytest.mark.unit
+def test_entrypoint_reports_sshd_public_key_before_agent_startup() -> None:
+    script = ENTRYPOINT_PATH.read_text(encoding="utf-8")
+    configured = script.index("HostKey ${HOST_KEY}")
+    enabled = script.index('if [ "${ACP_SSH_REPORT_HOST_KEY:-}" = 1 ]')
+    public_key = script.index('ssh-keygen -y -f "${HOST_KEY}"')
+    preamble = script.index("printf 'TLDW_ACP_SSH_HOST_KEY ")
+    agent = script.index("exec /usr/local/bin/tldw-agent-acp")
+    assert configured < enabled < public_key < preamble < agent
