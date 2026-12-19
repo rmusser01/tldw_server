@@ -506,6 +506,8 @@ Config file support (optional):
   - `novita_*`: `novita_image_base_url`, `novita_image_api_key`, `novita_image_default_model`, `novita_image_allowed_extra_params`, `novita_image_timeout_seconds`, `novita_image_poll_interval_seconds`
   - `together_*`: `together_image_base_url`, `together_image_api_key`, `together_image_default_model`, `together_image_allowed_extra_params`, `together_image_timeout_seconds`
   - `modelstudio_*`: `modelstudio_image_base_url`, `modelstudio_image_api_key`, `modelstudio_image_default_model`, `modelstudio_image_region`, `modelstudio_image_mode`, `modelstudio_image_poll_interval_seconds`, `modelstudio_image_timeout_seconds`, `modelstudio_image_allowed_extra_params`
+    - `modelstudio_image_mode` defaults to `auto`. It tries synchronous generation first. Only a [Model Studio rejection of synchronous calls](https://www.alibabacloud.com/help/en/model-studio/error-code) triggers one asynchronous submission. Responses that also include a task receipt, output or usage are ambiguous. Jobs treats generation and output retrieval failures as terminal because the provider may have billed the request. Check the provider before submitting again.
+    - Set `sync` or `async` to select a single mode. Reference images always use synchronous generation.
 
 ## Chat / UI
 - `CHAT_SAVE_DEFAULT`: Persist new chats by default (`true|false`).
