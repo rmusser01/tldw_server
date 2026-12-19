@@ -32,8 +32,8 @@ Key entities managed:
 - Keywords: Tags or labels that can be associated with conversations, notes, and collections.
 - Keyword Collections: Groupings of keywords.
 
-The library requires a `client_id` upon initialization, which is used to attribute
-changes in the `sync_log` and in individual records.
+The SQLite client_id attributes changes to a sync writer. Shared PostgreSQL
+stores the construction-time owner in client_id and uses it for row policies.
 """
 # Imports
 import enum  # noqa: E402
@@ -65,13 +65,6 @@ if TYPE_CHECKING:
     )
     from tldw_Server_API.app.core.DB_Management.chacha.task_store import TaskConnection
 
-try:  # Prefer psycopg v3 sql helper, fall back to psycopg2 if available
-    from psycopg import sql as psycopg_sql
-except ImportError:  # pragma: no cover - compatibility fallback
-    try:
-        from psycopg2 import sql as psycopg_sql  # type: ignore
-    except ImportError:  # pragma: no cover - driver not installed
-        psycopg_sql = None  # type: ignore
 #
 # Third-Party Libraries
 #
@@ -97,7 +90,6 @@ from tldw_Server_API.app.core.DB_Management.backends.factory import (  # noqa: E
 )
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.backends.query_utils import (  # noqa: E402
-    normalise_params,
     prepare_backend_many_statement,
     transform_sqlite_query_for_postgres,
 )
@@ -1595,8 +1587,8 @@ class CharactersRAGDB:
         Args:
             db_path: Path to the SQLite database file (e.g., "data/app.db")
                      or ":memory:" for an in-memory database.
-            client_id: A unique identifier for this client instance. Used for
-                       tracking changes in the sync log and records. Must not be empty.
+            client_id: SQLite writer attribution. On PostgreSQL, standalone
+                       callers omitting owner_user_id must pass their owner here.
             owner_user_id: Canonical owner supplied by trusted dependency construction,
                            never request metadata. Defaults to the initial client_id
                            for standalone callers that already use it as their owner.
@@ -1623,6 +1615,8 @@ class CharactersRAGDB:
             raise ValueError("require_existing_sqlite must be a boolean.")  # noqa: TRY003
         self.client_id = client_id
         self._owner_user_id = str(client_id if owner_user_id is None else owner_user_id)
+        if not self._owner_user_id.strip():
+            raise ValueError("Owner user ID cannot be blank.")
         self._require_existing_sqlite = require_existing_sqlite
         self._local = threading.local()
         self._schema_lock = threading.RLock()
@@ -1763,6 +1757,18 @@ class CharactersRAGDB:
                             exc_info=True)
             self.close_connection()
             raise CharactersRAGDBError(f"Unexpected database initialization error: {e}") from e  # noqa: TRY003
+
+    @property
+    def client_id(self) -> str:
+        """Return the storage key used by every store for reads and writes."""
+        if hasattr(self, "_owner_user_id") and self._backend.backend_type == BackendType.POSTGRESQL:
+            return self.owner_user_id
+        return self._writer_client_id
+
+    @client_id.setter
+    def client_id(self, value: str) -> None:
+        """Standalone SQLite writers can change devices without changing owners."""
+        self._writer_client_id = value
 
     @property
     def owner_user_id(self) -> str:
@@ -1931,23 +1937,12 @@ class CharactersRAGDB:
             self.backend_type,
             query,
             params_list,
-            transformer=self._transform_query_for_backend
+            transformer=transform_sqlite_query_for_postgres
             if self.backend_type == BackendType.POSTGRESQL
             else None,
             ensure_returning=False,
         )
         return converted_query, prepared_params
-
-    def _normalise_params(
-        self,
-        params: list | tuple | dict | Any | None,
-    ) -> tuple | dict | None:
-        return normalise_params(params)
-
-    def _transform_query_for_backend(self, query: str) -> str:
-        if self.backend_type != BackendType.POSTGRESQL:
-            return query
-        return transform_sqlite_query_for_postgres(query)
 
     def _open_new_connection(self, backend: DatabaseBackend | None = None) -> RawBackendConnection:
         _return_dropped_checkouts()
@@ -1967,83 +1962,36 @@ class CharactersRAGDB:
         conn: RawBackendConnection,
         pool,
     ) -> RawBackendConnection:
-        """Best-effort helper to set session-scoped client_id in PostgreSQL.
+        """Publish a checkout only after both tenant settings have committed."""
+        from psycopg import Error as PsycopgError
 
-        Ensures failed SET/COMMIT attempts do not leave pooled connections in a
-        broken transaction state by rolling back (or replacing) the connection.
-        """
-        user_value = str(self.client_id)
-
-        def _set_session(target) -> None:
-            cur = target.cursor()
-            if psycopg_sql is not None:
-                statement = psycopg_sql.SQL(
-                    "SELECT set_config('app.current_user_id', {}, false)"
-                ).format(psycopg_sql.Literal(user_value))
-                cur.execute(statement)
-            else:
-                cur.execute(
-                    "SELECT set_config('app.current_user_id', %s, false)",
-                    (user_value,),
-                )
-
-        def _replace_connection(bad_conn: RawBackendConnection) -> RawBackendConnection:
-            with contextlib.suppress(*_CHACHA_NONCRITICAL_EXCEPTIONS):
-                bad_conn.close()
-            with contextlib.suppress(*_CHACHA_NONCRITICAL_EXCEPTIONS):
-                pool.return_connection(bad_conn)
-            replacement: RawBackendConnection = pool.get_connection()
-            return replacement
-
-        def _safe_rollback(target, context: str) -> bool:
+        scope_errors = (*_CHACHA_NONCRITICAL_EXCEPTIONS, PsycopgError)
+        replaced = False
+        while True:
             try:
-                target.rollback()
-                return True  # noqa: TRY300
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as rollback_exc:  # noqa: BLE001
-                logger.warning(
-                    'Rollback failed after {} while setting PostgreSQL session scope: {}',
-                    context,
-                    rollback_exc,
+                conn.cursor().execute(
+                    "SELECT set_config('app.current_user_id', %s, false), "
+                    "set_config('app.user_id', %s, false)",
+                    (self.owner_user_id, self.owner_user_id),
                 )
-                return False
-
-        try:
-            _set_session(conn)
-            try:
                 conn.commit()
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as commit_exc:  # noqa: BLE001
-                logger.warning(
-                    'Commit failed after setting PostgreSQL session scope; attempting rollback: {}',
-                    commit_exc,
-                )
-                if not _safe_rollback(conn, "commit failure"):
-                    conn = _replace_connection(conn)
-                    try:
-                        _set_session(conn)
-                        conn.commit()
-                    except _CHACHA_NONCRITICAL_EXCEPTIONS as retry_exc:  # noqa: BLE001
-                        logger.warning(
-                            'Retrying PostgreSQL session scope setup failed: {}',
-                            retry_exc,
-                        )
-                        _safe_rollback(conn, "retry failure")
-        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
-            logger.warning(
-                'Failed to set PostgreSQL session scope; attempting rollback: {}',
-                exc,
-            )
-            if not _safe_rollback(conn, "SET failure"):
-                conn = _replace_connection(conn)
+                return conn
+            except scope_errors as exc:
+                # Rolling back SET can restore the pool's ambient request owner,
+                # which may differ from the workspace owner selected here.
                 try:
-                    _set_session(conn)
-                    conn.commit()
-                except _CHACHA_NONCRITICAL_EXCEPTIONS as retry_exc:  # noqa: BLE001
-                    logger.warning(
-                        'Retrying PostgreSQL session scope setup failed: {}',
-                        retry_exc,
-                    )
-                    _safe_rollback(conn, "retry failure")
-        return conn
+                    conn.rollback()
+                except scope_errors:
+                    with contextlib.suppress(*scope_errors):
+                        conn.close()
+                    pool.return_connection(conn)
+                    if not replaced:
+                        replaced = True
+                        conn = pool.get_connection()
+                        continue
+                else:
+                    pool.return_connection(conn)
+                raise CharactersRAGDBError("Failed to establish PostgreSQL owner scope") from exc
 
     def _release_connection(
         self,
