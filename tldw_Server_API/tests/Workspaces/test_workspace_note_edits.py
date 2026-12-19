@@ -67,6 +67,26 @@ def _url(note: dict) -> str:
     return f"/api/v1/workspaces/{WORKSPACE}/notes/{note['id']}"
 
 
+def test_native_and_linked_workspace_timestamps(stores, note):
+    """A later canonical edit moves its link ahead of the unchanged native row."""
+    editor, observer = stores
+    note_id = editor.add_note("Linked", "Library version")
+    linked = editor.workspace_store.link_canonical_quick_note(WORKSPACE, note_id, owner_id="user-1")
+    with editor.transaction() as conn:
+        conn.execute(
+            "UPDATE workspace_notes SET last_modified = ? WHERE workspace_id = ? AND id = ?",
+            ("2000-01-01T00:00:00+00:00", WORKSPACE, linked["id"]),
+        )
+        conn.execute("UPDATE notes SET last_modified = ? WHERE id = ?", ("2099-01-01T00:00:00+00:00", note_id))
+
+    first, second = observer.workspace_store.list_workspace_notes(WORKSPACE)
+    assert first["canonical_note_id"] == note_id
+    assert str(first["last_modified"]).startswith("2099-01-01")
+    assert first == observer.workspace_store.get_workspace_note(WORKSPACE, linked["id"])
+    assert second == note
+    assert observer.workspace_store.get_workspace_note(WORKSPACE, note["id"]) == note
+
+
 def test_keyword_edits_round_trip(client, stores, note):
     observer = stores[1].workspace_store
     for version, (patch, expected) in enumerate(

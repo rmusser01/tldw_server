@@ -169,6 +169,8 @@ def test_postgres_workspace_clone_snapshot_is_repeatable_and_returns_connection(
     assert snapshot.sources[0]["title"] == "Source v1"
     assert snapshot.memberships[0]["label"] == "Membership v1"
     assert snapshot.notes[0]["title"] == "Note v1"
+    assert snapshot.notes[0]["last_modified"].tzinfo is None
+    assert "native_last_modified" not in snapshot.notes[0]
     assert snapshot.artifacts[0]["title"] == "Artifact v1"
 
 
@@ -229,7 +231,7 @@ def test_postgres_workspace_clone_graph_is_tenant_isolated(
             )
             backend.execute(
                 "GRANT SELECT ON workspaces, workspace_sources, workspace_notes, "
-                "workspace_artifacts, workspace_artifact_versions, "
+                "notes, research_quick_note_links, workspace_artifacts, workspace_artifact_versions, "
                 f"workspace_resource_memberships TO {ident(role_name)}",
                 connection=connection,
             )
@@ -280,6 +282,8 @@ def test_postgres_workspace_clone_graph_is_tenant_isolated(
             with pytest.raises(CloneSnapshotUnavailable):
                 other_user_db.workspace_store.read_workspace_clone_snapshot("workspace-source")
 
+        visible_notes = postgres_db.workspace_store.list_workspace_notes("workspace-source")
+        assert [row["title"] for row in visible_notes] == ["Note v1"]
         assert postgres_db.workspace_store.get_workspace("workspace-user-2") is None
         assert {row["id"] for row in postgres_db.workspace_store.list_workspaces()} == {
             "workspace-source"
