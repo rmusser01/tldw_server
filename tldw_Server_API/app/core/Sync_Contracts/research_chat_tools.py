@@ -98,7 +98,7 @@ def validate_tools(messages: list[dict]) -> None:
     """Check inline results or pair each separate result with one call in this graph."""
     pending = {}
     results = {}
-    inline = set()
+    inline: set[str] = set()
     for row in messages:
         role = row["sender"].casefold()
         if row["deleted"]:

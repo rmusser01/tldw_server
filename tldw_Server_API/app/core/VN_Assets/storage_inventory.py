@@ -123,6 +123,7 @@ async def inspect_storage_orphans(
         )
         rows = page["items"] if page else []
         findings = await _missing_registrations(files_repo, rows[:limit], owner_user_id=owner_user_id, cutoff=cutoff)
+        scanned_count = min(limit, len(rows))
         has_more = len(rows) > limit
     else:
         outputs = await asyncio.to_thread(_owner_outputs, owner_user_id)
@@ -130,24 +131,26 @@ async def inspect_storage_orphans(
             rows, total = await files_repo.list_files(
                 user_id=owner_user_id, source_feature=SOURCE_FEATURE_VN_ASSETS, offset=offset, limit=limit,
             )
-            page = await repo.run_worker_replay_operation(
+            registration_page = await repo.run_worker_replay_operation(
                 lambda: {"findings": _registration_findings(
                     repo, blocker_provider, rows, outputs=outputs, owner_user_id=owner_user_id, cutoff=cutoff,
                 )},
             )
-            findings = page["findings"] if page else []
+            findings = registration_page["findings"] if registration_page else []
+            scanned_count = min(limit, len(rows))
             has_more = offset + len(rows) < total
         else:
-            rows = await asyncio.to_thread(_managed_file_page, outputs, offset, limit + 1)
+            managed_files = await asyncio.to_thread(_managed_file_page, outputs, offset, limit + 1)
             findings = await _unregistered_files(
-                repo, files_repo, blocker_provider, rows[:limit], owner_user_id=owner_user_id, cutoff=cutoff.timestamp(),
+                repo, files_repo, blocker_provider, managed_files[:limit], owner_user_id=owner_user_id, cutoff=cutoff.timestamp(),
             )
-            has_more = len(rows) > limit
+            scanned_count = min(limit, len(managed_files))
+            has_more = len(managed_files) > limit
 
     if await storage_work_is_active(repo, owner_user_id=owner_user_id, jobs_manager=jobs_manager):
         return VNAssetStorageOrphanReport(source=source, scan_deferred=True)
     return VNAssetStorageOrphanReport(
-        source=source, findings=findings, scanned_count=min(limit, len(rows)),
+        source=source, findings=findings, scanned_count=scanned_count,
         next_offset=offset + limit if has_more else None,
     )
 

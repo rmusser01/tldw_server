@@ -78,10 +78,6 @@ from tldw_Server_API.app.core.Billing.enforcement import (
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
     INTERNAL_CHAT_SETTINGS_KEYS,
 )
-from tldw_Server_API.app.core.Chat.bounded_daemon import (
-    await_bounded_daemon_with_timeout,
-    await_owned_worker,
-)
 from tldw_Server_API.app.core.Chat.streaming_utils import (
     PROVIDER_STREAM_ERROR_MESSAGES,
     await_bounded_owned_operation,
@@ -1641,7 +1637,7 @@ async def websocket_transcribe(
                         f"user_id={user_id_for_usage}, error={e}"
                     )
             if persistence_db is not None:
-                with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                     if hasattr(persistence_db, "release_context_connection"):
                         persistence_db.release_context_connection()
 
@@ -3158,7 +3154,7 @@ async def websocket_audio_chat_stream(
                     moderation_failed = True
                     stt_request_status = "internal_error"
                     stt_session_close_reason = "error"
-                    with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                         transcriber.reset()
                     if _outer_stream:
                         await _outer_stream.send_json(
@@ -3200,9 +3196,9 @@ async def websocket_audio_chat_stream(
                 active_tts_sender_task = None
             if had_active_turn:
                 if partial_text:
-                    with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                         chat_history.append({"role": "assistant", "content": partial_text})
-                with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                     transcriber.reset()
             if emit_interrupted:
                 interrupted_payload: dict[str, Any] = {
@@ -3441,7 +3437,7 @@ async def websocket_audio_chat_stream(
             moderation_failed = True
             stt_request_status = "internal_error"
             stt_session_close_reason = "error"
-            with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                 transcriber.reset()
             if _outer_stream:
                 await _outer_stream.send_json(
@@ -3876,7 +3872,7 @@ async def websocket_tts_realtime(
                     close_code = _outer_stream._map_close_code(code) if _outer_stream else 1011
                 except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS:
                     close_code = 1011
-        with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
             await websocket.close(code=close_code)
 
     if not await _guard_audio_ws_work_start(
@@ -4020,7 +4016,7 @@ async def websocket_tts_realtime(
                     close=True,
                     close_code=4400,
                 )
-                with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                     await session.finish()
                 return
 
@@ -4118,7 +4114,7 @@ async def websocket_tts_realtime(
                 last_input_ts = None
             elif msg_type == "interrupt":
                 reason = str(data.get("reason") or "client_cancel")
-                with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                     await session.finish()
                 if sender_task and not sender_task.done():
                     sender_task.cancel()
@@ -4142,7 +4138,7 @@ async def websocket_tts_realtime(
                                 close=True,
                                 close_code=4400,
                             )
-                            with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                            with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                                 await session.finish()
                             return
                     sender_task = create_task(_audio_sender(session))
@@ -4195,7 +4191,7 @@ async def websocket_tts_realtime(
             "TTS realtime WS error error_type={}",
             type(exc).__name__,
         )
-        with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
             await _send_error("internal_error", "Internal error", close=True)
     finally:
         # Re-raise the caught cancellation itself: a new bare CancelledError is not the host's

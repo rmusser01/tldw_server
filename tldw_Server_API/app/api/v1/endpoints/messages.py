@@ -562,6 +562,8 @@ def _native_context_management_is_valid(value: Any) -> bool:
         if not isinstance(edit, dict):
             return False
         edit_type = edit.get("type")
+        if not isinstance(edit_type, str):
+            return False
         count_field = {
             "clear_thinking_20251015": "cleared_thinking_turns",
             "clear_tool_uses_20250919": "cleared_tool_uses",

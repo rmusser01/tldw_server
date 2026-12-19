@@ -424,7 +424,7 @@ class TestCasesRepository:
                     while True:
                         cursor = conn.execute(f"FETCH FORWARD {_EXPORT_PAGE_SIZE} FROM ps_case_export")
                         rows = cursor.fetchall()
-                        records.extend(self._format(cursor, row) for row in rows)
+                        records.extend(record for row in rows if (record := self._format(cursor, row)) is not None)
                         if len(rows) < _EXPORT_PAGE_SIZE:
                             break
                     conn.execute("CLOSE ps_case_export")
@@ -432,7 +432,7 @@ class TestCasesRepository:
                 # An active SQLite SELECT pins its view without requesting a writer lock.
                 with closing(db._execute(query, params)) as cursor:
                     while rows := cursor.fetchmany(_EXPORT_PAGE_SIZE):
-                        records.extend(self._format(cursor, row) for row in rows)
+                        records.extend(record for row in rows if (record := self._format(cursor, row)) is not None)
             return records
 
         try:

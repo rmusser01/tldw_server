@@ -267,7 +267,7 @@ class FileArtifactsService:
         """Export and persist a file artifact for the jobs worker."""
         if export_format not in adapter.export_formats:
             raise FileArtifactsValidationError("unsupported_export_format")
-        export_req = FileExportRequest(format=export_format, mode="url", async_mode="async")
+        export_req = FileExportRequest.model_validate({"format": export_format, "mode": "url", "async_mode": "async"})
         export_result = await self._export_sync(adapter, structured, export_format)
         if adapter.file_type == "image" and structured.get("reference_file_id") is not None:
             self._persist_structured_json(file_id, structured)
@@ -389,6 +389,8 @@ class FileArtifactsService:
                 content_type=result.content_type or EXPORT_MIME_TYPES.get(fmt), expires_at=expires, generation=intent.generation,
                 structured_json=json.dumps(structured) if adapter.file_type == "image" and structured.get("reference_file_id") is not None else None,
             )
+        if record is None:
+            raise FileArtifactsError("storage_persist_failed")
         filename = self._cdb.resolve_temp_output_storage_path(job_filename(intent.generation, fmt))
         destination = DatabasePaths.get_user_temp_outputs_dir(self._user_id_int) / filename
         source = DatabasePaths.get_user_outputs_dir(self._user_id_int) / record["storage_path"]
@@ -612,6 +614,7 @@ class FileArtifactsService:
             raise FileArtifactsError("storage_quota_exceeded", detail=str(exc)) from exc
         except StorageError as exc:
             raise FileArtifactsError("storage_persist_failed", detail=str(exc)) from exc
+        return None
 
     async def _write_export_file(self, file_id: int, export_format: str, content: bytes) -> tuple[str, int]:
         filename = f"file_{file_id}_{uuid4().hex}.{export_format}"

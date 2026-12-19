@@ -38,7 +38,8 @@ def _read_bounded(owner: int, storage_path: str, limit: int, *, expected_size: i
     _require(isinstance(storage_path, str))
     base = DatabasePaths.get_user_outputs_dir(owner)
     path = safe_join(str(base), storage_path)
-    _require(path and not base.is_symlink() and Path(path).is_file())
+    if not (path and not base.is_symlink() and Path(path).is_file()):
+        raise ValueError("Unsupported Studio file reference")
     size = Path(path).stat().st_size
     _require(0 < size <= limit and (expected_size is None or size == expected_size))
     with Path(path).open("rb") as stream:
@@ -62,7 +63,8 @@ async def _storage_record(file_id: int) -> dict | None:
 
 def _export(row: dict) -> dict:
     refs = row.get("export_refs")
-    _require(isinstance(refs, list) and len(refs) == 1 and isinstance(refs[0], dict))
+    if not (isinstance(refs, list) and len(refs) == 1 and isinstance(refs[0], dict)):
+        raise ValueError("Unsupported Studio file reference")
     ref = refs[0]
     _require(ref.get("status") == "ready" and type(ref.get("fileId")) is int and 0 < ref["fileId"] < 2**63)
     return ref
@@ -72,20 +74,22 @@ def _audio(owner: int, row: dict, client: dict) -> tuple[str, bytes, str, str | 
     ref = _export(row)
     fmt = client.get("audioFormat")
     _require(ref.get("sourceType") == "storage_file" and ref.get("format") == fmt)
-    _require(fmt in ("mp3", "wav", "opus", "aac", "flac", "ogg"))
+    if fmt not in ("mp3", "wav", "opus", "aac", "flac", "ogg"):
+        raise ValueError("Unsupported Studio file reference")
     try:
         # FastAPI workers must use the event loop which owns the Storage pool.
         saved = anyio.from_thread.run(_storage_record, ref["fileId"])
     except anyio.NoEventLoopError:
         saved = anyio.run(_storage_record, ref["fileId"])
-    _require(
+    if not (
         saved
         and saved["id"] == ref["fileId"]
         and saved["user_id"] == owner
         and not saved["is_deleted"]
         and saved["file_category"] == "tts_audio"
         and saved["source_feature"] == "tts"
-    )
+    ):
+        raise ValueError("Unsupported Studio file reference")
     data = _read(owner, saved["storage_path"], saved["file_size_bytes"])
     return fmt, data, saved["mime_type"], saved.get("checksum")
 
@@ -99,6 +103,8 @@ def _output(owner: int, row: dict) -> tuple[str, bytes, str, None]:
     _require(ref["id"] == ref["fileId"] and ref["format"] == fmt)
     with CollectionsDatabase.for_user(str(owner)) as db:
         output = db.get_output_artifact(ref["fileId"])
+        if output.metadata_json is None:
+            raise ValueError("Unsupported Studio file reference")
         metadata = json.loads(output.metadata_json)
         _require(
             str(output.user_id) == str(owner)
@@ -118,7 +124,8 @@ def _output(owner: int, row: dict) -> tuple[str, bytes, str, None]:
 def _snapshot(owner: int, client: dict) -> dict:
     key = client.get("presentationId")
     number = client.get("presentationVersion")
-    _require(isinstance(key, str) and key and type(number) is int and 0 < number < 2**63)
+    if not (isinstance(key, str) and key and type(number) is int and 0 < number < 2**63):
+        raise ValueError("Unsupported Studio file reference")
     path = DatabasePaths.get_slides_db_path(owner)
     _require(path.is_file() and not path.is_symlink())
     db = SlidesDatabase(path, client_id=str(owner))
@@ -161,7 +168,8 @@ def _studio_link(value: Any) -> dict | None:
     """Skip the editor's empty slots. Never skip a broken link or an unfinished generation."""
     if value is None:
         return None
-    _require(isinstance(value, dict))
+    if not isinstance(value, dict):
+        raise ValueError("Unsupported Studio file reference")
     if (
         value.keys() <= {"status", "asset_ref", "duration_ms"}
         and value.get("status", "missing") == "missing"
@@ -246,9 +254,10 @@ class _SlideMedia:
             mime, ref = self.outputs[output_id]
             _require(mime.startswith(kind + "/"))
         else:
-            _require(
+            if not (
                 kind == "image" and isinstance(encoded, str) and 0 < len(encoded) <= 4 * ((MAX_IMAGE_BYTES + 2) // 3)
-            )
+            ):
+                raise ValueError("Unsupported Studio file reference")
             mime = canonical_mime(entry["mime"])
             _require(mime.startswith("image/"))
             ref = self.assets.add(mime, base64.b64decode(encoded, validate=True))

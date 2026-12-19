@@ -280,7 +280,7 @@ class PromptVersionsRepository:
         def _revert() -> dict[str, Any]:
             with db._write_lock, db.transaction() as conn:
                 current = self._load_live_prompt(conn, prompt_id)
-                key = (current.get("project_id"), current.get("name"))
+                key = (current["project_id"], current["name"])
                 cursor = db._cursor_exec(
                     conn,
                     "SELECT * FROM prompt_studio_prompts"

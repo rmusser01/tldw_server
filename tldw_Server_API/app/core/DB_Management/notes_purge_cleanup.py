@@ -374,7 +374,7 @@ def fence_selection(service, scope, items, *, connection) -> Iterator[dict]:
     with product.transaction() as pc:
         _product_lock(product, pc)
         task_count = 0
-        witnesses = []
+        witnesses: list[str] = []
         placement_count = 0
         placement_witness = hashlib.sha256()
         selected_notes = {item["note_id"] for item in items}
@@ -409,7 +409,7 @@ def fence_selection(service, scope, items, *, connection) -> Iterator[dict]:
                 "SELECT COUNT(*) AS n FROM note_tasks WHERE owner_user_id=? AND dataset_id=? AND note_id=?",
                 (owner, dataset, note),
             ).fetchone()["n"]
-        counts = {"attachment_refs": len(witnesses), "task_records": task_count}
+        counts: dict[str, int | str] = {"attachment_refs": len(witnesses), "task_records": task_count}
         if placement_count:
             counts["workspace_placements"] = placement_count
             counts["_placement_witness"] = placement_witness.hexdigest()
@@ -687,7 +687,7 @@ def replica_hold(sync, dataset, device):
     features = device.capabilities.get("features")
     purge = features.get("notes.purge.v1") if isinstance(features, dict) else None
     pin = purge.get("proof_sha256") if isinstance(purge, dict) and purge.get("version") == 1 else None
-    if not isinstance(pin, str) or not purge.get("available"):
+    if not isinstance(purge, dict) or not isinstance(pin, str) or not purge.get("available"):
         return "notes_purge_peer_unsupported"
     if not sync.execute(
         "SELECT 1 FROM sync_notes_purge_replicas WHERE owner_id=? AND device_id=? AND incarnation=?",

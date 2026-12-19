@@ -13,7 +13,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NoReturn
 
 from tldw_Server_API.app.core.Character_Chat.character_behavior_snapshot import (
     build_behavior_snapshot,
@@ -180,7 +180,7 @@ def native_asset_retention_request_digest(request: NativeAssetRetentionRequestV1
     )
 
 
-def _unsupported(reason: str) -> None:
+def _unsupported(reason: str) -> NoReturn:
     raise HistorySelectionError("unsupported_native_fork_" + reason)
 
 
@@ -459,7 +459,7 @@ def _validate_tool_replay_message(
             seen_calls.add(call["id"])
     if role == "tool":
         call_id = extra.get("tool_call_id")
-        if call_id not in pending:
+        if not isinstance(call_id, str) or call_id not in pending:
             _unsupported("incomplete_tool_replay")
         pending.remove(call_id)
     elif "tool_call_id" in extra:
@@ -472,7 +472,7 @@ def validate_closed_tool_replay(messages: Sequence[Mapping[str, Any]]) -> None:
     seen_calls: set[str] = set()
     for message in messages:
         role = message.get("role")
-        if role not in {"user", "assistant", "system", "tool"} or message.get("function_call") is not None:
+        if not isinstance(role, str) or role not in {"user", "assistant", "system", "tool"} or message.get("function_call") is not None:
             _unsupported("tool_replay")
         calls = message.get("tool_calls")
         calls = [] if calls is None else calls

@@ -1,5 +1,4 @@
-# The imported fixture must retain its name for pytest discovery.
-# ruff: noqa: F401, F811
+# ruff: noqa: F401, F811 -- pytest discovers imported fixtures and injects them by parameter name.
 
 from __future__ import annotations
 

@@ -192,7 +192,7 @@ def _qualified_native_home(service: SyncV2Service, dataset: SyncDataset | None) 
 
 def capability(service: SyncV2Service, dataset: SyncDataset | None) -> dict[str, dict[str, object]]:
     """Advertise the external authority only for an eligible, permanently stored default Notes home."""
-    if not _qualified_native_home(service, dataset):
+    if dataset is None or service.notes_deletion_home is None or not _qualified_native_home(service, dataset):
         return {}
     row = service.notes_deletion_home._row(dataset.owner_user_id, dataset.dataset_id)
     if not row:
@@ -270,14 +270,17 @@ class NotesPurgeAuthority:
         dataset = self.db.get_dataset(dataset_id, owner_user_id=owner)
         if not dataset or dataset.archived_at or dataset.scope_type != "personal":
             raise _not_found()
-        self.home = service.notes_deletion_home
-        if not _qualified_native_home(service, dataset):
+        home = service.notes_deletion_home
+        if home is None or not _qualified_native_home(service, dataset):
             raise PurgeError("notes_purge_unavailable")
+        self.home = home
         self.binding = _bindings(owner).get(dataset_id)
         self.row = self.home._row(owner, dataset_id)
         if self.binding is None and self.row is None:
             raise PurgeError("notes_purge_unavailable")
         self.stamp, _ = _verify_scope(self.row, self.binding, self.db.backend.config.sqlite_path)
+        if self.binding is None or self.row is None:
+            raise PurgeError("notes_purge_scope_unverified")
         self.ledger = _ledger(self.binding, self.db.backend.config.sqlite_path)
         self.scope = {
             "authority_id": self.row["authority_id"],
@@ -395,7 +398,7 @@ class NotesPurgeAuthority:
             "retention_revision": 1,
             "backups": BACKUPS,
         }
-        signed = ["consent/v1", public, roster]
+        signed: list[object] = ["consent/v1", public, roster]
         if "_attachment_witness" in counts:
             signed.append(counts["_attachment_witness"])
         if "_placement_witness" in counts:

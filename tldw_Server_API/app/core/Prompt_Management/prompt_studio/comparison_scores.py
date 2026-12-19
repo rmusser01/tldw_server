@@ -94,6 +94,9 @@ class CaseScores:
         elif isinstance(scores, Mapping) and metric not in scores and "aggregate_score" in scores:
             # MIPRO historically gives successful aggregate-only runs zero for an absent named metric.
             value = 0.0
+        if value is None:
+            self.fail(case_id, "invalid_score")
+            return
         try:
             score = float(value)
         except (TypeError, ValueError, OverflowError):

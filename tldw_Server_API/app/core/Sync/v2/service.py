@@ -1383,7 +1383,7 @@ def _safe_pull_boundary(
         and (restore_barrier is None or envelope.server_sequence < restore_barrier)
     ]
     if has_visible_lookahead and page and restore_barrier is None:
-        return page[-1].server_sequence
+        return int(page[-1].server_sequence)
     return max((envelope.server_sequence for envelope in safe), default=default)
 
 
@@ -2670,7 +2670,7 @@ class SyncV2Service:
         keys = db.note_store.list_note_ids_page(after_note_id=after_note_id, limit=limit + 1)
         counts = dict.fromkeys(("captured", "projected", "held", "divergent", "trashed"), 0)
         for note_id in keys[:limit]:
-            note = db.get_note_by_id(note_id, include_deleted=True)
+            note = db.note_store.get_note_by_id(note_id, include_deleted=True)
             if note is None:
                 raise SyncStoreError("notes_first_link_source_changed")
             outcome = capture_existing_note_head(service=self, note_db=db, dataset=dataset, user_id=user_id, note=note)
@@ -4820,6 +4820,50 @@ class SyncV2Service:
             ],
         )
 
+    def _push_envelope_rejection(
+        self,
+        envelope: SyncEnvelopeCreate,
+        *,
+        dataset: SyncDataset,
+        dataset_id: str,
+        device_id: str,
+        index: int,
+        stopped_after_conflict: bool,
+    ) -> SyncPushRejected | None:
+        """Check the batch and authenticated identities before processing envelope contents."""
+        if stopped_after_conflict:
+            return SyncPushRejected(
+                client_envelope_id=envelope.client_envelope_id,
+                error_code="stopped_after_conflict",
+                message="Sync push stopped after a previous envelope conflicted.",
+                retryable=True,
+            )
+        if index >= self.settings.max_batch_size:
+            return SyncPushRejected(
+                client_envelope_id=envelope.client_envelope_id,
+                error_code="batch_limit_exceeded",
+                message="Sync push batch exceeded the server envelope limit",
+            )
+        if not selected_for_device(dataset.metadata, device_id, (envelope.domain,)):
+            return SyncPushRejected(
+                client_envelope_id=envelope.client_envelope_id,
+                error_code="sync_device_domain_not_supported",
+                message="This device has not selected this product on the home.",
+            )
+        if envelope.dataset_id != dataset_id:
+            return SyncPushRejected(
+                client_envelope_id=envelope.client_envelope_id,
+                error_code="dataset_mismatch",
+                message="Envelope dataset_id must match the push dataset_id",
+            )
+        if envelope.device_id is not None and envelope.device_id != device_id:
+            return SyncPushRejected(
+                client_envelope_id=envelope.client_envelope_id,
+                error_code="device_mismatch",
+                message="Envelope device_id must match the authenticated push device_id",
+            )
+        return None
+
     def push(
         self,
         *,
@@ -4876,47 +4920,16 @@ class SyncV2Service:
         stopped_after_conflict = False
 
         for index, envelope in enumerate(envelopes):
-            if stopped_after_conflict:
-                rejected.append(
-                    SyncPushRejected(
-                        client_envelope_id=envelope.client_envelope_id,
-                        error_code="stopped_after_conflict",
-                        message="Sync push stopped after a previous envelope conflicted.",
-                        retryable=True,
-                    )
-                )
-                continue
-            if index >= self.settings.max_batch_size:
-                rejected.append(
-                    SyncPushRejected(
-                        client_envelope_id=envelope.client_envelope_id,
-                        error_code="batch_limit_exceeded",
-                        message="Sync push batch exceeded the server envelope limit",
-                    )
-                )
-                continue
-            if not selected_for_device(dataset.metadata, device_id, (envelope.domain,)):
-                rejected.append(SyncPushRejected(client_envelope_id=envelope.client_envelope_id,
-                                                 error_code="sync_device_domain_not_supported",
-                                                 message="This device has not selected this product on the home."))
-                continue
-            if envelope.dataset_id != dataset_id:
-                rejected.append(
-                    SyncPushRejected(
-                        client_envelope_id=envelope.client_envelope_id,
-                        error_code="dataset_mismatch",
-                        message="Envelope dataset_id must match the push dataset_id",
-                    )
-                )
-                continue
-            if envelope.device_id is not None and envelope.device_id != device_id:
-                rejected.append(
-                    SyncPushRejected(
-                        client_envelope_id=envelope.client_envelope_id,
-                        error_code="device_mismatch",
-                        message="Envelope device_id must match the authenticated push device_id",
-                    )
-                )
+            rejection = self._push_envelope_rejection(
+                envelope,
+                dataset=dataset,
+                dataset_id=dataset_id,
+                device_id=device_id,
+                index=index,
+                stopped_after_conflict=stopped_after_conflict,
+            )
+            if rejection is not None:
+                rejected.append(rejection)
                 continue
             if envelope.domain in PERSONAL_CONTEXT_SYNC_DOMAINS:
                 if "personal_context_authority" in envelope.routing_metadata:
@@ -5140,6 +5153,7 @@ class SyncV2Service:
             # dataset lock. An accepted restore is now the head itself; admitting
             # it again as a new mutation would reject its original tombstone base.
             replaying_note = existing is not None and existing.domain == "notes.note" and existing.status == "accepted"
+            outcome: AdapterAccepted | AdapterRejected | AdapterConflict | AdapterDeferred
             try:
                 if replaying_note:
                     outcome = AdapterAccepted(client_envelope_id=envelope.client_envelope_id)
@@ -6611,7 +6625,7 @@ class SyncV2Service:
             except NoteAttachmentPolicyError as exc:
                 raise SyncStoreError(str(exc)) from exc
             canonical_intent["file_name"] = file_name
-            bound_names = {
+            bound_names: dict[str, str | None] = {
                 "file_name": file_name,
                 "original_file_name": original_file_name,
             }

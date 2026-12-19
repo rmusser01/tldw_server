@@ -186,10 +186,6 @@ from tldw_Server_API.app.services.auth_service import (
     apply_password_reset as _svc_apply_password_reset,
 )
 from tldw_Server_API.app.services.auth_service import (
-    consume_magic_link,
-    update_user_password_hash,
-)
-from tldw_Server_API.app.services.auth_service import (
     fetch_password_reset_token_record as _svc_fetch_password_reset_token_record,
 )
 from tldw_Server_API.app.services.auth_service import (
@@ -199,10 +195,10 @@ from tldw_Server_API.app.services.auth_service import (
     fetch_user_by_email_for_verification as _svc_fetch_user_by_email_for_verification,
 )
 from tldw_Server_API.app.services.auth_service import (
-    mark_user_verified as _svc_mark_user_verified,
+    store_password_reset_token as _svc_store_password_reset_token,
 )
 from tldw_Server_API.app.services.auth_service import (
-    store_password_reset_token as _svc_store_password_reset_token,
+    update_user_password_hash,
 )
 from tldw_Server_API.app.services.auth_service import (
     verify_user_email_once as _svc_verify_user_email_once,
@@ -3741,13 +3737,13 @@ async def verify_mfa_setup(
         ) from e
 
 
-@router.post("/mfa/disable", status_code=status.HTTP_200_OK)
+@router.post("/mfa/disable", status_code=status.HTTP_200_OK, response_model=dict[str, str])
 async def disable_mfa(
     current_user: AuthPrincipal = Depends(get_auth_principal),
     password: str = Form(..., description="Current password for verification"),
     db=Depends(get_db_transaction),
     password_service: PasswordService = Depends(get_password_service_dep),
-) -> dict[str, str]:
+) -> dict[str, str] | JSONResponse:
     """
     Disable MFA for current user.
 

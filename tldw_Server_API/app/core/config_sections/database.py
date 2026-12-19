@@ -117,3 +117,24 @@ def load_database_config(
         chroma_db_path=_get_raw(config_parser, env_map, "chroma_db_path", "Databases/chroma_db"),
         prompts_db_path=_get_raw(config_parser, env_map, "prompts_db_path", "Databases/prompts.db"),
     )
+
+
+def workflow_artifact_retention_days() -> int | None:
+    """Only parse retention when artifact collection is enabled."""
+    if not is_truthy(resolve(("WORKFLOWS_ARTIFACT_GC_ENABLED",)).value):
+        return None
+    raw = resolve(("WORKFLOWS_ARTIFACT_RETENTION_DAYS",), blank_env=True).value
+    return int(raw) if raw is not None else 30
+
+
+def sync_database_url() -> str:
+    return (resolve(("SYNC_V2_DATABASE_URL",)).value or "").strip()
+
+
+def sync_sqlite_path() -> str:
+    return (resolve(("SYNC_V2_SQLITE_PATH",)).value or "").strip()
+
+
+def sync_notes_deletion_bindings_env() -> str | None:
+    """Return live operator pins, retaining malformed blank input for validation."""
+    return resolve(("SYNC_V2_NOTES_DELETION_BINDINGS",), blank_env=True).value

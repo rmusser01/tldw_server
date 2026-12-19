@@ -70,7 +70,7 @@ def require_current_persona(
     if kind != "persona":
         return None
     supplied_identity = conversation.get("assistant_id")
-    if not isinstance(supplied_identity, str) or not supplied_identity.strip():
+    if identity is None or not isinstance(supplied_identity, str) or not supplied_identity.strip():
         raise PersonaAdmissionError("persona_binding_invalid")
     if not feature_flags.is_persona_enabled():
         raise PersonaAdmissionError("persona_feature_disabled")

@@ -174,7 +174,8 @@ async def registered_pack_storage(
     for offset in range(0, len(file_ids), 500):
         for record in await files_repo.get_files_by_ids(file_ids[offset:offset + 500]):
             file_id = int(record["id"])
-            item = references.get(record.get("source_ref"))
+            source_ref = record.get("source_ref")
+            item = references.get(source_ref) if isinstance(source_ref, str) else None
             if item is None or item.generated_file_id != file_id or not generated_file_matches_vn_asset(
                 record, user_id=owner_user_id, item_id=item.id,
             ):

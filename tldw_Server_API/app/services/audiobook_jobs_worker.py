@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass
 from functools import partial
 from operator import attrgetter
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from loguru import logger
 from pydantic import ValidationError
@@ -1174,10 +1174,19 @@ async def process_audiobook_job(
         await asyncio.gather(render, heartbeat, return_exceptions=True)
 
 
+class _AudiobookAck(TypedDict):
+    worker_id: str
+    lease_id: str
+    completion_token: str
+    expected_uuid: str
+    enforce: bool
+    require_live_lease: bool
+
+
 async def _process_owned_job(job: dict[str, Any], delivery: _AudiobookDelivery) -> None:
     jm = delivery.jm
     worker_id = delivery.worker_id
-    ack = {
+    ack: _AudiobookAck = {
         "worker_id": worker_id, "lease_id": delivery.lease_id, "completion_token": delivery.lease_id,
         "expected_uuid": delivery.job_uuid, "enforce": True, "require_live_lease": True,
     }
@@ -1219,7 +1228,10 @@ async def _process_owned_job(job: dict[str, Any], delivery: _AudiobookDelivery) 
         if terminal:
             try:
                 project = db.find_audiobook_job_project(project_id, delivery.job_id, delivery.job_uuid)
-                db.update_audiobook_project_status(project.id, status="completed")
+                if project is not None:
+                    db.update_audiobook_project_status(project.id, status="completed")
+                else:
+                    logger.warning("Audiobook project missing after Jobs recorded completion")
             except (DatabaseError, *_AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS):
                 logger.warning("Audiobook completion stored in Jobs; project status will be read from its receipt")
         else:
@@ -1259,7 +1271,7 @@ async def _process_owned_job(job: dict[str, Any], delivery: _AudiobookDelivery) 
         else:
             terminal = delivery.settle_lost_delivery()
     finally:
-        if acquired_slot:
+        if acquired_slot and user_id is not None:
             try:
                 await finish_job(user_id)
             except _AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS as exc:
@@ -1344,7 +1356,10 @@ async def _render_audiobook(
             else:
                 previous_settings = json.loads(project_row.settings_json or "{}")
                 if "worker_result" in previous_settings:
-                    return previous_settings["worker_result"]
+                    saved_result = previous_settings["worker_result"]
+                    if not isinstance(saved_result, dict):
+                        raise AudiobookJobError("invalid saved audiobook result", retryable=False)
+                    return saved_result
                 prior_outputs = collections_db.audiobook_job_output_ids(project_row.id, job_id)
                 project_settings["worker_job_uuid"] = delivery.job_uuid
                 collections_db.update_audiobook_project_status(
@@ -1511,6 +1526,7 @@ async def _render_audiobook(
                 base_filename = f"{chapter_prefix}_audio{'' if effective_per_chapter else '_tmp'}.{base_format}"
                 base_path = (outputs_dir if effective_per_chapter else temp_outputs_dir) / base_filename
 
+                chapter_route: dict[str, Any]
                 checkpoint = checkpoints / str(chapter_global_index)
                 if checkpoint.exists():
                     saved = json.loads((checkpoint / "metadata.json").read_text(encoding="utf-8"))
@@ -1528,7 +1544,7 @@ async def _render_audiobook(
                     segment_alignments: list[dict | None] = []
                     segment_durations: list[int] = []
                     segment_offsets: list[int] = []
-                    chapter_route: dict[str, Any] = {}
+                    chapter_route = {}
                     for seg_idx, segment in enumerate(segments):
                         if base_format not in SUPPORTED_TTS_FORMATS:
                             raise AudiobookJobError("unsupported_base_format", retryable=False)
@@ -1566,7 +1582,7 @@ async def _render_audiobook(
                         for path in segment_paths:
                             if path == base_path:
                                 continue
-                            with contextlib.suppress(_AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS):
+                            with contextlib.suppress(*_AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS):
                                 path.unlink(missing_ok=True)
 
                     if segment_alignments and all(segment_alignments):
@@ -1605,7 +1621,7 @@ async def _render_audiobook(
                         _mark_route_metadata_mixed(item_route)
                     if job_had_unrouted_route:
                         _mark_route_metadata_mixed(job_route)
-                    with contextlib.suppress(_AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS):
                         emit_job_event(
                             "audiobook.tts.route",
                             job={"id": job_id},

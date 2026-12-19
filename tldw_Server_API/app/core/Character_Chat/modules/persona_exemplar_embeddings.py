@@ -17,6 +17,22 @@ GetEmbeddingConfigFn = Callable[[], dict[str, Any]]
 VectorScoreFn = Callable[..., dict[str, float]]
 
 
+HYBRID_CANDIDATE_CAP = 200
+_HYBRID_MIN_POOL = 40
+
+
+def hybrid_candidate_pool_size(limit: int, offset: int) -> int:
+    """Bound lexical and vector candidates for the requested page."""
+    base_window = max(1, limit + offset)
+    return min(HYBRID_CANDIDATE_CAP, max(_HYBRID_MIN_POOL, base_window * 4))
+
+
+def resolve_exemplar_embedding_user_id(db: object) -> str | None:
+    """Use only a nonempty database owner for exemplar vectors."""
+    user_id = str(getattr(db, "client_id", "") or "").strip()
+    return user_id or None
+
+
 def _is_fatal_base_exception(exc: BaseException) -> bool:
     """Return True for process-control exceptions that must not be swallowed."""
     return isinstance(exc, (KeyboardInterrupt, SystemExit))
@@ -25,7 +41,7 @@ def _is_fatal_base_exception(exc: BaseException) -> bool:
 def _failure_text(exc: BaseException) -> str:
     """A WARNING's text for a failure: an embeddings refusal also names its code, which a pre-call 400 lacks (R7)."""
     if isinstance(exc, HTTPException):  # only the embeddings runtime raises one here, so it is importable
-        from tldw_Server_API.app.core.Embeddings.provider_runtime import (  # noqa: PLC0415
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import (
             embeddings_refusal_code,
             is_embeddings_refusal,
         )
@@ -45,7 +61,7 @@ def _load_embedding_helpers() -> tuple[CreateEmbeddingsFn | None, GetEmbeddingCo
         from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (  # noqa: PLC0415
             get_embedding_config,
         )
-        from tldw_Server_API.app.core.Embeddings.provider_runtime import (  # noqa: PLC0415
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import (
             create_embeddings_batch_for_config_blocking,
         )
 

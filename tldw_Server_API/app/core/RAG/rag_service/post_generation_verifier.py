@@ -836,7 +836,7 @@ async def _record_postcheck_telemetry(user_id: str | None, total: int, unsupport
     except Exception:  # noqa: BLE001 - metrics best-effort
         logger.debug("Post-generation verifier metrics recording failed")
 
-    if total > 0 and is_routable_claims_owner_id_text(user_id):
+    if total > 0 and user_id is not None and is_routable_claims_owner_id_text(user_id):
         try:
             from tldw_Server_API.app.core.Claims_Extraction.monitoring import record_workspace_postcheck
 

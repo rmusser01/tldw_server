@@ -153,7 +153,7 @@ class MediaSearchRepository:
             search_fields = []
 
         text_fields = [field for field in ("title", "content", "author", "type") if field in search_fields]
-        indexed_fields = [field for field in text_fields if field in ("title", "content")]
+        indexed_fields: list[str] = [field for field in text_fields if field in ("title", "content")]
         supplied_boost_fields = boost_fields if isinstance(boost_fields, dict) else None
         boost_fields_supplied = bool(supplied_boost_fields)
 
@@ -295,7 +295,7 @@ class MediaSearchRepository:
             "date_desc": "m.ingestion_date DESC, m.last_modified DESC, m.id DESC",
             "date_asc": "m.ingestion_date ASC, m.last_modified ASC, m.id ASC",
             "last_modified_asc": "m.last_modified ASC, m.id ASC",
-        }.get(sort_by, default_order)
+        }.get(sort_by or "", default_order)
         if sort_by in ("title_asc", "title_desc"):
             direction = "ASC" if sort_by == "title_asc" else "DESC"
             if backend_type == BackendType.POSTGRESQL:

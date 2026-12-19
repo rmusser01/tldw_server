@@ -180,7 +180,7 @@ class AuthnzTokenBlacklistRepo:
                 revoked_by,
                 ip_address,
             )
-            return status == "INSERT 0 1"
+            return bool(status == "INSERT 0 1")
         sql = """
             INSERT OR IGNORE INTO token_blacklist
             (jti, user_id, token_type, expires_at, reason, revoked_by, ip_address)
@@ -200,7 +200,7 @@ class AuthnzTokenBlacklistRepo:
             cursor = await conn.execute(
                 sql, (jti, None, token_type, expires_at.isoformat(), reason, revoked_by, ip_address)
             )
-        return cursor.rowcount == 1
+        return bool(cursor.rowcount == 1)
 
     async def get_active_expiry_for_jti(
         self, jti: str, now: datetime

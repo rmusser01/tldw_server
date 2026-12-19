@@ -507,7 +507,10 @@ class WebClipperService:
                 if rejected.analysis != analysis:
                     self._write_analysis(conn, document, rejected.analysis, current_version)
                 return self._enrichment_response(payload, rejected, current_version)
-        return self._enrichment_response(payload, projected_update, int(result["version"]))
+        projected_version = result["version"]
+        if not isinstance(projected_version, (int, str)):
+            raise SyncStoreError("WebClipper projection returned an invalid note version")
+        return self._enrichment_response(payload, projected_update, int(projected_version))
 
     def _locked_clip(self, clip_id: str, conn: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         state = self.db.note_clipper_store.lock_note_clipper_state(clip_id, conn=conn)

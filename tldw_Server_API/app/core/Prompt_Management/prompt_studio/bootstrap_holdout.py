@@ -180,7 +180,8 @@ def freeze_bootstrap(
     """Freeze effective source data, rendered messages, grading contracts and membership."""
 
     def select(record: dict, fields: tuple[str, ...]) -> dict:
-        return _normalized({field: record[field] for field in fields if field in record})
+        selected: dict = _normalized({field: record[field] for field in fields if field in record})
+        return selected
 
     snapshot: dict = {
         "renderer_version": RENDERER_VERSION,

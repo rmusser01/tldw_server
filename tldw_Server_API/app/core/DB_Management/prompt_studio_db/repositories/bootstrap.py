@@ -292,7 +292,8 @@ class BootstrapRepository:
         updates = {"test_case_ids": case_ids, "final_metrics": {"held_out": report}}
         if not preview["ready"]:
             updates.update(status="completed", optimized_prompt_id=snapshot["prompt"]["id"])
-        return self.db.update_optimization(record["id"], updates, set_completed_at=not preview["ready"])
+        updated: dict = self.db.update_optimization(record["id"], updates, set_completed_at=not preview["ready"])
+        return updated
 
     def acknowledge(self, optimization_id: int, job_id: str) -> None:
         """A distinct Jobs ID cannot overwrite the accepted dispatch receipt."""
@@ -482,7 +483,7 @@ class BootstrapRepository:
             if state["candidate_id"] is None:
                 state.update(candidate_id=create()["id"], demonstrations=demonstrations)
                 self._save(optimization_id, state)
-            return state["candidate_id"]
+            return int(state["candidate_id"])
 
     def finish_without_candidate(
         self, optimization_id: int, *, attempt: int, lease: str, validate_lease: Callable[[], bool]
@@ -517,7 +518,7 @@ class BootstrapRepository:
             if side not in pair or outcome.get("outcome") not in ("failed", "graded"):
                 raise ValueError("Invalid held-out side checkpoint")
             if pair[side]["outcome"] != "not_run":
-                return pair[side] == outcome
+                return bool(pair[side] == outcome)
             if state.get("version") == 1:
                 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_evidence import verify_cell
 

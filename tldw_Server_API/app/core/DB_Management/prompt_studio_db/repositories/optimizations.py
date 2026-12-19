@@ -273,7 +273,7 @@ class OptimizationsRepository:
                             "Prompt Studio job owner is unavailable": "access_revoked",
                             "Prompt Studio project access is unavailable": "access_revoked",
                             "Provider credentials are unavailable": "credentials_unavailable",
-                        }.get(updates.get("error_message"), "execution_stopped")
+                        }.get(updates.get("error_message") or "", "execution_stopped")
                     snapshot = read_snapshot(db, optimization_id, record["uuid"], record["holdout_snapshot"])
                     if snapshot.get("protocol") == "studio_ablation_v1":
                         from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_scores import (

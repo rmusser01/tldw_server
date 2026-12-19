@@ -74,11 +74,13 @@ def asset_bytes(ref: str, asset: dict) -> bytes:
 def _check_metadata(meta: dict, assets: dict, used: set[str]) -> None:
     def link(item: dict, kind: str) -> None:
         ref = item.get("asset_ref")
-        _require(isinstance(ref, str) and ref in assets and assets[ref]["mime"].startswith(kind + "/"))
+        if not isinstance(ref, str):
+            raise ValueError("Invalid or incomplete Studio presentation")
+        _require(ref in assets and assets[ref]["mime"].startswith(kind + "/"))
         used.add(ref)
 
     def duration(ms: object) -> None:
-        _require(ms is None or (type(ms) in (int, float) and 1 <= ms <= _MAX_DURATION_MS))
+        _require(ms is None or (isinstance(ms, (int, float)) and type(ms) in (int, float) and 1 <= ms <= _MAX_DURATION_MS))
 
     _require(isinstance(meta, dict) and meta.keys() <= {"images", "studio"})
     images = meta.get("images", [])
@@ -120,7 +122,8 @@ def read_deck(data: bytes) -> dict:
         deck = json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
     except RecursionError:
         raise ValueError("Invalid Studio presentation") from None
-    _require(isinstance(deck, dict))
+    if not isinstance(deck, dict):
+        raise ValueError("Invalid or incomplete Studio presentation")
     assets = _verified_assets(deck)
     current = _structure(deck)
     _require(_check_version(current, assets) == assets.keys())
@@ -144,7 +147,8 @@ def read_deck(data: bytes) -> dict:
 
 def _verified_assets(container: dict) -> dict:
     assets = container.get("assets", {})
-    _require(isinstance(assets, dict) and ("assets" not in container or assets))
+    if not isinstance(assets, dict) or ("assets" in container and not assets):
+        raise ValueError("Invalid or incomplete Studio presentation")
     for ref, asset in assets.items():
         asset_bytes(ref, asset)
     return assets
@@ -159,7 +163,8 @@ def _check_version(deck: dict, assets: dict) -> set[str]:
     _require(isinstance(deck.get("title"), str))
     _require(all(deck.get(k) is None or isinstance(deck[k], str) for k in ("description", "theme")))
     slides = deck.get("slides")
-    _require(isinstance(slides, list) and slides)
+    if not isinstance(slides, list) or not slides:
+        raise ValueError("Invalid or incomplete Studio presentation")
     used: set[str] = set()
     for slide in slides:
         _require(

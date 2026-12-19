@@ -221,7 +221,7 @@ class ChaChaContext:
             if not isinstance(pool, PostgreSQLConnectionPool):
                 return None
             try:
-                apply_and_verify_scope: Callable[..., None] = getattr(backend, "apply_and_verify_scope")  # noqa: B009
+                apply_and_verify_scope: Callable[..., None] = getattr(backend, "apply_and_verify_scope")  # noqa: B009 -- PostgreSQL scope binding is absent from the shared backend interface
                 with pool.connection(timeout=1.0) as reader:
                     apply_and_verify_scope(reader, fallback_user_id=owner_id)
                     with backend.transaction(connection=reader):
@@ -301,6 +301,8 @@ class ChaChaContext:
         """Apply the PostgreSQL owner; SQLite IDs label devices. None raises on PostgreSQL."""
         if not _owner_is_scoped(self.backend_type, owner_client_id, "_selected_owner_filter", table):
             return "", ()
+        if not isinstance(owner_client_id, str):
+            raise InputError("Invalid owner identifier")
         if alias and not _SAFE_IDENTIFIER_RE.fullmatch(alias):
             raise InputError("Invalid owner filter alias")
         column = f"{alias}.client_id" if alias else "client_id"
@@ -356,6 +358,8 @@ class ChaChaContext:
         """Scope both ends of the keyword relationship. None raises on PostgreSQL."""
         if not _owner_is_scoped(self.backend_type, owner_client_id, "_selected_keyword_link_filter", link_table):
             return "", ()
+        if not isinstance(owner_client_id, str):
+            raise InputError("Invalid owner identifier")
         parents = {
             "note_keywords": ("notes", "note_id"),
             "conversation_keywords": ("conversations", "conversation_id"),

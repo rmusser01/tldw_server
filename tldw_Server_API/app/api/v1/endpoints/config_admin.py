@@ -327,7 +327,7 @@ async def snapshot_config_profile(payload: ConfigProfileSaveRequest, store=Depen
 @router.get("/profiles/{profile_name}")
 async def get_config_profile(profile_name: str, store=Depends(_profile_store)) -> dict[str, Any]:
     """Get a specific config profile."""
-    profile = await store.get_profile(profile_name)
+    profile: dict[str, Any] | None = await store.get_profile(profile_name)
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="profile_not_found")
     return profile
@@ -368,7 +368,8 @@ async def update_config_section(section: str, payload: ConfigSectionUpdateReques
 @router.get("/export")
 async def export_config(store=Depends(_profile_store)) -> dict[str, Any]:
     """Export the current config.txt as JSON."""
-    return await store.export_config()
+    exported: dict[str, Any] = await store.export_config()
+    return exported
 
 
 @router.post("/import")

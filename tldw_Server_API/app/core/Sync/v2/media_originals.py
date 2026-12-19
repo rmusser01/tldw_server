@@ -16,8 +16,9 @@ from fastapi import HTTPException
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
 
 from .media_original_contract import attachment_identity, fingerprint, validate_record
+from .models import SyncDomain
 
-DOMAIN = "media.item"
+DOMAIN: SyncDomain = "media.item"
 FEATURE = "media_managed_originals_v1"
 
 
@@ -238,7 +239,7 @@ def _entry(conn, user: str, uid: str):
     if row is None or row["deleted"]:
         if row is None and not event["purged"]:
             return None
-        record = {"media_uuid": uid, "state": "purged"}
+        record: dict[str, object] = {"media_uuid": uid, "state": "purged"}
         key = None
     else:
         file = conn.execute(

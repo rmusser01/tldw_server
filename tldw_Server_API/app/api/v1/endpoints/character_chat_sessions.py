@@ -1503,11 +1503,11 @@ def _visual_identity_metadata_extra(visual_identity: Any | None) -> dict[str, An
         ("visual_expression_key", "expression_key"),
         ("visual_fallback_reason", "fallback_reason"),
     ):
-        value = _optional_text_metadata(
+        text_value = _optional_text_metadata(
             _read_visual_identity_value(visual_identity, output_key, source_key)
         )
-        if value is not None:
-            metadata[output_key] = value
+        if text_value is not None:
+            metadata[output_key] = text_value
 
     return metadata
 
@@ -3851,7 +3851,7 @@ def _maybe_trigger_character_memory_extraction(
             existing = db.list_persona_memory_entries(
                 user_id=user_id, persona_id=persona_id, include_archived=True, include_deleted=False, limit=1000,
             )
-            messages = db.get_recent_memory_messages(chat_id, 50, conversation_client_id=conversation["client_id"])
+            messages = db.message_store.get_recent_memory_messages(chat_id, 50, conversation_client_id=conversation["client_id"])
             if not messages:
                 return
 
@@ -4893,9 +4893,10 @@ async def create_chat_session(
                 seed_first_message=seed_first_message,
                 greeting_strategy=greeting_strategy,
                 greeting_alternate_index=alternate_index,
-                **({"assistant_startup": AssistantStartup(
-                    source="fork" if validated_parent_id else "explicit",
-                )} if scope.scope_type == "workspace" else {}),
+                assistant_startup=(
+                    AssistantStartup(source="fork" if validated_parent_id else "explicit")
+                    if scope.scope_type == "workspace" else None
+                ),
                 create_request_fingerprint=create_fingerprint,
             )
             if seed_first_message:
@@ -4924,12 +4925,13 @@ async def create_chat_session(
             )
         else:
             # Add to database
-            created_id = db.add_conversation(conv_data, create_request_fingerprint=create_fingerprint)
-            if not created_id:
+            new_id = db.add_conversation(conv_data, create_request_fingerprint=create_fingerprint)
+            if not new_id:
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail="Failed to create chat session"
                 )
+            created_id = new_id
 
         # Retrieve created conversation
         created_conv = db.get_conversation_by_id(created_id)
@@ -8536,8 +8538,7 @@ def _update_chat_settings_sync(
                 lock_for_update=True,
                 owner_client_id=str(current_user.id),
             )
-            conversation = resume_state.get("conversation")
-            _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
+            conversation = _verify_chat_ownership(resume_state.get("conversation"), current_user.id, chat_id, scope)
             existing_settings = resume_state.get("settings") or {}
             merged_settings = _merge_conversation_settings(
                 existing_settings,
@@ -9665,8 +9666,7 @@ async def select_greeting(
                     lock_for_update=True,
                     owner_client_id=str(current_user.id),
                 )
-                conversation = resume_state.get("conversation")
-                _verify_chat_ownership(conversation, current_user.id, chat_id)
+                conversation = _verify_chat_ownership(resume_state.get("conversation"), current_user.id, chat_id)
                 character_id = conversation.get("character_id")
                 if character_id is None:
                     raise InputError("Conversation has no primary character.")

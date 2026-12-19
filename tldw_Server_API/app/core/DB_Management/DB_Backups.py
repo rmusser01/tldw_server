@@ -652,7 +652,7 @@ def postgres_backup_conninfo(dsn: str) -> dict[str, str]:
     from psycopg.conninfo import conninfo_to_dict
 
     try:
-        info = conninfo_to_dict(dsn)
+        info = {key: str(value) for key, value in conninfo_to_dict(dsn).items() if value is not None}
         supported = {"host", "port", "dbname", "user", "password", "sslmode", "sslrootcert", "connect_timeout"}
         database = info.get("dbname", "")
         if (

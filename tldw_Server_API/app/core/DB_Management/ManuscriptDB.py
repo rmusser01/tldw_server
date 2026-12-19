@@ -3795,7 +3795,7 @@ class ManuscriptDBHelper:
             "WHERE scope_type = ? AND scope_id = ? AND stale = FALSE AND deleted = 0",
             (now, self._client_id, scope_type, scope_id),
         )
-        return cur.rowcount
+        return int(cur.rowcount)
 
     def _mark_scene_family_analyses_stale_in_txn(
         self,

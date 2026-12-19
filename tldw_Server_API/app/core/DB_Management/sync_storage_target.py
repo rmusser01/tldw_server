@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from uuid import uuid4
 from weakref import finalize
 
+from tldw_Server_API.app.core.config_sections.database import sync_database_url, sync_sqlite_path
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseBackend, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
@@ -110,7 +111,7 @@ def sync_storage_target_for_user(
     """Read the configured target using a filesystem-side-effect-free per-user default."""
     default_path = DatabasePaths.resolve_user_base_directory(user_id) / SYNC_DB_FILENAME
     return parse_sync_storage_target(
-        os.getenv("SYNC_V2_DATABASE_URL", "").strip(),
-        str(sqlite_path or os.getenv("SYNC_V2_SQLITE_PATH", "").strip()),
+        sync_database_url(),
+        str(sqlite_path or sync_sqlite_path()),
         default_path,
     )

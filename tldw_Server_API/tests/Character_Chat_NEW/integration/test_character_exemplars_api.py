@@ -8,6 +8,7 @@ import pytest
 
 from tldw_Server_API.app.api.v1.endpoints import characters_endpoint as characters_endpoint_module
 from tldw_Server_API.app.api.v1.schemas.character_schemas import CharacterExemplarIn, CharacterExemplarUpdate
+from tldw_Server_API.app.core.Character_Chat.modules import persona_exemplar_embeddings
 
 pytestmark = pytest.mark.integration
 
@@ -41,7 +42,7 @@ async def test_exemplar_delete_orders_after_pending_vector_publication(character
         for vector_id in ids:
             vectors.pop(vector_id, None)
 
-    embeddings = characters_endpoint_module._persona_exemplar_embeddings
+    embeddings = persona_exemplar_embeddings
     index = SimpleNamespace(store_in_chroma=store, delete_from_collection=delete)
     monkeypatch.setattr(embeddings, "_load_embedding_helpers", lambda: (embed, dict))
     monkeypatch.setattr(embeddings, "_create_chroma_manager", lambda **_kwargs: index)
@@ -101,7 +102,7 @@ async def test_exemplar_create_can_publish_while_another_collection_is_embedding
     def store(*, texts, **_kwargs):
         published.extend(texts)
 
-    embeddings = characters_endpoint_module._persona_exemplar_embeddings
+    embeddings = persona_exemplar_embeddings
     monkeypatch.setattr(embeddings, "_load_embedding_helpers", lambda: (embed, dict))
     monkeypatch.setattr(embeddings, "_create_chroma_manager", lambda **_kwargs: SimpleNamespace(store_in_chroma=store))
 
@@ -628,7 +629,7 @@ class TestCharacterExemplarEndpoints:
             raise RuntimeError("Embedding service offline")
 
         monkeypatch.setattr(
-            characters_endpoint_module._persona_exemplar_embeddings,
+            persona_exemplar_embeddings,
             "upsert_character_exemplar_embeddings",
             sync_after_commit,
         )
@@ -670,7 +671,7 @@ class TestCharacterExemplarEndpoints:
                     },
                 )
         if fallback == "no-owner":
-            monkeypatch.setattr(characters_endpoint_module, "_resolve_exemplar_embedding_user_id", lambda db: None)
+            monkeypatch.setattr(persona_exemplar_embeddings, "resolve_exemplar_embedding_user_id", lambda db: None)
         else:
 
             def score(*args, **kwargs):
@@ -679,7 +680,7 @@ class TestCharacterExemplarEndpoints:
                 return {}
 
             monkeypatch.setattr(
-                characters_endpoint_module._persona_exemplar_embeddings, "score_exemplars_with_embeddings", score
+                persona_exemplar_embeddings, "score_exemplars_with_embeddings", score
             )
 
         path = f"/api/v1/characters/{char_id}/exemplars/search"

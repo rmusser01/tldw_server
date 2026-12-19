@@ -263,6 +263,31 @@ class VNAssetGenerationWorker:
             seen.add((slot, index))
         return seen
 
+    async def _cleanup_cancelled_batch_variants(
+        self, *, batch_id: int, slot_id: int, variant_index: int, user_id: int, pack_id: int,
+    ) -> None:
+        # Clean sibling reservations before cancelling their only delivery path.
+        snapshot = await self.repo.run_worker_replay_operation(
+            lambda: {"recipes": self.repo.list_batch_recipes(batch_id)}
+        )
+        if snapshot is None:
+            raise VNAssetGenerationError(
+                "vn_asset_sibling_cleanup_retryable", retryable=True, batch_id=batch_id,
+            )
+        for recipe_row in snapshot["recipes"]:
+            sibling = int(recipe_row["slot_id"]), int(recipe_row["variant_index"])
+            try:
+                await self._cleanup_cancelled_variant_storage(
+                    batch_id=batch_id, slot_id=sibling[0], variant_index=sibling[1],
+                    user_id=user_id, pack_id=pack_id,
+                )
+            except Exception as exc:
+                if sibling == (slot_id, variant_index):
+                    raise
+                raise VNAssetGenerationError(
+                    "vn_asset_sibling_cleanup_retryable", retryable=True, batch_id=batch_id,
+                ) from exc
+
     async def handle_generate_variant(
         self,
         payload: Mapping[str, Any],
@@ -321,27 +346,10 @@ class VNAssetGenerationWorker:
             recipe_version == 0 and (_retryable_fanout_failure(batch) or (batch["status"] == "failed" and legacy))
         ):
             if recipe_version == 1 and batch["status"] == "cancelled":
-                # Clean sibling reservations before cancelling their only delivery path.
-                snapshot = await self.repo.run_worker_replay_operation(
-                    lambda: {"recipes": self.repo.list_batch_recipes(batch_id)}
+                await self._cleanup_cancelled_batch_variants(
+                    batch_id=batch_id, slot_id=slot_id, variant_index=variant_index,
+                    user_id=user_id, pack_id=pack_id,
                 )
-                if snapshot is None:
-                    raise VNAssetGenerationError(
-                        "vn_asset_sibling_cleanup_retryable", retryable=True, batch_id=batch_id,
-                    )
-                for recipe_row in snapshot["recipes"]:
-                    sibling = int(recipe_row["slot_id"]), int(recipe_row["variant_index"])
-                    try:
-                        await self._cleanup_cancelled_variant_storage(
-                            batch_id=batch_id, slot_id=sibling[0], variant_index=sibling[1],
-                            user_id=user_id, pack_id=pack_id,
-                        )
-                    except Exception as exc:
-                        if sibling == (slot_id, variant_index):
-                            raise
-                        raise VNAssetGenerationError(
-                            "vn_asset_sibling_cleanup_retryable", retryable=True, batch_id=batch_id,
-                        ) from exc
             self._cancel_terminal_batch_jobs(
                 cancelled_v1=recipe_version == 1 and batch["status"] == "cancelled",
                 user_id=user_id,
@@ -772,7 +780,7 @@ class VNAssetGenerationWorker:
                     and generated_file_size_bytes(file_record) == int(item.get("bytes") or 0)
                 ))
             )
-            valid_bytes = valid_record and await asyncio.to_thread(
+            valid_bytes = file_record is not None and valid_record and await asyncio.to_thread(
                 _replay_file_bytes_present, file_record, user_id=user_id,
             )
         except OSError as exc:
@@ -783,7 +791,7 @@ class VNAssetGenerationWorker:
             ) from exc
         except (TypeError, ValueError):
             valid_bytes = False
-        if not valid_bytes:
+        if file_record is None or not valid_bytes:
             raise VNAssetGenerationError(
                 "vn_asset_item_storage_missing",
                 batch_id=batch_id, slot_id=slot_id, variant_index=variant_index, item_id=item_id,
@@ -845,8 +853,8 @@ class VNAssetGenerationWorker:
                     batch_id=batch_id, slot_id=slot_id, item_id=item_id,
                 ) from exc
 
-        item = await self.repo.run_worker_replay_operation(reconcile)
-        return _generated_variant_result(item, batch_id=batch_id)
+        reconciled = await self.repo.run_worker_replay_operation(reconcile)
+        return _generated_variant_result(reconciled, batch_id=batch_id)
 
     def handle_job(self, job: Mapping[str, Any]) -> dict[str, Any]:
         job_type = str(job.get("job_type") or "").strip()
@@ -900,7 +908,8 @@ class VNAssetGenerationWorker:
             payload.get(key) for key in ("batch_id", "slot_id", "variant_index", "user_id", "pack_id")
         )
         if (
-            any(type(value) is not int for value in (batch_id, slot_id, variant_index, user_id, pack_id))
+            type(batch_id) is not int or type(slot_id) is not int or type(variant_index) is not int
+            or type(user_id) is not int or type(pack_id) is not int
             or job.get("owner_user_id") != str(user_id)
         ):
             return False
@@ -1936,9 +1945,11 @@ def _deleted_variant_result(
         item = None
     expected = {"batch_id": batch_id, "slot_id": slot_id, "variant_index": variant_index,
                 "owner_user_id": user_id, "pack_id": pack_id}
+    if not isinstance(item, dict):
+        raise VNAssetGenerationError("vn_asset_recipe_item_missing", batch_id=batch_id, slot_id=slot_id)
     valid = (
         outcome["outcome_status"] == "completed" and outcome.get("item_id") is None
-        and isinstance(item, dict) and variant_index >= 0
+        and variant_index >= 0
         and all(type(item.get(key)) is int and item[key] == value for key, value in expected.items())
         and all(type(item.get(key)) is int and item[key] > 0 for key in ("id", "generated_file_id"))
     )

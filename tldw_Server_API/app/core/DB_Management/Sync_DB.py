@@ -10657,6 +10657,8 @@ class SyncDatabase:
                     connection=conn,
                 )
             )
+        if updated is None:
+            raise SyncStoreError("Updated Sync envelope unavailable")
         return _envelope_from_row(updated)
 
     def reconcile_bootstrap_envelope_superseded(
@@ -10760,6 +10762,8 @@ class SyncDatabase:
                     connection=conn,
                 )
             )
+        if updated is None:
+            raise SyncStoreError("Updated Sync envelope unavailable")
         return _envelope_from_row(updated)
 
     def list_failed_applies(
@@ -10949,6 +10953,8 @@ class SyncDatabase:
                     connection=conn,
                 )
             )
+        if row is None:
+            raise SyncStoreError("Sync cursor unavailable")
         return _cursor_from_row(row)
 
     def get_device_cursor(
@@ -12005,7 +12011,7 @@ class SyncDatabase:
             availability_at_acceptance=(
                 "available" if blob_available else "metadata_only"
             ),
-            resolved_blob_id=(None if not blob_available else str(blob_row["blob_id"])),
+            resolved_blob_id=(None if not blob_available or blob_row is None else str(blob_row["blob_id"])),
         )
         return self._create_attachment_revision_binding(
             binding,

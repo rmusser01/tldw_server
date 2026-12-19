@@ -489,11 +489,8 @@ class FlashcardStore:
                 params_list.append(workspace_id)
             query += "WHERE " + " AND ".join(conditions) + " ORDER BY d.name LIMIT ? OFFSET ?"
             params_list.extend([limit, offset])
-            try:
-                cursor = self._ctx.execute_query(query, tuple(params_list), read_only=True)
-                return [dict(row) for row in cursor.fetchall()]
-            except CharactersRAGDBError:  # noqa: TRY203
-                raise
+            cursor = self._ctx.execute_query(query, tuple(params_list), read_only=True)
+            return [dict(row) for row in cursor.fetchall()]
 
         where, params = self._owned_deck_filter(include_deleted, workspace_id, include_workspace_items)
         query = _OWNED_DECK_SELECT + where + _DECK_PAGE_ORDER
@@ -507,12 +504,9 @@ class FlashcardStore:
             "SELECT id, name, description, parent_deck_id, workspace_id, visibility, review_prompt_side, scheduler_settings_json, scheduler_type, created_at, last_modified, deleted, client_id, version "
             "FROM decks WHERE id = ?" + owner_filter  # nosec B608 -- Fixed owner clauses; all data values are bound.
         )
-        try:
-            cursor = self._ctx.execute_query(query, (deck_id, *owner_params), read_only=True)
-            row = cursor.fetchone()
-            return dict(row) if row else None
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        cursor = self._ctx.execute_query(query, (deck_id, *owner_params), read_only=True)
+        row = cursor.fetchone()
+        return dict(row) if row else None
 
     def get_deck_by_name(self, name: str, *, include_deleted: bool = False) -> dict[str, Any] | None:
         """Fetch one deck row by name in the selected owner's repository."""
@@ -529,12 +523,9 @@ class FlashcardStore:
                 "last_modified, deleted, client_id, version, visibility FROM decks WHERE name = ? AND deleted = 0 "
                 + owner_filter + " ORDER BY id LIMIT 1"  # nosec B608 -- Fixed owner clauses; all data values are bound.
             )
-        try:
-            cursor = self._ctx.execute_query(query, (name, *owner_params), read_only=True)
-            row = cursor.fetchone()
-            return dict(row) if row else None
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        cursor = self._ctx.execute_query(query, (name, *owner_params), read_only=True)
+        row = cursor.fetchone()
+        return dict(row) if row else None
 
     def upsert_deck_share(
         self,
@@ -619,20 +610,17 @@ class FlashcardStore:
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             owner_filter = " AND EXISTS (SELECT 1 FROM decks d WHERE d.id = deck_shares.deck_id AND d.client_id = ?)"
             owner_params = (self._ctx.client_id,)
-        try:
-            cursor = self._ctx.execute_query(
-                f"""
+        cursor = self._ctx.execute_query(
+            f"""
                 SELECT deck_id, user_id, role, shared_by, shared_at, last_modified, client_id, version
                   FROM deck_shares
                  WHERE deck_id = ?{owner_filter}
                  ORDER BY user_id
                 """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                (int(deck_id), *owner_params),
-                read_only=True,
-            )
-            return [dict(row) for row in cursor.fetchall()]
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+            (int(deck_id), *owner_params),
+            read_only=True,
+        )
+        return [dict(row) for row in cursor.fetchall()]
 
     def get_deck_share(self, deck_id: int, *, user_id: int) -> dict[str, Any] | None:
         """Fetch one per-user share record for a deck owned by this DB."""
@@ -641,20 +629,17 @@ class FlashcardStore:
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             owner_filter = " AND EXISTS (SELECT 1 FROM decks d WHERE d.id = deck_shares.deck_id AND d.client_id = ?)"
             owner_params = (self._ctx.client_id,)
-        try:
-            cursor = self._ctx.execute_query(
-                f"""
+        cursor = self._ctx.execute_query(
+            f"""
                 SELECT deck_id, user_id, role, shared_by, shared_at, last_modified, client_id, version
                   FROM deck_shares
                  WHERE deck_id = ? AND user_id = ?{owner_filter}
                 """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                (int(deck_id), int(user_id), *owner_params),
-                read_only=True,
-            )
-            row = cursor.fetchone()
-            return dict(row) if row else None
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+            (int(deck_id), int(user_id), *owner_params),
+            read_only=True,
+        )
+        row = cursor.fetchone()
+        return dict(row) if row else None
 
     def delete_deck_share(self, deck_id: int, *, user_id: int) -> bool:
         """Remove one per-user share record from a deck owned by this DB."""
@@ -1855,12 +1840,9 @@ class FlashcardStore:
               {join_tag}
              WHERE {where_sql} {fts_filter}
         """.format_map(locals())  # nosec B608
-        try:
-            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
-            row = cursor.fetchone()
-            return int(row["cnt"]) if row else 0
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
+        row = cursor.fetchone()
+        return int(row["cnt"]) if row else 0
 
     def list_flashcard_tag_suggestions(
         self,
@@ -1918,14 +1900,11 @@ class FlashcardStore:
         """.format_map(locals())  # nosec B608
         params.append(limit)
 
-        try:
-            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
-            return [
-                {"tag": str(row["tag"]), "count": int(row["usage_count"] or 0)}
-                for row in cursor.fetchall()
-            ]
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
+        return [
+            {"tag": str(row["tag"]), "count": int(row["usage_count"] or 0)}
+            for row in cursor.fetchall()
+        ]
 
     def get_flashcards_by_uuids(self, uuids: list[str]) -> list[dict[str, Any]]:
         """Fetch multiple flashcards by UUIDs in one query. Order is not guaranteed; caller can reorder."""
@@ -1945,11 +1924,8 @@ class FlashcardStore:
               LEFT JOIN decks d ON d.id = f.deck_id{deck_owner_join}
              WHERE f.uuid IN ({placeholders}) AND {deleted_clause}{owner_filter}
         """  # nosec B608
-        try:
-            cursor = self._ctx.execute_query(query, (*uuids, *owner_params), read_only=True)
-            return [dict(row) for row in cursor.fetchall()]
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        cursor = self._ctx.execute_query(query, (*uuids, *owner_params), read_only=True)
+        return [dict(row) for row in cursor.fetchall()]
 
     def _srs_sm2_update(self, ef: float, interval_days: int, repetitions: int, lapses: int, rating: int) -> dict[str, Any]:
         """
@@ -3048,7 +3024,7 @@ class FlashcardStore:
                 "generated_at": now_iso,
                 "decks": decks,
             }
-        except CharactersRAGDBError:  # noqa: TRY203
+        except CharactersRAGDBError:
             raise
         except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
             raise CharactersRAGDBError(f"Failed to build flashcard analytics summary: {e}") from e
@@ -3087,12 +3063,9 @@ class FlashcardStore:
               LEFT JOIN decks d ON d.id = f.deck_id{deck_owner_join}
              WHERE f.uuid = ? AND f.deleted = 0{owner_filter}
         """  # nosec B608 -- Fixed owner clauses; all data values are bound.
-        try:
-            cur = self._ctx.execute_query(query, (card_uuid, *owner_params), read_only=True)
-            row = cur.fetchone()
-            return dict(row) if row else None
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        cur = self._ctx.execute_query(query, (card_uuid, *owner_params), read_only=True)
+        row = cur.fetchone()
+        return dict(row) if row else None
 
     def add_flashcard_asset(
         self,
@@ -3155,22 +3128,16 @@ class FlashcardStore:
               LEFT JOIN flashcards f ON f.id = fa.card_id{card_owner_join}
              WHERE fa.uuid = ? AND fa.deleted = 0{owner_filter}
         """  # nosec B608 -- Fixed owner clauses; all data values are bound.
-        try:
-            cur = self._ctx.execute_query(query, (asset_uuid, *owner_params), read_only=True)
-            row = cur.fetchone()
-            return dict(row) if row else None
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        cur = self._ctx.execute_query(query, (asset_uuid, *owner_params), read_only=True)
+        row = cur.fetchone()
+        return dict(row) if row else None
 
     def get_flashcard_asset_content(self, asset_uuid: str) -> bytes | None:
         """Fetch raw bytes for a flashcard asset by UUID."""
         owner_filter, owner_params = self._flashcard_owner_filter()
         query = "SELECT image_data FROM flashcard_assets WHERE uuid = ? AND deleted = 0" + owner_filter  # nosec B608 -- Fixed owner clauses; all data values are bound.
-        try:
-            cur = self._ctx.execute_query(query, (asset_uuid, *owner_params), read_only=True)
-            row = cur.fetchone()
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        cur = self._ctx.execute_query(query, (asset_uuid, *owner_params), read_only=True)
+        row = cur.fetchone()
         if not row:
             return None
         blob = row["image_data"]
@@ -3569,11 +3536,8 @@ class FlashcardStore:
              WHERE f.uuid = ? AND f.deleted = 0 AND kw.deleted = 0{owner_filter}
              {order_clause}
         """.format_map(locals())  # nosec B608
-        try:
-            cur = self._ctx.execute_query(query, (card_uuid, *owner_params), read_only=True)
-            return [dict(r) for r in cur.fetchall()]
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        cur = self._ctx.execute_query(query, (card_uuid, *owner_params), read_only=True)
+        return [dict(r) for r in cur.fetchall()]
 
     def set_flashcard_tags(self, card_uuid: str, tags: list[str]) -> bool:
         """Replace keyword links and their JSON mirror in the same card update."""
@@ -4446,12 +4410,9 @@ class FlashcardStore:
               FROM study_packs
              WHERE id = ? AND deleted = 0
         """
-        try:
-            cursor = self._ctx.execute_query(query + owner_clause, (pack_id, *owner_params))
-            row = cursor.fetchone()
-            return self._ctx.deserialize_row_fields(row, _STUDY_PACK_JSON_FIELDS)
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        cursor = self._ctx.execute_query(query + owner_clause, (pack_id, *owner_params))
+        row = cursor.fetchone()
+        return self._ctx.deserialize_row_fields(row, _STUDY_PACK_JSON_FIELDS)
 
     def list_study_packs(
         self,
@@ -4479,15 +4440,12 @@ class FlashcardStore:
             + owner_clause
             + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
         )
-        try:
-            cursor = self._ctx.execute_query(query, (*params, *owner_params, limit, offset), read_only=True)
-            return [
-                pack
-                for row in cursor.fetchall()
-                if (pack := self._ctx.deserialize_row_fields(row, _STUDY_PACK_JSON_FIELDS)) is not None
-            ]
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        cursor = self._ctx.execute_query(query, (*params, *owner_params, limit, offset), read_only=True)
+        return [
+            pack
+            for row in cursor.fetchall()
+            if (pack := self._ctx.deserialize_row_fields(row, _STUDY_PACK_JSON_FIELDS)) is not None
+        ]
 
     def count_study_packs(
         self,
@@ -4508,11 +4466,8 @@ class FlashcardStore:
         query = (
             "SELECT COUNT(*) AS cnt FROM study_packs WHERE " + " AND ".join(where_parts) + owner_clause  # nosec B608
         )
-        try:
-            row = self._ctx.execute_query(query, (*params, *owner_params), read_only=True).fetchone()
-            return int(row["cnt"] if row else 0)
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        row = self._ctx.execute_query(query, (*params, *owner_params), read_only=True).fetchone()
+        return int(row["cnt"] if row else 0)
 
     def add_study_pack_cards(self, study_pack_id: int, flashcard_uuids: list[str]) -> int:
         """Attach flashcards to a study pack by UUID without relying on deck membership."""
@@ -4579,11 +4534,8 @@ class FlashcardStore:
              WHERE spc.study_pack_id = ? AND {deleted_clause}{owner_clause}
              ORDER BY spc.id
         """  # nosec B608
-        try:
-            cursor = self._ctx.execute_query(query, (study_pack_id, *owner_params))
-            return [dict(row) for row in cursor.fetchall()]
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        cursor = self._ctx.execute_query(query, (study_pack_id, *owner_params))
+        return [dict(row) for row in cursor.fetchall()]
 
     def add_flashcard_citations(self, flashcard_uuid: str, citations: list[dict[str, Any]]) -> int:
         """Insert provenance citations for a flashcard."""
@@ -4832,11 +4784,8 @@ class FlashcardStore:
              WHERE flashcard_uuid = ? AND {deleted_clause}{owner_clause}
              ORDER BY ordinal, id
         """  # nosec B608
-        try:
-            cursor = self._ctx.execute_query(query, (flashcard_uuid, *owner_params), read_only=True)
-            return [dict(row) for row in cursor.fetchall()]
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        cursor = self._ctx.execute_query(query, (flashcard_uuid, *owner_params), read_only=True)
+        return [dict(row) for row in cursor.fetchall()]
 
     def set_flashcard_source_reference_summary(
         self,
@@ -4902,12 +4851,9 @@ class FlashcardStore:
              ORDER BY spc.id ASC, sp.id ASC
              LIMIT 1
         """  # nosec B608 - fixed owner predicate; values remain bound.
-        try:
-            cursor = self._ctx.execute_query(query, (flashcard_uuid, *owner_params), read_only=True)
-            row = cursor.fetchone()
-            return self._ctx.deserialize_row_fields(row, _STUDY_PACK_JSON_FIELDS)
-        except CharactersRAGDBError:  # noqa: TRY203
-            raise
+        cursor = self._ctx.execute_query(query, (flashcard_uuid, *owner_params), read_only=True)
+        row = cursor.fetchone()
+        return self._ctx.deserialize_row_fields(row, _STUDY_PACK_JSON_FIELDS)
 
     def soft_delete_study_pack(self, pack_id: int, expected_version: int | None = None) -> bool:
         """Soft delete a study pack with optional optimistic locking."""

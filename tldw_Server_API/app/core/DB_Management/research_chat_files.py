@@ -113,14 +113,14 @@ def install(db, conn, mid, files):
     save_files(conn, mid, files)
 
 
-def download(conn, message, position, index):
+def download(conn, message, position, index) -> bytes:
     """Read a verified slot of the observed, current, live message only."""
     descriptors = message.get("attachments", ())
     if type(position) is not int or not 0 <= position < len(descriptors):
         raise BookmarkConflict
     descriptor = descriptors[position]
     length = chunk_size(descriptor["size_bytes"], index)
-    data = read_files(conn, message["id"])[position]["data"]
+    data: bytes = read_files(conn, message["id"])[position]["data"]
     if len(data) != descriptor["size_bytes"] or hashlib.sha256(data).hexdigest() != descriptor["sha256"]:
         raise BookmarkConflict
     start = index * CHUNK_BYTES

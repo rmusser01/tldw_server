@@ -287,7 +287,7 @@ def _run_slice(target: str, report_dir: Path) -> list[dict]:
     except ValueError:
         reason = "invalid_scenario_evidence"
     # Raw child and Docker exceptions are never public evidence.
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 -- keep raw exception details out of the outbound report
         reason = "isolation_failed"
     return [_failure(scenario, "runner", reason) for scenario in expected]
 

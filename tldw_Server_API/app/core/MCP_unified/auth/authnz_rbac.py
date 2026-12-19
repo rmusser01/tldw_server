@@ -290,13 +290,11 @@ class AuthNZRBAC:
                 return wildcard_override
         if perm in ctx.role_permissions:
             return True
-        if (
+        return (
             resource == Resource.TOOL
             and action == Action.EXECUTE
             and _TOOL_EXECUTE_WILDCARD in ctx.role_permissions
-        ):
-            return True
-        return False
+        )
 
     async def _ensure_permission_exists(self, name: str, description: str = "", category: str = "tools") -> None:
         """Insert permission into catalog if missing (idempotent)."""

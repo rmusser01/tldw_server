@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated, Any, Callable, Literal, NoReturn, Optional, TypeVar, cast, get_args
+from typing import Annotated, Any, Callable, Literal, NoReturn, Optional, TypedDict, TypeVar, cast, get_args
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -215,7 +215,7 @@ from tldw_Server_API.app.core.Notes.organization_capture import (
     compound_note_request_fingerprint,
 )
 from tldw_Server_API.app.core.Notes.provenance import provenance_response, save_local_note
-from tldw_Server_API.app.core.Notes.studio_service import NotesStudioService
+from tldw_Server_API.app.core.Notes.studio_service import NotesStudioService as NotesStudioService
 from tldw_Server_API.app.core.Notes.trash_purge import empty_trash as _empty_notes_trash
 from tldw_Server_API.app.core.Notes.trash_purge import (
     purge_sync_service_for_user as _purge_sync_service_for_user,
@@ -245,7 +245,6 @@ from tldw_Server_API.app.core.Personalization import (
 )
 from tldw_Server_API.app.core.Prompt_Management.service_prompts import (
     ResolvedServicePrompt,
-    resolve_service_prompt,
 )
 from tldw_Server_API.app.core.Sync.v2.errors import (
     SyncHeadConflictError,
@@ -618,6 +617,8 @@ def _apply_quick_note_attachment(db, note_in, note_id, key, *, validate_only=Fal
 def _quick_note_product_guard(db, note_in, note_id, key):
     if not note_in.research_workspace_id:
         return None
+    from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import browser_receipt_committed
+
     # Reject an already stale request before Sync appends a mutation. The
     # callbacks repeat the fence on the canonical writer's own connection.
     _apply_quick_note_attachment(db, note_in, note_id, key, validate_only=True)
@@ -625,10 +626,9 @@ def _quick_note_product_guard(db, note_in, note_id, key):
         "notes.note", note_id,
         lambda conn: _apply_quick_note_attachment(db, note_in, note_id, key, validate_only=True, conn=conn),
         lambda conn, saved: _apply_quick_note_attachment(db, note_in, saved, key, conn=conn),
-        committed_receipt=lambda conn: conn.execute(
-            "SELECT 1 FROM research_quick_note_browser_receipts WHERE owner_id=? AND operation_id=? AND workspace_id=? AND note_id=?",
-            (db.owner_user_id, "browser:" + key.strip(), note_in.research_workspace_id, note_id),
-        ).fetchone() is not None,
+        committed_receipt=lambda conn: browser_receipt_committed(
+            conn, db.owner_user_id, key, note_in.research_workspace_id, note_id,
+        ),
     )
 
 
@@ -638,7 +638,8 @@ def _quick_note_request_fields(note_in) -> dict:
     fields = {"research_workspace_id", "research_workspace_tags", "expected_workspace_link_version"}
     if note_in.research_workspace_message_ids is not None:
         fields.add("research_workspace_message_ids")
-    return note_in.model_dump(include=fields)
+    workspace_fields: dict[str, Any] = note_in.model_dump(include=fields)
+    return workspace_fields
 
 
 def _active_notes_sync_service(current_user: User) -> SyncV2Service | None:
@@ -1194,6 +1195,10 @@ def _replay_notes_organization_plan(
         raise _note_sync_http_error(exc) from exc
 
 
+class _MutationGuardArgs(TypedDict, total=False):
+    guarded_mutation: GuardedProductMutation
+
+
 def _capture_notes_organization_plan(
     coordinator: NotesOrganizationCoordinator,
     plan: PlannedNotesMutation,
@@ -1213,7 +1218,7 @@ def _capture_notes_organization_plan(
             guarded_core = product_guard is not None and all(
                 step.domain in {"notes.note", "notes.provenance"} for step in plan.steps
             )
-            guard_args = {"guarded_mutation": product_guard} if product_guard is not None else {}
+            guard_args: _MutationGuardArgs = {"guarded_mutation": product_guard} if product_guard is not None else {}
             result = (
                 capture_server_origin_mutation_batch(
                     service=coordinator.service,
@@ -1955,7 +1960,7 @@ def _validate_note_links(
     normalized_message_id = _normalize_optional_id(message_id)
 
     if normalized_conversation_id:
-        conv = db.get_conversation_by_id(normalized_conversation_id)
+        conv = db.conversation_store.get_conversation_by_id(normalized_conversation_id)
         if not conv:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
 
@@ -5593,7 +5598,7 @@ async def link_conversation_to_keyword_endpoint(
                 headers={"Retry-After": str(meta.get("retry_after", 60))}
             )
 
-        conv = db.get_conversation_by_id(conversation_id)
+        conv = db.conversation_store.get_conversation_by_id(conversation_id)
         if not conv:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
         keyword = db.get_keyword_by_id(keyword_id)
@@ -5661,7 +5666,7 @@ async def unlink_conversation_from_keyword_endpoint(
             )
         coordinator = _active_notes_organization_coordinator(db, current_user)
         if coordinator is not None:
-            conv = db.get_conversation_by_id(conversation_id)
+            conv = db.conversation_store.get_conversation_by_id(conversation_id)
             keyword = db.get_keyword_by_id(keyword_id)
             if not conv:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
@@ -5730,7 +5735,7 @@ async def list_keywords_for_conversation_endpoint(
                 headers={"Retry-After": str(meta.get("retry_after", 60))}
             )
 
-        conv = db.get_conversation_by_id(conversation_id=conversation_id)
+        conv = db.conversation_store.get_conversation_by_id(conversation_id=conversation_id)
         if not conv:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
         return db.get_keywords_for_conversation(conversation_id=conversation_id)

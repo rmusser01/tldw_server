@@ -84,7 +84,7 @@ class MediaLookupRepository:
         """Find an active local upload, consulting version metadata only for legacy rows."""
         db = self.session
         media_filter = "m.url = ? AND m.is_trash = 0 AND m.deleted = 0"
-        params = (url,)
+        params: tuple[str, ...] = (url,)
         is_postgres = getattr(db, "backend_type", None) == BackendType.POSTGRESQL
         if is_postgres:
             media_filter += (
@@ -99,7 +99,7 @@ class MediaLookupRepository:
             query += " AND m.source_hash = ? LIMIT 1"
             row = db.execute_query(query, (*params, source_hash)).fetchone()
             if row is not None:
-                return row["id"]
+                return int(row["id"])
             media_filter += " AND m.source_hash IS NULL"
 
         query = "SELECT m.id, dv.id AS version_id, "
@@ -119,7 +119,7 @@ class MediaLookupRepository:
         query += media_filter
         page_size = 64
         page_filter = ""
-        page_params = params
+        page_params: tuple[str | int, ...] = params
         while True:
             page = db.execute_query(
                 query + page_filter + " ORDER BY dv.id LIMIT ?",
@@ -134,7 +134,7 @@ class MediaLookupRepository:
                 except (TypeError, ValueError, RecursionError):
                     metadata = None
                 if isinstance(metadata, dict) and metadata.get("source_hash") == source_hash:
-                    return version["id"]
+                    return int(version["id"])
             if len(page) < page_size:
                 return None
             page_filter = " AND dv.id > ?"

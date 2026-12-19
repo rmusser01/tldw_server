@@ -185,7 +185,7 @@ class LSPModule(BaseModule):
                 workspace_root=workspace_root,
             )
         except LspToolError as exc:
-            _raise_safe_module_error(exc)  # noqa: B904
+            _raise_safe_module_error(exc)
 
     async def _dispatch(
         self,

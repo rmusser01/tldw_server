@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import re
 import uuid
 from typing import Any, Optional
@@ -224,7 +225,7 @@ class PromptsRepository:
 
     def list_family(
         self, project_id: int, family_uuid: str, *, page: int = 1, per_page: int = 20
-    ) -> tuple[list[dict[str, Any]], int]:
+    ) -> tuple[builtins.list[dict[str, Any]], int]:
         """Return live version summaries in immutable insertion order."""
         if page < 1 or per_page < 1:
             raise InputError("Page and per_page must be positive.")
@@ -257,7 +258,7 @@ class PromptsRepository:
                 " WHERE id = ? AND deleted = FALSE RETURNING uuid"
             )
 
-        def _delete() -> Optional[str]:
+        def _delete() -> str | None:
             with db._write_lock, db.transaction() as conn:
                 if hard_delete:
                     # Detach nullable foreign keys without ON DELETE SET NULL before hard deletion.
@@ -274,7 +275,8 @@ class PromptsRepository:
                 row = db._cursor_exec(conn, sql, (prompt_id,)).fetchone()
                 if not row:
                     return None
-                return row["uuid"] if isinstance(row, dict) else row[0]
+                prompt_uuid: str | None = row["uuid"] if isinstance(row, dict) else row[0]
+                return prompt_uuid
 
         try:
             prompt_uuid = run_with_contention_retry(_delete)

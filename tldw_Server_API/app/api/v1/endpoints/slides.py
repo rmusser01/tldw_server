@@ -3048,7 +3048,7 @@ import tldw_Server_API.app.core.Slides.slides_export as _slides_export
 import tldw_Server_API.app.core.Slides.slides_generator as _slides_generator
 import tldw_Server_API.app.core.Slides.slides_templates as _slides_templates
 import tldw_Server_API.app.core.Slides.visual_style_resolver as _visual_style_resolver
-from tldw_Server_API.app.api.v1.endpoints.slides_standalone_html import (  # noqa: E402
+from tldw_Server_API.app.api.v1.endpoints.slides_standalone_html import (  # noqa: E402 -- register standalone HTML after the main slide routes
     router as standalone_html_router,
 )
 

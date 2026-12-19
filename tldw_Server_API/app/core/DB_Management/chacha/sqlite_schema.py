@@ -160,7 +160,7 @@ def _apply_schema_v4(ctx, conn: sqlite3.Connection):
                         f"[{ctx.schema_name} V4] Post-repair version check failed. Expected 4, got: {final_version}")
                 logger.info(f"[{ctx.schema_name} V4] Schema 4 applied after legacy sync_log repair for DB: {ctx.db_path_str}.")
                 return
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as repair_err:  # noqa: BLE001
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as repair_err:
                 logger.error(
                     f"[{ctx.schema_name} V4] Repair attempt after 'entity_id' error failed: {repair_err}",
                     exc_info=True,

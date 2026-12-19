@@ -1779,9 +1779,8 @@ def _verify_notes_moodboard_studio_schema_postgres(
         return "note_studio_documents"
 
     def _constraint_definition(row: Mapping[str, Any]) -> str:
-        return ctx.normalize_postgres_catalog_expression(
-            row["constraint_definition"]
-        )
+        definition: str = ctx.normalize_postgres_catalog_expression(row["constraint_definition"])
+        return definition
 
     def _column_definition(columns: tuple[str, ...]) -> str:
         return ",".join(columns)
@@ -3422,7 +3421,7 @@ def _ensure_note_graph_suggestion_schema_postgres(ctx, conn: Any) -> None:
     """Verify the schema-version-owned Notes graph suggestion relations."""
     if _get_schema_version_postgres(ctx, conn) < 64:
         return
-    required_tables = (
+    required_tables: tuple[str, ...] = (
         "note_graph_suggestion_operation_receipts",
         "note_graph_suggestion_runs",
         "note_graph_suggestion_rejection_sets",
@@ -3440,7 +3439,7 @@ def _ensure_note_semantic_schema_postgres(ctx, conn: Any) -> None:
     """Verify the forced-RLS Notes semantic-index relations."""
     if _get_schema_version_postgres(ctx, conn) < 86:
         return
-    required_tables = (
+    required_tables: tuple[str, ...] = (
         "note_semantic_index_configs",
         "note_semantic_generations",
         "note_semantic_note_state",

@@ -2065,9 +2065,7 @@ class WatchlistsModule(BaseModule):
 
         def _op(db: WatchlistsDatabase) -> dict[str, Any]:
             existing = db.get_source(source_id)
-            effective_type = str(
-                args["source_type"] if "source_type" in args else existing.source_type
-            )
+            effective_type = str(args.get("source_type", existing.source_type))
             patch: dict[str, Any] = {}
             if "name" in args:
                 patch["name"] = str(args["name"]).strip()

@@ -940,6 +940,6 @@ async def generate_quiz(
 # registry ownership and the public /api/v1/quizzes prefix remain unchanged.
 import tldw_Server_API.app.core.Flashcards.study_assistant as _study_assistant
 import tldw_Server_API.app.services.quiz_generator as _quiz_generator
-from tldw_Server_API.app.api.v1.endpoints import quizzes_osce  # noqa: E402
+from tldw_Server_API.app.api.v1.endpoints import quizzes_osce  # noqa: E402 -- attach OSCE routes after the parent router is defined
 
 router.include_router(quizzes_osce.router)

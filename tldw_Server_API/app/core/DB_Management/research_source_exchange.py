@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from .media_db.runtime.session import MediaDbSession
 
 
-def _scope(db, conn, dataset, device, epoch, *, enroll=False):
+def _scope(db, conn, dataset, device, epoch, *, enroll=False) -> dict:
     scope, _ = parents._scope(db, conn, dataset, device, epoch, lock=True)
     args = (db.owner_user_id, dataset, device)
     if enroll:

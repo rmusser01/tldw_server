@@ -26,7 +26,7 @@ from tldw_Server_API.app.core.Sync_Contracts.research_chat import (
 )
 
 
-def _scope(db, conn, dataset, device, epoch, *, enroll=False, require=True, details=False):
+def _scope(db, conn, dataset, device, epoch, *, enroll=False, require=True, details=False) -> dict:
     scope, _ = parents._scope(db, conn, dataset, device, epoch, lock=True)
     key = (db.owner_user_id, dataset, device)
     if enroll and not details:
@@ -432,7 +432,7 @@ def _apply_messages(db, conn, before, versions, record, key, epoch, expected_hea
     # Native add_message requires a live parent and a non-empty body. First link
     # can legitimately include an already deleted parent, so insert the validated
     # text rows in dependency order and advance the native history fence once.
-    graph = TopologicalSorter()
+    graph: TopologicalSorter[str] = TopologicalSorter()
     for m in messages:
         parent = m["parent_message_id"]
         graph.add(m["id"], *([parent] if parent else []))

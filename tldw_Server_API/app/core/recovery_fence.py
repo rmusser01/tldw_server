@@ -22,6 +22,8 @@ from functools import wraps
 from pathlib import Path
 from typing import ParamSpec, TypeVar
 
+from tldw_Server_API.app.core.config_sections.server import recovery_directory_env
+
 if os.name == "posix":
     import fcntl
 
@@ -183,7 +185,7 @@ class Controller:
     @contextmanager
     def replacement(self, revision: int):
         """Serialize an existing restore; interruption leaves the generation closed."""
-        _check(self.root == _root() and _participant is None)
+        _check(self.root == _root() and _process.participant is None)
         with _locked(self.root, write=True) as fd:
             data = _read(self.root)
             _check(type(revision) is int and revision == data["revision"] and data["phase"] == "excluded")
@@ -230,8 +232,15 @@ class _Participant:
     fd: int
 
 
-_participant: _Participant | None = None
-_start_lock = threading.Lock()
+class _ProcessEnrollment:
+    """Keep the process slot and startup lock together across fork boundaries."""
+
+    def __init__(self) -> None:
+        self.participant: _Participant | None = None
+        self.start_lock = threading.Lock()
+
+
+_process = _ProcessEnrollment()
 _replacement = threading.local()
 
 
@@ -244,9 +253,8 @@ def require_replacement() -> None:
 
 def _after_fork() -> None:
     """A forked child cannot stand in for its parent or keep its slot live."""
-    global _participant, _start_lock
-    _start_lock = threading.Lock()
-    _participant = None
+    _process.start_lock = threading.Lock()
+    _process.participant = None
     for fd in _lock_fds:
         os.close(fd)
     _lock_fds.clear()
@@ -259,12 +267,12 @@ if hasattr(os, "register_at_fork"):
 
 def configured() -> bool:
     """Never silently opt out an already enrolled process."""
-    return _participant is not None or "TLDW_RECOVERY_DIR" in os.environ
+    return _process.participant is not None or recovery_directory_env() is not None
 
 
 def _root() -> Path | None:
-    configured = os.getenv("TLDW_RECOVERY_DIR")
-    if configured is None and _participant is None:
+    configured = recovery_directory_env()
+    if configured is None and _process.participant is None:
         return None
     _check(bool(configured))
     return Path(configured or "")
@@ -272,14 +280,13 @@ def _root() -> Path | None:
 
 def start_worker() -> str | None:
     """Enroll once per process, only during cold verification; hold until exit."""
-    global _participant
     root = _root()
     if root is None:
         return None
-    with _start_lock:
-        if _participant is not None:
+    with _process.start_lock:
+        if _process.participant is not None:
             require_connection()
-            return _participant.nonce
+            return _process.participant.nonce
         with _locked(root):
             data = _read(root)
             _check(data["phase"] == "cold")
@@ -293,11 +300,11 @@ def start_worker() -> str | None:
                     nonce = uuid.uuid4().hex
                     os.ftruncate(fd, 0)
                     _check(os.write(fd, nonce.encode()) == 32)
-                    _participant = _Participant(root, data["generation"], nonce, os.getpid(), fd)
+                    _process.participant = _Participant(root, data["generation"], nonce, os.getpid(), fd)
                     _log.info("Cold recovery participant pid=%d incarnation=%s", os.getpid(), nonce)
                     return nonce
                 finally:
-                    if _participant is None:
+                    if _process.participant is None:
                         _close_lock(fd)
     raise Refused("no free recovery slot")
 
@@ -306,7 +313,7 @@ def _require(*, connection: bool) -> None:
     root = _root()
     if root is None:
         return
-    worker = _participant
+    worker = _process.participant
     if worker is None or worker.pid != os.getpid() or worker.root != root:
         raise Refused("unverified recovery participant")
     with _locked(root):

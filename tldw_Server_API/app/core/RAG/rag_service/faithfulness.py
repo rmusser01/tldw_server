@@ -329,9 +329,8 @@ class FaithfulnessEvaluator:
 def _parse_json_array(text: str) -> list[str] | None:
     """Read claims from an array or legacy wrapper. Only an explicit empty array certifies no claims."""
     try:
-        payload = parse_first_json_container(text)
-        if isinstance(payload, dict):
-            payload = payload.get("claims")
+        container = parse_first_json_container(text)
+        payload = container.get("claims") if isinstance(container, dict) else container
         if not isinstance(payload, list) or not all(isinstance(item, str) for item in payload):
             return None
         if payload:

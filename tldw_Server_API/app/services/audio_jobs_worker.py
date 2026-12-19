@@ -224,7 +224,7 @@ def _processing_counts_by_owner(jm: JobManager, owners: list[Any]) -> dict[str, 
     try:
         conn_pc = jm._connect()
         if jm.backend == "postgres":
-            with jm._pg_cursor(conn_pc) as cur_pc:  # type: ignore[attr-defined]
+            with jm._pg_cursor(conn_pc) as cur_pc:  # The PostgreSQL jobs backend exposes a managed cursor.
                 ph = ",".join(["%s"] * len(unique_owners))
                 cur_pc.execute(
                     f"SELECT owner_user_id, COUNT(*) AS c FROM jobs WHERE domain=%s AND status='processing' AND owner_user_id IN ({ph}) GROUP BY owner_user_id",  # nosec B608 - placeholders only
