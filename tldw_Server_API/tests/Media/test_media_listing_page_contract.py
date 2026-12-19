@@ -9,6 +9,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints.media import listing
+from tldw_Server_API.app.api.v1.utils import cache as response_cache
+from tldw_Server_API.app.core.DB_Management.media_db import api as media_api
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_lookup_repository import (
@@ -49,10 +51,10 @@ def client(library):
 def test_listing_bounds_page_hydration_and_etag(library, client, monkeypatch, path, requested, accepted):
     query = Mock(wraps=library.execute_query)
     monkeypatch.setattr(library, "execute_query", query)
-    hydrate = Mock(wraps=listing.fetch_keywords_for_media_batch)
-    validator = Mock(wraps=listing.generate_etag)
-    monkeypatch.setattr(listing, "fetch_keywords_for_media_batch", hydrate)
-    monkeypatch.setattr(listing, "generate_etag", validator)
+    hydrate = Mock(wraps=media_api.fetch_keywords_for_media_batch)
+    validator = Mock(wraps=response_cache.generate_etag)
+    monkeypatch.setattr(media_api, "fetch_keywords_for_media_batch", hydrate)
+    monkeypatch.setattr(response_cache, "generate_etag", validator)
     params = {"results_per_page": requested, "include_keywords": True}
     response = client.get(path, params=params)
     assert response.status_code == 200
@@ -98,8 +100,8 @@ def test_row_shapes_and_keyword_failure(client, monkeypatch, trash):
     method = "get_paginated_trash_files" if trash else "get_paginated_files"
     reader = Mock(return_value=(rows, 1, 1, 5))
     hydrate = Mock(side_effect=DatabaseError("unavailable"))
-    monkeypatch.setattr(listing._api, method, reader)
-    monkeypatch.setattr(listing, "fetch_keywords_for_media_batch", hydrate)
+    monkeypatch.setattr(media_api, method, reader)
+    monkeypatch.setattr(media_api, "fetch_keywords_for_media_batch", hydrate)
     path = "/media/trash" if trash else "/media/"
     response = client.get(path, params={"include_keywords": True})
     assert response.status_code == 200

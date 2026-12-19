@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
+from loguru import logger as loguru_logger
 
 from tldw_Server_API.app.api.v1.endpoints.media import navigation as navigation_mod
 from tldw_Server_API.app.api.v1.schemas.media_navigation_schemas import (
@@ -14,6 +14,38 @@ from tldw_Server_API.app.api.v1.schemas.media_navigation_schemas import (
     MediaNavigationQueryParams,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+
+
+class _EndpointLogs:
+    """Records the navigation endpoint's own log lines, captured by a module-scoped loguru sink."""
+
+    def __init__(self) -> None:
+        self.records: list[dict] = []
+
+    def at(self, level: str) -> list[dict]:
+        return [record for record in self.records if record["level"].name == level.upper()]
+
+
+def _assert_once(logs: _EndpointLogs, level: str, message: str) -> None:
+    records = logs.at(level)
+    assert [record["message"] for record in records] == [message]
+    assert all(record["exception"] is None for record in records)
+
+
+def _assert_any(logs: _EndpointLogs, level: str, message: str) -> None:
+    assert message in [record["message"] for record in logs.at(level)]
+
+
+@pytest.fixture
+def logs():
+    capture = _EndpointLogs()
+    sink_id = loguru_logger.add(
+        lambda message: capture.records.append(message.record), level="TRACE", filter=navigation_mod.__name__
+    )
+    try:
+        yield capture
+    finally:
+        loguru_logger.remove(sink_id)
 
 
 class _DatabaseErrorDb:
@@ -88,10 +120,7 @@ class _LargePdfStorageBackend:
         return navigation_mod.MAX_OUTLINE_FILE_SIZE + 1
 
 
-def test_derive_content_span_swallows_typed_database_errors(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
-
+def test_derive_content_span_swallows_typed_database_errors(monkeypatch, logs) -> None:
     node = MediaNavigationNode(
         id="node-1",
         parent_id=None,
@@ -116,7 +145,7 @@ def test_derive_content_span_swallows_typed_database_errors(monkeypatch) -> None
 
     if result is not None:
         pytest.fail(f"expected None fallback for DatabaseError, got {result!r}")
-    fake_logger.debug.assert_called_once_with("Section heading lookup failed")
+    _assert_once(logs, "debug", "Section heading lookup failed")
 
 
 def test_derive_content_span_does_not_hide_non_database_failures() -> None:
@@ -145,10 +174,7 @@ def test_derive_content_span_does_not_hide_non_database_failures() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_media_navigation_sanitizes_db_fetch_log(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
-
+async def test_get_media_navigation_sanitizes_db_fetch_log(monkeypatch, logs) -> None:
     with pytest.raises(HTTPException) as exc_info:
         await navigation_mod.get_media_navigation(
             media_id=7,
@@ -159,14 +185,11 @@ async def test_get_media_navigation_sanitizes_db_fetch_log(monkeypatch) -> None:
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Database error while fetching media item"
-    fake_logger.error.assert_called_once_with("Database error fetching media for navigation")
+    _assert_once(logs, "error", "Database error fetching media for navigation")
 
 
 @pytest.mark.asyncio
-async def test_get_media_navigation_content_sanitizes_db_fetch_log(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
-
+async def test_get_media_navigation_content_sanitizes_db_fetch_log(monkeypatch, logs) -> None:
     with pytest.raises(HTTPException) as exc_info:
         await navigation_mod.get_media_navigation_content(
             media_id=7,
@@ -178,13 +201,11 @@ async def test_get_media_navigation_content_sanitizes_db_fetch_log(monkeypatch) 
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Database error while fetching media item"
-    fake_logger.error.assert_called_once_with("Database error fetching media for navigation content")
+    _assert_once(logs, "error", "Database error fetching media for navigation content")
 
 
 @pytest.mark.asyncio
-async def test_get_media_navigation_sanitizes_invalid_cached_payload_log(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
+async def test_get_media_navigation_sanitizes_invalid_cached_payload_log(monkeypatch, logs) -> None:
     monkeypatch.setattr(navigation_mod, "_navigation_cache", lambda *_args: navigation_mod._NavigationCache(7, "cachetest", "scope"))
     monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", lambda _cache_key: ("etag", {}))
     monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.cache.cache_response", lambda *_args, **_kwargs: "etag")
@@ -202,13 +223,11 @@ async def test_get_media_navigation_sanitizes_invalid_cached_payload_log(monkeyp
     )
 
     assert response.available is False
-    fake_logger.debug.assert_any_call("Ignoring invalid cached navigation payload")
+    _assert_any(logs, "debug", "Ignoring invalid cached navigation payload")
 
 
 @pytest.mark.asyncio
-async def test_get_media_navigation_content_sanitizes_invalid_cached_payload_log(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
+async def test_get_media_navigation_content_sanitizes_invalid_cached_payload_log(monkeypatch, logs) -> None:
     monkeypatch.setattr(navigation_mod, "_navigation_cache", lambda *_args: navigation_mod._NavigationCache(7, "cachetest", "scope"))
     monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", lambda _cache_key: ("etag", {}))
     monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.cache.cache_response", lambda *_args, **_kwargs: "etag")
@@ -242,23 +261,17 @@ async def test_get_media_navigation_content_sanitizes_invalid_cached_payload_log
     )
 
     assert response.content.startswith("Navigation content")
-    fake_logger.debug.assert_any_call("Ignoring invalid cached navigation content payload")
+    _assert_any(logs, "debug", "Ignoring invalid cached navigation content payload")
 
 
-def test_extract_document_structure_nodes_sanitizes_query_failure_log(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
-
+def test_extract_document_structure_nodes_sanitizes_query_failure_log(monkeypatch, logs) -> None:
     result = navigation_mod._extract_document_structure_nodes(7, _ExecuteQueryErrorDb())
 
     assert result == []
-    fake_logger.warning.assert_called_once_with("Navigation source document_structure_index query failed")
+    _assert_once(logs, "warning", "Navigation source document_structure_index query failed")
 
 
-def test_extract_transcript_segment_nodes_sanitizes_query_failure_log(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
-
+def test_extract_transcript_segment_nodes_sanitizes_query_failure_log(monkeypatch, logs) -> None:
     def _raise_transcript_error(db, media_id: int):
         raise DatabaseError("transcript navigation source exploded")
 
@@ -267,34 +280,25 @@ def test_extract_transcript_segment_nodes_sanitizes_query_failure_log(monkeypatc
     result = navigation_mod._extract_transcript_segment_nodes(7, object(), {"type": "video"})
 
     assert result == []
-    fake_logger.warning.assert_called_once_with("Navigation source transcript_segment query failed")
+    _assert_once(logs, "warning", "Navigation source transcript_segment query failed")
 
 
-def test_extract_chunk_metadata_nodes_sanitizes_query_failure_log(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
-
+def test_extract_chunk_metadata_nodes_sanitizes_query_failure_log(monkeypatch, logs) -> None:
     result = navigation_mod._extract_chunk_metadata_nodes(7, _ExecuteQueryErrorDb())
 
     assert result == []
-    fake_logger.warning.assert_called_once_with("Navigation source chunk_metadata query failed")
+    _assert_once(logs, "warning", "Navigation source chunk_metadata query failed")
 
 
-def test_materialize_navigation_nodes_sanitizes_invalid_payload_log(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
-
+def test_materialize_navigation_nodes_sanitizes_invalid_payload_log(monkeypatch, logs) -> None:
     result = navigation_mod._materialize_navigation_nodes([{}])
 
     assert result == []
-    fake_logger.debug.assert_called_once_with("Skipping invalid navigation node payload")
+    _assert_once(logs, "debug", "Skipping invalid navigation node payload")
 
 
 @pytest.mark.asyncio
-async def test_select_source_nodes_sanitizes_empty_generated_fallback_log(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
-
+async def test_select_source_nodes_sanitizes_empty_generated_fallback_log(monkeypatch, logs) -> None:
     async def _empty_pdf_outline(*_args, **_kwargs):
         return []
 
@@ -314,14 +318,11 @@ async def test_select_source_nodes_sanitizes_empty_generated_fallback_log(monkey
 
     assert nodes == []
     assert sources[-1] == "generated"
-    fake_logger.debug.assert_any_call("Generated fallback requested but produced no nodes")
+    _assert_any(logs, "debug", "Generated fallback requested but produced no nodes")
 
 
 @pytest.mark.asyncio
-async def test_select_source_nodes_sanitizes_sparse_pdf_fallback_log(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
-
+async def test_select_source_nodes_sanitizes_sparse_pdf_fallback_log(monkeypatch, logs) -> None:
     sparse_outline = [
         {
             "id": "pdf_outline:0",
@@ -357,13 +358,10 @@ async def test_select_source_nodes_sanitizes_sparse_pdf_fallback_log(monkeypatch
 
     assert nodes == sparse_outline
     assert sources == list(navigation_mod.NAVIGATION_SOURCE_PRIORITY)
-    fake_logger.debug.assert_any_call("Navigation source pdf_outline produced sparse structure; trying fallback sources")
+    _assert_any(logs, "debug", "Navigation source pdf_outline produced sparse structure; trying fallback sources")
 
 
-def test_get_media_text_sanitizes_document_version_failure_log(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
-
+def test_get_media_text_sanitizes_document_version_failure_log(monkeypatch, logs) -> None:
     def _raise_document_version_error(*_args, **_kwargs):
         raise DatabaseError("document text backend exploded")
 
@@ -372,12 +370,10 @@ def test_get_media_text_sanitizes_document_version_failure_log(monkeypatch) -> N
     result = navigation_mod._get_media_text(7, {"type": "document", "content": "fallback text"}, object())
 
     assert result == "fallback text"
-    fake_logger.debug.assert_called_once_with("Failed to fetch latest document version")
+    _assert_once(logs, "debug", "Failed to fetch latest document version")
 
 
-def test_get_media_text_sanitizes_latest_transcript_failure_log(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
+def test_get_media_text_sanitizes_latest_transcript_failure_log(monkeypatch, logs) -> None:
     monkeypatch.setattr(navigation_mod, "get_document_version", lambda *_args, **_kwargs: None)
 
     def _raise_transcript_error(*_args, **_kwargs):
@@ -388,13 +384,11 @@ def test_get_media_text_sanitizes_latest_transcript_failure_log(monkeypatch) -> 
     result = navigation_mod._get_media_text(7, {"type": "video", "content": "video fallback"}, object())
 
     assert result == "video fallback"
-    fake_logger.debug.assert_called_once_with("Failed to fetch latest transcript")
+    _assert_once(logs, "debug", "Failed to fetch latest transcript")
 
 
 @pytest.mark.asyncio
-async def test_extract_pdf_outline_nodes_sanitizes_file_record_failure_log(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
+async def test_extract_pdf_outline_nodes_sanitizes_file_record_failure_log(monkeypatch, logs) -> None:
     monkeypatch.setattr(navigation_mod, "_check_pymupdf_available", lambda: True)
 
     result = await navigation_mod._extract_pdf_outline_nodes(
@@ -404,13 +398,11 @@ async def test_extract_pdf_outline_nodes_sanitizes_file_record_failure_log(monke
     )
 
     assert result == []
-    fake_logger.warning.assert_called_once_with("Navigation source pdf_outline failed to fetch file record")
+    _assert_once(logs, "warning", "Navigation source pdf_outline failed to fetch file record")
 
 
 @pytest.mark.asyncio
-async def test_extract_pdf_outline_nodes_sanitizes_large_file_skip_log(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
+async def test_extract_pdf_outline_nodes_sanitizes_large_file_skip_log(monkeypatch, logs) -> None:
     monkeypatch.setattr(navigation_mod, "_check_pymupdf_available", lambda: True)
     monkeypatch.setattr("tldw_Server_API.app.core.Storage.get_storage_backend", lambda: _LargePdfStorageBackend())
 
@@ -421,13 +413,11 @@ async def test_extract_pdf_outline_nodes_sanitizes_large_file_skip_log(monkeypat
     )
 
     assert result == []
-    fake_logger.debug.assert_called_once_with("Navigation source pdf_outline skipped due to file size")
+    _assert_once(logs, "debug", "Navigation source pdf_outline skipped due to file size")
 
 
 @pytest.mark.asyncio
-async def test_extract_pdf_outline_nodes_sanitizes_storage_failure_log(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
+async def test_extract_pdf_outline_nodes_sanitizes_storage_failure_log(monkeypatch, logs) -> None:
     monkeypatch.setattr(navigation_mod, "_check_pymupdf_available", lambda: True)
     monkeypatch.setattr("tldw_Server_API.app.core.Storage.get_storage_backend", lambda: _PdfStorageErrorBackend())
 
@@ -438,13 +428,11 @@ async def test_extract_pdf_outline_nodes_sanitizes_storage_failure_log(monkeypat
     )
 
     assert result == []
-    fake_logger.warning.assert_called_once_with("Navigation source pdf_outline storage access failed")
+    _assert_once(logs, "warning", "Navigation source pdf_outline storage access failed")
 
 
 @pytest.mark.asyncio
-async def test_extract_pdf_outline_nodes_sanitizes_extraction_failure_log(monkeypatch) -> None:
-    fake_logger = MagicMock()
-    monkeypatch.setattr(navigation_mod, "logger", fake_logger)
+async def test_extract_pdf_outline_nodes_sanitizes_extraction_failure_log(monkeypatch, logs) -> None:
     monkeypatch.setattr(navigation_mod, "_check_pymupdf_available", lambda: True)
     storage = _PdfStorageBackend()
     monkeypatch.setattr("tldw_Server_API.app.core.Storage.get_storage_backend", lambda: storage)
@@ -462,4 +450,4 @@ async def test_extract_pdf_outline_nodes_sanitizes_extraction_failure_log(monkey
 
     assert result == []
     assert storage.handle.closed  # nosec B101 - the fallback must release the retrieved PDF.
-    fake_logger.warning.assert_called_once_with("Navigation source pdf_outline extraction failed")
+    _assert_once(logs, "warning", "Navigation source pdf_outline extraction failed")

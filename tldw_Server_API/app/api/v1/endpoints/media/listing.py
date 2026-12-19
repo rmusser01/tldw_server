@@ -18,6 +18,7 @@ from fastapi import (
 from loguru import logger
 from starlette.concurrency import run_in_threadpool
 
+import tldw_Server_API.app.api.v1.utils.cache as _cache
 import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import (
@@ -30,7 +31,7 @@ from tldw_Server_API.app.api.v1.schemas.media_response_models import (
     MediaListResponse,
     PaginationInfo,
 )
-from tldw_Server_API.app.api.v1.utils.cache import generate_etag, is_not_modified
+from tldw_Server_API.app.api.v1.utils.cache import is_not_modified
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.utils.media_collections import resolve_collection_media_ids
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
@@ -38,7 +39,6 @@ from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_DELETE
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     count_trashed_media,
-    fetch_keywords_for_media_batch,
     list_trashed_media_ids,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
@@ -368,7 +368,7 @@ def _media_listing_response(
         payload["keywords_available"] = True
         if items:
             try:
-                keywords_map = fetch_keywords_for_media_batch(db, [item["id"] for item in items])
+                keywords_map = _api.fetch_keywords_for_media_batch(db, [item["id"] for item in items])
             except Exception as exc:  # noqa: BLE001 - optional hydration must not discard a readable page
                 logger.error(
                     "Keyword lookup failed for {} media page {} ({} per page): {}",
@@ -386,7 +386,7 @@ def _media_listing_response(
     if skipped_count:
         payload["skipped_count"] = skipped_count
 
-    etag = generate_etag(payload)
+    etag = _cache.generate_etag(payload)
     response.headers["ETag"] = etag
     if is_not_modified(etag, if_none_match):
         response.status_code = status.HTTP_304_NOT_MODIFIED
@@ -885,7 +885,7 @@ async def search_by_metadata(
             ).model_dump(),
         }
 
-        etag = generate_etag(payload)
+        etag = _cache.generate_etag(payload)
         response.headers["ETag"] = etag
         if is_not_modified(etag, if_none_match):
             response.status_code = status.HTTP_304_NOT_MODIFIED
@@ -1026,7 +1026,7 @@ async def get_by_identifier(
                     r["safe_metadata"] = None
 
         payload: dict[str, Any] = {"results": rows, "total": total}
-        etag = generate_etag(payload)
+        etag = _cache.generate_etag(payload)
         response.headers["ETag"] = etag
         if is_not_modified(etag, if_none_match):
             response.status_code = status.HTTP_304_NOT_MODIFIED
@@ -1178,7 +1178,7 @@ async def search_media_items(
             payload_dict = response_obj.model_dump(exclude_none=True)
             payload_dict["results"] = payload_dict.get("items", [])
 
-            etag = generate_etag(payload_dict)
+            etag = _cache.generate_etag(payload_dict)
             if is_not_modified(etag, if_none_match):
                 return Response(
                     status_code=status.HTTP_304_NOT_MODIFIED,

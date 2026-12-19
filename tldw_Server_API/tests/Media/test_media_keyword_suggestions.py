@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints.media import listing
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.media_db import api as media_api
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.rows import BackendCursorAdapter
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
@@ -168,7 +169,7 @@ async def test_keyword_read_yields_event_loop_and_isolates_request_connection(su
     app = FastAPI()
     app.include_router(listing.router, prefix="/api/v1/media")
     app.dependency_overrides[listing.get_media_db_for_user] = lambda: session
-    original = listing._api.search_keywords
+    original = media_api.search_keywords
     started, release = asyncio.Event(), Event()
     loop = asyncio.get_running_loop()
     worker_transactions = []
@@ -192,7 +193,7 @@ async def test_keyword_read_yields_event_loop_and_isolates_request_connection(su
             raise RuntimeError("The event loop could not advance while the keyword read was active")
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(listing._api, "search_keywords", gated_read)
+    monkeypatch.setattr(media_api, "search_keywords", gated_read)
     request_connection = object()
     token = db._persistent_conn_var.set(request_connection)
     try:
@@ -221,13 +222,13 @@ async def test_keyword_read_keeps_private_or_caller_owned_transaction(storage, w
     db = MediaDatabase(db_path=path, client_id="13516")
     handle = MediaDbSession(path, "13516", db) if wrapped else db
     threads = []
-    original = listing._api.search_keywords
+    original = media_api.search_keywords
 
     def trace_thread(*args, **kwargs):
         threads.append(get_ident())
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(listing._api, "search_keywords", trace_thread)
+    monkeypatch.setattr(media_api, "search_keywords", trace_thread)
     try:
         db.add_keyword("Visible")
         with pytest.raises(InterruptedError), db.transaction() as conn:
@@ -288,13 +289,13 @@ async def test_wrapped_keyword_read_preserves_uncommitted_changes(suggestion_db,
     session = MediaDbSession(str(db.db_path_str), "13516", db)
     db.add_keyword("Visible")
     reader_threads = []
-    original = listing._api.search_keywords
+    original = media_api.search_keywords
 
     def trace_thread(*args, **kwargs):
         reader_threads.append(get_ident())
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(listing._api, "search_keywords", trace_thread)
+    monkeypatch.setattr(media_api, "search_keywords", trace_thread)
     with pytest.raises(InterruptedError), session.transaction() as conn:
         conn.execute("""
             UPDATE Keywords SET version=version+1, keyword='VisiblePending',
