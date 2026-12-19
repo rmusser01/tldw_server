@@ -95,12 +95,12 @@ const applySpoilerTransforms = (input: string): string => {
   const withBlockSpoilers = input.replace(
     BLOCK_SPOILER_RE,
     (_match, content: string) =>
-      `<details class=\"st-spoiler\"><summary>Spoiler</summary>\n${content}\n</details>`
+      `<details class="st-spoiler"><summary>Spoiler</summary>\n${content}\n</details>`
   )
 
   return withBlockSpoilers.replace(
     INLINE_SPOILER_RE,
-    (_match, content: string) => `<span class=\"st-inline-spoiler\">${content}</span>`
+    (_match, content: string) => `<span class="st-inline-spoiler">${content}</span>`
   )
 }
 
@@ -108,24 +108,29 @@ export const preprocessStCompatMarkdown = (markdown: string): string => {
   const text = String(markdown || "").replace(/\r\n?/g, "\n")
   if (!/\|\||\[spoiler\]/i.test(text)) return text
 
-  // Let the Markdown lexer identify literal spans, including tilde fences and
-  // unfinished blocks in streaming replies. Keep surrounding spoilers intact.
-  let marker = "\uE000"
-  while (text.includes(marker)) marker += "\uE001"
-  const literals: string[] = []
-  let masked = ""
-  let cursor = 0
-  stCompatMarked.walkTokens(stCompatMarked.lexer(text), token => {
+  // Marked strips quote prefixes and list indentation from nested code tokens.
+  // Tag potential spoiler delimiters in a lexer-only copy so we can mask their
+  // original positions even when a token's raw text is no longer contiguous.
+  const delimiters = /\|\||\[\/?spoiler\]/gi
+  const tagged = text.replaceAll("\uE000", "\uE001").replace(
+    delimiters,
+    (delimiter, offset: number) => `${delimiter}\uE000${offset}\uE000`
+  )
+  const protectedOffsets = new Set<number>()
+  stCompatMarked.walkTokens(stCompatMarked.lexer(tagged), token => {
     if (token.type !== "code" && token.type !== "codespan") return
-    const start = text.indexOf(token.raw, cursor)
-    if (start < 0) return
-    masked += text.slice(cursor, start) + marker
-    literals.push(token.raw)
-    cursor = start + token.raw.length
+    for (const match of token.raw.matchAll(/\uE000(\d+)\uE000/g)) protectedOffsets.add(Number(match[1]))
+  })
+
+  const literals: string[] = []
+  // Escape user-supplied placeholders alongside the protected delimiters.
+  const masked = text.replace(/\uE000|\|\||\[\/?spoiler\]/gi, (delimiter, offset: number) => {
+    if (delimiter !== "\uE000" && !protectedOffsets.has(offset)) return delimiter
+    literals.push(delimiter)
+    return "\uE000"
   })
   let index = 0
-  return applySpoilerTransforms(masked + text.slice(cursor))
-    .replaceAll(marker, () => literals[index++])
+  return applySpoilerTransforms(masked).replaceAll("\uE000", () => literals[index++])
 }
 
 export const normalizeChatRichTextMode = (

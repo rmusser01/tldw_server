@@ -105,3 +105,25 @@ it("preserves literal spoiler markers in streaming code and inside a spoiler", (
   expect(output).toContain('<span class="st-inline-spoiler">Use `[spoiler]sample[/spoiler]` here</span>')
   expect(output).toContain("~~~~text\n~~~\n||literal||")
 })
+
+it.each([
+  "> ~~~txt\n> ||literal||\n> [spoiler]sample[/spoiler]\n> ~~~",
+  "1. List\n\n   ~~~txt\n   ||literal||\n   [spoiler]sample[/spoiler]\n   ~~~",
+  "> ~~~txt\n> ||literal||\n> [spoiler]sample[/spoiler]"
+])("preserves nested code during spoiler processing for %s", (nested) => {
+  const source = "||outside||\n\n" + nested
+  expect(preprocessStCompatMarkdown(source)).toBe(
+    '<span class="st-inline-spoiler">outside</span>\n\n' + nested
+  )
+  const doc = new DOMParser().parseFromString(renderStCompatMarkdownToHtml(source, false), "text/html")
+  expect(doc.querySelector("pre code")?.textContent?.trim()).toBe(
+    "||literal||\n[spoiler]sample[/spoiler]"
+  )
+})
+
+it("distinguishes repeated markers in prose and quoted code", () => {
+  const nested = "> ~~~\n> ||same||\n> ~~~"
+  const prose = '\uE000 <span class="st-inline-spoiler">same</span>'
+  const source = ["\uE000 ||same||", nested, "\uE000 ||same||"].join("\n\n")
+  expect(preprocessStCompatMarkdown(source)).toBe([prose, nested, prose].join("\n\n"))
+})
