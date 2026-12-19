@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import aiosqlite
 import pytest
@@ -34,6 +35,9 @@ class _PasswordServiceStub:
     def hash_password(self, password: str) -> str:
         return f"hash-{password}"
 
+    def verify_password(self, password: str, password_hash: str) -> tuple[bool, bool]:
+        return self.hash_password(password) == password_hash, False
+
 
 class _SQLitePool:
     """Minimal stand-in for DatabasePool's SQLite transaction contract.
@@ -52,6 +56,11 @@ class _SQLitePool:
         self.db_path = db_path
         self.transaction_connections: list[Any] = []
         self.acquire_timeouts: list[float] = []
+
+    async def fetchone(self, sql: str, *args: Any) -> sqlite3.Row | None:
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            return await (await conn.execute(sql, args)).fetchone()
 
     @asynccontextmanager
     async def transaction(
@@ -442,3 +451,17 @@ async def test_org_scoped_registration_uses_registration_writer_on_caller_connec
             (team_id, payload["user_id"]),
         ).fetchone()[0]
     assert (org_role, team_role) == ("admin", "member")
+
+
+@pytest.mark.asyncio
+async def test_invite_resume_verifies_the_reserved_account_and_credentials(tmp_path: Path) -> None:
+    service, _ = _make_service(tmp_path)
+    identity = {"username": "child", "email": "child@example.com", "password": uuid4().hex}
+    reservation = str(uuid4())
+    account = await service.register_user(**identity, reserved_user_uuid=reservation)
+    assert account["uuid"] == reservation
+    assert await service.registered_user_id(reservation, **identity) == str(account["user_id"])
+    assert await service.registered_user_id(str(uuid4()), **identity) is None
+    for changed in [{"username": "other"}, {"email": "p@example.com"}, {"password": uuid4().hex}]:
+        with pytest.raises(RegistrationError):
+            await service.registered_user_id(reservation, **(identity | changed))
