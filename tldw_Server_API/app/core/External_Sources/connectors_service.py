@@ -10,16 +10,19 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
-from tldw_Server_API.app.core.DB_Management.Connectors_DB import ensure_connectors_tables
-from tldw_Server_API.app.core.DB_Management.Connectors_DB import fetch_owner_source_health
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+from tldw_Server_API.app.core.DB_Management.Connectors_DB import (
+    ensure_connectors_tables,
+    execute_binding_upsert,
+    fetch_owner_source_health,
+)
+from tldw_Server_API.app.core.exceptions import ConnectorServiceError, TransactionPassthroughError
 from tldw_Server_API.app.core.External_Sources.gmail import GmailConnector
 from tldw_Server_API.app.core.External_Sources.google_drive import GoogleDriveConnector
 from tldw_Server_API.app.core.External_Sources.notion import NotionConnector
 from tldw_Server_API.app.core.External_Sources.onedrive import OneDriveConnector
 from tldw_Server_API.app.core.External_Sources.sync_adapter import FileSyncAdapter
 from tldw_Server_API.app.core.External_Sources.zotero import ZoteroConnector
-from tldw_Server_API.app.core.config_sections.auth import load_auth_config
-from tldw_Server_API.app.core.exceptions import ConnectorServiceError, TransactionPassthroughError
 from tldw_Server_API.app.core.testing import is_production_like_env
 
 _CONNECTORS_NONCRITICAL_EXCEPTIONS = (
@@ -339,66 +342,6 @@ def _format_connectors_job(job: dict[str, Any], *, source_id: int, default_type:
     }
 
 
-async def _sqlite_column_names(db, table_name: str) -> set[str]:
-    cur = await db.execute(f"PRAGMA table_info({table_name})")
-    rows = await cur.fetchall()
-    names: set[str] = set()
-    for row in rows:
-        if hasattr(row, "keys"):
-            names.add(str(row["name"]))
-        else:
-            names.add(str(row[1]))
-    return names
-
-
-async def _ensure_sqlite_column(db, table_name: str, column_name: str, column_sql: str) -> None:
-    if column_name in await _sqlite_column_names(db, table_name):
-        return
-    await db.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_sql}")
-
-
-async def _mark_sources_needing_rescan(db, *, is_pg: bool) -> None:
-    if is_pg:
-        await db.execute(
-            """
-            INSERT INTO external_source_sync_state (
-                source_id,
-                sync_mode,
-                needs_full_rescan
-            )
-            SELECT DISTINCT source_id, 'manual', TRUE
-            FROM external_items
-            WHERE media_id IS NULL
-            ON CONFLICT (source_id) DO UPDATE SET
-                needs_full_rescan = TRUE
-            """
-        )
-        return
-    await db.execute(
-        """
-        INSERT OR IGNORE INTO external_source_sync_state (
-            source_id,
-            sync_mode,
-            needs_full_rescan
-        )
-        SELECT DISTINCT source_id, 'manual', 1
-        FROM external_items
-        WHERE media_id IS NULL
-        """
-    )
-    await db.execute(
-        """
-        UPDATE external_source_sync_state
-        SET needs_full_rescan = 1
-        WHERE source_id IN (
-            SELECT DISTINCT source_id
-            FROM external_items
-            WHERE media_id IS NULL
-        )
-        """
-    )
-
-
 def _is_db_pool_object(db: Any) -> bool:
     return isinstance(db, DatabasePool)
 
@@ -448,7 +391,11 @@ def get_file_sync_connector_by_name(name: str) -> FileSyncAdapter:
 
 
 async def _ensure_tables(db) -> None:
-    """Create connector tables if they don't exist in the AuthNZ DB."""
+    """Upgrade the connector schema on one AuthNZ connection."""
+    if _is_db_pool_object(db):
+        async with db.acquire() as connection:
+            await _ensure_tables(connection)
+        return
     is_pg = _is_postgres_connection(db)
     try:
         await ensure_connectors_tables(db, is_postgres=is_pg)
@@ -1578,9 +1525,11 @@ async def upsert_external_item_binding(
     last_seen_value = last_seen_at or _utc_now_text()
     provider_metadata_value = _json_parameter(provider_metadata or None)
     sync_status_value = sync_status or "active"
+    unbound_key = (source_id, provider, external_id) if media_id is None else None
 
     if is_pg:
-        await db.execute(
+        await execute_binding_upsert(
+            db,
             """
             INSERT INTO external_items (
                 source_id,
@@ -1648,9 +1597,12 @@ async def upsert_external_item_binding(
             _naive_utc_timestamp(remote_deleted_at),
             _naive_utc_timestamp(access_revoked_at),
             provider_metadata_value,
+            is_postgres=True,
+            unbound_key=unbound_key,
         )
     else:
-        await db.execute(
+        await execute_binding_upsert(
+            db,
             """
             INSERT INTO external_items (
                 source_id,
@@ -1720,8 +1672,9 @@ async def upsert_external_item_binding(
                 access_revoked_at,
                 provider_metadata_value,
             ),
+            is_postgres=False,
+            unbound_key=unbound_key,
         )
-        await getattr(db, "commit", lambda: None)()
 
     return await get_external_item_binding(
         db,

@@ -16,6 +16,8 @@ import {
   Tooltip,
   message
 } from "antd"
+import { createPortal } from "react-dom"
+import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
 import type { InputRef } from "antd"
 import DOMPurify from "dompurify"
 import {
@@ -60,6 +62,7 @@ import {
 import type { FetchItemsParams } from "@/services/watchlists"
 import { Badge, type BadgeVariant } from "@/components/ui/primitives"
 import { useInvalidateWatchlists, useWatchlistsAccountGeneration, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
+import { ReplacementReportNotice } from "../shared/ReplacementReportNotice"
 import { useWatchlistsStore } from "@/store/watchlists"
 import type {
   ScrapedItem,
@@ -482,6 +485,10 @@ export const ItemsTab: React.FC = () => {
   useEffect(() => setReport(null), [selectedWatchlistId, accountGeneration])
   const containers = useWatchlistsQuery("containers", { page: 1, size: 100 },
     ({ signal }) => fetchWatchlists({ page: 1, size: 100 }, signal), { enabled: !!report })
+  const openOutputPreview = useWatchlistsStore(s => s.openOutputPreview)
+  const replacementReport = useWatchlistsStore(s => s.replacementReport)
+  const setReplacementReport = useWatchlistsStore(s => s.setReplacementReport)
+  const { isConstrained } = useWatchlistsViewport()
   const setReportSelection = useWatchlistsStore(s => s.setReportSelection)
   const [selectedItemIds, setSelectedItemIds] = useState<number[]>(() =>
     handoff?.items.map(item => item.id) ?? []
@@ -2685,8 +2692,35 @@ export const ItemsTab: React.FC = () => {
     )
   }
 
+  const reportAction = selectedItemIds.length > 0 && (
+    <Button
+      type="primary"
+      size={isConstrained ? "large" : "small"}
+      disabled={!canReport}
+      data-testid="watchlists-items-report-selected"
+      onClick={() => canReport && setReport({
+        runId: checkedRun,
+        ids: checkedUpdates.map(item => item.id),
+        combined: combinesRuns ? checkedUpdates : undefined
+      })}
+    >
+      {replacementReport
+        ? t("watchlists:outputs.createReplacement", "New report from {{count}}", { count: selectedItemIds.length })
+        : t("watchlists:items.batch.report", "Report from {{count}}", { count: selectedItemIds.length })}
+    </Button>
+  )
+
   return (
     <div className="space-y-3" data-testid="watchlists-items-tab">
+      {replacementReport && (
+        <ReplacementReportNotice title={replacementReport} onCancel={() => setReplacementReport(null)} />
+      )}
+      {isConstrained && reportAction && createPortal(
+        <div data-tutorial-prompt-blocker="active" className="fixed end-4 z-30 bottom-[calc(1rem+env(safe-area-inset-bottom))] shadow-lg">
+          {reportAction}
+        </div>,
+        document.body
+      )}
       {modalContextHolder}
       {report && (
         <ReportBuilderDrawer
@@ -2702,6 +2736,8 @@ export const ItemsTab: React.FC = () => {
             void invalidateWatchlists("outputs", "runs", "overview")
             setOutputsRunFilter(output.run_id)
             setOutputsJobFilter(output.job_id ?? null)
+            setReplacementReport(null)
+            openOutputPreview(output.id)
             setActiveTab("outputs")
           }}
         />
@@ -3142,7 +3178,7 @@ export const ItemsTab: React.FC = () => {
                   <Button
                     size="small"
                     data-testid="watchlists-items-queue-generate-report"
-                    disabled={!queueRunFilter}
+                    disabled={!queueRunFilter || !!replacementReport}
                     onClick={() => queueRunFilter && setReport({ runId: queueRunFilter })}
                   >
                     {t("watchlists:items.queue.generateReport", "Generate report from queue")}
@@ -3220,16 +3256,7 @@ export const ItemsTab: React.FC = () => {
                       count: selectedItemIds.length
                     })}
                   </span>
-                  {selectedItemIds.length > 0 && (
-                    <Button type="primary" size="small" disabled={!canReport} data-testid="watchlists-items-report-selected"
-                      onClick={() => canReport && setReport({
-                        runId: checkedRun,
-                        ids: checkedUpdates.map(item => item.id),
-                        combined: combinesRuns ? checkedUpdates : undefined
-                      })}>
-                      {t("watchlists:items.batch.report", "Report from {{count}}", { count: selectedItemIds.length })}
-                    </Button>
-                  )}
+                  {!isConstrained && reportAction}
                 </div>
 
                 <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -3391,7 +3418,7 @@ export const ItemsTab: React.FC = () => {
             </div>
 
             <div
-              className="min-h-0 flex-1 space-y-1 pr-1 lg:overflow-y-auto"
+              className={`min-h-0 flex-1 space-y-1 pr-1 lg:overflow-y-auto ${isConstrained && reportAction ? "pb-[calc(5rem+env(safe-area-inset-bottom))]" : ""}`}
               role="region"
               aria-label={t("watchlists:items.articleListAria", "Updates list")}
               data-testid="watchlists-items-list">

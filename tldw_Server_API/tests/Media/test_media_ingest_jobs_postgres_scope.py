@@ -255,3 +255,31 @@ def test_bound_plan_recovers_only_the_owners_published_job_without_writing(owned
     finally:
         reset_scope(token)
         CollectionsDatabase._bootstrapped_backend_targets.discard(CollectionsDatabase._backend_target_key(backend))
+
+
+def test_recover_upload_after_postgres_commit_under_owner_scope(owned_jobs, monkeypatch, tmp_path):
+    """The submit route can reconcile its own upload under FORCE RLS and return a usable receipt."""
+    import tempfile
+    from pathlib import Path
+
+    manager, _ = owned_jobs
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setenv("TEST_MODE", "true")
+
+    def lose_receipt(*args, **kwargs):
+        raise OSError("post-commit failure")
+
+    monkeypatch.setattr(manager, "_emit_create_side_effects", lose_receipt)
+    principal = AuthPrincipal(kind="user", user_id=11, roles=["user"], permissions=["media.create", "media.read"])
+    with component_client(manager, principal) as client:
+        response = client.post(
+            "/api/v1/media/ingest/jobs",
+            data={"media_type": "document"},
+            files={"files": ("source.txt", b"owned upload", "text/plain")},
+        )
+    assert response.status_code == 200, response.text
+    receipt = response.json()["jobs"][0]
+    with JobManager.scoped_rls_context(is_admin=False, domain_allowlist="media_ingest", owner_user_id="11"):
+        job = manager.get_job(receipt["id"])
+        assert job["uuid"] == receipt["uuid"]
+        assert Path(job["payload"]["source"]).read_bytes() == b"owned upload"

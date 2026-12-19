@@ -40,6 +40,7 @@ from tldw_Server_API.app.core.AuthNZ.sign_in_alert import (
     new_sign_in_protected_http_exception,
     split_silenceable,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, UserNotificationRow
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Reminders.reminders_service import (
@@ -429,8 +430,6 @@ async def stream_notifications(
             return True
         except asyncio.TimeoutError:
             logger.warning("notifications stream send timeout")
-            with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                await stream.done(force=True)
             return False
 
     @contextlib.asynccontextmanager
@@ -442,7 +441,7 @@ async def stream_notifications(
         finally:
             await await_owned_worker(asyncio.to_thread(user_db.close))
 
-    async def _producer() -> None:
+    async def _poll() -> None:
         nonlocal cursor
         if not await _send_with_timeout("heartbeat", {}):
             return
@@ -515,42 +514,30 @@ async def stream_notifications(
                                     cursor = row.id
                         poll_count += 1
                         await asyncio.sleep(poll_interval_s)
-            except (asyncio.CancelledError, GeneratorExit):
-                break
-            except _NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS:
+            except (DatabaseError, *_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
                 logger.warning("notifications stream loop error")
                 await asyncio.sleep(poll_interval_s)
+
+    async def _producer() -> None:
+        try:
+            await _poll()
+        except Exception:  # noqa: BLE001 - end the response without exposing backend diagnostics
+            logger.warning("notifications stream producer stopped")
+        finally:
+            # Wake the iterator even when there is no heartbeat or lifetime deadline.
+            await stream.done(force=True)
 
     async def _gen() -> AsyncGenerator[str, None]:
         producer_task = asyncio.create_task(_producer(), name="notifications_stream_producer")
         try:
             async for line in stream.iter_sse():
                 yield line
-        except asyncio.CancelledError:
-            if not producer_task.done():
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    await stream.done(force=True)
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    producer_task.cancel()
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    await producer_task
-            raise
-        else:
-            if not producer_task.done():
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    await stream.done(force=True)
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    producer_task.cancel()
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    await producer_task
         finally:
             if not producer_task.done():
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    await stream.done(force=True)
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    producer_task.cancel()
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    await producer_task
+                producer_task.cancel()
+            # Retrieve completed failures too, including races with disconnect.
+            with contextlib.suppress(asyncio.CancelledError):
+                await producer_task
 
     return StreamingResponse(
         _gen(),
