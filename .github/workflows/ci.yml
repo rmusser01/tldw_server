@@ -978,6 +978,7 @@ jobs:
           - name: auth-integration-prompts-providers
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_prototype_bootstrap_postgres.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
           - name: auth-integration-single-user
@@ -2851,6 +2852,7 @@ jobs:
           - name: auth-integration-prompts-providers
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_prototype_bootstrap_postgres.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
           - name: auth-integration-single-user
@@ -4395,6 +4397,7 @@ jobs:
           - name: auth-integration-prompts-providers
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_prototype_bootstrap_postgres.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
           - name: auth-integration-single-user
