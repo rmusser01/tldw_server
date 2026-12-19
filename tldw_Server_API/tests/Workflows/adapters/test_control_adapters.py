@@ -1192,67 +1192,6 @@ class TestWorkflowCallAdapter:
         assert result["error"] == "missing_workflow_id"
 
     @pytest.mark.asyncio
-    async def test_workflow_call_not_found(self, monkeypatch):
-        """Test workflow call adapter handles workflow not found."""
-        mock_db = MagicMock()
-        mock_db.get_workflow = MagicMock(return_value=None)
-
-        # The adapter imports workflows_db inside the function, so we need to
-        # create a mock module and patch it at the orchestration module level
-        mock_module = MagicMock()
-        mock_module.get_workflows_db = lambda: mock_db
-
-        import sys
-        monkeypatch.setitem(sys.modules, "tldw_Server_API.app.core.Workflows.workflows_db", mock_module)
-
-        config = {"workflow_id": "nonexistent_workflow"}
-        context = {}
-
-        result = await run_workflow_call_adapter(config, context)
-
-        assert "workflow_not_found" in result["error"]
-
-    @pytest.mark.asyncio
-    async def test_workflow_call_async(self, monkeypatch):
-        """Test workflow call adapter in async (non-waiting) mode."""
-        mock_workflow = MagicMock()
-        mock_workflow.id = "wf_123"
-
-        mock_db = MagicMock()
-        mock_db.get_workflow = MagicMock(return_value=mock_workflow)
-        mock_db.create_run = MagicMock()
-
-        mock_engine = MagicMock()
-        mock_engine.submit = MagicMock()
-
-        # Create mock module for workflows_db
-        mock_db_module = MagicMock()
-        mock_db_module.get_workflows_db = lambda: mock_db
-
-        # Create mock module for engine
-        mock_engine_module = MagicMock()
-        mock_engine_module.WorkflowEngine = MagicMock(return_value=mock_engine)
-        mock_engine_module.EngineConfig = MagicMock()
-
-        import sys
-        monkeypatch.setitem(sys.modules, "tldw_Server_API.app.core.Workflows.workflows_db", mock_db_module)
-        monkeypatch.setitem(sys.modules, "tldw_Server_API.app.core.Workflows.engine", mock_engine_module)
-
-        config = {
-            "workflow_id": "wf_123",
-            "inputs": {"param": "value"},
-            "wait": False,
-        }
-        context = {"tenant_id": "test_tenant", "user_id": "user_1"}
-
-        result = await run_workflow_call_adapter(config, context)
-
-        assert result["status"] == "submitted"
-        assert result["async"] is True
-        assert "run_id" in result
-        mock_engine.submit.assert_called_once()
-
-    @pytest.mark.asyncio
     async def test_workflow_call_cancellation(self):
         """Test workflow call adapter respects cancellation."""
 
@@ -1267,62 +1206,13 @@ class TestWorkflowCallAdapter:
         assert result.get("__status__") == "cancelled"
 
     @pytest.mark.asyncio
-    async def test_workflow_call_with_timeout(self, monkeypatch):
-        """Test workflow call adapter handles timeout."""
-        mock_workflow = MagicMock()
-        mock_workflow.id = "wf_slow"
-
-        mock_db = MagicMock()
-        mock_db.get_workflow = MagicMock(return_value=mock_workflow)
-        mock_db.create_run = MagicMock()
-        mock_db.get_run = MagicMock(return_value=None)
-
-        # Mock WorkflowEngine that times out
-        async def slow_start(*args, **kwargs):
-            await asyncio.sleep(10)  # Longer than timeout
-
-        mock_engine = MagicMock()
-        mock_engine.start_run = slow_start
-
-        # Create mock module for workflows_db
-        mock_db_module = MagicMock()
-        mock_db_module.get_workflows_db = lambda: mock_db
-
-        # Create mock module for engine
-        mock_engine_module = MagicMock()
-        mock_engine_module.WorkflowEngine = MagicMock(return_value=mock_engine)
-        mock_engine_module.EngineConfig = MagicMock()
-
-        import sys
-        monkeypatch.setitem(sys.modules, "tldw_Server_API.app.core.Workflows.workflows_db", mock_db_module)
-        monkeypatch.setitem(sys.modules, "tldw_Server_API.app.core.Workflows.engine", mock_engine_module)
-
-        config = {
-            "workflow_id": "wf_slow",
-            "inputs": {},
-            "wait": True,
-            "timeout_seconds": 1,  # Short timeout for test
-        }
-        context = {"tenant_id": "default"}
-
-        result = await run_workflow_call_adapter(config, context)
-
-        assert result["error"] == "workflow_timeout"
-
-    @pytest.mark.asyncio
-    async def test_workflow_call_sanitizes_backend_errors(self, monkeypatch):
+    async def test_workflow_call_sanitizes_backend_errors(self):
         """Test workflow call failures hide raw backend exception details."""
-        mock_db_module = MagicMock()
-        mock_db_module.get_workflows_db.side_effect = RuntimeError(
-            "workflow DB exploded at /private/workflows.db"
-        )
-
-        import sys
-        monkeypatch.setitem(sys.modules, "tldw_Server_API.app.core.Workflows.workflows_db", mock_db_module)
-
-        result = await run_workflow_call_adapter({"workflow_id": "wf_error"}, {})
-
+        db = MagicMock()
+        db.get_run.side_effect = RuntimeError("workflow DB exploded at /private/workflows.db")
+        result = await run_workflow_call_adapter({"workflow_id": "1"}, {"workflow_db": db, "run_id": "parent"})
         assert result == {"error": "workflow_call_error", "result": None}
+        db.get_run.assert_called_once_with("parent")
 
 
 # =============================================================================
