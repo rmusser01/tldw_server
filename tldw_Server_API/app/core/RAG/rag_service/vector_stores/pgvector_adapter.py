@@ -423,6 +423,24 @@ class PGVectorAdapter(VectorStoreAdapter):
         except Exception:  # noqa: BLE001 - metrics best-effort
             logger.debug("pgvector.upsert: metrics increment failed")
 
+    async def replace_media_vectors(
+        self, collection_name: str, ids: list[str], vectors: list[list[float]],
+        documents: list[str], metadatas: list[dict[str, Any]],
+    ) -> None:
+        """Publish one generated media item using a single PostgreSQL connection."""
+        import anyio
+
+        from tldw_Server_API.app.core.DB_Management.media_vector_publication import replace_pg_store_media_vectors
+
+        media_id = self._validate_media_refresh(ids, vectors, documents, metadatas)
+        table = self._sanitize_collection(collection_name)
+
+        def publish() -> None:
+            with self._borrow_conn() as conn:
+                replace_pg_store_media_vectors(conn, table, media_id, ids, vectors, documents, metadatas)
+
+        await anyio.to_thread.run_sync(publish)
+
     async def delete_vectors(self, collection_name: str, ids: list[str]) -> None:
         tbl = self._sanitize_collection(collection_name)
         def _batch(pool, single, ef):

@@ -200,6 +200,26 @@ class ChromaDBAdapter(VectorStoreAdapter):
             logger.error("Failed to upsert ChromaDB vectors")
             raise
 
+    async def replace_media_vectors(
+        self, collection_name: str, ids: list[str], vectors: list[list[float]],
+        documents: list[str], metadatas: list[dict[str, Any]],
+    ) -> None:
+        """Publish under one native owner session, including journal rollback on failure."""
+        from functools import partial
+
+        import anyio
+
+        from tldw_Server_API.app.core.DB_Management.media_vector_publication import replace_media_vectors
+
+        media_id = self._validate_media_refresh(ids, vectors, documents, metadatas)
+        await anyio.to_thread.run_sync(
+            partial(
+                replace_media_vectors, self._require_manager(), media_id, None,
+                texts=documents, embeddings=vectors, metadatas=metadatas, model=None,
+                store_name=collection_name, chunk_ids=ids,
+            )
+        )
+
     async def delete_vectors(self, collection_name: str, ids: list[str]) -> None:
         """
         Delete vectors from ChromaDB collection.
