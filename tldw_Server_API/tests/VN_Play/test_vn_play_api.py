@@ -2668,3 +2668,87 @@ def test_delete_session_endpoint_soft_deletes(
 
     assert response.status_code == 204
     assert client.get(f"/api/v1/vn-play/sessions/{session_id}").status_code == 404
+
+
+@pytest.mark.parametrize("points", [1, 100])
+def test_vn_history_pages_fetch_only_displayed_revisions(chacha_db, monkeypatch, points):
+    """History must bound both generation and profile reads, even for many points."""
+    from tldw_Server_API.app.core.DB_Management import VNPlay_DB
+
+    client, service, sid, _ = _scripted_generation_api_client(chacha_db, program={})
+    repo = service.repo
+    revisions = []
+    for owner in (42, 43):
+        session = (
+            sid
+            if owner == 42
+            else repo.create_session(
+                owner_user_id=owner,
+                mode=MODE_SCRIPTED_STORY,
+                title="Other",
+                primary_character_id=2,
+                vn_asset_pack_id=10,
+            )["id"]
+        )
+        for point in range(points if owner == 42 else 1):
+            profile = _generation_profile_snapshot(chacha_db)
+            ids = {"session_id": session, "owner_user_id": owner}
+            generation = repo.get_or_create_generation(
+                **ids,
+                generation_point_key=f"point-{point}",
+                output_schema="narrative_dialogue",
+                generation_profile_key=f"profile-{point}",
+                generation_profile_snapshot_id=profile["id"],
+            )
+            for n in range(23 if point == 0 and owner == 42 else 1):
+                request = repo.create_generation_request(
+                    **ids, generation_id=generation["id"], request_kind="automatic", client_scene_version=0
+                )
+                revision = repo.create_generation_revision(
+                    **ids,
+                    generation_id=generation["id"],
+                    generation_request_id=request["id"],
+                    status="completed",
+                    output_schema="narrative_dialogue",
+                    public_output={"value": n},
+                    raw_output_debug={"private": "hidden"},
+                )
+                if owner == 42:
+                    revisions.append((revision["id"], generation["id"], profile["id"]))
+    root = f"/api/v1/vn-play/sessions/{sid}/script/generations"
+    assert client.get(f"{root}/{generation['id']}/revisions").status_code == 404
+    assert client.get(f"/api/v1/vn-play/sessions/{session}/script/generations").status_code == 404
+    queries, decoded = [], []
+    execute, decode = chacha_db.execute_query, VNPlay_DB._decode_generation_revision
+
+    def observe_query(sql, *args, **kwargs):
+        if any(table in sql.lower() for table in ("vn_play_generation", "vn_profile_snapshots")):
+            queries.append(sql)
+        return execute(sql, *args, **kwargs)
+
+    def observe_decode(row):
+        decoded.append(row["id"])
+        return decode(row)
+
+    monkeypatch.setattr(chacha_db, "execute_query", observe_query)
+    monkeypatch.setattr(VNPlay_DB, "_decode_generation_revision", observe_decode)
+    for url, rows in [(root, revisions), (f"{root}/{revisions[0][1]}/revisions", revisions[:23])]:
+        for offset in (1, len(rows) - 2, len(rows), 10**24):
+            queries.clear()
+            decoded.clear()
+            response = client.get(url, params={"limit": 20, "offset": offset})
+            assert response.status_code == 200, response.text
+            body = response.json()
+            expected = rows[::-1][offset : offset + 20]
+            assert [
+                (item["id"], item["generation_id"], item["profile"]["snapshot_id"]) for item in body["items"]
+            ] == expected
+            assert "hidden" not in response.text
+            assert all(item["profile"]["moderation_required"] is False for item in body["items"])
+            assert body["total"] == len(rows)
+            assert body["has_more"] is (offset + 20 < len(rows))
+            assert body["next_offset"] == (offset + 20 if offset + 20 < len(rows) else None)
+            for key in ("total", "offset", "limit", "has_more", "next_offset"):
+                assert body[key] == body["pagination"][key]
+            assert decoded == [r[0] for r in expected]
+            assert len(queries) <= 4
