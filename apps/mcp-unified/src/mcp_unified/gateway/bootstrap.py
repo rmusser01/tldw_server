@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from contextlib import ExitStack
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 from mcp_unified.gateway.lifecycle import GatewayExternalRuntimeLifecycleConfig
@@ -44,6 +46,15 @@ class GatewayProfileBootstrap:
     credential_grant_manager: GatewayCredentialGrantManager | None = None
     admin_auth: GatewayAdminAuthConfig | None = None
     policy_grant_store: PolicyGrantStore | None = None
+    _owned_stores: ExitStack = field(default_factory=ExitStack, repr=False, compare=False)
+
+    def close(self) -> None:
+        """Dispose stores created for this bootstrap once, leaving supplied stores alone."""
+        self._owned_stores.close()
+
+    async def aclose(self) -> None:
+        """Close the configured SQLite engines without blocking the event loop."""
+        await asyncio.to_thread(self.close)
 
 
 async def bootstrap_profile_gateway(
