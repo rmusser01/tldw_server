@@ -853,11 +853,15 @@ def test_watchlists_database_reruns_bootstrap_when_pg_host_changes_with_same_db_
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
     monkeypatch.setattr(watchlists_db, "load_comprehensive_config", lambda: _make_config("pw1", "prefer"))
     monkeypatch.setattr(watchlists_db, "get_content_backend", lambda _cfg: holder["backend"])
-    monkeypatch.setattr(
-        watchlists_db.WatchlistsDatabase,
-        "ensure_schema",
-        lambda self: schema_calls.append(self._backend_target_key(self._backend) or "<none>"),
-    )
+
+    def migrate(db):
+        # During an upgrade the operation pin selects the new target. A failed
+        # migration must not publish it or suppress the next attempt.
+        schema_calls.append(db._backend_target_key(db.backend))
+        if db.backend is new_backend and len(schema_calls) == 2:
+            raise RuntimeError("upgrade interrupted")
+
+    monkeypatch.setattr(watchlists_db.WatchlistsDatabase, "ensure_schema", migrate)
     monkeypatch.setattr(watchlists_db, "ensure_tag_identity", lambda *_args: None)
     monkeypatch.setattr(watchlists_db.WatchlistsDatabase, "_normalize_stored_publish_dates", lambda self: None)
     monkeypatch.setattr(watchlists_db.WatchlistsDatabase, "_schema_init_keys", set())
@@ -865,9 +869,10 @@ def test_watchlists_database_reruns_bootstrap_when_pg_host_changes_with_same_db_
     db = watchlists_db.WatchlistsDatabase(user_id="1")
 
     holder["backend"] = new_backend
-    _ = db.backend  # Trigger backend refresh side effect.  # noqa: B018
-
-    assert schema_calls == ["pg-a:5432/shared", "pg-b:6432/shared"]
+    with pytest.raises(RuntimeError, match="upgrade interrupted"):
+        _ = db.backend
+    assert db.backend is new_backend
+    assert schema_calls == ["pg-a:5432/shared", "pg-b:6432/shared", "pg-b:6432/shared"]
 
 
 def test_watchlists_database_pins_backend_for_multi_query_read_operations(
@@ -904,7 +909,7 @@ def test_watchlists_database_pins_backend_for_multi_query_read_operations(
                     holder["backend"] = new_backend
                 return QueryResult(rows=[source_row], rowcount=1)
             if "FROM source_tags" in query:
-                return QueryResult(rows=[{"name": backend.label}], rowcount=1)
+                return QueryResult(rows=[{"source_id": source_row["id"], "name": backend.label}], rowcount=1)
             return QueryResult(rows=[], rowcount=0)
 
         return execute
@@ -1006,12 +1011,6 @@ def test_watchlists_database_pins_backend_for_multi_query_write_operations(
         ),
     )
     monkeypatch.setattr(watchlists_db.WatchlistsDatabase, "_ensure_schema_for_key", lambda self, backend, db_key: None)
-    monkeypatch.setattr(
-        watchlists_db,
-        "prepare_backend_statement",
-        lambda *_args, **_kwargs: ("INSERT INTO sources", ()),
-    )
-
     db = watchlists_db.WatchlistsDatabase(user_id="1")
 
     source = db.create_source(
@@ -1023,8 +1022,11 @@ def test_watchlists_database_pins_backend_for_multi_query_write_operations(
 
     assert source.id == 101
     old_queries = [query for query, _params, _connection in old_backend.execute_calls]
-    assert old_queries[0] == "INSERT INTO sources"
-    assert any("FROM watchlists" in query for query in old_queries)
+    assert "FROM watchlists" in old_queries[0]
+    assert any(query.startswith("INSERT INTO sources") for query in old_queries)
+    assert all(conn is not None for _, _, conn in old_backend.execute_calls)
+    connections = {id(conn) for _, _, conn in old_backend.execute_calls}
+    assert len(connections) == 1
     assert any("FROM sources WHERE id" in query for query in old_queries)
     assert any("INSERT INTO watchlist_sources" in query for query in old_queries)
     assert new_backend.execute_calls == []

@@ -61,6 +61,7 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     load_content_db_settings,
 )
 from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
+from tldw_Server_API.app.core.DB_Management.sqlite_file_identity import sqlite_file_identity
 from tldw_Server_API.app.core.DB_Management.watchlist_identities import (
     claim_watchlist_undo,
     discard_watchlist_undo,
@@ -115,15 +116,15 @@ def _normalize_run_status_filter(status: str | Iterable[str] | None) -> list[str
             raw_items.extend(str(entry).split(","))
     normalized: list[str] = []
     for item in raw_items:
-        token = item.strip().lower()
-        if not token:
+        status_value = item.strip().lower()
+        if not status_value:
             continue
-        if token == "completed":
+        if status_value == "completed":
             for alias in ("completed", "succeeded"):
                 if alias not in normalized:
                     normalized.append(alias)
-        elif token not in normalized:
-            normalized.append(token)
+        elif status_value not in normalized:
+            normalized.append(status_value)
     return normalized
 
 
@@ -624,20 +625,8 @@ def _decorate_watchlists_public_operations(cls: type["WatchlistsDatabase"]) -> t
     return cls
 
 
-# Spans the whole of ensure_schema(): the first table it creates through the
-# last, so a partially built database fails verification.
-_WATCHLISTS_REQUIRED_TABLES = (
-    "sources",
-    "watchlists",
-    "scrape_jobs",
-    "scraped_items",
-    "feed_websub_subscriptions",
-    "deleted_jobs",
-    "watchlist_defaults",
-    "watchlist_undo_conflicts",
-    "watchlist_identity_highwater",
-    "watchlist_legacy_source_ids",
-)
+# Bound the lock registry even when SQLite users have distinct paths.
+_schema_locks = tuple(threading.Lock() for _ in range(64))
 _SAVED_VIEW_DEFAULT_INDEX = "ux_watchlist_item_saved_views_default"
 _OUTPUT_PRESET_DEFAULT_INDEX = "ux_watchlist_output_presets_default"
 
@@ -686,7 +675,6 @@ class WatchlistsDatabase:
     def __init__(self, user_id: int | str, backend: DatabaseBackend | None = None):
         self.user_id = str(user_id)
         self._local = threading.local()
-        self._backend_refresh_suspended = False
         db_key: str | None = None
         self._backend: DatabaseBackend
         self._uses_shared_content_backend = False
@@ -698,12 +686,7 @@ class WatchlistsDatabase:
             # skip schema setup for a fresh externally supplied database.
             db_key = self._backend_target_key(backend) or f"backend:{id(backend)}"
         self._backend = backend
-        # De-duplicate schema ensures across startup/requests
-        if db_key:
-            self._ensure_schema_for_key(self._backend, db_key)
-        else:
-            # If we couldn't derive a key, fall back to ensuring schema once here
-            self._ensure_schema_and_tag_identity()
+        self._ensure_schema_for_key(backend, db_key)
 
     @classmethod
     def for_user(cls, user_id: int | str) -> WatchlistsDatabase:
@@ -755,7 +738,6 @@ class WatchlistsDatabase:
         instance.user_id = user_id
         instance._local = threading.local()
         instance._backend = backend
-        instance._backend_refresh_suspended = False
         # All properties, decorated operations and transactions share this pin:
         # _refresh_backend_if_needed returns _backend without resolving globals.
         instance._uses_shared_content_backend = False
@@ -819,75 +801,71 @@ class WatchlistsDatabase:
 
     def _refresh_backend_if_needed(self) -> DatabaseBackend:
         if not self._uses_shared_content_backend:
-            return self._backend
-        if self._backend_refresh_suspended:
+            # A dependency constructed on a worker may serve its first query
+            # on a different thread with a stale cached connection.
+            if getattr(self, "_sqlite_identity", None) and not getattr(self._local, "checked_file", False):
+                if sqlite_file_identity(self._backend) != self._sqlite_identity:
+                    raise _DatabaseError("Watchlists database changed during request setup")
+                self._local.checked_file = True
             return self._backend
 
         current_key = self._backend_target_key(self._backend)
         refreshed_backend, refreshed_key, uses_shared_backend = self._resolve_backend()
+        if refreshed_key != current_key:
+            self._ensure_schema_for_key(refreshed_backend, refreshed_key)
         self._uses_shared_content_backend = uses_shared_backend
         self._backend = refreshed_backend
-        if (
-            uses_shared_backend
-            and refreshed_backend.backend_type == BackendType.POSTGRESQL
-            and refreshed_key != current_key
-        ):
-            self._ensure_schema_for_key(refreshed_backend, refreshed_key)
         return self._backend
 
     def _backend_target_key(self, backend: DatabaseBackend | None) -> str | None:
         return backend_target_key(backend)
 
     def _ensure_schema_for_key(self, backend: DatabaseBackend, db_key: str | None) -> None:
-        if not db_key or db_key in WatchlistsDatabase._schema_init_keys:
-            return
-        previous_suspend = self._backend_refresh_suspended
-        self._backend_refresh_suspended = True
-        try:
-            self._backend = backend
-            self._ensure_schema_deduplicated()
-        finally:
-            self._backend_refresh_suspended = previous_suspend
-        WatchlistsDatabase._schema_init_keys.add(db_key)
+        """Serialize upgrades per target and publish a changed backend only on success."""
+        with _schema_locks[hash(db_key) % len(_schema_locks)]:
+            if backend.backend_type == BackendType.POSTGRESQL and db_key in self._schema_init_keys:
+                return
+            previous = getattr(self._local, "backend_pin", None)
+            self._local.backend_pin = backend
+            try:
+                self._ensure_schema_deduplicated()
+            finally:
+                self._local.backend_pin = previous
+            if db_key:
+                self._schema_init_keys.add(db_key)
 
     def _watchlists_schema_present(self) -> bool:
-        """Cheap check that this database still has the watchlists tables.
+        """Compile a zero-row read to detect inode reuse without catalogue probes.
 
-        Checks a set spanning the whole of ``ensure_schema()`` rather than one
-        table, so a database holding only part of the schema is rebuilt instead
-        of being accepted. ``deleted_jobs`` is the last table the routine
-        creates, which makes it the strongest single signal that a previous run
-        got all the way through. The default indexes distinguish older databases
-        that already contained all the tables.
-
-        Failures propagate to :func:`ensure_once`, which logs them and rebuilds.
+        INDEXED BY also requires the two partial indexes added to older stores.
+        No user rows are read. A missing object makes ensure_once retry setup.
         """
-        required_names = (*_WATCHLISTS_REQUIRED_TABLES, _SAVED_VIEW_DEFAULT_INDEX, _OUTPUT_PRESET_DEFAULT_INDEX)
-        rows = self._backend.execute(
-            "SELECT name FROM sqlite_master WHERE (type='table' AND name IN "
-            "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) OR (type='index' AND name IN (?, ?))",
-            required_names,
+        self.backend.execute(
+            """
+            SELECT sources.last_success_at, scrape_jobs.watchlist_id, scraped_items.queued_for_briefing,
+                   scrape_jobs.collections_feed_binding_json
+            FROM sources, watchlists, scrape_jobs, scraped_items, feed_websub_subscriptions,
+                 deleted_jobs, watchlist_defaults, watchlist_undo_conflicts,
+                 watchlist_identity_highwater, watchlist_legacy_source_ids, watchlist_schedule_retirements
+            UNION ALL SELECT 1, 1, 1, 1 FROM watchlist_item_saved_views
+                INDEXED BY ux_watchlist_item_saved_views_default WHERE is_default <> 0
+            UNION ALL SELECT 1, 1, 1, 1 FROM watchlist_output_presets
+                INDEXED BY ux_watchlist_output_presets_default WHERE is_default <> 0
+            LIMIT 0
+            """
         )
-        # QueryResult yields dict rows, so the column has to be named:
-        # row[0] raises KeyError, which ensure_once() swallows as "absent"
-        # and then replays the whole schema on every single call.
-        found = {row["name"] for row in rows}
-        return found.issuperset(required_names)
+        return True
 
     def _ensure_schema_deduplicated(self) -> None:
-        """Ensure the schema, going through the process-wide memo when possible.
-
-        PostgreSQL has no ``sqlite_path`` for :func:`ensure_once` to identify the
-        database by, so it keeps using the class-level target-key memo; routing
-        it here anyway would fall through to the full DDL on every call.
-        """
-        if self._backend.backend_type == BackendType.POSTGRESQL:
+        """Materialize a fresh file before ensure_once takes its device/inode key."""
+        if self.backend.backend_type == BackendType.POSTGRESQL:
             self._ensure_schema_and_tag_identity()
             return
+        self._sqlite_identity = sqlite_file_identity(self.backend)
+        self._local.checked_file = True
+        path = self._sqlite_identity[0] if self._sqlite_identity else None
         ensure_once(
-            "watchlists",
-            getattr(getattr(self._backend, "config", None), "sqlite_path", None),
-            self._ensure_schema_and_tag_identity,
+            "watchlists", path, self._ensure_schema_and_tag_identity,
             verify=self._watchlists_schema_present,
         )
 
@@ -922,27 +900,8 @@ class WatchlistsDatabase:
         )
 
     def ensure_schema_once(self) -> None:
-        """Ensure the schema, skipping the work when it is demonstrably present.
-
-        ``ensure_schema()`` issues roughly sixty DDL statements, and the FastAPI
-        dependency called it on every request.
-
-        The constructor's ``_schema_init_keys`` memo is not sufficient on its
-        own here: for SQLite its key is just the database path, so a database
-        deleted and recreated at that path (test fixtures do exactly this) keeps
-        a stale entry and the schema would be skipped when it no longer exists.
-        A catalogue lookup confirms the tables really are there, and is still far
-        cheaper than replaying the schema.
-
-        Construction goes through the same memo, so the first request for a
-        database does not run the setup twice.
-        """
-        if self._backend.backend_type == BackendType.POSTGRESQL:
-            self._ensure_schema_for_key(
-                self._backend, self._backend_target_key(self._backend)
-            )
-            return
-        self._ensure_schema_deduplicated()
+        """Recheck the current target using the same guard as construction."""
+        self._ensure_schema_for_key(self.backend, self._backend_target_key(self.backend))
 
     @contextlib.contextmanager
     def _operation_backend_pin(self) -> Generator[DatabaseBackend, None, None]:
@@ -981,7 +940,7 @@ class WatchlistsDatabase:
 
         db_path = str(DatabasePaths.get_media_db_path(int(self.user_id)))
         cfg = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=db_path)
-        return DatabaseBackendFactory.create_backend(cfg), f"sqlite:{db_path}", False
+        return DatabaseBackendFactory.create_backend(cfg), db_path, False
 
     def _execute_insert(
         self, query: str, params: tuple[Any, ...], connection: Any | None = None
@@ -1762,59 +1721,37 @@ class WatchlistsDatabase:
         self._ensure_legacy_columns()
 
     def _ensure_legacy_columns(self) -> None:
-        # Backfill columns in case tables existed (guarded to avoid noisy duplicate-column errors)
-        def _col_exists(table: str, col: str) -> bool:
-            try:
-                info = self.backend.get_table_info(table)
-                names = {str(c.get("name")) for c in info if c.get("name") is not None}
-                return col in names
-            except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-                return False
-
-        if not _col_exists("scrape_jobs", "wf_schedule_id"):
-            with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
-                self.backend.execute("ALTER TABLE scrape_jobs ADD COLUMN wf_schedule_id TEXT", ())
-        if not _col_exists("scrape_jobs", "collections_feed_binding_json"):
-            if self.backend.backend_type == BackendType.POSTGRESQL:
-                self.backend.execute("ALTER TABLE scrape_jobs ADD COLUMN IF NOT EXISTS collections_feed_binding_json TEXT", ())
-            else:
-                with self.backend.transaction() as conn:
-                    columns = self.backend.get_table_info("scrape_jobs", connection=conn)
-                    if not any(column.get("name") == "collections_feed_binding_json" for column in columns):
+        # Only mark the upgrade complete after every required column and index
+        # is present. A failed discovery or ALTER must be retried next time.
+        postgres = self.backend.backend_type == BackendType.POSTGRESQL
+        watchlist_id_type = "BIGINT" if postgres else "INTEGER"
+        guard = "IF NOT EXISTS " if postgres else ""
+        upgrades = {
+            "scrape_jobs": {
+                "wf_schedule_id": "TEXT", "collections_feed_binding_json": "TEXT",
+                "job_filters_json": "TEXT", "watchlist_id": watchlist_id_type,
+            },
+            "sources": {
+                "defer_until": "TEXT", "consec_not_modified": "INTEGER DEFAULT 0",
+                "consec_errors": "INTEGER DEFAULT 0", "last_success_at": "TEXT",
+            },
+            "scrape_run_items": {"source_id": "INTEGER"},
+            "scraped_items": {"content": "TEXT", "queued_for_briefing": "INTEGER NOT NULL DEFAULT 0"},
+        }
+        # SQLite takes the writer lock before inspecting a legacy schema. Independent
+        # PostgreSQL workers can observe a missing column together.
+        with self.backend.transaction() as conn:
+            for table, columns in upgrades.items():
+                existing = {row["name"] for row in self.backend.get_table_info(table, connection=conn)}
+                for column, definition in columns.items():
+                    if column not in existing:
                         self.backend.execute(
-                            "ALTER TABLE scrape_jobs ADD COLUMN collections_feed_binding_json TEXT", (), connection=conn,
+                            f"ALTER TABLE {table} ADD COLUMN {guard}{column} {definition}", (), connection=conn,
                         )
-        if not _col_exists("scrape_jobs", "job_filters_json"):
-            with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
-                self.backend.execute("ALTER TABLE scrape_jobs ADD COLUMN job_filters_json TEXT", ())
-        if not _col_exists("scrape_jobs", "watchlist_id"):
-            watchlist_id_type = "BIGINT" if self.backend.backend_type == BackendType.POSTGRESQL else "INTEGER"
-            with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
-                self.backend.execute(f"ALTER TABLE scrape_jobs ADD COLUMN watchlist_id {watchlist_id_type}", ())  # nosec B608
-        with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
             self.backend.execute(
                 "CREATE INDEX IF NOT EXISTS idx_jobs_user_watchlist ON scrape_jobs(user_id, watchlist_id)",
-                (),
+                (), connection=conn,
             )
-        for column, ddl in (
-            ("defer_until", "TEXT"), ("consec_not_modified", "INTEGER DEFAULT 0"),
-            ("consec_errors", "INTEGER DEFAULT 0"), ("last_success_at", "TEXT"),
-        ):
-            if not _col_exists("sources", column):
-                with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
-                    self.backend.execute(f"ALTER TABLE sources ADD COLUMN {column} {ddl}", ())
-        if not _col_exists("scrape_run_items", "source_id"):
-            with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
-                self.backend.execute("ALTER TABLE scrape_run_items ADD COLUMN source_id INTEGER", ())
-        if not _col_exists("scraped_items", "content"):
-            with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
-                self.backend.execute("ALTER TABLE scraped_items ADD COLUMN content TEXT", ())
-        if not _col_exists("scraped_items", "queued_for_briefing"):
-            with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
-                self.backend.execute(
-                    "ALTER TABLE scraped_items ADD COLUMN queued_for_briefing INTEGER NOT NULL DEFAULT 0",
-                    (),
-                )
         self._ensure_preference_default_indexes()
         ensure_watchlist_identities(self.backend)
 
@@ -2292,51 +2229,56 @@ class WatchlistsDatabase:
 
     def ensure_default_watchlist(self) -> WatchlistRow:
         """Resolve the per-owner import destination even after it has been renamed."""
+        with self.transaction() as conn:
+            target = self._default_watchlist_id(conn)
+        return self.get_watchlist(target)
+
+    def _default_watchlist_id(self, conn: Any) -> int:
+        """Resolve or provision the default in the caller's transaction."""
         current_sql = (
             "SELECT w.id FROM watchlist_defaults d JOIN watchlists w ON w.id=d.watchlist_id AND w.user_id=d.user_id "
             "WHERE d.user_id=? AND w.deleted_at IS NULL"
         )
-        current = self.backend.execute(current_sql, (self.user_id,)).scalar
+        current = self.backend.execute(current_sql, (self.user_id,), connection=conn).scalar
         if current is not None:
-            return self.get_watchlist(int(current))
+            return int(current)
         description = "Migrated unscoped Watchlists content."
         objective = "Hold sources and monitors created before first-class Watchlists."
-        with self.transaction() as conn:
-            self.backend.execute(
-                "INSERT INTO watchlist_defaults(user_id) VALUES (?) ON CONFLICT(user_id) DO NOTHING",
-                (self.user_id,), connection=conn,
-            )
-            lock = " FOR UPDATE" if self.backend.backend_type == BackendType.POSTGRESQL else ""
-            previous = self.backend.execute(
-                "SELECT watchlist_id FROM watchlist_defaults WHERE user_id=?" + lock,  # nosec B608 - static lock clause
-                (self.user_id,), connection=conn,
+        self.backend.execute(
+            "INSERT INTO watchlist_defaults(user_id) VALUES (?) ON CONFLICT(user_id) DO NOTHING",
+            (self.user_id,), connection=conn,
+        )
+        lock = " FOR UPDATE" if self.backend.backend_type == BackendType.POSTGRESQL else ""
+        previous = self.backend.execute(
+            "SELECT watchlist_id FROM watchlist_defaults WHERE user_id=?" + lock,  # nosec B608 - static lock clause
+            (self.user_id,), connection=conn,
+        ).scalar
+        current = self.backend.execute(current_sql, (self.user_id,), connection=conn).scalar
+        if current is None and previous is None:
+            # Older versions could rename the generated default before recording its ID.
+            current = self.backend.execute(
+                "SELECT id FROM watchlists WHERE user_id=? AND deleted_at IS NULL "
+                "AND ((description=? AND objective=?) OR name=?) "
+                "ORDER BY CASE WHEN description=? AND objective=? THEN 0 ELSE 1 END, id LIMIT 1",
+                (self.user_id, description, objective, _DEFAULT_WATCHLIST_NAME, description, objective),
+                connection=conn,
             ).scalar
-            current = self.backend.execute(current_sql, (self.user_id,), connection=conn).scalar
-            if current is None and previous is None:
-                # Older versions could rename the generated default before recording its ID.
-                current = self.backend.execute(
-                    "SELECT id FROM watchlists WHERE user_id=? AND deleted_at IS NULL "
-                    "AND ((description=? AND objective=?) OR name=?) "
-                    "ORDER BY CASE WHEN description=? AND objective=? THEN 0 ELSE 1 END, id LIMIT 1",
-                    (self.user_id, description, objective, _DEFAULT_WATCHLIST_NAME, description, objective),
-                    connection=conn,
-                ).scalar
-            if current is None:
-                now = _utcnow_iso()
-                current = self._extract_lastrowid(self._execute_insert(
-                    "INSERT INTO watchlists(user_id, name, description, objective, tags_json, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, '[]', ?, ?)",
-                    (self.user_id, _DEFAULT_WATCHLIST_NAME, description, objective, now, now), connection=conn,
-                ))
-            if current is None:
-                raise RuntimeError("failed_to_create_default_watchlist")
-            if current != previous:
-                self.backend.execute(
-                    "UPDATE watchlist_defaults SET watchlist_id=? WHERE user_id=?",
-                    (current, self.user_id), connection=conn,
-                )
-        self.backfill_default_watchlist_scope(int(current))
-        return self.get_watchlist(int(current))
+        if current is None:
+            now = _utcnow_iso()
+            current = self._extract_lastrowid(self._execute_insert(
+                "INSERT INTO watchlists(user_id, name, description, objective, tags_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, '[]', ?, ?)",
+                (self.user_id, _DEFAULT_WATCHLIST_NAME, description, objective, now, now), connection=conn,
+            ))
+        if current is None:
+            raise RuntimeError("failed_to_create_default_watchlist")
+        if current != previous:
+            self.backend.execute(
+                "UPDATE watchlist_defaults SET watchlist_id=? WHERE user_id=?",
+                (current, self.user_id), connection=conn,
+            )
+        self._backfill_default_scope(int(current), conn)
+        return int(current)
 
     def ensure_default_watchlist_for_unscoped_content(self) -> WatchlistRow | None:
         """Give sources and monitors that belong to no Watchlist a home; do nothing when there are none.
@@ -2360,36 +2302,25 @@ class WatchlistsDatabase:
 
     def backfill_default_watchlist_scope(self, watchlist_id: int | None = None) -> None:
         target = int(watchlist_id or self.ensure_default_watchlist().id)
-        self.get_watchlist(target)
-        now = _utcnow_iso()
-        try:
-            self.backend.execute(
-                f"""
-                INSERT INTO watchlist_sources (watchlist_id, source_id, created_at)
-                SELECT ?, id, ?
-                FROM sources
-                WHERE {_UNSCOPED_SOURCE_SQL}
-                ON CONFLICT(watchlist_id, source_id) DO NOTHING
-                """,  # nosec B608 - constant SQL fragment
-                (target, now, self.user_id),
-            )
-        except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-            source_rows = self.backend.execute(
-                f"SELECT id FROM sources WHERE {_UNSCOPED_SOURCE_SQL}",  # nosec B608 - constant SQL fragment
-                (self.user_id,),
-            ).rows
-            for source_row in source_rows:
-                source_id = source_row.get("id")
-                if source_id is None:
-                    continue
-                self.add_source_to_watchlist(target, int(source_id))
+        with self.transaction() as conn:
+            self._validate_source_targets(conn, None, target)
+            self._backfill_default_scope(target, conn)
+
+    def _backfill_default_scope(self, target: int, conn: Any) -> None:
+        """Attach legacy content on the same connection as default creation."""
         self.backend.execute(
-            """
-            UPDATE scrape_jobs
-            SET watchlist_id = ?
-            WHERE user_id = ? AND watchlist_id IS NULL
-            """,
-            (target, self.user_id),
+            f"""
+            INSERT INTO watchlist_sources (watchlist_id, source_id, created_at)
+            SELECT ?, id, ?
+            FROM sources
+            WHERE {_UNSCOPED_SOURCE_SQL}
+            ON CONFLICT(watchlist_id, source_id) DO NOTHING
+            """,  # nosec B608
+            (target, _utcnow_iso(), self.user_id), connection=conn,
+        )
+        self.backend.execute(
+            "UPDATE scrape_jobs SET watchlist_id = ? WHERE user_id = ? AND watchlist_id IS NULL",
+            (target, self.user_id), connection=conn,
         )
 
     def _ensure_tag_ids_with_connection(self, names: list[str], connection: Any) -> list[int]:
@@ -2398,6 +2329,7 @@ class WatchlistsDatabase:
     def ensure_tag_ids(self, names: list[str]) -> list[int]:
         """Return this owner's tag ids for ``names``, matched by identity; new tags keep their casing."""
         return ensure_owner_tag_ids(self.backend, WATCHLIST_TAGS, self.user_id, names)
+
     def list_tags(self, q: str | None, limit: int, offset: int) -> tuple[list[TagRow], int]:
         """List this owner's tags by identity; ``q`` matches an identity substring ("ss" finds "Straße").
 
@@ -2415,39 +2347,58 @@ class WatchlistsDatabase:
         self.get_source(source_id, connection=connection)
         return source_id
 
-    def _validate_group_ids_for_user(self, group_ids: Iterable[int] | None) -> list[int]:
-        clean_ids: list[int] = []
-        seen: set[int] = set()
-        for gid in group_ids or []:
-            try:
-                val = int(gid)
-            except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-                continue
-            if val <= 0 or val in seen:
-                continue
-            seen.add(val)
-            clean_ids.append(val)
-        if not clean_ids:
-            return []
-
-        placeholders = ",".join(["?"] * len(clean_ids))
-        # B608 rationale: only placeholder tokens are generated; values are parameter-bound.
-        rows = self.backend.execute(
-            f"SELECT id FROM groups WHERE user_id = ? AND id IN ({placeholders})",  # nosec B608
-            tuple([self.user_id, *clean_ids]),
-        ).rows
-        found_ids: set[int] = set()
-        for row in rows:
-            raw_id = row.get("id")
-            if raw_id is None:
-                continue
-            try:
-                found_ids.add(int(raw_id))
-            except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-                continue
-        if found_ids != set(clean_ids):
-            raise ValueError("group_not_found")
+    def _validate_source_targets(
+        self, conn: Any, group_ids: Iterable[int] | None, watchlist_id: int | None
+    ) -> list[int] | None:
+        """Check owner and hold target rows until the source change commits."""
+        lock = " FOR SHARE" if self.backend.backend_type == BackendType.POSTGRESQL else ""
+        if watchlist_id is not None:
+            lookup = "SELECT id FROM watchlists WHERE user_id = ? AND id = ? AND deleted_at IS NULL"
+            if not self.backend.execute(lookup + lock, (self.user_id, watchlist_id), connection=conn).first:
+                raise KeyError("watchlist_not_found")
+        if group_ids is None:
+            return None
+        clean_ids = list(dict.fromkeys(int(gid) for gid in group_ids))
+        if clean_ids:
+            placeholders = ",".join(["?"] * len(clean_ids))
+            rows = self.backend.execute(
+                f"SELECT id FROM groups WHERE user_id = ? AND id IN ({placeholders}){lock}",  # nosec B608
+                (self.user_id, *clean_ids), connection=conn,
+            ).rows
+            if len(rows) != len(clean_ids):
+                raise ValueError("group_not_found")
         return clean_ids
+
+    def _write_source_links(
+        self, conn: Any, source_id: int, *, tags: list[str] | None,
+        group_ids: list[int] | None, watchlist_id: int | None, replace_sets: bool,
+    ) -> bool:
+        """Apply requested sets and report whether a new membership was inserted."""
+        if tags is not None:
+            tag_ids = self._ensure_tag_ids_with_connection(tags, conn)
+            if replace_sets:
+                self.backend.execute("DELETE FROM source_tags WHERE source_id = ?", (source_id,), connection=conn)
+            for tag_id in tag_ids:
+                self.backend.execute(
+                    "INSERT INTO source_tags (source_id, tag_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                    (source_id, tag_id), connection=conn,
+                )
+        if group_ids is not None:
+            if replace_sets:
+                self.backend.execute("DELETE FROM source_groups WHERE source_id = ?", (source_id,), connection=conn)
+            for group_id in group_ids:
+                self.backend.execute(
+                    "INSERT INTO source_groups (source_id, group_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                    (source_id, group_id), connection=conn,
+                )
+        if watchlist_id is None:
+            return False
+        membership = self.backend.execute(
+            "INSERT INTO watchlist_sources(watchlist_id, source_id, created_at) VALUES (?,?,?) "
+            "ON CONFLICT(watchlist_id, source_id) DO NOTHING",
+            (watchlist_id, source_id, _utcnow_iso()), connection=conn,
+        )
+        return membership.rowcount > 0
 
     def create_source(
         self,
@@ -2460,14 +2411,16 @@ class WatchlistsDatabase:
         tags: list[str] | None = None,
         group_ids: list[int] | None = None,
         watchlist_id: int | None = None,
+        replace_associations: bool = False,
+        connection: Any | None = None,
     ) -> SourceRow:
+        """Merge associations on URL replay unless the caller requests explicit replacement."""
         now = _utcnow_iso()
-        clean_group_ids = self._validate_group_ids_for_user(group_ids)
-        target = int(watchlist_id) if watchlist_id is not None else int(self.ensure_default_watchlist().id)
-        self.get_watchlist(target)
         # Publish the row and its intended membership together; a concurrent legacy
         # backfill must never see a new explicitly scoped source without its link.
-        with self.transaction() as conn:
+        with (self.transaction() if connection is None else contextlib.nullcontext(connection)) as conn:
+            target = int(watchlist_id) if watchlist_id is not None else self._default_watchlist_id(conn)
+            clean_group_ids = self._validate_source_targets(conn, group_ids, target)
             id_sql = next_watchlist_id_sql(self.backend, "source")
             inserted = self.backend.execute(
                 "INSERT INTO sources (id, user_id, name, url, source_type, active, settings_json, created_at, updated_at) "
@@ -2486,39 +2439,13 @@ class WatchlistsDatabase:
             if not inserted:
                 raise RuntimeError("failed_to_create_or_lookup_source")
             sid = int(inserted["id"])
-            membership = self.backend.execute(
-                "INSERT INTO watchlist_sources(watchlist_id, source_id, created_at) VALUES (?,?,?) "
-                "ON CONFLICT(watchlist_id, source_id) DO NOTHING", (target, sid, now), connection=conn,
+            attached = self._write_source_links(
+                conn, sid, tags=tags, group_ids=clean_group_ids, watchlist_id=target,
+                replace_sets=replace_associations and not created_new,
             )
-        if tags:
-            tag_ids = self.ensure_tag_ids(tags)
-            for tid in tag_ids:
-                try:
-                    self.backend.execute(
-                        "INSERT INTO source_tags (source_id, tag_id) VALUES (?, ?) ON CONFLICT(source_id, tag_id) DO NOTHING",
-                        (sid, tid),
-                    )
-                except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-                    # Fallback for engines without ON CONFLICT (should rarely trigger)
-                    self.backend.execute(
-                        "INSERT INTO source_tags (source_id, tag_id) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM source_tags WHERE source_id = ? AND tag_id = ?)",
-                        (sid, tid, sid, tid),
-                    )
-        if clean_group_ids:
-            for gid in clean_group_ids:
-                try:
-                    self.backend.execute(
-                        "INSERT INTO source_groups (source_id, group_id) VALUES (?, ?) ON CONFLICT(source_id, group_id) DO NOTHING",
-                        (sid, gid),
-                    )
-                except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-                    self.backend.execute(
-                        "INSERT INTO source_groups (source_id, group_id) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM source_groups WHERE source_id = ? AND group_id = ?)",
-                        (sid, gid, sid, gid),
-                    )
-        row = self.get_source(sid)
+            row = self.get_source(sid, connection=conn)
         row.was_created = created_new
-        row.was_attached = membership.rowcount > 0
+        row.was_attached = attached
         return row
 
     def get_source_by_url(self, url: str) -> SourceRow | None:
@@ -2843,37 +2770,46 @@ class WatchlistsDatabase:
         """Apply a patch, optionally requiring the URL and type used for feed validation."""
         if not patch:
             return self.get_source(source_id, connection=connection)
-        fields = []
-        params: list[Any] = []
-        if patch.get("active") and not self.get_source(source_id, connection=connection).active:
-            # Switching a feed back on starts it clean; old errors would pause it again (ADR-116).
-            fields.extend(["consec_errors = 0", "defer_until = NULL"])
-            if patch.get("status") is None:
-                fields.append("status = NULL")
-        for key in ("name", "url", "source_type", "active", "settings_json", "status"):
-            if key in patch and patch[key] is not None:
-                fields.append(f"{key} = ?")
-                val = patch[key]
-                if key == "active":
-                    val = 1 if bool(val) else 0
-                params.append(val)
-        if fields:
-            fields.append("updated_at = ?")
-            params.append(_utcnow_iso())
-            params.extend([source_id, self.user_id])
-            where = "id = ? AND user_id = ?"
-            if expected_source is not None:
-                where += " AND url = ? AND source_type = ?"
-                params.extend((expected_source.url, expected_source.source_type))
-            result = self.backend.execute(
-                f"UPDATE sources SET {', '.join(fields)} WHERE {where}",  # nosec B608
-                tuple(params),
-                connection=connection,
-            )
-            if expected_source is not None and result.rowcount == 0:
+        with (self.transaction() if connection is None else contextlib.nullcontext(connection)) as conn:
+            watchlist_id = patch.get("watchlist_id")
+            group_ids = self._validate_source_targets(conn, patch.get("group_ids"), watchlist_id)
+            # Serialize replacements even for association-only patches.
+            lookup = "SELECT active, url, source_type FROM sources WHERE id = ? AND user_id = ?"
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                lookup += " FOR UPDATE"
+            current = self.backend.execute(lookup, (source_id, self.user_id), connection=conn).first
+            if expected_source is not None and (
+                not current or current["url"] != expected_source.url or current["source_type"] != expected_source.source_type
+            ):
                 raise WatchlistSourceConflictError("The source URL or type changed. Reload the source and try again.")
-        # tags/group updates handled via separate helpers
-        return self.get_source(source_id, connection=connection)
+            if not current:
+                raise KeyError("source_not_found")
+            fields = []
+            params: list[Any] = []
+            if patch.get("active") and not current["active"]:
+                # Switching a feed back on starts it clean; old errors would pause it again (ADR-116).
+                fields.extend(["consec_errors = 0", "defer_until = NULL"])
+                if patch.get("status") is None:
+                    fields.append("status = NULL")
+            for key in ("name", "url", "source_type", "active", "settings_json", "status"):
+                if key in patch and patch[key] is not None:
+                    fields.append(f"{key} = ?")
+                    val = patch[key]
+                    if key == "active":
+                        val = 1 if bool(val) else 0
+                    params.append(val)
+            if fields:
+                fields.append("updated_at = ?")
+                params.append(_utcnow_iso())
+                self.backend.execute(
+                    f"UPDATE sources SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
+                    (*params, source_id, self.user_id), connection=conn,
+                )
+            self._write_source_links(
+                conn, source_id, tags=patch.get("tags"), group_ids=group_ids,
+                watchlist_id=watchlist_id, replace_sets=True,
+            )
+            return self.get_source(source_id, connection=conn)
 
     def update_feed_and_job(
         self,
@@ -2956,45 +2892,11 @@ class WatchlistsDatabase:
     def set_source_tags(
         self, source_id: int, tag_names: list[str], *, connection: Any | None = None,
     ) -> list[str]:
-        source_id = self._ensure_source_owner(source_id, connection=connection)
-        tag_ids = self._ensure_tag_ids_with_connection(tag_names, connection)
-        self.backend.execute("DELETE FROM source_tags WHERE source_id = ?", (source_id,), connection=connection)
-        for tid in tag_ids:
-            try:
-                self.backend.execute(
-                    "INSERT INTO source_tags (source_id, tag_id) VALUES (?, ?) ON CONFLICT(source_id, tag_id) DO NOTHING",
-                    (source_id, tid),
-                    connection=connection,
-                )
-            except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-                if connection is not None:
-                    raise
-                self.backend.execute(
-                    "INSERT INTO source_tags (source_id, tag_id) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM source_tags WHERE source_id = ? AND tag_id = ?)",
-                    (source_id, tid, source_id, tid),
-                )
-        rows = self.backend.execute(
-            "SELECT t.name FROM source_tags st JOIN tags t ON st.tag_id = t.id WHERE st.source_id = ?",
-            (source_id,),
-            connection=connection,
-        ).rows
-        return [r.get("name") for r in rows if r.get("name")]
+        return self.update_source(source_id, {"tags": tag_names}, connection=connection).tags
 
     def set_source_groups(self, source_id: int, group_ids: list[int]) -> list[int]:
-        source_id = self._ensure_source_owner(source_id)
-        clean_ids = self._validate_group_ids_for_user(group_ids)
-        self.backend.execute("DELETE FROM source_groups WHERE source_id = ?", (source_id,))
-        for gid in clean_ids:
-            try:
-                self.backend.execute(
-                    "INSERT INTO source_groups (source_id, group_id) VALUES (?, ?) ON CONFLICT(source_id, group_id) DO NOTHING",
-                    (source_id, gid),
-                )
-            except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-                self.backend.execute(
-                    "INSERT INTO source_groups (source_id, group_id) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM source_groups WHERE source_id = ? AND group_id = ?)",
-                    (source_id, gid, source_id, gid),
-                )
+        clean_ids = list(dict.fromkeys(int(gid) for gid in group_ids))
+        self.update_source(source_id, {"group_ids": clean_ids})
         return clean_ids
 
     def get_source_group_ids(self, source_id: int) -> list[int]:
@@ -3428,16 +3330,22 @@ class WatchlistsDatabase:
         job_filters_json: str | None = None,
         watchlist_id: int | None = None,
         collections_feed: SourceRow | None = None,
+        connection: Any | None = None,
     ) -> JobRow:
         now = _utcnow_iso()
         binding = None
         if collections_feed is not None:
-            owner_source = self.get_source(collections_feed.id)
+            owner_source = self.get_source(collections_feed.id, connection=connection)
             if collections_feed.user_id != self.user_id or owner_source.created_at != collections_feed.created_at:
                 raise WatchlistJobChangedError("Collections feed source changed")
             binding = _collections_feed_binding(owner_source)
-        target_watchlist_id = int(watchlist_id) if watchlist_id is not None else int(self.ensure_default_watchlist().id)
-        self.get_watchlist(target_watchlist_id)
+        if watchlist_id is not None:
+            target_watchlist_id = int(watchlist_id)
+        elif connection is not None:
+            target_watchlist_id = self._default_watchlist_id(connection)
+        else:
+            target_watchlist_id = int(self.ensure_default_watchlist().id)
+        self.get_watchlist(target_watchlist_id, connection=connection)
         id_sql = next_watchlist_id_sql(self.backend, "job")
         res = self._execute_insert(
             f"""
@@ -3464,11 +3372,12 @@ class WatchlistsDatabase:
                 now,
                 binding,
             ),
+            connection=connection,
         )
         new_id = self._extract_lastrowid(res)
         if not new_id:
             raise RuntimeError("failed_to_create_job")
-        return self.get_job(new_id)
+        return self.get_job(new_id, connection=connection)
 
     def get_job(self, job_id: int, *, connection: Any | None = None) -> JobRow:
         row = self.backend.execute(

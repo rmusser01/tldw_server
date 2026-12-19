@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from datetime import timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
@@ -220,6 +221,8 @@ def test_sync_job_schedule_sanitizes_scheduler_update_failure_log(monkeypatch, c
 
 async def test_create_feed_subscription_source_failure_log_is_sanitized(monkeypatch):
     class _FailingCreateSourceDb:
+        transaction = nullcontext
+
         def create_source(self, **_kwargs):
             raise RuntimeError("collections source backend exploded at /private/feeds-source.db")
 
@@ -244,6 +247,8 @@ async def test_create_feed_subscription_source_failure_log_is_sanitized(monkeypa
 
 async def test_create_feed_subscription_job_failure_log_is_sanitized(monkeypatch):
     class _FailingCreateJobDb:
+        transaction = nullcontext
+
         def __init__(self) -> None:
             self.deleted_sources: list[int] = []
 
@@ -276,7 +281,7 @@ async def test_create_feed_subscription_job_failure_log_is_sanitized(monkeypatch
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == "feed_create_failed"
-    assert fake_db.deleted_sources == [7]
+    assert fake_db.deleted_sources == []
     fake_logger.error.assert_called_once_with("collections_feeds_create_job_failed")
     rendered = " ".join(str(part) for call_args in fake_logger.error.call_args_list for part in call_args.args)
     assert "/private/feeds-job.db" not in rendered
@@ -318,27 +323,25 @@ async def test_update_feed_subscription_tags_failure_log_is_sanitized(monkeypatc
             assert feed_id == 7
             return _source_row()
 
-        def update_source(self, feed_id: int, _patch: dict):
+        def update_source(self, feed_id: int, patch: dict):
             assert feed_id == 7
-            return _source_row()
-
-        def set_source_tags(self, feed_id: int, _tags: list[str]):
-            assert feed_id == 7
+            assert patch["tags"] == ["private"]
             raise RuntimeError("collections tags backend exploded at /private/feeds-tags.db")
 
     fake_logger = MagicMock()
     monkeypatch.setattr(collections_feeds, "logger", fake_logger)
     monkeypatch.setattr("tldw_Server_API.app.core.Personalization.record_watchlist_source_updated", lambda **_kwargs: None)
 
-    response = await collections_feeds.update_feed_subscription(
-        feed_id=7,
-        payload=CollectionsFeedUpdateRequest(tags=["private"]),
-        current_user=SimpleNamespace(id=42),
-        db=_FailingTagsDb(),
-    )
+    with pytest.raises(HTTPException) as exc_info:
+        await collections_feeds.update_feed_subscription(
+            feed_id=7,
+            payload=CollectionsFeedUpdateRequest(tags=["private"]),
+            current_user=SimpleNamespace(id=42),
+            db=_FailingTagsDb(),
+        )
 
-    assert response.id == 7
-    fake_logger.error.assert_called_once_with("collections_feeds_update_tags_failed")
+    assert exc_info.value.detail == "feed_update_failed"
+    fake_logger.error.assert_called_once_with("collections_feeds_update_source_failed")
     rendered = " ".join(str(part) for call_args in fake_logger.error.call_args_list for part in call_args.args)
     assert "/private/feeds-tags.db" not in rendered
     assert "exploded" not in rendered
@@ -390,6 +393,8 @@ async def test_create_feed_subscription_first_run_failure_log_is_sanitized(monke
     from tldw_Server_API.app.core.Watchlists import pipeline as pipeline_module
 
     class _CreateFeedDb:
+        transaction = nullcontext
+
         def __init__(self) -> None:
             self.source = _source_row(settings={"collections_origin": collections_feeds.FEED_ORIGIN})
             self.job = _job_row()
@@ -404,7 +409,7 @@ async def test_create_feed_subscription_first_run_failure_log_is_sanitized(monke
         def create_job(self, **_kwargs):
             return self.job
 
-        def update_source(self, _source_id: int, patch: dict):
+        def update_source(self, _source_id: int, patch: dict, *, connection):
             self.source = _source_row(settings=collections_feeds.json.loads(patch["settings_json"]))
             return self.source
 

@@ -1,6 +1,7 @@
 """Non-provisioning access to Watchlists on caller-owned Media storage."""
 
 import importlib
+from configparser import ConfigParser
 
 import pytest
 
@@ -159,7 +160,7 @@ def test_legacy_for_user_still_initializes_storage(tmp_path, monkeypatch):
     module = importlib.import_module(WatchlistsDatabase.__module__)
     path = tmp_path / "legacy" / "media.db"
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
-    monkeypatch.setattr(module, "load_comprehensive_config", lambda: None)
+    monkeypatch.setattr(module, "load_comprehensive_config", ConfigParser)
     monkeypatch.setattr(module.DatabasePaths, "get_media_db_path", lambda owner: path)
     db = WatchlistsDatabase.for_user("42")
     assert path.exists()
