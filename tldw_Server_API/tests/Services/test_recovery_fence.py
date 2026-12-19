@@ -3,12 +3,156 @@ import os
 import select
 import subprocess
 import sys
+import time
+from dataclasses import replace
 
 import pytest
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="local POSIX fence")
 
 EVIDENCE = "a" * 64
+
+
+@pytest.fixture
+def strict(fence):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    gate, local = fence
+    controller = gate.Controller(local.root.parent / "strict")
+    key = Ed25519PrivateKey.generate()
+    controller.initialize(1, policy=gate.ExternalPolicy(
+        key.public_key().public_bytes_raw().hex(), EVIDENCE, ("scheduler", "legacy"), ("hub", "jobs")
+    ))
+
+    def sign(phase, roster=(), **changes):
+        record = gate.RecoveryRecord(
+            artifact="b" * 64, history={"hub": "c" * 64, "jobs": "d" * 64},
+            excluded=("legacy", "scheduler"), report="e" * 64, expires=int(time.time()) + 60,
+        )
+        record = replace(record, **changes)
+        return replace(record, signature=key.sign(record.message(controller.state(), phase, roster)))
+
+    return gate, controller, sign
+
+
+def test_external_evidence_cannot_be_skipped_or_replayed(strict, monkeypatch):
+    gate, controller, sign = strict
+    monkeypatch.setenv("TLDW_RECOVERY_DIR", str(controller.root))
+    controller.quiesce(0)
+    proof = sign("excluded")
+    for invalid in (
+        EVIDENCE, replace(proof, report="f" * 64), sign("excluded", excluded=("legacy",)),
+        sign("excluded", history={"jobs": "d" * 64}), sign("excluded", expires=1),
+        sign("replaced"), replace(proof, signature=b""),
+    ):
+        with pytest.raises(gate.Refused):
+            controller.advance(1, "excluded", invalid)
+    controller.advance(1, "excluded", proof)
+    with pytest.raises(gate.Refused):
+        controller.advance(2, "replaced", sign("replaced"))
+    for invalid in (None, proof, sign("replacement", artifact="f" * 64)):
+        with pytest.raises(gate.Refused), controller.replacement(2, evidence=invalid):
+            pytest.fail("invalid evidence opened replacement")
+    permit = sign("replacement")
+    with pytest.raises(InterruptedError), controller.replacement(2, evidence=permit):
+        raise InterruptedError
+    with pytest.raises(gate.Refused), controller.replacement(3, evidence=permit):
+        pytest.fail("replayed approval")
+    with pytest.raises(gate.Refused):
+        controller.advance(3, "replaced", sign("replaced"))
+    with controller.replacement(3, evidence=sign("replacement")):
+        gate.require_replacement()
+    rev = controller.state()["revision"]
+    with pytest.raises(gate.Refused):
+        controller.advance(rev, "replaced", sign("replaced", history={"hub": "f" * 64, "jobs": "d" * 64}))
+    controller.advance(rev, "replaced", sign("replaced"))
+    controller.advance(rev + 1, "draining", EVIDENCE)
+    with pytest.raises(gate.Refused):
+        controller.advance(rev + 2, "excluded", proof)
+
+
+def test_external_expiry_during_publish_consumes_revision(strict, monkeypatch):
+    from types import SimpleNamespace
+
+    gate, controller, sign = strict
+    monkeypatch.setenv("TLDW_RECOVERY_DIR", str(controller.root))
+    controller.quiesce(0)
+    controller.advance(1, "excluded", sign("excluded"))
+    permit = sign("replacement")
+    publish = gate._publish
+
+    def delayed(*args):
+        publish(*args)
+        monkeypatch.setattr(gate, "time", SimpleNamespace(time=lambda: permit.expires))
+
+    monkeypatch.setattr(gate, "_publish", delayed)
+    with pytest.raises(gate.Refused), controller.replacement(2, evidence=permit):
+        pytest.fail("expired during publication")
+    assert controller.state()["revision"] == 3
+    assert controller.state()["finished"] is False
+
+
+def test_external_writer_blocks_exclusion_and_stale_restart(strict, monkeypatch, tmp_path):
+    gate, controller, sign = strict
+    monkeypatch.setenv("TLDW_RECOVERY_DIR", str(controller.root))
+
+    def cycle(stale=None):
+        def step(phase, roster=None):
+            controller.advance(controller.state()["revision"], phase, sign(phase, roster or ()), roster=roster)
+
+        controller.quiesce(controller.state()["revision"])
+        if stale:
+            with pytest.raises(gate.Refused):
+                controller.advance(controller.state()["revision"], "excluded", stale)
+        step("excluded")
+        with controller.replacement(controller.state()["revision"], evidence=sign("replacement")):
+            pass
+        for phase in ("replaced", "reconciled", "cold"):
+            step(phase)
+        worker = gate.start_worker()
+        with pytest.raises(gate.Refused):
+            controller.advance(controller.state()["revision"], "verified", sign("verified"), roster=[worker])
+        step("verified", [worker])
+        step("released")
+        return controller.state()["generation"]
+
+    generation = cycle()
+    target = tmp_path / "observed"
+    code = """
+import sys
+from pathlib import Path
+from tldw_Server_API.app.core.recovery_fence import Controller, Refused
+try:
+    with Controller(Path(sys.argv[1])).external_writer("scheduler", sys.argv[2]):
+        print("writing", flush=True)
+        if input() == "finish":
+            Path(sys.argv[3]).write_text("committed")
+except Refused:
+    print("closed", flush=True)
+"""
+    args = [sys.executable, "-B", "-c", code, str(controller.root), generation, str(target)]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        try:
+            assert _line(proc) == "writing"
+            advance(controller, "draining")
+            gate._close_lock(gate._participant.fd)
+            gate._participant = None
+            assert subprocess.check_output(args, text=True, timeout=10).strip() == "closed"
+            stale = sign("excluded")
+            with pytest.raises(gate.Refused):
+                controller.quiesce(controller.state()["revision"])
+            proc.communicate("finish\n", timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    assert target.read_text() == "committed"
+    assert subprocess.check_output(args, text=True, timeout=10).strip() == "closed"
+    with pytest.raises(gate.Refused):
+        controller.advance(controller.state()["revision"], "excluded", stale)
+    assert cycle(stale) != generation
+    assert subprocess.check_output(args, text=True, timeout=10).strip() == "closed"
+    with pytest.raises(gate.Refused), controller.external_writer("unknown", controller.state()["generation"]):
+        pytest.fail("unlisted writer")
 
 
 def _line(process):
