@@ -31,11 +31,20 @@ final class UnixSocketServer {
 
     private let socketPath: String
     private let service: HelperService
-    private var serverSocketFD: Int32 = -1
-    private var isRunning = false
+    private let maxConnections: Int
+    private let frameTimeout: TimeInterval
+    private let state = NSCondition()
+    private var listener: FileHandle?
+    private var activeConnections = 0
     private var ownedSocketPathIdentity: SocketPathIdentity?
 
-    init(socketPath: String, service: HelperService) {
+    init(
+        socketPath: String, service: HelperService,
+        maxConnections: Int = 16, frameTimeout: TimeInterval = 2
+    ) {
+        precondition(maxConnections > 0 && frameTimeout > 0)
+        self.maxConnections = maxConnections
+        self.frameTimeout = frameTimeout
         self.socketPath = socketPath.trimmingCharacters(in: .whitespacesAndNewlines)
         self.service = service
     }
@@ -45,12 +54,16 @@ final class UnixSocketServer {
     }
 
     func start() throws {
+        _ = try startListening()
+    }
+
+    private func startListening() throws -> FileHandle {
+        state.lock()
+        defer { state.unlock() }
         guard !socketPath.isEmpty else {
             throw UnixSocketServerError.missingSocketPath
         }
-        if isRunning {
-            return
-        }
+        if let listener { return listener }
         try prepareSocketPath()
 
         let socketFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
@@ -60,8 +73,13 @@ final class UnixSocketServer {
 
         do {
             try bindAndListen(socketFD: socketFD)
-            serverSocketFD = socketFD
-            isRunning = true
+            let flags = fcntl(socketFD, F_GETFL, 0)
+            guard flags >= 0, fcntl(socketFD, F_SETFL, flags | O_NONBLOCK) == 0 else {
+                throw UnixSocketServerError.listenFailed(errno)
+            }
+            let handle = FileHandle(fileDescriptor: socketFD, closeOnDealloc: true)
+            listener = handle
+            return handle
         } catch {
             close(socketFD)
             unlinkOwnedSocketPath()
@@ -69,46 +87,76 @@ final class UnixSocketServer {
         }
     }
 
-    /// Darwin stream operations for a single server loop.
     struct SocketIO {
+        var ready: (Int32) -> Int32 = { fd in
+            var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            return Darwin.poll(&descriptor, 1, 500)
+        }
         var accept: (Int32) -> Int32 = { Darwin.accept($0, nil, nil) }
-        var read: (Int32, UnsafeMutableRawBufferPointer) -> Int = { Darwin.recv($0, $1.baseAddress, $1.count, 0) }
-        var write: (Int32, UnsafeRawBufferPointer) -> Int = { Darwin.write($0, $1.baseAddress, $1.count) }
+        var read: (Int32, UnsafeMutableRawBufferPointer) -> Int = {
+            Darwin.recv($0, $1.baseAddress, $1.count, MSG_DONTWAIT)
+        }
+        var write: (Int32, UnsafeRawBufferPointer) -> Int = { Darwin.send($0, $1.baseAddress, $1.count, MSG_DONTWAIT) }
     }
 
     func run(io: SocketIO = SocketIO()) throws {
-        try start()
-        while isRunning {
-            let clientFD = io.accept(serverSocketFD)
-            if clientFD < 0 {
-                if !isRunning {
-                    break
+        // Retain this listener until the loop exits. Stop/restart must never let
+        // an old loop accept from a descriptor reused by another socket.
+        let handle = try startListening()
+        while waitForCapacity(on: handle) {
+            let ready = io.ready(handle.fileDescriptor)
+            if ready == 0 || (ready < 0 && errno == EINTR) { continue }
+            guard ready > 0 else { throw UnixSocketServerError.acceptFailed(errno) }
+            guard let clientFD = try acceptClient(on: handle, io: io) else { continue }
+            DispatchQueue.global().async {
+                defer {
+                    close(clientFD)
+                    self.state.lock()
+                    self.activeConnections -= 1
+                    self.state.signal()
+                    self.state.unlock()
                 }
-                if errno == EINTR || errno == ECONNABORTED {
-                    continue
+                do {
+                    try self.handleConnection(clientFD: clientFD, io: io)
+                } catch UnixSocketServerError.readFailed(let code), UnixSocketServerError.writeFailed(let code) {
+                    if code != EPIPE && code != ECONNRESET {
+                        NSLog("macos-vz-helper dropped a client after socket error %d", code)
+                    }
+                } catch {
+                    NSLog("macos-vz-helper dropped a client after a request error")
                 }
-                throw UnixSocketServerError.acceptFailed(errno)
-            }
-            defer { close(clientFD) }
-            // An active-listener probe connects and closes without a request.
-            // Client transport failures must leave the listener and VMs intact.
-            do {
-                try handleConnection(clientFD: clientFD, io: io)
-            } catch UnixSocketServerError.readFailed(let code), UnixSocketServerError.writeFailed(let code) {
-                if code != EPIPE && code != ECONNRESET {
-                    NSLog("macos-vz-helper dropped a client after socket error %d", code)
-                }
-                continue
             }
         }
     }
 
-    func stop() {
-        isRunning = false
-        if serverSocketFD >= 0 {
-            close(serverSocketFD)
-            serverSocketFD = -1
+    private func waitForCapacity(on handle: FileHandle) -> Bool {
+        state.lock()
+        defer { state.unlock() }
+        while listener === handle && activeConnections >= maxConnections {
+            state.wait()
         }
+        return listener === handle
+    }
+
+    private func acceptClient(on handle: FileHandle, io: SocketIO) throws -> Int32? {
+        state.lock()
+        defer { state.unlock() }
+        guard listener === handle, activeConnections < maxConnections else { return nil }
+        let clientFD = io.accept(handle.fileDescriptor)
+        guard clientFD >= 0 else {
+            if errno == EAGAIN || errno == EINTR || errno == ECONNABORTED { return nil }
+            throw UnixSocketServerError.acceptFailed(errno)
+        }
+        activeConnections += 1
+        return clientFD
+    }
+
+    func stop() {
+        state.lock()
+        defer { state.unlock() }
+        if let listener { shutdown(listener.fileDescriptor, SHUT_RDWR) }
+        listener = nil
+        state.broadcast()
         unlinkOwnedSocketPath()
     }
 
@@ -509,12 +557,9 @@ final class UnixSocketServer {
     }
 
     private func handleConnection(clientFD: Int32, io: SocketIO) throws {
-        // Prevent one peer from terminating the whole helper with SIGPIPE.
         var enabled: Int32 = 1
         while setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size)) < 0 {
-            if errno != EINTR {
-                throw UnixSocketServerError.writeFailed(errno)
-            }
+            if errno != EINTR { throw UnixSocketServerError.writeFailed(errno) }
         }
         guard let requestData = try readRequest(clientFD: clientFD, io: io) else { return }
         let responseData: Data
@@ -526,14 +571,32 @@ final class UnixSocketServer {
         try writeResponse(clientFD: clientFD, responseData: responseData + Data([0x0A]), io: io)
     }
 
+    // One monotonic budget for the entire frame, including partial transfers.
+    private func waitForIO(_ fd: Int32, events: Int16, deadline: DispatchTime) throws {
+        var descriptor = pollfd(fd: fd, events: events, revents: 0)
+        while true {
+            let now = DispatchTime.now().uptimeNanoseconds
+            let end = deadline.uptimeNanoseconds
+            let milliseconds = end > now ? Int32(clamping: (end - now + 999_999) / 1_000_000) : 0
+            let result = milliseconds > 0 ? Darwin.poll(&descriptor, 1, milliseconds) : 0
+            if result > 0 { return }
+            if result < 0 && errno == EINTR { continue }
+            let code = result == 0 ? ETIMEDOUT : errno
+            if events == Int16(POLLIN) { throw UnixSocketServerError.readFailed(code) }
+            throw UnixSocketServerError.writeFailed(code)
+        }
+    }
+
     private func readRequest(clientFD: Int32, io: SocketIO) throws -> Data? {
+        let deadline = DispatchTime.now() + frameTimeout
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
 
         while true {
+            try waitForIO(clientFD, events: Int16(POLLIN), deadline: deadline)
             let readCount = buffer.withUnsafeMutableBytes { io.read(clientFD, $0) }
             if readCount < 0 {
-                if errno == EINTR { continue }
+                if errno == EINTR || errno == EAGAIN { continue }
                 throw UnixSocketServerError.readFailed(errno)
             }
             if readCount == 0 {
@@ -550,15 +613,15 @@ final class UnixSocketServer {
     }
 
     private func writeResponse(clientFD: Int32, responseData: Data, io: SocketIO) throws {
+        let deadline = DispatchTime.now() + frameTimeout
         var remaining = responseData[...]
         while !remaining.isEmpty {
+            try waitForIO(clientFD, events: Int16(POLLOUT), deadline: deadline)
             let bytesWritten = remaining.withUnsafeBytes { io.write(clientFD, $0) }
+            if bytesWritten == 0 { throw UnixSocketServerError.writeFailed(EPIPE) }
             if bytesWritten < 0 {
-                if errno == EINTR { continue }
+                if errno == EINTR || errno == EAGAIN { continue }
                 throw UnixSocketServerError.writeFailed(errno)
-            }
-            guard bytesWritten > 0 else {
-                throw UnixSocketServerError.writeFailed(EPIPE)
             }
             remaining = remaining.dropFirst(bytesWritten)
         }
