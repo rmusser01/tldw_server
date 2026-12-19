@@ -88,11 +88,9 @@ class TestCaseGenerator:
                 expected_outputs=test_case.get("expected_outputs"),
                 tags=test_case.get("tags", ["generated", "from_description"]),
                 is_golden=False,
-                signature_id=signature_id
+                signature_id=signature_id,
+                is_generated=True,
             )
-
-            # Mark as generated
-            self.manager.update_test_case(created["id"], {"is_generated": True})
 
             generated_cases.append(created)
 
@@ -146,11 +144,9 @@ class TestCaseGenerator:
                 expected_outputs=test_case_data.get("expected_outputs"),
                 tags=["generated", "diverse", strategy],
                 is_golden=False,
-                signature_id=signature_id
+                signature_id=signature_id,
+                is_generated=True,
             )
-
-            # Mark as generated
-            self.manager.update_test_case(created["id"], {"is_generated": True})
 
             generated_cases.append(created)
 
@@ -189,11 +185,9 @@ class TestCaseGenerator:
                 expected_outputs=expected_outputs,
                 tags=data.get("tags", ["generated", "from_data"]),
                 is_golden=data.get("is_golden", False),
-                signature_id=signature_id
+                signature_id=signature_id,
+                is_generated=True,
             )
-
-            # Mark as generated using backend-aware update
-            self.manager.update_test_case(created["id"], {"is_generated": True})
 
             generated_cases.append(created)
 

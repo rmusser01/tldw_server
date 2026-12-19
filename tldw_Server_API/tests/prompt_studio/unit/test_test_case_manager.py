@@ -127,6 +127,7 @@ class TestTestCaseManager:
             expected_outputs={"output": "expected"},
             tags=None,
             is_golden=False,
+            is_generated=False,
             signature_id=None,
             client_id=manager.client_id,
         )
