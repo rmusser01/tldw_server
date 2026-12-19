@@ -4,8 +4,8 @@ import {
 } from "@/services/recipe-persistence-owner"
 import type { RecipeDeliveryReceipt } from "@/services/recipe-persistence-registry"
 import {
-  type BrowserSurface,
   buildBrowserHttpBase,
+  getCurrentBrowserSurface,
   isCookieSessionBrowserTransport,
   resolveBrowserTransport
 } from "@/services/tldw/browser-networking"
@@ -93,22 +93,6 @@ const toHostedProxyPath = (path: string): string => {
     return search ? `${proxiedPath}?${search}` : proxiedPath
   }
   return path
-}
-
-const getCurrentBrowserSurface = (): BrowserSurface => {
-  if (typeof window === "undefined") return "extension"
-  try {
-    const protocol = String(window.location?.protocol || "")
-      .trim()
-      .toLowerCase()
-    if (protocol === "chrome-extension:" || protocol === "moz-extension:") {
-      return "extension"
-    }
-    if (protocol === "http:" || protocol === "https:") return "webui-page"
-  } catch {
-    // Fall through to the browser-app default.
-  }
-  return "browser-app"
 }
 
 export const normalizeHttpBase = (value: string): string => {
