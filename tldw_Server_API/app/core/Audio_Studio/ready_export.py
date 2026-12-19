@@ -6,10 +6,11 @@ import hashlib
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypeGuard, get_args
 
-from tldw_Server_API.app.api.v1.schemas.audio_studio_schemas import (
+from tldw_Server_API.app.core.Audio_Studio.contracts import (
     ChangeSectionReady,
+    ReadyAudioArtifactType,
     ReadyAudioProvenance,
     ReadyExportCreate,
     ReadyExportReview,
@@ -91,6 +92,10 @@ def _provenance(project_settings: dict[str, Any], row: AudioStudioReadySection) 
     return "current_take"
 
 
+def _is_ready_artifact_type(value: str) -> TypeGuard[ReadyAudioArtifactType]:
+    return value in get_args(ReadyAudioArtifactType)
+
+
 def build_ready_export_review(
     collections_db: CollectionsDatabase, project_row_id: int, omitted_section_ids: list[str],
 ) -> ReadyExportReview:
@@ -109,6 +114,9 @@ def build_ready_export_review(
     identity = []
     for row in rows:
         artifact = row.ready
+        artifact_type = artifact.artifact_type if artifact else None
+        if artifact_type is not None and not _is_ready_artifact_type(artifact_type):
+            raise ValueError("invalid_ready_artifact_type")
         section = ReadyExportSection(
             section_id=row.section.section_id,
             title=row.section.title or row.section.section_id,
@@ -116,7 +124,7 @@ def build_ready_export_review(
             audio_state_version=row.head.audio_state_version,
             edit_id=row.head.edit_revision_id,
             ready_artifact_id=row.head.ready_artifact_id,
-            artifact_type=artifact.artifact_type if artifact else None,
+            artifact_type=artifact_type,
             content_hash=artifact.content_hash.lower() if artifact else None,
             source_revision_id=artifact.source_revision_id if artifact else None,
             provenance=_provenance(settings, row),

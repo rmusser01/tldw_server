@@ -29,6 +29,7 @@ from tldw_Server_API.app.api.v1.schemas.vn_asset_schemas import (
 from tldw_Server_API.app.api.v1.utils import storage_mutations
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     VN_PACK_EXPORT_JOB_TYPE,
@@ -1055,7 +1056,7 @@ def test_cleanup_interrupted_import_preserves_original_pack_and_removes_expired_
         return storage
 
     monkeypatch.setattr(vn_assets, "get_storage_service", get_storage)
-    monkeypatch.setattr(vn_assets.DatabasePaths, "get_user_outputs_dir", staticmethod(lambda _: outputs))
+    monkeypatch.setattr(DatabasePaths, "get_user_outputs_dir", staticmethod(lambda _: outputs))
     endpoint = f"/api/v1/vn/vn-assets/portability/imports/{import_id}/cleanup"
     current_user_id["value"] = 43
     assert client.post(endpoint).status_code == 404

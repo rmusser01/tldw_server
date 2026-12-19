@@ -556,9 +556,9 @@ class AnthropicAdapter(ChatProvider):
                                         block.name = delta["name"]
                                         yield block.chunk("", name=block.name, provider_response=ev)
                             elif ev_type == "content_block_stop":
-                                block = tool_states.pop(int(ev.get("index", 0)), None)
-                                if block is not None:
-                                    yield from block.finish(ev)
+                                completed_block = tool_states.pop(int(ev.get("index", 0)), None)
+                                if completed_block is not None:
+                                    yield from completed_block.finish(ev)
                             elif ev_type == "message_delta":
                                 stop_reason = (ev.get("delta") or {}).get("stop_reason")
                                 if stop_reason:

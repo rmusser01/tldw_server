@@ -632,7 +632,7 @@ class ChatbookService:
 
     @staticmethod
     def _resolve_template_settings(manifest: ChatbookManifest) -> dict[str, Any]:
-        metadata = dict((manifest.metadata or {}))
+        metadata = dict(manifest.metadata or {})
         mode = str(metadata.get("template_mode", "pass_through")).strip().lower()
         if mode not in _CHATBOOK_TEMPLATE_MODES:
             mode = "pass_through"
@@ -2045,7 +2045,7 @@ class ChatbookService:
         if 'content_types' in kwargs:
             content_types = kwargs.pop('content_types')
             # Convert simple list to dict format
-            content_selections = {}
+            content_selections: dict[ContentType, list[str]] = {}
             for ct in content_types:
                 if ct == "conversations":
                     # Get all conversation IDs when none specified
@@ -2056,9 +2056,9 @@ class ChatbookService:
                         )
                         rows = self._fetch_results(cursor)
                         conv_ids = [
-                            (row.get("id") if isinstance(row, dict) else row[0])
+                            row["id"] if isinstance(row, dict) else row[0]
                             for row in (rows or [])
-                            if row is not None
+                            if row is not None and (not isinstance(row, dict) or row.get("id") is not None)
                         ]
                     except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
                         logger.warning(f"Error getting conversations for export: {e}")
@@ -2088,9 +2088,9 @@ class ChatbookService:
                         )
                         rows = self._fetch_results(cursor)
                         note_ids = [
-                            (row.get("id") if isinstance(row, dict) else row[0])
+                            row["id"] if isinstance(row, dict) else row[0]
                             for row in (rows or [])
-                            if row is not None
+                            if row is not None and (not isinstance(row, dict) or row.get("id") is not None)
                         ]
                     except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
                         logger.warning(f"Error getting notes for export: {e}")
@@ -2223,7 +2223,7 @@ class ChatbookService:
             if content_selections is None or content_selections == {}
             else "allowlist"
         )
-        if selection_mode == "allowlist" and sum(len(ids or []) for ids in content_selections.values()) == 0:
+        if content_selections and not any(content_selections.values()):
             return False, "Export allowlist contains no exportable items.", None
 
         job_limits = await self._resolve_job_limits()
@@ -2258,7 +2258,7 @@ class ChatbookService:
                     "selection_mode": selection_mode,
                     "content_selections": (
                         None
-                        if selection_mode == FULL_ACCOUNT_EXPORT_MODE
+                        if not content_selections
                         else {k.value if hasattr(k, 'value') else str(k): v for k, v in content_selections.items()}
                     ),
                     "author": author,
@@ -2438,7 +2438,7 @@ class ChatbookService:
             await asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
             return True, "Continuation chatbook created successfully", str(output_path)
 
-        except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, sqlite3.Error, BackendDatabaseError) as e:
+        except (_CHATBOOK_NONCRITICAL_EXCEPTIONS + (sqlite3.Error, BackendDatabaseError)) as e:
             logger.error(f"Error creating continuation chatbook: {e}")
             if output_path and output_path.exists():
                 try:
@@ -5134,7 +5134,7 @@ class ChatbookService:
         """Get export job status."""
         job = self._get_export_job(job_id)
         if job and getattr(self, "_jobs_adapter", None) is not None:
-            with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                 self._jobs_adapter.apply_export_status(job)
         if job:
             self._normalize_job_timestamps_for_api(job)
@@ -5144,7 +5144,7 @@ class ChatbookService:
         """Get import job status."""
         job = self._get_import_job(job_id)
         if job and getattr(self, "_jobs_adapter", None) is not None:
-            with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                 self._jobs_adapter.apply_import_status(job)
         if job:
             self._normalize_job_timestamps_for_api(job)
@@ -6266,8 +6266,8 @@ class ChatbookService:
 
                     # Preserve structured tool_calls and sanitized extra_metadata (stripping run-bound continuation)
                     try:
-                        if hasattr(self.db, "get_message_metadata"):
-                            meta_row = self.db.get_message_metadata(msg['id'])
+                        if hasattr(self.db, "message_store"):
+                            meta_row = self.db.message_store.get_message_metadata(msg['id'])
                             if isinstance(meta_row, dict):
                                 if meta_row.get("tool_calls"):
                                     message_payload["tool_calls"] = meta_row["tool_calls"]
@@ -6405,8 +6405,8 @@ class ChatbookService:
 
                 conv_settings = None
                 try:
-                    if hasattr(self.db, "get_conversation_settings"):
-                        settings_row = self.db.get_conversation_settings(conv_id)
+                    if hasattr(self.db, "conversation_store"):
+                        settings_row = self.db.conversation_store.get_conversation_settings(conv_id)
                         if isinstance(settings_row, dict):
                             conv_settings = settings_row.get("settings") if "settings" in settings_row else settings_row
                 except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
@@ -6850,7 +6850,7 @@ class ChatbookService:
 
         existing_by_id = None
         try:
-            candidate = self.db.get_conversation_by_id(canonical_id)
+            candidate = self.db.conversation_store.get_conversation_by_id(canonical_id)
             if isinstance(candidate, dict):
                 existing_by_id = candidate
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
@@ -6895,9 +6895,9 @@ class ChatbookService:
         for em in (existing_msgs or []):
             item = dict(em)
             mid = item.get("id")
-            if mid and hasattr(self.db, "get_message_metadata"):
+            if mid and hasattr(self.db, "message_store"):
                 try:
-                    meta = self.db.get_message_metadata(mid) or {}
+                    meta = self.db.message_store.get_message_metadata(mid) or {}
                 except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
                     meta = {}
                 if meta.get("tool_calls"):
@@ -7129,15 +7129,15 @@ class ChatbookService:
                     resolved_parent = None
                     if raw_parent:
                         resolved_parent = local_conv_map.get(raw_parent)
-                        if not resolved_parent and self.db.get_conversation_by_id(raw_parent):
+                        if not resolved_parent and self.db.conversation_store.get_conversation_by_id(raw_parent):
                             resolved_parent = raw_parent
                     resolved_root = None
                     if raw_root:
                         resolved_root = local_conv_map.get(raw_root)
-                        if not resolved_root and self.db.get_conversation_by_id(raw_root):
+                        if not resolved_root and self.db.conversation_store.get_conversation_by_id(raw_root):
                             resolved_root = raw_root
                     if not resolved_root and resolved_parent:
-                        parent_row = self.db.get_conversation_by_id(resolved_parent)
+                        parent_row = self.db.conversation_store.get_conversation_by_id(resolved_parent)
                         resolved_root = (parent_row or {}).get("root_id") or resolved_parent
                     if not resolved_root:
                         resolved_root = cid
@@ -7216,9 +7216,9 @@ class ChatbookService:
                 cleaned_extra, _ = strip_run_bound_continuation(msg["extra_metadata"])
                 restored_extra.update(cleaned_extra)
             restored_tools = msg.get("tool_calls") if isinstance(msg.get("tool_calls"), list) else None
-            if (restored_tools or restored_extra) and hasattr(self.db, "add_message_metadata"):
+            if (restored_tools or restored_extra) and hasattr(self.db, "message_store"):
                 try:
-                    self.db.add_message_metadata(
+                    self.db.message_store.add_message_metadata(
                         new_message_id,
                         tool_calls=restored_tools,
                         extra=restored_extra or None,
@@ -7456,13 +7456,13 @@ class ChatbookService:
                         if raw_parent_conv:
                             if str(raw_parent_conv) in local_conv_map:
                                 conv_dict['parent_conversation_id'] = local_conv_map[str(raw_parent_conv)]
-                            elif self.db.get_conversation_by_id(str(raw_parent_conv)):
+                            elif self.db.conversation_store.get_conversation_by_id(str(raw_parent_conv)):
                                 conv_dict['parent_conversation_id'] = str(raw_parent_conv)
                         raw_root_conv = conv_data.get("root_id")
                         if raw_root_conv:
                             if str(raw_root_conv) in local_conv_map:
                                 conv_dict['root_id'] = local_conv_map[str(raw_root_conv)]
-                            elif self.db.get_conversation_by_id(str(raw_root_conv)):
+                            elif self.db.conversation_store.get_conversation_by_id(str(raw_root_conv)):
                                 conv_dict['root_id'] = str(raw_root_conv)
                         raw_fork_msg = conv_data.get("forked_from_message_id")
                         if raw_fork_msg and raw_parent_conv:
@@ -7473,9 +7473,9 @@ class ChatbookService:
 
                     if new_conv_id:
                         imported_settings = conv_data.get("settings")
-                        if isinstance(imported_settings, dict) and imported_settings and hasattr(self.db, "upsert_conversation_settings"):
+                        if isinstance(imported_settings, dict) and imported_settings and hasattr(self.db, "conversation_store"):
                             try:
-                                self.db.upsert_conversation_settings(new_conv_id, imported_settings, conn=tx_conn)
+                                self.db.conversation_store.upsert_conversation_settings(new_conv_id, imported_settings, conn=tx_conn)
                             except _CHATBOOK_NONCRITICAL_EXCEPTIONS as set_err:
                                 status.warnings.append(f"Conversation {conv_id} settings partially omitted: {set_err}")
                         imported_bundle = conv_data.get("native_bundle")
@@ -8729,7 +8729,7 @@ class ChatbookService:
 
                 if new_dict_id:
                     if not bool(dict_data.get('is_active', True)):
-                        with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                             dict_service.update_dictionary(dictionary_id=int(new_dict_id), is_active=False)
                     # Import entries
                     for entry in dict_data.get('entries', []):
@@ -9379,7 +9379,7 @@ class ChatbookService:
         # Best-effort cancel of in-process task
         task = self._tasks.pop(job_id, None)
         if task:
-            with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                 task.cancel()
         # Core backend: cancel queued or request cancel for processing in core Jobs
         try:
@@ -9415,7 +9415,7 @@ class ChatbookService:
             return False
         task = self._tasks.pop(job_id, None)
         if task:
-            with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                 task.cancel()
         try:
             from tldw_Server_API.app.core.Jobs.manager import JobManager

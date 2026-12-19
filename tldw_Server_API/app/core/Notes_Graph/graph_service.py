@@ -64,17 +64,36 @@ def _env_bool(name: str, default: bool) -> bool:
 
 
 NOTES_GRAPH_ENABLED = lambda: _env_bool("NOTES_GRAPH_ENABLED", True)  # noqa: E731
+
+
 # An operator's own limits; 0 when unset, so a library graph can tell a lowered
 # limit from the default (NL-11 review).
-_CONFIGURED_MAX_NODES = lambda: max(0, _env_int("NOTES_GRAPH_MAX_NODES", 0))  # noqa: E731
-_CONFIGURED_MAX_EDGES = lambda: max(0, _env_int("NOTES_GRAPH_MAX_EDGES", 0))  # noqa: E731
-MAX_NODES = lambda: _CONFIGURED_MAX_NODES() or 300  # noqa: E731
-MAX_EDGES = lambda: _CONFIGURED_MAX_EDGES() or 1200  # noqa: E731
+def _CONFIGURED_MAX_NODES() -> int:
+    return max(0, _env_int("NOTES_GRAPH_MAX_NODES", 0))
+
+
+def _CONFIGURED_MAX_EDGES() -> int:
+    return max(0, _env_int("NOTES_GRAPH_MAX_EDGES", 0))
+
+
+def MAX_NODES() -> int:
+    return _CONFIGURED_MAX_NODES() or 300
+
+
+def MAX_EDGES() -> int:
+    return _CONFIGURED_MAX_EDGES() or 1200
+
+
 MAX_DEGREE = lambda: _env_int("NOTES_GRAPH_MAX_DEGREE", 40)  # noqa: E731
+
+
 # The largest library, in active notes, that the All-notes graph shows (NL-11).
 # It sets the All-notes eligibility, the guard on graphs with no focus note and
 # the node budget of those graphs; see _all_notes_note_cap.
-ALL_NOTES_NOTE_CAP = lambda: _env_int("NOTES_GRAPH_ALL_NOTES_NOTE_CAP", 500)  # noqa: E731
+def ALL_NOTES_NOTE_CAP() -> int:
+    return _env_int("NOTES_GRAPH_ALL_NOTES_NOTE_CAP", 500)
+
+
 POPULAR_TAG_CUTOFF = lambda: _env_float("NOTES_GRAPH_POPULAR_TAG_CUTOFF", 0.15)  # noqa: E731
 POPULAR_TAG_ABSOLUTE_MIN = lambda: _env_int("NOTES_GRAPH_POPULAR_TAG_ABSOLUTE_MIN", 25)  # noqa: E731
 
@@ -940,7 +959,7 @@ class NoteGraphService:
             return self._db.get_all_note_ids_for_graph(include_deleted=False, limit=max_nodes)
 
         if total <= cap:
-            raise InputError(  # noqa: TRY003
+            raise InputError(
                 f"max_nodes={max_nodes} is below this library's {total} notes. "
                 f"Ask for at least {total} nodes, or provide center_note_id, tag, or source filter."
             )

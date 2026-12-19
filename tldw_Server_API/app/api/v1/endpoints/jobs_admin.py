@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -39,6 +40,7 @@ from tldw_Server_API.app.api.v1.API_Deps.jobs_admin_deps import (
 )
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventType
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.config_sections.jobs import jobs_db_url_env
 from tldw_Server_API.app.core.DB_Management.jobs_queue_stats_repository import JobsQueueStatsRepository
 from tldw_Server_API.app.core.Jobs import admin_operations
 from tldw_Server_API.app.core.Jobs.manager import (
@@ -52,6 +54,9 @@ from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc as _parse_dt_safe
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Metrics.metrics_manager import MetricsRegistry
 
 _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS = (
     asyncio.TimeoutError,
@@ -786,6 +791,27 @@ async def list_job_events(
     return events
 
 
+def _job_event_metrics(registry_provider: Callable[[], MetricsRegistry]) -> MetricsRegistry:
+    """Register the event timestamp gauge while preserving the registry retry policy."""
+    from tldw_Server_API.app.core.Metrics.metrics_manager import MetricDefinition, MetricType
+
+    # Register a lightweight gauge for the last event time (epoch seconds)
+    try:
+        registry = registry_provider()
+        registry.register_metric(
+            MetricDefinition(
+                name="jobs_events_last_ts_seconds",
+                type=MetricType.GAUGE,
+                description="Epoch seconds of the last emitted job event",
+                unit="s",
+                labels=["component", "endpoint"],
+            )
+        )
+    except _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS:
+        registry = registry_provider()
+    return registry
+
+
 @router.get(
     "/jobs/events/stream",
     response_class=StreamingResponse,
@@ -818,30 +844,13 @@ async def stream_job_events(
 
     import time as _time
 
-    from tldw_Server_API.app.core.Metrics.metrics_manager import (
-        MetricDefinition,
-        MetricType,
-        get_metrics_registry,
-    )
+    from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
     from tldw_Server_API.app.core.Streaming.streams import SSEStream
 
     nonlocal_after_id = after_id  # keep compatibility with inner mutation
     poll_interval = float(os.getenv("JOBS_EVENTS_POLL_INTERVAL", "1.0") or "1.0")
 
-    # Register a lightweight gauge for the last event time (epoch seconds)
-    try:
-        _reg = get_metrics_registry()
-        _reg.register_metric(
-            MetricDefinition(
-                name="jobs_events_last_ts_seconds",
-                type=MetricType.GAUGE,
-                description="Epoch seconds of the last emitted job event",
-                unit="s",
-                labels=["component", "endpoint"],
-            )
-        )
-    except _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS:
-        _reg = get_metrics_registry()
+    _reg = _job_event_metrics(get_metrics_registry)
 
     # In test mode, bound the stream duration to avoid teardown hangs in CI/sandbox
     try:
@@ -1203,7 +1212,7 @@ def get_jobs_throughput(
 ) -> JobsThroughputResponse:
     """Return last-day completions and mean measured processing time for the admitted scope."""
     admin = _enforce_domain_scope_unified(principal, domain)
-    db_url = os.getenv("JOBS_DB_URL")
+    db_url = jobs_db_url_env()
     backend = "postgres" if db_url and db_url.startswith("postgres") else None
     if backend == "postgres":
         _set_pg_rls_for_user(admin, domain)

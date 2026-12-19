@@ -55,7 +55,7 @@ def api(store, monkeypatch):
         async def unschedule_task(self, *, task_id):
             calls.append(("remove", task_id))
 
-    monkeypatch.setattr(notifications._reminders_scheduler, "get_reminders_scheduler", Scheduler)
+    monkeypatch.setattr("tldw_Server_API.app.services.reminders_scheduler.get_reminders_scheduler", Scheduler)
     return app, calls
 
 

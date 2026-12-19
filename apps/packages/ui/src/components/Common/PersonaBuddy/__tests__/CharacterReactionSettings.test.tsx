@@ -87,7 +87,7 @@ afterEach(() => {
   useStoreMessageOption.setState(before)
 })
 async function open() {
-  const panel = screen.getByText("Buddy reactions").closest("details")!
+  const panel = screen.getByText("Avatar reactions").closest("details")!
   panel.open = true
   fireEvent(panel, new Event("toggle"))
   await screen.findByRole("option", { name: "Owl" })
@@ -140,7 +140,7 @@ it("ignores late verification for another open view", async () => {
 it("an independent Buddy takes priority and closing a view revokes consent", async () => {
   data.attached = true
   const page = render(view)
-  fireEvent.click(screen.getByText("Buddy reactions"))
+  fireEvent.click(screen.getByText("Avatar reactions"))
   expect(screen.queryByLabelText("Persona artwork")).toBeNull()
   fireEvent.click(screen.getByRole("checkbox"))
   await screen.findByText(/Native streaming active/)
@@ -172,6 +172,6 @@ it("withholds consent for an ambiguous unqualified model", () => {
   data.attached = true
   useStoreMessageOption.setState({ selectedModel: "tldw:gpt-4o-mini" })
   render(view)
-  fireEvent.click(screen.getByText("Buddy reactions"))
+  fireEvent.click(screen.getByText("Avatar reactions"))
   expect(screen.queryByRole("checkbox")).toBeNull()
 })

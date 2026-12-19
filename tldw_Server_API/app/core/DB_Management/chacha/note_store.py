@@ -39,7 +39,8 @@ from tldw_Server_API.app.core.Notes_Graph.semantic_content import (
     semantic_content_fingerprint,
 )
 from tldw_Server_API.app.core.Sync_Contracts.models import validate_notes_note_upsert_payload
-from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
+from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
+from tldw_Server_API.app.core.Utils.sync_wire.notes_moodboard_studio_contract import (
     SYNC_ENVELOPE_MAX_BYTES,
     NotesMoodboardStudioContractError,
     StudioDiagramManifestV1,
@@ -51,7 +52,6 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract imp
     parse_notes_studio_document_v1,
     studio_result_hash,
 )
-from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
@@ -561,7 +561,7 @@ class NoteStore:
                 "SELECT receipt FROM notes_sync_first_create_receipts WHERE note_id=? AND owner_user_id=?", params
             ).fetchone()
             if existing is not None:
-                return existing["receipt"] == marker
+                return bool(existing["receipt"] == marker)
             if not claim:
                 return False
             conn.execute(
@@ -594,8 +594,8 @@ class NoteStore:
             # Timestamps distinguish native rewrites with otherwise identical postimages.
             fields = dict(row)
             for key in ("created_at", "last_modified"):
-                if isinstance(fields[key], datetime):
-                    stamp = fields[key]
+                stamp = fields[key]
+                if isinstance(stamp, datetime):
                     fields[key] = (stamp.astimezone(timezone.utc) if stamp.tzinfo else stamp).isoformat()
             data = json.dumps([successor_identity, fields], sort_keys=True, separators=(",", ":")).encode()
             return "captured-successor-v1:" + hashlib.sha256(data).hexdigest()
@@ -1157,7 +1157,7 @@ class NoteStore:
             LIMIT 1
         """  # nosec B608 - the interpolated clause is fixed by backend type.
         params: list[Any] = ["\n\n", projected_chars, note_id, deleted_value]
-        if owner_clause:
+        if owner_clause and owner_user_id is not None:
             params.append(owner_user_id.strip())
         failure_type = "UnknownDatabaseError"
         try:
@@ -1313,6 +1313,7 @@ class NoteStore:
     ) -> dict[str, Any]:
         """Lock the companion, then its sidecar, for publication against a live note."""
         query = "SELECT content, version, deleted FROM notes WHERE id=?"
+        owner_params: tuple[str, ...]
         if self._ctx.db.supports_notes_moodboard_studio_v61():
             owner_clause, owner_params = " AND client_id=?", (str(self._ctx.client_id),)
         else:
@@ -1330,16 +1331,16 @@ class NoteStore:
                 and self._normalized_text_hash(note["content"]) != expected_content_hash
             )
         ):
-            raise ConflictError("Studio companion changed concurrently.", entity="notes", entity_id=note_id)  # noqa: TRY003
+            raise ConflictError("Studio companion changed concurrently.", entity="notes", entity_id=note_id)
         document = self._fetch_note_studio_document_row(note_id, conn=conn, for_update=True)
         if document is None or document.get("deleted"):
-            raise ConflictError("Studio document is no longer live.", entity="note_studio_documents", entity_id=note_id)  # noqa: TRY003
+            raise ConflictError("Studio document is no longer live.", entity="note_studio_documents", entity_id=note_id)
         if document.get("source_diagnostic_code") is not None:
             raise ConflictError(
                 "Studio legacy data needs repair before generation.",
                 entity="note_studio_documents",
                 entity_id=note_id,
-            )  # noqa: TRY003
+            )
         return document
 
     @staticmethod
@@ -2353,7 +2354,7 @@ class NoteStore:
                     "Studio document changed concurrently.",
                     entity="note_studio_documents",
                     entity_id=normalized_note_id,
-                )  # noqa: TRY003
+                )
             if self._ctx.db.supports_notes_moodboard_studio_v61():
                 return self._write_note_studio_document(
                     note_id=normalized_note_id,
@@ -2944,7 +2945,7 @@ class NoteStore:
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
         now = self._ctx.utc_now_iso()
         fields_to_update_sql = []
-        params_for_set_clause = []
+        params_for_set_clause: list[str | int | None] = []
 
         allowed_to_update = ['title', 'content', 'conversation_id', 'message_id']
         for key, value in update_data.items():
@@ -3089,7 +3090,7 @@ class NoteStore:
             if transaction_conn.execute(query, params).rowcount == 0:
                 current = self.get_note_by_id(note_id, include_deleted=True)
                 current_version = current.get("version") if current else None
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     f"Note ID {note_id} update failed: version mismatch (db has {current_version}, client expected {expected_version}).",
                     entity="notes",
                     entity_id=note_id,
@@ -3244,7 +3245,7 @@ class NoteStore:
             else:
                 found = self._unpin_active_note(conn, note_id)
             if not found:
-                raise ConflictError("Note not found", entity="notes", entity_id=note_id)  # noqa: TRY003
+                raise ConflictError("Note not found", entity="notes", entity_id=note_id)
             row = conn.execute(
                 f"SELECT id, pinned_at, version FROM notes WHERE id = ?{owner_clause}",  # nosec B608
                 (note_id,) + owner_params,
@@ -3441,7 +3442,7 @@ class NoteStore:
                         note_id=note_id,
                         conn=conn,
                     )
-                return rc > 0
+                return int(rc) > 0
         except BackendDatabaseError as e:
             raise CharactersRAGDBError(f"Failed to delete note: {e}") from e  # noqa: TRY003
         except sqlite3.Error as e:
@@ -3622,13 +3623,13 @@ class NoteStore:
                 self._ctx.require_owner_row(conn, "notes", note_id, self._ctx.client_id, include_deleted=True)
                 cur_ver = int(row["version"])
                 if not bool(row["deleted"]):
-                    raise ConflictError(  # noqa: TRY003, TRY301
+                    raise ConflictError(
                         "Move the note to Trash before permanently deleting it.",
                         entity="notes",
                         entity_id=note_id,
                     )
                 if cur_ver != int(expected_version):
-                    raise ConflictError(  # noqa: TRY003, TRY301
+                    raise ConflictError(
                         f"Permanent delete for Note ID {note_id} failed: version mismatch (db has {cur_ver}, client expected {expected_version}).",
                         entity="notes",
                         entity_id=note_id,
@@ -3656,9 +3657,9 @@ class NoteStore:
         except ConflictError:
             raise
         except BackendDatabaseError as e:
-            raise CharactersRAGDBError(f"Failed to purge deleted note: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to purge deleted note: {e}") from e
         except sqlite3.Error as e:
-            raise CharactersRAGDBError(f"Failed to purge deleted note: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to purge deleted note: {e}") from e
 
     def empty_notes_trash(
         self,
@@ -3710,9 +3711,9 @@ class NoteStore:
                     purged_ids_out.extend(purged_ids)
                 return len(rows)
         except BackendDatabaseError as e:
-            raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e
         except sqlite3.Error as e:
-            raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e
 
     def list_trash_purge_candidates(
         self,
@@ -4639,7 +4640,7 @@ class NoteStore:
         self,
         note_id: str,
         *,
-        conn: sqlite3.Connection,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
         deleted: bool,
     ) -> None:
         deleted_value = True if self._ctx.backend_type == BackendType.POSTGRESQL else 1

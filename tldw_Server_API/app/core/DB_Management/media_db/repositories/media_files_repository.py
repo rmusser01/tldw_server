@@ -161,7 +161,7 @@ class MediaFilesRepository:
         """Read every registration in the owner scope, including recoverable files."""
         if shared_owner is None:
             query = "SELECT storage_path FROM main.MediaFiles"
-            params = ()
+            params: tuple[int, str] | tuple[()] = ()
         else:
             if for_removal:
                 self.session._execute_with_connection(

@@ -10,12 +10,13 @@ import re
 import sqlite3
 import sys
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from types import FrameType
+from typing import Any, Literal, TypeVar
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse
 from uuid import uuid4
 
@@ -29,7 +30,6 @@ from fastapi.exceptions import RequestValidationError
 from loguru import logger
 
 from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
-from tldw_Server_API.app.core.AuthNZ.data_subject_request_schema import DataSubjectRequestSchema
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseConcurrencyConflict,
@@ -62,7 +62,6 @@ from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 from tldw_Server_API.app.core.AuthNZ.sqlite_profile_version_schema import (
     validate_sqlite_profile_version_database,
 )
-from tldw_Server_API.app.core.AuthNZ.workspace_integration_schema import ensure_workspace_integration_schema
 from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import USAGE_ROLLUP_RETENTION_DDL
 from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
     POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
@@ -125,7 +124,7 @@ _HOLDER: ContextVar[_SQLiteWriteHolder | None] = ContextVar("authnz_sqlite_write
 
 def _pool_transaction_caller() -> str:
     """``module:line function`` of the code that entered ``DatabasePool.transaction()``, for a log line."""
-    frame = sys._getframe(1)
+    frame: FrameType | None = sys._getframe(1)
     while frame is not None and frame.f_code.co_qualname != "DatabasePool.transaction":
         frame = frame.f_back
     while frame is not None and frame.f_globals.get("__name__") in (__name__, "contextlib"):
@@ -177,9 +176,12 @@ SQLITE_REQUIRED_API_KEYS_COLUMNS = frozenset(
 )
 
 
-async def await_cancellation_safe_cleanup(awaitable: Any) -> Any:
+_CleanupResult = TypeVar("_CleanupResult")
+
+
+async def await_cancellation_safe_cleanup(awaitable: Awaitable[_CleanupResult]) -> _CleanupResult:
     """Finish one cleanup task before propagating its first cancellation."""
-    async def _capture_cleanup_outcome() -> tuple[bool, Any]:
+    async def _capture_cleanup_outcome() -> tuple[Literal[True], _CleanupResult] | tuple[Literal[False], BaseException]:
         try:
             return True, await awaitable
         except BaseException as exc:  # noqa: BLE001 - return failure for safe consumption
@@ -195,19 +197,15 @@ async def await_cancellation_safe_cleanup(awaitable: Any) -> Any:
             if first_cancellation is None:
                 first_cancellation = exc
 
-    succeeded, result = cleanup_task.result()
-    if not succeeded:
-        cleanup_failure = result
-        result = None
-        if isinstance(cleanup_failure, asyncio.CancelledError):
-            if first_cancellation is None:
-                first_cancellation = cleanup_failure
-        elif first_cancellation is None:
-            raise cleanup_failure
-
+    outcome = cleanup_task.result()
     if first_cancellation is not None:
         raise first_cancellation from None
-    return result
+    if not outcome[0]:
+        failure = outcome[1]
+        if isinstance(failure, asyncio.CancelledError):
+            raise failure from None
+        raise failure
+    return outcome[1]
 
 
 def _has_postgres_concurrency_sqlstate(exc: BaseException) -> bool:
@@ -433,7 +431,7 @@ def _apply_single_user_fallback(url: str, auth_mode: str | None = None) -> str:
     try:
         if auth_mode is None:
             # Local import form retained for defensive use in non-pooled contexts.
-            from tldw_Server_API.app.core.AuthNZ.settings import (  # type: ignore
+            from tldw_Server_API.app.core.AuthNZ.settings import (
                 get_settings as _get_settings,
             )
 
@@ -977,6 +975,8 @@ class DatabasePool:
 
     def __init__(self, settings: Settings | None = None):
         """Initialize database pool manager"""
+        from tldw_Server_API.app.core.AuthNZ.data_subject_request_schema import DataSubjectRequestSchema
+
         self.settings = settings or get_settings()
         self.pool: asyncpg.Pool | None = None
         self._openai_credential_lock_pool: asyncpg.Pool | None = None
@@ -1222,6 +1222,8 @@ class DatabasePool:
 
     async def _create_postgresql_schema(self):
         """Create PostgreSQL schema if it doesn't exist"""
+        from tldw_Server_API.app.core.AuthNZ.workspace_integration_schema import ensure_workspace_integration_schema
+
         schema_file = Path(__file__).parent.parent.parent.parent / "Databases" / "Postgres" / "Schema" / "postgresql_users.sql"
 
         schema_available = schema_file.exists()
@@ -1302,6 +1304,8 @@ class DatabasePool:
 
     async def _create_sqlite_schema(self):
         """Create SQLite schema if it doesn't exist"""
+        from tldw_Server_API.app.core.AuthNZ.workspace_integration_schema import ensure_workspace_integration_schema
+
         schema_file = Path(__file__).parent.parent.parent.parent / "Databases" / "SQLite" / "Schema" / "sqlite_users.sql"
 
         schema_available = schema_file.exists()
@@ -1432,7 +1436,7 @@ class DatabasePool:
                     primary_failure = exc
                     failure_operation = "transaction_enter"
 
-            if transaction_entered:
+            if transaction_entered and transaction_context is not None:
                 try:
                     yield conn
                 except BaseException as exc:  # noqa: BLE001 - preserve body control flow
@@ -1616,7 +1620,7 @@ class DatabasePool:
                             operation="close",
                             error_type=type(cleanup_exc).__name__,
                         ).error("SQLite transaction cleanup failed")
-            if token is not None:
+            if token is not None and holder is not None:
                 holder.live = False
                 _HOLDER.reset(token)
 
@@ -1928,6 +1932,8 @@ class DatabasePool:
 
     async def close(self):
         """Close database connections"""
+        from tldw_Server_API.app.core.AuthNZ.data_subject_request_schema import DataSubjectRequestSchema
+
         async with self._lock:
             cancelled = await self._close_postgres_pools()
             if self._sqlite_memory_anchor is not None:

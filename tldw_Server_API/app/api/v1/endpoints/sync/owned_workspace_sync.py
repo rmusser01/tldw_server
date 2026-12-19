@@ -2,15 +2,13 @@
 
 import base64
 from contextlib import contextmanager
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, require_expected_user_if_present
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.endpoints.personal_collections import _Ancestry
-from tldw_Server_API.app.api.v1.endpoints.reading_bookmark_sync import _ContentScan, _Enable, _Write
 from tldw_Server_API.app.core.Collections import reading_bookmark_exchange as bindings
 from tldw_Server_API.app.core.DB_Management import (
     owned_workspace_exchange,
@@ -21,6 +19,9 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.Sync_Contracts.chat_files import MAX_FILES
 from tldw_Server_API.app.core.Sync_Contracts.research_chat import CHUNK_BYTES
 from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import CHUNK_BYTES as STUDIO_CHUNK_BYTES
+
+from .personal_collections import _Ancestry
+from .reading_bookmark_sync import _ContentScan, _Enable, _Write
 
 Database = Annotated[CharactersRAGDB, Depends(get_chacha_db_for_user)]
 ScopeId = Annotated[str, Query(min_length=1, max_length=255)]
@@ -180,8 +181,13 @@ def _install(
             )
 
     if details or files:
-        upload_request = _UploadStudioFile if files else _UploadResearchFile
-        download_request = _DownloadStudioFile if files else _DownloadResearchFile
+        # FastAPI binds the exact schema selected for this router at registration.
+        if TYPE_CHECKING:
+            upload_request = _UploadStudioFile | _UploadResearchFile
+            download_request = _DownloadStudioFile | _DownloadResearchFile
+        else:
+            upload_request = _UploadStudioFile if files else _UploadResearchFile
+            download_request = _DownloadStudioFile if files else _DownloadResearchFile
         resource = "research_studio_file" if files else "research_chat_file"
 
         @router.post("/upload", name=f"upload_{resource}")

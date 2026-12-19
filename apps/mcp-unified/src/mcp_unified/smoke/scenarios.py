@@ -1005,10 +1005,12 @@ def _lsp_step_detail(tool_name: str, structured: dict[str, object]) -> dict[str,
     detail: dict[str, object] = {"tool": tool_name}
     if isinstance(structured.get("status"), str):
         detail["status"] = structured["status"]
-    if isinstance(structured.get("diagnostics"), list):
-        detail["diagnostic_count"] = len(structured["diagnostics"])
-    if isinstance(structured.get("symbols"), list):
-        detail["symbol_count"] = len(structured["symbols"])
+    diagnostics = structured.get("diagnostics")
+    if isinstance(diagnostics, list):
+        detail["diagnostic_count"] = len(diagnostics)
+    symbols = structured.get("symbols")
+    if isinstance(symbols, list):
+        detail["symbol_count"] = len(symbols)
     capabilities = structured.get("capabilities")
     if isinstance(capabilities, dict):
         available = capabilities.get("available")

@@ -16,6 +16,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+from tldw_Server_API.app.core.config_sections.database import file_storage_path_env
 from tldw_Server_API.app.core.DB_Management.media_db.constants import (
     MEDIA_DB_FILENAME,
 )
@@ -391,6 +392,18 @@ def normalize_output_storage_filename(
 
 class DatabasePaths:
     """Centralized database path management."""
+
+    @staticmethod
+    def resolve_file_storage_root() -> Path:
+        """Use the same live filesystem root for original storage and native catalog reads."""
+        from tldw_Server_API.app.core.config import settings as current_settings
+
+        storage_type = getattr(current_settings, "storage_backend", "filesystem")
+        if storage_type != "filesystem":
+            raise ValueError(f"Unknown storage backend: {storage_type}")
+        configured = file_storage_path_env() or getattr(current_settings, "file_storage_path", None)
+        root = Path(configured) if configured else DatabasePaths.get_user_db_base_dir() / "user_files"
+        return root.expanduser().resolve()
 
     # Database file names
     MEDIA_DB_NAME = MEDIA_DB_FILENAME

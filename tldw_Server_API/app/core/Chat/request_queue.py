@@ -1329,12 +1329,17 @@ def get_request_queue() -> Optional[RateLimitedQueue]:
     return _request_queue
 
 
+def _set_request_queue_locked(value: Optional[RateLimitedQueue]) -> None:
+    """Publish the startup owner while the caller holds the initialization lock."""
+    global _request_queue
+    _request_queue = value
+
+
 async def release_request_queue(queue: RateLimitedQueue, previous: Optional[RateLimitedQueue]) -> None:
     """Roll back one startup replacement without displacing a later queue."""
-    global _request_queue
     with _request_queue_lock:
         if _request_queue is queue:
-            _request_queue = previous
+            _set_request_queue_locked(previous)
     await queue.stop()
 
 
@@ -1356,7 +1361,6 @@ def initialize_request_queue(
     Returns:
         The initialized queue
     """
-    global _request_queue
     queue = RateLimitedQueue(
         max_queue_size=max_queue_size,
         max_concurrent=max_concurrent,
@@ -1364,5 +1368,5 @@ def initialize_request_queue(
         per_client_rate_limit=per_client_rate_limit
     )
     with _request_queue_lock:
-        _request_queue = queue
+        _set_request_queue_locked(queue)
     return queue

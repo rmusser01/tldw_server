@@ -77,7 +77,11 @@ export function assembleDriftReport({ analyses, exceptions, coverage, provenance
   }
 }
 
-const safeText = value => String(value).replace(/[\r\n]/g, " ").replace(/`/g, "'").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\|/g, "\\|")
+const summaryEscapes = {
+  "\r": " ", "\n": " ", "\\": "&#92;", "|": "&#124;", "`": "&#96;",
+  "&": "&amp;", "<": "&lt;", ">": "&gt;"
+}
+const safeText = value => String(value).replace(/[\r\n\\|`&<>]/g, char => summaryEscapes[char])
 
 /** Keep the displayed inventory bounded while retaining every finding in JSON. */
 export function formatDriftSummary(report, { limit = 25, reportPath }) {

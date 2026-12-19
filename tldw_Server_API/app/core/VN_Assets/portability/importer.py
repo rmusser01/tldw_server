@@ -8,6 +8,7 @@ import json
 import zipfile
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timezone
+from functools import partial
 from inspect import isawaitable
 from pathlib import Path
 from typing import Any
@@ -223,18 +224,19 @@ class VNPackImporter:
     ) -> tuple[int, dict[str, Any], dict[str, Any]]:
         """Commit the journal and hidden local rows before writing asset files."""
         checkpoint = self._resume_checkpoint(journal)
-        plan_args = {
-            "archive_data": archive_data,
-            "accepted_plan": _preview_update_existing_plan(preview),
-            "target_pack_id": target_pack_id,
-            "target_character_id": target_character_id,
-            "conflict_decisions": conflict_decisions,
-        }
+        validate_update = partial(
+            self._validated_update_candidate,
+            archive_data=archive_data,
+            accepted_plan=_preview_update_existing_plan(preview),
+            target_pack_id=target_pack_id,
+            target_character_id=target_character_id,
+            conflict_decisions=conflict_decisions,
+        )
         updating = journal["target_mode"] == "update_existing"
         items = archive_data["items"]
         if checkpoint is None:
             if updating:
-                candidate = self._validated_update_candidate(**plan_args)
+                candidate = validate_update()
                 added = {int(entry["source_item_id"]) for entry in candidate["added_items"]}
                 await self._preflight_quota([item for item in items if int(item["source_item_id"]) in added])
             else:
@@ -250,7 +252,7 @@ class VNPackImporter:
                 if updating:
                     if pack_id != target_pack_id:
                         raise ValueError("import_target_changed")
-                    self._validated_update_candidate(**plan_args)
+                    validate_update()
                 return pack_id, json.loads(current["id_maps_json"]), checkpoint
 
             id_maps: dict[str, Any] = {"packs": {}, "slots": {}, "items": {}, "characters": {}}
@@ -263,7 +265,7 @@ class VNPackImporter:
                 "asset_formats": {},
             }
             if updating:
-                candidate = self._validated_update_candidate(**plan_args)
+                candidate = validate_update()
                 pack_id = int(candidate["target_pack_id"])
                 if pack_id in self.repo.import_staging_ids(pack_id=pack_id)["targets"]:
                     raise ValueError("import_target_busy")
@@ -699,7 +701,7 @@ class VNPackImporter:
         target_pack_id: int | None,
         target_character_id: int | None,
         conflict_decisions: Mapping[str, Any],
-    ) -> dict[str, Any]:
+    ) -> Mapping[str, Any]:
         if target_pack_id is None:
             raise ValueError("target_pack_required")
         target_pack = self._require_owned_pack(int(target_pack_id))

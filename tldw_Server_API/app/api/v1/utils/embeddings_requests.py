@@ -187,6 +187,11 @@ async def _orchestrator_depth_and_age(client: aioredis.Redis) -> tuple[int, floa
             items = await client.xrange(q, "-", "+", count=1)
             if items:
                 first_id = items[0][0]
+                if isinstance(first_id, bytes):
+                    first_id = first_id.decode("ascii")
+                if first_id is None:
+                    ages.append(0.0)
+                    continue
                 ts_ms = float(first_id.split("-", 1)[0])
                 ages.append(max(0.0, now - (ts_ms / 1000.0)))
             else:
@@ -256,11 +261,7 @@ def _should_enforce_tenant_rps(request: Request) -> bool:
 
     # Principal-first: if we can see an explicit single-user principal, do not
     # enforce tenant quotas even under multi-user profiles.
-    if principal is not None and is_single_user_principal(principal):  # noqa: SIM103
-        return False
-
-    # Multi-tenant runtime: enforce quotas when a positive RPS is configured.
-    return True
+    return principal is None or not is_single_user_principal(principal)
 
 
 async def _check_backpressure_and_quotas(request: Request, user: User) -> HTTPException | None:
@@ -316,7 +317,7 @@ async def _check_backpressure_and_quotas(request: Request, user: User) -> HTTPEx
                         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
                             pass
             finally:
-                with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
+                with suppress(*_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
                     if client2 is not None:
                         await _redis_factory.ensure_async_client_closed(client2)
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
@@ -338,7 +339,8 @@ async def _check_backpressure_and_quotas(request: Request, user: User) -> HTTPEx
 
 
 async def _get_redis_client() -> aioredis.Redis:
-    return await create_async_redis_client(context="embeddings_api")
+    client: aioredis.Redis = await create_async_redis_client(context="embeddings_api")
+    return client
 
 
 def _build_user_metadata(user: User | None) -> dict[str, Any] | None:
@@ -576,6 +578,7 @@ def _format_embedding_result_data(
             fmt,
             embeddings_from_adapter=embeddings_from_adapter,
         )
+        processed_value: str | list[float]
         if fmt == "base64":
             processed_value = base64.b64encode(arr.tobytes()).decode("utf-8")
         else:
@@ -831,7 +834,7 @@ async def _build_orchestrator_snapshot(client: aioredis.Redis, now_ts: float | N
             dlq_depths[dq] = await client.xlen(dq)
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
             dlq_depths[dq] = 0
-        with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
+        with suppress(*_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
             embedding_queue_age_current_seconds.labels(queue_name=q).set(float(ages.get(q, 0.0)))
 
     # stage counters (aggregate from worker snapshots)

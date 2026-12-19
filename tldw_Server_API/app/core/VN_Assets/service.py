@@ -1009,7 +1009,7 @@ class VNAssetPackService:
                 variant_count=variant_count,
             )
             self._pin_depth_parents(pack_id, slots, recipe, depth_parent_id)
-            recipes = [
+            recipes: list[Mapping[str, Any]] = [
                 {
                     "slot_id": int(entry["slot_id"]),
                     "variant_index": index,

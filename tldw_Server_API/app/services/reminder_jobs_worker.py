@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sqlite3
+from typing import TypedDict
 
 from loguru import logger
 
@@ -37,6 +38,12 @@ _REMINDER_WORKER_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
 )
 
 
+class _ReminderLease(TypedDict):
+    worker_id: str
+    lease_id: str
+    completion_token: str
+
+
 def reminder_jobs_queue() -> str:
     queue = (os.getenv("REMINDER_JOBS_QUEUE") or "default").strip()
     return queue or "default"
@@ -68,7 +75,7 @@ async def run_reminder_jobs_worker(stop_event: asyncio.Event | None = None) -> N
 
             lease_id = str(job.get("lease_id"))
             job_id = int(job["id"])
-            lease = {"worker_id": worker_id, "lease_id": lease_id, "completion_token": lease_id}
+            lease: _ReminderLease = {"worker_id": worker_id, "lease_id": lease_id, "completion_token": lease_id}
             if str(job.get("job_type") or "").lower() != REMINDER_JOB_TYPE:
                 jm.fail_job(job_id, error="unsupported reminder job_type", retryable=False, **lease)
                 continue

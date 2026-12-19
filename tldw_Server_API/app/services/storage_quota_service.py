@@ -1473,7 +1473,7 @@ class StorageQuotaService:
 
         user_id = file_record.get("user_id")
         source_ref = file_record.get("source_ref")
-        if is_vn_item_source_ref(file_record.get("source_feature"), source_ref):
+        if source_ref is not None and is_vn_item_source_ref(file_record.get("source_feature") or "", source_ref):
             try:
                 async with files_repo.vn_item_transaction(user_id=user_id, source_ref=source_ref) as bound_repo:
                     current = await self._locked_generated_file_records(bound_repo, [file_record])
