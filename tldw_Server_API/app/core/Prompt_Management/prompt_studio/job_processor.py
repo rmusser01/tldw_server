@@ -30,6 +30,10 @@ from .test_case_manager import TestCaseManager
 ########################################################################################################################
 # Job Processor
 
+class _StaleEvaluationJob(ValueError):
+    """The queued selection does not identify the saved evaluation."""
+
+
 class JobProcessor:
     """Processes different types of Prompt Studio jobs."""
 
@@ -218,6 +222,8 @@ class JobProcessor:
             optimization.get("test_case_ids"),
             label="test case",
         )
+        if "project_id" in payload and self._positive_id(payload["project_id"], label="queued project") != project_id:
+            raise ValueError("Queued project does not match the persisted optimization project")
         if "initial_prompt_id" in payload:
             queued_prompt_id = self._positive_id(
                 payload.get("initial_prompt_id"),
@@ -436,20 +442,49 @@ class JobProcessor:
         Returns:
             Evaluation results
         """
+        # A malformed queue entry cannot establish which evaluation to update.
+        queued_project = (
+            self._positive_id(payload["project_id"], label="queued project") if "project_id" in payload else None
+        )
+        queued_prompt = (
+            self._positive_id(payload["prompt_id"], label="queued prompt")
+            if payload.get("prompt_id") is not None else None
+        )
+        queued_cases = (
+            self._positive_id_list(payload["test_case_ids"], label="queued test case")
+            if "test_case_ids" in payload else None
+        )
+        queued_models = (
+            self._model_config_list(payload["model_configs"], label="queued model config")
+            if "model_configs" in payload else None
+        )
         try:
             evaluation_id = entity_id
-            prompt_id = payload.get("prompt_id")
-            test_case_ids = payload.get("test_case_ids", [])
-            model_configs = payload.get("model_configs", [])
             req_id = payload.get("request_id") or new_request_id()
             with log_context(
                 ps_component="job_processor",
                 ps_job_kind="evaluation",
                 request_id=req_id,
                 evaluation_id=evaluation_id,
-                prompt_id=prompt_id,
+                prompt_id=queued_prompt,
                 job_id=payload.get("job_id"),
             ):
+                evaluation = self.db.get_evaluation(evaluation_id)
+                if not evaluation:
+                    raise _StaleEvaluationJob(f"Evaluation {evaluation_id} not found")
+                project_id = self._positive_id(evaluation.get("project_id"), label="project")
+                if queued_project is not None and queued_project != project_id:
+                    raise _StaleEvaluationJob("Queued project does not match the persisted evaluation project")
+                prompt_id = self._positive_id(evaluation.get("prompt_id"), label="prompt")
+                if queued_prompt is not None and queued_prompt != prompt_id:
+                    raise _StaleEvaluationJob("Queued prompt does not match the persisted evaluation prompt")
+                test_case_ids = self._positive_id_list(evaluation.get("test_case_ids"), label="test case")
+                if queued_cases is not None and queued_cases != test_case_ids:
+                    raise _StaleEvaluationJob("Queued test case snapshot does not match the persisted evaluation")
+                model_configs = self._model_config_list(evaluation.get("model_configs"), label="model config")
+                if queued_models is not None and queued_models != model_configs:
+                    raise _StaleEvaluationJob("Queued model config snapshot does not match the persisted evaluation")
+
                 logger.info(
                     "PS evaluation.start evaluation_id={} prompt_id={} test_cases={} models={}",
                     evaluation_id,
@@ -457,58 +492,6 @@ class JobProcessor:
                     len(test_case_ids),
                     len(model_configs),
                 )
-
-                evaluation = self.db.get_evaluation(evaluation_id)
-                if not evaluation:
-                    raise ValueError(f"Evaluation {evaluation_id} not found")
-                project_id = self._positive_id(
-                    evaluation.get("project_id"),
-                    label="project",
-                )
-                persisted_prompt_id = self._positive_id(
-                    evaluation.get("prompt_id"),
-                    label="prompt",
-                )
-                if prompt_id is not None and self._positive_id(
-                    prompt_id,
-                    label="queued prompt",
-                ) != persisted_prompt_id:
-                    raise ValueError(
-                        "Queued prompt does not match the persisted evaluation prompt"
-                    )
-                prompt_id = persisted_prompt_id
-                persisted_test_case_ids = self._positive_id_list(
-                    evaluation.get("test_case_ids"),
-                    label="test case",
-                )
-                if "test_case_ids" in payload:
-                    queued_test_case_ids = self._positive_id_list(
-                        payload.get("test_case_ids"),
-                        label="queued test case",
-                    )
-                    if queued_test_case_ids != persisted_test_case_ids:
-                        raise ValueError(
-                            "Queued test case snapshot does not match the "
-                            "persisted evaluation"
-                        )
-                test_case_ids = persisted_test_case_ids
-
-                persisted_model_configs = self._model_config_list(
-                    evaluation.get("model_configs"),
-                    label="model config",
-                )
-                if "model_configs" in payload:
-                    queued_model_configs = self._model_config_list(
-                        payload.get("model_configs"),
-                        label="queued model config",
-                    )
-                    if queued_model_configs != persisted_model_configs:
-                        raise ValueError(
-                            "Queued model config snapshot does not match the "
-                            "persisted evaluation"
-                        )
-                model_configs = persisted_model_configs
-
                 self._require_prompt_in_project(prompt_id, project_id)
                 for test_case_id in test_case_ids:
                     self._require_test_case_in_project(test_case_id, project_id)
@@ -572,6 +555,9 @@ class JobProcessor:
                 )
                 return result
 
+        except _StaleEvaluationJob:
+            # The queue entry failed, but the saved evaluation may still be valid.
+            raise
         except Exception as e:
             logger.error(
                 "PS evaluation.error evaluation_id={} error={}",
@@ -602,7 +588,7 @@ class JobProcessor:
         import uuid
 
         # Simulate execution delay
-        await asyncio.sleep(random.uniform(0.5, 1.5))
+        await asyncio.sleep(random.uniform(0.5, 1.5))  # nosec B311 - simulated latency
 
         # Resolve both persisted resources before creating a dependent run.
         test_case = self.test_manager.get_test_case(test_case_id)
@@ -616,7 +602,7 @@ class JobProcessor:
 
         # Simulate test run result
         test_run = {
-            "id": random.randint(1000, 9999),
+            "id": random.randint(1000, 9999),  # nosec B311 - simulated run number
             "uuid": str(uuid.uuid4()),
             "prompt_id": prompt_id,
             "test_case_id": test_case_id,
@@ -627,12 +613,12 @@ class JobProcessor:
             },
             "expected_outputs": test_case.get("expected_outputs"),
             "scores": {
-                "accuracy": random.uniform(0.7, 1.0),
-                "relevance": random.uniform(0.6, 1.0)
+                "accuracy": random.uniform(0.7, 1.0),  # nosec B311 - simulated accuracy
+                "relevance": random.uniform(0.6, 1.0)  # nosec B311 - simulated relevance
             },
-            "execution_time_ms": random.randint(100, 2000),
-            "tokens_used": random.randint(50, 500),
-            "cost_estimate": random.uniform(0.001, 0.01)
+            "execution_time_ms": random.randint(100, 2000),  # nosec B311 - simulated duration
+            "tokens_used": random.randint(50, 500),  # nosec B311 - simulated token count
+            "cost_estimate": random.uniform(0.001, 0.01)  # nosec B311 - simulated cost
         }
 
         # Store test run in database

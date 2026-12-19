@@ -7,6 +7,11 @@ from typing import Any
 
 from fastapi import HTTPException, status
 
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.execution_selection import (
+    ProjectSelectionError,
+    project_cases,
+)
+
 
 def authoritative_prompt_project(
     db: Any,
@@ -48,31 +53,8 @@ def require_test_cases_in_project(
 ) -> list[int]:
     """Require every requested live test case to belong to ``project_id``."""
 
-    identifiers = list(dict.fromkeys(int(item) for item in test_case_ids))
-    if not identifiers:
-        return []
-
-    get_many = getattr(db, "get_test_cases_by_ids", None)
-    rows = get_many(identifiers) if callable(get_many) else []
-    rows_by_id: dict[int, dict[str, Any]] = {}
-    for row in rows or []:
-        try:
-            rows_by_id[int(row["id"])] = row
-        except (KeyError, TypeError, ValueError):
-            continue
-
-    get_one = getattr(db, "get_test_case", None)
-    for identifier in identifiers:
-        row = rows_by_id.get(identifier)
-        if (row is None or row.get("project_id") is None) and callable(get_one):
-            row = get_one(identifier)
-        try:
-            row_project_id = int(row["project_id"])
-        except (KeyError, TypeError, ValueError):
-            row_project_id = -1
-        if not row or row.get("deleted") or row_project_id != int(project_id):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="One or more test cases were not found in the prompt project",
-            )
-    return identifiers
+    try:
+        cases = project_cases(db, test_case_ids, project_id)
+    except ProjectSelectionError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+    return [int(case["id"]) for case in cases]

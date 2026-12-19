@@ -22,7 +22,6 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
-from pydantic import PositiveInt, TypeAdapter, ValidationError
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import require_expected_user
 from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
@@ -31,11 +30,6 @@ from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     require_project_access,
     require_project_write_access,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
-from tldw_Server_API.app.api.v1.utils.prompt_studio_resource_binding import (
-    authoritative_prompt_project,
-    require_test_cases_in_project,
-)
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_schemas import (
     EvaluationConfig,
     EvaluationCreate,
@@ -43,6 +37,11 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_schemas import (
     EvaluationResponse,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.utils.prompt_studio_resource_binding import (
+    authoritative_prompt_project,
+    require_test_cases_in_project,
+)
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Chat.streaming_utils import sanitized_provider_stream_exception
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError, PromptStudioDatabase
@@ -50,6 +49,7 @@ from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError, raise_det
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.execution_selection import stored_case_ids
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
     record_byok_missing_credentials,
@@ -65,15 +65,15 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
 
 router = APIRouter(prefix="/api/v1/prompt-studio", tags=["prompt-studio"])
 
-from tldw_Server_API.app.core.Logging.log_context import (
-    log_context,
-)
 import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
 import tldw_Server_API.app.core.Logging.log_context as _log_context
 import tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager as _evaluation_manager
 import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
 import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 import tldw_Server_API.app.core.testing as _testing
+from tldw_Server_API.app.core.Logging.log_context import (
+    log_context,
+)
 
 _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -449,17 +449,6 @@ _CONFIG_NUMBERS = {
     "timeout_seconds", "retry_count", "parallel_requests",
 }
 _PUBLIC_CONFIG_FIELDS = _CONFIG_NAMES | _CONFIG_NUMBERS
-_CASE_IDS = TypeAdapter(list[PositiveInt])
-
-
-def _stored_case_ids(value: Any) -> list[int] | None:
-    """Keep legacy numeric IDs, without treating a scalar or a boolean as a case."""
-    if not isinstance(value, list) or any(isinstance(case_id, bool) for case_id in value):
-        return None
-    try:
-        return _CASE_IDS.validate_python(value)
-    except ValidationError:
-        return None
 
 
 def _public_evaluation_response(record: dict[str, Any], *, project_id: int | None = None) -> dict[str, Any]:
@@ -517,7 +506,7 @@ def _public_evaluation_response(record: dict[str, Any], *, project_id: int | Non
         "metrics": metrics_obj,
         "config": public_configs[0] if public_configs else {},
         "model_configs": public_configs,
-        "test_case_ids": _stored_case_ids(record.get("test_case_ids")),
+        "test_case_ids": stored_case_ids(record.get("test_case_ids")),
         "test_run_ids": record.get("test_run_ids"),
         "aggregate_metrics": metrics_obj if agg is not None else None,
         "error_message": record.get("error_message"),
@@ -849,7 +838,7 @@ async def run_evaluation_async(
 
             prompt_id = record.get("prompt_id")
             # The repository decodes SQLite JSON text once; psycopg returns native JSONB.
-            test_case_ids = _stored_case_ids(record.get("test_case_ids"))
+            test_case_ids = stored_case_ids(record.get("test_case_ids"))
             configs = record.get("model_configs")
             if isinstance(configs, dict):
                 configs = [configs]

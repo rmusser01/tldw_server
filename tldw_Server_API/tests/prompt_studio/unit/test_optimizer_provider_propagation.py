@@ -34,6 +34,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.types_common impor
     MetricType,
 )
 from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
+from tldw_Server_API.tests.prompt_studio.db_stub_contract import OptimizationSelectionStub
 
 pytestmark = pytest.mark.unit
 
@@ -55,7 +56,7 @@ class _BoundaryDb:
     client_id = "optimizer-provider-boundary"
 
 
-class _EngineDb:
+class _EngineDb(OptimizationSelectionStub):
     client_id = "optimizer-propagation"
 
     def __init__(self, strategy: str) -> None:
