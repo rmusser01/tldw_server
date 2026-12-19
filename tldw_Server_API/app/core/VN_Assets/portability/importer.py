@@ -338,6 +338,8 @@ class VNPackImporter:
         pack = self.repo.get_pack(pack_id)
         if pack is None or bool(pack["deleted"]) or int(pack["owner_user_id"]) != self.owner_user_id:
             raise ValueError("target_pack_not_found")
+        if pack.get("cast_json"):
+            raise ValueError("vn_cast_requires_v2_archive")
         return pack
 
     def _require_processing_import(self, import_id: int) -> dict[str, Any]:
