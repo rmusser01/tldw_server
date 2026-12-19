@@ -5964,6 +5964,29 @@ class WorkspaceStore:
         """Fetch a workspace artifact by id."""
         return self._get_workspace_artifact(workspace_id, artifact_id, include_deleted=include_deleted)
 
+    def get_workspace_artifact_provenance(
+        self, workspace_id: str, artifact_ids: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        """Read identity and version for nominated artifacts without loading content or history."""
+        unique_ids = list(dict.fromkeys(artifact_ids))
+        found: dict[str, dict[str, Any]] = {}
+        for offset in range(0, len(unique_ids), 500):
+            chunk = unique_ids[offset : offset + 500]
+            placeholders = ", ".join("?" for _ in chunk)
+            cursor = self._ctx.execute_query(
+                "SELECT id, version, owner_scope, owner_id, project_id, task_id, producer_metadata_json "
+                f"FROM workspace_artifacts WHERE workspace_id = ? AND id IN ({placeholders})",  # nosec B608 - only placeholders are generated. IDs are bound.
+                (workspace_id, *chunk),
+                read_only=True,
+            )
+            for row in cursor.fetchall():
+                item = dict(row)
+                item["producer_metadata"] = self._load_workspace_artifact_json(
+                    item["producer_metadata_json"], {}, field_name="producer_metadata_json"
+                )
+                found[item["id"]] = item
+        return found
+
     def list_workspace_artifacts(self, workspace_id: str) -> list[dict[str, Any]]:
         """List all artifacts for a workspace."""
         cursor = self._ctx.execute_query(
@@ -6121,8 +6144,9 @@ class WorkspaceStore:
         *,
         expected_version: int,
         record_studio_history: bool = True,
+        expected_producer_metadata_json: str | None = None,
     ) -> dict[str, Any]:
-        """Update a workspace artifact with optimistic locking. Sync installs the selected history separately."""
+        """Update a version, optionally guarding against a delete and recreate by a different producer."""
         from .. import research_studio_history
 
         existing = self._get_workspace_artifact(workspace_id, artifact_id)
@@ -6194,6 +6218,10 @@ class WorkspaceStore:
                 params.append(dumped)
         query = f"UPDATE workspace_artifacts SET {', '.join(set_clauses)} WHERE workspace_id = ? AND id = ? AND version = ?"  # nosec B608
         params.extend([workspace_id, artifact_id, expected_version])
+        if expected_producer_metadata_json is not None:
+            # A replacement can have the same ID and version 1 as the original.
+            query += " AND producer_metadata_json = ?"
+            params.append(expected_producer_metadata_json)
         with self._ctx.transaction() as conn:
             prior = None
             if record_studio_history:

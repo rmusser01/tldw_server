@@ -22,7 +22,8 @@ from tldw_Server_API.app.core.Agent_Orchestration.models import (
     AgentTask,
     TaskStatus,
 )
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.backends.base import UniqueConstraintError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import (
     CANONICAL_WORKSPACE_ID_METADATA_KEY,
 )
@@ -89,19 +90,30 @@ def promote_acp_completion_artifacts(
         return ACPArtifactPromotionResult(errors=[{"artifact_id": "all", "reason": "too_many_artifacts"}])
 
     decision = _promotion_decision(final_status, review_decision)
+    identified = [
+        (_artifact_identifier(raw, task=task, run=run, index=index), raw)
+        for index, raw in enumerate(completion_signal.artifacts)
+    ]
+    if decision != "accepted":
+        result.skipped.extend({"artifact_id": key, "reason": decision} for key, _ in identified)
+        return result
+
+    # Batch the lookup but report validation errors and write results in signal order.
+    candidate_ids = [key for key, raw in identified if isinstance(raw, Mapping) and _is_promotable_artifact(raw)]
     target_workspace_id = _target_workspace_id(workspace)
+    workspace_error = None
     existing_by_id: dict[str, dict[str, Any]] = {}
-    if target_workspace_id and note_db.workspace_store.get_workspace(target_workspace_id):
-        existing_by_id = {
-            str(item["id"]): item for item in note_db.workspace_store.list_workspace_artifacts(target_workspace_id) if item.get("id")
-        }
+    if candidate_ids:
+        if not target_workspace_id:
+            workspace_error = "missing_workspace"
+        elif note_db.workspace_store.get_workspace(target_workspace_id) is None:
+            workspace_error = "workspace_not_found"
+        else:
+            existing_by_id = note_db.workspace_store.get_workspace_artifact_provenance(
+                target_workspace_id, candidate_ids
+            )
 
-    for index, raw_artifact in enumerate(completion_signal.artifacts):
-        artifact_id = _artifact_identifier(raw_artifact, task=task, run=run, index=index)
-        if decision != "accepted":
-            result.skipped.append({"artifact_id": artifact_id, "reason": decision})
-            continue
-
+    for artifact_id, raw_artifact in identified:
         if not isinstance(raw_artifact, Mapping):
             _record_error(result, artifact_id, "malformed_artifact")
             continue
@@ -116,7 +128,7 @@ def promote_acp_completion_artifacts(
             result.skipped.append({"artifact_id": artifact_id, "reason": "not_promotable"})
             continue
 
-        error_reason = _validate_artifact_payload(artifact, target_workspace_id, note_db)
+        error_reason = workspace_error or _validate_artifact_payload(artifact)
         if error_reason:
             _record_error(result, artifact_id, error_reason)
             continue
@@ -137,11 +149,15 @@ def promote_acp_completion_artifacts(
 
             existing = existing_by_id.get(artifact_id)
             if existing:
+                if not _same_producer(existing, payload):
+                    _record_error(result, artifact_id, "artifact_id_collision")
+                    continue
                 updated = note_db.workspace_store.update_workspace_artifact(
                     str(target_workspace_id),
                     artifact_id,
                     _update_payload(payload),
-                    expected_version=int(existing.get("version") or 1),
+                    expected_version=int(existing["version"]),
+                    expected_producer_metadata_json=existing["producer_metadata_json"],
                 )
                 existing_by_id[artifact_id] = updated
                 result.updated_artifact_ids.append(artifact_id)
@@ -149,6 +165,20 @@ def promote_acp_completion_artifacts(
                 created = note_db.workspace_store.add_workspace_artifact(str(target_workspace_id), payload)
                 existing_by_id[artifact_id] = created
                 result.created_artifact_ids.append(artifact_id)
+        except (ConflictError, UniqueConstraintError, sqlite3.IntegrityError) as exc:
+            if isinstance(exc, sqlite3.IntegrityError) and getattr(exc, "sqlite_errorcode", None) not in (
+                sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY,
+                sqlite3.SQLITE_CONSTRAINT_UNIQUE,
+            ):
+                logger.exception("ACP artifact promotion failed for artifact {}", artifact_id)
+                _record_error(result, artifact_id, "promotion_failed")
+                continue
+            # A concurrent create or replacement may have claimed this ID after the batch read.
+            current = note_db.workspace_store.get_workspace_artifact_provenance(
+                str(target_workspace_id), [artifact_id]
+            ).get(artifact_id)
+            reason = "artifact_id_collision" if current and not _same_producer(current, payload) else "version_conflict"
+            _record_error(result, artifact_id, reason)
         except (RuntimeError, TypeError, ValueError, sqlite3.Error):
             logger.exception("ACP artifact promotion failed for artifact {}", artifact_id)
             _record_error(result, artifact_id, "promotion_failed")
@@ -156,9 +186,28 @@ def promote_acp_completion_artifacts(
     return result
 
 
+def _same_producer(existing: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
+    """A task can publish later runs, but a local ID alone cannot claim an existing artifact."""
+    if any(existing.get(key) != payload[key] for key in ("owner_scope", "owner_id", "project_id", "task_id")):
+        return False
+    producer = existing.get("producer_metadata")
+    expected = payload["producer_metadata"]
+    return isinstance(producer, Mapping) and all(
+        producer.get(key) == expected[key]
+        for key in (
+            "producer_type",
+            "producer_id",
+            "task_id",
+            "project_id",
+            "acp_workspace_id",
+            "canonical_workspace_id",
+        )
+    )
+
+
 def _record_error(result: ACPArtifactPromotionResult, artifact_id: str, reason: str) -> None:
     logger.warning(
-        "ACP artifact promotion skipped malformed artifact {}: {}",
+        "ACP artifact promotion skipped artifact {}: {}",
         artifact_id,
         reason,
     )
@@ -220,18 +269,10 @@ def _is_promotable_artifact(artifact: Mapping[str, Any]) -> bool:
     return _artifact_type(artifact) in _PROMOTABLE_ARTIFACT_TYPES
 
 
-def _validate_artifact_payload(
-    artifact: Any,
-    target_workspace_id: str | None,
-    note_db: CharactersRAGDB,
-) -> str | None:
-    """Validate a candidate artifact payload before promotion."""
+def _validate_artifact_payload(artifact: Any) -> str | None:
+    """Validate candidate fields independently of the shared workspace lookup."""
     if not isinstance(artifact, Mapping):
         return "invalid_artifact_format"
-    if not target_workspace_id:
-        return "missing_workspace"
-    if note_db.workspace_store.get_workspace(target_workspace_id) is None:
-        return "workspace_not_found"
     title = str(artifact.get("title") or "").strip()
     if not title:
         return "missing_title"
