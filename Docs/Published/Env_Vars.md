@@ -25,6 +25,10 @@ Note: Secrets should be set via environment or `.env`. `config.txt` is supported
 - `LOG_LEVEL`: Application log level (`DEBUG|INFO|WARNING|ERROR`).
 - `MAGIC_FILE_PATH`: Path to `magic.mgc` for `python-magic` if needed.
 
+## ACP webhook delivery
+
+- `ACP_WEBHOOK_MAX_PER_MINUTE` limits distinct webhook deliveries per trigger in a sliding 60-second window. Set the same positive integer on every replica. Missing or invalid values default to 60. New deliveries above the limit receive HTTP 429.
+
 ## Storage
 - `USER_DB_BASE_DIR`: Base directory for per-user DBs and assets (defined in `tldw_Server_API.app.core.config`). Defaults to `Databases/user_databases` under the repo root; relative paths resolve from repo root and `~` expands. Override via environment variable or `Config_Files/config.txt` as needed.
 - `USER_DB_BASE_DIR_ALLOWED_ROOTS` / `TLDW_USER_DB_BASE_DIR_ALLOWED_ROOTS`: Optional allowlist for setup-time changes to `USER_DB_BASE_DIR`. Comma- or colon-separated list of parent directories permitted for the new base.
