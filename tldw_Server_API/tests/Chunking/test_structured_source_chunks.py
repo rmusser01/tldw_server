@@ -49,14 +49,13 @@ def test_json_escaped_nested_object_preserves_full_pairs_and_overlapping_ranges(
     source = prefix + separator.join(pairs) + " } }"
     results = Chunker().chunk_text_with_metadata(source, method="json", max_size=2, overlap=1)
     spans = _joined_spans(prefix, pairs, separator)
-    expected = [(spans[i][0], spans[min(i + 1, 2)][1]) for i in range(3)]
+    expected = [(spans[0][0], spans[1][1]), (spans[1][0], spans[2][1])]
     assert [(r.metadata.start_char, r.metadata.end_char, r.text) for r in results] == [
         (start, end, source[start:end]) for start, end in expected
     ]
     assert [json.loads("{" + row.text + "}") for row in results] == [
         {'ke"y': "first", "é": {"s": "},"}},
         {"é": {"s": "},"}, "key": 0},
-        {"key": 0},
     ]
 
 

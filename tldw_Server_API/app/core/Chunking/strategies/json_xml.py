@@ -14,6 +14,7 @@ from loguru import logger
 from ..base import BaseChunkingStrategy, ChunkMetadata, ChunkResult
 from ..exceptions import InvalidInputError
 from ..security_logger import get_security_logger
+from ._windows import window_starts
 from ._xml_source import read_xml_source, xml_windows
 
 
@@ -259,9 +260,8 @@ class JSONChunkingStrategy(BaseChunkingStrategy):
         results: list[ChunkResult] = []
 
         def _emit_chunks(spans: list[tuple[int, int]], method_opts: dict[str, Any]) -> None:
-            step = max(1, max_size - overlap)
             idx = 0
-            for i in range(0, len(spans), step):
+            for i in window_starts(len(spans), max_size, overlap):
                 window = spans[i:i + max_size]
                 if not window:
                     continue
@@ -275,7 +275,7 @@ class JSONChunkingStrategy(BaseChunkingStrategy):
                     word_count=len(chunk_text.split()) if chunk_text else 0,
                     language=self.language,
                     overlap_with_previous=overlap if i > 0 else 0,
-                    overlap_with_next=overlap if (i + step) < len(spans) else 0,
+                    overlap_with_next=overlap if i + max_size < len(spans) else 0,
                     method='json',
                     options=method_opts,
                 )
@@ -330,9 +330,8 @@ class JSONChunkingStrategy(BaseChunkingStrategy):
             overlap = 0
 
         chunks = []
-        step = max(1, max_size - overlap)
 
-        for i in range(0, len(json_list), step):
+        for i in window_starts(len(json_list), max_size, overlap):
             chunk = json_list[i:i + max_size]
             chunks.append(chunk)
 
@@ -462,9 +461,8 @@ class JSONChunkingStrategy(BaseChunkingStrategy):
 
         all_keys = list(data_dict.keys())
         chunks = []
-        step = max(1, max_size - overlap)
 
-        for i in range(0, len(all_keys), step):
+        for i in window_starts(len(all_keys), max_size, overlap):
             chunk_keys = all_keys[i:i + max_size]
             chunk_dict = {k: data_dict[k] for k in chunk_keys}
             chunks.append(chunk_dict)
