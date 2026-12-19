@@ -3,7 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from typing import Any
+import uuid
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.PersonaVisualPortability_DB import PersonaVisualPortabilityRepository
 
 
 PERSONA_VISUALS_DOMAIN = "persona_visuals"
@@ -306,17 +311,82 @@ def _recipe_intent_for_idempotency(
     return normalized
 
 
+def _publish_portability_job(
+    jobs_manager: Any,
+    repo: PersonaVisualPortabilityRepository | None,
+    operation: str,
+    metadata: dict[str, Any],
+    **submission: Any,
+) -> dict[str, Any]:
+    """Reserve the domain identity before publishing and reconcile a lost Jobs response."""
+    if repo is None:
+        # Low-level producers that supply an already registered operation.
+        if operation != "import_preview" and not submission["payload"]["portability_job_id"]:
+            raise ValueError("persona_visual_portability_job_id_required")
+        return jobs_manager.create_job(**submission)
+
+    owner = submission["owner_user_id"]
+    payload = submission["payload"]
+    key = submission["idempotency_key"]
+    operation_id = str(uuid.uuid5(uuid.NAMESPACE_URL, key))
+    payload["portability_job_id"] = operation_id
+    is_preview = operation == "import_preview"
+    try:
+        row = repo.reserve_portability_job(operation_id, owner_user_id=owner, operation=operation, **metadata)
+    except BaseException:
+        if is_preview:
+            Path(payload["archive_path"]).unlink(missing_ok=True)
+        raise
+    if not row["job_id"].startswith("pending:"):
+        return row
+
+    try:
+        job = jobs_manager.create_job(**submission)
+        if not job or not job.get("id"):
+            raise ValueError("invalid_persona_visual_portability_job_id")
+    except Exception:
+        # A worker can already have bound the ID, or Jobs can have accepted
+        # the request and lost the response before a worker was dispatched.
+        current = repo.get_portability_job(operation_id, owner_user_id=owner)
+        if current is not None and not current["job_id"].startswith("pending:"):
+            return current
+        lookup = getattr(jobs_manager, "get_job_or_archived_by_idempotency_key", None)
+        # Only a successful lookup can establish that the worker has no
+        # receipt. Leave the reservation and archive intact during an outage.
+        if lookup is None:
+            raise
+        job = lookup(
+            idempotency_key=key,
+            domain=submission["domain"],
+            queue=submission["queue"],
+            job_type=submission["job_type"],
+            owner_user_id=owner,
+        )
+        if job is None:
+            if is_preview and repo.discard_unpublished_preview(operation_id, owner_user_id=owner):
+                Path(payload["archive_path"]).unlink(missing_ok=True)
+            raise
+    # After acceptance the worker owns the archive. If this process stops
+    # before binding, either worker dispatch or replay performs the same bind.
+    return repo.bind_portability_job(operation_id, str(job["id"]), owner_user_id=owner)
+
+
 def create_visual_pack_export_job(
     jobs_manager: Any,
     *,
     user_id: str,
     persona_id: str,
     pack_id: str,
-    portability_job_id: str,
+    portability_job_id: str = "",
+    repo: PersonaVisualPortabilityRepository | None = None,
     request_id: str,
     options: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return jobs_manager.create_job(
+    return _publish_portability_job(
+        jobs_manager,
+        repo,
+        "export",
+        {"persona_id": persona_id, "pack_id": pack_id, "progress": {"request_id": request_id}},
         domain=PERSONA_VISUALS_DOMAIN,
         queue=persona_visual_portability_queue(),
         job_type=PERSONA_VISUAL_PACK_EXPORT_JOB_TYPE,
@@ -354,8 +424,19 @@ def create_visual_pack_import_preview_job(
     archive_path: str,
     request_id: str,
     target_persona_id: str | None = None,
+    repo: PersonaVisualPortabilityRepository | None = None,
+    uploaded_bytes: int = 0,
 ) -> dict[str, Any]:
-    return jobs_manager.create_job(
+    return _publish_portability_job(
+        jobs_manager,
+        repo,
+        "import_preview",
+        {
+            "persona_id": target_persona_id,
+            "preview_id": preview_id,
+            "archive_path": archive_path,
+            "progress": {"request_id": request_id, "uploaded_bytes": uploaded_bytes},
+        },
         domain=PERSONA_VISUALS_DOMAIN,
         queue=persona_visual_portability_queue(),
         job_type=PERSONA_VISUAL_PACK_IMPORT_PREVIEW_JOB_TYPE,
@@ -387,7 +468,9 @@ def create_visual_pack_import_commit_job(
     *,
     user_id: str,
     preview_id: str,
-    portability_job_id: str,
+    portability_job_id: str = "",
+    repo: PersonaVisualPortabilityRepository | None = None,
+    preview: dict[str, Any] | None = None,
     request_id: str,
     target_persona_id: str,
     trust_mode: str,
@@ -396,7 +479,25 @@ def create_visual_pack_import_commit_job(
     title: str | None = None,
     conflict_choice_explicit: bool = False,
 ) -> dict[str, Any]:
-    return jobs_manager.create_job(
+    return _publish_portability_job(
+        jobs_manager,
+        repo,
+        "import_commit",
+        {
+            "persona_id": target_persona_id,
+            "preview_id": preview_id,
+            "archive_path": (preview or {}).get("archive_path"),
+            "archive_sha256": (preview or {}).get("archive_sha256"),
+            "canonical_payload_fingerprint": (preview or {}).get("canonical_payload_fingerprint"),
+            "progress": {
+                "request_id": request_id,
+                "trust_mode": trust_mode,
+                "target_mode": target_mode,
+                "target_pack_id": target_pack_id,
+                "title": title,
+                "conflict_choice_explicit": conflict_choice_explicit,
+            },
+        },
         domain=PERSONA_VISUALS_DOMAIN,
         queue=persona_visual_portability_queue(),
         job_type=PERSONA_VISUAL_PACK_IMPORT_COMMIT_JOB_TYPE,

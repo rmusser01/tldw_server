@@ -557,6 +557,10 @@ class FakeJobManager:
             self.jobs_by_idempotency_key[idempotency_key] = job
         return job
 
+    def get_job_or_archived_by_idempotency_key(self, *, idempotency_key: str, **kwargs):
+        """Return the fake queue receipt when admission succeeded."""
+        return self.jobs_by_idempotency_key.get(idempotency_key)
+
     def get_job(self, job_id: int):
         return self.jobs_by_id.get(int(job_id))
 
@@ -1777,7 +1781,7 @@ def test_start_visual_pack_export_creates_portability_job(persona_db: Characters
     assert payload["status"] == "queued"
     assert payload["stage"] == "queued"
     assert manager.created[0]["job_type"] == PERSONA_VISUAL_PACK_EXPORT_JOB_TYPE
-    assert manager.created[0]["payload"]["portability_job_id"] == ""
+    assert manager.created[0]["payload"]["portability_job_id"] == payload["portability_job_id"]
     repo = PersonaVisualPortabilityRepository.initialized(persona_db)
     row = repo.get_portability_job_by_job_id("9001", owner_user_id="1")
     assert row is not None
@@ -3098,3 +3102,184 @@ def test_manifest_update_requires_an_explicit_strict_version_before_mutation(
     assert response.status_code == 422, response.text
     assert persisted.status_code == 200, persisted.text
     assert persisted.json()["version"] == pack["version"]
+
+
+def test_immediate_portability_worker_can_finish_before_enqueue_returns(
+    persona_db: CharactersRAGDB,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The producer and consumer use distinct SQLite connections for all three dispatches."""
+    import asyncio
+
+    from tldw_Server_API.app.core.DB_Management.PersonaVisualPortability_DB import PersonaVisualPortabilityRepository
+    from tldw_Server_API.app.core.Persona.visual_jobs_worker import PersonaVisualPortabilityWorker
+    from tldw_Server_API.tests.Persona.test_persona_visual_portability_worker import _create_pack_with_asset
+
+    persona_id, pack, _ = _create_pack_with_asset(
+        persona_db, visuals_root=tmp_path / "visuals", monkeypatch=monkeypatch, user_id="1"
+    )
+    repo = PersonaVisualPortabilityRepository.initialized(persona_db)
+
+    class ImmediateManager(FakeJobManager):
+        def create_job(self, **kwargs):
+            job = super().create_job(**kwargs)
+            worker_db = CharactersRAGDB(tmp_path / "persona_visuals_api.sqlite", client_id="worker")
+            try:
+                worker = PersonaVisualPortabilityWorker(db=worker_db, export_staging_root=tmp_path / "exports")
+                asyncio.run(worker.handle_job_async(job))
+            finally:
+                worker_db.close_connection()
+            return job
+
+    manager = ImmediateManager()
+    fastapi_app.dependency_overrides[persona_ep.get_persona_visual_job_manager] = lambda: manager
+    base = f"/api/v1/persona/profiles/{persona_id}/visual-packs"
+    with _client_for_user(1, persona_db) as client:
+        export = client.post(f"{base}/{pack['id']}/export", json={"request_id": "synchronous"})
+        assert export.status_code == 202, export.text
+        exported = repo.get_portability_job_by_job_id(export.json()["job_id"], owner_user_id="1")
+        assert exported["status"] == "completed"
+        path = Path(exported["archive_path"])
+        preview = client.post(f"{base}/import-previews", files={"archive": (path.name, path.read_bytes())})
+        assert preview.status_code == 202, preview.text
+        saved = repo.get_import_preview(preview.json()["preview_id"], owner_user_id="1")
+        assert saved["job_id"] == preview.json()["job_id"] and saved["status"] == "completed"
+        assert repo.get_portability_job_by_job_id(saved["job_id"])["status"] == "completed"
+        committed = client.post(f"{base}/import-previews/{saved['id']}/commit", json={"target_mode": "create_new"})
+        assert committed.status_code == 202, committed.text
+        imported = repo.get_portability_job_by_job_id(committed.json()["job_id"])
+        assert imported["status"] == "completed" and imported["pack_id"] != pack["id"]
+
+
+@pytest.mark.parametrize("phase", ["insert", "enqueue"])
+def test_rejected_preview_cleans_archive_and_pending_records(
+    persona_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+    phase: str,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.PersonaVisualPortability_DB import PersonaVisualPortabilityRepository
+
+    rejected = {}
+
+    def reject(*args, **kwargs):
+        rejected.update(kwargs.get("payload", kwargs))
+        raise ValueError("admission_rejected")
+
+    manager = FakeJobManager()
+    if phase == "insert":
+        monkeypatch.setattr(PersonaVisualPortabilityRepository, "create_import_preview", reject)
+    else:
+        monkeypatch.setattr(manager, "create_job", reject)
+    fastapi_app.dependency_overrides[persona_ep.get_persona_visual_job_manager] = lambda: manager
+    with _client_for_user(1, persona_db) as client:
+        persona_id = _create_persona(client, name="Rejected preview")
+        response = client.post(
+            f"/api/v1/persona/profiles/{persona_id}/visual-packs/import-previews",
+            files={"archive": ("upload.zip", b"private")},
+        )
+    assert response.status_code == 400
+    root = DatabasePaths.get_user_temp_outputs_dir("1") / "persona_visual_pack_import_previews"
+    assert not list(root.glob("*.zip"))
+    repo = PersonaVisualPortabilityRepository.initialized(persona_db)
+    assert repo.get_import_preview(rejected["preview_id"], owner_user_id="1") is None
+    if phase == "enqueue":
+        assert repo.get_portability_job(rejected["portability_job_id"], owner_user_id="1") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["cancel", "close"])
+async def test_interrupted_preview_upload_removes_partial_archive(tmp_path: Path, phase: str) -> None:
+    import asyncio
+
+    class Interrupted:
+        first = True
+
+        async def read(self, size: int) -> bytes:
+            if self.first:
+                self.first = False
+                return b"private"
+            if phase == "cancel":
+                raise asyncio.CancelledError
+            return b""
+
+        async def close(self) -> None:
+            if phase == "close":
+                raise OSError("close failed")
+
+    path = tmp_path / "upload.zip"
+    with pytest.raises(asyncio.CancelledError if phase == "cancel" else OSError):
+        await persona_ep._save_persona_visual_import_preview_archive(Interrupted(), path)
+    assert not path.exists()
+
+
+def test_preview_worker_recovers_when_publisher_stops_before_binding(
+    persona_db: CharactersRAGDB,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once accepted by Jobs the upload must survive a failure to store its numeric ID."""
+    import asyncio
+
+    from tldw_Server_API.app.core.DB_Management.PersonaVisualPortability_DB import PersonaVisualPortabilityRepository
+    from tldw_Server_API.app.core.Persona.visual_jobs_worker import PersonaVisualPortabilityWorker
+    from tldw_Server_API.app.core.Persona.visual_portability.exporter import PersonaVisualPackExporter
+    from tldw_Server_API.app.core.Persona.visual_portability.models import PersonaVisualPackExportOptions
+    from tldw_Server_API.tests.Persona.test_persona_visual_portability_worker import _create_pack_with_asset
+
+    persona_id, pack, _ = _create_pack_with_asset(
+        persona_db, visuals_root=tmp_path / "visuals", monkeypatch=monkeypatch, user_id="1"
+    )
+    source = PersonaVisualPackExporter(db=persona_db, user_id="1", staging_root=tmp_path / "exports").export_pack(
+        persona_id=persona_id,
+        pack_id=pack["id"],
+        options=PersonaVisualPackExportOptions(strict=False),
+    )
+    manager = FakeJobManager()
+    fastapi_app.dependency_overrides[persona_ep.get_persona_visual_job_manager] = lambda: manager
+    base = f"/api/v1/persona/profiles/{persona_id}/visual-packs/import-previews"
+
+    def stop(*args, **kwargs):
+        raise RuntimeError("publisher stopped")
+
+    with _client_for_user(1, persona_db) as client:
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(PersonaVisualPortabilityRepository, "bind_portability_job", stop)
+            with pytest.raises(RuntimeError, match="publisher stopped"):
+                client.post(base, files={"archive": ("upload.zip", Path(source.archive_path).read_bytes())})
+        job = manager.get_job(9001)
+        staged = Path(job["payload"]["archive_path"])
+        assert staged.is_file()
+        asyncio.run(PersonaVisualPortabilityWorker(db=persona_db).handle_job_async(job))
+        preview_id = job["payload"]["preview_id"]
+        status = client.get(f"{base}/{preview_id}")
+        assert status.json()["job_id"] == "9001" and status.json()["status"] == "completed"
+        assert client.delete(f"{base}/{preview_id}").status_code == 204
+        assert not staged.exists()
+
+
+def test_retry_export_after_rejection_reuses_reservation(persona_db: CharactersRAGDB) -> None:
+    """A failed publication is distinguishable from a runnable queue entry."""
+    from tldw_Server_API.app.core.DB_Management.PersonaVisualPortability_DB import PersonaVisualPortabilityRepository
+
+    class RejectFirst(FakeJobManager):
+        rejected = None
+
+        def create_job(self, **kwargs):
+            if self.rejected is None:
+                self.rejected = kwargs["payload"]["portability_job_id"]
+                raise ValueError("not admitted")
+            return super().create_job(**kwargs)
+
+    manager = RejectFirst()
+    fastapi_app.dependency_overrides[persona_ep.get_persona_visual_job_manager] = lambda: manager
+    with _client_for_user(1, persona_db) as client:
+        persona_id = _create_persona(client, name="Retry export")
+        pack = _create_visual_pack(client, persona_id)
+        route = f"/api/v1/persona/profiles/{persona_id}/visual-packs/{pack['id']}/export"
+        assert client.post(route, json={"request_id": "retry"}).status_code == 400
+        repo = PersonaVisualPortabilityRepository.initialized(persona_db)
+        assert repo.get_portability_job(manager.rejected, owner_user_id="1")["stage"] == "publishing"
+        retry = client.post(route, json={"request_id": "retry"})
+        assert retry.json()["portability_job_id"] == manager.rejected
+        assert retry.json()["stage"] == "queued"
