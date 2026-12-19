@@ -12,7 +12,6 @@ from typing import Any, Protocol
 
 from loguru import logger
 
-import tldw_Server_API.app.core.Storage as _Storage
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_document_version,
     get_latest_transcript_row,
@@ -30,7 +29,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.section_paths import (
     normalize_section_path as _normalize_section_path,
 )
 from tldw_Server_API.app.core.Media.document_outline import (
-    MAX_OUTLINE_FILE_SIZE,
+    MAX_OUTLINE_FILE_SIZE as MAX_OUTLINE_FILE_SIZE,
+)
+from tldw_Server_API.app.core.Media.document_outline import (
     _check_pymupdf_available,
     _extract_pdf_outline,
 )
@@ -41,6 +42,7 @@ from tldw_Server_API.app.core.Media.navigation_schemas import (
 )
 from tldw_Server_API.app.core.Media.page_provenance import page_map_for_content, resolve_navigation_span
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
+from tldw_Server_API.app.services.media_pdf_original import OriginalLookupError, OriginalTooLarge, load_pdf_original
 
 NAVIGATION_SOURCE_PRIORITY = (
     "pdf_outline",
@@ -648,35 +650,18 @@ async def _extract_pdf_outline_nodes(
         return []
 
     try:
-        file_record = db.get_media_file(media_id, "original")
-    except Exception:  # noqa: BLE001 - preserve optional source fallback on parser/backend failures
+        pdf_file = await load_pdf_original(db, media_id, media)
+    except OriginalLookupError:
         logger.warning("Navigation source pdf_outline failed to fetch file record")
         return []
-
-    if not file_record:
+    except OriginalTooLarge:
+        logger.debug("Navigation source pdf_outline skipped due to file size")
         return []
-
-    storage_path = file_record.get("storage_path")
-    mime_type = str(file_record.get("mime_type") or "").lower()
-    is_pdf_mime = mime_type == "application/pdf"
-    is_pdf_extension = str(storage_path or "").lower().endswith(".pdf")
-    if not storage_path or (not is_pdf_mime and not is_pdf_extension):
-        return []
-
-    storage = _Storage.get_storage_backend()
-    try:
-        if not await storage.exists(storage_path):
-            return []
-        try:
-            file_size = await storage.get_size(storage_path)
-            if file_size > MAX_OUTLINE_FILE_SIZE:
-                logger.debug("Navigation source pdf_outline skipped due to file size")
-                return []
-        except FileNotFoundError:
-            return []
-        pdf_file = await storage.retrieve(storage_path)
     except StorageError:
         logger.warning("Navigation source pdf_outline storage access failed")
+        return []
+
+    if pdf_file is None:
         return []
 
     try:

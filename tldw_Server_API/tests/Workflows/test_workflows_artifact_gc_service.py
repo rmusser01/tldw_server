@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 
 import pytest
 
@@ -26,14 +25,19 @@ async def test_artifact_gc_appends_deletion_evidence(monkeypatch, tmp_path):
         definition_snapshot={"name": "artifact-gc", "version": 1, "steps": []},
     )
 
-    artifact_path = tmp_path / "artifact.txt"
+    monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path))
+    db.create_step_run(
+        step_run_id="step", tenant_id="default", run_id=run_id, step_id="out", name="out", step_type="pdf",
+    )
+    (tmp_path / "step").mkdir()
+    artifact_path = tmp_path / "step" / "artifact.txt"
     artifact_path.write_text("artifact payload", encoding="utf-8")
     artifact_id = "artifact-gc-1"
     db.add_artifact(
         artifact_id=artifact_id,
         tenant_id="default",
         run_id=run_id,
-        step_run_id=None,
+        step_run_id='step',
         type="text",
         uri=f"file://{artifact_path}",
         metadata={"purpose": "retention-test"},

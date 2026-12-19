@@ -62,6 +62,9 @@ from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
     get_authnz_transaction_policy,
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
+    AccessTokenDecodeError as AccessTokenDecodeError,
+)
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
     User as User,
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
@@ -77,6 +80,9 @@ from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
     resolve_user_id_for_request as resolve_user_id_for_request,
+)
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
+    verified_access_user as verified_access_user,
 )
 from tldw_Server_API.app.core.DB_Management.scope_context import set_scope
 from tldw_Server_API.app.core.exceptions import InactiveUserError

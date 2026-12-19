@@ -20,14 +20,31 @@ A worker that can make an LLM call (audio, media ingest, data tables, Prompt Stu
 ## Option A: start-sidecars.sh (local/dev)
 
 ```bash
-./start-sidecars.sh
+bash start-sidecars.sh
 ```
+
+The launcher supervises the API and every worker it starts. If any exits,
+even with status zero, the launcher identifies the process and log file,
+stops the other children and exits with status 1. A profile that selects
+no workers runs the API alone. Use Ctrl-C or send TERM to stop normally
+with status 0. Children share a five-second grace period after TERM before
+the launcher sends KILL to any that remain.
+
+With curl installed, startup waits for `/health` before launching workers.
+Each probe allows one second to connect and two seconds overall. By default
+the launcher tries up to 60 times with one second between failures. It stops
+early if the API exits. Exhausting the attempts stops the stack with status 1.
+Without curl the launcher prints a warning and skips the health wait.
 
 Tunable env vars:
 - `TLDW_SIDECAR_WORKERS={{DEFAULT_WORKERS}}`
 {{OPTIONAL_NOTE}}
 - `TLDW_ENV_FILE=/path/to/.env`
 - `TLDW_LOG_DIR=/path/to/logs`
+- `TLDW_WAIT_FOR_SERVER_HEALTH=true`
+- `TLDW_SERVER_HEALTH_URL=http://127.0.0.1:8000/health`
+- `TLDW_SERVER_HEALTH_RETRIES=60`
+- `TLDW_SERVER_HEALTH_INTERVAL=1`
 - `TLDW_WORKERS_MANIFEST=/path/to/sidecar_workers_manifest.json`
 - `UVICORN_HOST/UVICORN_PORT/UVICORN_WORKERS/UVICORN_RELOAD/UVICORN_EXTRA_ARGS`
 

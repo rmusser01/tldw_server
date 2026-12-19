@@ -592,7 +592,7 @@ class ACPRuntimePolicySupportMixin:
 
         async def _build() -> ACPRuntimePolicySnapshot | None:
             store = session_store or await self._get_acp_session_store()
-            record = session_record or await store.get_session(session_id)
+            record = session_record or await store.get_session_metadata(session_id)
             if record is None:
                 return None
             try:
@@ -648,7 +648,7 @@ class ACPRuntimePolicySupportMixin:
         force_refresh: bool = False,
     ) -> ACPRuntimePolicySnapshot | None:
         store = await self._get_acp_session_store()
-        record = await store.get_session(session_id)
+        record = await store.get_session_metadata(session_id)
         if record is None:
             return None
 

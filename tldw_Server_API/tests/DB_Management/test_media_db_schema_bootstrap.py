@@ -795,7 +795,7 @@ def test_sync_postgres_sequences_invalid_scalar_does_not_reset_sequence() -> Non
         ),
         ('ALTER SEQUENCE "public"."media_id_seq" OWNED BY "public"."media"."id"', None, conn),
         ('SELECT last_value, is_called FROM "public"."media_id_seq"', None, conn),
-        ('SELECT COALESCE(MAX("id"), 0) AS max_id FROM "media"', None, conn),
+        ('SELECT COALESCE(MAX("id"), 0) AS max_id FROM "public"."media"', None, conn),
     ]
 
 

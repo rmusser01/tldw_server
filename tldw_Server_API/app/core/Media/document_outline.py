@@ -5,19 +5,10 @@ from typing import BinaryIO
 from loguru import logger
 
 from tldw_Server_API.app.core.Media.document_outline_schemas import OutlineEntry
+from tldw_Server_API.app.services.media_pdf_original import MAX_PDF_FILE_SIZE as MAX_OUTLINE_FILE_SIZE
+from tldw_Server_API.app.services.media_pdf_original import pymupdf_available as _check_pymupdf_available
 
-# Maximum file size for outline extraction (500 MB)
-MAX_OUTLINE_FILE_SIZE = 500 * 1024 * 1024
-
-
-def _check_pymupdf_available() -> bool:
-    """Check if PyMuPDF is available for import."""
-    try:
-        import pymupdf  # noqa: F401 -- Probe whether the optional native binding loads.
-
-        return True
-    except ImportError:
-        return False
+__all__ = ["MAX_OUTLINE_FILE_SIZE", "_check_pymupdf_available", "_extract_pdf_outline"]
 
 
 def _extract_pdf_outline(pdf_data: bytes | BinaryIO) -> tuple[list[OutlineEntry], int]:

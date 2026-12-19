@@ -30,13 +30,16 @@ async def test_worker_retains_original_after_staging_cleanup_and_reopen(
     monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
 
     class Quota:
-        async def initialize(self):
-            pass
+        async def register_media_original(self, user_id, db, **metadata):
+            from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError
 
-        async def check_quota(self, **kwargs):
-            return has_quota, {}
+            assert user_id == 1
+            assert metadata["file_size"] == len(original)
+            if not has_quota:
+                raise QuotaExceededError(used_mb=2, quota_mb=1)
+            db.insert_media_file(file_type="original", replace_original=True, **metadata)
 
-    monkeypatch.setattr(storage_quota_service, "StorageQuotaService", Quota)
+    monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", Quota)
 
     async def no_usage(*args, **kwargs):
         pass

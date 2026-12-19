@@ -412,7 +412,7 @@ async def test_extract_pdf_outline_nodes_sanitizes_large_file_skip_log(monkeypat
     fake_logger = MagicMock()
     monkeypatch.setattr(navigation_mod, "logger", fake_logger)
     monkeypatch.setattr(navigation_mod, "_check_pymupdf_available", lambda: True)
-    monkeypatch.setattr(navigation_mod._Storage, "get_storage_backend", lambda: _LargePdfStorageBackend())
+    monkeypatch.setattr("tldw_Server_API.app.core.Storage.get_storage_backend", lambda: _LargePdfStorageBackend())
 
     result = await navigation_mod._extract_pdf_outline_nodes(
         media_id=7,
@@ -429,7 +429,7 @@ async def test_extract_pdf_outline_nodes_sanitizes_storage_failure_log(monkeypat
     fake_logger = MagicMock()
     monkeypatch.setattr(navigation_mod, "logger", fake_logger)
     monkeypatch.setattr(navigation_mod, "_check_pymupdf_available", lambda: True)
-    monkeypatch.setattr(navigation_mod._Storage, "get_storage_backend", lambda: _PdfStorageErrorBackend())
+    monkeypatch.setattr("tldw_Server_API.app.core.Storage.get_storage_backend", lambda: _PdfStorageErrorBackend())
 
     result = await navigation_mod._extract_pdf_outline_nodes(
         media_id=7,

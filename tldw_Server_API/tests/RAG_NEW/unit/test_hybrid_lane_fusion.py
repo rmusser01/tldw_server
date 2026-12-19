@@ -26,6 +26,18 @@ def retriever(limit=8):
     return instance
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alpha", [0.0, 0.5, 1.0])
+async def test_hybrid_query_limit_does_not_mutate_shared_retriever(alpha: float) -> None:
+    """Per-request limits apply to fused results and single-lane requests."""
+    instance = retriever(limit=2)
+    instance._retrieve_fts = AsyncMock(return_value=documents("fts"))
+    instance._retrieve_vector = AsyncMock(return_value=documents("vector"))
+    results = await instance.retrieve_hybrid("harbor routes", alpha=alpha, query_max_results=4)
+    assert len(results) == 4
+    assert instance.config.max_results == 2
+
+
 @pytest.mark.parametrize("alpha", [0.1, 0.7, 0.99])
 def test_disjoint_chunk_ids_keep_top_result_from_both_nonzero_lanes(alpha):
     result = retriever()._reciprocal_rank_fusion(documents("fts"), documents("vector"), alpha)

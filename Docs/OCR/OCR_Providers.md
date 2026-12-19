@@ -35,6 +35,7 @@ MinerU-specific notes
 Summary
 - Document-level CLI integration for PDF OCR and layout parsing.
 - Best fit when table fidelity and structured downstream payloads matter more than page-image OCR interchangeability.
+- The source PDF determines the number of pages, including empty pages. If its length is unavailable, MinerU results can describe up to 4096 pages. Content indices start at zero and table pages start at one. Missing, malformed and out-of-range markers are skipped and counted in `structured.meta.ignored_page_markers`.
 - Returns Markdown as the primary OCR content and stores normalized structured artifacts under `analysis_details.ocr.structured`.
 
 Environment
