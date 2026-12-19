@@ -96,6 +96,21 @@ def test_actual_fts_and_literal_fallback_preserve_query_and_owner(search_db, que
     assert ([row["id"] for row in rows], total) == (expected, len(expected))
 
 
+@pytest.mark.parametrize("query", ["alpha -beta", "alpha AND -bet*", 'alpha -"gamma beta"', "alpha -beta gamma"])
+def test_exclusions_preserve_content_scope_and_paged_totals(search_db, query):
+    """Index exclusions apply before owner filters and page totals are calculated."""
+    repo, _, add, _ = search_db
+    add(10, "alpha gamma", title="beta")
+    add(11, "alpha gamma beta")
+    add(12, "alpha gamma")
+    add(13, "alpha gamma", owner=2)
+    add(14, "alpha gamma", deleted=1)
+    add(15, "alpha gamma", is_trash=1)
+    for page, expected in enumerate(([12], [10], []), start=1):
+        rows, total = repo.search(query, search_fields=["content"], page=page, results_per_page=1)
+        assert ([row["id"] for row in rows], total) == (expected, 2)
+
+
 def test_fallback_pagination_counts_only_literal_matches(search_db):
     rows, total = search_db[0].search("AURORA-CYCLE5-MULTI-23", page=2, results_per_page=1)
     assert ([row["id"] for row in rows], total) == ([1], 2)

@@ -181,8 +181,8 @@ def test_literal_retry_failure_is_propagated_without_further_retries(db: Charact
 
     monkeypatch.setattr(db, "execute_query", fail_after_parse_error)
     with pytest.raises(CharactersRAGDBError, match="literal read failed"):
-        _ids(db, "cedar -maple", paged=paged)  # FTS5 rejects the NOT operator here
-    assert len(attempts) == 2
+        _ids(db, "cedar OR", paged=paged)  # Missing right operand triggers the literal fallback.
+    assert [params[0] for params in attempts] == ["cedar OR", '"cedar OR"']
 
 
 @pytest.mark.postgres
@@ -208,3 +208,20 @@ def test_postgres_punctuation_preserves_scoped_search(pg_database_config: Databa
             assert _ids(database, marker, paged=paged, deleted_only=True, **options) == {"deleted"}
     finally:
         database.close_all_connections()
+
+
+def test_tsquery_through_each_sqlite_title_lookup(db: CharactersRAGDB) -> None:
+    """All three title searches keep order, exclusion and unsupported complements consistent."""
+    _add(db, "near", "cedar sidepanel")
+    _add(db, "far", "cedar maple sidepanel")
+    _add(db, "reverse", "sidepanel cedar")
+    for query, expected in (
+        ("cedar <-> sidepanel", {"near"}),
+        ("ced:* & !maple", {"near", "reverse"}),
+        ("cedar -maple", {"near", "reverse"}),
+        ("!maple", set()),
+        ("cedar <2> sidepanel", set()),
+    ):
+        for paged in (True, False):
+            assert _ids(db, query, paged=paged, client_id="alice") == expected, query
+        assert {row["id"] for row in db.search_conversations_by_title(query)} == expected, query

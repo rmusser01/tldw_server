@@ -16,6 +16,8 @@ from uuid import UUID
 from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup, encode_assistant_startup
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
+)
+from tldw_Server_API.app.core.DB_Management.backends.base import (
     UniqueConstraintError,
 )
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
@@ -23,6 +25,7 @@ from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
     postgres_note_search_tsquery,
     postgres_search_tsquery,
     sqlite_fts_rejected,
+    sqlite_match_expression,
     sqlite_note_search_match,
     uses_search_operators,
 )
@@ -39,7 +42,6 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
     CharactersRAGDBError,
     ConflictError,
-    FTSQueryTranslator,
     InputError,
     logger,
 )
@@ -2346,9 +2348,7 @@ class ConversationStore:
             return rows[offset: offset + limit]
 
         if uses_search_operators(title_query):  # Syntax the index rejects searches as a literal.
-            sqlite_fts_query = self._resolve_sqlite_fts_match_query(
-                "conversations_fts", FTSQueryTranslator.normalize_query(title_query, "sqlite")
-            )
+            sqlite_fts_query = self._resolve_sqlite_fts_match_query("conversations_fts", title_query)
         else:  # Plain text by the search box rules; no words means no query.
             sqlite_fts_query = sqlite_note_search_match(title_query) if note_search_phrases(title_query)[0] else ""
         if not sqlite_fts_query:
@@ -2563,7 +2563,7 @@ class ConversationStore:
     @staticmethod
     def _sqlite_match(query: str) -> str:
         """Plain text by the search box rules; text with FTS operators as written (rejected syntax retries as a literal)."""
-        return query if uses_search_operators(query) else sqlite_note_search_match(query)
+        return sqlite_match_expression(query) if uses_search_operators(query) else sqlite_note_search_match(query)
 
     def _resolve_sqlite_fts_match_query(self, fts_table: str, query: str) -> str:
         """Return plain text by the search box rules; FTS syntax when ``fts_table`` accepts it, else its literal phrase.
@@ -2574,6 +2574,7 @@ class ConversationStore:
         """
         if not uses_search_operators(query):
             return sqlite_note_search_match(query)
+        query = sqlite_match_expression(query)
         probe = f"SELECT 1 FROM {fts_table} WHERE {fts_table} MATCH ? LIMIT 1"  # nosec B608 - fixed table names
         try:
             self._ctx.get_connection().execute(probe, (query,)).fetchone()

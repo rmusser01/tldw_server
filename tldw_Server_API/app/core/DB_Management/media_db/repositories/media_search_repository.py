@@ -12,6 +12,7 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
     FTSQueryTranslator,
+    sqlite_match_expression,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_versions_repository import (
@@ -280,15 +281,14 @@ class MediaSearchRepository:
         like_pattern = "%" + literal.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
         fts_query = None
         if search_query and indexed_fields:
-            prefix_query = len(search_query) <= 2 and not quoted
+            # Both indexes fold case. Expanding the query with a lower-case
+            # alternative also lowercases operators and can change their meaning.
+            prefix_query = len(search_query) <= 2 and not quoted and not search_query.endswith("*")
             term = f"{search_query}*" if prefix_query else search_query
-            fts_query = f"{term} OR {term.lower()}" if not quoted and term != term.lower() else term
             if backend_type == BackendType.POSTGRESQL:
-                # Prefixes and quoted phrases both need FTS5-to-tsquery operators.
-                if prefix_query or quoted:
-                    fts_query = FTSQueryTranslator.sqlite_to_postgres(fts_query)
-                else:
-                    fts_query = FTSQueryTranslator.normalize_query(fts_query, "postgresql")
+                fts_query = FTSQueryTranslator.normalize_query(term, "postgresql")
+            else:
+                fts_query = sqlite_match_expression(term)
 
         default_order = "m.last_modified DESC, m.id DESC"
         order = {

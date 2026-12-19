@@ -114,7 +114,8 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - In-memory SQLite DBs are process-local; keep a persistent connection (handled internally) or use file-backed DBs in tests requiring multiple connections.
   - Ensure per-user DB paths are used (avoid legacy root-level Media_DB paths) via `DatabasePaths`.
   - Postgres content mode requires RLS policies and up-to-date schema; use `validate_postgres_content_backend()` on startup.
-  - FTS tokenization and LIKE queries differ between backends; use `fts_translator` and helper functions to keep behavior consistent.
+  - FTS tokenization and LIKE queries differ between backends. Use `fts_translator` for search expressions up to 8,192 input characters. Double-quoted phrases and spaced FTS5 `+` map to ordered PostgreSQL `<->`. A trailing `*` maps to `:*`. Use `AND`, `OR` and binary `NOT`, or `&`, `|` and `& !`.
+  - FTS5 cannot express a standalone tsquery complement, weighted lexemes or arbitrary positional distances. The translator returns a no-match phrase for unsupported tsquery operators. An unordered SQLite `NEAR(...)` group yields an empty translation on PostgreSQL, which the backend rejects before execution. Native tokenizer and stopword rules still apply.
 - Follow-up candidates:
   - Expand property-based tests for Media v2 synchronization and conflict resolution.
   - Add more Postgres integration tests for FTS, ranking, and RLS policy coverage.
