@@ -97,6 +97,27 @@ async def test_foreign_uuid_counts_and_mutations_remain_hidden(skill_owners):
 
 
 @pytest.mark.asyncio
+async def test_supporting_patch_publishes_one_version_only_for_its_owner(skill_owners):
+    """Exercise file publication and stale-version rejection with restricted PostgreSQL roles."""
+    from tldw_Server_API.app.core.Skills.exceptions import SkillConflictError
+
+    alice, bob = skill_owners
+    name = "shared-owner-check"
+    for service in (alice, bob):
+        with chacha_operation(independent=True):
+            await service.create_skill(name, RAW, supporting_files={"guide.md": "original"})
+    before = registry(bob, name)
+    with chacha_operation(independent=True):
+        saved = await alice.update_skill(name, supporting_files={"guide.md": "v2"}, expected_version=1)
+    with chacha_operation(independent=True), pytest.raises(SkillConflictError):
+        await alice.update_skill(name, supporting_files={"guide.md": "stale"}, expected_version=1)
+    assert saved["version"] == registry(alice, name)["version"] == 2
+    assert (alice.skills_dir / name / "guide.md").read_text() == "v2"
+    assert registry(bob, name) == before
+    assert (bob.skills_dir / name / "guide.md").read_text() == "original"
+
+
+@pytest.mark.asyncio
 async def test_same_name_mutations_trash_restore_and_purge_are_independent(skill_owners):
     alice, bob = skill_owners
     with chacha_operation(independent=True):

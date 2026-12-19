@@ -690,19 +690,29 @@ class SkillsService:
     def _prepare_skill_bundle(
         self,
         name: str,
-        content: str,
+        content: str | None,
         supporting_files: dict[str, Optional[str]],
         *,
         operation: str,
+        copy_from: Path | None = None,
     ) -> tuple[Path, Any]:
         """Write and validate a complete bundle without publishing its active path."""
         staging_dir = self._new_skill_staging_path(name, operation)
         try:
-            staging_dir.mkdir(parents=False, exist_ok=False)
-            self._skill_main_file(staging_dir).write_text(content, encoding="utf-8", newline="")
+            if copy_from is None:
+                staging_dir.mkdir(parents=False, exist_ok=False)
+            else:
+                # Patches must retain non-prompt assets too. Copy links as links so
+                # the existing bundle validator can reject them without following them.
+                shutil.copytree(copy_from, staging_dir, symlinks=True)
+            if content is not None:
+                self._skill_main_file(staging_dir).write_text(content, encoding="utf-8", newline="")
             for filename, file_content in supporting_files.items():
                 file_path = self._safe_supporting_path(staging_dir, filename)
-                file_path.write_text(file_content or "", encoding="utf-8", newline="")
+                if file_content is None:
+                    file_path.unlink(missing_ok=True)
+                else:
+                    file_path.write_text(file_content, encoding="utf-8", newline="")
             parsed = self._parse_unchecked_skill_directory(name, staging_dir)
             self._validate_parsed_skill_name(name, parsed)
             return staging_dir, parsed
@@ -818,7 +828,9 @@ class SkillsService:
             raise
         self._remove_cleanup_path_best_effort(displaced_dir)
 
-    def _reconcile_interrupted_active_replacements(self) -> bool:
+    def _reconcile_interrupted_active_replacements(
+        self, *, original: os.stat_result | None = None,
+    ) -> bool:
         """Resolve active bundle swaps and report whether registry sync is safe."""
         try:
             candidates = sorted(self.skills_dir.iterdir(), key=lambda path: path.name)
@@ -861,7 +873,15 @@ class SkillsService:
                 name = self._normalize_and_validate_skill_name(str(row.get("name") or ""))
                 registry_hash = str(row.get("file_hash") or "")
                 backup_hash = self._bundle_content_hash(name, backup_dir)
-                if not registry_hash or backup_hash is None:
+                # A repair can replace a damaged UTF-8 file. During the same
+                # locked swap we can identify the original directory even if it
+                # cannot be parsed. Restart recovery still requires a digest.
+                known_original = (
+                    original is not None
+                    and replacement_version is not None
+                    and os.path.samestat(original, backup_stat)
+                )
+                if not registry_hash or (backup_hash is None and not known_original):
                     all_resolved = False
                     logger.warning(
                         "Preserved unverifiable Skills replacement '{}' for skill '{}' and user {}",
@@ -916,7 +936,7 @@ class SkillsService:
 
                 if replacement_version is not None:
                     if registry_version == replacement_version:
-                        if backup_hash != registry_hash:
+                        if backup_hash != registry_hash and not known_original:
                             all_resolved = False
                             logger.warning(
                                 "Preserved invalid Skills replacement backup '{}' for skill '{}' and user {}",
@@ -1484,6 +1504,7 @@ class SkillsService:
             )
 
         try:
+            original = active_dir.lstat()
             self._move_skill_dir(active_dir, backup_dir)
             try:
                 self._move_skill_dir(staging_dir, active_dir)
@@ -1497,17 +1518,19 @@ class SkillsService:
                     self._registry_payload(name, active_dir, parsed),
                     expected_version=int(active_row.get("version") or 1),
                 )
+            except ConflictError:
+                # A failed compare-and-swap is a definite rejection, even if the
+                # winner committed identical SKILL.md content.
+                self._roll_back_interrupted_replacement(
+                    active_dir=active_dir,
+                    backup_dir=backup_dir,
+                    replacement_id=str(active_row.get("uuid") or name),
+                )
+                raise
             except Exception:
-                try:
-                    self._move_skill_dir(active_dir, staging_dir)
-                    self._move_skill_dir(backup_dir, active_dir)
-                except (OSError, SkillStorageError) as rollback_error:
-                    raise SkillsError(
-                        f"Failed to replace skill '{name}' and restore the original"
-                    ) from rollback_error
-                finally:
-                    with contextlib.suppress(OSError, SkillStorageError):
-                        self._remove_skill_dir(staging_dir)
+                # A lost acknowledgement can follow a successful commit. Use the
+                # same versioned evidence as restart, retaining both copies if unsure.
+                self._reconcile_interrupted_active_replacements(original=original)
                 raise
         except FileNotFoundError as e:
             with contextlib.suppress(OSError, SkillStorageError):
@@ -2171,127 +2194,23 @@ class SkillsService:
             await asyncio.to_thread(self._validated_file_update, skill_dir, supporting_files)
             if supporting_files else {}
         )
-        update_data: dict[str, Any] = {}
-        touched_files: dict[Path, Optional[bytes]] = {}
-
-        async def snapshot_file(file_path: Path) -> None:
-            """Preserve exact bytes, including line endings and files awaiting UTF-8 repair."""
-            if file_path in touched_files:
-                return
-            try:
-                if await asyncio.to_thread(file_path.exists):
-                    touched_files[file_path] = await asyncio.to_thread(file_path.read_bytes)
-                else:
-                    touched_files[file_path] = None
-            except OSError as e:
-                raise SkillStorageError(f"Failed to read existing file before update: {e}", path=str(file_path)) from e
-
-        async def restore_touched_files() -> None:
-            """Restore files captured by snapshot_file after a failed update."""
-            for file_path, original_content in touched_files.items():
-                try:
-                    if original_content is None:
-                        await asyncio.to_thread(file_path.unlink, missing_ok=True)
-                    else:
-                        await asyncio.to_thread(file_path.parent.mkdir, parents=True, exist_ok=True)
-                        await asyncio.to_thread(file_path.write_bytes, original_content)
-                except OSError as e:
-                    logger.error(
-                        "Failed to restore file '{}' for skill '{}' and user {} (error {})",
-                        file_path.name,
-                        name,
-                        self.user_id,
-                        type(e).__name__,
-                    )
-
-        if content is not None:
-            try:
-                parsed = self._parser.parse_content(content, default_name=name)
-            except Exception as e:
-                raise SkillValidationError(f"Invalid skill content: {e}") from e
-            self._validate_parsed_skill_name(name, parsed)
-
-            skill_file = self._skill_main_file(skill_dir)
-            try:
-                await snapshot_file(skill_file)
-                await asyncio.to_thread(skill_file.write_text, content, encoding="utf-8", newline="")
-            except SkillStorageError:
-                await restore_touched_files()
-                raise
-            except OSError as e:
-                await restore_touched_files()
-                raise SkillStorageError(f"Failed to write SKILL.md: {e}", path=str(skill_file)) from e
-
-            update_data.update(
-                {
-                    "description": parsed.frontmatter.description,
-                    "argument_hint": parsed.frontmatter.argument_hint,
-                    "disable_model_invocation": parsed.frontmatter.disable_model_invocation,
-                    "user_invocable": parsed.frontmatter.user_invocable,
-                    "allowed_tools": parsed.frontmatter.allowed_tools,
-                    "model": parsed.frontmatter.model,
-                    "context": parsed.frontmatter.context,
-                    "directory_path": str(skill_dir),
-                    "file_hash": parsed.content_hash,
-                }
+        if content is not None or supporting_files:
+            staging_dir, parsed = await asyncio.to_thread(
+                self._prepare_skill_bundle,
+                name,
+                content,
+                normalized_supporting_files,
+                operation="update",
+                copy_from=skill_dir,
             )
-
-        # Handle supporting files
-        if normalized_supporting_files:
-            for filename, file_content in normalized_supporting_files.items():
-                file_path = self._safe_supporting_path(skill_dir, filename)
-                if file_content is None:
-                    if await asyncio.to_thread(file_path.exists):
-                        try:
-                            await snapshot_file(file_path)
-                            await asyncio.to_thread(file_path.unlink, missing_ok=True)
-                        except SkillStorageError:
-                            await restore_touched_files()
-                            raise
-                        except OSError as e:
-                            await restore_touched_files()
-                            raise SkillStorageError(
-                                f"Failed to delete supporting file '{filename}': {e}",
-                                path=str(file_path),
-                            ) from e
-                else:
-                    try:
-                        await snapshot_file(file_path)
-                        await asyncio.to_thread(file_path.write_text, file_content, encoding="utf-8", newline="")
-                    except SkillStorageError:
-                        await restore_touched_files()
-                        raise
-                    except OSError as e:
-                        await restore_touched_files()
-                        raise SkillStorageError(
-                            f"Failed to write supporting file '{filename}': {e}",
-                            path=str(file_path),
-                        ) from e
-
-            if normalized_supporting_files and not update_data:
-                parsed = await asyncio.to_thread(self._parse_skill_file, skill_dir)
-                if not parsed:
-                    await restore_touched_files()
-                    raise SkillsError(f"Failed to parse skill '{name}' after supporting file update")
-                update_data.update(
-                    {
-                        "directory_path": str(skill_dir),
-                        "file_hash": parsed.content_hash,
-                    }
-                )
-
-        if update_data:
             try:
-                db.update_skill_registry(name, update_data, expected_version=current_version)
+                self._replace_active_bundle_locked(name, staging_dir, parsed, row)
             except ConflictError as e:
-                await restore_touched_files()
                 raise SkillConflictError(str(e), skill_name=name) from e
-            except (CharactersRAGDBError, InputError) as e:
-                await restore_touched_files()
+            except SkillsError:
+                raise
+            except (CharactersRAGDBError, InputError, RuntimeError) as e:
                 raise SkillsError(f"Failed to update skill '{name}' in registry: {e}") from e
-            except Exception as e:
-                await restore_touched_files()
-                raise SkillsError(f"Unexpected error updating skill '{name}' in registry: {e}") from e
 
         logger.info(f"Updated skill '{name}' for user {self.user_id}")
 
@@ -2395,15 +2314,10 @@ class SkillsService:
                 )
             raise SkillConflictError(str(e), skill_name=name) from e
         except CharactersRAGDBError as e:
-            try:
-                await asyncio.to_thread(self._move_skill_dir, archive_dir, skill_dir)
-            except OSError as rollback_error:
-                logger.error(
-                    "Failed to roll back archive for skill '{}' and user {} (error {})",
-                    name,
-                    self.user_id,
-                    type(rollback_error).__name__,
-                )
+            # Only restore a pre-commit move. A committed tombstone still owns
+            # the archive even if the client did not receive the acknowledgement.
+            self._startup_maintenance_complete = False
+            self._reconcile_orphaned_archives()
             raise SkillsError(f"Failed to delete skill '{name}' in registry: {e}") from e
 
         self._integrity_decision_cache.pop((self._skill_asset_id(name), "skill_read"), None)
