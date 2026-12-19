@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, get_ps_logger
 from tldw_Server_API.app.core.PrivilegeMaps import (
     PaginationLimitExceeded,
+    PrivilegeDataUnavailable,
     PrivilegeMapService,
     PrivilegeSnapshotStore,
     get_privilege_map_service,
@@ -95,6 +96,10 @@ async def get_self_privilege_map(
     user_id = str(principal.user_id)
     try:
         return await service.get_self_map(user_id=user_id, resource=resource)
+    except PrivilegeDataUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Privilege data unavailable"
+        ) from exc
     except ValueError as exc:
         logger.warning("Invalid self privilege request: {}", exc)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -135,6 +140,10 @@ async def get_org_privilege_map(
         )
     except PaginationLimitExceeded as exc:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+    except PrivilegeDataUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Privilege data unavailable"
+        ) from exc
     except ValueError as exc:
         logger.warning("Invalid privilege detail request: {}", exc)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -175,6 +184,10 @@ async def get_team_privilege_map(
         )
     except PaginationLimitExceeded as exc:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+    except PrivilegeDataUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Privilege data unavailable"
+        ) from exc
     except ValueError as exc:
         logger.warning("Invalid team privilege request: {}", exc)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -200,6 +213,10 @@ async def get_user_privilege_map(
         )
     except PaginationLimitExceeded as exc:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+    except PrivilegeDataUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Privilege data unavailable"
+        ) from exc
     except ValueError as exc:
         logger.warning("Invalid user privilege request: {}", exc)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -495,6 +512,10 @@ async def create_privilege_snapshot(
             team_id=payload.team_id,
             user_ids=user_ids,
         )
+    except PrivilegeDataUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Privilege data unavailable"
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

@@ -159,8 +159,8 @@ class FakePrivilegeMapService(PrivilegeMapService):
     async def _fetch_users(self):
         return list(self.sample_users)
 
-    async def _fetch_team_memberships(self):
-        return list(self.sample_memberships)
+    async def _fetch_team_memberships(self, *, org_id=None):
+        return [m for m in self.sample_memberships if org_id is None or m["org_id"] == org_id]
 
     async def _fetch_org_memberships(self):
         return list(self.sample_org_memberships)

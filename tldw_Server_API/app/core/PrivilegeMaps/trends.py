@@ -44,7 +44,7 @@ class PrivilegeTrendStore:
         pool = await self._get_pool()
         await self._ensure_schema(pool)
         team_bucket = self._normalize_bucket(team_id, default="__none__")
-        org_bucket = self._normalize_bucket(org_id, default="__global__")
+        org_bucket = self._org_bucket(scope, org_id)
         timestamp = self._to_iso(generated_at)
 
         async with pool.transaction() as conn:
@@ -132,7 +132,7 @@ class PrivilegeTrendStore:
         pool = await self._get_pool()
         await self._ensure_schema(pool)
         team_bucket = self._normalize_bucket(team_id, default="__none__")
-        org_bucket = self._normalize_bucket(org_id, default="__global__")
+        org_bucket = self._org_bucket(scope, org_id)
         window_start_iso = self._to_iso(window_start)
         window_end_iso = self._to_iso(window_end)
 
@@ -293,6 +293,15 @@ class PrivilegeTrendStore:
         self._initialized = True
 
     @staticmethod
+    def _org_bucket(scope: str, org_id: str | None) -> str:
+        """Keep ambiguous legacy org/global history out of new baselines."""
+        if org_id is None:
+            return "__global_v2__" if scope == "org" else "__global__"
+        # Preserve existing numeric/ordinary IDs, escaping reserved namespaces.
+        raw = str(org_id)
+        return "__org__" + raw if raw.startswith("__") else raw
+
+    @staticmethod
     def _normalize_bucket(value: str | None, *, default: str) -> str:
         raw = str(value).strip() if value else ""
         return raw or default
@@ -304,7 +313,7 @@ class PrivilegeTrendStore:
         if isinstance(row, dict):
             return row
         if hasattr(row, "keys"):
-            return {key: row[key] for key in row}
+            return dict(row)
         if hasattr(row, "_mapping"):
             return dict(row._mapping)  # type: ignore[attr-defined]
         return {}
