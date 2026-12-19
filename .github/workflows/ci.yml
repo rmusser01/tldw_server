@@ -1552,6 +1552,7 @@ jobs:
           - name: chat-character-db-core
             paths: >-
               tldw_Server_API/tests/Characters/test_ccv3_parser.py
+              tldw_Server_API/tests/Characters/test_character_io_parsing.py
               tldw_Server_API/tests/Characters/test_chacha_postgres_sync_log_entity_column.py
               tldw_Server_API/tests/Characters/test_character_chat_greetings_api.py
               tldw_Server_API/tests/Characters/test_character_chat_lib.py
@@ -3356,6 +3357,7 @@ jobs:
           - name: chat-character-db-core
             paths: >-
               tldw_Server_API/tests/Characters/test_ccv3_parser.py
+              tldw_Server_API/tests/Characters/test_character_io_parsing.py
               tldw_Server_API/tests/Characters/test_chacha_postgres_sync_log_entity_column.py
               tldw_Server_API/tests/Characters/test_character_chat_greetings_api.py
               tldw_Server_API/tests/Characters/test_character_chat_lib.py
@@ -4900,6 +4902,7 @@ jobs:
           - name: chat-character-db-core
             paths: >-
               tldw_Server_API/tests/Characters/test_ccv3_parser.py
+              tldw_Server_API/tests/Characters/test_character_io_parsing.py
               tldw_Server_API/tests/Characters/test_chacha_postgres_sync_log_entity_column.py
               tldw_Server_API/tests/Characters/test_character_chat_greetings_api.py
               tldw_Server_API/tests/Characters/test_character_chat_lib.py
