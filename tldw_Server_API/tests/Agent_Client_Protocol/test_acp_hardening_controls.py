@@ -214,10 +214,19 @@ class _StubRunnerClient:
 
 
 @pytest.fixture()
-def stub_acp_hardening(monkeypatch):
+def stub_acp_hardening(monkeypatch, request, tmp_path):
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
 
-    store = _StubSessionStore()
+    if getattr(request, "param", None) == "persistent":
+        from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
+        from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore
+
+        db = ACPSessionsDB(str(tmp_path / "sessions.db"))
+        db.register_session("session-123", user_id=1, agent_type="custom")
+        request.addfinalizer(db.close)
+        store = ACPSessionStore(db)
+    else:
+        store = _StubSessionStore()
     runner = _StubRunnerClient()
 
     async def _get_store():
@@ -239,6 +248,7 @@ def stub_acp_hardening(monkeypatch):
     return store, runner, acp_endpoints
 
 
+@pytest.mark.parametrize("stub_acp_hardening", ["persistent"], indirect=True)
 def test_acp_teardown_and_reconciliation(client_user_only, stub_acp_hardening):
     teardown = client_user_only.post("/api/v1/acp/sessions/session-123/teardown")
     assert teardown.status_code == 200

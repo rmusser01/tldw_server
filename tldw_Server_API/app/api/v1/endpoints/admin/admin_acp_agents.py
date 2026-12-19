@@ -158,20 +158,16 @@ async def admin_acp_session_usage(session_id: str) -> ACPSessionUsageResponse:
 
 
 @router.post("/acp/sessions/{session_id}/close")
-async def admin_close_acp_session(session_id: str) -> dict[str, str]:
+async def admin_close_acp_session(session_id: str, principal: object = Depends(get_auth_principal)) -> dict[str, str]:
     """Force-close an ACP session (admin action)."""
-    store = await _admin_acp_sessions_service.get_acp_session_store()
-    rec = await store.get_session(session_id)
-    if not rec:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
-    # Try to close on the runner client as well
-    try:
-        from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import get_runner_client
-        client = await get_runner_client()
-        await client.close_session(session_id)
-    except _NONCRITICAL:
-        pass
-    await store.close_session(session_id)
+    from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import _close_acp_session
+
+    await _close_acp_session(
+        session_id,
+        actor_id=int(getattr(principal, "user_id", None) or 0),
+        action="admin_close",
+        store=await _admin_acp_sessions_service.get_acp_session_store(),
+    )
     return {"status": "ok", "session_id": session_id}
 
 
