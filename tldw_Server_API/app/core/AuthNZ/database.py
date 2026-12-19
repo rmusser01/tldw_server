@@ -985,6 +985,7 @@ class DatabasePool:
         self._sqlite_uri: bool = False
         self._read_only = False
         self._sqlite_memory_anchor: sqlite3.Connection | None = None
+        self._backup_execution_ready = False
         self._repository_readiness = None
         self._initialized = False
         self.data_subject_requests_schema = DataSubjectRequestSchema()
@@ -1110,6 +1111,25 @@ class DatabasePool:
                     ) from None
                 raise DatabaseError("Database initialization failed") from None
 
+    async def ensure_backup_execution_schema(self) -> None:
+        """Create receipt storage once for an executing pool and retry failed commits."""
+        from tldw_Server_API.app.core.AuthNZ.backup_run_execution import BACKUP_RUN_STATE_DDL
+
+        if not self._initialized:
+            await self.initialize()
+        async with self._lock:
+            if self._backup_execution_ready:
+                return
+            if not self._initialized or self._read_only:
+                raise DatabaseError("Backup execution needs a writable pool")
+            async with self.transaction() as conn:
+                if self.pool is not None:
+                    await conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended('backup_schedule_run_state', 0))"
+                    )
+                await conn.execute(BACKUP_RUN_STATE_DDL)
+            self._backup_execution_ready = True
+
     def _should_use_postgres(self) -> bool:
         """Return True if the configured DATABASE_URL resolves to PostgreSQL.
 
@@ -1222,6 +1242,10 @@ class DatabasePool:
 
     async def _create_postgresql_schema(self):
         """Create PostgreSQL schema if it doesn't exist"""
+        from tldw_Server_API.app.core.DB_Management.authnz_backup_schedule_schema import (
+            install_backup_schedule_schema,
+        )
+
         schema_file = Path(__file__).parent.parent.parent.parent / "Databases" / "Postgres" / "Schema" / "postgresql_users.sql"
 
         schema_available = schema_file.exists()
@@ -1284,6 +1308,7 @@ class DatabasePool:
                         await conn.execute(statement)
                     await ensure_workspace_integration_schema(conn, postgres=True)
                     await ensure_postgres_profile_version_on_connection(conn)
+                    await install_backup_schedule_schema(conn, postgres=True)
                     await repair_postgres_profile_candidate_timestamps(conn)
                     await validate_postgres_profile_candidate_schema(conn)
 
@@ -1302,6 +1327,14 @@ class DatabasePool:
 
     async def _create_sqlite_schema(self):
         """Create SQLite schema if it doesn't exist"""
+        from tldw_Server_API.app.core.DB_Management.authnz_backup_schedule_schema import (
+            install_backup_schedule_schema,
+        )
+
+        db_path = self.db_path
+        if db_path is None:
+            raise DatabaseError("SQLite database path has not been resolved")
+
         schema_file = Path(__file__).parent.parent.parent.parent / "Databases" / "SQLite" / "Schema" / "sqlite_users.sql"
 
         schema_available = schema_file.exists()
@@ -1309,7 +1342,7 @@ class DatabasePool:
             logger.warning("Packaged SQLite schema file not found")
 
         try:
-            async with aiosqlite.connect(self.db_path, uri=self._sqlite_uri) as conn:
+            async with aiosqlite.connect(db_path, uri=self._sqlite_uri) as conn:
                 await configure_sqlite_connection_async(conn)
 
                 # Check if users table exists
@@ -1371,6 +1404,11 @@ class DatabasePool:
             if self._sqlite_fs_path == ":memory:" or should_enforce_sqlite_schema_strictness(self._sqlite_fs_path):
                 raise
             # Don't raise in permissive contexts - schema might already exist
+
+        # This schema is required even when legacy file harmonization is permissive.
+        async with aiosqlite.connect(db_path, uri=self._sqlite_uri) as conn:
+            await install_backup_schedule_schema(conn, postgres=False)
+            await conn.commit()
 
         if self._sqlite_fs_path and self._sqlite_fs_path != ":memory:":
             await asyncio.to_thread(
@@ -1930,6 +1968,7 @@ class DatabasePool:
         """Close database connections"""
         async with self._lock:
             cancelled = await self._close_postgres_pools()
+            self._backup_execution_ready = False
             if self._sqlite_memory_anchor is not None:
                 self._sqlite_memory_anchor.close()
                 self._sqlite_memory_anchor = None

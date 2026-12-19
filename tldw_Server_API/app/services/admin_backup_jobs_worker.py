@@ -36,9 +36,7 @@ async def _get_repo() -> AuthnzBackupSchedulesRepo:
     )
 
     pool = await get_db_pool()
-    repo = AuthnzBackupSchedulesRepo(pool)
-    await repo.ensure_schema()
-    return repo
+    return AuthnzBackupSchedulesRepo(pool)
 
 
 async def handle_backup_schedule_job(
@@ -151,6 +149,8 @@ async def run_admin_backup_jobs_worker(stop_event: asyncio.Event | None = None) 
         queue=backup_schedule_queue(),
         worker_id=worker_id,
     )
+    repo = await _get_repo()
+    await repo.ensure_execution_schema()
     jm = JobManager()
     sdk = WorkerSDK(jm, cfg)
     stop_task: asyncio.Task[None] | None = None

@@ -127,7 +127,10 @@ async def test_fresh_postgres_initialize_executes_trusted_schema_as_guarded_stat
         def transaction(self) -> _Transaction:
             return _Transaction()
 
-        async def fetchval(self, query: str) -> str | bool:
+        async def fetchval(self, query: str, *args: object) -> str | bool | None:
+            if query == "SELECT pg_advisory_xact_lock($1)":
+                assert args == (0x544C44575F505631,) and not executed
+                return None
             if query == "SELECT version()":
                 return "PostgreSQL test"
             if query == database.POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL:
