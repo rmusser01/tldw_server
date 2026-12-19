@@ -576,12 +576,21 @@ describe("workflow editor server integration", () => {
       expect(screen.queryByRole("button", { name: "Retry failed step" })).not.toBeInTheDocument()
     })
 
-    it("names the fix for a rejected provider key", async () => {
+    it("the credential fix follows the server's code", async () => {
       seedFailed()
-      serve({ category: "runtime", retry_recommendation: "safe", error_summary: "The provider rejected the credential while listing its models." })
+      serve({ reason_code_core: "provider_credential_error", category: "credential", retry_recommendation: "unsafe", error_summary: "Mistral API Key required." })
       render(<MemoryRouter><WorkflowEditor validateInputs={validateInputs} /></MemoryRouter>)
       expect(await screen.findByText(/API key is missing or was rejected/)).toBeInTheDocument()
       expect(screen.getByRole("link", { name: "Open provider keys" })).toHaveAttribute("href", "/settings/provider-keys")
+      expect(screen.getByText("Retry isn't offered: the model provider's API key needs fixing first.")).toBeInTheDocument()
+    })
+
+    it("offers no provider-keys fix for an API key error without the code", async () => {
+      seedFailed()
+      serve({ reason_code_core: "runtime_error", category: "runtime", retry_recommendation: "safe", error_summary: "Webhook API key invalid" })
+      render(<MemoryRouter><WorkflowEditor validateInputs={validateInputs} /></MemoryRouter>)
+      expect(await screen.findByText("Webhook API key invalid")).toBeInTheDocument()
+      expect(screen.queryByRole("link", { name: "Open provider keys" })).not.toBeInTheDocument()
     })
   })
 

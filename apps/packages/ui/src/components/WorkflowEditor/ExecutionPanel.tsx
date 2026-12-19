@@ -210,8 +210,8 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
   }
 
   const recommendation = runInvestigation?.primary_failure?.retry_recommendation
-  const failureFix = knownFailureFix(runInvestigation?.primary_failure?.error_summary, error)
-  const unsafeReason = { definition: "the workflow or its inputs need a change first.", policy: "a policy refused this step." }[runInvestigation?.primary_failure?.category ?? ""] ?? "the server says repeating this step isn't safe."
+  const failureFix = knownFailureFix(runInvestigation?.primary_failure)
+  const unsafeReason = { definition: "the workflow or its inputs need a change first.", policy: "a policy refused this step.", credential: "the model provider's API key needs fixing first." }[runInvestigation?.primary_failure?.category ?? ""] ?? "the server says repeating this step isn't safe."
   const handleRetry = async () => {
     if (recommendation === "conditional" && !(await confirmDanger({ title: "Retry the failed step?", content: "This step may already have had side effects, such as a message sent or a file written. Check them before retrying.", okText: "Retry" }))) return
     void api?.retry()
