@@ -388,13 +388,11 @@ class TestKanbanCardCountsGrouped:
         board_id, list_ids = _seed_kanban_board(db, 10)
 
         with _trace_new_sqlite_connections() as statements:
-            response = asyncio.run(
-                kanban_lists_endpoints.get_lists(
-                    board_id=board_id,
-                    include_archived=False,
-                    include_deleted=False,
-                    db=db,
-                )
+            response = kanban_lists_endpoints.get_lists(
+                board_id=board_id,
+                include_archived=False,
+                include_deleted=False,
+                db=db,
             )
 
         by_id = {int(item.id): item for item in response.lists}
@@ -405,17 +403,16 @@ class TestKanbanCardCountsGrouped:
         assert len(card_queries) == 1, card_queries[:3]
 
     def test_get_board_without_cards_one_count_query(self, db: KanbanDB) -> None:
-        board_id, list_ids = _seed_kanban_board(db, 6)
+        db.MAX_LISTS_PER_BOARD = 100
+        board_id, list_ids = _seed_kanban_board(db, 100)
 
         with _trace_new_sqlite_connections() as statements:
-            response = asyncio.run(
-                kanban_boards_endpoints.get_board(
-                    board_id=board_id,
-                    include_lists=True,
-                    include_cards=False,
-                    include_archived=False,
-                    db=db,
-                )
+            response = kanban_boards_endpoints.get_board(
+                board_id=board_id,
+                include_lists=True,
+                include_cards=False,
+                include_archived=False,
+                db=db,
             )
 
         by_id = {int(item.id): item for item in response.lists}

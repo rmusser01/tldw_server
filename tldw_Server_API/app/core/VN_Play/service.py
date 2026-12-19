@@ -58,7 +58,6 @@ from tldw_Server_API.app.core.VN_Play.constants import (
     EVENT_SCRIPT_GENERATION_CANCELED,
     EVENT_SCRIPT_GENERATION_REVISION_ACTIVATED,
     EVENT_SESSION_CHECKPOINT_CREATED,
-    EVENT_SESSION_RESTORED,
     EVENT_SESSION_STARTED,
     EVENT_TURN_COMPLETED,
     EVENT_TURN_FAILED,
@@ -565,17 +564,17 @@ class VNPlayService:
         expected_scene_last_event_id: int | None = None
         branch_path: list[dict[str, Any]] | None = None
         if session.mode == MODE_STORY and choice_id is not None:
-            events_before_input = self.repo.list_events(session_id)
             selected_choice = _selected_visible_choice(persisted_scene_state, choice_id)
             expected_scene_last_event_id = _optional_int(
                 persisted_scene_state.get("last_event_id")
                 if persisted_scene_state is not None
                 else None
             )
-            parent_choice_event_id = _parent_choice_event_id(
-                events_before_input,
-                expected_scene_last_event_id,
-                choice_id,
+            parent_choice_event_id = self.repo.find_parent_choice_event_id(
+                session_id,
+                owner_user_id=self.owner_user_id,
+                scene_last_event_id=expected_scene_last_event_id,
+                choice_id=choice_id,
             )
             branch_path = _branch_path_for_choice(
                 selected_choice,
@@ -615,17 +614,22 @@ class VNPlayService:
 
         if selected_choice is not None:
             try:
-                persisted_choice = self.repo.record_story_choice_selection(
-                    session_id=session_id,
-                    owner_user_id=self.owner_user_id,
-                    turn_request_id=int(turn_request["id"]),
-                    client_scene_version=client_scene_version,
-                    selected_choice=selected_choice,
-                    parent_event_id=parent_choice_event_id,
-                    expected_scene_last_event_id=expected_scene_last_event_id,
-                    branch_label=_choice_text(selected_choice),
-                    branch_path=branch_path,
-                )
+                with self.repo.db.transaction():
+                    # Choice selection updates only branch fields and the cursor. Replay
+                    # from the prior checkpoint so any unprojected events survive.
+                    checkpoint = self.repo.get_scene_checkpoint(session_id, owner_user_id=self.owner_user_id)
+                    persisted_choice = self.repo.record_story_choice_selection(
+                        session_id=session_id,
+                        owner_user_id=self.owner_user_id,
+                        turn_request_id=int(turn_request["id"]),
+                        client_scene_version=client_scene_version,
+                        selected_choice=selected_choice,
+                        parent_event_id=parent_choice_event_id,
+                        expected_scene_last_event_id=expected_scene_last_event_id,
+                        branch_label=_choice_text(selected_choice),
+                        branch_path=branch_path,
+                    )
+                    scene_state = self._replay_scene_suffix(session_id, checkpoint)
             except RuntimeError as exc:
                 if str(exc) not in {"choice_not_visible", "scene_state_moved"}:
                     raise
@@ -657,12 +661,12 @@ class VNPlayService:
                 input_payload=input_payload,
                 client_scene_version=client_scene_version,
             )
-        scene_state = derive_scene_state(self.repo.list_events(session_id))
+            scene_state = self._advance_scene_state(session_id)
         context = VNPlayTurnContext(
             session=session,
             input_payload=input_payload,
             scene_state=scene_state,
-            recent_events=self.repo.list_events(session_id, limit=50),
+            recent_events=self.repo.list_recent_events(session_id, owner_user_id=self.owner_user_id, limit=12),
             turn_request_id=int(turn_request["id"]),
         )
 
@@ -795,12 +799,12 @@ class VNPlayService:
             },
             owner_user_id=self.owner_user_id,
         )
-        scene_state = derive_scene_state(self.repo.list_events(session_id))
+        scene_state = self._advance_scene_state(session_id)
         context = VNPlayTurnContext(
             session=session,
             input_payload=input_payload,
             scene_state=scene_state,
-            recent_events=self.repo.list_events(session_id, limit=50),
+            recent_events=self.repo.list_recent_events(session_id, owner_user_id=self.owner_user_id, limit=12),
             turn_request_id=int(turn_request["id"]),
         )
 
@@ -1731,20 +1735,11 @@ class VNPlayService:
                     branch_node_id=branch_node_id,
                 )
             )
-            state = derive_scene_state(self.repo.list_events(session_id))
-            last_event_id = int(events[-1]["id"]) if events else None
-            self._persist_scene_state(
-                session_id=session_id,
-                state=state,
-                last_event_id=last_event_id,
-            )
+            self._advance_scene_state(session_id)
             next_position = dict(execution["position"])
             self.repo.update_session(
                 session_id,
-                {
-                    "scene_version": next_scene_version,
-                    "script_position": next_position,
-                },
+                {"script_position": next_position},
                 owner_user_id=self.owner_user_id,
             )
             response = self._script_action_response(
@@ -3195,15 +3190,15 @@ class VNPlayService:
             )
             selected_choice = execution.get("selected_choice")
             if choice_id is not None and isinstance(selected_choice, Mapping):
-                events_before_choice = self.repo.list_events(session_id)
-                choice_presented_event_id = _parent_choice_event_id(
-                    events_before_choice,
-                    _optional_int(
+                choice_presented_event_id = self.repo.find_parent_choice_event_id(
+                    session_id,
+                    owner_user_id=self.owner_user_id,
+                    scene_last_event_id=_optional_int(
                         scene_state_before_action.get("last_event_id")
                         if scene_state_before_action is not None
                         else None
                     ),
-                    choice_id,
+                    choice_id=choice_id,
                 )
                 branch = self.repo.create_branch(
                     session_id=session_id,
@@ -3233,19 +3228,10 @@ class VNPlayService:
                 cue_events=cue_events,
                 branch_node_id=branch_node_id,
             )
-            state = derive_scene_state(self.repo.list_events(session_id))
-            last_event_id = int(events[-1]["id"]) if events else None
-            self._persist_scene_state(
-                session_id=session_id,
-                state=state,
-                last_event_id=last_event_id,
-            )
+            self._advance_scene_state(session_id)
             self.repo.update_session(
                 session_id,
-                {
-                    "scene_version": next_scene_version,
-                    "script_position": execution["position"],
-                },
+                {"script_position": execution["position"]},
                 owner_user_id=self.owner_user_id,
             )
             response = self._script_action_response(
@@ -3351,19 +3337,10 @@ class VNPlayService:
                 scene_version=next_scene_version,
                 selected_choice_id=None,
             )
-            state = derive_scene_state(self.repo.list_events(session_id))
-            last_event_id = int(events[-1]["id"]) if events else None
-            self._persist_scene_state(
-                session_id=session_id,
-                state=state,
-                last_event_id=last_event_id,
-            )
+            self._advance_scene_state(session_id)
             self.repo.update_session(
                 session_id,
-                {
-                    "scene_version": next_scene_version,
-                    "script_position": next_position,
-                },
+                {"script_position": next_position},
                 owner_user_id=self.owner_user_id,
             )
             response = self._script_action_response(
@@ -3520,19 +3497,10 @@ class VNPlayService:
                 branch_node_id=branch_node_id,
             )
         )
-        state = derive_scene_state(self.repo.list_events(session_id))
-        last_event_id = int(events[-1]["id"]) if events else None
-        self._persist_scene_state(
-            session_id=session_id,
-            state=state,
-            last_event_id=last_event_id,
-        )
+        self._advance_scene_state(session_id)
         self.repo.update_session(
             session_id,
-            {
-                "scene_version": next_scene_version,
-                "script_position": next_position,
-            },
+            {"script_position": next_position},
             owner_user_id=self.owner_user_id,
         )
         return self._script_action_response(
@@ -4277,15 +4245,10 @@ class VNPlayService:
         )
         new_events.extend([scene_state_changed, turn_completed])
 
-        state = derive_scene_state(self.repo.list_events(session_id))
-        self._persist_scene_state(
-            session_id=session_id,
-            state=state,
-            last_event_id=int(turn_completed["id"]),
-        )
+        self._advance_scene_state(session_id)
         self.repo.update_session(
             session_id,
-            {"active_turn_request_id": None, "scene_version": next_scene_version},
+            {"active_turn_request_id": None},
             owner_user_id=self.owner_user_id,
         )
         response = VNPlayTurnResponse(
@@ -4497,12 +4460,7 @@ class VNPlayService:
             },
             source="runtime",
         )
-        state = derive_scene_state(self.repo.list_events(session_id))
-        self._persist_scene_state(
-            session_id=session_id,
-            state=state,
-            last_event_id=int(failed_event["id"]),
-        )
+        self._advance_scene_state(session_id)
         self.repo.update_turn_request(
             turn_request_id,
             {
@@ -4521,31 +4479,28 @@ class VNPlayService:
             owner_user_id=self.owner_user_id,
         )
 
-    def _persist_scene_state(
-        self,
-        *,
-        session_id: int,
-        state: SceneState,
-        last_event_id: int | None,
-    ) -> None:
-        self.repo.set_scene_state(
-            session_id=session_id,
+    def _advance_scene_state(self, session_id: int) -> SceneState:
+        """Serialize checkpoint reads, suffix replay and cursor writes with other SQLite writers."""
+        with self.repo.db.transaction():
+            checkpoint = self.repo.get_scene_checkpoint(session_id, owner_user_id=self.owner_user_id)
+            return self._replay_scene_suffix(session_id, checkpoint)
+
+    def _replay_scene_suffix(self, session_id: int, checkpoint: Mapping[str, Any] | None) -> SceneState:
+        """Project exactly the events after the checkpoint within the caller's transaction."""
+        events = self.repo.list_events(
+            session_id,
             owner_user_id=self.owner_user_id,
-            last_event_id=last_event_id,
-            current_background_item_id=state.current_background_item_id,
-            current_depth_item_id=state.current_depth_item_id,
-            current_bgm=state.current_bgm,
-            active_sprite_items=state.active_sprite_items,
-            location_key=state.location_key,
-            mood=state.mood,
-            time_of_day=state.time_of_day,
-            weather=state.weather,
-            active_branch_node_id=state.active_branch_node_id,
-            visible_choices=state.visible_choices,
-            transcript_cursor=state.transcript_cursor,
-            scene_version=state.scene_version,
-            warnings=state.warnings,
+            after_sequence=checkpoint["sequence_number"] if checkpoint else None,
         )
+        state = derive_scene_state(events, checkpoint=checkpoint)
+        if events:
+            self.repo.set_scene_state(
+                session_id=session_id,
+                owner_user_id=self.owner_user_id,
+                last_event_id=events[-1]["id"],
+                **asdict(state),
+            )
+        return state
 
 
 def _validate_turn_input_for_mode(
@@ -4688,54 +4643,6 @@ def _selected_visible_choice(
         if str(choice.get("id")) == choice_id:
             return choice
     raise VNPlayTurnError(ERROR_INVALID_CHOICE_ID)
-
-
-def _latest_restore_sequence(events: Sequence[Mapping[str, Any]]) -> int:
-    latest = 0
-    for event in events:
-        if event.get("event_type") != EVENT_SESSION_RESTORED:
-            continue
-        sequence_number = _event_int(event, "sequence_number")
-        if sequence_number is not None:
-            latest = max(latest, sequence_number)
-    return latest
-
-
-def _parent_choice_event_id(
-    events: Sequence[Mapping[str, Any]],
-    scene_last_event_id: int | None,
-    choice_id: str,
-) -> int | None:
-    bounded_events: list[Mapping[str, Any]] = []
-    for event in events:
-        event_id = _event_int(event, "id")
-        if (
-            scene_last_event_id is not None
-            and event_id is not None
-            and event_id > scene_last_event_id
-        ):
-            continue
-        bounded_events.append(event)
-
-    restore_sequence = _latest_restore_sequence(bounded_events)
-    for event in reversed(bounded_events):
-        sequence_number = _event_int(event, "sequence_number")
-        if (
-            restore_sequence
-            and sequence_number is not None
-            and sequence_number <= restore_sequence
-        ):
-            break
-        if event.get("event_type") != EVENT_CHOICE_PRESENTED:
-            continue
-        payload = event.get("event_payload")
-        if not isinstance(payload, Mapping):
-            continue
-        raw_choices = payload.get("choices", payload.get("visible_choices", []))
-        choices = _list_of_dicts(raw_choices)
-        if any(str(choice.get("id")) == choice_id for choice in choices):
-            return _event_int(event, "id")
-    return None
 
 
 def _choice_text(choice: Mapping[str, Any]) -> str:

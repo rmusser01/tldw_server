@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
 import json
 import os
 import re
@@ -290,6 +291,47 @@ def _resolve_output_size_bytes(user_id: str, storage_path: str | None) -> int | 
     except OSError as exc:
         logger.warning("audiobook_quota: failed to stat {}: {}", storage_path, exc)
     return None
+
+
+def _settings_project_id(settings_json: str | None) -> str:
+    """Use an empty string for examined settings without a usable legacy ID."""
+    if not settings_json:
+        return ""
+    try:
+        settings = json.loads(settings_json)
+    except (TypeError, ValueError, RecursionError):
+        return ""
+    value = settings.get("project_id") if isinstance(settings, dict) else None
+    if not isinstance(value, str) or "\x00" in value:
+        return ""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return ""
+    return value
+
+
+def _project_alias_key(value: str) -> str:
+    """Keep the lookup key within PostgreSQL index limits even for oversized historical values."""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest() if value else ""
+
+
+_AUDIOBOOK_PROJECT_DDL = """
+CREATE TABLE IF NOT EXISTS audiobook_projects (
+    id {key} PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    project_id TEXT,
+    project_id_checked_at TEXT,
+    settings_project_key TEXT,
+    title TEXT,
+    source_ref TEXT,
+    status TEXT,
+    settings_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audiobook_projects_user ON audiobook_projects(user_id);
+"""
 
 # Reuse the partial-index predicate verbatim in the pending-owner lookup.
 _PENDING_AUDIOBOOK_PROJECT_ID = (
@@ -973,12 +1015,26 @@ _COLLECTIONS_REQUIRED_TABLES = (
     "quick_ingest_plan_attempts",
 )
 
+# A partially linked or duplicate snooze still belongs to the earliest linked
+# notification. Apply dismissal, paging and archive-page filters only afterwards.
+_ACTIVE_SNOOZE_OWNERS = """
+    FROM reminder_tasks AS t
+    LEFT JOIN user_notifications AS n ON n.user_id = t.user_id AND n.id = (
+        SELECT MIN(owner.id) FROM user_notifications AS owner
+        WHERE owner.user_id = t.user_id AND owner.snooze_task_id = t.id
+    )
+    WHERE t.user_id = ? AND t.enabled AND t.schedule_kind = 'one_time' AND t.run_at <> ''
+"""
+_UNLINKED_SNOOZE = " AND n.id IS NULL AND substr(t.title, 1, ?) = ?"
+
+
 _POSTGRES_COLLECTIONS_AUTHORITY_SQL = (
     "SELECT CASE WHEN to_regclass('public.output_templates') IS NULL "
     "THEN has_schema_privilege(current_user,'public','CREATE') "
     "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
     "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate, "
     "to_regclass('public.idx_audiobook_projects_pending_id') IS NOT NULL "
+    "AND to_regclass('public.idx_audiobook_settings_id') IS NOT NULL "
     "AND to_regclass('public.personal_collections') IS NOT NULL "
     "AND to_regclass('public.personal_collection_versions') IS NOT NULL "
     "AND to_regclass('public.personal_collection_creations') IS NOT NULL "
@@ -1080,7 +1136,7 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
         "id",
     ),
     "audiobook_projects": (
-        "id user_id project_id project_id_checked_at title source_ref status settings_json created_at updated_at", "id"
+        "id user_id project_id project_id_checked_at settings_project_key title source_ref status settings_json created_at updated_at", "id"
     ),
     "audiobook_chapters": (
         "id project_id chapter_index title start_offset end_offset voice_profile_id speed metadata_json",
@@ -1974,7 +2030,8 @@ class CollectionsDatabase:
         rows = self._backend.execute(
             f"SELECT name FROM sqlite_master WHERE (type='table' AND name IN ({table_placeholders})) "  # nosec B608
             f"OR (type='index' AND name IN ({index_placeholders})) "
-            "OR (type='index' AND tbl_name='audiobook_projects' AND name='idx_audiobook_projects_pending_id')",
+            "OR (type='index' AND tbl_name='audiobook_projects' "
+            "AND name IN ('idx_audiobook_projects_pending_id', 'idx_audiobook_settings_id'))",
             (*_COLLECTIONS_REQUIRED_TABLES, *expected_indexes),
         )
         # QueryResult yields dict rows, so the column has to be named:
@@ -1984,7 +2041,7 @@ class CollectionsDatabase:
         if not (
             found.issuperset(_COLLECTIONS_REQUIRED_TABLES)
             and found.issuperset(expected_indexes)
-            and "idx_audiobook_projects_pending_id" in found
+            and {"idx_audiobook_projects_pending_id", "idx_audiobook_settings_id"} <= found
         ):
             return False
         # A warm adapter skips ensure_schema(), so it must inspect this file's
@@ -2312,6 +2369,33 @@ class CollectionsDatabase:
             if row.get("name")
         }
 
+    def _index_audiobook_settings(self) -> None:
+        """Fill pre-upgrade aliases in bounded pages without overwriting concurrent edits."""
+        after_id = 0
+        while True:
+            rows = self.backend.execute(
+                "SELECT id, settings_json FROM audiobook_projects "
+                "WHERE user_id = ? AND settings_project_key IS NULL AND id > ? ORDER BY id LIMIT 250",
+                (self.user_id, after_id),
+            ).rows
+            if not rows:
+                return
+            self.backend.execute_many(
+                "UPDATE audiobook_projects SET settings_project_key = ? "
+                "WHERE user_id = ? AND id = ? AND settings_project_key IS NULL "
+                "AND COALESCE(settings_json, '') = ?",
+                [
+                    (
+                        _project_alias_key(_settings_project_id(row["settings_json"])),
+                        self.user_id, row["id"], row["settings_json"] or "",
+                    )
+                    for row in rows
+                ],
+            )
+            if len(rows) < 250:
+                return
+            after_id = rows[-1]["id"]
+
     def _backfill_audiobook_project_ids(self) -> int:
         """Reconcile only this owner's previously unexamined settings revisions."""
         try:
@@ -2325,13 +2409,7 @@ class CollectionsDatabase:
             return 0
         updated = 0
         for row in rows:
-            try:
-                settings = json.loads(row["settings_json"])
-            except (TypeError, ValueError, RecursionError):
-                settings = None
-            project_id = settings.get("project_id") if isinstance(settings, dict) else None
-            if not isinstance(project_id, str) or not project_id:
-                project_id = None
+            project_id = _settings_project_id(row["settings_json"]) or None
             try:
                 result = self.backend.execute(
                     "UPDATE audiobook_projects SET project_id = COALESCE(?, project_id), "  # nosec B608 -- constant index predicate, bound values
@@ -2344,6 +2422,7 @@ class CollectionsDatabase:
                 continue
             if project_id is not None:
                 updated += result.rowcount
+        self._index_audiobook_settings()
         if updated:
             logger.debug("collections backfill: audiobook_projects.project_id updated {} rows", updated)
         return updated
@@ -2388,6 +2467,26 @@ class CollectionsDatabase:
             self._create_schema_tables()
             self._ensure_audiobook_pending_index(backend)
         self._backfill_audiobook_project_ids()
+
+    def _ensure_audiobook_identity_columns(self) -> None:
+        """Upgrade owner-scoped primary and legacy project lookups on both stores."""
+        audiobook_project_columns = self._table_columns("audiobook_projects")
+        # Unchecked legacy settings remain eligible when an owner edits the
+        # project. Keep the request-time lookup proportional to pending work.
+        for column in ("project_id", "project_id_checked_at", "settings_project_key"):
+            if column not in audiobook_project_columns:
+                try:
+                    self.backend.execute(f"ALTER TABLE audiobook_projects ADD COLUMN {column} TEXT")
+                except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
+                    # Another SQLite process may have migrated this file concurrently.
+                    if not _is_backfill_noop_error(exc):
+                        raise
+        self.backend.execute(
+            "CREATE INDEX IF NOT EXISTS idx_audiobook_projects_project_id ON audiobook_projects(user_id, project_id)"
+        )
+        self.backend.execute(
+            "CREATE INDEX IF NOT EXISTS idx_audiobook_settings_id ON audiobook_projects(user_id, settings_project_key, id)"
+        )
 
     def _create_schema_tables(self) -> None:
         if self.backend.backend_type == BackendType.POSTGRESQL:
@@ -2596,20 +2695,7 @@ class CollectionsDatabase:
                 PRIMARY KEY (user_id, storage_path)
             );
 
-            CREATE TABLE IF NOT EXISTS audiobook_projects (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                project_id TEXT,
-                project_id_checked_at TEXT,
-                title TEXT,
-                source_ref TEXT,
-                status TEXT,
-                settings_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_audiobook_projects_user ON audiobook_projects(user_id);
-
+            """ + _AUDIOBOOK_PROJECT_DDL.format(key="BIGSERIAL") + """
             CREATE TABLE IF NOT EXISTS audiobook_chapters (
                 id BIGSERIAL PRIMARY KEY,
                 project_id BIGINT NOT NULL,
@@ -3015,20 +3101,7 @@ class CollectionsDatabase:
                 PRIMARY KEY (user_id, storage_path)
             );
 
-            CREATE TABLE IF NOT EXISTS audiobook_projects (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                project_id TEXT,
-                project_id_checked_at TEXT,
-                title TEXT,
-                source_ref TEXT,
-                status TEXT,
-                settings_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_audiobook_projects_user ON audiobook_projects(user_id);
-
+            """ + _AUDIOBOOK_PROJECT_DDL.format(key="INTEGER") + """
             CREATE TABLE IF NOT EXISTS audiobook_chapters (
                 id INTEGER PRIMARY KEY,
                 project_id INTEGER NOT NULL,
@@ -3243,7 +3316,6 @@ class CollectionsDatabase:
         output_columns = self._table_columns("outputs")
         digest_columns = self._table_columns("reading_digest_schedules")
         file_artifact_columns = self._table_columns("file_artifacts")
-        audiobook_project_columns = self._table_columns("audiobook_projects")
         # Backfill columns for existing tables
         if "metadata_json" not in output_template_columns:
             try:
@@ -3521,19 +3593,7 @@ class CollectionsDatabase:
                     logger.debug("collections backfill: file_artifacts.export_consumed_at already exists or skipped")
                 else:
                     raise
-        # Unchecked legacy settings remain eligible when an owner edits the
-        # project. Keep the request-time lookup proportional to pending work.
-        for column in ("project_id", "project_id_checked_at"):
-            if column not in audiobook_project_columns:
-                try:
-                    self.backend.execute(f"ALTER TABLE audiobook_projects ADD COLUMN {column} TEXT")
-                except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                    # Another SQLite process may have migrated this file concurrently.
-                    if not _is_backfill_noop_error(exc):
-                        raise
-        self.backend.execute(
-            "CREATE INDEX IF NOT EXISTS idx_audiobook_projects_project_id ON audiobook_projects(user_id, project_id)"
-        )
+        self._ensure_audiobook_identity_columns()
         # Collections layer tables
         fts_available = self.backend.backend_type == BackendType.SQLITE
         try:
@@ -6465,6 +6525,59 @@ class CollectionsDatabase:
             raise KeyError("output_not_found")
         return CollectionsDatabase.OutputArtifactRow(**row)
 
+    def find_subtitle_render(self, title_prefix: str, format_: str) -> OutputArtifactRow | None:
+        """Look up one reusable render, including historical unscoped cache titles."""
+        row = self.backend.execute(
+            "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, "
+            "workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "
+            "FROM outputs WHERE user_id = ? AND type = 'audiobook_subtitle' AND format = ? AND deleted = 0 "
+            "AND (title = ? OR title LIKE ? ESCAPE '^') ORDER BY title LIMIT 1",
+            (self.user_id, format_, title_prefix, title_prefix.replace("_", "^_") + "^_%"),
+        ).first
+        return CollectionsDatabase.OutputArtifactRow(**row) if row else None
+
+    def refresh_subtitle_export(
+        self,
+        output_id: int,
+        *,
+        metadata: dict[str, Any],
+        retention_until: str | None,
+    ) -> None:
+        """Renew one live subtitle output and synchronize its destination link in the same transaction."""
+        encoded = json.dumps(metadata)
+        project = None
+        if metadata.get("project_id"):
+            try:
+                project = self.get_audiobook_project_by_project_id(str(metadata["project_id"]))
+            except KeyError:
+                # Exports may precede project creation. A retry can attach the link later.
+                project = None
+        with self.transaction() as conn:
+            # Updating first serializes retries before checking for a missing link.
+            result = self.backend.execute(
+                "UPDATE outputs SET metadata_json = ?, retention_until = COALESCE(?, retention_until) "
+                "WHERE id = ? AND user_id = ? AND type = 'audiobook_subtitle' AND deleted = 0",
+                (encoded, retention_until, output_id, self.user_id),
+                connection=conn,
+            )
+            if not result.rowcount:
+                raise KeyError("output_not_found")
+            if project is None:
+                return
+            updated = self.backend.execute(
+                "UPDATE audiobook_artifacts SET metadata_json = ? "
+                "WHERE output_id = ? AND project_id = ? AND artifact_type = 'subtitle'",
+                (encoded, output_id, project.id),
+                connection=conn,
+            )
+            if not updated.rowcount:
+                self.backend.execute(
+                    "INSERT INTO audiobook_artifacts (project_id, artifact_type, format, output_id, metadata_json) "
+                    "VALUES (?, 'subtitle', ?, ?, ?)",
+                    (project.id, metadata["format"], output_id, encoded),
+                    connection=conn,
+                )
+
     def list_output_artifacts(
         self,
         *,
@@ -6867,12 +6980,13 @@ class CollectionsDatabase:
     ) -> AudiobookProjectRow:
         now = _utcnow_iso()
         q = (
-            "INSERT INTO audiobook_projects (user_id, project_id, title, source_ref, status, settings_json, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            "INSERT INTO audiobook_projects (user_id, project_id, settings_project_key, title, source_ref, status, "
+            "settings_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
         params = (
             self.user_id,
             project_id,
+            _project_alias_key(_settings_project_id(settings_json)),
             title,
             source_ref,
             status,
@@ -6897,11 +7011,21 @@ class CollectionsDatabase:
         return AudiobookProjectRow(**row)
 
     def get_audiobook_project_by_project_id(self, project_id: str) -> AudiobookProjectRow:
+        """Prefer a persisted external ID, then the newest matching settings alias for this owner."""
         q = (
             "SELECT id, user_id, project_id, title, source_ref, status, settings_json, created_at, updated_at "
-            "FROM audiobook_projects WHERE user_id = ? AND project_id = ?"
+            "FROM audiobook_projects WHERE user_id = ? AND project_id = ? ORDER BY created_at DESC, id DESC LIMIT 1"
         )
         row = self.backend.execute(q, (self.user_id, project_id)).first
+        if not row and project_id:
+            row = self.backend.execute(
+                "SELECT id, user_id, project_id, title, source_ref, status, settings_json, created_at, updated_at "
+                "FROM audiobook_projects WHERE user_id = ? AND settings_project_key = ? "
+                "ORDER BY created_at DESC, id DESC LIMIT 1",
+                (self.user_id, _project_alias_key(project_id)),
+            ).first
+            if row and _settings_project_id(row["settings_json"]) != project_id:
+                raise KeyError("audiobook_project_not_found")
         if not row:
             raise KeyError("audiobook_project_not_found")
         return AudiobookProjectRow(**row)
@@ -6936,8 +7060,8 @@ class CollectionsDatabase:
         fields = ["status = ?", "updated_at = ?"]
         params: list[Any] = [status, _utcnow_iso()]
         if settings_json is not None:
-            fields.extend(("settings_json = ?", "project_id_checked_at = NULL"))
-            params.append(settings_json)
+            fields.extend(("settings_json = ?", "settings_project_key = ?", "project_id_checked_at = NULL"))
+            params.extend((settings_json, _project_alias_key(_settings_project_id(settings_json))))
         params.extend([project_id, self.user_id])
         q = f"UPDATE audiobook_projects SET {', '.join(fields)} WHERE id = ? AND user_id = ?"  # nosec B608
         res = self.backend.execute(q, tuple(params))
@@ -9330,6 +9454,25 @@ class CollectionsDatabase:
         rows = self.backend.execute(q, (*params, limit, offset)).rows
         return [self._reading_digest_row_from_db(row) for row in rows], total
 
+    def find_reading_digest_output(self, job_id: int) -> OutputArtifactRow | None:
+        """Find the owner's first active publication, including jobs rendered before output keys."""
+        row = self.backend.execute(
+            "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, "
+            "workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "
+            "FROM outputs WHERE user_id = ? AND job_id = ? AND type = 'reading_digest' AND deleted = 0 "
+            "ORDER BY id LIMIT 1",
+            (self.user_id, job_id),
+        ).first
+        return CollectionsDatabase.OutputArtifactRow(**row) if row else None
+
+    def finish_reading_digest_run(self, schedule_id: str, started_at: str, status: str) -> None:
+        """Close only the matching running attempt, leaving later schedule claims intact."""
+        self.backend.execute(
+            "UPDATE reading_digest_schedules SET last_status = ?, updated_at = ? "
+            "WHERE id = ? AND user_id = ? AND last_status = 'running' AND last_run_at = ?",
+            (status, _utcnow_iso(), schedule_id, self.user_id, started_at),
+        )
+
     def set_reading_digest_history(
         self,
         schedule_id: str,
@@ -9949,6 +10092,51 @@ class CollectionsDatabase:
         all_rows.sort(key=lambda row: (str(row.get("created_at") or ""), int(row.get("id") or 0)), reverse=True)
         return [self._notification_row_from_db(row) for row in all_rows]
 
+    def count_notification_snoozes(self, *, title_prefix: str, connection: Any) -> tuple[int, bool]:
+        """Count active dismissed links and flag possible historical tasks in one read."""
+        row = self.backend.execute(
+            """
+            SELECT COUNT(CASE WHEN n.dismissed_at <> '' THEN 1 END) AS total,
+                   COUNT(CASE WHEN n.id IS NULL AND substr(t.title, 1, ?) = ? THEN 1 END) AS legacy
+            """
+            + _ACTIVE_SNOOZE_OWNERS,
+            (len(title_prefix), title_prefix, self.user_id),
+            connection=connection,
+        ).first
+        if row is None:
+            raise DatabaseError("Missing notification snooze count")
+        return int(row["total"]), bool(row["legacy"])
+
+    def list_linked_notification_snoozes(
+        self,
+        *,
+        limit: int,
+        offset: int = 0,
+        notification_ids: list[int] | None = None,
+        connection: Any,
+    ) -> list[tuple[UserNotificationRow, str]]:
+        """Read the requested linked page or annotate only the supplied archive IDs."""
+        query = "SELECT n.*, t.run_at AS snooze_until " + _ACTIVE_SNOOZE_OWNERS + " AND n.dismissed_at <> ''"
+        params: list[Any] = [self.user_id]
+        if notification_ids is not None:
+            if not notification_ids:
+                return []
+            query += " AND n.id IN (" + ", ".join("?" for _ in notification_ids) + ")"
+            params.extend(notification_ids)
+        query += " ORDER BY n.created_at DESC, n.id DESC LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
+        rows = self.backend.execute(query, tuple(params), connection=connection).rows
+        return [(self._notification_row_from_db(row), row["snooze_until"]) for row in rows]
+
+    def list_unlinked_snooze_tasks(self, *, title_prefix: str, connection: Any) -> list[ReminderTaskRow]:
+        """Reserve all explicit owners before considering a task for historical matching."""
+        rows = self.backend.execute(
+            "SELECT t.* " + _ACTIVE_SNOOZE_OWNERS + _UNLINKED_SNOOZE,
+            (self.user_id, len(title_prefix), title_prefix),
+            connection=connection,
+        ).rows
+        return [self._reminder_task_row_from_db(row) for row in rows]
+
     def list_user_notification_snooze_task_ids(
         self, *, include_undismissed: bool = False, connection: Any = None
     ) -> list[str]:
@@ -9968,18 +10156,40 @@ class CollectionsDatabase:
     def list_user_legacy_snooze_candidate_notifications(
         self,
         *,
+        title_prefix: str | None = None,
         limit: int = 100,
         offset: int = 0,
         connection: Any = None,
     ) -> list[UserNotificationRow]:
-        """Return dismissed legacy notifications that predate explicit snooze links."""
+        """Optionally restrict the historical scan to signatures of unowned active tasks."""
+        prefix_length = len(title_prefix or "")
         rows = self.backend.execute(
+            """
+            SELECT * FROM user_notifications
+            WHERE user_id = ? AND dismissed_at IS NOT NULL AND snooze_task_id IS NULL
+              AND (? OR (title, message, COALESCE(link_type, ''), COALESCE(link_id, ''), COALESCE(link_url, '')) IN (
+                  SELECT substr(t.title, ?), COALESCE(t.body, ''), COALESCE(t.link_type, ''),
+                         COALESCE(t.link_id, ''), COALESCE(t.link_url, '')
+                  FROM reminder_tasks AS t
+                  WHERE t.user_id = ? AND t.enabled AND t.schedule_kind = 'one_time' AND t.run_at <> ''
+                    AND substr(t.title, 1, ?) = ?
+                    AND NOT EXISTS (
+                        SELECT 1 FROM user_notifications AS owner
+                        WHERE owner.user_id = t.user_id AND owner.snooze_task_id = t.id
+                    )
+              ))
+            ORDER BY dismissed_at, id LIMIT ? OFFSET ?
+            """,
             (
-                "SELECT * FROM user_notifications "
-                "WHERE user_id = ? AND dismissed_at IS NOT NULL AND snooze_task_id IS NULL "
-                "ORDER BY dismissed_at, id LIMIT ? OFFSET ?"
+                self.user_id,
+                title_prefix is None,
+                prefix_length + 1,
+                self.user_id,
+                prefix_length,
+                title_prefix,
+                limit,
+                offset,
             ),
-            (self.user_id, limit, offset),
             connection=connection,
         ).rows
         return [self._notification_row_from_db(row) for row in rows]

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import importlib
+import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +12,6 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.media_database_impl import (
     MediaDatabase,
 )
-
 
 pytestmark = pytest.mark.unit
 
@@ -160,17 +159,19 @@ def test_update_claim_refreshes_postgres_fts_only_for_text_changes() -> None:
     runtime_module = _load_runtime_module()
     assert runtime_module is not None
 
-    execute_calls: list[tuple[str, tuple[object, ...], bool]] = []
+    conn = object()
+    execute_calls: list[tuple[str, tuple[object, ...]]] = []
 
-    def execute_query(query: str, params: tuple[object, ...], *, commit: bool = False):
-        execute_calls.append((" ".join(query.split()), params, commit))
-        return SimpleNamespace(rowcount=1)
+    def execute(connection: object, query: str, params: tuple[object, ...]) -> None:
+        assert connection is conn
+        execute_calls.append((" ".join(query.split()), params))
 
     db = SimpleNamespace(
         backend_type=BackendType.POSTGRESQL,
         client_id="client-1",
         _get_current_utc_timestamp_str=lambda: "2026-03-22T00:00:00.000Z",
-        execute_query=execute_query,
+        transaction=_fake_transaction(conn),
+        _execute_with_connection=execute,
         get_claim_with_media=lambda claim_id, *, include_deleted=False: {
             "id": claim_id,
             "claim_text": "updated alpha",
@@ -218,9 +219,11 @@ def test_update_claim_refreshes_postgres_fts_only_for_text_changes() -> None:
             "client-1",
             11,
         ),
-        True,
     )
-    assert any("claims_fts_tsv" in query for query, _params, _commit in execute_calls)
+    refresh, params = execute_calls[1]
+    assert "UPDATE Claims SET claims_fts_tsv" in refresh
+    assert "to_tsvector" in refresh
+    assert params == (11,)
 
 
 def test_update_claim_review_returns_conflict_when_versions_do_not_match() -> None:

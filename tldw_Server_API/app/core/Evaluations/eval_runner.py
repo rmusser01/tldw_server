@@ -12,6 +12,7 @@ Handles:
 import asyncio
 import base64
 import inspect
+import json
 import os
 import re
 import statistics
@@ -57,8 +58,8 @@ from tldw_Server_API.app.core.Evaluations.run_state import (
 )
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
 from tldw_Server_API.app.core.Evaluations.webhook_security import webhook_validator
+from tldw_Server_API.app.core.Evaluations.webhook_transport import send_webhook_request
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
-from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
 from tldw_Server_API.app.core.LLM_Calls.adapter_registry import ChatProviderRegistry
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     ensure_app_config,
@@ -2619,21 +2620,13 @@ class EvaluationRunner:
                 "results_url": f"/api/v1/runs/{run_id}/results",
                 "summary": summary,
             }
-            delivery_url, host_headers = await webhook_validator.resolve_safe_delivery_target_async(webhook_url)
-            resp = await afetch(
-                method="POST",
-                url=delivery_url,
-                json=payload,
-                headers=host_headers,
-                timeout=10,
-                allow_redirects=False,
-                retry=RetryPolicy(attempts=1),
+            target = await webhook_validator.resolve_safe_delivery_target_async(webhook_url)
+            response = await send_webhook_request(
+                target, method="POST", headers={"Content-Type": "application/json"},
+                payload=json.dumps(payload, ensure_ascii=False, allow_nan=False), timeout=10,
             )
-            if resp.status_code >= 400:
-                try:
-                    resp.raise_for_status()
-                except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-                    raise
+            if not response.acknowledged:
+                raise RuntimeError("Webhook not acknowledged")
             logger.info(f"Webhook sent for run {run_id}")
 
         except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:

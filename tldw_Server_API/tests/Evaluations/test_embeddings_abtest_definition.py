@@ -6,7 +6,7 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI, Header
@@ -38,7 +38,7 @@ def state(tmp_path, monkeypatch, request):
     monkeypatch.setenv("AUTH_MODE", "single_user")
     reset_settings()
     path = tmp_path / "evals.db"
-    result = SimpleNamespace(path=path, db=EvaluationsDatabase(str(path)), jobs=Mock(), audit=Mock())
+    result = SimpleNamespace(path=path, db=EvaluationsDatabase(str(path)), jobs=Mock(), audit=AsyncMock())
     assert bool(result.db._abtest_store) == (request.param == "repo")  # nosec B101
     app = FastAPI()
     app.include_router(api.abtest_router)
@@ -54,8 +54,8 @@ def state(tmp_path, monkeypatch, request):
 
     app.dependency_overrides[api.get_eval_request_user] = user
     monkeypatch.setattr(api._unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda uid: result)
-    monkeypatch.setattr(api._audit_adapter, "log_evaluation_created", result.audit)
-    monkeypatch.setattr(api._audit_adapter, "log_run_started", Mock())
+    monkeypatch.setattr(api._audit_adapter, "log_evaluation_created_async", result.audit)
+    monkeypatch.setattr(api._audit_adapter, "log_run_started_async", AsyncMock())
     monkeypatch.setattr(api._embeddings_abtest_jobs, "abtest_jobs_manager", lambda: result.jobs)
     result.jobs.create_job.return_value = {"id": 42}
     with TestClient(app, raise_server_exceptions=False) as client:
@@ -94,7 +94,7 @@ def test_mid_batch_rollback_and_retry(state):
     assert create(state).status_code == 200  # nosec B101
     assert create(state).headers["X-Idempotent-Replay"] == "true"  # nosec B101
     assert counts(state) == (1, 2, 2, 1)  # nosec B101
-    state.audit.assert_called_once()
+    state.audit.assert_awaited_once()
 
 
 def test_one_transaction_for_one_hundred_queries(state, monkeypatch):
