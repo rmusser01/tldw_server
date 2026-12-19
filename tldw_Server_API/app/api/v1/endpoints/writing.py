@@ -16,6 +16,7 @@ from loguru import logger
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep, get_request_user, RateLimiter, rbac_rate_limit, User
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.writing_deps import enforce_writing_rate_limit as _enforce_rate_limit
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.endpoints.llm_providers import get_configured_providers_async
 from tldw_Server_API.app.api.v1.schemas.writing_schemas import (
@@ -116,26 +117,6 @@ _WRITING_NONCRITICAL_EXCEPTIONS = (
 
 TOKENIZER_UNAVAILABLE_DETAIL = "Tokenizer unavailable for provider/model"
 _TRUE_VALUES = {"1", "true", "yes", "on"}
-
-
-async def _enforce_rate_limit(rate_limiter: RateLimiter, user_id: int, scope: str) -> None:
-    """Enforce a rate limit for the given user and scope."""
-    try:
-        allowed, meta = await rate_limiter.check_user_rate_limit(int(user_id), scope)
-    except _WRITING_NONCRITICAL_EXCEPTIONS as exc:
-        retry_after = 60
-        logger.error("Rate limiter check failed")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Rate limiter unavailable",
-            headers={"Retry-After": str(retry_after)},
-        ) from exc
-    if not allowed:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Rate limit exceeded for {scope}",
-            headers={"Retry-After": str(meta.get("retry_after", 60))},
-        )
 
 
 def _handle_db_errors(exc: Exception, entity_label: str) -> NoReturn:
